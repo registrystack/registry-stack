@@ -11,7 +11,7 @@ use std::{
 use chrono::{DateTime, Duration, Utc};
 use jsonschema::{Draft, JSONSchema, SchemaResolver, SchemaResolverError};
 use registry_platform_config::sha256_uri;
-use registry_platform_yaml::{Document, LocalId};
+use registry_platform_yaml::{Document, LocalId, Severity};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -45,6 +45,7 @@ const ADAPTER_ABI: &str = "coordinator/product-operations/v1";
 const SCHEMA_ABI: &str =
     "coordinator/jsonschema-0.18/draft202012/formats-asserted+uuid+numeric-widths/v2";
 const MAX_DOCUMENT_BYTES: usize = 1_048_576;
+pub(crate) const MANDATE_NOT_HELD: &str = "mandate-not-held";
 /// Maximum canonical snapshot size, shared by authoring, restore and packaging.
 pub(crate) const MAX_SNAPSHOT_BYTES: usize = 393_216;
 
@@ -56,7 +57,7 @@ pub struct Definition {
     functions: Transforms,
     input_schema: Arc<JSONSchema>,
     outcome_schemas: BTreeMap<String, Arc<JSONSchema>>,
-    operation_contracts: BTreeMap<String, Arc<crate::contracts::OperationContract>>,
+    operation_contracts: BTreeMap<(String, CallAs), Arc<crate::contracts::OperationContract>>,
     completion_contracts: BTreeMap<(String, String), Arc<crate::contracts::CompletionContract>>,
 }
 
@@ -67,6 +68,8 @@ pub struct Workflow {
     pub kind: String,
     pub id: String,
     pub version: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub acting_for: Option<ActingFor>,
     pub input: Value,
     pub connections: BTreeMap<String, String>,
     pub functions: BTreeMap<String, FunctionDefinition>,
@@ -85,6 +88,34 @@ pub struct Workflow {
     pub calendar_triggers: BTreeMap<String, crate::calendar_trigger::CalendarTrigger>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub event_triggers: BTreeMap<String, crate::event_trigger::EventTrigger>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(tag = "type", rename_all = "kebab-case", deny_unknown_fields)]
+pub enum ActingFor {
+    Starter { party: PartyInput },
+    Context {},
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct PartyInput {
+    pub input: String,
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq, PartialOrd, Ord)]
+#[serde(rename_all = "kebab-case")]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub enum CallAs {
+    #[default]
+    Service,
+    Party,
+}
+
+impl CallAs {
+    fn is_service(&self) -> bool {
+        *self == Self::Service
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -280,6 +311,8 @@ fn fields_bounds(
 #[serde(deny_unknown_fields)]
 pub struct Call {
     pub alias: String,
+    #[serde(rename = "as", default, skip_serializing_if = "CallAs::is_service")]
+    pub call_as: CallAs,
     pub connection: String,
     pub operation: Operation,
 }
@@ -682,6 +715,16 @@ impl Definition {
     /// Load an authored project with the workflow document its findings are
     /// placed in.
     pub(crate) fn load_project(project: &Path) -> Result<(Self, Document)> {
+        let (definition, document) = Self::load_for_check(project)?;
+        definition
+            .require_party_step()
+            .map_err(|error| crate::authoring::positioned(&document, error))?;
+        Ok((definition, document))
+    }
+
+    /// Only `check` defers the party-step finding to the directory check so
+    /// it can also report a calendar-only runtime's missing starter.
+    pub(crate) fn load_for_check(project: &Path) -> Result<(Self, Document)> {
         let project = project
             .canonicalize()
             .map_err(|_| fail("definition.read").at(project, ""))?;
@@ -720,7 +763,7 @@ impl Definition {
         .map_err(|findings| crate::authoring::placed(&document, findings))?;
         // Authoring holds a project to the static mapping checks; a restored
         // snapshot is not, so an admitted run never fails on a stricter check.
-        let mut findings = crate::mapping_check::check(&definition.workflow);
+        let mut findings = check_mappings(&definition.workflow);
         findings.extend(crate::event_trigger::mapping_findings(&definition.workflow));
         if !findings.is_empty() {
             return Err(crate::authoring::placed(&document, findings));
@@ -728,6 +771,7 @@ impl Definition {
         for warning in crate::follow_check::warnings(&definition.workflow, &document) {
             document.push_warning(warning);
         }
+        acting_for_warnings(&definition.workflow, &mut document);
         Ok((definition, document))
     }
 
@@ -745,7 +789,21 @@ impl Definition {
             .suggest(format!("Remove `{removed}` from the workflow project, rerun check, reseal it with coordinatorctl package, and apply the new package.")));
         }
         let frozen = serde_json::from_value(value).map_err(|_| fail("definition.snapshot"))?;
-        Self::restore(frozen)
+        let definition = Self::restore(frozen)?;
+        definition.require_party_step()?;
+        Ok(definition)
+    }
+
+    pub(crate) fn require_party_step(&self) -> Result<()> {
+        if self.workflow.acting_for.is_some() && self.workflow.party_targets().next().is_none() {
+            return Err(authored(
+                "coordinator.acting-for.unverified-source",
+                "/workflow/actingFor",
+                "workflow.actingFor is declared but no step is called as: party, so no register checks the party.",
+                "Add as: party to the BReg steps that act for the party, or remove workflow.actingFor.",
+            ));
+        }
+        Ok(())
     }
 
     /// Give a pinned package's restore refusal its operator context. The
@@ -884,21 +942,58 @@ impl Definition {
         }
         let mut operation_contracts = BTreeMap::new();
         let mut completion_contracts = BTreeMap::new();
+        let mut party_steps = BTreeMap::<_, Vec<_>>::new();
+        for (name, step) in &frozen.workflow.steps {
+            if let Step::Call { call, .. } = step {
+                if call.call_as == CallAs::Party {
+                    party_steps.entry(&call.alias).or_default().push(name);
+                }
+            }
+        }
         for (alias, operation) in &frozen.workflow.operations {
-            match crate::contracts::OperationContract::new(
+            let party_steps = party_steps.get(alias);
+            let mut compile = |call_as, refusal| match crate::contracts::OperationContract::new(
                 operation.input.clone(),
                 operation.output.clone(),
-                operation.refusal.clone(),
+                refusal,
                 operation.action.clone(),
             )
             .and_then(|contract| contract.with_response(operation.response.as_ref()))
             {
                 Ok(contract) => {
-                    operation_contracts.insert(alias.clone(), Arc::new(contract));
+                    // Only the native contract can tell us whether the Action
+                    // already uses the code that party_refusal adds.
+                    if let (
+                        CallAs::Service,
+                        Operation::InvokeBregAction,
+                        Some(action),
+                        Some(steps),
+                    ) = (call_as, operation.uses, &contract.action, party_steps)
+                    {
+                        let mandate = serde_json::json!({"refusalCode": MANDATE_NOT_HELD});
+                        if contract.check_refusal(&mandate).is_ok() {
+                            for name in steps {
+                                findings.push(authored(
+                                    "acting-for.unsupported-operation",
+                                    &format!("steps.{name}.as"),
+                                    &format!("Action {} declares the refusal code {MANDATE_NOT_HELD}. A party call uses that code for a missing mandate, so the two could not be told apart.", action.action_id),
+                                    "Rename that refusal code in the registry, or call this step as the service.",
+                                ));
+                            }
+                        }
+                    }
+                    operation_contracts.insert((alias.clone(), call_as), Arc::new(contract));
                 }
                 Err(error) => {
                     findings.push(error.at("workflow.yaml", format!("/operations/{alias}")))
                 }
+            };
+            compile(CallAs::Service, operation.refusal.clone());
+            if party_steps.is_some() {
+                compile(
+                    CallAs::Party,
+                    Some(party_refusal(operation.refusal.as_ref())),
+                );
             }
             for (name, completion) in &operation.completions {
                 match crate::contracts::CompletionContract::new(&completion.output) {
@@ -993,6 +1088,9 @@ impl Definition {
                     } => {
                         item["connection"] = serde_json::json!(call.connection);
                         item["operation"] = serde_json::json!(call.alias);
+                        if call.call_as == CallAs::Party {
+                            item["as"] = serde_json::json!(call.call_as);
+                        }
                         item["uses"] = serde_json::json!(call.operation);
                         item["product"] = serde_json::json!(call.operation.product());
                         item["mutating"] = serde_json::json!(call.operation.is_mutating());
@@ -1048,6 +1146,9 @@ impl Definition {
             "limits":crate::functions::limits(),"valueLimits":crate::functions::value_limits(),"interpreterAbi":self.frozen.interpreter_abi,"schemaAbi":self.frozen.schema_abi,"adapterAbi":self.frozen.adapter_abi,
 
             "recovery":"A run restores this exact snapshot. retry-same preserves a frozen command and cannot adopt edited mappings or repeat an uncertain hold-after-dispatch evaluation."});
+        if let Some(source) = &self.workflow.acting_for {
+            report["actingFor"] = serde_json::json!(source);
+        }
         if let Some(deadline) = &self.workflow.service_deadline {
             report["serviceDeadlineSeconds"] = serde_json::json!(deadline.seconds);
             report["onDeadline"] = serde_json::json!(deadline.next);
@@ -1073,7 +1174,7 @@ impl Definition {
             return Err(fail("definition.operation"));
         }
         self.operation_contracts
-            .get(&call.alias)
+            .get(&(call.alias.clone(), call.call_as))
             .map(Arc::as_ref)
             .ok_or_else(|| fail("definition.operation"))
     }
@@ -1353,6 +1454,15 @@ impl Definition {
 }
 
 impl Workflow {
+    pub(crate) fn party_targets(&self) -> impl Iterator<Item = &str> {
+        self.steps.values().filter_map(|step| match step {
+            Step::Call { call, .. } if call.call_as == CallAs::Party => {
+                Some(call.connection.as_str())
+            }
+            _ => None,
+        })
+    }
+
     pub fn operation(&self, call: &Call) -> &ResolvedOperation {
         &self.operations[&call.alias]
     }
@@ -1533,6 +1643,9 @@ fn semantic_revision(snapshot: &Snapshot) -> Result<String> {
     let mut semantic = serde_json::json!({"id":flow.id,"input":semantic_schema(&flow.input),"deadline":flow.deadline,"start":flow.start,
         "steps":flow.steps,"outcomes":flow.outcomes.iter().map(|(name,schema)| (name,semantic_schema(schema))).collect::<BTreeMap<_,_>>(),"operations":operations,"functions":functions,
         "adapterAbi":snapshot.adapter_abi,"interpreterAbi":snapshot.interpreter_abi,"schemaAbi":snapshot.schema_abi,"valueLimits":crate::functions::value_limits()});
+    if let Some(source) = &flow.acting_for {
+        semantic["actingFor"] = serde_json::json!(source);
+    }
     if !flow.event_triggers.is_empty() {
         semantic["eventTriggers"] =
             serde_json::to_value(&flow.event_triggers).map_err(|_| fail("definition.canonical"))?;
@@ -1971,7 +2084,23 @@ fn workflow_findings(flow: &Workflow) -> Vec<CoordinatorError> {
                     )),
                     Some(_) => {}
                 }
-                if on_declared_refusal.is_some()
+                if call.call_as == CallAs::Party {
+                    if flow.acting_for.is_none() {
+                        findings.push(authored(
+                            "acting-for.unverified-source",
+                            &format!("steps.{name}.as"),
+                            "A party call needs a verified actor and party.",
+                            "Declare workflow.actingFor with type starter or context.",
+                        ));
+                    } else if !call.operation.permits_party() {
+                        findings.push(authored(
+                            "acting-for.unsupported-operation",
+                            &format!("steps.{name}.as"),
+                            &format!("{} cannot act for a party.", call.operation.as_str()),
+                            "Use a supported BReg v1 operation for a party call.",
+                        ));
+                    }
+                } else if on_declared_refusal.is_some()
                     && (!call.operation.descriptor().declared_refusal
                         || flow
                             .operations
@@ -2163,6 +2292,107 @@ pub(crate) enum OutputRoute {
 }
 
 pub(crate) type AvailableOutputs = BTreeMap<String, OutputRoute>;
+
+fn party_refusal(native: Option<&Value>) -> Value {
+    let mandate = serde_json::json!({
+        "type":"object", "additionalProperties":false,
+        "required":["refusalCode"],
+        "properties":{"refusalCode":{"const":MANDATE_NOT_HELD}}
+    });
+    match native {
+        Some(native) => serde_json::json!({"anyOf":[native, mandate]}),
+        None => mandate,
+    }
+}
+
+fn check_mappings(flow: &Workflow) -> Vec<CoordinatorError> {
+    if flow.acting_for.is_none() {
+        return crate::mapping_check::check(flow);
+    }
+    // The mapping checker looks up refusal schemas by alias. Specialize its
+    // view only, so a service step using the same alias keeps its own contract.
+    let mut checked = flow.clone();
+    for step in checked.steps.values_mut() {
+        let Step::Call {
+            call,
+            on_declared_refusal: Some(_),
+            ..
+        } = step
+        else {
+            continue;
+        };
+        if call.call_as != CallAs::Party {
+            continue;
+        }
+        let alias = format!("{}:party", call.alias);
+        checked.operations.entry(alias.clone()).or_insert_with(|| {
+            let mut operation = flow.operation(call).clone();
+            operation.refusal = Some(party_refusal(operation.refusal.as_ref()));
+            operation
+        });
+        call.alias = alias;
+    }
+    crate::mapping_check::check(&checked)
+}
+
+fn acting_for_warnings(flow: &Workflow, document: &mut Document) {
+    if flow.acting_for.is_none() {
+        return;
+    }
+    // At a join, even one path without a party call warrants a warning.
+    // The deadline path can only be taken from a wait.
+    let mut unchecked = BTreeSet::new();
+    let mut pending = vec![flow.start.as_str()];
+    while let Some(name) = pending.pop() {
+        if !unchecked.insert(name) {
+            continue;
+        }
+        let step = &flow.steps[name];
+        match step {
+            Step::Call { call, .. } if call.call_as == CallAs::Party => continue,
+            Step::WaitUntil { .. } | Step::WaitFor { .. } => {
+                if let Some(deadline) = &flow.service_deadline {
+                    pending.push(&deadline.next);
+                }
+            }
+            _ => {}
+        }
+        pending.extend(step.targets());
+    }
+    for (name, step) in &flow.steps {
+        let Step::Call {
+            call,
+            on_declared_refusal,
+            ..
+        } = step
+        else {
+            continue;
+        };
+        let warning = if call.call_as == CallAs::Party {
+            if on_declared_refusal.is_some() {
+                continue;
+            }
+            document.diagnostic_at_value(
+                Severity::Warning,
+                "coordinator.acting-for.not-held-unrouted",
+                &format!("/workflow/steps/{name}/as"),
+                "If the actor lacks a mandate for this party, the run fails with mandate-not-held.",
+                "Add onDeclaredRefusal naming the step that handles a missing mandate.",
+            )
+        } else if call.operation.is_mutating() && unchecked.contains(name.as_str()) {
+            document.diagnostic_at_value(
+                Severity::Warning,
+                "coordinator.acting-for.effect-before-check",
+                &format!("/workflow/steps/{name}/operation"),
+                "This step can change product state before BReg checks the mandate.",
+                "Place a BReg read with as: party before this step on every route to it.",
+            )
+        } else {
+            continue;
+        };
+        document.push_warning(warning);
+    }
+}
 
 fn reachable_steps(flow: &Workflow) -> BTreeSet<&str> {
     let mut reachable = reachable_from(flow, &flow.start);
@@ -2682,4 +2912,333 @@ pub(crate) fn authored(
     CoordinatorError::new(code, message)
         .at("workflow.yaml", field)
         .suggest(action)
+}
+
+#[cfg(test)]
+mod acting_for_tests {
+    use super::*;
+    use serde_json::json;
+
+    fn read_workflow(uses: &str) -> Definition {
+        let root = tempfile::tempdir().unwrap();
+        let project = json!({
+            "apiVersion": crate::authoring::API_VERSION, "kind": crate::authoring::KIND,
+            "project": {"id":"party-read","version":"1"},
+            "operations": {"read":{"uses":uses,"connection":"records"}},
+            "workflow": {
+                "actingFor":{"type":"context"},
+                "input":true, "deadlineSeconds":300, "start":"routed",
+                "steps":{
+                    "routed":{"type":"call","operation":"read","as":"party","input":{"type":"input"},
+                        "next":"unrouted","onDeclaredRefusal":"refused"},
+                    "unrouted":{"type":"call","operation":"read","as":"party","input":{"type":"input"},
+                        "next":"service"},
+                    "service":{"type":"call","operation":"read","input":{"type":"input"},"next":"done"},
+                    "refused":{"type":"finish","outcome":"refused",
+                        "output":{"type":"step","step":"routed","path":"/refusalCode"}},
+                    "done":{"type":"finish","outcome":"done"}
+                },
+                "outcomes":{"done":{"type":"null"},"refused":{"type":"string"}}
+            }
+        });
+        std::fs::write(root.path().join("workflow.yaml"), project.to_string()).unwrap();
+        Definition::load(root.path()).unwrap()
+    }
+
+    fn read_contract<'a>(
+        definition: &'a Definition,
+        step: &str,
+    ) -> &'a crate::contracts::OperationContract {
+        let Step::Call { call, .. } = &definition.workflow.steps[step] else {
+            panic!("expected a call at {step}")
+        };
+        definition.operation_contract(call).unwrap()
+    }
+
+    const COLLIDING_CODES: &[&str] = &["invalid-reason", "mandate-not-held"];
+
+    fn action_workflow(call_as: CallAs, codes: &[&str]) -> Result<Definition> {
+        let root = tempfile::tempdir().unwrap();
+        let mut export: Value = serde_json::from_str(include_str!(
+            "../../../products/coordinator/examples/governed-action-follow-up/generated/applications.contract.json"
+        ))
+        .unwrap();
+        export["actions"][0]["declaredRefusal"]["properties"]["refusalCode"]["enum"] = json!(codes);
+        std::fs::write(root.path().join("applications.json"), export.to_string()).unwrap();
+        let mut project = json!({
+            "apiVersion": crate::authoring::API_VERSION, "kind": crate::authoring::KIND,
+            "project":{"id":"party-action","version":"1"},
+            "contracts":{"applications":{"type":"breg","source":"applications.json"}},
+            "operations":{"invoke":{"uses":"breg.invoke-action/v1","connection":"applications",
+                "action":{"contract":"applications","id":"request-information"}}},
+            "workflow":{
+                "input":{"operationInput":"invoke"}, "deadlineSeconds":300, "start":"ask",
+                "steps":{
+                    "ask":{"type":"call","operation":"invoke","as":call_as,"input":{"type":"input"},
+                        "next":"done","onDeclaredRefusal":"refused"},
+                    "refused":{"type":"finish","outcome":"refused","output":{"type":"step","step":"ask"}},
+                    "done":{"type":"finish","outcome":"done"}
+                },
+                "outcomes":{"done":{"type":"null"},"refused":{"type":"object"}}
+            }
+        });
+        if call_as == CallAs::Party {
+            project["workflow"]["actingFor"] = json!({"type":"context"});
+        }
+        std::fs::write(root.path().join("workflow.yaml"), project.to_string()).unwrap();
+        Definition::load(root.path())
+    }
+
+    #[test]
+    fn party_invoke_of_an_action_that_declares_mandate_not_held_is_refused_at_check() {
+        let Err(error) = action_workflow(CallAs::Party, COLLIDING_CODES) else {
+            panic!("a native refusal would be indistinguishable from a missing mandate")
+        };
+        let [finding] = error.diagnostics.as_ref() else {
+            panic!("expected one collision diagnostic: {error}")
+        };
+        assert_eq!(finding.severity, Severity::Error);
+        assert_eq!(finding.code, "coordinator.acting-for.unsupported-operation");
+        assert_eq!(finding.path, "/workflow/steps/ask/as");
+        assert_eq!(
+            finding.message,
+            "Action request-information declares the refusal code mandate-not-held. A party call uses that code for a missing mandate, so the two could not be told apart."
+        );
+        assert_eq!(
+            finding.suggested_action,
+            "Rename that refusal code in the registry, or call this step as the service."
+        );
+    }
+
+    #[test]
+    fn service_invoke_of_the_same_action_checks_and_routes_its_own_refusal() {
+        let definition = action_workflow(CallAs::Service, COLLIDING_CODES).unwrap();
+        let scenario = serde_json::from_value(json!({
+            "name":"native-refusal", "admittedAt":"2026-10-10T09:00:00Z",
+            "input":{"input":{"applicationId":"00000000-0000-4000-8000-000000000001",
+                "reason":"Please provide proof of address"}},
+            "replies":{"ask":[{"declaredRefusal":"mandate-not-held"}]},
+            "expect":{"path":["ask","refused"],"state":"completed","outcome":"refused",
+                "output":{"refusalCode":"mandate-not-held"}}
+        }))
+        .unwrap();
+        crate::scenarios::run(&definition, &scenario).unwrap();
+    }
+
+    #[test]
+    fn party_invoke_of_an_action_with_other_refusal_codes_still_checks() {
+        let definition = action_workflow(CallAs::Party, &["invalid-reason"]).unwrap();
+        let contract = read_contract(&definition, "ask");
+        for code in ["invalid-reason", "mandate-not-held"] {
+            assert_eq!(contract.check_refusal(&json!({"refusalCode":code})), Ok(()));
+        }
+    }
+
+    #[test]
+    fn only_party_reads_accept_mandate_not_held_with_or_without_a_route() {
+        let definition = read_workflow("breg.read-record/v1");
+        let mandate = json!({"refusalCode":"mandate-not-held"});
+        assert!(read_contract(&definition, "service")
+            .check_refusal(&mandate)
+            .is_err());
+        for step in ["routed", "unrouted"] {
+            let contract = read_contract(&definition, step);
+            assert_eq!(contract.check_refusal(&mandate), Ok(()), "{step}");
+            assert!(contract
+                .check_refusal(&json!({"refusalCode":"unresolved"}))
+                .is_err());
+            assert!(contract
+                .check_refusal(&json!({"refusalCode":"mandate-not-held","detail":"extra"}))
+                .is_err());
+        }
+    }
+
+    #[test]
+    fn party_and_service_lookups_keep_their_unresolved_refusal() {
+        let definition = read_workflow("breg.lookup-record/v1");
+        let service = read_contract(&definition, "service");
+        let party = read_contract(&definition, "routed");
+        let unresolved = json!({"refusalCode":"unresolved"});
+        let mandate = json!({"refusalCode":"mandate-not-held"});
+        assert_eq!(service.check_refusal(&unresolved), Ok(()));
+        assert_eq!(party.check_refusal(&unresolved), Ok(()));
+        assert!(service.check_refusal(&mandate).is_err());
+        assert_eq!(party.check_refusal(&mandate), Ok(()));
+    }
+
+    #[test]
+    fn snapshot_restore_refuses_acting_for_without_a_party_step_before_execution() {
+        let mut frozen = action_workflow(CallAs::Service, &["invalid-reason"])
+            .unwrap()
+            .frozen;
+        for source in [
+            ActingFor::Starter {
+                party: PartyInput {
+                    input: "/input/applicationId".into(),
+                },
+            },
+            ActingFor::Context {},
+        ] {
+            frozen.workflow.acting_for = Some(source);
+            let snapshot = String::from_utf8(snapshot_bytes(&frozen).unwrap()).unwrap();
+            let Err(error) = Definition::from_snapshot(&snapshot) else {
+                panic!("a workflow without a party step must refuse restore")
+            };
+            assert_eq!(
+                error.report().diagnostics()[0].code,
+                "coordinator.acting-for.unverified-source"
+            );
+        }
+    }
+
+    #[test]
+    fn party_refusal_mapping_is_local_to_the_step_and_changes_the_revision() {
+        let root = tempfile::tempdir().unwrap();
+        let mut project = json!({
+            "apiVersion": crate::authoring::API_VERSION, "kind": "CoordinatorProject",
+            "project": {"id":"check-party","version":"1"},
+            "operations": {"read":{"uses":"breg.read-record/v1","connection":"records"}},
+            "workflow": {
+                "input":true, "deadlineSeconds":300, "start":"read",
+                "steps":{
+                    "read":{"type":"call","operation":"read","input":{"type":"input"},"next":"done"},
+                    "done":{"type":"finish","outcome":"done"}
+                },
+                "outcomes":{"done":{"type":"null"}}
+            }
+        });
+        let load = |project: &Value| {
+            std::fs::write(root.path().join("workflow.yaml"), project.to_string()).unwrap();
+            Definition::load(root.path())
+        };
+        let original = load(&project).unwrap();
+        project["workflow"]["steps"]["read"]["as"] = json!("service");
+        let explicit = load(&project).unwrap();
+        assert_eq!(original.digest, explicit.digest);
+        assert!(!explicit.snapshot().unwrap().contains("\"as\""));
+        // Isolate the source's contribution to the revision without loading
+        // a workflow that declares a party but never calls as one.
+        let mut service = explicit.frozen;
+        service.workflow.acting_for = Some(ActingFor::Context {});
+        let service_digest = semantic_revision(&service).unwrap();
+        assert_ne!(original.digest, service_digest);
+        project["workflow"]["actingFor"] = json!({"type":"context"});
+        project["workflow"]["steps"]["read"]["as"] = json!("party");
+        let party = load(&project).unwrap();
+        assert_ne!(service_digest, party.digest);
+        let snapshot = party.snapshot().unwrap();
+        let restored = Definition::from_snapshot(&snapshot).unwrap();
+        assert_eq!(restored.digest, party.digest);
+        assert_eq!(restored.workflow.acting_for, Some(ActingFor::Context {}));
+        let Step::Call { call, .. } = &restored.workflow.steps["read"] else {
+            panic!("expected a read call")
+        };
+        assert_eq!(call.call_as, CallAs::Party);
+        let mandate = json!({"refusalCode":"mandate-not-held"});
+        let contract = restored.operation_contract(call).unwrap();
+        assert_eq!(contract.check_refusal(&mandate), Ok(()));
+        assert!(read_contract(&original, "read")
+            .check_refusal(&mandate)
+            .is_err());
+        let steps = &mut project["workflow"]["steps"];
+        steps["read"]["onDeclaredRefusal"] = json!("refused");
+        steps["refused"] = json!({"type":"finish","outcome":"refused",
+            "output":{"type":"step","step":"read","path":"/refusalCode"}});
+        project["workflow"]["outcomes"]["refused"] = json!({"type":"string"});
+        load(&project).unwrap();
+        project["workflow"]["steps"]["refused"]["output"]["path"] = json!("/detail");
+        let Err(error) = load(&project) else {
+            panic!("a refusal has no detail member")
+        };
+        assert_eq!(error.code, "coordinator.mapping.path");
+        project["workflow"]
+            .as_object_mut()
+            .unwrap()
+            .remove("actingFor")
+            .unwrap();
+        project["workflow"]["steps"]["read"]["as"] = json!("service");
+        let Err(error) = load(&project) else {
+            panic!("a service read cannot route a mandate refusal")
+        };
+        assert_eq!(error.code, "coordinator.definition.operation");
+    }
+
+    #[test]
+    fn acting_for_compiled_tag_uses_type_and_rejects_source() {
+        let starter = ActingFor::Starter {
+            party: PartyInput {
+                input: "/company".into(),
+            },
+        };
+        let starter_json = serde_json::to_value(&starter).unwrap();
+        assert_eq!(
+            starter_json,
+            json!({"type":"starter","party":{"input":"/company"}})
+        );
+        assert_eq!(
+            serde_json::from_value::<ActingFor>(starter_json).unwrap(),
+            starter
+        );
+
+        let context = ActingFor::Context {};
+        let context_json = serde_json::to_value(&context).unwrap();
+        assert_eq!(context_json, json!({"type":"context"}));
+        assert_eq!(
+            serde_json::from_value::<ActingFor>(context_json).unwrap(),
+            context
+        );
+
+        for rejected in [
+            json!({"source":"starter","party":{"input":"/company"}}),
+            json!({"source":"context"}),
+            json!({"type":"starter","source":"starter","party":{"input":"/company"}}),
+            json!({"type":"context","source":"context"}),
+        ] {
+            assert!(
+                serde_json::from_value::<ActingFor>(rejected.clone()).is_err(),
+                "compiled actingFor must reject previous source tag: {rejected}"
+            );
+        }
+
+        let definition = read_workflow("breg.read-record/v1");
+        let explain = definition.explain().unwrap();
+        assert_eq!(explain["actingFor"], json!({"type":"context"}));
+        let mut snapshot: Value = serde_json::from_str(&definition.snapshot().unwrap()).unwrap();
+        assert_eq!(snapshot["workflow"]["actingFor"], json!({"type":"context"}));
+        snapshot["workflow"]["actingFor"] = json!({"source":"context"});
+        let Err(error) = Definition::from_snapshot(&snapshot.to_string()) else {
+            panic!("snapshot restore must reject previous source tag")
+        };
+        assert_eq!(error.code, "definition.snapshot");
+    }
+
+    #[cfg(feature = "schema")]
+    #[test]
+    fn project_schema_tags_acting_for_by_type_without_source() {
+        let schema: Value =
+            serde_json::from_str(&crate::authoring::project_schema().unwrap()).unwrap();
+        let variants = schema
+            .pointer("/$defs/AuthoredActingFor/oneOf")
+            .and_then(Value::as_array)
+            .expect("AuthoredActingFor oneOf variants");
+        assert_eq!(variants.len(), 2);
+        let mut tags = Vec::new();
+        for variant in variants {
+            let properties = variant["properties"].as_object().unwrap();
+            assert!(
+                !properties.contains_key("source"),
+                "AuthoredActingFor variant must not declare source: {variant}"
+            );
+            let tag = properties
+                .get("type")
+                .expect("AuthoredActingFor variant must declare type");
+            assert!(tag["description"].as_str().is_some());
+            assert_eq!(tag["description"], variant["description"]);
+            tags.push(tag["const"].as_str().unwrap().to_owned());
+            let required = variant["required"].as_array().unwrap();
+            assert!(required.iter().any(|item| item == "type"));
+            assert!(!required.iter().any(|item| item == "source"));
+        }
+        assert_eq!(tags, ["starter", "context"]);
+    }
 }

@@ -634,10 +634,11 @@ fn functions_standalone_runtime() -> String {
         )
         .replace(
             "pages:\n",
-            "functions:\n  declarationDigest: sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd\n  entries:\n    renew:\n      prefix: /api/functions/renew\n      \
+            "functions:\n  serviceId: permits\n  declarationDigest: sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd\n  entries:\n    renew:\n      prefix: /api/functions/renew\n      \
              asCaller: [{product: permits, module: breg}]\n      \
              callers: {page: {signIns: [citizen]}}\npages:\n",
         )
+        + support::CALL_CONTEXT_BLOCK
 }
 
 /// [`functions_standalone_runtime`] with the internal door and the function
@@ -916,15 +917,20 @@ fn envoy_validates_the_generated_standalone_configuration_with_a_function() {
 #[test]
 #[ignore = "requires Docker and the pinned Envoy image"]
 fn envoy_validates_the_generated_standalone_configuration_with_a_public_function() {
-    let runtime = functions_unix_standalone_runtime()
+    let base = functions_unix_standalone_runtime();
+    let runtime = base
         .replace(
-            "functions:\n  declarationDigest:",
+            "functions:\n  serviceId: permits\n  declarationDigest:",
             "functions:\n  serviceId: permits\n  serviceIdentities:\n    - role: lookup\n      clientId: permits-functions-lookup\n      signingKeyRef: secret:file/lookup-key\n  declarationDigest:",
         )
         .replace(
             "pages:\n",
             "    find:\n      prefix: /api/functions/find\n      callers: {public: {}}\n      asService:\n        role: lookup\n        products: [{product: permits, module: breg}]\npages:\n  - prefix: /find/\n    public: true\n    upstream: {cluster: pages}\n",
         );
+    assert!(
+        runtime.contains("serviceIdentities:") && runtime.contains("prefix: /api/functions/find"),
+        "public function fixture edits must apply"
+    );
     validate_functions_standalone(&runtime);
 }
 
@@ -1760,13 +1766,18 @@ async fn envoy_puts_the_checks_call_id_on_every_answer_to_a_function_call() {
         )
         .replace("passCheckPort: 8124,", "passCheckPort: 8124, machineCheckPort: 8123,")
         .replace(
-            "functions:\n  declarationDigest:",
+            "functions:\n  serviceId: permits\n  declarationDigest:",
             "functions:\n  serviceId: permits\n  machineAudience: urn:registry:service:permits:functions\n  declarationDigest:",
         )
         .replace(
             "callers: {page: {signIns: [citizen]}}",
             "callers: {page: {signIns: [citizen]}, machine: [{clientId: permits-functions-caller}]}",
         );
+    assert!(
+        runtime.contains("machineAudience:")
+            && runtime.contains("machine: [{clientId: permits-functions-caller}]"),
+        "machine caller fixture edits must apply"
+    );
     let (config, mut document) = functions_standalone_from(root.path(), &runtime);
     let listeners = document
         .pointer_mut("/static_resources/listeners")
@@ -3092,26 +3103,33 @@ async fn pinned_envoy_enforces_public_audit_and_access_log_policy_beside_signed_
         source_reads: true,
         service_identity: true,
         edit: Box::new(move |text| {
-            text.replace(
-                "unix:/run/registry/doors/functions.sock",
-                "unix:/tmp/public-audit-functions.sock",
-            )
-            .replace(
-                "unix:/run/registry/doors/review.sock",
-                "unix:/tmp/public-audit-review.sock",
-            )
-            .replace(
-                "unix:/run/registry/functions/host.sock",
-                &function_address.to_string(),
-            )
-            .replace(
-                "functions:\n",
-                "functions:\n  serviceId: permits\n  serviceIdentities:\n    - {role: lookup, clientId: permits-functions-lookup, signingKeyRef: secret:file/lookup-key}\n",
-            )
-            .replace(
-                "pages:\n",
-                "    find:\n      prefix: /api/functions/find\n      callers: {public: {}}\n      asService:\n        role: lookup\n        products: [{product: permits, module: breg}]\npages:\n  - prefix: /find/\n    public: true\n    upstream: {cluster: pages}\n",
-            )
+            let edited = text
+                .replace(
+                    "unix:/run/registry/doors/functions.sock",
+                    "unix:/tmp/public-audit-functions.sock",
+                )
+                .replace(
+                    "unix:/run/registry/doors/review.sock",
+                    "unix:/tmp/public-audit-review.sock",
+                )
+                .replace(
+                    "unix:/run/registry/functions/host.sock",
+                    &function_address.to_string(),
+                )
+                .replace(
+                    "functions:\n  serviceId: permits\n",
+                    "functions:\n  serviceId: permits\n  serviceIdentities:\n    - {role: lookup, clientId: permits-functions-lookup, signingKeyRef: secret:file/lookup-key}\n",
+                )
+                .replace(
+                    "pages:\n",
+                    "    find:\n      prefix: /api/functions/find\n      callers: {public: {}}\n      asService:\n        role: lookup\n        products: [{product: permits, module: breg}]\npages:\n  - prefix: /find/\n    public: true\n    upstream: {cluster: pages}\n",
+                );
+            assert!(
+                edited.contains("serviceIdentities:")
+                    && edited.contains("prefix: /api/functions/find"),
+                "public audit fixture edits must apply"
+            );
+            edited
         }),
         ..Options::default()
     })
@@ -4142,4 +4160,519 @@ fn verifying_an_assembled_file_needs_the_runtime_file() {
         .expect("run the binary");
     assert_eq!(output.status.code(), Some(2));
     assert!(String::from_utf8_lossy(&output.stderr).contains("--runtime-config is required"));
+}
+
+fn write_owner_only_secret(directory: &std::path::Path, name: &str, contents: &str) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let path = directory.join(name);
+    std::fs::write(&path, contents).expect("write synthetic secret fixture");
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))
+        .expect("owner-only synthetic secret permissions");
+    path
+}
+
+fn private_jwk_json(key: &registry_platform_crypto::PrivateJwk) -> serde_json::Value {
+    let mut doc = serde_json::to_value(key.public()).expect("public key JSON");
+    doc["d"] = json!(key.d.as_deref().expect("synthetic private scalar"));
+    doc
+}
+
+fn call_context_fixture_root() -> (tempfile::TempDir, PathBuf, PathBuf, PathBuf) {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let dir = tempfile::tempdir().expect("fixture directory");
+    let root = dir.path().canonicalize().expect("canonical fixture root");
+    let secrets = root.join("secrets");
+    std::fs::create_dir(&secrets).expect("secrets directory");
+    std::fs::set_permissions(&secrets, std::fs::Permissions::from_mode(0o700))
+        .expect("owner-only secrets directory");
+    let audit_path = root.join("audit-must-not-be-created").join("audit.jsonl");
+    (dir, root, secrets, audit_path)
+}
+
+fn call_context_runtime_text(
+    base: &str,
+    secrets: &std::path::Path,
+    audit_path: &std::path::Path,
+) -> String {
+    base.replacen(
+        "root: /run/secrets",
+        &format!("root: {}", secrets.display()),
+        1,
+    )
+    .replacen(
+        "path: /var/lib/session/audit.jsonl",
+        &format!("path: {}", audit_path.display()),
+        1,
+    )
+}
+
+fn gateway_fixture_ip() -> std::net::Ipv4Addr {
+    let bind = GATEWAY_FIXTURE
+        .lines()
+        .find_map(|line| line.strip_prefix("  bind: "))
+        .expect("gateway listener");
+    *bind
+        .parse::<std::net::SocketAddrV4>()
+        .expect("IPv4 listener")
+        .ip()
+}
+
+#[tokio::test]
+async fn call_context_public_jwks_prints_only_verified_public_set_without_unrelated_secrets_or_side_effects(
+) {
+    use registry_platform_crypto::{
+        generate_private_jwk, GeneratedKeyAlgorithm, PRIVATE_JWK_MEMBERS,
+    };
+    use registry_platform_oidc::call_context::{
+        ActingForContext, CallContextCall, CallContextKeySet, CallContextPerson, CallContextSigner,
+        CallContextSigningInput, CallContextVerifier,
+    };
+    use registry_platform_oidc::public_jwks_document;
+
+    let (_dir, root, secrets, audit_path) = call_context_fixture_root();
+    let context_key =
+        generate_private_jwk(GeneratedKeyAlgorithm::Es256).expect("synthetic call-context key");
+    let context_doc = private_jwk_json(&context_key);
+    let context_d = context_key.d.as_deref().expect("synthetic private scalar");
+
+    // A second, distinct signer key configured on an unrelated service identity.
+    // Its file is absent on the first pass (proving unrelated signer keys are
+    // never resolved) and present on the second pass (proving other signers'
+    // material never enters stdout or stderr).
+    let service_key =
+        generate_private_jwk(GeneratedKeyAlgorithm::Es256).expect("synthetic service key");
+    let service_kid = service_key.kid.as_deref().expect("service key kid");
+    let service_x = service_key.x.as_deref().expect("service key x");
+
+    write_owner_only_secret(&secrets, "call-context-key", &context_doc.to_string());
+
+    // Omit citizen-secret and staff-secret files and leave SESSION_AUDIT_KEY
+    // unset so any attempt to resolve unrelated secrets fails immediately.
+    let [a, b, c, _] = gateway_fixture_ip().octets();
+    let door = std::net::Ipv4Addr::new(a, b, c, 9);
+    let host = std::net::Ipv4Addr::new(a, b, c, 8);
+    let loopback = std::net::Ipv4Addr::LOCALHOST;
+    let runtime_text = call_context_runtime_text(
+        &format!(
+            "{}passCheckListener: {loopback}:8124\nfunctions:\n  serviceId: permits\n  declarationDigest: sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd\n  serviceIdentities:\n    - role: lookup\n      clientId: permits-functions-lookup\n      signingKeyRef: secret:file/service-key\n  entries:\n    renew:\n      prefix: /api/functions/renew\n      asCaller: [{{product: permits, module: registry}}]\n      asService:\n        role: lookup\n        products: [{{product: permits, module: registry}}]\n      callers:\n        page:\n          signIns: [citizen]\n{}",
+            GATEWAY_FIXTURE
+                .replace(
+                    "checkPort: 8121\n",
+                    &format!("checkPort: 8121\n    passCheckPort: 8124\n  internalDoors:\n    functions: {door}:8130\n  functionHost:\n    address: {host}:8300\n"),
+                ),
+            support::CALL_CONTEXT_BLOCK
+        ),
+        &secrets,
+        &audit_path,
+    );
+    let runtime = root.join("runtime.yaml");
+    std::fs::write(&runtime, &runtime_text).expect("write runtime");
+
+    let (code, stdout, stderr) = run_command(
+        runtime_command(&runtime)
+            .env_remove("SESSION_AUDIT_KEY")
+            .env("REGISTRY_SESSION_LOG", "info")
+            .args(["call-context", "public-jwks"]),
+    );
+    assert_eq!(code, 0, "expected exit 0; stderr: {stderr}");
+    assert!(stderr.is_empty(), "expected empty stderr, got: {stderr}");
+    assert!(
+        stdout.ends_with('\n'),
+        "expected trailing newline on stdout"
+    );
+
+    // Public-only JWKS validation through both shared platform validators.
+    let parsed = public_jwks_document(stdout.as_bytes()).expect("strict public JWKS");
+    let keys = parsed["keys"].as_array().expect("keys array");
+    assert_eq!(
+        keys.len(),
+        1,
+        "must contain only the configured call-context key"
+    );
+    let expected_public = serde_json::to_value(context_key.public()).expect("expected public JWK");
+    assert_eq!(keys[0], expected_public);
+    let key_object = keys[0].as_object().expect("key object");
+    for private_member in PRIVATE_JWK_MEMBERS {
+        assert!(
+            !key_object.contains_key(private_member),
+            "stdout JWKS leaked private member {private_member}"
+        );
+    }
+    assert!(
+        !stdout.contains(context_d),
+        "stdout leaked private scalar value"
+    );
+    assert!(
+        !audit_path.parent().expect("audit dir").exists(),
+        "command must not create audit directory or file"
+    );
+
+    // Cryptographic verification against a token signed with the configured private key.
+    let key_set = CallContextKeySet::from_jwks_bytes(stdout.as_bytes())
+        .expect("CallContextKeySet accepts emitted JWKS");
+    assert_eq!(key_set.len(), 1);
+    let trust_domain = "https://app.example";
+    let signer = CallContextSigner::from_private_jwk(trust_domain, context_key)
+        .expect("signer from synthetic pair");
+    let verifier = CallContextVerifier::from_jwks_bytes(trust_domain, stdout.as_bytes())
+        .expect("verifier from emitted JWKS");
+    let synthetic_bearer = format!("synthetic-bearer-{}", support::random(16));
+    let synthetic_input = CallContextSigningInput {
+        call_id: "0123456789abcdef0123456789abcdef".to_owned(),
+        audience: PERSON_AUDIENCE.to_owned(),
+        call: CallContextCall::DirectPageParty {
+            person: CallContextPerson {
+                sign_in_issuer: "https://id.example".to_owned(),
+                subject: "synthetic-person-subject".to_owned(),
+                sign_in: "citizen".to_owned(),
+            },
+            acting_for: ActingForContext {
+                register: PERSON_AUDIENCE.to_owned(),
+                party: "11111111-1111-4111-8111-111111111111".to_owned(),
+            },
+        },
+    };
+    let signed = signer
+        .sign_at(
+            &synthetic_input,
+            &synthetic_bearer,
+            1_700_000_000,
+            1_700_000_060,
+        )
+        .await
+        .expect("sign synthetic call context");
+    assert_eq!(signed.key_id(), signer.key_id());
+    let token = signed.into_token();
+    let verified = verifier
+        .verify_token_at(&token, PERSON_AUDIENCE, &synthetic_bearer, 1_700_000_010)
+        .expect("emitted JWKS verifies signature from configured private key");
+    assert_eq!(verified.call_id, synthetic_input.call_id);
+    assert_eq!(verified.trust_domain, trust_domain);
+    assert_eq!(verified.audience, PERSON_AUDIENCE);
+
+    // Second pass with unrelated secrets and another signer key present on disk
+    // and in env: output is byte-identical and includes no unrelated material.
+    let env_canary = format!("env-canary-{}", support::random(16));
+    let file_canary = format!("file-canary-{}", support::random(16));
+    write_owner_only_secret(&secrets, "citizen-secret", &file_canary);
+    write_owner_only_secret(
+        &secrets,
+        "service-key",
+        &private_jwk_json(&service_key).to_string(),
+    );
+    let (code2, stdout2, stderr2) = run_command(
+        runtime_command(&runtime)
+            .env("SESSION_AUDIT_KEY", &env_canary)
+            .args(["call-context", "public-jwks"]),
+    );
+    assert_eq!(
+        code2, 0,
+        "expected exit 0 on second pass; stderr: {stderr2}"
+    );
+    assert!(stderr2.is_empty(), "expected empty stderr on second pass");
+    assert_eq!(stdout2, stdout, "public JWKS output must be deterministic");
+    for text in [&stdout2, &stderr2] {
+        for forbidden in [
+            service_kid,
+            service_x,
+            env_canary.as_str(),
+            file_canary.as_str(),
+        ] {
+            assert!(
+                !text.contains(forbidden),
+                "command output must not contain unrelated signer or secret material"
+            );
+        }
+    }
+}
+
+#[test]
+fn call_context_public_jwks_refuses_missing_or_invalid_config_with_empty_stdout() {
+    use registry_platform_crypto::{generate_private_jwk, GeneratedKeyAlgorithm};
+    use registry_platform_oidc::call_context::CallContextKeySet;
+
+    let (_dir, root, secrets, audit_path) = call_context_fixture_root();
+    let key = generate_private_jwk(GeneratedKeyAlgorithm::Es256).expect("synthetic key");
+    write_owner_only_secret(
+        &secrets,
+        "call-context-key",
+        &private_jwk_json(&key).to_string(),
+    );
+
+    // 1. Missing --runtime-config -> exit 2, empty stdout.
+    let (code, stdout, stderr) = run_command(
+        Command::new(env!("CARGO_BIN_EXE_registry-session"))
+            .env_remove("REGISTRY_STACK_POSTURE")
+            .args(["call-context", "public-jwks"]),
+    );
+    assert_eq!(code, 2);
+    assert!(stdout.is_empty(), "stdout must be empty on usage error");
+    assert!(stderr.contains("--runtime-config is required"), "{stderr}");
+
+    // 2. Missing leaf subcommand -> exit 2, empty stdout.
+    let runtime = root.join("runtime.yaml");
+    let (code, stdout, _stderr) = run_command(runtime_command(&runtime).arg("call-context"));
+    assert_eq!(code, 2);
+    assert!(
+        stdout.is_empty(),
+        "stdout must be empty when subcommand is missing"
+    );
+
+    // 3. Unreadable / missing runtime file -> exit 1, empty stdout.
+    let missing_runtime = root.join("does-not-exist.yaml");
+    let (code, stdout, stderr) =
+        run_command(runtime_command(&missing_runtime).args(["call-context", "public-jwks"]));
+    assert_eq!(code, 1);
+    assert!(
+        stdout.is_empty(),
+        "stdout must be empty for missing runtime file"
+    );
+    assert!(!stderr.is_empty());
+
+    // 4. Invalid runtime YAML -> exit 1, empty stdout.
+    let broken = root.join("broken.yaml");
+    std::fs::write(
+        &broken,
+        "apiVersion: nope\nkind: PlatformSessionRuntimeConfig\n",
+    )
+    .expect("write broken runtime");
+    let (code, stdout, stderr) =
+        run_command(runtime_command(&broken).args(["call-context", "public-jwks"]));
+    assert_eq!(code, 1);
+    assert!(
+        stdout.is_empty(),
+        "stdout must be empty on invalid runtime config"
+    );
+    assert!(stderr.contains("refused"), "{stderr}");
+
+    // 5. Valid runtime file without callContext block -> exit 1, empty stdout.
+    let without_call_context = call_context_runtime_text(GATEWAY_FIXTURE, &secrets, &audit_path);
+    std::fs::write(&runtime, &without_call_context).expect("write runtime without callContext");
+    let (code, stdout, stderr) =
+        run_command(runtime_command(&runtime).args(["call-context", "public-jwks"]));
+    assert_eq!(code, 1);
+    assert!(
+        stdout.is_empty(),
+        "stdout must be empty when callContext is absent"
+    );
+    assert!(stderr.contains("callContext.signingKeyRef"), "{stderr}");
+
+    // 6. Non-file callContext.signingKeyRef -> exit 1, empty stdout.
+    let env_ref_runtime = format!(
+        "{without_call_context}callContext:\n  signingKeyRef: secret:env/CALL_CONTEXT_KEY\n"
+    );
+    std::fs::write(&runtime, &env_ref_runtime).expect("write env-ref runtime");
+    let (code, stdout, stderr) =
+        run_command(runtime_command(&runtime).args(["call-context", "public-jwks"]));
+    assert_eq!(code, 1);
+    assert!(
+        stdout.is_empty(),
+        "stdout must be empty for non-file signingKeyRef"
+    );
+    assert!(
+        stderr.contains("platform.session-runtime.call-context-key-file-required"),
+        "{stderr}"
+    );
+
+    // 7. Reused signing key reference string -> exit 1, empty stdout.
+    let reused_runtime = format!(
+        "{}callContext:\n  signingKeyRef: secret:file/shared-key\n",
+        without_call_context.replace(
+            "    clientSecretRef: secret:file/citizen-secret\n",
+            "    clientSigningKeyRef: secret:file/shared-key\n    identityProvider:\n      id: https://external.example\n      authorization: https://external.example/authorize\n      token: https://external.example/token\n      jwks: https://external.example/jwks\n    productTokens:\n      clientId: citizen-exchange\n      signingKeyRef: secret:file/exchange-key\n      scopes: []\n",
+        )
+    );
+    std::fs::write(&runtime, &reused_runtime).expect("write reused-ref runtime");
+    let (code, stdout, stderr) =
+        run_command(runtime_command(&runtime).args(["call-context", "public-jwks"]));
+    assert_eq!(code, 1);
+    assert!(
+        stdout.is_empty(),
+        "stdout must be empty on reused key reference"
+    );
+    assert!(
+        stderr.contains("platform.session-runtime.reused-sign-in-key-reference"),
+        "{stderr}"
+    );
+
+    // 8. Posture enforcement: development-loopback refused in production,
+    // conflict exits 2, accepted in development posture with clean JWKS stdout.
+    let loopback = std::net::Ipv4Addr::LOCALHOST;
+    let dev_runtime = format!(
+        "{}{}",
+        without_call_context
+            .replace(&gateway_fixture_ip().to_string(), &loopback.to_string())
+            .replace("operator-controlled-upstream", "development-loopback")
+            .replace("https://app.example", &format!("http://{loopback}:8120")),
+        support::CALL_CONTEXT_BLOCK
+    );
+    std::fs::write(&runtime, &dev_runtime).expect("write dev runtime");
+    let (code, stdout, stderr) =
+        run_command(runtime_command(&runtime).args(["call-context", "public-jwks"]));
+    assert_eq!(code, 1);
+    assert!(stdout.is_empty(), "stdout must be empty on posture refusal");
+    assert!(
+        stderr.contains("platform.posture.session-development-loopback"),
+        "{stderr}"
+    );
+
+    let (code, stdout, stderr) = run_command(
+        runtime_command(&runtime)
+            .env("REGISTRY_STACK_POSTURE", "production")
+            .args(["--posture", "development", "call-context", "public-jwks"]),
+    );
+    assert_eq!(code, 2);
+    assert!(
+        stdout.is_empty(),
+        "stdout must be empty on posture conflict"
+    );
+    assert!(stderr.contains("platform.posture.conflict"), "{stderr}");
+
+    let (code, stdout, stderr) = run_command(runtime_command(&runtime).args([
+        "--posture",
+        "development",
+        "call-context",
+        "public-jwks",
+    ]));
+    assert_eq!(
+        code, 0,
+        "development posture should succeed; stderr: {stderr}"
+    );
+    assert!(
+        stderr.contains("platform.posture.session-development-loopback"),
+        "development posture warning must go to stderr, got: {stderr}"
+    );
+    assert!(
+        !stdout.contains("platform.posture"),
+        "posture warning must never appear on stdout"
+    );
+    CallContextKeySet::from_jwks_bytes(stdout.as_bytes())
+        .expect("development posture stdout must be valid public JWKS only");
+}
+
+#[test]
+fn call_context_public_jwks_refuses_unusable_key_with_empty_stdout_and_value_free_diagnostics() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    use registry_platform_crypto::{generate_private_jwk, GeneratedKeyAlgorithm};
+
+    let (_dir, root, secrets, audit_path) = call_context_fixture_root();
+    let runtime_text = format!(
+        "{}{}",
+        call_context_runtime_text(GATEWAY_FIXTURE, &secrets, &audit_path),
+        support::CALL_CONTEXT_BLOCK
+    );
+    let runtime = root.join("runtime.yaml");
+    std::fs::write(&runtime, &runtime_text).expect("write runtime");
+
+    // 1. Missing key file.
+    let (code, stdout, stderr) =
+        run_command(runtime_command(&runtime).args(["call-context", "public-jwks"]));
+    assert_eq!(code, 1);
+    assert!(
+        stdout.is_empty(),
+        "stdout must be empty for missing key file"
+    );
+    assert!(stderr.contains("callContext.signingKeyRef"), "{stderr}");
+
+    // 2. Non-JSON garbage file must not leak its contents.
+    let garbage_canary = format!("not-json-canary-{}", support::random(16));
+    write_owner_only_secret(&secrets, "call-context-key", &garbage_canary);
+    let (code, stdout, stderr) =
+        run_command(runtime_command(&runtime).args(["call-context", "public-jwks"]));
+    assert_eq!(code, 1);
+    assert!(stdout.is_empty(), "stdout must be empty for non-JSON key");
+    assert!(stderr.contains("callContext.signingKeyRef"), "{stderr}");
+    assert!(
+        !stderr.contains(&garbage_canary),
+        "diagnostic leaked raw unreadable key bytes"
+    );
+
+    // 3. Invalid JWK shapes (public-only, missing alg/kid, blank/control kid,
+    // wrong key type/curve/alg).
+    let es256 = generate_private_jwk(GeneratedKeyAlgorithm::Es256).expect("synthetic ES256 key");
+    let es256_doc = private_jwk_json(&es256);
+    let without = |field: &str| {
+        let mut doc = es256_doc.clone();
+        doc.as_object_mut().expect("key object").remove(field);
+        doc
+    };
+    let with_field = |field: &str, value: &str| {
+        let mut doc = es256_doc.clone();
+        doc[field] = json!(value);
+        doc
+    };
+
+    for (label, doc) in [
+        (
+            "public-only JWK",
+            serde_json::to_value(es256.public()).expect("public JWK"),
+        ),
+        ("missing alg", without("alg")),
+        ("missing kid", without("kid")),
+        ("blank kid", with_field("kid", "   ")),
+        ("control-char kid", with_field("kid", "bad\nkid")),
+        (
+            "wrong key type Ed25519",
+            private_jwk_json(
+                &generate_private_jwk(GeneratedKeyAlgorithm::Ed25519).expect("synthetic Ed25519"),
+            ),
+        ),
+        (
+            "wrong curve ES384",
+            private_jwk_json(
+                &generate_private_jwk(GeneratedKeyAlgorithm::Es384).expect("synthetic ES384"),
+            ),
+        ),
+        ("wrong alg on P-256", with_field("alg", "ES384")),
+    ] {
+        let raw = doc.to_string();
+        write_owner_only_secret(&secrets, "call-context-key", &raw);
+        let (code, stdout, stderr) =
+            run_command(runtime_command(&runtime).args(["call-context", "public-jwks"]));
+        assert_eq!(code, 1, "must refuse unusable key case: {label}");
+        assert!(
+            stdout.is_empty(),
+            "stdout must be empty for unusable key case: {label}"
+        );
+        assert!(
+            stderr.contains("callContext.signingKeyRef"),
+            "diagnostic for {label} must name callContext.signingKeyRef"
+        );
+        assert!(
+            !stderr.contains(&raw),
+            "diagnostic for {label} leaked raw JWK"
+        );
+        for field in ["d", "kid"] {
+            if let Some(value) = doc
+                .get(field)
+                .and_then(serde_json::Value::as_str)
+                .filter(|v| !v.is_empty())
+            {
+                assert!(
+                    !stderr.contains(value),
+                    "diagnostic for {label} leaked JWK {field}"
+                );
+            }
+        }
+    }
+
+    // 4. World-readable key file refused in production posture with empty stdout.
+    let key_path = write_owner_only_secret(&secrets, "call-context-key", &es256_doc.to_string());
+    std::fs::set_permissions(&key_path, std::fs::Permissions::from_mode(0o644))
+        .expect("relax permissions for negative test");
+    let (code, stdout, stderr) =
+        run_command(runtime_command(&runtime).args(["call-context", "public-jwks"]));
+    assert_eq!(code, 1, "production posture must refuse mode 0644 secret");
+    assert!(
+        stdout.is_empty(),
+        "stdout must be empty on file mode refusal"
+    );
+    assert!(stderr.contains("callContext.signingKeyRef"), "{stderr}");
+    assert!(
+        !stderr.contains(es256.d.as_deref().expect("synthetic scalar")),
+        "diagnostic leaked private scalar on mode refusal"
+    );
 }

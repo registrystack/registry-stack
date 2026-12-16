@@ -13,18 +13,23 @@
 //! principal, record id, selector, token, or free text.
 
 use registry_platform_audit::{
-    AuditEntry, AuditKeyHasher, AuditProfile, AuditRequest, AuditWriter,
+    AuditEntry, AuditKeyHasher, AuditProfile, AuditRequest, AuditWriter, CallContextActingFor,
+    CallContextAudit, CallContextPerson, FunctionCallMeta,
 };
 use registry_platform_hooks::delivery::{hook_audit_entry, DeliveryAuditRecord};
+use registry_platform_oidc::call_context::VerifiedCallContext;
+use registry_platform_oidc::mandate::{MandateBasis, MandateCheckAnswer};
 use serde_json::{json, Value};
 use uuid::Uuid;
 
+use crate::api::AdmittedMandateCheck;
 use crate::correlation::RequestCorrelation;
 use crate::model::HttpMethod;
 use crate::postgres::{ActionClaimContext, ClaimContext, ExpectedRegistryIdentity};
 
 /// Schema of request, read, mutation, action, and refusal entries.
 pub const AUDIT_SCHEMA: &str = "breg-audit/v3";
+pub(crate) const MANDATE_CHECK_OPERATION: &str = "mandate-checks.check";
 /// Schema of hook delivery entries.
 pub const HOOK_AUDIT_SCHEMA: &str = "breg-hook-audit/v1";
 /// The `event` every hook delivery entry carries.
@@ -46,6 +51,23 @@ pub(crate) struct AuditedMembershipRow {
     pub record_type: String,
     pub record_id: Uuid,
     pub record_revision: i64,
+}
+
+fn membership_record(
+    hasher: &AuditKeyHasher,
+    activation: &str,
+    record_type: &str,
+    record_id: Uuid,
+    revision: i64,
+) -> Result<Value, RegistryAuditError> {
+    let reference = hasher
+        .audit_reference_hash("breg-record-v1", activation, &record_id.to_string())
+        .map_err(|_| RegistryAuditError::InvalidContext)?;
+    Ok(json!({
+        "recordType": record_type,
+        "recordReference": reference,
+        "recordRevision": revision,
+    }))
 }
 
 /// Keyed reference for the party named in `Registry-Acting-For`.
@@ -149,10 +171,13 @@ impl RegistryAudit {
     }
 }
 
-/// Verified client and any contextual authority retained for keyed audit projection.
+/// Verified client, authority and call attribution retained for keyed audit projection.
 #[derive(Clone, Eq, PartialEq)]
 pub(crate) struct RequestAuditContext {
-    client: String,
+    client: Option<String>,
+    call_context: Option<std::sync::Arc<VerifiedCallContext>>,
+    /// Only the grant that accepted the statement can supply attribution.
+    pub(crate) stated: Option<Box<StatedAttribution>>,
     /// The caller's kind, `None` when no rule settled it, beside the grant or
     /// delegated authority it acted under.
     authorization: Option<(Option<registry_platform_oidc::ActorKind>, AuditedAuthority)>,
@@ -160,6 +185,14 @@ pub(crate) struct RequestAuditContext {
     /// has one issuer entry. See [`principal_pseudonym`].
     caller_issuer: Option<String>,
 }
+
+#[derive(Clone, Eq, PartialEq)]
+pub(crate) struct StatedAttribution {
+    pub actor: String,
+    /// Absent on a pre-lookup refusal when the fitted grants disagree.
+    pub source_label: Option<String>,
+}
+
 #[derive(Clone, Eq, PartialEq)]
 enum AuditedAuthority {
     Grant {
@@ -257,7 +290,11 @@ impl std::fmt::Debug for RequestAuditContext {
 }
 impl RequestAuditContext {
     pub(crate) fn from_claims(claims: &crate::api::VerifiedRequestClaims) -> Option<Self> {
-        let client = claims.requester_client()?.to_owned();
+        let client = claims.requester_client().map(str::to_owned);
+        let call_context = claims.call_context().cloned();
+        if client.is_none() && call_context.is_none() {
+            return None;
+        }
         let actor = claims.actor_subject().map(str::to_owned);
         let authority = match (claims.grant(), actor) {
             (Some(grant), actor) => Some(AuditedAuthority::Grant {
@@ -272,6 +309,8 @@ impl RequestAuditContext {
         };
         Some(Self {
             client,
+            call_context,
+            stated: None,
             authorization: authority.map(|authority| (claims.actor_kind(), authority)),
             caller_issuer: claims.caller_issuer().map(str::to_owned),
         })
@@ -279,7 +318,9 @@ impl RequestAuditContext {
 
     pub(crate) fn client_only(client: &str) -> Self {
         Self {
-            client: client.to_owned(),
+            client: Some(client.to_owned()),
+            call_context: None,
+            stated: None,
             authorization: None,
             caller_issuer: None,
         }
@@ -293,7 +334,13 @@ impl RequestAuditContext {
         allowed: Option<bool>,
     ) -> Result<serde_json::Map<String, Value>, RegistryAuditError> {
         use registry_platform_audit::{AuthorizationAuditEvent, AuthorizationOutcome};
-        let Some(context) = context else {
+        let Some(
+            context @ Self {
+                client: Some(client),
+                ..
+            },
+        ) = context
+        else {
             return Ok(serde_json::Map::new());
         };
         let hasher = profile.key_hasher();
@@ -302,7 +349,7 @@ impl RequestAuditContext {
                 .audit_reference_hash(domain, scope, value)
                 .map_err(|_| RegistryAuditError::InvalidContext)
         };
-        let client_reference = pseudonym("breg-client-v1", &context.client)?;
+        let client_reference = pseudonym("breg-client-v1", client)?;
         let mut fields =
             serde_json::Map::from_iter([("clientReference".to_owned(), json!(client_reference))]);
         let (Some((actor_kind, authority)), Some(allowed)) = (&context.authorization, allowed)
@@ -586,12 +633,133 @@ pub(crate) async fn begin_statistics_pre_io_audit(
     extend_pre_io_context(
         &mut record,
         context.audit_context(),
+        None,
         audit.profile(),
         expected,
         &event,
         None,
     )?;
     begin_attempt(audit, event.correlation, record).await
+}
+
+fn mandate_check_record(
+    profile: &AuditProfile,
+    expected: &ExpectedRegistryIdentity,
+    check: &AdmittedMandateCheck,
+    service_authorized: Option<bool>,
+) -> Result<Value, RegistryAuditError> {
+    let claims = &check.claims;
+    let principal = claims
+        .principal()
+        .ok_or(RegistryAuditError::InvalidContext)?;
+    let reference = principal_pseudonym(
+        &profile.key_hasher(),
+        &expected.activation_id,
+        principal,
+        claims.caller_issuer(),
+    )?;
+    let mut record = json!({
+        "method": "POST",
+        "operationId": MANDATE_CHECK_OPERATION,
+        "requestId": check.correlation.request_id().to_string(),
+        "traceId": check.correlation.trace_id().as_str(),
+        "activationId": expected.activation_id,
+        "purposePresent": claims.purpose().is_some(),
+        "principalReference": reference,
+        "basis": check.request.basis,
+        "recordType": check.request.mandate_source,
+        "operation": check.request.operation,
+    });
+    record
+        .as_object_mut()
+        .ok_or(RegistryAuditError::InvalidContext)?
+        .extend(RequestAuditContext::fields(
+            RequestAuditContext::from_claims(claims).as_ref(),
+            profile,
+            &expected.activation_id,
+            MANDATE_CHECK_OPERATION,
+            service_authorized,
+        )?);
+    Ok(record)
+}
+
+pub(crate) async fn begin_mandate_check_audit(
+    audit: &RegistryAudit,
+    expected: &ExpectedRegistryIdentity,
+    check: &AdmittedMandateCheck,
+) -> Result<AuditRequest, RegistryAuditError> {
+    let profile = audit.profile();
+    if !profile_is_keyed(profile) {
+        return Err(RegistryAuditError::InvalidContext);
+    }
+    expected
+        .validate()
+        .map_err(|_| RegistryAuditError::InvalidContext)?;
+    let mut record = mandate_check_record(profile, expected, check, None)?;
+    record["phase"] = json!("attempt");
+    if let Some((context, register)) = &check.context {
+        // Admission matched these exact actor and party values to the signed
+        // context. They never replace the service's own principal or client.
+        let hasher = profile.key_hasher();
+        let person = CallContextPerson {
+            sign_in_issuer: &check.request.actor.issuer,
+            subject: &check.request.actor.subject,
+            sign_in: context
+                .sign_in()
+                .ok_or(RegistryAuditError::InvalidContext)?,
+        };
+        let party = CallContextActingFor {
+            register,
+            party: &check.request.party.to_string(),
+        };
+        let context = match context.function() {
+            Some((function, declaration_digest)) => CallContextAudit::person_function(
+                Some(&hasher),
+                FunctionCallMeta {
+                    call_id: context.call_id(),
+                    function,
+                    declaration_digest,
+                },
+                person,
+                Some(party),
+                None,
+            ),
+            None => CallContextAudit::direct_page(Some(&hasher), context.call_id(), person, party),
+        }
+        .map_err(|_| RegistryAuditError::InvalidContext)?;
+        record["callContext"] = json!(context);
+    }
+    begin_attempt(audit, &check.correlation, record).await
+}
+
+pub(crate) fn mandate_check_terminal_record(
+    profile: &AuditProfile,
+    expected: &ExpectedRegistryIdentity,
+    check: &AdmittedMandateCheck,
+    result: &Result<MandateCheckAnswer, crate::api::ReadServiceError>,
+) -> Result<Value, RegistryAuditError> {
+    // The service was authorized to ask even when the person holds no mandate.
+    let mut record = mandate_check_record(profile, expected, check, Some(true))?;
+    record["phase"] = json!("terminal");
+    match result {
+        Ok(MandateCheckAnswer::Allowed { mandate }) => {
+            let mut membership = membership_record(
+                &profile.key_hasher(),
+                &expected.activation_id,
+                mandate.source.as_str(),
+                mandate.record_id,
+                mandate.revision,
+            )?;
+            if let Some(age) = mandate.copy_age_seconds {
+                membership["copyAgeSeconds"] = json!(age);
+            }
+            record["outcome"] = json!("allowed");
+            record["memberships"] = Value::Array(vec![membership]);
+        }
+        Ok(MandateCheckAnswer::Refused {}) => record["outcome"] = json!("refused"),
+        Err(_) => record["outcome"] = json!("unavailable"),
+    }
+    Ok(record)
 }
 
 /// Attempt entry for `GET /v1/acting-for/parties`, which spans all reachable
@@ -640,6 +808,7 @@ pub(crate) async fn begin_acting_for_parties_pre_io_audit(
     extend_pre_io_context(
         &mut record,
         audit_context.as_ref(),
+        None,
         profile,
         expected,
         &event,
@@ -833,13 +1002,10 @@ fn pre_io_record(
         "principalReference": principal_reference,
         "recordReference": record_reference,
     });
-    if let Some(party) = claims.acting_for() {
-        let reference = acting_for_reference(&key_hasher, &expected.activation_id, party)?;
-        record["actingForReference"] = Value::String(reference);
-    }
     extend_pre_io_context(
         &mut record,
         claims.audit_context(),
+        claims.acting_for(),
         profile,
         expected,
         event,
@@ -991,13 +1157,10 @@ fn action_resource_pre_io_record(
         "principalReference": principal_reference,
         "actionId": claims.action_id(),
     });
-    if let Some(party) = claims.acting_for() {
-        let reference = acting_for_reference(&key_hasher, &expected.activation_id, party)?;
-        record["actingForReference"] = Value::String(reference);
-    }
     extend_pre_io_context(
         &mut record,
         claims.audit_context(),
+        claims.acting_for(),
         profile,
         expected,
         event,
@@ -1007,24 +1170,118 @@ fn action_resource_pre_io_record(
     Ok(record)
 }
 
+/// A read refusal retains only the direct basis or the statement accepted by the grant.
+#[derive(Clone)]
+pub(crate) enum ReadPartyBasis {
+    Direct(DirectPartyBasis),
+    Stated(Box<StatedAttribution>),
+}
+
+/// Authentication matched the signed party to the header. Keep only the
+/// classification when a read refusal drops the verified call and authority.
+#[derive(Clone, Copy, serde::Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub(crate) enum DirectPartyBasis {
+    PersonContext,
+    OwnToken,
+}
+
+impl DirectPartyBasis {
+    pub(crate) fn from_call(call: Option<&VerifiedCallContext>) -> Self {
+        if call.is_some() {
+            Self::PersonContext
+        } else {
+            Self::OwnToken
+        }
+    }
+
+    pub(crate) fn from_context(context: Option<&RequestAuditContext>) -> Self {
+        Self::from_call(context.and_then(|context| context.call_context.as_deref()))
+    }
+}
+
+fn insert_party(
+    record: &mut serde_json::Map<String, Value>,
+    context: Option<&RequestAuditContext>,
+    party: Uuid,
+    direct_basis: DirectPartyBasis,
+    hasher: &AuditKeyHasher,
+    activation: &str,
+) -> Result<(), RegistryAuditError> {
+    let reference = acting_for_reference(hasher, activation, party)?;
+    record.insert("actingForReference".into(), Value::String(reference));
+    let Some(statement) = context.and_then(|context| context.stated.as_deref()) else {
+        record.insert("basis".into(), json!(direct_basis));
+        return Ok(());
+    };
+    if context.is_some_and(|context| context.client.is_none() || context.call_context.is_some()) {
+        return Err(RegistryAuditError::InvalidContext);
+    }
+    let actor = hasher
+        .audit_reference_hash(ACTOR_CLASSES.0, activation, &statement.actor)
+        .map_err(|_| RegistryAuditError::InvalidContext)?;
+    record.insert("basis".into(), json!(MandateBasis::ServiceStated));
+    record.insert("actorReference".into(), Value::String(actor));
+    if let Some(label) = &statement.source_label {
+        record.insert("sourceLabel".into(), json!(label));
+    }
+    if let Some(run) = statement.request_run(party) {
+        let reference = hasher
+            .audit_reference_hash("breg-run-v1", activation, &run.id)
+            .map_err(|_| RegistryAuditError::InvalidContext)?;
+        record.insert("runReference".into(), Value::String(reference));
+        record.insert("runStep".into(), Value::String(run.step));
+        record.insert("runAttempt".into(), json!(run.attempt));
+    }
+    Ok(())
+}
+
 fn extend_pre_io_context(
     record: &mut Value,
     context: Option<&RequestAuditContext>,
+    acting_for: Option<Uuid>,
     profile: &AuditProfile,
     expected: &ExpectedRegistryIdentity,
     event: &PreIoAudit<'_>,
     allowed: Option<bool>,
 ) -> Result<(), RegistryAuditError> {
-    record
+    let fields = record
         .as_object_mut()
-        .ok_or(RegistryAuditError::InvalidContext)?
-        .extend(RequestAuditContext::fields(
+        .ok_or(RegistryAuditError::InvalidContext)?;
+    fields.extend(RequestAuditContext::fields(
+        context,
+        profile,
+        &expected.activation_id,
+        event.operation_id,
+        allowed,
+    )?);
+    if let Some(party) = acting_for {
+        insert_party(
+            fields,
             context,
-            profile,
+            party,
+            DirectPartyBasis::from_context(context),
+            &profile.key_hasher(),
             &expected.activation_id,
-            event.operation_id,
-            allowed,
-        )?);
+        )?;
+    }
+    if matches!(event.kind, PreIoAuditKind::Attempt) {
+        insert_request_call_context(record, context, profile)?;
+    }
+    Ok(())
+}
+
+pub(crate) fn insert_request_call_context(
+    record: &mut Value,
+    context: Option<&RequestAuditContext>,
+    profile: &AuditProfile,
+) -> Result<(), RegistryAuditError> {
+    if let Some(call) = context.and_then(|context| context.call_context.as_deref()) {
+        let context = call
+            .to_audit(Some(&profile.key_hasher()))
+            .map_err(|_| RegistryAuditError::InvalidContext)?;
+        record["callContext"] = json!(context);
+    }
     Ok(())
 }
 
@@ -1060,6 +1317,7 @@ fn unfinished_record(attempt: &Value) -> Value {
         "traceId",
         "activationId",
         "actionId",
+        "basis",
         "clientReference",
     ] {
         if let Some(value) = attempt.get(field) {
@@ -1096,13 +1354,54 @@ pub(crate) async fn record_http_refusal_audit(
     expected: &ExpectedRegistryIdentity,
     event: HttpRefusalAudit<'_>,
 ) -> Result<(), RegistryAuditError> {
-    record_http_refusal_audit_inner(audit, expected, event, None).await
+    let basis = event
+        .acting_for
+        .map(|_| DirectPartyBasis::from_context(event.context.as_ref()));
+    record_http_refusal_audit_inner(audit, expected, event, basis, None).await
+}
+
+pub(crate) async fn record_read_refusal_audit(
+    audit: &RegistryAudit,
+    expected: &ExpectedRegistryIdentity,
+    request: crate::api::RecordReadRefusal,
+) -> Result<(), RegistryAuditError> {
+    let mut event = HttpRefusalAudit {
+        refusal_reason: request.refusal_reason,
+        context: request
+            .requester_client
+            .as_deref()
+            .map(RequestAuditContext::client_only),
+        method: request.method.into(),
+        operation_id: &request.operation_id,
+        target_record: request.target_record.as_deref(),
+        action_id: None,
+        principal: request.principal.as_deref(),
+        caller_issuer: request.caller_issuer.as_deref(),
+        selected_access_profile: request.selected_access_profile.as_deref(),
+        purpose_present: request.purpose_present,
+        acting_for: request.acting_for,
+        correlation: &request.correlation,
+    };
+    let basis = match request.party_basis {
+        Some(ReadPartyBasis::Direct(basis)) => Some(basis),
+        Some(ReadPartyBasis::Stated(statement)) => {
+            let context = event
+                .context
+                .as_mut()
+                .ok_or(RegistryAuditError::InvalidContext)?;
+            context.stated = Some(statement);
+            return record_http_refusal_audit(audit, expected, event).await;
+        }
+        None => None,
+    };
+    record_http_refusal_audit_inner(audit, expected, event, basis, None).await
 }
 
 async fn record_http_refusal_audit_inner(
     audit: &RegistryAudit,
     expected: &ExpectedRegistryIdentity,
     event: HttpRefusalAudit<'_>,
+    basis: Option<DirectPartyBasis>,
     attachment_slot: Option<&str>,
 ) -> Result<(), RegistryAuditError> {
     let profile = audit.profile();
@@ -1202,8 +1501,14 @@ async fn record_http_refusal_audit_inner(
         record.insert("actionId".to_owned(), Value::String(action_id.to_owned()));
     }
     if let Some(party) = event.acting_for {
-        let reference = acting_for_reference(&key_hasher, &expected.activation_id, party)?;
-        record.insert("actingForReference".to_owned(), Value::String(reference));
+        insert_party(
+            &mut record,
+            event.context.as_ref(),
+            party,
+            basis.ok_or(RegistryAuditError::InvalidContext)?,
+            &key_hasher,
+            &expected.activation_id,
+        )?;
     }
     audit
         .append(response_entry(
@@ -1339,10 +1644,6 @@ fn terminal_record(
     profile: &AuditProfile,
 ) -> Result<serde_json::Map<String, Value>, RegistryAuditError> {
     let key_hasher = profile.key_hasher();
-    let acting_for_reference = terminal
-        .acting_for
-        .map(|party| acting_for_reference(&key_hasher, &terminal.package_revision, party))
-        .transpose()?;
     let memberships =
         if terminal.outcome != TerminalAuditOutcome::Refused && !terminal.memberships.is_empty() {
             let mut rows = terminal.memberships;
@@ -1351,31 +1652,36 @@ fn terminal_record(
             let projected = rows
                 .into_iter()
                 .map(|row| {
-                    let record_reference = key_hasher
-                        .audit_reference_hash(
-                            "breg-record-v1",
-                            &terminal.package_revision,
-                            &row.record_id.to_string(),
-                        )
-                        .map_err(|_| RegistryAuditError::InvalidContext)?;
-                    Ok(json!({
-                        "recordType": row.record_type,
-                        "recordReference": record_reference,
-                        "recordRevision": row.record_revision,
-                    }))
+                    membership_record(
+                        &key_hasher,
+                        &terminal.package_revision,
+                        &row.record_type,
+                        row.record_id,
+                        row.record_revision,
+                    )
                 })
                 .collect::<Result<Vec<_>, RegistryAuditError>>()?;
             Some(Value::Array(projected))
         } else {
             None
         };
-    let context = RequestAuditContext::fields(
+    let mut context = RequestAuditContext::fields(
         terminal.context.as_ref(),
         profile,
         &terminal.package_revision,
         &terminal.operation_id,
         Some(terminal.outcome != TerminalAuditOutcome::Refused),
     )?;
+    if let Some(party) = terminal.acting_for {
+        insert_party(
+            &mut context,
+            terminal.context.as_ref(),
+            party,
+            DirectPartyBasis::from_context(terminal.context.as_ref()),
+            &key_hasher,
+            &terminal.package_revision,
+        )?;
+    }
     let mut record = serde_json::Map::from_iter([
         ("phase".to_owned(), Value::String("terminal".to_owned())),
         (
@@ -1450,12 +1756,6 @@ fn terminal_record(
         record.insert(
             "fieldSetReference".to_owned(),
             Value::String(field_set_reference),
-        );
-    }
-    if let Some(acting_for_reference) = acting_for_reference {
-        record.insert(
-            "actingForReference".to_owned(),
-            Value::String(acting_for_reference),
         );
     }
     if let Some(memberships) = memberships {
@@ -1683,6 +1983,107 @@ mod action_terminal_tests {
         }
     }
 
+    #[tokio::test]
+    async fn stated_proposal_audit_preserves_the_service_and_projects_only_admitted_fields() {
+        let party = Uuid::new_v4();
+        let binding = crate::idempotency::PartyBinding::stated(party, "subject");
+        let mut context = RequestAuditContext::client_only("client");
+        context.stated = Some(Box::new(StatedAttribution {
+            actor: binding.stated_actor().unwrap().into(),
+            source_label: Some("start".into()),
+        }));
+        let claims = ActionClaimContext::new(
+            "register".into(),
+            "service".into(),
+            "registrar".into(),
+            None,
+            Default::default(),
+        )
+        .unwrap()
+        .with_party_binding(Some(binding))
+        .with_audit_context(Some(context.clone()));
+        let identity = ExpectedRegistryIdentity {
+            package_id: "test".into(),
+            database_id: "test".into(),
+            package_digest: "package-digest".into(),
+            activation_id: Uuid::new_v4().to_string(),
+            schema_fingerprint: "schema-fingerprint".into(),
+        };
+        let (audit, _) = test_support::capturing(profile());
+        let scope = &identity.activation_id;
+        let hasher = audit.profile().key_hasher();
+        let reference =
+            |class: &str, value: &str| hasher.audit_reference_hash(class, scope, value).unwrap();
+        let correlation = RequestCorrelation::breg_created();
+        let event = |kind| PreIoAudit {
+            kind,
+            method: HttpMethod::Post,
+            operation_id: "proposals.register.start",
+            target_record: None,
+            refusal_reason: None,
+            correlation: &correlation,
+        };
+        let mut expected = json!({
+            "phase": "attempt", "method": "POST", "operationId": "proposals.register.start",
+            "requestId": correlation.request_id().to_string(), "traceId": correlation.trace_id().as_str(),
+            "activationId": scope, "actionId": "register", "basis": "service-stated",
+            "clientReference": reference("breg-client-v1", "client"),
+        });
+        let mut unfinished = expected.clone();
+        unfinished["phase"] = json!("unfinished");
+        expected["selectedAccessProfile"] = json!("registrar");
+        expected["purposePresent"] = json!(false);
+        expected["principalReference"] = json!(reference("breg-principal-v1", "service"));
+        expected["actingForReference"] =
+            json!(acting_for_reference(&hasher, scope, party).unwrap());
+        expected["actorReference"] = json!(reference("breg-actor-v1", "subject"));
+        expected["sourceLabel"] = json!("start");
+        let project =
+            |kind| proposal_pre_io_record(&audit, &identity, &claims, &event(kind)).unwrap();
+        let attempt = project(PreIoAuditKind::Attempt);
+        assert!(attempt["basis"] == "service-stated");
+        assert!(attempt == expected);
+        assert!(unfinished_record(&attempt) == unfinished);
+        expected["phase"] = json!("refusal");
+        assert!(project(PreIoAuditKind::Refusal) == expected);
+
+        expected["phase"] = json!("terminal");
+        expected["resultCount"] = json!(0);
+        let membership = Uuid::new_v4();
+        for (outcome, name) in [
+            (TerminalAuditOutcome::Refused, "refused"),
+            (TerminalAuditOutcome::Replayed, "replayed"),
+            (TerminalAuditOutcome::Committed, "committed"),
+        ] {
+            let mut item = terminal(outcome);
+            item.context = Some(context.clone());
+            item.correlation = correlation.clone();
+            item.operation_id = "proposals.register.start".into();
+            item.package_revision = scope.clone();
+            item.purpose_present = false;
+            item.principal_reference = Some(reference("breg-principal-v1", "service"));
+            item.acting_for = Some(party);
+            if outcome != TerminalAuditOutcome::Replayed {
+                item.memberships.push(AuditedMembershipRow {
+                    record_type: "membership".into(),
+                    record_id: membership,
+                    record_revision: 1,
+                });
+            }
+            if outcome == TerminalAuditOutcome::Committed {
+                expected["memberships"] = json!([{
+                    "recordType": "membership", "recordRevision": 1,
+                    "recordReference": reference("breg-record-v1", &membership.to_string()),
+                }]);
+            }
+            expected["outcome"] = json!(name);
+            assert!(
+                terminal_entry(audit.profile(), item).unwrap().record() == &expected,
+                "{name}"
+            );
+        }
+    }
+
     #[test]
     fn action_commit_and_replay_audits_retain_application_without_response_or_record_data() {
         for outcome in [
@@ -1881,6 +2282,607 @@ mod action_terminal_tests {
             Err(RegistryAuditError::Unavailable)
         );
         assert_eq!(capture.entries().len(), 1);
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod direct_call_context_tests {
+    use std::sync::Arc;
+
+    use axum::{body::Body, http::Request, middleware, Extension, Router};
+    use registry_platform_audit::{
+        derive_acting_for_reference, derive_client_pseudonym, derive_principal_pseudonym,
+    };
+    use registry_platform_oidc::{
+        call_context::{
+            ActingForContext, CallContextCall, CallContextFunction, CallContextPerson,
+            CallContextService, CallContextSigner, CallContextSigningInput, CallContextVerifier,
+            RunCorrelation, ACTING_FOR_HEADER, TXN_TOKEN_HEADER,
+        },
+        JwksFetcher, JwksFetcherConfig,
+    };
+    use registry_platform_testing::{
+        access_token_test_key, assert_json_absent_strings, fixtures, jwks_from_private_jwk,
+        oidc_verifier_config, sign_ed25519_compact_jwt_with_key,
+    };
+    use tower::ServiceExt as _;
+
+    use super::*;
+    use crate::api::{AuthorizedRequestContext, VerifiedRequestClaims};
+    use crate::auth::{authenticate_request, AuthorityClaimConfig, RegistryAuthenticator};
+
+    const ISSUER: &str = "https://issuer.example.test";
+    const REGISTER: &str = "urn:register";
+    const SUBJECT: &str = "synthetic-guardian";
+    const CLIENT: &str = "synthetic-portal";
+    const CALLER: &str = "synthetic-runner";
+    const PARTY: &str = "00000000-0000-4000-8000-0000000000bb";
+
+    fn person() -> CallContextPerson {
+        CallContextPerson {
+            sign_in_issuer: ISSUER.to_owned(),
+            subject: SUBJECT.to_owned(),
+            sign_in: "citizen".to_owned(),
+        }
+    }
+
+    fn call_context_keys() -> (CallContextSigner, CallContextVerifier) {
+        let signer = CallContextSigner::from_private_jwk(
+            "https://session.example.test",
+            access_token_test_key(jsonwebtoken::Algorithm::ES256),
+        )
+        .unwrap();
+        let jwks = serde_json::to_vec(&json!({"keys": [signer.public_jwk()]})).unwrap();
+        let verifier = CallContextVerifier::from_jwks_bytes(signer.trust_domain(), &jwks).unwrap();
+        (signer, verifier)
+    }
+
+    // Take only the claims the authentication layer passes to a handler. The
+    // audit must not depend on reading the token again or trusting its header.
+    async fn read_audit(
+        call: Option<CallContextCall>,
+        client: Option<&str>,
+        party_basis: Option<&str>,
+        with_verifier: bool,
+    ) -> (Option<Value>, AuditKeyHasher) {
+        let mut project = crate::parse_project_yaml(include_bytes!(
+            "../../../products/breg/examples/guardian-for-child/registry.yaml"
+        ))
+        .unwrap();
+        let service = matches!(call, Some(CallContextCall::ServiceFunction { .. }));
+        let profile = project
+            .access_profiles
+            .iter_mut()
+            .find(|p| p.id == "guardian")
+            .unwrap();
+        profile
+            .permissions
+            .entities
+            .iter_mut()
+            .find(|p| p.entity == "enrolment")
+            .unwrap()
+            .operations
+            .insert(crate::contract::Operation::Snapshot);
+        if service {
+            profile.actor_kind = Some(crate::contract::ActorKindSource::Service);
+        }
+        let registry =
+            crate::compile_project(&project, &[], crate::CompileProfile::Production).unwrap();
+        let (key, _) = fixtures::ed25519_pair();
+        let keys = JwksFetcher::new_static(
+            serde_json::from_value(jwks_from_private_jwk(&key)).unwrap(),
+            JwksFetcherConfig::defaults(),
+        );
+        let (signer, verifier) = call_context_keys();
+        let mut config = oidc_verifier_config(ISSUER.to_owned(), vec![REGISTER.to_owned()]);
+        config.allowed_clients = client.into_iter().map(str::to_owned).collect();
+        let auth = RegistryAuthenticator::new(
+            &registry,
+            config,
+            Arc::new(keys),
+            AuthorityClaimConfig::new("sub", None),
+        )
+        .unwrap()
+        .with_call_context_verifier(with_verifier.then_some(verifier));
+        let app = Router::new()
+            .fallback(|claims: Extension<VerifiedRequestClaims>| async move { claims })
+            .layer(middleware::from_fn_with_state(
+                Arc::new(auth),
+                authenticate_request,
+            ));
+        let now = chrono::Utc::now().timestamp();
+        let mut token = json!({
+            "iss": ISSUER, "aud": REGISTER, "sub": SUBJECT,
+            "registry_actor_kind": if service { "service" } else { "human" },
+            "scope": "registry:guardianship:act",
+            "iat": now, "exp": now + 300
+        });
+        if let Some(client) = client {
+            token["client_id"] = json!(client);
+        }
+        let bearer =
+            sign_ed25519_compact_jwt_with_key(&key, "JWT", key.kid.as_deref().unwrap(), token);
+        let mut request = Request::builder().header("authorization", format!("Bearer {bearer}"));
+        let mut forbidden = vec![ISSUER, SUBJECT, CLIENT, CALLER, PARTY, &bearer];
+        if party_basis.is_some() {
+            request = request.header(ACTING_FOR_HEADER, PARTY);
+        }
+        let signed;
+        if let Some(call) = call {
+            let input = CallContextSigningInput {
+                call_id: "guardian-read".to_owned(),
+                audience: REGISTER.to_owned(),
+                call,
+            };
+            signed = signer.sign(&input, &bearer, 60).await.unwrap();
+            request = request.header(TXN_TOKEN_HEADER, signed.as_str());
+            forbidden.push(signed.as_str());
+        }
+        let request = request.body(Body::empty()).unwrap();
+        let party = crate::acting_for::parse_acting_for_header(request.headers()).unwrap();
+        let response = app.oneshot(request).await.unwrap();
+        assert!(response.status().is_success());
+        let verified = response
+            .extensions()
+            .get::<VerifiedRequestClaims>()
+            .unwrap();
+        assert!(verified.principal() == Some(SUBJECT));
+        assert!(verified.requester_client() == client);
+        assert!(verified.caller_issuer().is_none());
+        let entity = &registry.entities()["person"];
+        let boundaries =
+            crate::api::authorize_profile_claims(&entity.access_profiles["guardian"], verified)
+                .unwrap();
+        assert!(boundaries.is_empty());
+        if party.is_some() {
+            crate::acting_for::check_acting_for_applicable(
+                &registry,
+                crate::acting_for::record_target(entity, "guardian"),
+                verified.actor_subject().is_some(),
+            )
+            .unwrap();
+        }
+        let context = AuthorizedRequestContext::new(
+            verified.principal().map(str::to_owned),
+            None,
+            "guardian".to_owned(),
+            boundaries,
+        )
+        .with_audit_context(verified)
+        .with_acting_for(party);
+        let claims = ClaimContext::for_compiled(
+            &registry,
+            "person",
+            context.principal().map(str::to_owned),
+            context.selected_profile(),
+            None,
+            vec![],
+        )
+        .unwrap()
+        .with_audit_context(context.audit_context().cloned())
+        .with_acting_for(context.acting_for());
+        capture_read(
+            &claims,
+            client,
+            party_basis,
+            &forbidden,
+            Arc::new(registry),
+            verified,
+        )
+        .await
+    }
+
+    pub(crate) fn lazy_pool(timeout: std::time::Duration) -> crate::postgres::RuntimePool {
+        use crate::postgres::{ConnectionConfig, PoolBounds};
+
+        let mut config = tokio_postgres::Config::new();
+        config.user("test").dbname("test");
+        ConnectionConfig::plaintext_config(
+            config,
+            PoolBounds::new(1, timeout, timeout, timeout).unwrap(),
+        )
+        .unwrap()
+        .build_pool()
+        .unwrap()
+    }
+
+    // Exercise the HTTP refusal handoffs with the verified claims. The pool is
+    // lazy and each refusal must precede any database work.
+    pub(crate) fn refusal_service(
+        registry: Arc<crate::CompiledRegistry>,
+        identity: &ExpectedRegistryIdentity,
+        audit: &RegistryAudit,
+    ) -> crate::api::HttpService {
+        use crate::api::{HttpService, ReadRuntimeIdentity, ReadinessProbe, ServiceFuture};
+        use crate::postgres::{
+            PostgresRecordReadService, PostgresRevisionReadService, PostgresSnapshotReadService,
+            RegistryLockKey,
+        };
+        use std::time::Duration;
+
+        struct Ready;
+        impl ReadinessProbe for Ready {
+            fn is_ready(&self) -> ServiceFuture<'_, bool> {
+                Box::pin(async { true })
+            }
+        }
+
+        let timeout = Duration::from_secs(1);
+        let pool = lazy_pool(timeout);
+        let lock = RegistryLockKey::derive(&identity.package_id).unwrap();
+        let cursors =
+            Arc::new(crate::cursor::CursorCodec::new(vec![7; 32].into(), timeout).unwrap());
+        let records = PostgresRecordReadService::new(
+            pool.clone(),
+            registry.clone(),
+            identity.clone(),
+            lock,
+            timeout,
+            audit.clone(),
+            cursors.clone(),
+        );
+        let snapshots = PostgresSnapshotReadService::new(
+            pool.clone(),
+            registry.clone(),
+            identity.clone(),
+            lock,
+            timeout,
+            audit.clone(),
+            cursors.clone(),
+        );
+        let revisions = PostgresRevisionReadService::new(
+            pool,
+            registry.clone(),
+            identity.clone(),
+            lock,
+            timeout,
+            audit.clone(),
+        );
+        HttpService::new(
+            registry,
+            ReadRuntimeIdentity {
+                package_revision: identity.activation_id.clone(),
+                schema_fingerprint: identity.schema_fingerprint.clone(),
+            },
+            Arc::new(records),
+            Arc::new(Ready),
+            cursors,
+        )
+        .with_revisions(Arc::new(revisions))
+        .with_snapshots(Arc::new(snapshots))
+    }
+
+    async fn check_http_refusals(
+        registry: Arc<crate::CompiledRegistry>,
+        identity: &ExpectedRegistryIdentity,
+        verified: &VerifiedRequestClaims,
+        claims: &ClaimContext,
+        expected: &Value,
+        forbidden: &[&str],
+        profile: &AuditProfile,
+    ) {
+        let (audit, capture) = test_support::capturing(profile.clone());
+        let app = crate::api::router(Arc::new(refusal_service(registry, identity, &audit)));
+        let mut paths = vec![
+            (format!("/v1/records/enrolments/{PARTY}?accessProfile=guardian&$select=unknown"), 403),
+            (format!("/v1/records/enrolments/{PARTY}/revisions/0?accessProfile=guardian"), 404),
+            ("/v1/records/enrolments:snapshot?accessProfile=guardian&snapshot=dummy&$select=unknown".to_owned(), 400),
+        ];
+        if claims.acting_for().is_some() {
+            paths.push(("/v1/acting-for/parties".to_owned(), 400));
+        }
+        for (uri, status) in &paths {
+            let mut request = Request::get(uri).extension(verified.clone());
+            if claims.acting_for().is_some() {
+                request = request.header(ACTING_FOR_HEADER, PARTY);
+            }
+            let response = app
+                .clone()
+                .oneshot(request.body(Body::empty()).unwrap())
+                .await
+                .unwrap();
+            assert_eq!(response.status(), *status, "{uri}");
+        }
+        // Mutation refusals reach the same writer with the original audit context.
+        record_http_refusal_audit(
+            &audit,
+            identity,
+            HttpRefusalAudit {
+                refusal_reason: None,
+                context: claims.audit_context().cloned(),
+                method: HttpMethod::Patch.into(),
+                operation_id: "records.enrolment.patch",
+                target_record: Some(PARTY),
+                action_id: None,
+                principal: claims.principal(),
+                caller_issuer: claims.caller_issuer(),
+                selected_access_profile: Some(claims.access_profile()),
+                purpose_present: false,
+                acting_for: claims.acting_for(),
+                correlation: &RequestCorrelation::breg_created(),
+            },
+        )
+        .await
+        .unwrap();
+        let refusals = capture.entries();
+        assert_eq!(refusals.len(), paths.len() + 1);
+        assert_eq!(refusals[0]["record"]["refusalReason"], "select_overreach");
+        for entry in &refusals {
+            assert!(assert_json_absent_strings(entry, forbidden).is_ok());
+            let record = &entry["record"];
+            assert_eq!(entry["phase"], "response");
+            assert_eq!(entry["correlation"], record["requestId"]);
+            assert_eq!(record["phase"], "refusal");
+            assert_eq!(record["principalReference"], expected["principalReference"]);
+            for field in ["clientReference", "actingForReference", "basis"] {
+                assert_eq!(record.get(field), expected.get(field), "{field}");
+            }
+            for field in ["callContext", "authorization", "memberships"] {
+                assert!(record.get(field).is_none());
+            }
+        }
+    }
+
+    async fn capture_read(
+        claims: &ClaimContext,
+        client: Option<&str>,
+        party_basis: Option<&str>,
+        forbidden: &[&str],
+        registry: Arc<crate::CompiledRegistry>,
+        verified: &VerifiedRequestClaims,
+    ) -> (Option<Value>, AuditKeyHasher) {
+        let identity = ExpectedRegistryIdentity {
+            package_id: "test".to_owned(),
+            database_id: "test".to_owned(),
+            package_digest: "package-digest".to_owned(),
+            activation_id: Uuid::new_v4().to_string(),
+            schema_fingerprint: "schema-fingerprint".to_owned(),
+        };
+        let (audit, capture) = test_support::capturing(
+            AuditProfile::production_from_secret_bytes(vec![9; 32].into()).unwrap(),
+        );
+        let hasher = audit.profile().key_hasher();
+        let correlation = RequestCorrelation::breg_created();
+        let event = |kind| PreIoAudit {
+            kind,
+            method: HttpMethod::Get,
+            operation_id: "records.person.get",
+            target_record: Some(PARTY),
+            refusal_reason: None,
+            correlation: &correlation,
+        };
+        let attempt = begin_pre_io_audit(&audit, &identity, claims, event(PreIoAuditKind::Attempt))
+            .await
+            .unwrap();
+        drop(attempt);
+        let entries = capture.entries();
+        assert_eq!(entries.len(), 2);
+        for entry in &entries {
+            assert!(assert_json_absent_strings(entry, forbidden).is_ok());
+            assert!(entry["schema"] == "breg-audit/v3");
+        }
+        assert!(entries[0]["phase"] == "request");
+        assert!(entries[1]["phase"] == "response");
+        assert!(entries[0]["correlation"] == entries[1]["correlation"]);
+        assert!(entries[1]["record"]["phase"] == "unfinished");
+        assert!(entries[1]["record"].get("callContext").is_none());
+        assert_eq!(
+            entries[1]["record"].get("basis"),
+            party_basis.map(Value::from).as_ref()
+        );
+        let record = &entries[0]["record"];
+        let scope = &identity.activation_id;
+        let principal = principal_pseudonym(&hasher, scope, SUBJECT, None).unwrap();
+        let target = hasher
+            .audit_reference_hash("breg-record-v1", scope, PARTY)
+            .unwrap();
+        let mut expected = json!({
+            "phase": "attempt", "method": "GET", "operationId": "records.person.get",
+            "requestId": correlation.request_id().to_string(), "traceId": correlation.trace_id().as_str(),
+            "activationId": scope, "selectedAccessProfile": "guardian", "purposePresent": false,
+            "principalReference": principal, "recordReference": target,
+        });
+        if let Some(client) = client {
+            expected["clientReference"] = json!(hasher
+                .audit_reference_hash("breg-client-v1", scope, client)
+                .unwrap());
+        }
+        if let Some(basis) = party_basis {
+            expected["actingForReference"] =
+                json!(acting_for_reference(&hasher, scope, PARTY.parse().unwrap()).unwrap());
+            expected["basis"] = json!(basis);
+        }
+        check_http_refusals(
+            registry,
+            &identity,
+            verified,
+            claims,
+            &expected,
+            forbidden,
+            audit.profile(),
+        )
+        .await;
+        // The same verified claims can also reach the terminal builder or
+        // produce a refusal with no preceding attempt.
+        let terminal = TerminalAudit {
+            context: claims.audit_context().cloned(),
+            outcome: TerminalAuditOutcome::Empty,
+            method: HttpMethod::Get,
+            operation_id: "records.person.get".to_owned(),
+            entity_id: Some("person".to_owned()),
+            action_id: None,
+            package_revision: scope.clone(),
+            selected_access_profile: claims.access_profile().to_owned(),
+            purpose_present: false,
+            principal_reference: Some(principal),
+            record_reference: Some(target),
+            record_revision: None,
+            result_count: Some(0),
+            field_set_reference: None,
+            acting_for: claims.acting_for(),
+            memberships: Vec::new(),
+            correlation: correlation.clone(),
+        };
+        let terminal = terminal_entry(audit.profile(), terminal).unwrap();
+        let refusal =
+            pre_io_record(&audit, &identity, claims, &event(PreIoAuditKind::Refusal)).unwrap();
+        for response in [terminal.record(), &refusal] {
+            assert!(assert_json_absent_strings(response, forbidden).is_ok());
+            assert!(response.get("callContext").is_none());
+            assert_eq!(response.get("basis"), expected.get("basis"));
+            assert_eq!(
+                response.get("actingForReference"),
+                expected.get("actingForReference")
+            );
+        }
+        let mut actual = record.clone();
+        let context = actual.as_object_mut().unwrap().remove("callContext");
+        if party_basis == Some("person-context") {
+            assert!(context.is_some(), "missing signed party context");
+        }
+        assert!(actual == expected, "unexpected fields in the request audit");
+        (context, hasher)
+    }
+
+    fn page_party() -> CallContextCall {
+        CallContextCall::DirectPageParty {
+            person: person(),
+            acting_for: ActingForContext {
+                register: REGISTER.to_owned(),
+                party: PARTY.to_owned(),
+            },
+        }
+    }
+
+    #[tokio::test]
+    async fn invalid_direct_call_context_leaves_the_request_record_unchanged() {
+        let (signer, verifier) = call_context_keys();
+        let input = CallContextSigningInput {
+            call_id: "guardian-read".to_owned(),
+            audience: REGISTER.to_owned(),
+            call: page_party(),
+        };
+        let signed = signer.sign(&input, "bearer", 60).await.unwrap();
+        let mut call = verifier
+            .verify_token(signed.as_str(), REGISTER, "bearer")
+            .unwrap();
+        // Simulate losing the required party after verification of a direct page call.
+        call.acting_for = None;
+        let mut context = RequestAuditContext::client_only(CLIENT);
+        context.call_context = Some(Arc::new(call));
+        let profile = AuditProfile::production_from_secret_bytes(vec![9; 32].into()).unwrap();
+        let mut record = json!({"phase": "attempt"});
+        assert_eq!(
+            insert_request_call_context(&mut record, Some(&context), &profile),
+            Err(RegistryAuditError::InvalidContext)
+        );
+        assert_eq!(record, json!({"phase": "attempt"}));
+    }
+
+    #[tokio::test]
+    async fn signed_party_basis_survives_without_a_matched_client() {
+        let (context, _) = read_audit(Some(page_party()), None, Some("person-context"), true).await;
+        assert!(context.is_some());
+    }
+
+    #[tokio::test]
+    async fn audit_records_call_context_with_pseudonyms_only() {
+        let (context, hasher) = read_audit(
+            Some(page_party()),
+            Some(CLIENT),
+            Some("person-context"),
+            true,
+        )
+        .await;
+        let expected = json!({
+            "callerKind": "person", "via": "page", "callId": "guardian-read", "signIn": "citizen",
+            "principalPseudonym": derive_principal_pseudonym(&hasher, ISSUER, SUBJECT).unwrap(),
+            "actingForRegister": REGISTER,
+            "actingForReference": derive_acting_for_reference(&hasher, REGISTER, PARTY).unwrap(),
+        });
+        assert!(
+            context == Some(expected),
+            "expected keyed direct party context"
+        );
+    }
+
+    #[tokio::test]
+    async fn bare_party_attempt_with_a_context_key_records_own_token() {
+        let (context, _) = read_audit(None, Some(CLIENT), Some("own-token"), true).await;
+        assert!(context.is_none());
+    }
+
+    #[tokio::test]
+    async fn bare_party_without_a_context_key_records_own_token() {
+        let (context, _) = read_audit(None, Some(CLIENT), Some("own-token"), false).await;
+        assert!(context.is_none());
+    }
+
+    #[tokio::test]
+    async fn service_function_records_the_callers_pseudonym_roles_and_webhook_run() {
+        let digest = format!("sha256:{}", "b".repeat(64));
+        let call = CallContextCall::ServiceFunction {
+            service: CallContextService::QueuedWebhook {
+                client: CALLER.to_owned(),
+                caller_role: Some("runner".to_owned()),
+                run: RunCorrelation {
+                    id: "run-1".to_owned(),
+                    step: "lookup".to_owned(),
+                    attempt: 2,
+                },
+                event_id: "event-1".to_owned(),
+            },
+            function: CallContextFunction {
+                function: "read-person".to_owned(),
+                service: "portal".to_owned(),
+                declaration_digest: digest.clone(),
+            },
+            service_role: Some("reader".to_owned()),
+        };
+        let (context, hasher) = read_audit(Some(call), Some(CLIENT), None, true).await;
+        let expected = json!({
+            "callerKind": "service", "via": "webhook", "callId": "guardian-read",
+            "clientPseudonym": derive_client_pseudonym(&hasher, CALLER).unwrap(),
+            "function": "read-person", "declarationDigest": digest,
+            "callerRole": "runner", "serviceRole": "reader",
+            "runId": "run-1", "runStep": "lookup", "runAttempt": 2, "webhookEventId": "event-1",
+        });
+        assert!(context == Some(expected), "expected keyed service context");
+    }
+
+    #[tokio::test]
+    async fn call_context_on_request_phase_only_without_a_matched_client() {
+        let digest = format!("sha256:{}", "a".repeat(64));
+        let call = CallContextCall::PersonFunction {
+            person: person(),
+            function: CallContextFunction {
+                function: "read-person".to_owned(),
+                service: "portal".to_owned(),
+                declaration_digest: digest.clone(),
+            },
+            service_role: None,
+            acting_for: None,
+        };
+        let (context, hasher) = read_audit(Some(call), None, None, true).await;
+        let expected = json!({
+            "callerKind": "person", "via": "page", "callId": "guardian-read", "signIn": "citizen",
+            "principalPseudonym": derive_principal_pseudonym(&hasher, ISSUER, SUBJECT).unwrap(),
+            "function": "read-person", "declarationDigest": digest,
+        });
+        assert!(
+            context.is_some(),
+            "missing signed context without a matched client"
+        );
+        assert!(
+            context == Some(expected),
+            "expected keyed function context without a client"
+        );
+    }
+
+    #[tokio::test]
+    async fn absent_context_record_unchanged() {
+        let (context, _) = read_audit(None, Some(CLIENT), None, true).await;
+        assert!(context.is_none());
     }
 }
 
@@ -2174,6 +3176,7 @@ mod delegated_actor_audit_tests {
         committed.acting_for = Some(party);
         committed.memberships = vec![row.clone()];
         let committed_entry = terminal_record(committed, &profile()).expect("committed entry");
+        assert_eq!(committed_entry["basis"], "own-token");
         let hasher = profile().key_hasher();
         assert_eq!(
             committed_entry["actingForReference"],
@@ -2195,6 +3198,7 @@ mod delegated_actor_audit_tests {
         refused.acting_for = Some(party);
         refused.memberships = vec![row];
         let refused_entry = terminal_record(refused, &profile()).expect("refused entry");
+        assert_eq!(refused_entry["basis"], "own-token");
         assert_eq!(
             refused_entry["actingForReference"],
             acting_for_reference(&hasher, REVISION, party).unwrap()

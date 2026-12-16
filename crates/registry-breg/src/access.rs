@@ -7,10 +7,11 @@ use serde::Serialize;
 
 use crate::compiler::operation_id;
 use crate::contract::{
-    AccessProfileSource, AccessRequirementsSource, ActorKindSource, BoundaryOperator,
-    Classification, ConsentIssuerSource, EntitySource, ExpandedMembershipBoundarySource,
-    FieldTypeSource, MembershipBoundarySource, Operation, ProjectAccessProfileSource,
-    RegistryProject, RowBoundarySource,
+    valid_source_label, AccessProfileSource, AccessRequirementsSource, ActingForSource,
+    ActorKindSource, BoundaryOperator, Classification, ConsentIssuerSource, EntitySource,
+    ExpandedMembershipBoundarySource, FieldTypeSource, MembershipBoundarySource, Operation,
+    ProjectAccessProfileSource, ProposalParty, RegistryProject, RowBoundarySource, UniqueSet,
+    MAXIMUM_SUBMIT_ATTESTATION_LABEL_BYTES,
 };
 use crate::diagnostics::Diagnostic;
 use crate::model::{
@@ -19,6 +20,271 @@ use crate::model::{
 
 fn profile_path(entity: &str, profile: &str) -> String {
     format!("recordTypes[id={entity}].accessProfiles[id={profile}]")
+}
+
+pub(crate) fn validate_mandate_access<'a>(
+    project: &'a RegistryProject,
+    entities: &BTreeMap<String, EntitySource>,
+    errors: &mut Vec<Diagnostic>,
+) -> BTreeSet<&'a str> {
+    // The forwarded actor is identified by sub. A membership source may
+    // admit project profiles and profiles contributed only by a module.
+    let non_sub_profiles = project
+        .access_profiles
+        .iter()
+        .filter(|profile| profile.principal_claim != "sub")
+        .map(|profile| profile.id.as_str())
+        .chain(
+            entities
+                .values()
+                .flat_map(|entity| &entity.access_profiles)
+                .filter(|profile| profile.principal_claim != "sub")
+                .map(|profile| profile.id.as_str()),
+        )
+        .collect::<BTreeSet<_>>();
+    let mut stating_profiles = BTreeSet::new();
+    for profile in &project.access_profiles {
+        if accepts_statements(profile) {
+            stating_profiles.insert(profile.id.as_str());
+            validate_acting_for_profile(profile, entities, &non_sub_profiles, errors);
+        }
+        if profile.permissions.mandate_checks.is_empty() {
+            continue;
+        }
+        let path = format!(
+            "project.accessProfiles[id={}].permissions.mandateChecks",
+            profile.id
+        );
+        if profile.actor_kind != Some(ActorKindSource::Service) {
+            errors.push(Diagnostic::error(
+                "breg.access-profile.mandate-check-actor-kind",
+                &path,
+                "grant mandateChecks only to a profile with actorKind: service",
+            ));
+        }
+        for id in &profile.permissions.mandate_checks {
+            let path = format!("{path}[value={id}]");
+            let Some(entity) = entities.get(id.as_str()) else {
+                errors.push(Diagnostic::error(
+                    "breg.access-profile.permission-record-type-unknown",
+                    &path,
+                    "mandateChecks must name a declared Record type",
+                ));
+                continue;
+            };
+            let Some(membership) = &entity.membership else {
+                errors.push(Diagnostic::error(
+                    "breg.access-profile.mandate-check-not-membership",
+                    &path,
+                    "mandateChecks must name a Record type that declares membership",
+                ));
+                continue;
+            };
+            if uses_other_claim(membership, &non_sub_profiles) {
+                errors.push(Diagnostic::error(
+                    "breg.access-profile.mandate-check-principal-claim",
+                    &path,
+                    "every profile listed in the source's membership.profiles must use principalClaim: sub",
+                ));
+            }
+        }
+    }
+    // Module Record grants share the project's membership probe for the same profile.
+    if !stating_profiles.is_empty() {
+        for entity in entities.values() {
+            for grant in &entity.access_profiles {
+                if stating_profiles.contains(grant.id.as_str()) && grant.acting_for.is_none() {
+                    errors.push(missing_acting_for(&grant.id, "records", &entity.id));
+                }
+            }
+        }
+    }
+    stating_profiles
+}
+
+fn uses_other_claim(
+    membership: &crate::contract::MembershipDeclarationSource,
+    non_sub_profiles: &BTreeSet<&str>,
+) -> bool {
+    membership
+        .profiles
+        .iter()
+        .any(|id| non_sub_profiles.contains(id.as_str()))
+}
+
+fn accepts_statements(profile: &ProjectAccessProfileSource) -> bool {
+    let permissions = &profile.permissions;
+    permissions
+        .entities
+        .iter()
+        .any(|grant| grant.acting_for.is_some())
+        || permissions
+            .actions
+            .iter()
+            .any(|grant| grant.acting_for.is_some())
+        || permissions
+            .proposals
+            .iter()
+            .any(|grant| grant.acting_for.is_some())
+}
+
+fn grant_path(profile: &str, kind: &str, id: &str) -> String {
+    let path = format!("project.accessProfiles[id={profile}].permissions.{kind}");
+    // Invalid references have their own diagnostics. Keep their values out of paths.
+    if registry_platform_yaml::LocalId::new(id).is_err() {
+        return format!("{path}[]");
+    }
+    let key = if kind == "records" {
+        "recordType"
+    } else {
+        "action"
+    };
+    format!("{path}[{key}={id}]")
+}
+
+fn missing_acting_for(profile: &str, kind: &str, id: &str) -> Diagnostic {
+    Diagnostic::error(
+        "breg.access-profile.acting-for-unbounded",
+        grant_path(profile, kind, id),
+        "this grant has no actingFor. On a profile that accepts a stated actor every Record, Action and Proposal grant carries actingFor. Add it, or move the grant to a separate profile",
+    )
+}
+
+fn validate_acting_for_grant(
+    profile: &str,
+    kind: &str,
+    id: &str,
+    acting_for: Option<&ActingForSource>,
+    errors: &mut Vec<Diagnostic>,
+) {
+    match acting_for {
+        None => errors.push(missing_acting_for(profile, kind, id)),
+        Some(source) if !valid_source_label(&source.source_label) => {
+            errors.push(Diagnostic::error(
+                "breg.acting-for.source-label-invalid",
+                format!("{}.actingFor.sourceLabel", grant_path(profile, kind, id)),
+                &format!(
+                    "a statement source label must be nonblank and at most {MAXIMUM_SUBMIT_ATTESTATION_LABEL_BYTES} UTF-8 bytes"
+                ),
+            ));
+        }
+        Some(_) => {}
+    }
+}
+
+fn validate_acting_for_profile(
+    profile: &ProjectAccessProfileSource,
+    entities: &BTreeMap<String, EntitySource>,
+    non_sub_profiles: &BTreeSet<&str>,
+    errors: &mut Vec<Diagnostic>,
+) {
+    let permissions = &profile.permissions;
+    let path = format!("project.accessProfiles[id={}]", profile.id);
+    if profile.actor_kind != Some(ActorKindSource::Service) {
+        errors.push(Diagnostic::error(
+            "breg.access-profile.acting-for-not-service",
+            format!("{path}.actorKind"),
+            "grant actingFor only to a profile with actorKind: service",
+        ));
+    }
+    if profile.requester_clients.is_empty() {
+        errors.push(Diagnostic::error(
+            "breg.access-profile.acting-for-clients-required",
+            format!("{path}.requesterClients"),
+            "list the requesterClients allowed to state an actor on this profile",
+        ));
+    }
+    for grant in &permissions.entities {
+        validate_acting_for_grant(
+            &profile.id,
+            "records",
+            &grant.entity,
+            grant.acting_for.as_ref(),
+            errors,
+        );
+    }
+    let mut without_targets = false;
+    for grant in &permissions.actions {
+        without_targets |= grant.targets.is_empty();
+        validate_acting_for_grant(
+            &profile.id,
+            "actions",
+            &grant.action,
+            grant.acting_for.as_ref(),
+            errors,
+        );
+    }
+    for grant in &permissions.proposals {
+        without_targets |= grant.targets.is_empty();
+        validate_acting_for_grant(
+            &profile.id,
+            "proposals",
+            &grant.action,
+            grant.acting_for.as_ref(),
+            errors,
+        );
+        if grant.party != Some(ProposalParty::Owner) {
+            errors.push(Diagnostic::error(
+                "breg.access-profile.acting-for-unbounded",
+                format!("{}.party", grant_path(&profile.id, "proposals", &grant.action)),
+                "bind this Proposal grant to party: owner. Under a stated actor a grant bound to no party, or to the subject, cannot keep one actor's Proposal from another",
+            ));
+        }
+    }
+    if without_targets {
+        errors.push(Diagnostic::error(
+            "breg.access-profile.acting-for-unbounded",
+            format!("{path}.permissions"),
+            "give each Action and Proposal grant on this profile membership-bounded targets",
+        ));
+    }
+    for (name, granted) in [
+        ("datasets", !permissions.datasets.is_empty()),
+        ("externalViews", !permissions.external_views.is_empty()),
+        (
+            "refreshExternalProjections",
+            !permissions.refresh_external_projections.is_empty(),
+        ),
+        ("mandateChecks", !permissions.mandate_checks.is_empty()),
+    ] {
+        if granted {
+            errors.push(Diagnostic::error(
+                "breg.access-profile.acting-for-unbounded",
+                format!("{path}.permissions.{name}"),
+                "this permission has no membership targets. Move it to a separate profile without actingFor",
+            ));
+        }
+    }
+    let records = permissions
+        .entities
+        .iter()
+        .filter(|grant| grant.acting_for.is_some())
+        .flat_map(|grant| &grant.membership_row_boundaries);
+    let actions = permissions
+        .actions
+        .iter()
+        .filter(|grant| grant.acting_for.is_some())
+        .flat_map(|grant| &grant.targets)
+        .flat_map(|target| &target.membership_row_boundaries);
+    let proposals = permissions
+        .proposals
+        .iter()
+        .filter(|grant| grant.acting_for.is_some())
+        .flat_map(|grant| &grant.targets)
+        .flat_map(|target| &target.membership_row_boundaries);
+    for entry in records.chain(actions).chain(proposals) {
+        if entities
+            .get(&entry.membership)
+            .and_then(|entity| entity.membership.as_ref())
+            .is_some_and(|membership| uses_other_claim(membership, non_sub_profiles))
+        {
+            errors.push(Diagnostic::error(
+                "breg.access-profile.acting-for-principal-claim",
+                format!("recordTypes[id={}].membership.profiles", entry.membership),
+                "every profile listed in an actingFor source's membership.profiles must use principalClaim: sub",
+            ));
+        }
+    }
 }
 
 pub(crate) fn validate_access_requirements(
@@ -791,6 +1057,8 @@ pub struct AccessExplanation {
     pub external_views: Vec<ExternalAccessExplanation>,
     /// Indexed external projections each compiled profile may refresh.
     pub refresh_external_projections: Vec<ExternalAccessExplanation>,
+    /// Membership sources each service profile may check for mandates.
+    pub mandate_checks: Vec<MandateCheckExplanation>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -815,6 +1083,18 @@ pub struct MembershipSourceExplanation {
 pub struct ExternalAccessExplanation {
     pub profile_id: String,
     pub resources: Vec<String>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MandateCheckExplanation {
+    pub profile_id: String,
+    pub resources: Vec<String>,
+    pub actor_kind: Option<ActorKindSource>,
+    pub requester_clients: UniqueSet<String>,
+    pub principal_claim: String,
+    pub required_scopes: UniqueSet<String>,
+    pub required_purposes: UniqueSet<String>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -1206,15 +1486,8 @@ fn row_reach(
     }
     for action in &actions.actions {
         for grant in &action.permissions {
-            let grant_acting_for = crate::acting_for::explain_grant(
-                entities,
-                grant.entity_target_locks().map(|target| {
-                    (
-                        target.entity_id.as_str(),
-                        target.membership_boundaries.as_slice(),
-                    )
-                }),
-            );
+            let grant_acting_for =
+                crate::acting_for::explain_grant(entities, grant.acting_for_targets());
             for target in grant.entity_target_locks() {
                 add(
                     &target.entity_id,
@@ -1266,15 +1539,8 @@ fn row_reach(
         }
         if let crate::model::CompiledActionExecution::Proposal { proposal } = &action.execution {
             for grant in &proposal.permissions {
-                let grant_acting_for = crate::acting_for::explain_grant(
-                    entities,
-                    grant.targets.iter().map(|target| {
-                        (
-                            target.entity_id.as_str(),
-                            target.membership_boundaries.as_slice(),
-                        )
-                    }),
-                );
+                let grant_acting_for =
+                    crate::acting_for::explain_grant(entities, grant.acting_for_targets());
                 for target in &grant.targets {
                     add(
                         &target.entity_id,
@@ -1479,7 +1745,10 @@ pub fn explain_access(registry: &CompiledRegistry) -> AccessExplanation {
         relationship_matching: "relationship paths use the root profile row boundaries and the path's target field permissions; target direct profiles do not apply",
         missing_claims: "missing required direct claims cannot satisfy their row boundary or verified-claim lookup; types and scalar/set shape are listed in claimContract",
         evaluation: "configuration inspection only; credentials and record access are not evaluated",
-        routes: registry.access().clone(),
+        routes: crate::model::CompiledAccessInventory {
+            entries: registry.access().entries.clone(),
+            mandate_checks: Vec::new(),
+        },
         entities: registry
             .entities()
             .values()
@@ -1560,6 +1829,20 @@ pub fn explain_access(registry: &CompiledRegistry) -> AccessExplanation {
             .map(|(profile, projections)| ExternalAccessExplanation {
                 profile_id: profile.clone(),
                 resources: projections.iter().map(ToString::to_string).collect(),
+            })
+            .collect(),
+        mandate_checks: registry
+            .access()
+            .mandate_checks
+            .iter()
+            .map(|grant| MandateCheckExplanation {
+                profile_id: grant.profile.id.clone(),
+                resources: grant.sources.iter().cloned().collect(),
+                actor_kind: grant.profile.actor_kind,
+                requester_clients: grant.profile.requester_clients.clone(),
+                principal_claim: grant.profile.principal_claim.clone(),
+                required_scopes: grant.profile.required_scopes.clone(),
+                required_purposes: grant.profile.required_purposes.clone(),
             })
             .collect(),
     }

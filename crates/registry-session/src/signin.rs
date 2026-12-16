@@ -720,16 +720,18 @@ async fn open_session<G: Grants + Redeemer>(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::Instant;
 
-    use axum::body::Body;
+    use axum::body::{to_bytes, Body};
     use axum::http::{Request, StatusCode};
     use axum::Router;
     use registry_platform_audit::{AuditProfile, AuditWriter};
     use registry_platform_httputil::BearerToken;
+    use registry_platform_oidc::call_context::ActingForContext;
     use registry_platform_ratelimit::token_bucket::{TokenBucketConfig, TokenBucketLimiter};
+    use serde_json::json;
     use tower::ServiceExt;
 
     use super::*;
@@ -795,12 +797,34 @@ mod tests {
         }
     }
 
+    type WriteHook = Box<dyn FnOnce() -> std::io::Result<()> + Send>;
+
     #[derive(Clone, Default)]
-    struct Sink(Arc<std::sync::Mutex<Vec<u8>>>);
+    pub(crate) struct Sink {
+        bytes: Arc<std::sync::Mutex<Vec<u8>>>,
+        hook: Arc<std::sync::Mutex<Option<WriteHook>>>,
+    }
+
+    impl Sink {
+        pub(crate) fn on_next_write(
+            &self,
+            hook: impl FnOnce() -> std::io::Result<()> + Send + 'static,
+        ) {
+            *self.hook.lock().expect("hook") = Some(Box::new(hook));
+        }
+
+        pub(crate) fn text(&self) -> String {
+            String::from_utf8(self.bytes.lock().expect("sink").clone()).expect("utf-8")
+        }
+    }
 
     impl std::io::Write for Sink {
         fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-            self.0.lock().expect("sink").extend_from_slice(bytes);
+            let hook = self.hook.lock().expect("hook").take();
+            if let Some(hook) = hook {
+                hook()?;
+            }
+            self.bytes.lock().expect("sink").extend_from_slice(bytes);
             Ok(bytes.len())
         }
 
@@ -809,16 +833,16 @@ mod tests {
         }
     }
 
-    struct Fixture {
-        router: Router,
-        store: Arc<Store>,
-        sink: Sink,
+    pub(crate) struct Fixture {
+        pub(crate) router: Router,
+        pub(crate) store: Arc<Store>,
+        pub(crate) sink: Sink,
         issuer: Arc<Issuer>,
         journal: Arc<Journal>,
     }
 
     /// The production runtime file served over a double issuer.
-    fn production(crowd_the_store: bool) -> Fixture {
+    pub(crate) fn production(crowd_the_store: bool, has_call_context_signer: bool) -> Fixture {
         let config = Arc::new(
             crate::config::tests::load(&crate::config::tests::document())
                 .expect("the production document loads"),
@@ -873,7 +897,7 @@ mod tests {
             per_person: limiter(6000, 600),
         });
         Fixture {
-            router: router(app),
+            router: router(app, has_call_context_signer),
             store,
             sink,
             issuer,
@@ -937,7 +961,7 @@ mod tests {
     /// no `Domain`, at sign-in, at the callback and at sign-out.
     #[tokio::test]
     async fn production_cookies_are_host_prefixed_secure_host_only_and_small() {
-        let router = production(false).router;
+        let router = production(false, false).router;
         let started = send(&router, get("/session/sign-in?return=%2Fapply%2F", None)).await;
         assert_eq!(started.status(), StatusCode::FOUND);
         let flow = cookie_named(&started, crate::config::FLOW_COOKIE);
@@ -981,7 +1005,7 @@ mod tests {
             sink,
             issuer,
             ..
-        } = production(true);
+        } = production(true, false);
         let started = send(&router, get("/session/sign-in?return=%2Fstaff%2F", None)).await;
         assert_eq!(started.status(), StatusCode::FOUND);
         let flow = cookie_named(&started, crate::config::FLOW_COOKIE);
@@ -990,7 +1014,7 @@ mod tests {
         // The first hop returns while another sign-in took the only slot.
         let refused = send(&router, get(&callback_path(&state), Some(&pair(&flow)))).await;
         assert_eq!(refused.status(), StatusCode::SERVICE_UNAVAILABLE);
-        let audit = String::from_utf8(sink.0.lock().expect("sink").clone()).expect("utf-8");
+        let audit = sink.text();
         assert!(audit.contains("\"action\":\"sign-in\""), "{audit}");
         assert!(audit.contains("refused"), "{audit}");
         assert_eq!(store.session_count(), 0);
@@ -1014,7 +1038,7 @@ mod tests {
             issuer,
             journal,
             ..
-        } = production(false);
+        } = production(false, false);
         let session = Session::new(
             "citizen".to_owned(),
             "https://id.example".to_owned(),
@@ -1053,7 +1077,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_disarmed_guard_leaves_the_session_alone() {
-        let Fixture { store, journal, .. } = production(false);
+        let Fixture { store, journal, .. } = production(false, false);
         let session = Session::new(
             "citizen".to_owned(),
             "https://id.example".to_owned(),
@@ -1068,5 +1092,60 @@ mod tests {
         let guard = OpenSession::new(store.clone(), journal, "cookie".to_owned());
         assert_eq!(guard.disarm(), "cookie");
         assert_eq!(store.session_count(), 1);
+    }
+
+    #[tokio::test]
+    async fn me_exposes_acting_for_choice_and_keeps_it_out_of_claims() {
+        let Fixture { router, store, .. } = production(false, false);
+        let cookie = random_token().expect("cookie");
+        let cookie_header = format!("{}={cookie}", crate::config::SESSION_COOKIE);
+        let key = SessionKey::of_cookie(&cookie);
+        let mut claims = Map::new();
+        claims.insert("sub".to_owned(), Value::from("citizen-a"));
+        let session = Session::new(
+            "citizen".to_owned(),
+            "https://id.example".to_owned(),
+            "citizen-a".to_owned(),
+            claims,
+            Vec::new(),
+            Instant::now() + Duration::from_secs(3600),
+        );
+        let _ = store.insert(&key, session).expect("room");
+
+        let get_me = || async {
+            let response = send(&router, get("/session/me", Some(&cookie_header))).await;
+            assert_eq!(response.status(), StatusCode::OK);
+            let bytes = to_bytes(response.into_body(), 64 * 1024)
+                .await
+                .expect("body bytes");
+            serde_json::from_slice::<Value>(&bytes).expect("json body")
+        };
+
+        let initial = get_me().await;
+        assert_eq!(initial["signIn"], "citizen");
+        assert_eq!(initial["claims"], json!({ "sub": "citizen-a" }));
+        assert_eq!(initial.get("actingFor"), Some(&Value::Null));
+
+        let choice = ActingForContext {
+            register: "urn:register:alpha".to_owned(),
+            party: "11111111-1111-4111-8111-111111111111".to_owned(),
+        };
+        assert!(store.set_acting_for(&key, Some(choice)));
+        let chosen = get_me().await;
+        assert_eq!(chosen["signIn"], "citizen");
+        assert_eq!(chosen["claims"], json!({ "sub": "citizen-a" }));
+        assert_eq!(
+            chosen["actingFor"],
+            json!({
+                "register": "urn:register:alpha",
+                "party": "11111111-1111-4111-8111-111111111111",
+            })
+        );
+
+        assert!(store.set_acting_for(&key, None));
+        let cleared = get_me().await;
+        assert_eq!(cleared["signIn"], "citizen");
+        assert_eq!(cleared["claims"], json!({ "sub": "citizen-a" }));
+        assert_eq!(cleared.get("actingFor"), Some(&Value::Null));
     }
 }

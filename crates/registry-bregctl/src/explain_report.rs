@@ -274,8 +274,20 @@ fn row_restrictions(value: &Value) -> String {
     }
 }
 
-fn permission_gates(permission: &Value) -> Vec<(&'static str, String)> {
-    let mut gates = vec![
+pub(crate) fn stated_actor_grant(grant: &Value) -> Option<(&'static str, String)> {
+    let acting_for = grant.get("actingFor")?.as_object()?;
+    let rendered = match acting_for
+        .get("sourceLabel")
+        .filter(|value| value.is_string())
+    {
+        Some(label) => format!("required (source label {label})"),
+        None => "required".to_owned(),
+    };
+    Some(("stated actor", rendered))
+}
+
+pub(crate) fn caller_gates(permission: &Value) -> Vec<(&'static str, String)> {
+    vec![
         (
             "actor kind",
             permission["actorKind"]
@@ -302,7 +314,14 @@ fn permission_gates(permission: &Value) -> Vec<(&'static str, String)> {
             "allowed purposes (any)",
             json_list_or(&permission["requiredPurposes"], "unrestricted"),
         ),
-    ];
+    ]
+}
+
+fn permission_gates(permission: &Value) -> Vec<(&'static str, String)> {
+    let mut gates = caller_gates(permission);
+    if let Some(stated_actor) = stated_actor_grant(permission) {
+        gates.push(stated_actor);
+    }
     if permission["taskGrant"].is_object() {
         gates.push((
             "task grant source issuer",
@@ -884,5 +903,72 @@ mod tests {
         for field in fields {
             assert!(rendered.contains(field), "missing envelope field {field}");
         }
+    }
+
+    #[test]
+    fn stated_actor_grant_quotes_arbitrary_source_labels_and_omits_ordinary_grants() {
+        for (grant, expected) in [
+            (json!({}), None),
+            (json!({"actingFor": null}), None),
+            (json!({"actingFor": {}}), Some("required")),
+            (
+                json!({"actingFor": {"sourceLabel": "permits-procedure"}}),
+                Some(r#"required (source label "permits-procedure")"#),
+            ),
+            (
+                json!({"actingFor": {"sourceLabel": "none"}}),
+                Some(r#"required (source label "none")"#),
+            ),
+            (
+                json!({"actingFor": {"sourceLabel": ""}}),
+                Some(r#"required (source label "")"#),
+            ),
+        ] {
+            assert_eq!(
+                stated_actor_grant(&grant),
+                expected.map(|value| ("stated actor", value.to_owned()))
+            );
+        }
+
+        let tricky = "portal \"A\"\nline\t\x1b[31m\u{202e}";
+        let grants = |operations: &[&str]| {
+            json!([
+                {
+                    "profileId": "stating-service",
+                    "operations": operations,
+                    "actingFor": {"sourceLabel": tricky}
+                },
+                {"profileId": "ordinary-reader", "operations": operations}
+            ])
+        };
+        let value = json!([{
+            "id": "submit-change",
+            "execution": {
+                "mode": "proposal",
+                "proposal": {
+                    "review": {"type": "none"},
+                    "application": {"mode": "manual"},
+                    "permissions": grants(&["get", "submit"])
+                }
+            },
+            "inputs": [],
+            "plan": {"effects": []},
+            "permissions": grants(&["start"])
+        }]);
+        let mut lines = Lines::new();
+        actions(&value, &mut lines);
+        let rendered = lines.finish();
+        let expected_suffix = r#"required (source label "portal \"A\"\nline\t\u001b[31m\u{202e}")"#;
+        let stated_lines: Vec<&str> = rendered
+            .lines()
+            .filter(|line| line.contains("stated actor"))
+            .collect();
+        assert_eq!(stated_lines.len(), 2, "{rendered}");
+        assert!(
+            stated_lines
+                .iter()
+                .all(|line| line.ends_with(expected_suffix)),
+            "{rendered}"
+        );
     }
 }

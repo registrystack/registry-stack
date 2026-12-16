@@ -1,5 +1,5 @@
 import { strict as assert } from 'node:assert'
-import { createHash, randomBytes } from 'node:crypto'
+import { createHash, generateKeyPairSync, randomBytes, sign } from 'node:crypto'
 import { createServer, request as httpRequest } from 'node:http'
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -337,6 +337,17 @@ test('one Session-backed gateway forwards public routes and checks pages and aut
       }))
       return
     }
+    if (request.url === '/session/acting-for') {
+      if (request.method === 'PUT') {
+        response.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' })
+          .end(JSON.stringify({ peer: 'put' }))
+        return
+      }
+      if (request.method === 'DELETE') {
+        response.writeHead(204, { 'cache-control': 'no-store' }).end()
+        return
+      }
+    }
     if (request.url === '/check/' && request.headers.cookie === undefined) {
       response.writeHead(302, {
         location: '/session/sign-in?return=%2F', 'registry-session-answer': '1', 'cache-control': 'no-store',
@@ -396,6 +407,50 @@ test('one Session-backed gateway forwards public routes and checks pages and aut
     'registry-signin-' + runId + '=pending; Path=/; HttpOnly; SameSite=Lax',
     'application=ordinary; Path=/; HttpOnly',
   ])
+  const actingForBody = JSON.stringify({ synthetic: 'fixture' })
+  const putActingFor = await fetch(gateway.origin + '/session/acting-for', {
+    method: 'PUT',
+    headers: { origin: gateway.origin, 'content-type': 'application/json' },
+    body: actingForBody,
+  })
+  assert.equal(putActingFor.status, 200)
+  assert.equal(putActingFor.headers.get('content-type'), 'application/json')
+  assert.equal(putActingFor.headers.get('cache-control'), 'no-store')
+  assert.equal(await putActingFor.text(), JSON.stringify({ peer: 'put' }))
+  const deleteActingFor = await fetch(gateway.origin + '/session/acting-for', {
+    method: 'DELETE',
+    headers: { origin: gateway.origin },
+  })
+  assert.equal(deleteActingFor.status, 204)
+  assert.equal(deleteActingFor.headers.get('cache-control'), 'no-store')
+  assert.equal((await deleteActingFor.arrayBuffer()).byteLength, 0)
+  assert.deepEqual(
+    sessionPeer.calls
+      .filter(call => call.url === '/session/acting-for')
+      .map(call => ({
+        method: call.method,
+        url: call.url,
+        body: call.body,
+        contentType: call.headers['content-type'],
+        origin: call.headers.origin,
+      })),
+    [
+      {
+        method: 'PUT',
+        url: '/session/acting-for',
+        body: actingForBody,
+        contentType: 'application/json',
+        origin: gateway.origin,
+      },
+      {
+        method: 'DELETE',
+        url: '/session/acting-for',
+        body: '',
+        contentType: undefined,
+        origin: gateway.origin,
+      },
+    ],
+  )
   const pageHeaders = { cookie: sessionCookie, origin: gateway.origin, 'registry-client': 'page' }
   assert.equal(await (await fetch(gateway.origin + '/', { headers: pageHeaders })).text(), '<p>Signed page</p>')
   const checkpoints = sessionPeer.calls.length
@@ -1841,4 +1896,560 @@ test('live preview with a public page admits unrouted dev-server files anonymous
   const before = devRequests.length
   assert.equal((await fetch(gateway.origin + '/review/', { redirect: 'manual' })).status, 302)
   assert.equal(devRequests.length, before, 'Anonymous /review/ reached the dev server')
+})
+
+function contextHeadersOf(headers) {
+  const read = name => headers instanceof Headers ? headers.get(name) : headers[name] ?? null
+  return [read('txn-token'), read('registry-acting-for'), read('registry-acting-for-actor')]
+}
+
+const callerContextMarkers = {
+  'txn-token': 'caller-txn-marker',
+  'registry-acting-for': 'caller-party-marker',
+  'registry-acting-for-actor': 'caller-actor-marker',
+}
+const sessionProblemHeaders = {
+  'cache-control': 'no-store',
+  'content-type': 'application/problem+json',
+  'registry-session-answer': '1',
+}
+const applicantActorBearer = 'Bearer e30.' + Buffer.from(JSON.stringify({ rstack_dev_actor: 'applicant' })).toString('base64url') + '.signature'
+const applicantPersonCaller = Buffer.from(JSON.stringify({
+  kind: 'person', via: 'page', person: {
+    subject: 'applicant-subject', issuer: 'http://issuer.example', signInKind: 'preview',
+    claims: { rstack_dev_actor: 'applicant' },
+  },
+})).toString('base64url')
+
+const hasContextHeader = headers => Object.keys(callerContextMarkers).some(name => Object.hasOwn(headers, name))
+
+async function tempPageDirectory(t, prefix) {
+  const root = await mkdtemp(join(tmpdir(), prefix))
+  t.after(() => rm(root, { recursive: true }))
+  await writeFile(join(root, 'index.html'), '<p>Page</p>')
+  return root
+}
+
+function writeSessionRefused(response) {
+  response.writeHead(403, sessionProblemHeaders).end(JSON.stringify({
+    type: sessionProblemType + 'refused', title: 'Forbidden', status: 403, code: 'session.refused',
+  }))
+}
+
+async function assertContextRefusal(response, { status, callId, wwwAuthenticate = null, head = false }) {
+  assert.equal(response.status, status)
+  assert.equal(response.headers.get('registry-session-answer'), '1')
+  assert.equal(response.headers.get('cache-control'), 'no-store')
+  assert.equal(response.headers.get('www-authenticate'), wwwAuthenticate)
+  if (callId) assert.match(response.headers.get('registry-call-id') ?? '', /^[0-9a-f]{32}$/u)
+  else assert.equal(response.headers.get('registry-call-id'), null)
+  assert.deepEqual(contextHeadersOf(response.headers), [null, null, null])
+  if (head) {
+    assert.equal((await response.arrayBuffer()).byteLength, 0)
+  } else {
+    assert.equal(response.headers.get('content-type'), 'application/problem+json')
+    assert.deepEqual(await response.json(), {
+      type: sessionProblemType + 'refused', title: 'Forbidden', status, code: 'session.refused',
+    })
+  }
+}
+
+test('direct Session product calls carry allowed Session context headers on normal and authored routes without leaking', async t => {
+  const actingForUnsupportedType = 'https://id.registrystack.org/problems/registry-platform/acting-for/unsupported'
+  let mode = 'party'
+  const sessionPeer = await listen(t, (request, response) => {
+    if (hasContextHeader(request.headers)) {
+      writeSessionRefused(response)
+      return
+    }
+    if (mode === 'unsupported') {
+      response.writeHead(403, sessionProblemHeaders).end(JSON.stringify({
+        type: actingForUnsupportedType, title: 'Acting for is unsupported', status: 403, code: 'acting-for.unsupported',
+      }))
+      return
+    }
+    const authored = request.url.startsWith('/check/_staff/')
+    if (mode === 'ordinary') {
+      response.writeHead(200, {
+        authorization: applicantActorBearer,
+        'x-envoy-auth-headers-to-remove': 'cookie,registry-source-authorization,registry-acting-for,registry-acting-for-actor,txn-token',
+      }).end()
+      return
+    }
+    response.writeHead(200, {
+      authorization: applicantActorBearer,
+      'txn-token': authored ? 'session-authored-txn-marker' : 'session-direct-txn-marker',
+      'registry-acting-for': authored ? 'session-authored-party-marker' : 'session-direct-party-marker',
+      'registry-acting-for-actor': 'session-forged-actor-marker',
+      'x-session-extra': 'unchecked-extra-marker',
+      'x-envoy-auth-headers-to-remove': 'cookie,registry-source-authorization,registry-acting-for-actor',
+    }).end()
+  })
+  const product = await listen(t, (_request, response) => {
+    response.writeHead(200, {
+      'content-type': 'application/json',
+      'txn-token': 'product-echo-txn-marker',
+      'registry-acting-for': 'product-echo-party-marker',
+      'registry-acting-for-actor': 'product-echo-actor-marker',
+    }).end('{}')
+  })
+  const staticFiles = new Map([['/index.html', { type: 'text/html; charset=utf-8', data: Buffer.from('<p>Page</p>') }]])
+  const actorProfiles = { applicant: 'permit-applicant' }
+  const session = createSessionGateway({
+    publicOrigin: sessionPeer.origin,
+    checkOrigin: sessionPeer.origin,
+    actorProfiles,
+    products: { permits: { origin: product.origin, actorProfiles } },
+    timeoutMilliseconds: 500,
+  })
+  const baseOptions = {
+    origin: null, port: 0, productId: 'permits', breg: product.origin,
+    generations: { current: () => ({ id: 1, staticFiles }) },
+    session,
+    sessionProducts: { permits: { origin: product.origin, kind: 'breg' } },
+    preview: { page: '/', functions: [], actors: { applicant: { breg: { get: ['/v1/records/permits', '/v1/acting-for/parties'] } } } },
+  }
+  const normalGateway = await startPreviewGateway(baseOptions)
+  t.after(() => normalGateway.close())
+  const authoredGateway = await startPreviewGateway({
+    ...baseOptions,
+    sessionRoutes: [{ product: 'permits', prefix: '/_staff/', rewrite: '/v1/records/' }],
+    sessionPages: ['/'],
+  })
+  t.after(() => authoredGateway.close())
+
+  const pageHeaders = { cookie: sessionCookie, 'registry-client': 'page' }
+
+  // Normal direct product route with party context.
+  const direct = await fetch(normalGateway.origin + '/registry/permits/v1/records/permits?limit=5', { headers: pageHeaders })
+  assert.equal(direct.status, 200)
+  assert.deepEqual(contextHeadersOf(direct.headers), [null, null, null])
+  assert.equal(product.calls.length, 1)
+  assert.equal(product.calls[0].url, '/v1/records/permits?limit=5&accessProfile=permit-applicant')
+  assert.equal(product.calls[0].headers.authorization, applicantActorBearer)
+  assert.deepEqual(contextHeadersOf(product.calls[0].headers), ['session-direct-txn-marker', 'session-direct-party-marker', null])
+  assert.equal(product.calls[0].headers['x-session-extra'], undefined)
+
+  // Authored direct module route with party context.
+  const authored = await fetch(authoredGateway.origin + '/_staff/permits?limit=5', { headers: pageHeaders })
+  assert.equal(authored.status, 200)
+  assert.deepEqual(contextHeadersOf(authored.headers), [null, null, null])
+  assert.equal(product.calls.length, 2)
+  assert.equal(product.calls[1].url, '/v1/records/permits?limit=5&accessProfile=permit-applicant')
+  assert.equal(product.calls[1].headers.authorization, applicantActorBearer)
+  assert.deepEqual(contextHeadersOf(product.calls[1].headers), ['session-authored-txn-marker', 'session-authored-party-marker', null])
+  assert.equal(product.calls[1].headers['x-session-extra'], undefined)
+
+  // Ordinary direct calls without party remain unchanged.
+  mode = 'ordinary'
+  assert.equal((await fetch(normalGateway.origin + '/registry/permits/v1/records/permits', { headers: pageHeaders })).status, 200)
+  assert.equal((await fetch(authoredGateway.origin + '/_staff/permits', { headers: pageHeaders })).status, 200)
+  assert.equal(product.calls.length, 4)
+  assert.equal(product.calls[2].url, '/v1/records/permits?accessProfile=permit-applicant')
+  assert.deepEqual(contextHeadersOf(product.calls[2].headers), [null, null, null])
+  assert.deepEqual(contextHeadersOf(product.calls[3].headers), [null, null, null])
+
+  // Caller-supplied context headers and acting-for.unsupported refuse before any product hop.
+  await assertContextRefusal(await fetch(normalGateway.origin + '/registry/permits/v1/records/permits', {
+    headers: { ...pageHeaders, ...callerContextMarkers },
+  }), { status: 403, callId: false })
+  await assertContextRefusal(await fetch(authoredGateway.origin + '/_staff/permits', {
+    headers: { ...pageHeaders, 'txn-token': 'caller-txn-marker' },
+  }), { status: 403, callId: false })
+
+  mode = 'unsupported'
+  const unsupported = await fetch(normalGateway.origin + '/registry/permits/v1/records/permits', { headers: pageHeaders })
+  assert.equal(unsupported.status, 403)
+  assert.equal(unsupported.headers.get('registry-session-answer'), '1')
+  assert.equal((await unsupported.json()).code, 'acting-for.unsupported')
+  assert.equal(product.calls.length, 4)
+
+  // A stubbed Session allow carrying actor or unrelated checked headers never blindly passes them through.
+  const stubSession = {
+    async check() {
+      return {
+        kind: 'allow',
+        headers: new Headers({
+          authorization: applicantActorBearer,
+          'txn-token': 'stub-txn-marker',
+          'registry-acting-for': 'stub-party-marker',
+          'registry-acting-for-actor': 'stub-actor-marker',
+          'x-checked-extra': 'stub-extra-marker',
+        }),
+      }
+    },
+    accessActor() {
+      return { actor: 'applicant', profile: 'permit-applicant' }
+    },
+  }
+  const stubGateway = await startPreviewGateway({ ...baseOptions, session: stubSession })
+  t.after(() => stubGateway.close())
+  assert.equal((await fetch(stubGateway.origin + '/registry/permits/v1/records/permits', { headers: pageHeaders })).status, 200)
+  assert.equal(product.calls.length, 5)
+  assert.deepEqual(contextHeadersOf(product.calls[4].headers), ['stub-txn-marker', 'stub-party-marker', null])
+  assert.equal(product.calls[4].headers['x-checked-extra'], undefined)
+
+  // Without Session, caller-sent context headers never reach the product.
+  const noSessionGateway = await startPreviewGateway({
+    origin: null, port: 0, productId: 'permits', breg: product.origin, profile: 'permit-applicant',
+    authorization: () => 'Bearer local-preview-marker',
+    generations: { current: () => ({ id: 1, staticFiles }) },
+    preview: { page: '/', functions: [], breg: { get: ['/v1/records/permits'] } },
+  })
+  t.after(() => noSessionGateway.close())
+  assert.equal((await fetch(noSessionGateway.origin + '/registry/permits/v1/records/permits', {
+    headers: { 'registry-client': 'page', ...callerContextMarkers },
+  })).status, 200)
+  assert.equal(product.calls.length, 6)
+  assert.deepEqual(contextHeadersOf(product.calls[5].headers), [null, null, null])
+
+  await t.test('direct preview preserves BReg parties pagination without adding accessProfile', async () => {
+    mode = 'ordinary'
+    const before = product.calls.length
+    const path = '/v1/acting-for/parties?limit=5&cursor=next_page'
+    const url = normalGateway.origin + '/registry/permits' + path
+    assert.equal((await fetch(url + '&accessProfile=other', { headers: pageHeaders })).status, 403)
+    assert.equal(product.calls.length, before)
+    assert.equal((await fetch(url, { headers: pageHeaders })).status, 200)
+    assert.equal(sessionPeer.calls.at(-1).url, '/check/registry/permits' + path)
+    assert.equal(product.calls.length, before + 1)
+    const call = product.calls.at(-1)
+    assert.equal(call.method, 'GET')
+    assert.equal(call.headers.authorization, applicantActorBearer)
+    assert.equal(call.url, path)
+  })
+})
+
+test('call context headers never reach function hosts, public functions, or product-unrelated preview routes', async t => {
+  const callId = '2'.repeat(32)
+  const pass = 'rsp1_foreign2_' + 'M'.repeat(43)
+  const publicCaller = Buffer.from(JSON.stringify({ kind: 'public', via: 'public' })).toString('base64url')
+  let refuseContext = true
+  const sessionPeer = await listen(t, (request, response) => {
+    if (request.url === '/session/me') {
+      response.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({
+        claims: { rstack_dev_actor: 'applicant' },
+      }))
+      return
+    }
+    if (refuseContext && hasContextHeader(request.headers)) {
+      writeSessionRefused(response)
+      return
+    }
+    if (request.url.startsWith('/check/api/functions/')) {
+      const isPublic = request.url.endsWith('/search')
+      response.writeHead(200, {
+        'registry-call-pass': pass,
+        'registry-call-id': callId,
+        'registry-call-timeout': '9000',
+        'registry-call-caller': isPublic ? publicCaller : applicantPersonCaller,
+        traceparent: '00-' + callId + '-' + '3'.repeat(16) + '-01',
+        'txn-token': 'unexpected-function-txn-marker',
+        'registry-acting-for': 'unexpected-function-party-marker',
+        'registry-acting-for-actor': 'unexpected-function-actor-marker',
+        'x-envoy-auth-headers-to-remove': 'cookie,authorization',
+      }).end()
+      return
+    }
+    response.writeHead(200, {
+      'txn-token': 'unexpected-page-txn-marker',
+      'registry-acting-for': 'unexpected-page-party-marker',
+      'x-envoy-auth-headers-to-remove': 'cookie,authorization',
+    }).end()
+  })
+  const host = await listen(t, (_request, response) => response.writeHead(204).end())
+  const devUi = await listen(t, (_request, response) => response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }).end('<p>dev</p>'))
+  const root = await tempPageDirectory(t, 'registry-session-context-isolation-')
+  const staticFiles = new Map([['/index.html', { type: 'text/html; charset=utf-8', data: Buffer.from('<p>Page</p>') }]])
+  const session = createSessionGateway({
+    publicOrigin: sessionPeer.origin,
+    checkOrigin: sessionPeer.origin,
+    passCheckOrigin: sessionPeer.origin,
+    actorProfiles: { applicant: 'permit-applicant' },
+    timeoutMilliseconds: 500,
+  })
+  const gateway = await startPreviewGateway({
+    origin: null, port: 0, productId: 'permits', breg: host.origin,
+    application: host.origin, session, publicDirectory: root,
+    preview: {
+      page: '/', functions: ['who', 'search'], publicFunctions: ['search'],
+      actors: { applicant: { breg: {} } }, functionActors: { who: ['applicant'] },
+    },
+    functionProducts: { who: ['permits'] }, declarationDigest: 'd'.repeat(64),
+  })
+  t.after(() => gateway.close())
+
+  const pageHeaders = { cookie: sessionCookie, origin: gateway.origin, 'registry-client': 'page' }
+
+  // Real Session refuses caller context headers on signed and public functions with zero host hops.
+  await assertContextRefusal(await fetch(gateway.origin + '/api/functions/who', {
+    headers: { ...pageHeaders, ...callerContextMarkers },
+  }), { status: 403, callId: true })
+  assert.equal((await fetch(gateway.origin + '/api/functions/search', { headers: { ...callerContextMarkers } })).status, 403)
+  assert.equal(host.calls.length, 0)
+
+  // Even when a permissive peer allows, peer or (for public/local) caller context headers never reach the function host or browser.
+  refuseContext = false
+  const pageFn = await fetch(gateway.origin + '/api/functions/who', { headers: pageHeaders })
+  assert.equal(pageFn.status, 204)
+  assert.deepEqual(contextHeadersOf(pageFn.headers), [null, null, null])
+  const publicFn = await fetch(gateway.origin + '/api/functions/search', { headers: { ...callerContextMarkers } })
+  assert.equal(publicFn.status, 204)
+  assert.deepEqual(contextHeadersOf(publicFn.headers), [null, null, null])
+  assert.equal(host.calls.length, 2)
+  assert.deepEqual(contextHeadersOf(host.calls[0].headers), [null, null, null])
+  assert.deepEqual(contextHeadersOf(host.calls[1].headers), [null, null, null])
+
+  // No-session preview function calls also drop caller context headers before the host.
+  const localGateway = await startPreviewGateway({
+    origin: null, port: 0, productId: 'permits', breg: host.origin, profile: 'permit-applicant',
+    authorization: () => 'Bearer local-preview-marker',
+    application: host.origin, publicDirectory: root,
+    person: { subject: 'applicant-subject', issuer: 'http://issuer.example', signInKind: 'preview' },
+    preview: { page: '/', functions: ['who'], breg: {} },
+    functionProducts: { who: ['permits'] }, declarationDigest: 'd'.repeat(64),
+  })
+  t.after(() => localGateway.close())
+  const localFn = await fetch(localGateway.origin + '/api/functions/who', {
+    headers: { origin: localGateway.origin, 'registry-client': 'page', ...callerContextMarkers },
+  })
+  assert.equal(localFn.status, 204)
+  assert.equal(host.calls.length, 3)
+  assert.deepEqual(contextHeadersOf(host.calls[2].headers), [null, null, null])
+
+  // Product-unrelated routes (/session/me, static page, events, dev UI) never forward or echo context headers.
+  const me = await fetch(gateway.origin + '/session/me', { headers: { cookie: sessionCookie, ...callerContextMarkers } })
+  assert.equal(me.status, 200)
+  assert.deepEqual(contextHeadersOf(sessionPeer.calls.at(-1).headers), [null, null, null])
+  const page = await fetch(gateway.origin + '/', { headers: { cookie: sessionCookie, ...callerContextMarkers } })
+  assert.equal(page.status, 200)
+  assert.deepEqual(contextHeadersOf(page.headers), [null, null, null])
+
+  const builtGateway = await startPreviewGateway({
+    origin: null, port: 0, productId: 'permits', breg: host.origin, session,
+    generations: { current: () => ({ id: 1, staticFiles }) },
+    preview: { page: '/', functions: [], actors: { applicant: { breg: {} } } },
+  })
+  t.after(() => builtGateway.close())
+  const events = await fetch(builtGateway.origin + '/_rstack/events', {
+    headers: { cookie: sessionCookie, origin: builtGateway.origin, 'registry-client': 'page', ...callerContextMarkers },
+  })
+  assert.equal(events.status, 200)
+  assert.deepEqual(contextHeadersOf(events.headers), [null, null, null])
+
+  const liveGateway = await startPreviewGateway({
+    origin: null, port: 0, productId: 'permits', breg: host.origin,
+    devUiUrl: new URL(devUi.origin), session,
+    sessionProducts: { permits: { origin: host.origin, kind: 'breg' } },
+    preview: { page: '/', functions: [], actors: { applicant: { breg: {} } } },
+  })
+  t.after(() => liveGateway.close())
+  assert.equal((await fetch(liveGateway.origin + '/', { headers: { cookie: sessionCookie, ...callerContextMarkers } })).status, 200)
+  assert.equal(devUi.calls.length, 1)
+  assert.deepEqual(contextHeadersOf(devUi.calls[0].headers), [null, null, null])
+  assert.equal(host.calls.length, 3)
+})
+
+test('Session-backed private page functions refuse caller context headers before actor lookup', async t => {
+  const callId = '3'.repeat(32)
+  const pass = 'rsp1_foreign2_' + 'N'.repeat(43)
+  const sessionPeer = await listen(t, (request, response) => {
+    if (request.url === '/session/me') {
+      if (request.headers.cookie === undefined) {
+        response.writeHead(401, sessionProblemHeaders).end(JSON.stringify({
+          type: sessionProblemType + 'expired', title: 'Sign-in expired', status: 401, code: 'session.expired',
+        }))
+        return
+      }
+      response.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({
+        signIn: 'preview', claims: { rstack_dev_actor: 'applicant' },
+      }))
+      return
+    }
+    if (request.url === '/check/service/records/') {
+      response.writeHead(200, {
+        authorization: applicantActorBearer,
+        'x-envoy-auth-headers-to-remove': 'cookie',
+      }).end()
+      return
+    }
+    assert.equal(request.url, '/check/api/functions/who')
+    response.writeHead(200, {
+      'registry-call-pass': pass,
+      'registry-call-id': callId,
+      'registry-call-timeout': '9000',
+      'registry-call-caller': applicantPersonCaller,
+      traceparent: '00-' + callId + '-' + '4'.repeat(16) + '-01',
+      'x-envoy-auth-headers-to-remove': 'cookie,authorization,registry-acting-for,registry-acting-for-actor,txn-token',
+    }).end()
+  })
+  const host = await listen(t, (_request, response) => response.writeHead(204).end())
+  const root = await tempPageDirectory(t, 'registry-session-page-refusal-')
+  const actorProfiles = { applicant: 'permit-applicant' }
+  const session = createSessionGateway({
+    publicOrigin: sessionPeer.origin,
+    checkOrigin: sessionPeer.origin,
+    passCheckOrigin: sessionPeer.origin,
+    actorProfiles,
+    products: { permits: { origin: host.origin, actorProfiles } },
+    callerActors: [['preview', 'http://issuer.example', 'applicant-subject', 'applicant']],
+    timeoutMilliseconds: 500,
+  })
+  const baseOptions = {
+    origin: null, port: 0, productId: 'permits', breg: host.origin,
+    application: host.origin, session, publicDirectory: root,
+    sessionProducts: { permits: { origin: host.origin, kind: 'breg' } },
+    preview: {
+      page: '/', functions: ['who'],
+      actors: { applicant: { breg: {} } }, functionActors: { who: ['applicant'] },
+    },
+    functionProducts: { who: ['permits'] }, declarationDigest: 'd'.repeat(64),
+  }
+  const gateway = await startPreviewGateway(baseOptions)
+  t.after(() => gateway.close())
+  const authoredGateway = await startPreviewGateway({
+    ...baseOptions,
+    sessionRoutes: [{ product: 'permits', prefix: '/service/records/', rewrite: '/v1/records/', signIns: ['preview'] }],
+    sessionPages: ['/'],
+  })
+  t.after(() => authoredGateway.close())
+
+  const pageRefusal = { status: 403, callId: true }
+  const pageHeaders = { cookie: sessionCookie, origin: gateway.origin, 'registry-client': 'page' }
+  for (const [name, marker] of Object.entries(callerContextMarkers)) {
+    for (const value of [marker, '']) {
+      for (const method of ['GET', 'POST']) {
+        await assertContextRefusal(await fetch(gateway.origin + '/api/functions/who', {
+          method, headers: { ...pageHeaders, [name]: value },
+        }), pageRefusal)
+      }
+    }
+  }
+  await assertContextRefusal(await fetch(gateway.origin + '/api/functions/who', {
+    method: 'HEAD', headers: { ...pageHeaders, 'txn-token': '' },
+  }), { ...pageRefusal, head: true })
+  // Refusal still happens before actor lookup even when signed out (would otherwise 401 on /session/me).
+  await assertContextRefusal(await fetch(gateway.origin + '/api/functions/who', {
+    headers: { 'registry-client': 'page', 'registry-acting-for': '' },
+  }), pageRefusal)
+  // Authored sign-in routes also refuse before session.actor probes /session/me or module checks.
+  await assertContextRefusal(await fetch(authoredGateway.origin + '/api/functions/who', {
+    headers: { cookie: sessionCookie, 'registry-client': 'page', 'registry-acting-for-actor': '' },
+  }), pageRefusal)
+  assert.equal(sessionPeer.calls.length, 0, 'Caller context headers must refuse before session.actor or session.check.')
+  assert.equal(host.calls.length, 0)
+
+  // Unknown private function preserves ordinary 404 without asking Session.
+  const missing = await fetch(gateway.origin + '/api/functions/missing', {
+    headers: { ...pageHeaders, 'txn-token': callerContextMarkers['txn-token'] },
+  })
+  assert.equal(missing.status, 404)
+  assert.equal((await missing.json()).code, 'session.not-found')
+  assert.equal(sessionPeer.calls.length, 0)
+
+  // Control cases: clean private page function calls succeed on both standard and authored gateways.
+  assert.equal((await fetch(gateway.origin + '/api/functions/who', { method: 'POST', headers: pageHeaders })).status, 204)
+  assert.equal((await fetch(authoredGateway.origin + '/api/functions/who', {
+    headers: { cookie: sessionCookie, 'registry-client': 'page' },
+  })).status, 204)
+  assert.equal(host.calls.length, 2)
+  assert.deepEqual(sessionPeer.calls.map(call => call.url), [
+    '/session/me', '/check/api/functions/who',
+    '/session/me', '/check/service/records/', '/check/api/functions/who',
+  ])
+})
+
+test('machine and Coordinator functions refuse caller context headers with 401 Bearer before token verification', async t => {
+  const { privateKey, publicKey } = generateKeyPairSync('ec', { namedCurve: 'P-256' })
+  const issuer = 'https://issuer.example'
+  const audience = 'urn:preview:functions'
+  const now = Math.floor(Date.now() / 1000)
+  const jwt = (claims = {}) => {
+    const encode = value => Buffer.from(JSON.stringify(value)).toString('base64url')
+    const signed = encode({ alg: 'ES256', typ: 'at+jwt' }) + '.' + encode({
+      iss: issuer, aud: audience, sub: 'worker-client', client_id: 'worker-client',
+      scope: 'function:draft', iat: now, exp: now + 300, registry_actor_kind: 'service', ...claims,
+    })
+    return signed + '.' + sign('sha256', Buffer.from(signed), { key: privateKey, dsaEncoding: 'ieee-p1363' }).toString('base64url')
+  }
+  const machineToken = jwt()
+  const coordinatorToken = jwt({ sub: 'coord-client', client_id: 'coord-client', scope: 'function:workflow' })
+  const validRun = {
+    'registry-run-id': '00000000-0000-4000-8000-000000000001',
+    'registry-run-step': 'submit',
+    'registry-run-attempt': '1',
+    'registry-run-timeout': '5000',
+  }
+
+  const host = await listen(t, (_request, response) => response.writeHead(204).end())
+  const root = await tempPageDirectory(t, 'registry-session-machine-refusal-')
+  const basePasses = createCallPasses()
+  let mints = 0
+  const passes = {
+    mint(entry) { mints++; return basePasses.mint(entry) },
+    end(pass) { return basePasses.end(pass) },
+  }
+  const logs = []
+  const gateway = await startPreviewGateway({
+    origin: null, port: 0, productId: 'permits', breg: host.origin, profile: 'permit-applicant',
+    authorization: () => 'Bearer local-preview-marker',
+    application: host.origin, publicDirectory: root,
+    passes,
+    log: line => logs.push(line),
+    person: { subject: 'applicant-subject', issuer: 'http://issuer.example', signInKind: 'preview' },
+    preview: { page: '/', functions: ['draft'], coordinatorFunctions: ['workflow'], breg: {} },
+    machine: {
+      issuer, audience, jwk: publicKey.export({ format: 'jwk' }),
+      functions: {
+        draft: { 'worker-client': { kind: 'machine', role: 'writer' } },
+        workflow: { 'coord-client': { kind: 'coordinator', role: 'workflow' } },
+      },
+    },
+  })
+  t.after(() => gateway.close())
+
+  const call = (name, token, headers = {}, { method = 'POST', keyed = true } = {}) => fetch(
+    gateway.origin + '/api/machine/functions/' + name,
+    {
+      method,
+      headers: {
+        ...(keyed && { 'idempotency-key': 'call-key-1' }),
+        ...(token && { authorization: 'Bearer ' + token }),
+        ...headers,
+      },
+    },
+  )
+
+  // Control cases prove token verification, route disclosure, Coordinator checks and dispatch work normally.
+  assert.equal((await call('draft', machineToken)).status, 204)
+  assert.equal((await call('workflow', coordinatorToken, validRun)).status, 204)
+  assert.equal((await call('missing', machineToken)).status, 404)
+  const missingRun = await call('workflow', coordinatorToken)
+  assert.equal(missingRun.status, 400)
+  assert.equal((await missingRun.json()).code, 'session.coordinator-run-headers')
+  assert.equal(host.calls.length, 2)
+  assert.deepEqual(contextHeadersOf(host.calls[0].headers), [null, null, null])
+  assert.deepEqual(contextHeadersOf(host.calls[1].headers), [null, null, null])
+
+  const hostBefore = host.calls.length
+  const mintsBefore = mints
+  const logsBefore = logs.length
+  const machineRefusal = { status: 401, callId: false, wwwAuthenticate: 'Bearer' }
+
+  for (const [name, marker] of Object.entries(callerContextMarkers)) {
+    for (const value of [marker, '']) {
+      await assertContextRefusal(await call('draft', machineToken, { [name]: value }), machineRefusal)
+      await assertContextRefusal(await call('workflow', coordinatorToken, { ...validRun, [name]: value }), machineRefusal)
+    }
+  }
+  // Refusal precedes token verification, 404 route lookup, idempotency-key check, and Coordinator run/timeout checks.
+  await assertContextRefusal(await call('missing', machineToken, { 'txn-token': '' }), machineRefusal)
+  await assertContextRefusal(await call('draft', machineToken, { 'registry-acting-for': '' }, { keyed: false }), machineRefusal)
+  await assertContextRefusal(await call('workflow', coordinatorToken, { 'registry-acting-for-actor': '' }), machineRefusal)
+  await assertContextRefusal(await call('workflow', coordinatorToken, { ...validRun, 'registry-run-timeout': '0', 'txn-token': callerContextMarkers['txn-token'] }), machineRefusal)
+  await assertContextRefusal(await call('draft', machineToken, { 'txn-token': '' }, { method: 'HEAD', keyed: false }), { ...machineRefusal, head: true })
+
+  assert.equal(host.calls.length, hostBefore)
+  assert.equal(mints, mintsBefore)
+  assert.equal(logs.length, logsBefore)
 })

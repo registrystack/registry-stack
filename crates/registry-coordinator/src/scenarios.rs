@@ -3,7 +3,7 @@
 
 use crate::{
     authoring,
-    contracts::Violation,
+    contracts::{OperationContract, Violation},
     definition::{class, parse_timestamp, CompletionKind, CompletionReference, Definition, Step},
     protocol::{CallRequest, DeclaredRefusal},
     CoordinatorError, Result,
@@ -941,6 +941,7 @@ fn execute(definition: &Definition, scenario: &Scenario) -> Result<ScenarioRepor
         // Every synthetic success is held to the operation output, whether or
         // not this run consumes it.
         let operation = call.operation.as_str();
+        let contract = definition.operation_contract(call)?;
         for (index, reply) in replies.iter().enumerate() {
             // A command's result and refusal come only from its pinned
             // interpretation Transform, as every provider answer does at run
@@ -957,7 +958,7 @@ fn execute(definition: &Definition, scenario: &Scenario) -> Result<ScenarioRepor
             }
             match reply {
                 Reply::Success { success } => {
-                    definition.operation_contract(call)?
+                    contract
                         .check_output(success)
                         .map_err(|violation| {
                             contract_error(
@@ -970,7 +971,7 @@ fn execute(definition: &Definition, scenario: &Scenario) -> Result<ScenarioRepor
                         })?;
                 }
                 Reply::DeclaredRefusal { declared_refusal } => {
-                    if definition.workflow.operation(call).refusal.is_none() {
+                    if contract.declared_refusal.is_none() {
                         return Err(error(
                             "scenario.reply",
                             format!("/replies/{step}/{index}"),
@@ -978,14 +979,12 @@ fn execute(definition: &Definition, scenario: &Scenario) -> Result<ScenarioRepor
                             "Use declared-refusal only for an operation that declares business refusals; use refused for an operational or authority refusal.",
                         ));
                     }
-                    if !declared_refusal_valid(definition, call, declared_refusal)? {
-                        return Err(error(
-                            "scenario.reply",
-                            format!("/replies/{step}/{index}/refusalCode"),
-                            format!("the declared refusal code for step {step} is outside its contract"),
-                            "Write a non-empty package-declared refusal code of at most 128 characters without control characters.",
-                        ));
-                    }
+                    checked_refusal_output(
+                        contract,
+                        declared_refusal,
+                        step,
+                        &format!("/replies/{step}/{index}"),
+                    )?;
                 }
                 Reply::Response { response } => {
                     if !call.operation.interprets_response() {
@@ -996,7 +995,7 @@ fn execute(definition: &Definition, scenario: &Scenario) -> Result<ScenarioRepor
                             "Use response only for external.command/v1 or service.invoke-function/v1; use success for this operation's output.",
                         ));
                     }
-                    definition.operation_contract(call)?
+                    contract
                         .check_response(response)
                         .map_err(|violation| {
                             contract_error(
@@ -1304,7 +1303,8 @@ fn execute(definition: &Definition, scenario: &Scenario) -> Result<ScenarioRepor
             } => {
                 let value = definition.evaluate_synthetic(&step, &scenario.input, &outputs)?;
                 let operation = call.operation.as_str();
-                definition.operation_contract(call)?
+                let contract = definition.operation_contract(call)?;
+                contract
                     .check_input(&value)
                     .map_err(|violation| {
                         contract_error(
@@ -1440,22 +1440,8 @@ fn execute(definition: &Definition, scenario: &Scenario) -> Result<ScenarioRepor
                             if prior_unknown {
                                 report.state = "uncertain".into();
                             } else if let Some(target) = on_declared_refusal {
-                                let refusal = DeclaredRefusal::new(declared_refusal).ok_or_else(|| {
-                                    error(
-                                        "scenario.reply",
-                                        format!("{at}/refusalCode"),
-                                        format!("the declared refusal code for step {step} is outside its contract"),
-                                        "Write a non-empty package-declared refusal code of at most 128 characters without control characters.",
-                                    )
-                                })?;
-                                let output = serde_json::to_value(refusal).map_err(|_| {
-                                    error(
-                                        "scenario.reply",
-                                        format!("{at}/refusalCode"),
-                                        format!("the declared refusal code for step {step} could not be retained"),
-                                        "Report this Coordinator defect with the project.",
-                                    )
-                                })?;
+                                let output =
+                                    checked_refusal_output(contract, declared_refusal, &step, &at)?;
                                 completion = Some((target.clone(), Some(output)));
                             } else {
                                 report.state = "refused".into();
@@ -1557,14 +1543,23 @@ fn execute(definition: &Definition, scenario: &Scenario) -> Result<ScenarioRepor
 
 /// The synthetic reply an interpreted provider response stands for.
 fn interpreted_reply(outcome: crate::protocol::CallOutcome) -> Reply {
-    use crate::protocol::CallOutcome;
+    use crate::protocol::{CallOutcome, SubmitFailure};
     match outcome {
         CallOutcome::Success(success) => Reply::Success { success },
-        CallOutcome::DeclaredRefusal(refusal) => Reply::DeclaredRefusal {
-            declared_refusal: refusal.refusal_code().to_owned(),
-        },
-        CallOutcome::Retryable { code, .. } => Reply::Retryable { retryable: code },
-        CallOutcome::Refused { code } => Reply::Refused { refused: code },
+        CallOutcome::DeclaredRefusal(refusal)
+        | CallOutcome::SubmitFailed(SubmitFailure::DeclaredRefusal(refusal)) => {
+            Reply::DeclaredRefusal {
+                declared_refusal: refusal.refusal_code().to_owned(),
+            }
+        }
+        CallOutcome::Retryable { code, .. }
+        | CallOutcome::SubmitFailed(SubmitFailure::Retryable { code, .. }) => {
+            Reply::Retryable { retryable: code }
+        }
+        CallOutcome::Refused { code }
+        | CallOutcome::SubmitFailed(SubmitFailure::Refused { code }) => {
+            Reply::Refused { refused: code }
+        }
         CallOutcome::Uncertain { code } | CallOutcome::UncertainRetryable { code, .. } => {
             Reply::Uncertain { uncertain: code }
         }
@@ -1593,30 +1588,37 @@ fn wait_steps_action(definition: &Definition, lead: &str) -> String {
     }
 }
 
+fn checked_refusal_output(
+    contract: &OperationContract,
+    code: &str,
+    step: &str,
+    at: &str,
+) -> Result<Value> {
+    let invalid = || {
+        error(
+            "scenario.reply",
+            format!("{at}/refusalCode"),
+            format!("the declared refusal code for step {step} is outside its contract"),
+            "Write a non-empty package-declared refusal code of at most 128 characters without control characters.",
+        )
+    };
+    let refusal = DeclaredRefusal::new(code).ok_or_else(invalid)?;
+    let value = serde_json::to_value(refusal).map_err(|_| {
+        error(
+            "scenario.reply",
+            format!("{at}/refusalCode"),
+            format!("the declared refusal code for step {step} could not be retained"),
+            "Report this Coordinator defect with the project.",
+        )
+    })?;
+    contract.check_refusal(&value).map_err(|_| invalid())?;
+    Ok(value)
+}
+
 /// An event a case states for step `step`, held to the step's event contract
 /// and, for a review result, to the review protocol's rules for a result a
 /// producer may return. Refusals name pointers and expectations, never the
 /// stated value.
-fn declared_refusal_valid(
-    definition: &Definition,
-    call: &crate::definition::Call,
-    code: &str,
-) -> Result<bool> {
-    let Some(schema) = &definition.workflow.operation(call).refusal else {
-        return Ok(false);
-    };
-    let Some(refusal) = DeclaredRefusal::new(code) else {
-        return Ok(false);
-    };
-    let value = serde_json::to_value(refusal).map_err(|_| {
-        CoordinatorError::new(
-            "scenario.reply",
-            "the declared refusal could not be encoded",
-        )
-    })?;
-    Ok(crate::definition::compile_schema(schema)?.is_valid(&value))
-}
-
 fn check_event(
     definition: &Definition,
     step: &str,

@@ -1037,6 +1037,88 @@ pub fn deserialize_published_issuer<'de, D: Deserializer<'de>>(
     Gated::<PublishedIssuer>::deserialize(deserializer).map(|issuer| issuer.into_inner().0)
 }
 
+/// A product's `authentication.callContext` block for verifying Session's
+/// signed call context independently of the access token issuer.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Clone, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CallContextVerifierConfig {
+    /// Session's public origin exactly as signed in `aud`. Use the canonical
+    /// HTTP or HTTPS origin with no path, trailing slash or default port.
+    #[serde(deserialize_with = "call_context_origin")]
+    #[cfg_attr(
+        feature = "schema",
+        schemars(extend(
+            "pattern" = "^https?://[^A-Z/?#]+$",
+            "not" = serde_json::json!({"pattern": "^https://.*:443$|^http://.*:80$"})
+        ))
+    )]
+    pub trust_domain: Url,
+    /// The mounted public key set for Session's call context signatures.
+    jwks_source: CallContextJwksSource,
+}
+
+impl CallContextVerifierConfig {
+    /// The public JWKS document to resolve before constructing the verifier.
+    #[must_use]
+    pub fn document_ref(&self) -> &SecretReference {
+        &self.jwks_source.document_ref
+    }
+}
+
+impl fmt::Debug for CallContextVerifierConfig {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("CallContextVerifierConfig(<configured>)")
+    }
+}
+
+fn call_context_origin<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Url, D::Error> {
+    let origin = Url::deserialize(deserializer)?;
+    if origin.as_str() != origin.to_url().origin().ascii_serialization() {
+        return Err(Invalid::expected(
+            "Session's canonical public origin",
+            "Use the lower-case scheme and host, with no default port, path, query or fragment.",
+        )
+        .into_error());
+    }
+    Ok(origin)
+}
+
+// Keep the static JwksSource spelling without admitting issuer discovery,
+// remote keys, test issuers or a default when the source is omitted.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema), schemars(inline))]
+#[derive(Clone, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct CallContextJwksSource {
+    #[serde(rename = "type")]
+    kind: CallContextJwksType,
+    /// A `secret:file/` reference to the mounted public JWKS document.
+    #[serde(deserialize_with = "call_context_document_ref")]
+    #[cfg_attr(feature = "schema", schemars(extend("pattern" = "^secret:file/")))]
+    document_ref: SecretReference,
+}
+
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema), schemars(inline))]
+#[derive(Clone, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+enum CallContextJwksType {
+    Static,
+}
+
+fn call_context_document_ref<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<SecretReference, D::Error> {
+    let reference = SecretReference::deserialize(deserializer)?;
+    if reference.provider() != SecretProvider::File {
+        return Err(Invalid::expected(
+            "a mounted call context public key set",
+            "Use a secret:file/ reference to the public JWKS document.",
+        )
+        .into_error());
+    }
+    Ok(reference)
+}
+
 /// Where a runtime obtains the OIDC issuer's signing keys.
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
@@ -2199,6 +2281,41 @@ fn default_task_grant_status_scope() -> ExternalId {
 
 fn default_task_grant_status_path() -> String {
     DEFAULT_TASK_GRANT_STATUS_PATH.to_owned()
+}
+
+/// One operator binding in `mandateChecks`. The register audience identifies
+/// the service token resource. The check goes to the configured base URL.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Clone, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct MandateCheckConfig {
+    /// The register's exact audience, an absolute resource URI.
+    pub audience: ExternalId,
+    /// Register base URL. HTTP is accepted only on loopback.
+    pub base_url: Url,
+    /// Token endpoint. HTTP is accepted only on loopback.
+    pub token_endpoint: Url,
+    pub client_assertion_audience: ExternalId,
+    pub client_id: ExternalId,
+    pub private_key_ref: SecretReference,
+    /// One scope token. Omitted, `registry:mandates:check`.
+    #[serde(default = "default_mandate_check_scope")]
+    pub scope: ExternalId,
+    /// PEM CA bundle for both endpoints. Omitted, the platform's trusted
+    /// roots verify them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "schema", schemars(with = "SecretReference"))]
+    pub ca_bundle_ref: Option<SecretReference>,
+}
+
+impl fmt::Debug for MandateCheckConfig {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("MandateCheckConfig(<configured>)")
+    }
+}
+
+fn default_mandate_check_scope() -> ExternalId {
+    ExternalId::new("registry:mandates:check").expect("the default mandate scope is an external id")
 }
 
 /// The longest one object-store or verifier attempt may run, body included,

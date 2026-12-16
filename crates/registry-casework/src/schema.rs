@@ -224,6 +224,13 @@ fn absent_secret_provider_requirement(provider: &str, reference_pattern: &str) -
                 },
                 "authentication": {
                     "properties": {
+                        "callContext": {
+                            "properties": {
+                                "jwksSource": {
+                                    "properties": {"documentRef": forbidden}
+                                }
+                            }
+                        },
                         "oidc": {
                             "properties": {
                                 "issuers": {
@@ -835,6 +842,52 @@ mod tests {
 
         assert!(schema.is_valid(&runtime_instance("secret:env/CASEWORK_JWKS", "environment")));
         assert!(schema.is_valid(&runtime_instance("secret:file/jwks.json", "file")));
+    }
+
+    #[test]
+    fn runtime_schema_matches_the_reader_on_the_call_context_file_provider() {
+        let schema = runtime_schema();
+        let mut instance = runtime_instance("secret:env/CASEWORK_JWKS", "environment");
+        assert!(read(&instance).unwrap().findings(None).is_empty());
+        assert!(schema.is_valid(&instance));
+
+        // Only the call context needs a mounted document.
+        instance["authentication"]["callContext"] = serde_json::json!({
+            "trustDomain": "https://session.example.test",
+            "jwksSource": {"type": "static", "documentRef": "secret:file/context-jwks"}
+        });
+        let findings = read(&instance).unwrap().findings(None);
+        assert_eq!(findings.len(), 1);
+        assert_eq!(
+            findings[0].code(),
+            "casework.runtime.secret-provider-disabled"
+        );
+        assert_eq!(
+            findings[0].pointer(),
+            "/authentication/callContext/jwksSource/documentRef"
+        );
+        assert!(
+            !schema.is_valid(&instance),
+            "callContext requires secretProviders.file"
+        );
+
+        let mut missing = instance.clone();
+        missing.as_object_mut().unwrap().remove("secretProviders");
+        assert!(matches!(read(&missing), Err(error) if error.code() == "config.missing-key"));
+        assert!(!schema.is_valid(&missing));
+
+        instance["secretProviders"]["file"] = serde_json::json!({"root": "/run/casework/secrets"});
+        assert!(read(&instance).unwrap().findings(None).is_empty());
+        assert!(schema.is_valid(&instance));
+
+        instance["authentication"]["callContext"]["jwksSource"]["documentRef"] =
+            Value::from("secret:env/CONTEXT_JWKS");
+        assert!(matches!(read(&instance), Err(error) if error.code() == "config.invalid-value"));
+        assert!(!schema.is_valid(&instance));
+
+        instance["authentication"]["callContext"] = Value::Null;
+        assert!(matches!(read(&instance), Err(error) if error.code() == "config.null-value"));
+        assert!(!schema.is_valid(&instance));
     }
 
     #[test]

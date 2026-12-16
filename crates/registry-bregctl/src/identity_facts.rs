@@ -115,11 +115,9 @@ fn unstatable(message: impl Into<String>) -> FactsError {
     FactsError::Unstatable(message.into())
 }
 
-/// One compiled grant of an access profile: a record type's or a statistical
-/// dataset's profile, or an Action's or a Proposal's permission. A profile
-/// that grants only an Action or a Proposal appears on no record type, so
-/// each surface the compiler carries is visited; they are the surfaces
-/// `authority_inventory` in `registry-breg` walks.
+/// One compiled grant of an access profile. A profile that grants only a
+/// mandate check, an Action or a Proposal appears on no record type, so visit
+/// every surface that `authority_inventory` in `registry-breg` walks.
 struct Grant<'a> {
     id: &'a str,
     actor_kind: Option<ActorKindSource>,
@@ -224,6 +222,11 @@ fn compiled_grants(compiled: &CompiledRegistry) -> impl Iterator<Item = Grant<'_
         .statistical_datasets()
         .values()
         .flat_map(|dataset| dataset.access_profiles.values().map(Grant::profile));
+    let mandate_grants = compiled
+        .access()
+        .mandate_checks
+        .iter()
+        .map(|grant| Grant::profile(&grant.profile));
     let action_grants = compiled.actions().actions.iter().flat_map(|action| {
         let proposal = match &action.execution {
             CompiledActionExecution::Proposal { proposal } => proposal.permissions.as_slice(),
@@ -235,7 +238,10 @@ fn compiled_grants(compiled: &CompiledRegistry) -> impl Iterator<Item = Grant<'_
             .map(Grant::action)
             .chain(proposal.iter().map(Grant::proposal))
     });
-    entity_grants.chain(dataset_grants).chain(action_grants)
+    entity_grants
+        .chain(dataset_grants)
+        .chain(mandate_grants)
+        .chain(action_grants)
 }
 
 /// The claims BReg refuses a token for a grant without, apart from the

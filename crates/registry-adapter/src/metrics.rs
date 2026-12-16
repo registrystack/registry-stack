@@ -31,10 +31,11 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::Router;
 use registry_adapter_core::ErrorClass;
-use registry_platform_authcommon::{DeclaredScope, RefusalNote, RefusalRecorder};
+use registry_platform_authcommon::{DeclaredScope, FailedCheck, RefusalNote, RefusalRecorder};
 use registry_platform_metrics::{
     CounterVec, Exposition, LabelSpace, CONTENT_TYPE as METRICS_CONTENT_TYPE,
 };
+use registry_platform_oidc::call_context::ACTING_FOR_UNSUPPORTED_CODE;
 
 /// The path the metrics listener serves.
 pub const METRICS_PATH: &str = "/metrics";
@@ -254,8 +255,21 @@ pub async fn record_refusals(
 ) -> Response {
     let response = next.run(request).await;
     if let Some(note) = response.extensions().get::<RefusalNote>() {
-        let declared = response.extensions().get::<DeclaredScope>();
-        registry_platform_authcommon::record_refusal!(recorder, *note, declared = declared);
+        if note.check == FailedCheck::Operation && note.remedy == Some(ACTING_FOR_UNSUPPORTED_CODE)
+        {
+            if let Some(line) = recorder.record(note.check) {
+                tracing::info!(
+                    decision = "refused",
+                    failed_check = line.failed_check,
+                    suppressed = line.suppressed,
+                    code = ACTING_FOR_UNSUPPORTED_CODE,
+                    "request refused"
+                );
+            }
+        } else {
+            let declared = response.extensions().get::<DeclaredScope>();
+            registry_platform_authcommon::record_refusal!(recorder, *note, declared = declared);
+        }
     }
     response
 }

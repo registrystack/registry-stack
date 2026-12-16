@@ -1,7 +1,7 @@
 use registry_casework_core::DirectoryTeamUpdateRequest;
 use std::sync::Arc;
 
-use crate::auth::{CALLER_REMEDY, DECLARED_SCOPE};
+use crate::auth::{IssuerFacts, CALLER_REMEDY, DECLARED_SCOPE};
 use axum::body::Bytes;
 use axum::extract::{FromRequest, FromRequestParts, Path, Query, Request, State};
 use axum::http::header::{
@@ -24,6 +24,11 @@ use registry_platform_httpsec::{
     FrameworkRejection, ProblemBody, TraceContext,
 };
 use registry_platform_httputil::probe::{HEALTH_BODY, HEALTH_PATH, READY_PATH};
+use registry_platform_oidc::call_context::{
+    refuse_unsupported_acting_for, ActingForUnsupported, CallContextVerificationError,
+    VerifiedCallContext,
+};
+use registry_platform_oidc::VerifiedCaller;
 use serde_json::error::Category;
 use uuid::Uuid;
 
@@ -176,8 +181,10 @@ where
 }
 
 tokio::task_local! {
-    static REQUEST_TRACE: TraceContext;
+    pub(crate) static REQUEST_TRACE: TraceContext;
     static REQUEST_CONTRACT: HttpContract;
+    /// Only verified facts survive admission for the request audit.
+    pub(crate) static REQUEST_CALL_CONTEXT: std::cell::OnceCell<VerifiedCallContext>;
 }
 
 #[derive(Clone, Copy, Default)]
@@ -228,9 +235,8 @@ pub fn router(state: HttpState) -> Router {
 /// passes its own recorder to read what a request counted. A service uses
 /// [`router`], whose recorder feeds the metrics scrape.
 ///
-/// The posture `state` declares shapes refusal bodies: under development a
-/// refusal body also names the check that failed, as `failedCheck`. Under
-/// production the body is unchanged.
+/// In development a refusal body also names the check as `failedCheck`,
+/// except for an invalid call context. Production bodies are unchanged.
 pub fn router_with_recorder(state: HttpState, recorder: Arc<RefusalRecorder>) -> Router {
     let review = Router::new()
         .route("/v1/review-requests", post(create_review_request))
@@ -429,8 +435,7 @@ where
     };
     // The one recording point: it sits outside the admission layer, so a
     // refusal from either is counted once, inside the request's trace scope.
-    // The development refusal detail sits just outside it and reads the same
-    // note.
+    // The development layer outside it reads only unwrapped refusal notes.
     router
         .layer(middleware::from_fn_with_state(recorder, record_refusals))
         .layer(name_failed_check(posture))
@@ -441,6 +446,10 @@ where
         .layer(security_headers(CspBuilder::restrictive(), posture).without_hsts())
 }
 
+/// Keep the verifier's check and reason out of development responses.
+#[derive(Clone, Copy)]
+struct CallContextRefusal(RefusalNote);
+
 /// Counts and logs the refusal a response carries in its extensions. The
 /// extension is never serialized, so the answer's bytes are unchanged.
 async fn record_refusals(
@@ -449,8 +458,13 @@ async fn record_refusals(
     next: Next,
 ) -> Response {
     let response = next.run(request).await;
-    if let Some(note) = response.extensions().get::<RefusalNote>().copied() {
-        let declared = response.extensions().get::<DeclaredScope>();
+    let extensions = response.extensions();
+    let note = extensions
+        .get::<RefusalNote>()
+        .copied()
+        .or_else(|| extensions.get::<CallContextRefusal>().map(|note| note.0));
+    if let Some(note) = note {
+        let declared = extensions.get::<DeclaredScope>();
         match REQUEST_TRACE.try_with(|trace| trace.trace_id.clone()) {
             Ok(trace_id) => {
                 record_refusal!(recorder, note, trace_id = &trace_id, declared = declared)
@@ -467,6 +481,7 @@ async fn http_boundary(
     next: Next,
 ) -> Response {
     let trace = TraceContext::from_headers(request.headers());
+    let request = REQUEST_CALL_CONTEXT.scope(Default::default(), next.run(request));
     let mut response = REQUEST_TRACE
         .scope(trace.clone(), async move {
             REQUEST_CONTRACT
@@ -476,7 +491,7 @@ async fn http_boundary(
                             CALLER_REMEDY
                                 .scope(std::cell::Cell::new(None), async move {
                                     normalize_framework_rejection(
-                                        next.run(request).await,
+                                        request.await,
                                         framework_rejection_problem,
                                     )
                                 })
@@ -1881,16 +1896,8 @@ async fn task_client(
         return Err(refusal_from_check(FailedCheck::AccessProfile));
     }
     let token = bearer_credential(headers)?;
-    state
-        .authenticator
-        .authenticate_task_client(token, scope, kind)
-        .await
-        .map_err(|error| match error {
-            AuthenticationError::DevelopmentAssertion => {
-                HttpError::AuthenticationRefused(FailedCheck::TaskGrantClaims)
-            }
-            other => refusal_from_check(other.failed_check()),
-        })
+    let primary = verify_request(&state.authenticator, headers, token, None).await?;
+    CaseworkAuthenticator::authorize_task_client(primary, scope, kind).map_err(HttpError::from)
 }
 async fn task_assertion(
     RequestState(state): RequestState,
@@ -1929,6 +1936,42 @@ async fn task_status(
     Ok(Json(state.service.task_status(grant, &client).await?))
 }
 
+/// The source probe and handler see the same primary credential and context
+/// headers. Neither a source bearer nor a represented person binds the call.
+async fn verify_request<'a>(
+    auth: &'a CaseworkAuthenticator,
+    headers: &HeaderMap,
+    token: &str,
+    delegated_policy: Option<&str>,
+) -> Result<(VerifiedCaller, &'a IssuerFacts), HttpError> {
+    let (caller, facts) = match delegated_policy {
+        Some(policy) => auth
+            .verify_delegated_caller(token, policy)
+            .await
+            .map_err(HttpError::DelegatedStaff)?,
+        None => auth.verify_caller(token).await?,
+    };
+    REQUEST_CALL_CONTEXT.with(|slot| {
+        if slot.get().is_some() {
+            return Ok(());
+        }
+        let context = auth
+            .verify_call_context(headers, token, facts)
+            .map_err(HttpError::CallContextInvalid)?;
+        refuse_unsupported_acting_for(headers).map_err(HttpError::ActingForUnsupported)?;
+        if let Some(context) = context {
+            if context.acting_for.is_some() {
+                return Err(HttpError::CallContextInvalid(
+                    CallContextVerificationError::MissingActingForHeader,
+                ));
+            }
+            slot.set(context).map_err(|_| HttpError::Internal)?;
+        }
+        Ok(())
+    })?;
+    Ok((caller, facts))
+}
+
 async fn authenticate<'a>(
     state: &HttpState,
     headers: &'a HeaderMap,
@@ -1954,10 +1997,10 @@ async fn authenticate_with_fit<'a>(
 ) -> Result<(registry_casework_core::ActorContext, &'a str), HttpError> {
     reject_retired_profile_headers(headers)?;
     let token = bearer_credential(headers)?;
+    let primary = verify_request(&state.authenticator, headers, token, None).await?;
     let actor = state
         .authenticator
-        .authenticate_for_roles(token, selected_profile, admitted_roles, requester_fit)
-        .await
+        .authorize_for_roles(primary, selected_profile, admitted_roles, requester_fit)
         .map_err(HttpError::from)?;
     Ok((actor, token))
 }
@@ -1976,10 +2019,10 @@ async fn authenticate_delegated_staff_read<'a>(
     }
     let token = bearer_credential(headers)?;
     let policy = profile_header(headers, DELEGATED_READER_HEADER)?;
+    let primary = verify_request(&state.authenticator, headers, token, Some(policy)).await?;
     let reader = state
         .authenticator
-        .authenticate_staff_read(token, policy, source_profile)
-        .await
+        .authorize_staff_read(primary, policy, source_profile)
         .map_err(HttpError::DelegatedStaff)?;
     Ok((reader, token))
 }
@@ -2112,7 +2155,9 @@ fn if_match_with_minimum(headers: &HeaderMap, minimum: i64) -> Result<i64, HttpE
 #[derive(Debug)]
 pub enum HttpError {
     AccessProfileAmbiguous(Vec<String>),
+    ActingForUnsupported(ActingForUnsupported),
     AuthenticationRefused(FailedCheck),
+    CallContextInvalid(CallContextVerificationError),
     ProfileNotAuthorized(FailedCheck),
     ProfileNotHuman(FailedCheck),
     UnavailableRefusal(FailedCheck),
@@ -2315,6 +2360,8 @@ impl HttpError {
     #[deny(clippy::wildcard_enum_match_arm, unreachable_patterns)]
     fn failed_check(&self) -> Option<FailedCheck> {
         match self {
+            Self::ActingForUnsupported(error) => Some(error.failed_check()),
+            Self::CallContextInvalid(error) => Some(error.failed_check()),
             Self::AuthenticationRefused(check)
             | Self::ProfileNotAuthorized(check)
             | Self::ProfileNotHuman(check)
@@ -2368,6 +2415,7 @@ impl HttpError {
     /// The fixed operator hint that goes with the refusal, if there is one.
     fn remedy(&self) -> Option<&'static str> {
         match self {
+            Self::CallContextInvalid(error) => Some(error.reason()),
             Self::SourceAuthorizationRequired => Some(SOURCE_AUTHORIZATION_REMEDY),
             Self::ProfileNotAuthorized(FailedCheck::Scope) => Some(SCOPE_REMEDY),
             Self::ProfileNotAuthorized(FailedCheck::AccessProfile)
@@ -2392,7 +2440,9 @@ impl HttpError {
     fn problem(&self) -> ProblemCode {
         match self {
             Self::AccessProfileAmbiguous(_) => ProblemCode::AccessProfileAmbiguous,
+            Self::ActingForUnsupported(_) => ProblemCode::ActingForUnsupported,
             Self::AuthenticationRefused(_) => ProblemCode::AuthenticationRefused,
+            Self::CallContextInvalid(_) => ProblemCode::CallContextInvalid,
             Self::ProfileNotAuthorized(_) => ProblemCode::ProfileNotAuthorized,
             Self::ProfileNotHuman(_) => ProblemCode::ProfileNotHuman,
             Self::UnavailableRefusal(_) => ProblemCode::ServiceUnavailable,
@@ -2500,7 +2550,11 @@ fn refusal_response(
     validation: Option<&ReviewValidationError>,
 ) -> Response {
     let mut response = build_problem_response(problem, validation);
-    response.extensions_mut().insert(note);
+    if problem == ProblemCode::CallContextInvalid {
+        response.extensions_mut().insert(CallContextRefusal(note));
+    } else {
+        response.extensions_mut().insert(note);
+    }
     response
 }
 
@@ -2689,6 +2743,81 @@ mod tests {
     use super::*;
 
     const TRACEPARENT: &str = "00-0123456789abcdef0123456789abcdef-0123456789abcdef-01";
+
+    #[tokio::test]
+    async fn call_context_on_request_phase_only() {
+        use crate::audit::tests::{delegated_request, keyed_capture};
+        use crate::audit::{request_record, AuditOutcome};
+        use crate::auth::tests::call_context::{input, session};
+        use serde_json::json;
+
+        let (audit, capture) = keyed_capture();
+        let read = || async {
+            audit
+                .begin(delegated_request())
+                .await
+                .unwrap()
+                .conclude_without_change(AuditOutcome::Succeeded)
+                .await
+                .unwrap();
+        };
+        // The signed caller must not replace the staff, gateway or client
+        // attribution the same operation carries outside an HTTP request.
+        read().await;
+
+        let (signer, verifier) = session();
+        let call = input("urn:casework:test");
+        let signed = signer.sign(&call, "test-bearer", 60).await.unwrap();
+        let verified = verifier
+            .verify_token(signed.as_str(), &call.audience, "test-bearer")
+            .unwrap();
+        let trace = TraceContext::server_created();
+        let work = async {
+            read().await;
+            let mut background = audit.begin_background().await.unwrap();
+            background
+                .record(
+                    Uuid::new_v4(),
+                    request_record(
+                        "task-grant-invalidated",
+                        None,
+                        "system:task-grants",
+                        json!({}),
+                    ),
+                )
+                .unwrap();
+            background.complete().await.unwrap();
+        };
+        REQUEST_TRACE
+            .scope(
+                trace.clone(),
+                REQUEST_CALL_CONTEXT.scope(verified.into(), work),
+            )
+            .await;
+
+        let entries = capture.entries();
+        assert_eq!(entries.len(), 5);
+        assert_eq!(entries[2]["phase"], "request");
+        assert_eq!(entries[2]["correlation"], entries[3]["correlation"]);
+        assert_ne!(entries[2]["correlation"], entries[4]["correlation"]);
+        for entry in [&entries[3], &entries[4]] {
+            assert_eq!(entry["phase"], "response");
+            assert!(entry["record"].get("callContext").is_none());
+            assert!(entry["record"].get("traceId").is_none());
+        }
+        assert!(entries[3]["record"] == entries[1]["record"]);
+        assert_eq!(
+            entries[4]["record"]["event"],
+            "casework.task-grant-invalidated"
+        );
+        let mut record = entries[2]["record"].clone();
+        let fields = record.as_object_mut().unwrap();
+        let context = fields.remove("callContext");
+        let trace_id = fields.remove("traceId");
+        assert!(record == entries[0]["record"]);
+        assert!(context.expect("verified context on request")["callId"] == call.call_id);
+        assert!(trace_id == Some(json!(trace.trace_id)));
+    }
 
     #[derive(Deserialize)]
     #[serde(deny_unknown_fields)]
@@ -3610,7 +3739,9 @@ mod tests {
         let check = FailedCheck::Operation;
         let answers = [
             HttpError::AccessProfileAmbiguous(vec!["a".into(), "b".into()]),
+            HttpError::ActingForUnsupported(ActingForUnsupported),
             HttpError::AuthenticationRefused(check),
+            HttpError::CallContextInvalid(CallContextVerificationError::MalformedToken),
             HttpError::ProfileNotAuthorized(check),
             HttpError::ProfileNotHuman(check),
             HttpError::UnavailableRefusal(FailedCheck::KeySourceUnavailable),

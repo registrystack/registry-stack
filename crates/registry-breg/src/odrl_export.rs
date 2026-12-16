@@ -362,6 +362,8 @@ fn audit_access_profile(access: &AccessProfileSource) {
         sortable_fields: _,
         spatial_queries: _,
         row_boundaries: _,
+        // Every actingFor grant is already omitted as membership-boundaries.
+        acting_for: _,
         membership_boundaries: _,
         require_consent: _,
         lookups: _,

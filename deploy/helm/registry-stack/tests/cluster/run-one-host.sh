@@ -572,6 +572,7 @@ kubectl -n "$namespace" create secret generic casework-migration-inputs --from-f
 kubectl -n "$namespace" create secret generic session-runtime-inputs \
   --from-file="$REFERENCE_CONFIG/session/secrets/registrar-client" \
   --from-file="$REFERENCE_CONFIG/session/secrets/audit-key" \
+  --from-file="$REFERENCE_CONFIG/session/secrets/call-context.jwk" \
   --from-file="$REFERENCE_CONFIG/session/secrets/admin-client" \
   --from-file=https-ca.pem="$REFERENCE_CONFIG/trust/https-ca.pem"
 kubectl -n "$namespace" create secret generic session-gateway-tls \

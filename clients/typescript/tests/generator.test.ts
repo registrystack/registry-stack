@@ -6,7 +6,9 @@ import { tmpdir } from 'node:os'
 import { dirname, join, relative } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import ts from 'typescript'
+import { Transport } from '../core.ts'
 import { generate, checkOutput } from '../generate.ts'
+import { Client as Adapter } from '../generated/adapter-dhis2-tracker.ts'
 
 function document(schema: object) {
   return { openapi: '3.1.0', info: { title: 'fixture' }, components: { schemas: { Thing: schema } }, paths: {} }
@@ -34,6 +36,21 @@ test('BReg generates batch Record Gets as read-only POSTs', () => {
   assert.ok(output.includes(String.raw`\"mutating\":false`))
   const keyed = { ...operation, parameters: [{ in: 'header', name: 'Idempotency-Key', required: true, schema: { type: 'string' } }] }
   assert.throws(() => generate(JSON.stringify({ ...input, paths: { [path]: { post: keyed } } }), { breg: true }), /keyed read/u)
+})
+
+test('BReg generates mandate checks as unkeyed read-only POSTs', () => {
+  const path = '/v1/mandate-checks'
+  const operation = { operationId: 'mandate-checks.check', responses: success }
+  const input = { ...document({ type: 'string' }), paths: { [path]: { post: operation } } }
+  const definition = definitionsOf(generate(JSON.stringify(input), { breg: true }))[operation.operationId]!
+  assert.equal(definition.method, 'POST')
+  assert.equal(definition.path, path)
+  assert.equal(definition.keyed, false)
+  assert.equal(definition.mutating, false)
+  const keyed = { ...operation, parameters: [keyHeader] }
+  assert.throws(() => generate(JSON.stringify({ ...input, paths: { [path]: { post: keyed } } }), { breg: true }), /keyed read/u)
+  const unsupported = { ...input, paths: { [path + '/check']: input.paths[path] } }
+  assert.throws(() => generate(JSON.stringify(unsupported), { breg: true }), /outside BReg route scheme/u)
 })
 
 test('BReg generates a typed call for Record revision reads', () => {
@@ -88,7 +105,47 @@ test('BReg accepts the route families emitted by the native fixture set', () => 
     '/v1/proposals/{proposal_id}/additions/{addition_id}',
     '/v1/proposals/{proposal_id}/asks/{ask_id}/answer',
     '/v1/acting-for/parties',
+    '/v1/mandate-checks',
   ]) assert.doesNotThrow(() => generate(JSON.stringify({ ...document({ type: 'string' }), paths: { [path]: {} } }), { breg: true }), path)
+})
+
+test('BReg requires one register on the acting-for parties page, even when empty', async t => {
+  const source = readFileSync(new URL('../../../products/breg/examples/household-head/openapi.json', import.meta.url), 'utf8')
+  const root = dirname(fileURLToPath(new URL('../generate.ts', import.meta.url)))
+  const output = generate(source, {
+    breg: true, coreImport: join(root, 'core.ts'), schemaImport: join(root, 'schema.ts'),
+  })
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), 'registry-parties-')))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const file = join(dir, 'client.ts')
+  writeFileSync(file, output)
+  const { Client } = await import(file)
+  const { Transport, RegistryError } = await import('../core.ts')
+  const empty = { parties: [], pageInfo: { hasMore: false, nextCursor: null } }
+  let reply: unknown = empty
+  const client = new Client(new Transport({
+    baseUrl: 'https://registry.example', token: () => 'fixture',
+    fetch: async () => Response.json(reply),
+  }))
+  const list = () => client.call('acting-for.parties.list')
+  for (const invalid of [empty, { ...empty, register: 42 }]) {
+    reply = invalid
+    await assert.rejects(list(), (error: unknown) =>
+      error instanceof RegistryError && error.kind === 'unexpected' && error.reason === 'schema')
+  }
+  const party = {
+    party: '12345678-1234-4234-8234-123456789abc', recordType: 'household',
+    sources: [{ recordType: 'membership', profiles: ['reader'] }],
+  }
+  for (const parties of [[], [party]]) {
+    reply = { register: 'households', parties, pageInfo: empty.pageInfo }
+    assert.deepEqual((await list()).data, reply)
+  }
+  // Response validation tolerates extra fields, so check the generated type for a per-party register.
+  const page = output.split('\n').find(line => line.startsWith('export type Schema_BRegActingForPartiesPageV1 = '))
+  assert.ok(page)
+  assert.match(page, /"register": \(string\)/u)
+  assert.doesNotMatch(page, /"register".*"register"/u)
 })
 
 test('BReg generates a CSV alternative on statistical releases', () => {
@@ -291,6 +348,19 @@ test('availability input types come from the request schema independently of inv
   assert.match(output, /available\(action: "update-contact-email", input: \{ "contactId": \(string\); "email"\?: \(string\) \}/u)
 })
 
+function checkGeneratedTypes(source: string, checks: string, settings: Parameters<typeof generate>[1] = { breg: true }) {
+  const entry = fileURLToPath(new URL('../generated/breg-minimal.ts', import.meta.url))
+  const output = generate(source, { ...settings, coreImport: '../core.ts', schemaImport: '../schema.ts' }) + checks
+  const options: ts.CompilerOptions = {
+    strict: true, noEmit: true, skipLibCheck: true, types: [],
+    target: ts.ScriptTarget.ES2023, module: ts.ModuleKind.NodeNext, allowImportingTsExtensions: true,
+  }
+  const host = ts.createCompilerHost(options)
+  const readFile = host.readFile
+  host.readFile = name => name === entry ? output : readFile(name)
+  assert.equal(ts.formatDiagnostics(ts.getPreEmitDiagnostics(ts.createProgram([entry], options, host)), host), '')
+}
+
 test('availability requires the selected reference to be non-null and allows other references to be null', () => {
   const source = JSON.parse(readFileSync(new URL('../../../products/breg/generated/minimal/generated/openapi.json', import.meta.url), 'utf8'))
   const request = source.components.schemas['action-update-contact-email-availability-input']
@@ -303,10 +373,7 @@ test('availability requires the selected reference to be non-null and allows oth
     input: { required: ['alternateId'], properties: { alternateId: contactId } },
   } })
 
-  const entry = fileURLToPath(new URL('../generated/breg-minimal.ts', import.meta.url))
-  const output = generate(JSON.stringify(source), {
-    breg: true, coreImport: '../core.ts', schemaImport: '../schema.ts',
-  }) + `
+  checkGeneratedTypes(JSON.stringify(source), `
 declare const client: Client
 client.available('update-contact-email', { contactId: 'contact' }, { targetInput: 'contactId' })
 client.available('update-contact-email', { contactId: 'contact', alternateId: null }, { targetInput: 'contactId' })
@@ -315,16 +382,7 @@ client.available('update-contact-email', { contactId: null, alternateId: 'altern
 client.available('update-contact-email', { contactId: null }, { targetInput: 'contactId' })
 // @ts-expect-error selecting the alternate reference makes it non-null too
 client.available('update-contact-email', { contactId: 'contact', alternateId: null }, { targetInput: 'alternateId' })
-`
-  const options: ts.CompilerOptions = {
-    strict: true, noEmit: true, skipLibCheck: true, types: [],
-    target: ts.ScriptTarget.ES2023, module: ts.ModuleKind.NodeNext, allowImportingTsExtensions: true,
-  }
-  const host = ts.createCompilerHost(options)
-  const readFile = host.readFile
-  host.readFile = path => path === entry ? output : readFile(path)
-  const program = ts.createProgram([entry], options, host)
-  assert.equal(ts.formatDiagnostics(ts.getPreEmitDiagnostics(program), host), '')
+`)
 })
 
 
@@ -506,6 +564,59 @@ test('quotes Structured Field Idempotency-Key values and marks GovStack POST loo
   await assert.rejects(client.call('createContacts', { body: { name: 'Ada' }, idempotencyKey: 'bad\nkey' }), { name: 'TypeError' })
   await assert.rejects(client.call('createContacts', { body: { name: 'Ada' }, idempotencyKey: 'a'.repeat(201) }), { name: 'TypeError' })
 })
+
+function adapterProblem(status: number, body: object) {
+  return new Transport({
+    baseUrl: 'https://adapter.example', token: () => 'fixture',
+    fetch: async () => Response.json(body, { status, headers: { 'content-type': 'application/problem+json' } }),
+  })
+}
+
+const personPath = { recordId: 'person-1' }
+const personBody = { data: { ...personPath, domainData: { org_unit: 'OU-1', tracked_entity_type: 'person' } } }
+for (const [operation, input] of [
+  ['adapter-effective-contract', {}],
+  ['records-search.person', {}],
+  ['records-get.person', { path: personPath }],
+  ['records-create.person', { body: personBody }],
+  ['records-update.person', { path: personPath, body: personBody }],
+] as const) {
+  test('Adapter ' + operation + ' recognizes only matching facade problems at 400 and 403', async () => {
+    for (const status of [400, 403]) {
+      const code = 'source.facade'
+      const problem = { code, title: 'the facade request was not valid', status }
+      const call = (reply: object) => new Adapter(adapterProblem(status, reply)).call(operation, input)
+      const unexpected = { kind: 'unexpected', status, problem: undefined, code: undefined }
+      await assert.rejects(call(problem), { kind: 'refused', status, code, problem })
+      await assert.rejects(call({ code, status }), unexpected)
+      await assert.rejects(call({ ...problem, status: status === 400 ? 403 : 400 }), unexpected)
+    }
+  })
+}
+
+for (const example of ['breg-govstack', 'dhis2-consultation', 'opencrvs-consultation', 'openspp-consultation']) {
+  test(example + ' getCallerCapabilities recognizes GovStack bad-request and forbidden problems', async t => {
+    const dir = realpathSync(mkdtempSync(join(tmpdir(), 'registry-govstack-')))
+    t.after(() => rmSync(dir, { recursive: true, force: true }))
+    const root = dirname(fileURLToPath(new URL('../generate.ts', import.meta.url)))
+    const source = readFileSync(new URL('../../../products/adapter/examples/' + example + '/generated/openapi.json', import.meta.url), 'utf8')
+    const file = join(dir, example + '.ts')
+    writeFileSync(file, generate(source, { coreImport: join(root, 'core.ts'), schemaImport: join(root, 'schema.ts') }))
+    const { Client } = await import(file)
+    for (const [status, suffix, title] of [
+      [400, 'bad-request', 'the request is not valid'],
+      [403, 'forbidden', 'the caller may not make this request'],
+    ] as const) {
+      const type = 'https://govstack.global/problems/digital-registries/' + suffix
+      const problem = { type, title, status, traceId: 'a'.repeat(32) }
+      const call = (reply: object) => new Client(adapterProblem(status, reply)).call('getCallerCapabilities')
+      const unexpected = { kind: 'unexpected', status, problem: undefined }
+      await assert.rejects(call(problem), { kind: 'refused', status, problem })
+      await assert.rejects(call({ type, title, status }), unexpected)
+      await assert.rejects(call({ ...problem, status: status === 400 ? 403 : 400 }), unexpected)
+    }
+  })
+}
 
 test('generates typed, runnable clients for the authored GovStack Consultation and Write Adapter examples', async t => {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), 'registry-govstack-examples-')))
@@ -868,8 +979,7 @@ test('BReg canonical as-of continuations omit first-page query options', async (
     } } },
   }
   const text = JSON.stringify(source)
-  const entry = fileURLToPath(new URL('../generated/breg-minimal.ts', import.meta.url))
-  const output = generate(text, { breg: true, coreImport: '../core.ts', schemaImport: '../schema.ts' }) + `
+  checkGeneratedTypes(text, `
 declare const client: Client
 client.call('records.enrolments.asOf', { query: { asOf: '2026-01-01', limit: 3 } })
 client.call('records.enrolments.asOf', { query: { cursor: 'next', accessProfile: 'operator' } })
@@ -879,15 +989,7 @@ client.call('records.enrolments.asOf', { query: { limit: 3 } })
 client.call('records.enrolments.asOf', { query: { asOf: '2026-01-01', cursor: 'next' } })
 // @ts-expect-error an exclusive cursor carries the original page size
 client.call('records.enrolments.asOf', { query: { cursor: 'next', limit: 3 } })
-`
-  const options: ts.CompilerOptions = {
-    strict: true, noEmit: true, skipLibCheck: true, types: [],
-    target: ts.ScriptTarget.ES2023, module: ts.ModuleKind.NodeNext, allowImportingTsExtensions: true,
-  }
-  const host = ts.createCompilerHost(options)
-  const readFile = host.readFile
-  host.readFile = name => name === entry ? output : readFile(name)
-  assert.equal(ts.formatDiagnostics(ts.getPreEmitDiagnostics(ts.createProgram([entry], options, host)), host), '')
+`)
 
   const dir = realpathSync(mkdtempSync(join(tmpdir(), 'registry-as-of-')))
   t.after(() => rmSync(dir, { recursive: true, force: true }))
@@ -1167,4 +1269,90 @@ test('BReg explicit public security and GIS exclusion do not change other produc
     const defs = definitionsOf(generate(JSON.stringify(bregDocument({ [path]: { get: operation } })), { breg: true }))
     assert.equal(defs[operationId]!.anonymous, undefined, label)
   }
+})
+
+test('BReg omits actor-statement and run headers while keeping party optional', () => {
+  const header = (name: string, required: boolean, schema: object = { type: 'string' }, extra?: object) =>
+    ({ in: 'header', name, required, schema, ...extra })
+  const party = (required: boolean, name = 'Registry-Acting-For') => header(name, required, { type: 'string', format: 'uuid' })
+  const actor = (required: boolean, name = 'Registry-Acting-For-Actor') =>
+    header(name, required, { type: 'string', minLength: 1, maxLength: 512, pattern: '^[\\x21-\\x7E]+$' })
+  const runToken = { type: 'string', minLength: 1, maxLength: 128, pattern: '^[A-Za-z0-9_-]+$' }
+  const run = ([id, step, attempt]: readonly [string, string, string] = ['Registry-Run-Id', 'Registry-Run-Step', 'Registry-Run-Attempt']) => [
+    header(id, false, runToken), header(step, false, runToken), header(attempt, false, { type: 'integer', minimum: 1, maximum: 4294967295 }),
+  ]
+  type Op = [path: string, method: string, operationId: string, parameters: object[], extra?: object]
+  const fixture = (...ops: Op[]) => JSON.stringify({
+    ...document({ type: 'string' }),
+    paths: Object.fromEntries(ops.map(([path, method, operationId, parameters, extra]) => [
+      path, { [method]: { operationId, ...extra, parameters, responses: success } },
+    ])),
+  })
+  const batch = (parameters: object[], extra?: object): Op =>
+    ['/v1/records/entries:get', 'post', 'records.entry.get.many', parameters, { 'x-registry-operation': 'get_many', ...extra }]
+  const operationsBlock = (output: string) => {
+    const start = output.indexOf('export interface Operations {')
+    assert.notEqual(start, -1)
+    return output.slice(start, output.indexOf('\n}', start) + 2)
+  }
+  const operationLine = (output: string, id: string) =>
+    operationsBlock(output).split('\n').find(entry => entry.startsWith(`  "${id}": `)) ?? assert.fail(id)
+  const omitted = /registry-acting-for-actor|registry-run-id|registry-run-step|registry-run-attempt/iu
+
+  const baseline = fixture(batch([party(false)]), ['/v1/records/entries', 'get', 'records.entry.list', [party(false)]])
+  const statement = fixture(
+    batch([party(true), actor(true), ...run()]),
+    ['/v1/records/entries', 'get', 'records.entry.list', [party(false), actor(false), ...run()]],
+  )
+  const statementOutput = generate(statement, { breg: true })
+  assert.equal(operationsBlock(statementOutput), operationsBlock(generate(baseline, { breg: true })))
+  assert.doesNotMatch(statementOutput, omitted)
+
+  checkGeneratedTypes(statement, `
+declare const client: Client
+client.call('records.entry.get.many')
+client.call('records.entry.get.many', { headers: { 'Registry-Acting-For': '00000000-0000-4000-8000-000000000001' } })
+client.call('records.entry.list')
+client.call('records.entry.list', { headers: { 'Registry-Acting-For': '00000000-0000-4000-8000-000000000001' } })
+// @ts-expect-error actor statement header is omitted in BReg
+client.call('records.entry.get.many', { headers: { 'Registry-Acting-For-Actor': 'actor-1' } })
+// @ts-expect-error run id header is omitted in BReg
+client.call('records.entry.get.many', { headers: { 'Registry-Run-Id': 'run-1' } })
+// @ts-expect-error run step header is omitted in BReg
+client.call('records.entry.list', { headers: { 'Registry-Run-Step': 'step-1' } })
+// @ts-expect-error run attempt header is omitted in BReg
+client.call('records.entry.list', { headers: { 'Registry-Run-Attempt': 1 } })
+`)
+
+  // Case-insensitive omission and optional party in auto-detected BReg, preserving other headers.
+  const autoOutput = generate(fixture(
+    ['/v1/records/entries/{record_id}', 'patch', 'records.entry.patch', [
+      { in: 'path', name: 'record_id', required: true, schema: { type: 'string', format: 'uuid' } },
+      header('If-Match', true), header('If-None-Match', false),
+      party(true, 'registry-acting-for'), actor(true, 'REGISTRY-ACTING-FOR-ACTOR'),
+      ...run(['registry-run-id', 'Registry-Run-Step', 'REGISTRY-RUN-ATTEMPT']),
+    ], { 'x-registry-recordType': 'entry' }],
+    batch([actor(true, 'registry-acting-for-actor'), ...run(['registry-run-id', 'registry-run-step', 'registry-run-attempt'])], { 'x-registry-recordType': 'entry' }),
+  ))
+  assert.doesNotMatch(autoOutput, omitted)
+  for (const [id, includes, excludes] of [
+    ['records.entry.patch', ['{ path: { "record_id": (string) } }', '{ headers: { "If-Match": (string); "If-None-Match"?: (string); "registry-acting-for"?: (string) } }', '; required: true;'], []],
+    ['records.entry.get.many', ['; required: false;'], ['headers']],
+  ] as const) {
+    const line = operationLine(autoOutput, id)
+    for (const part of includes) assert.ok(line.includes(part), `${id}: ${part}`)
+    for (const part of excludes) assert.ok(!line.includes(part), `${id}: unexpected ${part}`)
+  }
+
+  // Schema and serialization validation on omitted headers remains intact.
+  for (const [parameter, expected] of [
+    [header('Registry-Acting-For-Actor', true, { mystery: true }), /parameters\/0\/schema\/mystery/u],
+    [header('Registry-Run-Id', false, { type: 'string', pattern: '\\q' }), /parameters\/0\/schema\/pattern/u],
+    [header('Registry-Run-Step', false, { type: 'string' }, { style: 'form' }), /unsupported parameter serialization/u],
+  ] as const) assert.throws(() => generate(fixture(batch([parameter])), { breg: true }), expected)
+
+  // Non-BReg contracts keep all five headers and required state untouched.
+  const nonBregLine = operationLine(generate(JSON.stringify(endpoint({ parameters: [party(true), actor(true), ...run()] }))), 'example')
+  assert.ok(nonBregLine.includes('{ headers: { "Registry-Acting-For": (string); "Registry-Acting-For-Actor": (string); "Registry-Run-Id"?: (string); "Registry-Run-Step"?: (string); "Registry-Run-Attempt"?: (number) } }'))
+  assert.ok(nonBregLine.includes('; required: true;'))
 })

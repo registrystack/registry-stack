@@ -6,9 +6,13 @@ use axum::http::StatusCode;
 use serde_json::Map;
 
 use super::review_router;
-use super::tests::{AuditLines, Harness, Reply, PERSON};
+use super::tests::{
+    assert_allow_removes_context_headers, assert_unseen_caller_context_headers_removed,
+    captured_logs, AuditLines, Harness, Reply, PERSON,
+};
 use crate::grants::Grants;
 use crate::store::{random_token, AudienceGrant, Session, SessionKey};
+use crate::wire::{ANSWER_MARKER_HEADER, ANSWER_MARKER_VALUE, CALL_CONTEXT_HEADERS};
 
 const FIXTURE: &str = include_str!("../../tests/gateway/runtime-review.yaml");
 const CASEWORK: &str = "https://casework.example/api";
@@ -50,10 +54,7 @@ async fn the_review_door_swaps_only_the_three_profile_bound_reads() {
         assert_eq!(answer.status.as_u16(), status, "{method} {path}");
         if status == 200 {
             assert!(answer.authorization() == Some(breg.clone()));
-            assert_eq!(
-                answer.header("x-envoy-auth-headers-to-remove"),
-                Some("cookie")
-            );
+            assert_allow_removes_context_headers("review door allow", &answer.headers, &["cookie"]);
             assert_eq!(
                 check_headers(&answer),
                 ["authorization", "x-envoy-auth-headers-to-remove"]
@@ -394,6 +395,109 @@ async fn the_review_casework_check_applies_page_entry_and_releases_only_its_bear
     );
 }
 
+#[tokio::test]
+async fn review_door_refuses_a_caller_context_header() {
+    captured_logs();
+    let lines = AuditLines::default();
+    let harness = Harness::with_functions(FIXTURE, &lines);
+    let staff = harness.sign_in_short("staff", Duration::from_secs(10));
+    let casework = harness.bearer(&staff, CASEWORK);
+    let authorization = casework.to_str().expect("bearer");
+    // Move past the renewal threshold so an allowed review read renews the source grant.
+    harness.clock.advance(Duration::from_secs(6));
+
+    let canaries: Vec<(&str, String)> = CALL_CONTEXT_HEADERS
+        .into_iter()
+        .map(|name| {
+            (
+                name,
+                format!("review-context-canary-{}", random_token().expect("canary")),
+            )
+        })
+        .collect();
+
+    for (header_name, canary) in &canaries {
+        for (value_kind, header_value) in [("non-empty", canary.as_str()), ("empty", "")] {
+            let answer = harness
+                .send(
+                    &review_router(harness.checker.clone()),
+                    "GET",
+                    REGISTRY,
+                    &[
+                        ("authorization", authorization),
+                        (*header_name, header_value),
+                    ],
+                )
+                .await;
+            assert_eq!(
+                answer.status,
+                StatusCode::FORBIDDEN,
+                "{header_name} ({value_kind})"
+            );
+            assert_eq!(
+                answer.code(),
+                "session.refused",
+                "{header_name} ({value_kind})"
+            );
+            assert_eq!(
+                answer.header(ANSWER_MARKER_HEADER),
+                Some(ANSWER_MARKER_VALUE),
+                "{header_name} ({value_kind})"
+            );
+            assert_eq!(
+                answer.header("cache-control"),
+                Some("no-store"),
+                "{header_name} ({value_kind})"
+            );
+            assert!(
+                answer.authorization().is_none(),
+                "{header_name} ({value_kind})"
+            );
+            if !header_value.is_empty() {
+                assert!(
+                    !String::from_utf8_lossy(&answer.body).contains(header_value),
+                    "response body leaked caller context header {header_name}"
+                );
+            }
+        }
+    }
+
+    // Refusals happen before store lookup, source-grant renewal, and audit journaling.
+    assert_eq!(harness.issuer.refresh_calls(), 0);
+    assert!(lines.responses("source-swap").is_empty());
+
+    let logs = captured_logs();
+    let audit_before_control = lines.text();
+    for (header_name, canary) in &canaries {
+        assert!(
+            !logs.contains(canary.as_str()),
+            "logs leaked caller context header {header_name}"
+        );
+        assert!(
+            !audit_before_control.contains(canary.as_str()),
+            "audit leaked caller context header {header_name}"
+        );
+    }
+
+    // Valid control read without those headers succeeds, renews the due grant, and audits once.
+    let allowed = review(&harness, "GET", REGISTRY, authorization).await;
+    assert_eq!(allowed.status, StatusCode::OK);
+    assert!(allowed.authorization() == Some(harness.bearer(&staff, PERSON)));
+    assert_allow_removes_context_headers(
+        "review door control allow",
+        &allowed.headers,
+        &["cookie"],
+    );
+    assert_eq!(
+        check_headers(&allowed),
+        ["authorization", "x-envoy-auth-headers-to-remove"]
+    );
+    assert_eq!(harness.issuer.refresh_calls(), 1);
+    let swaps = lines.responses("source-swap");
+    assert_eq!(swaps.len(), 1);
+    assert_eq!(swaps[0]["outcome"], "ok");
+}
+
 fn check_headers(reply: &Reply) -> Vec<&str> {
     let mut names: Vec<_> = reply
         .headers
@@ -403,4 +507,40 @@ fn check_headers(reply: &Reply) -> Vec<&str> {
         .collect();
     names.sort_unstable();
     names
+}
+
+async fn allowed_review_read() -> Reply {
+    let lines = AuditLines::default();
+    let harness = Harness::with_functions(FIXTURE, &lines);
+    let staff = harness.sign_in("staff");
+    let casework = harness.bearer(&staff, CASEWORK);
+    let allowed = review(
+        &harness,
+        "GET",
+        REGISTRY,
+        casework.to_str().expect("bearer"),
+    )
+    .await;
+    assert_eq!(allowed.status, StatusCode::OK);
+    assert!(allowed.authorization() == Some(harness.bearer(&staff, PERSON)));
+    allowed
+}
+
+#[tokio::test]
+async fn every_allow_sets_or_removes_each_context_header_never_both() {
+    let allowed = allowed_review_read().await;
+    assert_allow_removes_context_headers("review door", &allowed.headers, &["cookie"]);
+    assert_eq!(
+        check_headers(&allowed),
+        ["authorization", "x-envoy-auth-headers-to-remove"]
+    );
+}
+
+#[tokio::test]
+async fn caller_sent_context_header_without_refusal_never_reaches_upstream() {
+    // Request omits CALL_CONTEXT_HEADERS (modeling a hand-written gateway that
+    // failed to forward them to the review check), so the allow must still
+    // remove all three upstream.
+    let allowed = allowed_review_read().await;
+    assert_unseen_caller_context_headers_removed("review door", &allowed.headers, &["cookie"]);
 }

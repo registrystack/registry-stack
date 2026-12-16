@@ -3,6 +3,31 @@
 use super::*;
 
 impl PostgresRecordReadService {
+    async fn begin_access_log_audit(
+        &self,
+        request: &mut RecordReadRequest,
+        claims: &ClaimContext,
+    ) -> Result<AuditRequest, ReadServiceError> {
+        // A distinct operation identity keeps the operational audit truthful:
+        // this endpoint reads access metadata and does not read the record body.
+        request.operation_id.push_str(":access-log");
+        begin_pre_io_audit(
+            &self.audit,
+            &self.expected,
+            claims,
+            PreIoAudit {
+                kind: PreIoAuditKind::Attempt,
+                method: request.method,
+                operation_id: &request.operation_id,
+                target_record: target_record(&request.kind),
+                refusal_reason: None,
+                correlation: &request.correlation,
+            },
+        )
+        .await
+        .map_err(|_| ReadServiceError::Unavailable)
+    }
+
     pub(super) async fn read_access_log(
         &self,
         mut request: RecordReadRequest,
@@ -34,24 +59,7 @@ impl PostgresRecordReadService {
             .principal()
             .filter(|value| !value.trim().is_empty())
             .ok_or(ReadServiceError::Unavailable)?;
-        // A distinct operation identity keeps the operational audit truthful:
-        // this endpoint reads access metadata and does not read the record body.
-        request.operation_id.push_str(":access-log");
-        let _attempt = begin_pre_io_audit(
-            &self.audit,
-            &self.expected,
-            &claims,
-            PreIoAudit {
-                kind: PreIoAuditKind::Attempt,
-                method: request.method,
-                operation_id: &request.operation_id,
-                target_record: Some(&record_id),
-                refusal_reason: None,
-                correlation: &request.correlation,
-            },
-        )
-        .await
-        .map_err(|_| ReadServiceError::Unavailable)?;
+        let _attempt = self.begin_access_log_audit(&mut request, &claims).await?;
         let client = self
             .pool
             .get()
@@ -163,36 +171,124 @@ impl PostgresRecordReadService {
         }
         .await;
         session.disarm();
-        let Some((held, returned)) = read? else {
-            self.record_read_terminal_audit(
-                &request,
-                self.terminal(
-                    &request,
-                    &claims,
-                    &plan,
-                    TerminalAuditOutcome::Refused,
-                    0,
-                    None,
-                )?,
-            )
-            .await
-            .map_err(|_| ReadServiceError::Unavailable)?;
-            return Ok(None);
+        self.finish_access_log(&request, &claims, &plan, read).await
+    }
+
+    async fn finish_access_log(
+        &self,
+        request: &RecordReadRequest,
+        claims: &ClaimContext,
+        plan: &ReadPlan,
+        read: Result<Option<(HeldReadResponse, usize)>, ReadServiceError>,
+    ) -> Result<Option<HeldReadResponse>, ReadServiceError> {
+        let (held, outcome, returned) = match read {
+            Ok(Some((held, returned))) => {
+                self.fault.fail_at(ReadFaultPoint::BeforeTerminalAudit)?;
+                (Some(held), TerminalAuditOutcome::Returned, returned)
+            }
+            Ok(None) => (None, TerminalAuditOutcome::Refused, 0),
+            Err(error) if stated_not_held(claims, error) => {
+                return Err(self.refused_read(request, claims, plan, error).await);
+            }
+            Err(error) => return Err(error),
         };
-        self.fault.fail_at(ReadFaultPoint::BeforeTerminalAudit)?;
         self.record_read_terminal_audit(
-            &request,
-            self.terminal(
-                &request,
-                &claims,
-                &plan,
-                TerminalAuditOutcome::Returned,
-                returned,
-                None,
-            )?,
+            request,
+            self.terminal(request, claims, plan, outcome, returned, None)?,
         )
         .await
         .map_err(|_| ReadServiceError::Unavailable)?;
-        Ok(Some(held))
+        Ok(held)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::tests::refusal_fixture;
+    use super::*;
+    use tracing::instrument::WithSubscriber;
+
+    async fn prepare_access_log(
+        service: &PostgresRecordReadService,
+        request: &mut RecordReadRequest,
+    ) -> (ClaimContext, ReadPlan, AuditRequest) {
+        let claims =
+            strict_claim_context(&service.registry, &request.context, &request.entity_id).unwrap();
+        let plan = ReadPlan::from_request(
+            &service.registry,
+            &service.expected,
+            &service.cursors,
+            request,
+        )
+        .unwrap();
+        let attempt = service
+            .begin_access_log_audit(request, &claims)
+            .await
+            .unwrap();
+        (claims, plan, attempt)
+    }
+
+    #[tokio::test]
+    async fn access_log_refusal_records_stated_not_held_before_answering() {
+        let (service, capture, mut request) = refusal_fixture();
+        let (claims, plan, attempt) = prepare_access_log(&service, &mut request).await;
+        let error = ReadServiceError::ActingForNotHeld;
+        let answer = service
+            .finish_access_log(&request, &claims, &plan, Err(error))
+            .await;
+        drop(attempt);
+        assert_eq!(answer.err(), Some(error));
+        let entries = capture.entries();
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0]["correlation"], entries[1]["correlation"]);
+        let attempt = &entries[0]["record"];
+        let terminal = &entries[1]["record"];
+        assert_eq!(attempt["operationId"], "records.person.get:access-log");
+        assert_eq!(terminal["operationId"], attempt["operationId"]);
+        assert_eq!(terminal["phase"], "terminal");
+        assert_eq!(terminal["outcome"], "refused");
+        assert_eq!(terminal["basis"], "service-stated");
+        assert_eq!(terminal["selectedAccessProfile"], "guardian");
+        assert_eq!(terminal["sourceLabel"], "lookup");
+        assert_eq!(
+            terminal["principalReference"],
+            attempt["principalReference"]
+        );
+        assert_eq!(terminal["clientReference"], attempt["clientReference"]);
+        assert!(terminal["actorReference"].is_string());
+        assert!(!terminal.to_string().contains("actor-canary"));
+    }
+
+    #[tokio::test]
+    async fn access_log_refusal_withholds_only_stated_not_held_when_the_writer_fails() {
+        use ReadServiceError::{ActingForNotHeld, Unavailable};
+
+        for (stated, error, expected) in [
+            (false, ActingForNotHeld, ActingForNotHeld),
+            (true, Unavailable, Unavailable),
+            (true, ActingForNotHeld, Unavailable),
+        ] {
+            let (service, capture, mut request) = refusal_fixture();
+            if !stated {
+                let party = request.context.acting_for();
+                request.context = request.context.with_acting_for(party);
+            }
+            let (claims, plan, _attempt) = prepare_access_log(&service, &mut request).await;
+            capture.fail_on(crate::audit::AUDIT_SCHEMA, "terminal");
+            let logs = registry_platform_testing::CapturedDiagnosticLogs::default();
+            let answer = service
+                .finish_access_log(&request, &claims, &plan, Err(error))
+                .with_subscriber(logs.subscriber())
+                .await;
+            assert_eq!(answer.err(), Some(expected));
+            let attempted = stated && error == ActingForNotHeld;
+            assert_eq!(capture.matched_refusal_count(), usize::from(attempted));
+            assert_eq!(
+                logs.text()
+                    .contains("terminal audit entry was not recorded"),
+                attempted
+            );
+            assert!(!logs.text().contains("actor-canary"));
+        }
     }
 }

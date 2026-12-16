@@ -133,3 +133,5 @@ signIns:
 audit:
   hashKeyRef: secret:env/SESSION_AUDIT_KEY
   path: /var/lib/session/audit.jsonl
+callContext:
+  signingKeyRef: secret:file/call-context-key

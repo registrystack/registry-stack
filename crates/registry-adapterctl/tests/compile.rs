@@ -253,10 +253,9 @@ fn the_minimal_fixture_project_compiles() {
 }
 
 /// The profile's problems list becomes the error responses of every
-/// operation: one response per distinct
-/// status, each answering the shared problem schema, described by the
-/// first problem carrying that status. Two problems sharing 502 prove the
-/// statuses, not the codes, key the responses.
+/// operation. The first problem at each status describes the shared problem
+/// schema response. Two problems share 502. The facade problem defaults to
+/// 500 and also describes the fixed 400 and 403 call context refusals.
 #[test]
 fn error_responses_come_from_the_profile_problems_list() {
     let (root, project) = copied_tree(&minimal_dir());
@@ -270,12 +269,17 @@ fn error_responses_come_from_the_profile_problems_list() {
         .keys()
         .map(String::as_str)
         .collect();
-    assert_eq!(keys, ["200", "412", "422", "500", "502", "503"]);
+    assert_eq!(
+        keys,
+        ["200", "400", "403", "412", "422", "500", "502", "503"]
+    );
     assert_eq!(
         responses["200"]["description"],
         "The operation's response envelope for the bound record type."
     );
     for (status, description) in [
+        ("400", "the facade refused the call"),
+        ("403", "the facade refused the call"),
         ("422", "the request or its mapping was refused"),
         ("500", "the facade refused the call"),
         ("502", "the source could not be reached"),

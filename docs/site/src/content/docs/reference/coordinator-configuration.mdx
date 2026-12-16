@@ -99,6 +99,49 @@ at most {reference.operations[0].maximum_call_attempts} attempts of
 {/* Evidence: products/coordinator/generated/operations/catalog.json;
     crates/registry-coordinator/src/operations.rs, CATALOG. */}
 
+## Acting for a party
+
+In `workflow.yaml`, pair `workflow.actingFor` with `as: party` on at least one
+[supported Base Registry Engine call](../../configure/coordinator/#bind-the-calls-to-breg-profiles).
+Other calls default to `as: service`.
+Use `type: starter` with `party.input` for a party named in the run input.
+Use `type: context` without `party` for a person who selected a party on a page.
+
+For `context` starts, configure `deployment.authentication.callContext` in `runtime.yaml`.
+Set `trustDomain` to Registry Session's public origin exactly as signed in `aud`.
+Omit the path, trailing slash and default port.
+Set `jwksSource.type` to `static` and `jwksSource.documentRef` to a `secret:file/` reference
+to Session's public ES256 key set under `secretProviders.file.root`.
+Coordinator uses this key set across all bearer issuers.
+
+Within a `context` workflow, give every party connection the same `authorization.resource`.
+If the resources differ, [every start fails](../apis/registry-coordinator/#starting-for-a-party)
+because the signed party selection names only one register.
+
+{/* Evidence: products/coordinator/generated/project/project.schema.json AuthoredActingFor, CallAs;
+    products/coordinator/generated/runtime/runtime.schema.json AccessConfig, CallContextVerifierConfig;
+    crates/registry-coordinator/src/access.rs call_context_shares_one_pinned_es256_set_with_each_issuers_own_audience;
+    crates/registry-coordinator/src/store/recovery.rs context_pair_checks_each_party_resource. */}
+
+When you [check the workflow](../../configure/coordinator/#check-the-workflow),
+`coordinator.acting-for.unverified-source` flags a party call without `workflow.actingFor` or the reverse.
+It also rejects an actor mapping, `type: event` and calendar-only workflows that declare `actingFor`.
+`coordinator.acting-for.unsupported-operation` covers unsupported calls, task grants and immediate
+Actions that already declare `mandate-not-held`.
+
+Coordinator does not check the mandate at start.
+The check warns if a route can change product state before the first party call
+(`coordinator.acting-for.effect-before-check`) or a party call lacks `onDeclaredRefusal`
+(`coordinator.acting-for.not-held-unrouted`).
+
+{/* Evidence: crates/registry-coordinator/src/definition.rs acting_for_warnings,
+    party_invoke_of_an_action_that_declares_mandate_not_held_is_refused_at_check;
+    crates/registry-coordinator/src/project_check.rs workflow_binding_diagnostics;
+    crates/registry-coordinator/src/protocol.rs permits_party;
+    crates/registry-coordinator/tests/authoring.rs acting_for_without_a_party_step_is_refused_at_check,
+    acting_for_refuses_a_task_granted_breg_read, acting_for_event_source_is_refused_at_check,
+    acting_for_actor_from_input_is_refused_at_check, acting_for_calendar_only_workflow_is_refused_at_check. */}
+
 ## Connections
 
 `runtime.yaml` declares every logical connection in one `connections` map, at most sixteen names.

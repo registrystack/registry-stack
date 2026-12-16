@@ -10,6 +10,8 @@ publicOrigin: https://127.0.0.1:8443
 secretProviders:
   file:
     root: /run/session-secrets
+callContext:
+  signingKeyRef: secret:file/call-context.jwk
 issuer:
   id: https://identity.reference.test:9443
   authorization: https://identity.reference.test:9443/oauth2/authorize

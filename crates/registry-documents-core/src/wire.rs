@@ -24,6 +24,9 @@ pub const DEFAULT_PAGE_SIZE: u32 = 50;
 /// The most items one list page may carry, whatever the caller asks.
 pub const MAXIMUM_PAGE_SIZE: u32 = 100;
 
+#[cfg(feature = "schema")]
+const PARTY_UUID_PATTERN: &str = "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$";
+
 /// The body of `POST /v1/documents`: reserve one document and the upload of
 /// its single version. Size and media type are refused here, before any
 /// byte moves.
@@ -54,6 +57,24 @@ pub struct ReserveDocumentRequest {
     /// written and never used for an authorization decision.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub label: Option<DocumentLabel>,
+    /// The party's lowercase, hyphenated UUID in the policy's register.
+    /// Only a service reserving under a policy with `representation` may supply it.
+    #[serde(
+        default,
+        deserialize_with = "present_party",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[cfg_attr(
+        feature = "schema",
+        schemars(extend("format" = "uuid", "pattern" = PARTY_UUID_PATTERN))
+    )]
+    pub party: Option<String>,
+}
+
+fn present_party<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<String>, D::Error> {
+    String::deserialize(deserializer).map(Some)
 }
 
 /// A caller-chosen display label: one to 256 bytes of text without control
@@ -132,7 +153,7 @@ pub struct ReservationView {
     pub upload_expires_at: String,
 }
 
-/// One document as its custodian reads it.
+/// One document as the caller reads it.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -144,6 +165,14 @@ pub struct DocumentView {
     /// The label the reserving caller chose, as written. Untrusted.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
+    /// The party's lowercase, hyphenated UUID supplied at reservation.
+    /// Only the reserving service and an authorised representative see it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(
+        feature = "schema",
+        schemars(extend("format" = "uuid", "pattern" = PARTY_UUID_PATTERN))
+    )]
+    pub party: Option<String>,
     /// What the reading caller may do to this document now, in vocabulary
     /// order.
     pub actions: Vec<DocumentAction>,
@@ -165,8 +194,9 @@ pub struct DocumentVersionView {
     pub finalized_at: Option<String>,
 }
 
-/// One page of the documents a caller holds in custody or reserved, oldest
-/// first.
+/// One page of documents, oldest first. A caller sees documents they hold
+/// in custody or reserved. A representative sees only documents covered by
+/// their mandate for the selected party.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -655,6 +685,27 @@ mod tests {
         let mut upper = valid;
         upper["expectedDigest"] = json!(format!("sha256:{}", "A".repeat(64)));
         assert!(serde_json::from_value::<ReserveDocumentRequest>(upper).is_err());
+    }
+
+    #[test]
+    fn reservation_replay_preserves_a_party_only_when_supplied() {
+        let mut body = json!({
+            "policyId": "named-share",
+            "custodian": {"subject": "citizen-1"},
+            "expectedDigest": format!("sha256:{}", "a".repeat(64)),
+            "length": 10,
+            "mediaType": "application/pdf",
+        });
+        let plain: ReserveDocumentRequest = serde_json::from_value(body.clone()).unwrap();
+        assert_eq!(serde_json::to_value(plain).unwrap(), body);
+        body["party"] = json!("3f6c1a52-8b7e-4d0a-9c15-2e4b7a9d6f10");
+        let assigned: ReserveDocumentRequest = serde_json::from_value(body.clone()).unwrap();
+        assert_eq!(serde_json::to_value(assigned).unwrap(), body);
+        for party in [json!(null), json!(false), json!(42), json!([]), json!({})] {
+            body["party"] = party;
+            let error = serde_json::from_value::<ReserveDocumentRequest>(body.clone()).unwrap_err();
+            assert_eq!(error.classify(), serde_json::error::Category::Data);
+        }
     }
 
     #[test]

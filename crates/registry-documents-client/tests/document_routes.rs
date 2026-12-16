@@ -36,6 +36,7 @@ fn reservation_request() -> ReserveDocumentRequest {
         media_type: MEDIA_TYPE.to_owned(),
         issuing_institution: None,
         label: Some(DocumentLabel::new("Birth certificate").expect("fixture label")),
+        party: None,
     }
 }
 
@@ -84,6 +85,7 @@ async fn reserve_posts_the_reservation_under_the_deployment_prefix_with_its_key(
         .expect("a reservation");
     assert_eq!(complete.trace_id, TRACE_ID);
     assert_eq!(complete.value.document.id, DOCUMENT_ID);
+    assert_eq!(complete.value.document.party, None);
     assert_eq!(
         complete.value.document.version.status,
         DocumentStatus::AwaitingContent
@@ -102,10 +104,41 @@ async fn reserve_posts_the_reservation_under_the_deployment_prefix_with_its_key(
     assert_eq!(body["expectedDigest"], content_digest());
     assert_eq!(body["length"], CONTENT.len());
     assert_eq!(body["mediaType"], MEDIA_TYPE);
+    assert!(body.get("party").is_none());
     assert_eq!(
         body,
         serde_json::to_value(reservation_request()).expect("the request as JSON")
     );
+    server.abort();
+}
+
+#[tokio::test]
+async fn reservation_and_read_preserve_the_party() {
+    let party = "ab5d6e7f-8b9c-4d5e-9f60-1a2b3c4d5e6f";
+    let mut request = reservation_request();
+    request.party = Some(party.to_owned());
+    let mut reserved = reservation_json();
+    reserved["document"]["party"] = party.into();
+    let (url, script, server) = serve(vec![
+        Answer::json(StatusCode::CREATED, reserved.to_string()),
+        Answer::json(StatusCode::OK, reserved["document"].to_string()),
+    ])
+    .await;
+    let client = client(config(&url));
+    let reservation = client
+        .reserve_document(&token(), IDEMPOTENCY_KEY, &request)
+        .await
+        .expect("a reservation for a party");
+    let body: serde_json::Value =
+        serde_json::from_slice(&script.observations()[0].body).expect("a JSON body");
+    assert_eq!(body["party"], party);
+    assert_eq!(reservation.value.document.party.as_deref(), Some(party));
+
+    let read = client
+        .document(&token(), &reservation.value.document.id)
+        .await
+        .expect("the reserved document");
+    assert_eq!(read.value.party.as_deref(), Some(party));
     server.abort();
 }
 
@@ -277,6 +310,7 @@ async fn document_reads_one_document_by_its_identifier() {
         .await
         .expect("a document");
     assert_eq!(complete.value.version.id, VERSION_ID);
+    assert_eq!(complete.value.party, None);
     let sent = &script.observations()[0];
     assert_eq!(sent.method, Method::GET);
     assert_eq!(
@@ -287,6 +321,21 @@ async fn document_reads_one_document_by_its_identifier() {
     server.abort();
 }
 
+fn assert_typed_problem(error: &DocumentsClientError, status: u16, code: ProblemCode) {
+    let DocumentsClientError::Problem {
+        status: actual_status,
+        code: actual_code,
+        current_generation: None,
+        trace_id,
+    } = error
+    else {
+        panic!("expected a typed problem, got {error:?}");
+    };
+    assert_eq!(*actual_status, status);
+    assert_eq!(*actual_code, code);
+    assert_eq!(trace_id.as_deref(), Some(TRACE_ID));
+}
+
 #[tokio::test]
 async fn a_typed_problem_on_a_document_route_is_its_code() {
     let (url, _script, server) =
@@ -295,19 +344,60 @@ async fn a_typed_problem_on_a_document_route_is_its_code() {
         .document(&token(), DOCUMENT_ID)
         .await
         .expect_err("a refusal");
-    assert!(
-        matches!(
-            error,
-            DocumentsClientError::Problem {
-                status: 404,
-                code: ProblemCode::ResourceNotFound,
-                current_generation: None,
-                trace_id: Some(ref trace),
-            } if trace == TRACE_ID
-        ),
-        "{error:?}"
-    );
+    assert_typed_problem(&error, 404, ProblemCode::ResourceNotFound);
     assert!(!error.is_outcome_unknown());
+    server.abort();
+}
+
+#[tokio::test]
+async fn a_mandate_refusal_is_explicit_on_list_and_concealed_on_download() {
+    let (url, script, server) = serve(vec![
+        Answer::Problem(ProblemCode::MandateRefused, None),
+        Answer::Problem(ProblemCode::ResourceNotFound, None),
+    ])
+    .await;
+    let client = client(config(&url));
+    let list = client
+        .list_documents(&token(), &PageRequest::default())
+        .await
+        .expect_err("a refused mandate");
+    assert_typed_problem(&list, 403, ProblemCode::MandateRefused);
+    assert_eq!(ProblemCode::MandateRefused.code(), "mandate.refused");
+    let download = client
+        .download_content(&token(), DOCUMENT_ID, VERSION_ID, &expected_digest())
+        .await
+        .expect_err("a concealed document");
+    assert_typed_problem(&download, 404, ProblemCode::ResourceNotFound);
+    assert_eq!(script.observations().len(), 2);
+    server.abort();
+}
+
+#[tokio::test]
+async fn list_read_and_download_return_a_typed_mandate_outage() {
+    let unavailable = Answer::Problem(ProblemCode::MandateUnavailable, Some("5"));
+    let (url, script, server) = serve(vec![unavailable; 3]).await;
+    let client = client(config(&url));
+    for error in [
+        client
+            .list_documents(&token(), &PageRequest::default())
+            .await
+            .expect_err("list unavailable"),
+        client
+            .document(&token(), DOCUMENT_ID)
+            .await
+            .expect_err("read unavailable"),
+        client
+            .download_content(&token(), DOCUMENT_ID, VERSION_ID, &expected_digest())
+            .await
+            .expect_err("download unavailable"),
+    ] {
+        assert_typed_problem(&error, 503, ProblemCode::MandateUnavailable);
+    }
+    assert_eq!(
+        ProblemCode::MandateUnavailable.code(),
+        "mandate.unavailable"
+    );
+    assert_eq!(script.observations().len(), 3);
     server.abort();
 }
 

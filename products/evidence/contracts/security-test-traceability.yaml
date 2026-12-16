@@ -924,6 +924,8 @@ entries:
       - {file: crates/registry-evidence-oid4vp/tests/responses.rs, name: a_delivered_read_is_journalled_as_consumed}
       - {file: crates/registry-evidence-oid4vp/tests/endpoints.rs, name: readiness_fails_once_the_client_identifier_certificate_has_expired}
       - {file: crates/registry-evidence-oid4vp/tests/certificate_expiry_log.rs, name: certificate_expiry_logs_one_warning_without_certificate_content}
+      - {file: crates/registry-evidence-oid4vp/tests/endpoints.rs, name: protected_session_routes_refuse_party_headers_in_production_and_development}
+      - {file: crates/registry-evidence-oid4vp/tests/responses.rs, name: read_refuses_acting_for_headers_without_consuming_the_presentation_and_preserves_wallet_responses}
   - id: sec-public-check-gated-and-headerless
     tests:
       - {file: crates/registry-evidence/src/public_check_tests.rs, name: an_unactivated_check_answers_exactly_as_an_unknown_route}

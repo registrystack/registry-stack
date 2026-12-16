@@ -1,0 +1,45 @@
+# yaml-language-server: $schema=https://id.registrystack.org/schemas/rstack/journeys/journeys.v1alpha1.schema.json
+apiVersion: id.registrystack.org/formats/rstack/journeys/v1alpha1
+kind: RStackJourneys
+journeys:
+  - id: link-resident-account
+    steps:
+      - id: register-party
+        product: breg
+        as: registrar
+        method: POST
+        path: /v1/records/people?accessProfile=registrar
+        headers:
+          Idempotency-Key: register-party
+        body:
+          data:
+            name: Example resident
+        expect:
+          status: 201
+        capture:
+          party:
+            type: pointer
+            pointer: /data/recordId
+      - id: link-account
+        product: breg
+        as: registrar
+        method: POST
+        path: /v1/records/person-accounts?accessProfile=registrar
+        headers:
+          Idempotency-Key: link-account
+        body:
+          data:
+            person: "{{party}}"
+            principal: synthetic-resident
+            active: true
+        expect:
+          status: 201
+      - id: resident-reads-party
+        product: breg
+        as: resident
+        method: GET
+        path: "/v1/records/people/{{party}}?accessProfile=resident"
+        expect:
+          status: 200
+          json:
+            /data/domainData/name: Example resident

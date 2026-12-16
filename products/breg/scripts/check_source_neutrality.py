@@ -401,6 +401,9 @@ def find_violations(repository_root: Path) -> list[str]:
                         f"{relative}: contains fixture Rust type identifier {identifier}"
                     )
             for literal, _span in rust_string_literal_spans(inspected):
+                # The platform OIDC mandate protocol spells MandateBasis::PersonContext "person-context".
+                if literal == "person-context" and str(relative) == "crates/registry-breg/src/artifacts.rs":
+                    continue
                 # Inspection is a neutral Proposal authority phase in these modules.
                 if literal == "inspection" and str(relative) in {
                     "crates/registry-breg/src/postgres/proposal_context.rs",

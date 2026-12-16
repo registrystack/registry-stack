@@ -27,7 +27,8 @@ pub(super) fn breg_access(client: &str) -> Value {
         "actions": {"access": [], "routes": [], "actions": []},
         "statisticalDatasets": [],
         "externalViews": [],
-        "refreshExternalProjections": []
+        "refreshExternalProjections": [],
+        "mandateChecks": []
     })
 }
 

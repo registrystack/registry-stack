@@ -569,10 +569,13 @@ impl RenderClient {
                 .unwrap_or_default();
             let problem: ProblemDocument =
                 serde_json::from_value(Value::Object(fields)).map_err(|_| error("protocol"))?;
-            let slug = problem
-                .code
-                .strip_prefix("render.")
-                .ok_or_else(|| error("protocol"))?;
+            let slug = match problem.code.as_str() {
+                "acting-for.unsupported" => "forbidden",
+                "call-context.invalid" => "invalid-argument",
+                code => code
+                    .strip_prefix("render.")
+                    .ok_or_else(|| error("protocol"))?,
+            };
             let expected_status = match slug {
                 "unauthorized" => 401,
                 "forbidden" => 403,

@@ -740,6 +740,9 @@ pub(crate) fn read_target_documents(path: &Path) -> Result<crate::build::TargetD
         }
     }
     runtime["sourceConnections"] = runtime_source_connections(&source_root, &target)?;
+    if let Some(call_context) = &target.authentication.call_context {
+        runtime["authentication"]["callContext"] = serde_json::to_value(call_context)?;
+    }
     if let Some(source_acquisition) = &target.source_acquisition {
         runtime["sourceAcquisition"] = source_acquisition.runtime_value()?;
     }
@@ -838,6 +841,119 @@ fn relative_target_filename_uses_the_current_directory() {
 }
 
 #[cfg(test)]
+fn standalone_target(root: &Path) -> String {
+    let example =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../products/evidence/examples/standalone");
+    std::fs::copy(
+        example.join("dev-authority.yaml"),
+        root.join("dev-authority.yaml"),
+    )
+    .expect("authority");
+    std::fs::read_to_string(example.join("local-target.yaml")).expect("standalone target")
+}
+
+#[cfg(test)]
+fn call_context() -> Value {
+    json!({
+        "trustDomain": "https://session.invalid",
+        "jwksSource": {
+            "type": "static",
+            "documentRef": "secret:file/session-call-context-jwks"
+        }
+    })
+}
+
+#[cfg(test)]
+fn project_call_context(
+    root: &Path,
+    context: Option<Value>,
+) -> Result<crate::build::TargetDocuments> {
+    let text = standalone_target(root);
+    let mut target = authored::node_value(formats::scan_authored(
+        "local-target.yaml",
+        text.as_bytes(),
+    )?);
+    if let Some(context) = context {
+        target["authentication"]["callContext"] = context;
+    }
+    let path = root.join("local-target.yaml");
+    std::fs::write(&path, authored::to_indented_yaml(&target)?)?;
+    read_target_documents(&path)
+}
+
+#[cfg(test)]
+#[test]
+fn a_target_call_context_is_projected_into_the_runtime_unchanged() {
+    let root = tempfile::tempdir().expect("target root");
+    let documents =
+        project_call_context(root.path(), Some(call_context())).expect("target documents");
+    let runtime = crate::build::runtime_value(&documents.runtime).expect("runtime YAML");
+    assert_eq!(
+        runtime["authentication"],
+        json!({"callContext": call_context()})
+    );
+}
+
+#[cfg(test)]
+#[test]
+fn a_target_call_context_never_enters_the_governed_bundle() {
+    let root = tempfile::tempdir().expect("target root");
+    let without = project_call_context(root.path(), None).expect("standalone target");
+    let with =
+        project_call_context(root.path(), Some(call_context())).expect("target with context");
+    assert!(with.governed_bundle["authentication"]
+        .get("callContext")
+        .is_none());
+    assert_eq!(with.governed_bundle, without.governed_bundle);
+
+    let example =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../products/evidence/examples/standalone");
+    let (project, _) = read(&example).expect("standalone project");
+    let authority = |documents: &crate::build::TargetDocuments| {
+        compiled_authority(
+            &project,
+            documents.normalized_target.as_ref().expect("target"),
+            &documents.authority_path,
+            &documents.authority,
+        )
+        .expect("compiled authority")
+    };
+    assert_eq!(authority(&with), authority(&without));
+}
+
+#[cfg(test)]
+#[test]
+fn a_target_without_call_context_writes_no_runtime_authentication() {
+    let root = tempfile::tempdir().expect("target root");
+    let documents = project_call_context(root.path(), None).expect("standalone target");
+    let runtime = crate::build::runtime_value(&documents.runtime).expect("runtime YAML");
+    assert!(runtime.get("authentication").is_none());
+}
+
+#[cfg(test)]
+#[test]
+fn a_target_call_context_with_an_unknown_member_is_refused() {
+    let root = tempfile::tempdir().expect("target root");
+    for pointer in ["", "/jwksSource"] {
+        let mut context = call_context();
+        context.pointer_mut(pointer).expect("context object")["unknown"] = json!(true);
+        let Err(error) = project_call_context(root.path(), Some(context)) else {
+            panic!("unknown member accepted at callContext{pointer}");
+        };
+        let report = error
+            .downcast_ref::<registry_platform_yaml::Report>()
+            .expect("target diagnostics");
+        let path = format!("/authentication/callContext{pointer}/unknown");
+        assert!(
+            report.diagnostics().iter().any(|diagnostic| {
+                diagnostic.code == "config.unknown-key" && diagnostic.path == path
+            }),
+            "{report}"
+        );
+    }
+}
+
+#[cfg(test)]
 fn projected_runtime_with_tls(
     oidc_profile: Option<&str>,
     connections: &[(&str, &str)],
@@ -854,11 +970,8 @@ fn read_target_with_tls(
     connections: &[(&str, &str)],
     inventory: &[&str],
 ) -> Result<crate::build::TargetDocuments> {
-    let example =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../products/evidence/examples/standalone");
     let root = tempfile::tempdir().expect("target root");
-    let mut target =
-        std::fs::read_to_string(example.join("local-target.yaml")).expect("standalone target");
+    let mut target = standalone_target(root.path());
     target = target.replace(
         "connections:\n  synthetic-register:\n    endpoints:\n      register:\n        origin: http://127.0.0.1:8081\n        authentication:\n          type: static-authorization\n          tokenRef: secret:file/synthetic-source-token\n",
         "connections:\n",
@@ -893,11 +1006,6 @@ fn read_target_with_tls(
         "outboundTls:\n  systemRoots: true\n  trustProfiles:\n{trust_profiles}"
     ));
     std::fs::write(root.path().join("local-target.yaml"), target).expect("target");
-    std::fs::copy(
-        example.join("dev-authority.yaml"),
-        root.path().join("dev-authority.yaml"),
-    )
-    .expect("authority");
     read_target_documents(&root.path().join("local-target.yaml"))
 }
 

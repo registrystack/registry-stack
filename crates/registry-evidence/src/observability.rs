@@ -165,6 +165,8 @@ pub(crate) fn is_refusal_code(code: ProblemCode) -> bool {
     match code {
         ProblemCode::AuthenticationFailed
         | ProblemCode::DevelopmentAssertion
+        | ProblemCode::CallContextInvalid
+        | ProblemCode::ActingForUnsupported
         | ProblemCode::NotAuthorized
         | ProblemCode::RateLimited => true,
         ProblemCode::MalformedRequest
@@ -238,6 +240,11 @@ pub(crate) async fn observe(
         .map_or(NO_CATEGORY, |category| category.0);
     operation.apply_trace(response.headers_mut());
     record_response_refusal(&metrics, &response, &operation);
+    // The development response layer may name a failed check on a 403, but
+    // the 400 problem has the same closed body in both postures.
+    if response.extensions().get::<ProblemCode>() == Some(&ProblemCode::CallContextInvalid) {
+        response.extensions_mut().remove::<RefusalNote>();
+    }
 
     metrics.record(route, method, status, error, elapsed);
     tracing::info!(

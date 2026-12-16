@@ -63,13 +63,32 @@ async fn download(
             .await;
         }
     };
-    let mut surface = match super::authorize_route_with_reason(&service, &route, &claims, &options)
-    {
+    let mut surface = match select_record_route(&service, &route, &claims, &options, &headers) {
         Ok(surface) => surface,
         Err(super::RouteAdmissionError::Ambiguous(profiles)) => {
             return crate::correlation::ambiguous_access_profile_response(profiles);
         }
         Err(super::RouteAdmissionError::Refused(refusal)) => {
+            if let Some(problem) = refusal.missing_statement_problem(
+                &service,
+                &route,
+                &options,
+                &claims,
+                &headers,
+                |profile| {
+                    declared_slot.is_some_and(|slot| profile.readable_attachments.contains(slot))
+                },
+            ) {
+                return audited_known_read_refusal(
+                    &service,
+                    &audit_route,
+                    &claims,
+                    None,
+                    problem,
+                    &correlation,
+                )
+                .await;
+            }
             return audited_read_concealment(
                 &service,
                 &audit_route,

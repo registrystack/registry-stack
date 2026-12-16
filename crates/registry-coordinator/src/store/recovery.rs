@@ -2,11 +2,15 @@
 //! Owned access, cancellation, observation and custody maintenance.
 use super::*;
 use crate::{
+    access::invalid_context,
+    definition::{ActingFor, PartyInput, Workflow},
     protocol::{AdapterSet, ReconciliationOutcome},
     reason::{validate_reason, CoordinatorReason},
+    runtime::{ConnectionConfig, RuntimeConfig},
 };
 use registry_platform_audit::AuditRequest;
 use registry_platform_authcommon::FailedCheck;
+use registry_platform_oidc::call_context::{CallContextVerificationError, VerifiedCallContext};
 use serde_json::json;
 use std::future::Future;
 
@@ -97,6 +101,111 @@ fn bounded_identity(actor: &Actor) -> Result<()> {
     Ok(())
 }
 
+impl ActingForPair {
+    fn valid_subject(subject: &str) -> bool {
+        (1..=512).contains(&subject.len()) && subject.bytes().all(|byte| byte.is_ascii_graphic())
+    }
+
+    fn starter(caller: &Actor, party: &PartyInput, input: &Value) -> Option<Self> {
+        if !Self::valid_subject(&caller.subject) {
+            return None;
+        }
+        let value = input.pointer(&party.input)?.as_str()?;
+        let party = Uuid::parse_str(value).ok()?;
+        if party.is_nil() || party.to_string() != value {
+            return None;
+        }
+        Some(Self {
+            issuer: caller.issuer.clone(),
+            subject: caller.subject.clone(),
+            party,
+            basis: ActingForBasis::Starter,
+        })
+    }
+
+    fn for_start(
+        definition: &Definition,
+        caller: &Actor,
+        input: &Value,
+        context: Option<&VerifiedCallContext>,
+        runtime: Option<&RuntimeConfig>,
+    ) -> Result<Option<Self>> {
+        // Resolve the pair once at admission. Recovery uses the sealed pair.
+        let workflow = &definition.workflow;
+        match &workflow.acting_for {
+            None => Ok(None),
+            Some(ActingFor::Starter { party }) => Self::starter(caller, party, input)
+                .map(Some)
+                .ok_or_else(|| {
+                    refused(
+                        "request.acting-for-invalid",
+                        "a starter requires a visible ASCII subject and a canonical party UUID",
+                    )
+                }),
+            Some(ActingFor::Context {}) => Self::from_context(workflow, context, runtime),
+        }
+    }
+
+    pub(super) fn validate_admission(workflow: &Workflow, pair: Option<&Self>) -> Result<()> {
+        if workflow.party_targets().next().is_none() {
+            return Ok(());
+        }
+        match (&workflow.acting_for, pair.map(|pair| pair.basis)) {
+            (Some(ActingFor::Starter { .. }), Some(ActingForBasis::Starter))
+            | (Some(ActingFor::Context {}), Some(ActingForBasis::Context)) => Ok(()),
+            _ => Err(refused(
+                "admission-invalid",
+                "party calls require a verified pair from the declared source",
+            )),
+        }
+    }
+
+    fn from_context(
+        workflow: &Workflow,
+        context: Option<&VerifiedCallContext>,
+        runtime: Option<&RuntimeConfig>,
+    ) -> Result<Option<Self>> {
+        let mut targets = workflow.party_targets().peekable();
+        // The verifier admits person subjects only via a page.
+        let Some((person, selection)) = context
+            .filter(|_| targets.peek().is_some())
+            .and_then(|c| c.person().zip(c.acting_for.as_ref()))
+        else {
+            return Err(refused(
+                "call-context.required",
+                "this workflow requires a verified call context with a party",
+            )
+            .failing(FailedCheck::CredentialMissing)
+            .with_remedy(Some(crate::problem::CALL_CONTEXT_REQUIRED_PROBLEM)));
+        };
+        if !Self::valid_subject(&person.subject) {
+            return Err(refused(
+                "request.acting-for-invalid",
+                "acting for a party requires a visible ASCII subject of 1 to 512 bytes",
+            ));
+        }
+        for target in targets {
+            if !matches!(
+                runtime.and_then(|r| r.connections.get(target)),
+                Some(ConnectionConfig::Breg(binding)) if binding.authorization.resource == selection.register
+            ) {
+                return Err(invalid_context(
+                    CallContextVerificationError::ActingForRegisterMismatch,
+                ));
+            }
+        }
+        Ok(Some(Self {
+            issuer: person.sign_in_issuer.clone(),
+            subject: person.subject.clone(),
+            party: Uuid::parse_str(&selection.party)
+                .ok()
+                .filter(|party| !party.is_nil())
+                .ok_or_else(|| invalid_context(CallContextVerificationError::MalformedClaims))?,
+            basis: ActingForBasis::Context,
+        }))
+    }
+}
+
 impl Store {
     pub fn audit_writer(&self) -> AuditWriter {
         self.security.audit.clone()
@@ -166,6 +275,10 @@ impl Store {
         if let Some(reason) = reason {
             reason.name_in(&mut record);
         }
+        if let Some(context) = crate::access::take_call_context_audit(&self.security.audit_profile)?
+        {
+            record["callContext"] = json!(context);
+        }
         self.security
             .audit
             .begin(
@@ -190,6 +303,7 @@ impl Store {
         request.finish(json!({"action":action,"outcome":if result.is_ok(){"accepted"}else{"unknown"}})).await.map_err(|_|refused("audit-response-unavailable","the operation may have completed; recover its original identity before trying again"))?;
         result
     }
+
     pub async fn admit_owned(
         &self,
         definition: &Definition,
@@ -198,10 +312,16 @@ impl Store {
         key: &str,
         binding: &str,
     ) -> Result<Uuid> {
-        self.audited("admit", actor, None, None, async {
-            self.admit(definition, input, &self.owner(actor)?, key, binding)
-                .await
-        })
+        self.admit_owned_with_binding(
+            definition,
+            input,
+            actor,
+            None,
+            key,
+            std::future::ready(Ok(binding)),
+            None,
+            &definition.digest,
+        )
         .await
     }
     #[expect(
@@ -218,14 +338,57 @@ impl Store {
         runtime: &crate::runtime::RuntimeConfig,
         expected_revision: &str,
     ) -> Result<Uuid> {
+        self.admit_owned_with_binding(
+            definition,
+            input,
+            actor,
+            None,
+            key,
+            std::future::ready(Ok(binding)),
+            Some(runtime),
+            expected_revision,
+        )
+        .await
+    }
+
+    // Keep refusals inside the admission audit. Only resolve the served
+    // binding (including its database checks) once the pair is established.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "Admission binds caller identity, command, runtime and expected revision independently"
+    )]
+    pub(crate) async fn admit_owned_with_binding<B: AsRef<str>>(
+        &self,
+        definition: &Definition,
+        input: Value,
+        actor: &Actor,
+        context: Option<&VerifiedCallContext>,
+        key: &str,
+        binding: impl Future<Output = Result<B>>,
+        runtime: Option<&crate::runtime::RuntimeConfig>,
+        expected_revision: &str,
+    ) -> Result<Uuid> {
+        // Check the signed register before the request record consumes the
+        // context. Return the refusal inside the audit pair, before binding.
+        let pair = ActingForPair::for_start(definition, actor, &input, context, runtime);
+        if pair
+            .as_ref()
+            .is_err_and(|error| error.code == crate::problem::CALL_CONTEXT_INVALID_PROBLEM)
+        {
+            drop(crate::access::take_pending_call_context());
+        }
         self.audited("admit", actor, None, None, async {
+            let owner = self.owner(actor)?;
+            let pair = pair?;
+            let binding = binding.await?;
             self.admit_bound(
                 definition,
                 input,
-                &self.owner(actor)?,
+                &owner,
+                pair.as_ref(),
                 key,
-                binding,
-                Some(runtime),
+                binding.as_ref(),
+                runtime,
                 expected_revision,
                 None,
             )
@@ -254,6 +417,7 @@ impl Store {
                 definition,
                 event,
                 &self.owner(actor)?,
+                None,
                 key,
                 binding,
                 Some(runtime),
@@ -326,7 +490,7 @@ impl Store {
                 .await
                 .map_err(unavailable)?;
             let sealed: Option<Value> = row.get(0);
-            let snapshot: String = self.open_value(
+            let snapshot: RunSnapshot = self.open_value(
                 run,
                 "snapshot",
                 "",
@@ -493,7 +657,7 @@ impl Store {
             let snapshot:Option<Value>=row.get(5);
             let definition=match snapshot.as_ref() {
                 Some(sealed) if live || waiting => {
-                    let snapshot=self.open_value::<String>(run,"snapshot","",sealed).map_err(unavailable)?;
+                    let snapshot=self.open_value::<RunSnapshot>(run,"snapshot","",sealed).map_err(unavailable)?;
                     Some(self.definition(&snapshot).map_err(|finding|Definition::run_refused(&finding,run,row.get(8)))?)
                 }
                 None if waiting => return Err(unavailable("active wait has no snapshot")),
@@ -544,17 +708,27 @@ impl Store {
                 drop(client);
                 return self.status(run).await;
             }
-            let mut cancelled=false;
+            let mut cancelled=None;
             if live {
-                let next=if row.get::<_,bool>(2)||state=="leased"||row.get::<_,bool>(4) {"attention"} else if state=="pending" {"cancel-requested"} else {"cancelled"};
-                tx.execute(&format!("UPDATE {}.runs SET cancel_requested=true,state=$2,completed_at=CASE WHEN $2='cancelled' THEN transaction_timestamp() ELSE completed_at END WHERE run_id=$1",self.namespace),&[&run,&next]).await.map_err(unavailable)?;
-                cancelled=next=="cancelled";
+                let next=if row.get::<_,bool>(2)||state=="leased"||row.get::<_,bool>(4) {
+                    "attention"
+                } else if state=="pending" {
+                    "cancel-requested"
+                } else {
+                    let outcome=match definition.as_deref() {
+                        Some(definition)=>self.cancellation_outcome(&tx,run,definition).await.map_err(unavailable)?,
+                        None=>RunOutcome::Cancelled,
+                    };
+                    cancelled=Some(outcome);
+                    outcome.as_str()
+                };
+                tx.execute(&format!("UPDATE {}.runs SET cancel_requested=true,state=$2,completed_at=CASE WHEN $2 IN ('cancelled','cancelled-after-effect') THEN transaction_timestamp() ELSE completed_at END WHERE run_id=$1",self.namespace),&[&run,&next]).await.map_err(unavailable)?;
             }
             self.end_waits(&tx,run,&step,false).await.map_err(unavailable)?;
             tx.commit().await.map_err(unavailable)?;
             drop(client);
             // A pending step is cancelled by Dispatch below, which counts it.
-            if cancelled { self.metrics.record_run_finished(RunOutcome::Cancelled); }
+            if let Some(outcome)=cancelled { self.metrics.record_run_finished(outcome); }
             if state=="pending" && !row.get::<_,bool>(4) { let _outcome=self.dispatcher()?.cancel(&JobKey::new(run,step).map_err(unavailable)?).await.map_err(unavailable)?; }
             self.status(run).await
         }).await
@@ -577,7 +751,7 @@ impl Store {
             if row.get::<_,String>(6)!=binding || row.get::<_,String>(4)=="leased" && row.get::<_,Option<bool>>(7).unwrap_or(true){return Err(refused("reconcile-refused","preserve the original binding and wait for the active lease to settle"));}
             // A run whose retained definition does not restore is refused with
             // that reason before anything about its command is considered.
-            let snapshot:Option<String>=row.get::<_,Option<Value>>(1).map(|sealed|self.open_value(run,"snapshot","",&sealed)).transpose()?;
+            let snapshot:Option<RunSnapshot>=row.get::<_,Option<Value>>(1).map(|sealed|self.open_value(run,"snapshot","",&sealed)).transpose()?;
             let definition=snapshot.as_deref().map(|snapshot|self.definition(snapshot).map_err(|finding|Definition::run_refused(&finding,run,row.get(8)))).transpose()?;
             let sealed:Option<Value>=row.get(2);
             let command:FrozenCommand=self.open_value(run,"command",&step,sealed.as_ref().ok_or_else(||refused("reconcile-refused","the run has no prepared product command"))?)?;
@@ -627,7 +801,7 @@ impl Store {
                 let input_row=tx.query_one(&format!("SELECT input FROM {}.runs WHERE run_id=$1",self.namespace),&[&run]).await.map_err(unavailable)?;
                 let input:Value=self.open_value(run,"input","",&input_row.get::<_,Value>(0))?;
                 let payload=Payload{snapshot,input,outputs,command:Some(command)};
-                let detail=Detail{next:Some(next.clone()),output:Some(value),outcome:None,failure_code:None,failure_path:None,routed_failure:false,service_deadline_routed:false,uncertain:false,recovery_hold:false,observation_pause_seconds:None,receipt_expired:false,completed_without_effect:false,recheck_seconds:None,follow:None,hold_detail:None};
+                let detail=Detail{next:Some(next.clone()),output:Some(value),outcome:None,failure_code:None,failure_path:None,routed_failure:false,service_deadline_routed:false,uncertain:false,recovery_hold:false,observation_pause_seconds:None,receipt_expired:false,completed_without_effect:false,draft_accepted:false,recheck_seconds:None,follow:None,hold_detail:None};
                 let cancel = StepCancelIntent::for_step(
                     current.get(4),
                     current.get::<_, Option<String>>(6).as_deref(),
@@ -769,7 +943,7 @@ impl Store {
             for row in &rows {
                 let id: Uuid = row.get(0);
                 after = id;
-                let snapshot: String =
+                let snapshot: RunSnapshot =
                     self.open_value(id, "snapshot", "", &row.get::<_, Value>(1))?;
                 let definition = match self.definition(&snapshot) {
                     Ok(definition) => definition,
@@ -1009,7 +1183,7 @@ impl Store {
         let (Some(snapshot), Some(command)) = (snapshot, command) else {
             return Ok(false);
         };
-        let snapshot: String = self.open_value(run, "snapshot", "", &snapshot)?;
+        let snapshot: RunSnapshot = self.open_value(run, "snapshot", "", &snapshot)?;
         let definition = self.definition(&snapshot)?;
         let command: FrozenCommand = self.open_value(run, "command", step, &command)?;
         let Some(Step::Call { call, .. }) = definition.workflow.steps.get(step) else {
@@ -1116,7 +1290,7 @@ impl Store {
                     return Err(invalid());
                 }
                 let snapshot: Option<Value> = current.get(1);
-                let snapshot: String = self
+                let snapshot: RunSnapshot = self
                     .open_value(run, "snapshot", "", snapshot.as_ref().ok_or_else(invalid)?)
                     .map_err(|_| invalid())?;
                 let definition = self.definition(&snapshot).map_err(|_| invalid())?;
@@ -1429,6 +1603,9 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::access::{tests::verified_page_caller, Caller};
+    use registry_platform_audit::AuditPhase;
+    use registry_platform_oidc::call_context::ActingForContext;
 
     fn actor(subject: &str, operator: bool) -> Actor {
         Actor {
@@ -1437,6 +1614,665 @@ mod tests {
             client_id: "client".to_owned(),
             operator,
         }
+    }
+
+    #[test]
+    fn starter_actor_is_the_verified_caller_and_never_input() {
+        let caller = actor("verified-starter", false);
+        let party = crate::definition::PartyInput {
+            input: "/request/company".into(),
+        };
+        let company = Uuid::parse_str("00000000-0000-4000-8000-000000000001").unwrap();
+        let input = json!({
+            "request": {"company": company},
+            "actor": {"issuer": "input-issuer", "subject": "input-subject"},
+            "party": "00000000-0000-4000-8000-000000000002"
+        });
+
+        let pair = ActingForPair::starter(&caller, &party, &input).unwrap();
+        assert_eq!(pair.issuer, caller.issuer);
+        assert_eq!(pair.subject, caller.subject);
+        assert_eq!(pair.party, company);
+        assert_eq!(pair.basis, ActingForBasis::Starter);
+    }
+
+    #[tokio::test]
+    async fn context_start_without_a_party_step_is_refused() {
+        let mut definition = load_project(&read_project());
+        // Simulate a workflow that slipped past authoring checks.
+        definition.workflow.acting_for = Some(ActingFor::Context {});
+        let caller = verified_page_caller("page-user", Some(signed_party())).await;
+        for context in [None, caller.call_context.as_ref()] {
+            let Err(error) =
+                ActingForPair::for_start(&definition, &caller.actor, &json!({}), context, None)
+            else {
+                panic!("a context start needs a party call to check the register")
+            };
+            assert_eq!(error.code, "call-context.required");
+            assert_eq!(
+                crate::http::problem(error).status(),
+                axum::http::StatusCode::BAD_REQUEST
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn context_without_party_is_refused() {
+        let (service, paired) = service_and_party_definitions(json!({"type":"context"}));
+        let caller = actor("verified-starter", false);
+        let input = json!({
+            "collection": "companies",
+            "recordId": "00000000-0000-4000-8000-000000000001",
+            "actor": "input-subject",
+            "party": "00000000-0000-4000-8000-000000000002"
+        });
+        assert!(
+            ActingForPair::for_start(&service, &caller, &input, None, None)
+                .unwrap()
+                .is_none()
+        );
+        let Err(error) = ActingForPair::for_start(&paired, &caller, &input, None, None) else {
+            panic!("a caller and input cannot supply a verified context pair")
+        };
+        assert_eq!(error.code, "call-context.required");
+        let (status, body, counters, log) = crate::http::refusal_recording_tests::refused_in(
+            error,
+            registry_platform_config::Posture::Development,
+        )
+        .await;
+        assert_eq!(status, axum::http::StatusCode::BAD_REQUEST);
+        assert_eq!(body["code"], "call-context.required");
+        assert!(body.get("failedCheck").is_none());
+        assert!(log.contains("credential-missing"));
+        assert!(log.contains("call-context.required"));
+        assert!(
+            counters.contains("coordinator_request_refusals_total{check=\"credential-missing\"} 1")
+        );
+        for value in [
+            caller.subject.as_str(),
+            "input-subject",
+            input["party"].as_str().unwrap(),
+        ] {
+            assert!(!log.contains(value));
+            assert!(!body.to_string().contains(value));
+        }
+    }
+
+    fn closed_store_with_journal() -> (Store, tempfile::NamedTempFile) {
+        let journal = tempfile::NamedTempFile::new().unwrap();
+        let namespace = "coordinator_admission";
+        let pool = Pool::builder(Manager::new(tokio_postgres::Config::new(), NoTls))
+            .build()
+            .unwrap();
+        pool.close();
+        let store = Store {
+            pool,
+            database: namespace.into(),
+            namespace: namespace.into(),
+            table: job_table(namespace).unwrap(),
+            replay_binding: None,
+            replay_actor: None,
+            security: Arc::new(StoreSecurity {
+                database_id: namespace.into(),
+                keys: StateKeys::new(1, BTreeMap::from([(1, [0x11; 32])]), [0x22; 32]).unwrap(),
+                audit: AuditWriter::from_line_sink_without_posture(Box::new(
+                    journal.reopen().unwrap(),
+                )),
+                audit_profile: AuditProfile::production_from_secret_bytes(zeroize::Zeroizing::new(
+                    vec![0x33; 32],
+                ))
+                .unwrap(),
+            }),
+            flows_digest: None,
+            definitions: Arc::new(DefinitionCache::new(DEFINITION_CACHE_LIMIT)),
+            metrics: Arc::default(),
+            settling: Arc::default(),
+        };
+        (store, journal)
+    }
+
+    #[tokio::test]
+    async fn missing_context_is_audited_once_per_owned_start_before_database_access() {
+        let (store, journal) = closed_store_with_journal();
+        let (_, definition) = service_and_party_definitions(json!({"type":"context"}));
+        let caller = actor("verified-starter", false);
+        let runtime = single_flow_runtime();
+        let input = json!({"party":"input-canary"});
+        for result in [
+            store
+                .admit_owned(&definition, input.clone(), &caller, "key", "binding")
+                .await,
+            store
+                .admit_runtime_owned(
+                    &definition,
+                    input.clone(),
+                    &caller,
+                    "key",
+                    "binding",
+                    &runtime,
+                    &definition.digest,
+                )
+                .await,
+            store
+                .admit_owned_with_binding(
+                    &definition,
+                    input,
+                    &caller,
+                    None,
+                    "key",
+                    async {
+                        crate::deployment::check(&store, &runtime, "digest").await?;
+                        runtime.binding_digest_for(&definition.workflow)
+                    },
+                    Some(&runtime),
+                    &definition.digest,
+                )
+                .await,
+        ] {
+            assert_eq!(result.unwrap_err().code, "call-context.required");
+        }
+        let content = std::fs::read_to_string(journal.path()).unwrap();
+        assert!(!content.contains("input-canary"));
+        assert!(!content.contains(&caller.subject));
+        let entries: Vec<_> = content
+            .lines()
+            .map(|line| parse_audit_entry(line.as_bytes()).unwrap())
+            .collect();
+        assert_eq!(entries.len(), 6);
+        for pair in entries.chunks_exact(2) {
+            assert_eq!(pair[0].phase, AuditPhase::Request);
+            assert_eq!(pair[0].record["action"], "admit");
+            assert!(pair[0].record.get("callContext").is_none());
+            assert_eq!(pair[1].phase, AuditPhase::Response);
+            assert_eq!(pair[1].correlation, pair[0].correlation);
+            assert_eq!(
+                pair[1].record,
+                json!({"action":"admit","outcome":"unknown"})
+            );
+        }
+    }
+
+    #[test]
+    fn party_admission_requires_a_pair_from_the_declared_source() {
+        let (service, starter) = service_and_starter_definitions();
+        let (_, context) = service_and_party_definitions(json!({"type":"context"}));
+        let starter_pair = ActingForPair {
+            issuer: "issuer".into(),
+            subject: "starter".into(),
+            party: Uuid::from_u128(1),
+            basis: ActingForBasis::Starter,
+        };
+        let context_pair = ActingForPair {
+            basis: ActingForBasis::Context,
+            ..starter_pair.clone()
+        };
+
+        let mut service_only = service.workflow;
+        ActingForPair::validate_admission(&service_only, None).unwrap();
+        for (definition, expected, other) in [
+            (&starter, &starter_pair, &context_pair),
+            (&context, &context_pair, &starter_pair),
+        ] {
+            service_only
+                .acting_for
+                .clone_from(&definition.workflow.acting_for);
+            ActingForPair::validate_admission(&service_only, None).unwrap();
+            ActingForPair::validate_admission(&definition.workflow, Some(expected)).unwrap();
+            for pair in [None, Some(other)] {
+                let error =
+                    ActingForPair::validate_admission(&definition.workflow, pair).unwrap_err();
+                assert_eq!(error.code, "admission-invalid");
+            }
+        }
+    }
+
+    fn service_and_starter_definitions() -> (Definition, Definition) {
+        service_and_party_definitions(json!({"type":"starter","party":{"input":"/recordId"}}))
+    }
+
+    fn service_and_party_definitions(acting_for: Value) -> (Definition, Definition) {
+        let mut project = read_project();
+        let service = load_project(&project);
+        project["workflow"]["actingFor"] = acting_for;
+        project["workflow"]["steps"]["read"]["as"] = json!("party");
+        (service, load_project(&project))
+    }
+
+    fn load_project(project: &Value) -> Definition {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::write(root.path().join("workflow.yaml"), project.to_string()).unwrap();
+        Definition::load(root.path()).unwrap()
+    }
+
+    fn read_project() -> Value {
+        json!({
+            "apiVersion": crate::authoring::API_VERSION, "kind": "CoordinatorProject",
+            "project": {"id":"party-custody","version":"1"},
+            "operations": {"read":{"uses":"breg.read-record/v1","connection":"records"}},
+            "workflow": {
+                "input":true, "deadlineSeconds":300, "start":"read",
+                "steps":{
+                    "read":{"type":"call","operation":"read","input":{"type":"input"},"next":"done"},
+                    "done":{"type":"finish","outcome":"done"}
+                },
+                "outcomes":{"done":{"type":"null"}}
+            }
+        })
+    }
+
+    fn single_flow_runtime() -> RuntimeConfig {
+        RuntimeConfig::loader()
+            .parse_str::<RuntimeConfig>(
+                include_str!("../../../../products/coordinator/examples/single-flow-runtime.yaml"),
+                |_| None,
+            )
+            .unwrap()
+            .config
+    }
+
+    const REGISTER: &str = "urn:example:records";
+
+    fn signed_party() -> ActingForContext {
+        ActingForContext {
+            register: REGISTER.into(),
+            party: "cb09f155-43be-4c39-9367-2d38b74587c9".into(),
+        }
+    }
+
+    #[tokio::test]
+    async fn starter_start_ignores_a_signed_party_and_seals_the_input_party() {
+        let (_, starter) = service_and_starter_definitions();
+        let (store, _journal) = closed_store_with_journal();
+        let company = "00000000-0000-4000-8000-000000000001";
+        let input = json!({"collection":"companies", "recordId":company});
+        for selection in [
+            ActingForContext {
+                party: company.into(),
+                ..signed_party()
+            },
+            signed_party(),
+        ] {
+            let caller = verified_page_caller("page-user", Some(selection.clone())).await;
+            let context = caller.call_context.as_ref().unwrap();
+            assert_eq!(context.acting_for.as_ref(), Some(&selection));
+            let pair =
+                ActingForPair::for_start(&starter, &caller.actor, &input, Some(context), None)
+                    .unwrap();
+
+            // Exercise pair custody with opaque workflow text.
+            let run = Uuid::new_v4();
+            let snapshot = RunSnapshot::new("workflow".into(), pair.as_ref());
+            let sealed = store.seal(run, "snapshot", "", &snapshot).unwrap();
+            let RunSnapshot::Paired(_, pair) =
+                store.open_value(run, "snapshot", "", &sealed).unwrap()
+            else {
+                panic!("the starter snapshot must retain the verified pair")
+            };
+            assert_eq!(pair.issuer, caller.actor.issuer);
+            assert_eq!(pair.subject, caller.actor.subject);
+            assert_eq!(pair.party.to_string(), company);
+            assert_eq!(pair.basis, ActingForBasis::Starter);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_signed_party_leaves_the_run_unpaired_without_acting_for() {
+        let service = load_project(&read_project());
+        let caller = verified_page_caller("page-user", Some(signed_party())).await;
+        let context = caller.call_context.as_ref().unwrap();
+        assert_eq!(context.acting_for, Some(signed_party()));
+        let input = json!({"collection":"companies", "recordId":signed_party().party});
+        let pair =
+            ActingForPair::for_start(&service, &caller.actor, &input, Some(context), None).unwrap();
+        assert!(pair.is_none());
+    }
+
+    fn context_pair(caller: &Caller, resources: [&str; 2]) -> Result<Option<ActingForPair>> {
+        let mut project = read_project();
+        project["operations"]["verify"] =
+            json!({"uses":"breg.read-record/v1", "connection":"checks"});
+        project["workflow"]["actingFor"] = json!({"type":"context"});
+        let steps = &mut project["workflow"]["steps"];
+        steps["read"]["as"] = json!("party");
+        steps["verify"] = steps["read"].clone();
+        steps["verify"]["operation"] = json!("verify");
+        steps["read"]["next"] = json!("verify");
+        let definition = load_project(&project);
+
+        let mut runtime = single_flow_runtime();
+        for (name, resource) in ["records", "checks"].into_iter().zip(resources) {
+            let mut binding = runtime.connections["applications"].clone();
+            binding.authorization_mut().unwrap().resource = resource.into();
+            runtime.connections.insert(name.into(), binding);
+        }
+        runtime.validate_workflow(&definition.workflow).unwrap();
+        let input = json!({
+            "actor": {"issuer":"input-issuer","subject":"input-subject"},
+            "party":"00000000-0000-4000-8000-000000000002"
+        });
+        ActingForPair::for_start(
+            &definition,
+            &caller.actor,
+            &input,
+            caller.call_context.as_ref(),
+            Some(&runtime),
+        )
+    }
+
+    #[tokio::test]
+    async fn context_pair_uses_the_signed_person_and_party() {
+        for subject in ["!", &"!~".repeat(256)] {
+            let caller = verified_page_caller(subject, Some(signed_party())).await;
+            let pair = context_pair(&caller, [REGISTER; 2]).unwrap().unwrap();
+            assert_eq!(pair.issuer, "https://login.example.test");
+            assert_eq!(pair.subject, subject);
+            assert_ne!(pair.issuer, caller.actor.issuer);
+            assert_ne!(pair.subject, caller.actor.subject);
+            assert_eq!(pair.party.to_string(), signed_party().party);
+            assert_eq!(pair.basis, ActingForBasis::Context);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_nil_signed_party_is_refused_only_for_context_starts() {
+        let selection = ActingForContext {
+            party: Uuid::nil().to_string(),
+            ..signed_party()
+        };
+        let caller = verified_page_caller("person", Some(selection.clone())).await;
+        let context = caller.call_context.as_ref().unwrap();
+        assert!(context.acting_for.as_ref() == Some(&selection));
+
+        let (service, starter) = service_and_starter_definitions();
+        let company = Uuid::from_u128(1);
+        let input = json!({"collection":"companies", "recordId":company});
+        let start = |definition| {
+            ActingForPair::for_start(definition, &caller.actor, &input, Some(context), None)
+        };
+        assert!(start(&service).unwrap().is_none());
+        let pair = start(&starter).unwrap().unwrap();
+        assert!(pair.party == company);
+
+        let Err(error) = context_pair(&caller, [REGISTER; 2]) else {
+            panic!("a context start must refuse a nil party")
+        };
+        assert_eq!(error.code, "call-context.invalid");
+        assert_eq!(
+            crate::http::problem(error).status(),
+            axum::http::StatusCode::BAD_REQUEST
+        );
+    }
+
+    #[tokio::test]
+    async fn context_pair_requires_a_visible_ascii_subject() {
+        for subject in ["a b", "é", &"a".repeat(513)] {
+            let caller = verified_page_caller(subject, Some(signed_party())).await;
+            let Err(error) = context_pair(&caller, [REGISTER; 2]) else {
+                panic!("an invalid signed subject must be refused")
+            };
+            assert_eq!(error.code, "request.acting-for-invalid");
+        }
+    }
+
+    #[tokio::test]
+    async fn context_pair_checks_each_party_resource() {
+        let caller = verified_page_caller("page-user", Some(signed_party())).await;
+        let other = "urn:example:other";
+        for resources in [[REGISTER, other], [other, REGISTER]] {
+            let Err(error) = context_pair(&caller, resources) else {
+                panic!("the signed register must match both party calls")
+            };
+            assert_eq!(error.code, "call-context.invalid");
+        }
+    }
+
+    #[tokio::test]
+    async fn wrong_register_is_audited_before_resolving_the_binding() {
+        let (store, journal) = closed_store_with_journal();
+        let (_, definition) = service_and_party_definitions(json!({"type":"context"}));
+        let mut runtime = single_flow_runtime();
+        runtime.connections.insert(
+            "records".into(),
+            runtime.connections["applications"].clone(),
+        );
+        runtime.validate_workflow(&definition.workflow).unwrap();
+        let caller = verified_page_caller("page-user", Some(signed_party())).await;
+        let error = crate::access::REQUEST_CALL_CONTEXT
+            .scope(Default::default(), async {
+                caller.prepare_request_audit();
+                store
+                    .admit_owned_with_binding::<String>(
+                        &definition,
+                        json!({}),
+                        &caller.actor,
+                        caller.call_context.as_ref(),
+                        "key",
+                        async { panic!("a mismatched register must refuse before binding") },
+                        Some(&runtime),
+                        &definition.digest,
+                    )
+                    .await
+                    .unwrap_err()
+            })
+            .await;
+        assert_eq!(error.code, "call-context.invalid");
+        assert!(matches!(
+            error.refusal_detail.as_deref(),
+            Some(crate::error::RefusalDetail::Remedy(
+                "acting-for-register-mismatch"
+            ))
+        ));
+        let content = std::fs::read_to_string(journal.path()).unwrap();
+        let entries: Vec<_> = content
+            .lines()
+            .map(|line| parse_audit_entry(line.as_bytes()).unwrap())
+            .collect();
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0].phase, AuditPhase::Request);
+        assert_eq!(entries[0].record["action"], "admit");
+        assert_eq!(entries[1].phase, AuditPhase::Response);
+        assert_eq!(entries[1].correlation, entries[0].correlation);
+        for entry in &entries {
+            assert!(entry.record.get("callContext").is_none());
+        }
+        assert_eq!(
+            entries[1].record,
+            json!({"action":"admit","outcome":"unknown"})
+        );
+    }
+
+    #[tokio::test]
+    async fn context_pair_requires_a_signed_party_even_when_input_names_one() {
+        let mut caller = verified_page_caller("page-user", None).await;
+        assert!(caller.call_context.is_some());
+        for context in [caller.call_context.take(), None] {
+            caller.call_context = context;
+            let Err(error) = context_pair(&caller, [REGISTER; 2]) else {
+                panic!("input cannot supply the missing context or party")
+            };
+            assert_eq!(error.code, "call-context.required");
+        }
+    }
+
+    async fn assert_starter_refusal(subject: &str, party: &str) {
+        let (_, paired) = service_and_starter_definitions();
+        let caller = Actor {
+            client_id: "starter-client-canary".into(),
+            ..actor(subject, false)
+        };
+        let input = json!({"collection": "companies", "recordId": party});
+        let Err(error) = ActingForPair::for_start(&paired, &caller, &input, None, None) else {
+            panic!("an invalid starter pair must be refused")
+        };
+        let message = error.to_string();
+        let response = crate::http::problem(error);
+        assert_eq!(response.status(), axum::http::StatusCode::BAD_REQUEST);
+        let bytes = axum::body::to_bytes(response.into_body(), 65_536)
+            .await
+            .unwrap();
+        let body: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(body["status"], 400);
+        assert_eq!(body["code"], "request.acting-for-invalid");
+        let document = body.to_string();
+        for value in [
+            caller.issuer.as_str(),
+            caller.client_id.as_str(),
+            subject,
+            party,
+            "companies",
+        ] {
+            assert!(!message.contains(value));
+            assert!(!document.contains(value));
+        }
+    }
+
+    #[tokio::test]
+    async fn starter_start_refuses_a_nil_party() {
+        assert_starter_refusal("verified-starter", &Uuid::nil().to_string()).await;
+    }
+
+    #[tokio::test]
+    async fn start_refuses_a_noncanonical_party() {
+        assert_starter_refusal("verified-starter", "invalid-party-canary").await;
+        assert_starter_refusal("verified-starter", "ABCDEF00-0000-4000-8000-000000000001").await;
+    }
+
+    #[tokio::test]
+    async fn start_refuses_a_non_ascii_actor_subject() {
+        assert_starter_refusal("vérified-starter", "abcdef00-0000-4000-8000-000000000001").await;
+    }
+
+    #[cfg(feature = "postgres-test")]
+    #[tokio::test]
+    async fn pair_is_sealed_and_erased_with_the_payload() {
+        use base64::{engine::general_purpose::STANDARD, Engine as _};
+        use registry_platform_crypto::sealed_value::{open, Context};
+
+        fn contains_pair(value: &Value, pair: &Value) -> bool {
+            value == pair
+                || match value {
+                    Value::Object(map) => map.values().any(|v| contains_pair(v, pair)),
+                    Value::Array(items) => items.iter().any(|v| contains_pair(v, pair)),
+                    _ => false,
+                }
+        }
+
+        let (service, paired) = service_and_starter_definitions();
+        let database = std::env::var("COORDINATOR_TEST_DATABASE_URL")
+            .expect("a disposable PostgreSQL database is required");
+        let namespace = format!("coordinator_{}", Uuid::new_v4().simple());
+        let store = Store::connect(&database, &namespace).await.unwrap();
+        store.migrate().await.unwrap();
+        let client = store.client().await.unwrap();
+        let caller = actor("verified-starter", false);
+        let bytes =
+            br#"{"collection":"companies","recordId":"00000000-0000-4000-8000-000000000001"}"#;
+        let input: Value = serde_json::from_slice(bytes).unwrap();
+        let company = input["recordId"].as_str().unwrap();
+        let result: Result<()> = async {
+            let original = store
+                .admit_owned(&service, input.clone(), &caller, "service", "binding")
+                .await?;
+            let sealed: Value = client
+                .query_one("SELECT input FROM runs WHERE run_id=$1", &[&original])
+                .await
+                .unwrap()
+                .get(0);
+            // Open with Store::connect's synthetic custody before JSON decoding
+            // so a change to the original unpaired bytes cannot go unnoticed.
+            let envelope = STANDARD
+                .decode(sealed["sealedCoordinatorV1"].as_str().unwrap())
+                .unwrap();
+            let plaintext = open(
+                &[0x11; 32],
+                &Context {
+                    domain: "registry-coordinator/state/v1",
+                    scope: &[&namespace, &original.to_string(), "input", ""],
+                    key_version: 1,
+                },
+                &envelope,
+            )
+            .unwrap();
+            assert_eq!(plaintext.as_slice(), bytes);
+
+            let run = store
+                .admit_owned(&paired, input.clone(), &caller, "party", "binding")
+                .await?;
+            let row: Value = client
+                .query_one("SELECT to_jsonb(r) FROM runs r WHERE run_id=$1", &[&run])
+                .await
+                .unwrap()
+                .get(0);
+            let stored = row.to_string();
+            for value in [caller.issuer.as_str(), caller.subject.as_str(), company] {
+                assert!(!stored.contains(value));
+            }
+            let pair = json!({"issuer":caller.issuer, "subject":caller.subject,
+                "party":company, "basis":"starter"});
+            let mut found = false;
+            for purpose in ["snapshot", "input", "outputs"] {
+                let opened: Value = store.open_value(run, purpose, "", &row[purpose])?;
+                found |= contains_pair(&opened, &pair);
+            }
+            assert!(
+                found,
+                "the encrypted run payload must retain the starter pair"
+            );
+
+            let operator = actor("operator", true);
+            let reason = CoordinatorReason {
+                reason_code: crate::reason::CoordinatorReasonCode::RequestWithdrawn,
+                operator_reference: None,
+            };
+            store.cancel_owned(run, &operator, &reason).await?;
+            let cutoff = client
+                .query_one("SELECT clock_timestamp()", &[])
+                .await
+                .unwrap()
+                .get(0);
+            assert_eq!(store.retain_terminal(cutoff, 1, &operator).await?, 1);
+            let erased: bool = client
+                .query_one(
+                    "SELECT snapshot IS NULL AND input IS NULL AND outputs IS NULL
+                     AND terminal_output IS NULL AND payload_erased_at IS NOT NULL
+                     FROM runs WHERE run_id=$1",
+                    &[&run],
+                )
+                .await
+                .unwrap()
+                .get(0);
+            assert!(erased);
+            Ok(())
+        }
+        .await;
+        client
+            .batch_execute(&format!("DROP SCHEMA {namespace} CASCADE"))
+            .await
+            .unwrap();
+        result.unwrap();
+    }
+
+    #[test]
+    fn starter_requires_a_canonical_party_and_a_visible_ascii_subject() {
+        let party = crate::definition::PartyInput {
+            input: "/company".into(),
+        };
+        let caller = actor("starter", false);
+        for input in [
+            json!({}),
+            json!({"company": 1}),
+            json!({"company": "not-a-uuid"}),
+            json!({"company": "ABCDEF00-0000-4000-8000-000000000001"}),
+            json!({"company": "abcdef00000040008000000000000001"}),
+        ] {
+            assert!(ActingForPair::starter(&caller, &party, &input).is_none());
+        }
+
+        let input = json!({"company": "abcdef00-0000-4000-8000-000000000001"});
+        for subject in ["", "a b", "a\n", "a\u{7f}", "é", &"a".repeat(513)] {
+            assert!(ActingForPair::starter(&actor(subject, false), &party, &input).is_none());
+        }
+        assert!(ActingForPair::starter(&actor(&"!~".repeat(256), false), &party, &input).is_some());
     }
 
     #[test]

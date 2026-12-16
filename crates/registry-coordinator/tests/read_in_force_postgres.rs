@@ -6,15 +6,19 @@
 
 mod support;
 
+use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+use registry_breg_client::BRegProblemCode;
 use registry_coordinator::{
-    adapters::HttpAdapters,
+    adapters::{ConnectionConfig, HttpAdapters, RuntimeConfig},
     definition::Definition,
     protected_state::StateKeys,
     protocol::AdapterSet,
-    store::{Store, StoreSecurity},
+    reason::{CoordinatorReason, CoordinatorReasonCode},
+    store::{Actor, RunInspection, RunStatus, Store, StoreSecurity},
     worker::Worker,
 };
 use registry_platform_audit::{AuditProfile, AuditWriter};
+use registry_platform_testing::TestAuthorizationServer;
 use serde_json::{json, Value};
 use std::{collections::BTreeMap, sync::Arc};
 use support::{config, issuer, TRACE};
@@ -104,8 +108,7 @@ fn collection(items: Vec<Value>) -> ResponseTemplate {
         }))
 }
 
-#[tokio::test]
-async fn two_records_in_force_hold_the_run_until_an_operator_retries() {
+async fn open_store() -> (String, String, Arc<Store>) {
     let url = std::env::var("COORDINATOR_TEST_DATABASE_URL").expect(
         "COORDINATOR_TEST_DATABASE_URL must name a disposable synthetic PostgreSQL 17+ database",
     );
@@ -134,17 +137,21 @@ async fn two_records_in_force_hold_the_run_until_an_operator_retries() {
         .await
         .expect("open store"),
     );
+    (url, namespace, store)
+}
+
+fn load_workflow(workflow: &str) -> Definition {
     let project = tempfile::tempdir().expect("project");
-    std::fs::write(project.path().join("workflow.yaml"), WORKFLOW).expect("workflow");
+    std::fs::write(project.path().join("workflow.yaml"), workflow).expect("workflow");
     std::fs::write(
         project.path().join("contract.json"),
         record_schema().to_string(),
     )
     .expect("contract");
-    let definition = Definition::load(project.path()).expect("valid read-in-force workflow");
+    Definition::load(project.path()).expect("valid read-in-force workflow")
+}
 
-    let issuer = issuer().await;
-    let server = MockServer::start().await;
+async fn overlapping_then_corrected(server: &MockServer) {
     // The register first has two overlapping assignments, then is corrected.
     Mock::given(method("GET"))
         .and(path("/v1/records/assignments:as-of"))
@@ -153,17 +160,26 @@ async fn two_records_in_force_hold_the_run_until_an_operator_retries() {
             row("00000000-0000-4000-8000-0000000000a2"),
         ]))
         .up_to_n_times(1)
-        .with_priority(1)
-        .mount(&server)
+        .with_priority(2)
+        .mount(server)
         .await;
     Mock::given(method("GET"))
         .and(path("/v1/records/assignments:as-of"))
         .respond_with(collection(vec![row(
             "00000000-0000-4000-8000-0000000000a1",
         )]))
-        .with_priority(2)
-        .mount(&server)
+        .with_priority(3)
+        .mount(server)
         .await;
+}
+
+#[tokio::test]
+async fn two_records_in_force_hold_the_run_until_an_operator_retries() {
+    let (url, namespace, store) = open_store().await;
+    let definition = load_workflow(WORKFLOW);
+    let issuer = issuer().await;
+    let server = MockServer::start().await;
+    overlapping_then_corrected(&server).await;
     let root = tempfile::tempdir().unwrap();
     let adapters = Arc::new(
         HttpAdapters::new(&config(root.path(), &issuer, &server.uri(), &server.uri())).unwrap(),
@@ -270,4 +286,295 @@ async fn two_records_in_force_hold_the_run_until_an_operator_retries() {
     assert_eq!(cleared, None, "a read that answered clears the hold detail");
     assert_eq!(server.received_requests().await.unwrap().len(), 2);
     issuer.stop().await;
+}
+
+async fn refused_party_read(project: Value) -> RunStatus {
+    let definition = load_workflow(&project.to_string());
+    let (_, _, store) = open_store().await;
+    let root = tempfile::tempdir().unwrap();
+    let read = party_read(root.path()).await;
+    let code = BRegProblemCode::ActingForNotHeld;
+    let problem = ResponseTemplate::new(code.status())
+        .insert_header("traceparent", TRACE)
+        .insert_header("cache-control", "no-store")
+        .set_body_raw(
+            json!({
+                "type": format!("https://id.registrystack.org/problems/registry-breg/{}", code.code().replace('.', "/")),
+                "title": "Refused", "status": code.status(), "code": code.code(),
+                "detail": code.detail(), "traceId": TRACE.split('-').nth(1).unwrap()
+            }).to_string(),
+            "application/problem+json",
+        );
+    Mock::given(method("GET"))
+        .and(path("/v1/records/assignments:as-of"))
+        .respond_with(problem)
+        .with_priority(2)
+        .mount(&read.server)
+        .await;
+
+    let (worker, pending) = retry_party_read(&read, &store, &definition).await;
+    while worker.tick().await.expect("finish refusal route") {}
+    let run = pending.run.run_id;
+    let done = store
+        .inspect(run, &pending.run.binding_digest)
+        .await
+        .unwrap();
+    assert_requests(&read, run, &[1, 2], 2).await;
+    assert!(!done.run.uncertain);
+    let inspection = serde_json::to_string(&done).unwrap();
+    for private in [
+        read.starter.issuer.as_str(),
+        read.starter.subject.as_str(),
+        read.starter.client_id.as_str(),
+        read.company.as_str(),
+        code.code(),
+        code.detail(),
+    ] {
+        assert!(
+            !inspection.contains(private),
+            "inspection disclosed private data"
+        );
+    }
+    read.issuer.stop().await;
+    done.run
+}
+
+#[tokio::test]
+async fn revocation_between_attempts_routes_mandate_not_held() {
+    let mut project = party_project();
+    let flow = &mut project["workflow"];
+    flow["steps"]["check-company"]["onDeclaredRefusal"] = json!("refused");
+    // Return the entire step output so an extra member cannot go unnoticed.
+    flow["steps"]["refused"] = json!({
+        "type": "finish", "outcome": "refused",
+        "output": {"type": "step", "step": "check-company"}
+    });
+    flow["outcomes"]["refused"] = json!({"type": "object"});
+
+    let done = refused_party_read(project).await;
+    assert_eq!(done.state, "finished");
+    assert_eq!(done.step, "refused");
+    assert_eq!(done.outcome.as_deref(), Some("refused"));
+    assert!(done.failure_code.is_none());
+    assert!(done.output == Some(json!({"refusalCode": "mandate-not-held"})));
+}
+
+fn party_project() -> Value {
+    let mut project = registry_platform_yaml::Reader::new("workflow.yaml")
+        .scan(WORKFLOW.as_bytes())
+        .unwrap()
+        .unwrap()
+        .to_json_value();
+    project["operations"]["party-lookup"] = project["operations"]["lookup"].clone();
+    project["operations"]["party-lookup"]["connection"] = json!("party-register");
+    let flow = &mut project["workflow"];
+    flow["actingFor"] = json!({"type": "starter", "party": {"input": "/company"}});
+    flow["input"]["properties"] = json!({"company": {"type": "string", "format": "uuid"}});
+    flow["input"]["required"] = json!(["company"]);
+    flow["start"] = json!("check-company");
+    let steps = &mut flow["steps"];
+    steps["check-company"] = steps["call"].clone();
+    steps["check-company"]["operation"] = json!("party-lookup");
+    steps["check-company"]["as"] = json!("party");
+    steps["check-company"]["next"] = json!("call");
+    project
+}
+
+struct PartyRead {
+    issuer: TestAuthorizationServer,
+    server: MockServer,
+    runtime: RuntimeConfig,
+    starter: Actor,
+    company: String,
+}
+
+async fn party_read(root: &std::path::Path) -> PartyRead {
+    let issuer = issuer().await;
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/v1/records/assignments:as-of"))
+        .respond_with(ResponseTemplate::new(503))
+        .up_to_n_times(1)
+        .with_priority(1)
+        .mount(&server)
+        .await;
+    let mut runtime = config(root, &issuer, &server.uri(), &server.uri());
+    let ConnectionConfig::Breg(mut party) = runtime.connections["applications"].clone() else {
+        panic!("expected the BReg service connection");
+    };
+    party.profile = "party-reader".into();
+    runtime
+        .connections
+        .insert("party-register".into(), ConnectionConfig::Breg(party));
+    let starter = Actor {
+        issuer: "urn:example:starter-issuer".into(),
+        subject: "verified-starter".into(),
+        client_id: "starter-client".into(),
+        operator: false,
+    };
+    PartyRead {
+        issuer,
+        server,
+        runtime,
+        starter,
+        company: Uuid::new_v4().to_string(),
+    }
+}
+
+async fn retry_party_read(
+    read: &PartyRead,
+    store: &Arc<Store>,
+    definition: &Definition,
+) -> (Worker, RunInspection) {
+    let adapters = Arc::new(HttpAdapters::new(&read.runtime).unwrap());
+    let digest = adapters.binding_digest_for(&definition.workflow);
+    let run = store
+        .admit_owned(
+            definition,
+            json!({"company": read.company}),
+            &read.starter,
+            "company-check",
+            &digest,
+        )
+        .await
+        .expect("admit starter party read");
+    let worker = Worker::new(store.clone(), adapters);
+    assert!(worker.tick().await.expect("temporary outage"));
+    let pending = store.inspect(run, &digest).await.unwrap();
+    assert_eq!(
+        pending.run.failure_code.as_deref(),
+        Some("transport-unavailable")
+    );
+    assert!(!pending.run.uncertain);
+    let due = pending.run.next_due_at.expect("automatic retry scheduled");
+    tokio::time::sleep((due - chrono::Utc::now()).to_std().unwrap_or_default()).await;
+    assert!(worker.tick().await.expect("automatic retry"));
+    (worker, pending)
+}
+
+#[tokio::test]
+async fn statement_and_run_headers_are_sent_on_every_attempt_and_on_recovery() {
+    let definition = load_workflow(&party_project().to_string());
+    let (url, namespace, store) = open_store().await;
+    let root = tempfile::tempdir().unwrap();
+    let read = party_read(root.path()).await;
+    overlapping_then_corrected(&read.server).await;
+    let (worker, pending) = retry_party_read(&read, &store, &definition).await;
+    let run = pending.run.run_id;
+    let digest = pending.run.binding_digest.clone();
+    let held = store.inspect(run, &digest).await.unwrap();
+    assert_eq!(held.run.state, "attention");
+    assert_eq!(held.run.failure_code.as_deref(), Some("in-force-ambiguous"));
+    drop(worker);
+    drop(store);
+
+    // Reopen with no in-memory starter context. Replay starts a fresh lease sequence.
+    let store = Arc::new(Store::connect(&url, &namespace).await.unwrap());
+    let operator = Actor {
+        issuer: "urn:example:operator-issuer".into(),
+        subject: "retry-operator".into(),
+        client_id: "operator-client".into(),
+        operator: true,
+    };
+    let reason = CoordinatorReason {
+        reason_code: CoordinatorReasonCode::ReceiverRecovered,
+        operator_reference: None,
+    };
+    store
+        .retry_same_owned(run, &digest, &operator, &reason)
+        .await
+        .expect("operator retry");
+    let worker = Worker::new(
+        store.clone(),
+        Arc::new(HttpAdapters::new(&read.runtime).unwrap()),
+    );
+    while worker.tick().await.expect("tick after recovery") {}
+    let done = store.inspect(run, &digest).await.unwrap();
+    assert_eq!(done.run.outcome.as_deref(), Some("found"));
+
+    // Match each party request to the lease recorded before the next retry.
+    let attempts = [pending, held, done].map(|inspection| {
+        inspection
+            .steps
+            .iter()
+            .find(|step| step.step == "check-company")
+            .expect("party read")
+            .attempt
+    });
+    assert_eq!(attempts, [1, 2, 1]);
+    assert_requests(&read, run, &attempts, 4).await;
+    read.issuer.stop().await;
+}
+
+async fn assert_requests(read: &PartyRead, run: Uuid, attempts: &[i16], total: usize) {
+    let requests = read.server.received_requests().await.unwrap();
+    assert_eq!(requests.len(), total);
+    let run_id = run.to_string();
+    for (index, request) in requests.iter().enumerate() {
+        let attempt = attempts.get(index);
+        let headers = &request.headers;
+        assert!(!headers.contains_key("txn-token"));
+        assert!(headers
+            .values()
+            .all(|value| !value.to_str().unwrap().contains(&read.starter.issuer)));
+        assert_eq!(headers.get_all("authorization").iter().count(), 1);
+        let bearer = headers["authorization"]
+            .to_str()
+            .unwrap()
+            .strip_prefix("Bearer ")
+            .unwrap();
+        let Ok(payload) = URL_SAFE_NO_PAD.decode(bearer.split('.').nth(1).unwrap()) else {
+            panic!("invalid service token encoding");
+        };
+        let claims: Value = serde_json::from_slice(&payload).unwrap();
+        assert!(claims["iss"] == read.issuer.issuer());
+        assert!(
+            claims["sub"] == "coordinator-reader",
+            "wrong service subject"
+        );
+        assert!(
+            claims["client_id"] == "application-reader",
+            "wrong service client"
+        );
+
+        let profile = if attempt.is_some() {
+            "party-reader"
+        } else {
+            "follow-up-reader"
+        };
+        assert!(request
+            .url
+            .query_pairs()
+            .any(|(key, value)| key == "accessProfile" && value == profile));
+        let statement_count = headers
+            .iter()
+            .filter(|(name, _)| name.as_str().starts_with("registry-"))
+            .count();
+        if let Some(attempt) = attempt {
+            let attempt = attempt.to_string();
+            let expected = [
+                ("registry-acting-for", read.company.as_str()),
+                ("registry-acting-for-actor", read.starter.subject.as_str()),
+                ("registry-run-id", run_id.as_str()),
+                ("registry-run-step", "check-company"),
+                ("registry-run-attempt", attempt.as_str()),
+            ];
+            assert_eq!(statement_count, expected.len());
+            for (name, value) in expected {
+                assert!(
+                    headers
+                        .get_all(name)
+                        .iter()
+                        .map(|header| header.as_bytes())
+                        .eq([value.as_bytes()]),
+                    "expected exactly one matching {name} on attempt {attempt}"
+                );
+            }
+        } else {
+            assert_eq!(
+                statement_count, 0,
+                "the default service read carries no statement"
+            );
+        }
+    }
 }

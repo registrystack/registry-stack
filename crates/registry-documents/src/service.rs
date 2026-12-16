@@ -7,14 +7,14 @@
 //! Every operation acts for one verified [`Caller`] and answers with a view
 //! or a problem from the closed vocabulary. What the caller may do is
 //! decided against its resolved access profile and the document's frozen
-//! custody, never against a value the request carries. A caller that is
-//! neither the custodian nor the holder of a grant that releases the
-//! document learns nothing about it: an unknown document and one it may
-//! not see answer the same `resource.not-found`.
+//! custody or party binding. A representative sees only the chosen party's
+//! documents under policies covered by the mandate. An unknown document
+//! and one the caller may not see answer the same `resource.not-found`.
 //!
 //! A store, storage, or audit failure is logged and answered as
 //! `service.unavailable`; nothing is released or finalized past a failure.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -23,25 +23,29 @@ use chrono::{DateTime, SecondsFormat, Utc};
 use futures::Stream;
 use registry_documents_core::{
     admit_reservation, allowed_actions, check_custodian_quota, place_custody, standing, ActorKind,
-    Caller, ContentType, CustodianRef, Custody, CustodyAsk, DocumentPage, DocumentPolicy,
-    DocumentPolicyList, DocumentPolicyView, DocumentStatus, DocumentVersionView, DocumentView,
-    DocumentsProject, Eligibility, ErasureState, PolicyBinding, ProblemCode, ReservationAsk,
-    ReservationView, ReserveDocumentRequest, Reserver, Standing, UploadState, VerificationState,
-    MAXIMUM_PAGE_SIZE, UPLOAD_CONTENT_PATH,
+    Caller, ContentType, CustodianRef, Custody, CustodyAsk, DocumentAction, DocumentPage,
+    DocumentPolicy, DocumentPolicyList, DocumentPolicyView, DocumentStatus, DocumentVersionView,
+    DocumentView, DocumentsProject, Eligibility, ErasureState, PolicyBinding, ProblemCode,
+    ReservationAsk, ReservationView, ReserveDocumentRequest, Reserver, Standing, UploadState,
+    VerificationState, MAXIMUM_PAGE_SIZE, UPLOAD_CONTENT_PATH,
 };
+use registry_platform_audit::CallContextAudit;
 use registry_platform_authcommon::FailedCheck;
 use registry_platform_canonical_json::canonicalize_json;
 use registry_platform_dispatch::postgres::{enqueue, JobKey, JobTable};
 use registry_platform_objectstore::ObjectStoreError;
+use registry_platform_oidc::call_context::VerifiedCallContext;
+use registry_platform_oidc::mandate::{Mandate, MandateOperation};
 use registry_platform_yaml::{Digest, ExternalId, LocalId};
 use serde_json::{json, Value};
 use sha2::{Digest as _, Sha256};
 use tokio::sync::Notify;
-use tokio_postgres::Row;
+use tokio_postgres::{types::ToSql, Row};
 use uuid::Uuid;
 
 use crate::audit::{
-    DocumentsAudit, CONTENT_DOWNLOAD_EVENT, UPLOAD_CONTENT_EVENT, UPLOAD_RESERVATION_EVENT,
+    DocumentsAudit, CONTENT_DOWNLOAD_EVENT, DOCUMENT_LIST_EVENT, DOCUMENT_READ_EVENT,
+    UPLOAD_CONTENT_EVENT, UPLOAD_RESERVATION_EVENT,
 };
 use crate::content::{
     digest_hex, pin_storage, read_hashing, BodyRefusal, ContentStorage, StorageError,
@@ -179,6 +183,8 @@ fn next_cursor<T>(rows: &[T], limit: u32, position: impl Fn(&T) -> Cursor) -> Op
 /// The settings a service is built with.
 #[derive(Clone, Debug)]
 pub struct ServiceSettings {
+    /// Audiences to freeze for parties named under each local register id.
+    pub register_audiences: Arc<BTreeMap<LocalId, ExternalId>>,
     /// The binding digest of the active content verifier.
     pub verifier_binding: String,
     /// The deployment ceiling, `storage.maximumDocumentBytes`.
@@ -198,6 +204,9 @@ pub struct DocumentService {
     storage: Arc<ContentStorage>,
     jobs: JobTable,
     audit: DocumentsAudit,
+    /// Only the request's service carries this. Workers share the journal alone.
+    call_context: Option<CallContextAudit>,
+    representative: Option<(Representative, Vec<Mandate>)>,
     settings: ServiceSettings,
     hooks: ActivatedHooks,
     /// Signalled when an upload finalizes a version and enqueues its
@@ -230,8 +239,13 @@ fn checked<T: std::fmt::Display>(parsed: Option<T>) -> String {
 /// counter and log line can name the check.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum RefusalCode {
+    ActingForUnsupported,
     AuthenticationRefused,
+    CallContextInvalid,
+    CallContextRequired,
     CustodyNotPermitted,
+    MandateRefused,
+    MandateUnavailable,
     ProfileNotAuthorized,
     ResourceNotFound,
 }
@@ -241,8 +255,13 @@ impl RefusalCode {
     #[must_use]
     pub const fn problem(self) -> ProblemCode {
         match self {
+            Self::ActingForUnsupported => ProblemCode::ActingForUnsupported,
             Self::AuthenticationRefused => ProblemCode::AuthenticationRefused,
+            Self::CallContextInvalid => ProblemCode::CallContextInvalid,
+            Self::CallContextRequired => ProblemCode::CallContextRequired,
             Self::CustodyNotPermitted => ProblemCode::CustodyNotPermitted,
+            Self::MandateRefused => ProblemCode::MandateRefused,
+            Self::MandateUnavailable => ProblemCode::MandateUnavailable,
             Self::ProfileNotAuthorized => ProblemCode::ProfileNotAuthorized,
             Self::ResourceNotFound => ProblemCode::ResourceNotFound,
         }
@@ -255,8 +274,13 @@ impl RefusalCode {
     #[deny(clippy::wildcard_enum_match_arm, unreachable_patterns)]
     pub const fn of(problem: ProblemCode) -> Option<Self> {
         match problem {
+            ProblemCode::ActingForUnsupported => Some(Self::ActingForUnsupported),
             ProblemCode::AuthenticationRefused => Some(Self::AuthenticationRefused),
+            ProblemCode::CallContextInvalid => Some(Self::CallContextInvalid),
+            ProblemCode::CallContextRequired => Some(Self::CallContextRequired),
             ProblemCode::CustodyNotPermitted => Some(Self::CustodyNotPermitted),
+            ProblemCode::MandateRefused => Some(Self::MandateRefused),
+            ProblemCode::MandateUnavailable => Some(Self::MandateUnavailable),
             ProblemCode::ProfileNotAuthorized => Some(Self::ProfileNotAuthorized),
             ProblemCode::ResourceNotFound => Some(Self::ResourceNotFound),
             ProblemCode::CustodyQuotaExceeded
@@ -433,6 +457,7 @@ fn timestamp(value: DateTime<Utc>) -> String {
 const RECORD_COLUMNS: &str = "document.document_id, document.policy_id, document.policy_version,
     document.policy_digest, document.custodian_issuer, document.custodian_subject,
     document.custodian_kind, document.represented_principal_subject, document.label,
+    document.party_register, document.party,
     document.created_at, version.version_id, version.upload_id, version.upload_state,
     version.upload_expires_at, version.upload_expires_at <= now() AS upload_lapsed,
     version.verification_state, version.eligibility, version.media_type,
@@ -487,6 +512,8 @@ struct Record {
     policy: PolicyBinding,
     custody: Custody,
     label: Option<String>,
+    party_register: Option<String>,
+    party: Option<Uuid>,
     created_at: DateTime<Utc>,
     version_id: Uuid,
     upload_id: Uuid,
@@ -543,6 +570,8 @@ impl Record {
                 represented_principal: get(row, "represented_principal_subject")?,
             },
             label: get(row, "label")?,
+            party_register: get(row, "party_register")?,
+            party: get(row, "party")?,
             created_at: get(row, "created_at")?,
             version_id: get(row, "version_id")?,
             upload_id: get(row, "upload_id")?,
@@ -575,6 +604,12 @@ impl Record {
         }
     }
 
+    fn reserved_by(&self, caller: &Caller) -> bool {
+        self.reserver_issuer == caller.issuer
+            && self.reserver_subject == caller.subject
+            && self.reserver_kind == caller.kind
+    }
+
     fn cursor(&self) -> Cursor {
         Cursor {
             at: self.created_at,
@@ -594,11 +629,7 @@ impl Record {
         (bound && digest_hex(computed).is_some()).then_some(computed)
     }
 
-    fn view(
-        &self,
-        status: DocumentStatus,
-        actions: Vec<registry_documents_core::DocumentAction>,
-    ) -> Result<DocumentView, String> {
+    fn view(&self, status: DocumentStatus, access: Access) -> Result<DocumentView, String> {
         Ok(DocumentView {
             id: self.document_id.to_string(),
             policy: self.policy.clone(),
@@ -617,8 +648,50 @@ impl Record {
                 finalized_at: self.finalized_at.map(timestamp),
             },
             label: self.label.clone(),
-            actions,
+            party: self
+                .party
+                .filter(|_| access.reserving_service || access.representative)
+                .map(|id| id.to_string()),
+            actions: access.actions(status),
         })
+    }
+}
+
+/// One verified party selection and the policies covered by this request's
+/// mandate checks. The register is the audience frozen at reservation.
+pub(crate) struct Representative {
+    pub register: String,
+    pub party: Uuid,
+    pub policies: Vec<String>,
+}
+
+/// Parsed path identifiers, including a missing value for a malformed id.
+/// The mandate decision takes precedence over path and query refusals.
+#[derive(Clone, Copy)]
+pub(crate) enum ReadTarget {
+    List,
+    Read(Option<Uuid>),
+    Download(Option<Uuid>, Option<Uuid>),
+}
+
+impl ReadTarget {
+    pub(crate) fn operation(self) -> MandateOperation {
+        match self {
+            Self::List => MandateOperation::List,
+            Self::Read(_) => MandateOperation::Read,
+            Self::Download(_, _) => MandateOperation::Download,
+        }
+    }
+}
+
+impl Representative {
+    fn access(&self, register: Option<&str>, party: Option<Uuid>, policy: &str) -> Access {
+        Access {
+            representative: register == Some(self.register.as_str())
+                && party == Some(self.party)
+                && self.policies.iter().any(|id| id == policy),
+            ..Access::default()
+        }
     }
 }
 
@@ -626,6 +699,9 @@ impl Record {
 #[derive(Clone, Copy, Debug, Default)]
 struct Access {
     standing: Standing,
+    representative: bool,
+    /// A reserving service may itself be the custodian.
+    reserving_service: bool,
     /// The caller holds an active grant on the exact version, its profile
     /// is one of the policy's recipient profiles, and the version is
     /// releasable now.
@@ -633,8 +709,20 @@ struct Access {
 }
 
 impl Access {
+    fn granted(self) -> bool {
+        self.released_by_grant || self.representative
+    }
+
+    fn listed(self) -> bool {
+        self.standing.sees() || self.representative
+    }
+
     fn sees(self) -> bool {
-        self.standing.sees() || self.released_by_grant
+        self.listed() || self.released_by_grant
+    }
+
+    fn actions(self, status: DocumentStatus) -> Vec<DocumentAction> {
+        allowed_actions(self.standing, status, self.granted())
     }
 }
 
@@ -763,6 +851,8 @@ impl DocumentService {
             storage,
             jobs,
             audit,
+            call_context: None,
+            representative: None,
             settings,
             hooks,
             verification_wake: Arc::new(Notify::new()),
@@ -774,12 +864,43 @@ impl DocumentService {
     #[cfg(feature = "postgres-test")]
     #[must_use]
     pub fn with_audit(&self, audit: DocumentsAudit) -> Self {
+        self.with_request_audit(audit, None, None)
+    }
+
+    pub(crate) fn for_request(
+        self: Arc<Self>,
+        context: Option<VerifiedCallContext>,
+        representative: Option<(Representative, Vec<Mandate>)>,
+    ) -> Result<Arc<Self>, ServiceError> {
+        if context.is_none() && representative.is_none() {
+            return Ok(self);
+        }
+        let context = context
+            .as_ref()
+            .map(|context| self.audit.call_context(context))
+            .transpose()
+            .map_err(|error| unavailable("audit call context", &error))?;
+        Ok(Arc::new(self.with_request_audit(
+            self.audit.clone(),
+            context,
+            representative,
+        )))
+    }
+
+    fn with_request_audit(
+        &self,
+        audit: DocumentsAudit,
+        call_context: Option<CallContextAudit>,
+        representative: Option<(Representative, Vec<Mandate>)>,
+    ) -> Self {
         Self {
             store: self.store.clone(),
             project: Arc::clone(&self.project),
             storage: Arc::clone(&self.storage),
             jobs: self.jobs.clone(),
             audit,
+            call_context,
+            representative,
             settings: self.settings.clone(),
             hooks: self.hooks.clone(),
             verification_wake: Arc::clone(&self.verification_wake),
@@ -813,7 +934,7 @@ impl DocumentService {
         record: Value,
     ) -> Result<registry_platform_audit::AuditRequest, ServiceError> {
         self.audit
-            .begin(event, record)
+            .begin_with_context(event, record, self.call_context.as_ref())
             .await
             .map_err(|error| unavailable("audit request", &error))
     }
@@ -836,6 +957,14 @@ impl DocumentService {
             .finish(record)
             .await
             .map_err(|error| unavailable("audit response", &error))
+    }
+
+    pub(crate) fn register_audiences(&self) -> &BTreeMap<LocalId, ExternalId> {
+        &self.settings.register_audiences
+    }
+
+    pub(crate) fn document_policies(&self) -> &BTreeMap<LocalId, DocumentPolicy> {
+        &self.project.document_policies
     }
 
     /// The policy a stored document names, if the deployed project still
@@ -921,6 +1050,13 @@ impl DocumentService {
 
     /// Decide what `caller` is to `record`.
     async fn access(&self, caller: &Caller, record: &Record) -> Result<Access, ServiceError> {
+        if let Some((scope, _)) = &self.representative {
+            return Ok(scope.access(
+                record.party_register.as_deref(),
+                record.party,
+                &record.policy_id,
+            ));
+        }
         let Some(policy) = self.policy(&record.policy_id) else {
             return Ok(Access::default());
         };
@@ -933,6 +1069,8 @@ impl DocumentService {
             && self.holds_grant(caller, record.version_id).await?;
         Ok(Access {
             standing,
+            representative: false,
+            reserving_service: caller.kind == ActorKind::Service && record.reserved_by(caller),
             released_by_grant,
         })
     }
@@ -950,10 +1088,7 @@ impl DocumentService {
             status = DocumentStatus::Suspended;
         }
         record
-            .view(
-                status,
-                allowed_actions(access.standing, status, access.released_by_grant),
-            )
+            .view(status, access)
             .map_err(|error| unavailable("document decode", &error))
     }
 
@@ -1036,6 +1171,26 @@ impl DocumentService {
                 media_type: &request.media_type,
             },
         )?;
+        let (party_register, party) = if let Some(value) = request.party.as_deref() {
+            let rule = admitted
+                .policy
+                .representation
+                .as_ref()
+                .filter(|_| caller.kind == ActorKind::Service)
+                .ok_or(ProblemCode::RequestInvalid)?;
+            let party = Uuid::parse_str(value)
+                .ok()
+                .filter(|id| id.to_string() == value)
+                .ok_or(ProblemCode::RequestInvalid)?;
+            let audience = self
+                .settings
+                .register_audiences
+                .get(&rule.register)
+                .ok_or_else(|| unavailable("reservation", &"the policy register is unbound"))?;
+            (Some(audience.as_str()), Some(party))
+        } else {
+            (None, None)
+        };
         let custody = place_custody(
             admitted.policy,
             caller,
@@ -1136,8 +1291,8 @@ impl DocumentService {
                 "INSERT INTO documents_documents
                      (document_id, policy_id, policy_version, policy_digest, custodian_issuer,
                       custodian_subject, custodian_kind, represented_principal_subject, label,
-                      created_at)
-                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, transaction_timestamp())",
+                      party_register, party, created_at)
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, transaction_timestamp())",
                 &[
                     &document_id,
                     &binding.id.as_str(),
@@ -1148,6 +1303,8 @@ impl DocumentService {
                     &custody.kind.as_str(),
                     &custody.represented_principal,
                     &label,
+                    &party_register,
+                    &party,
                 ],
             )
             .await
@@ -1279,10 +1436,7 @@ impl DocumentService {
             .ok_or_else(|| ServiceError::concealed(FailedCheck::Visibility))?;
         let record =
             Record::from_row(&row).map_err(|error| unavailable("reservation decode", &error))?;
-        if record.reserver_issuer != caller.issuer
-            || record.reserver_subject != caller.subject
-            || record.reserver_kind != caller.kind
-        {
+        if !record.reserved_by(caller) {
             return Err(ServiceError::concealed(FailedCheck::Visibility));
         }
         Ok(Reservation { record })
@@ -1587,10 +1741,81 @@ impl DocumentService {
         Ok(true)
     }
 
+    /// Only a decision to disclose may carry membership evidence. Both
+    /// entries must be accepted before a view or any content leaves the store.
+    pub(crate) async fn audit_representative_read(
+        &self,
+        caller: &Caller,
+        target: ReadTarget,
+        result: Result<usize, ProblemCode>,
+    ) -> Result<(), ServiceError> {
+        let event = match target {
+            ReadTarget::List => DOCUMENT_LIST_EVENT,
+            ReadTarget::Read(_) => DOCUMENT_READ_EVENT,
+            ReadTarget::Download(..) => CONTENT_DOWNLOAD_EVENT,
+        };
+        let mut request = json!({"event": event, "actor": self.actor_reference(caller)?});
+        let id = |id: Option<Uuid>| id.map_or_else(|| UNPARSED.to_owned(), |id| id.to_string());
+        if let ReadTarget::Read(document) | ReadTarget::Download(document, _) = target {
+            request["documentId"] = json!(id(document));
+        }
+        if let ReadTarget::Download(_, version) = target {
+            request["versionId"] = json!(id(version));
+        }
+        let (outcome, count) = match result {
+            Err(ProblemCode::MandateUnavailable | ProblemCode::ServiceUnavailable) => {
+                ("unavailable", 0)
+            }
+            Err(_) => ("refused", 0),
+            Ok(count) => {
+                let (scope, mandates) = self
+                    .representative
+                    .as_ref()
+                    .ok_or(ProblemCode::ServiceUnavailable)?;
+                let memberships = mandates
+                    .iter()
+                    .map(|mandate| self.audit.membership(&scope.register, mandate))
+                    .collect::<Result<Vec<_>, _>>()
+                    .map_err(|error| unavailable("audit membership", &error))?;
+                request["memberships"] = Value::Array(memberships);
+                ("allowed", count)
+            }
+        };
+        let mut response = json!({"event": event, "outcome": outcome});
+        match target {
+            ReadTarget::List => response["itemCount"] = json!(count),
+            ReadTarget::Download(..) => response["byteCount"] = json!(count),
+            ReadTarget::Read(_) => {}
+        }
+        self.begin(event, request)
+            .await?
+            .finish(response)
+            .await
+            .map_err(|error| unavailable("audit response", &error))
+    }
+
     /// The document `caller` may see: as its custodian, as the caller that
-    /// reserved it, or as the holder of a grant that releases its version
-    /// now. Every other caller is answered as if it did not exist.
+    /// reserved it, as the holder of a grant that releases its version
+    /// now, or as the party's representative. Every other caller is
+    /// answered as if it did not exist.
     pub async fn read(
+        &self,
+        caller: &Caller,
+        document_id: Uuid,
+    ) -> Result<DocumentView, ServiceError> {
+        let result = self.read_document(caller, document_id).await;
+        if self.representative.is_some() {
+            self.audit_representative_read(
+                caller,
+                ReadTarget::Read(Some(document_id)),
+                result.as_ref().map(|_| 0).map_err(ServiceError::problem),
+            )
+            .await?;
+        }
+        result
+    }
+
+    async fn read_document(
         &self,
         caller: &Caller,
         document_id: Uuid,
@@ -1606,8 +1831,29 @@ impl DocumentService {
         self.present(&record, access)
     }
 
-    /// The documents `caller` holds in custody or reserved, oldest first.
+    /// The documents `caller` holds in custody or reserved, or only those
+    /// of the represented party when acting for one, oldest first.
     pub async fn list(
+        &self,
+        caller: &Caller,
+        page: &PageRequest,
+    ) -> Result<DocumentPage, ServiceError> {
+        let result = self.list_documents(caller, page).await;
+        if self.representative.is_some() {
+            self.audit_representative_read(
+                caller,
+                ReadTarget::List,
+                result
+                    .as_ref()
+                    .map(|page| page.items.len())
+                    .map_err(ServiceError::problem),
+            )
+            .await?;
+        }
+        result
+    }
+
+    async fn list_documents(
         &self,
         caller: &Caller,
         page: &PageRequest,
@@ -1615,27 +1861,34 @@ impl DocumentService {
         let (after, after_id) = Cursor::bounds(page.cursor);
         let rows = {
             let client = self.client().await?;
+            // Select one scope before pagination, including the lookahead row.
+            let kind = caller.kind.as_str();
+            let (visibility, [first, second, third]): (&str, [&(dyn ToSql + Sync); 3]) =
+                match &self.representative {
+                    Some((scope, _)) => (
+                        "document.party_register = $1 AND document.party = $2
+                         AND document.policy_id = ANY($3)",
+                        [&scope.register, &scope.party, &scope.policies],
+                    ),
+                    None => (
+                        "((document.custodian_issuer = $1 AND document.custodian_subject = $2
+                           AND document.custodian_kind = $3)
+                          OR (version.actor_issuer = $1 AND version.actor_subject = $2
+                              AND version.actor_kind = $3))",
+                        [&caller.issuer, &caller.subject, &kind],
+                    ),
+                };
             client
                 .query(
                     &format!(
                         "SELECT {RECORD_COLUMNS} FROM {RECORD_FROM}
-                          WHERE ((document.custodian_issuer = $1 AND document.custodian_subject = $2
-                                  AND document.custodian_kind = $3)
-                                 OR (version.actor_issuer = $1 AND version.actor_subject = $2
-                                     AND version.actor_kind = $3))
+                          WHERE {visibility}
                             AND ($4::timestamptz IS NULL
                                  OR (document.created_at, document.document_id) > ($4, $5))
                           ORDER BY document.created_at, document.document_id
                           LIMIT $6"
                     ),
-                    &[
-                        &caller.issuer,
-                        &caller.subject,
-                        &caller.kind.as_str(),
-                        &after,
-                        &after_id,
-                        &page.fetch(),
-                    ],
+                    &[first, second, third, &after, &after_id, &page.fetch()],
                 )
                 .await
                 .map_err(|error| unavailable("document list", &error))?
@@ -1649,14 +1902,15 @@ impl DocumentService {
         let mut items = Vec::new();
         for record in records.iter().take(page.limit as usize) {
             let access = self.access(caller, record).await?;
-            if access.standing.sees() {
+            if access.listed() {
                 items.push(self.present(record, access)?);
             }
         }
         Ok(DocumentPage { items, next_cursor })
     }
 
-    /// Release the exact content of one version: to its custodian, or to
+    /// Release the exact content of one version to its custodian, to the
+    /// representative of the party it was reserved for, or to
     /// the holder of an active grant on that exact version whose profile is
     /// one of the policy's recipient profiles. Only a `ready` version whose
     /// approval is bound to its digest, its media type, and the current
@@ -1674,18 +1928,23 @@ impl DocumentService {
         version_id: Uuid,
     ) -> Result<ReleasedContent, ServiceError> {
         let started = Instant::now();
-        let reference = self.actor_reference(caller)?;
-        let audit = self
-            .begin(
-                CONTENT_DOWNLOAD_EVENT,
-                json!({
-                    "event": CONTENT_DOWNLOAD_EVENT,
-                    "actor": reference,
-                    "documentId": document_id.to_string(),
-                    "versionId": version_id.to_string(),
-                }),
+        let audit = if self.representative.is_some() {
+            None
+        } else {
+            let reference = self.actor_reference(caller)?;
+            Some(
+                self.begin(
+                    CONTENT_DOWNLOAD_EVENT,
+                    json!({
+                        "event": CONTENT_DOWNLOAD_EVENT,
+                        "actor": reference,
+                        "documentId": document_id.to_string(),
+                        "versionId": version_id.to_string(),
+                    }),
+                )
+                .await?,
             )
-            .await?;
+        };
         let result = self.release(caller, document_id, version_id).await;
         let (record, result) = match result {
             Ok((bytes, permit, media_type)) => {
@@ -1731,10 +1990,22 @@ impl DocumentService {
                 Err(ProblemCode::ServiceUnavailable.into()),
             ),
         };
-        audit
-            .finish(record)
-            .await
-            .map_err(|error| unavailable("audit response", &error))?;
+        if let Some(audit) = audit {
+            audit
+                .finish(record)
+                .await
+                .map_err(|error| unavailable("audit response", &error))?;
+        } else {
+            self.audit_representative_read(
+                caller,
+                ReadTarget::Download(Some(document_id), Some(version_id)),
+                result
+                    .as_ref()
+                    .map(|(bytes, ..)| bytes.len())
+                    .map_err(ServiceError::problem),
+            )
+            .await?;
+        }
         let (bytes, permit, media_type, deadline) = result?;
         Ok(ReleasedContent {
             media_type,
@@ -1780,7 +2051,7 @@ impl DocumentService {
     /// caller that may not have its content.
     fn releasable<'a>(&self, record: &'a Record, access: Access) -> Result<&'a str, ServiceError> {
         match record.releasable_digest(&self.settings.verifier_binding) {
-            Some(digest) if access.standing.custodian || access.released_by_grant => Ok(digest),
+            Some(digest) if access.standing.custodian || access.granted() => Ok(digest),
             None if access.standing.custodian => {
                 Err(ProblemCode::DocumentVersionNotReleasable.into())
             }
@@ -1869,6 +2140,38 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_representative_sees_only_the_bound_party_under_an_allowed_policy() {
+        let party = Uuid::new_v4();
+        let scope = Representative {
+            register: "civil".to_owned(),
+            party,
+            policies: vec!["named-share".to_owned()],
+        };
+        let access = scope.access(Some("civil"), Some(party), "named-share");
+        assert!(access.sees());
+        assert!(!access.standing.may_grant);
+        assert!(!access.standing.may_list_grants());
+        assert!(!registry_documents_core::may_request_erasure(
+            access.standing
+        ));
+        assert_eq!(
+            access.actions(DocumentStatus::Ready),
+            [DocumentAction::Download]
+        );
+        assert!(access.actions(DocumentStatus::Suspended).is_empty());
+        assert!(access.actions(DocumentStatus::Erased).is_empty());
+        for hidden in [
+            scope.access(None, None, "named-share"),
+            scope.access(Some("other"), Some(party), "named-share"),
+            scope.access(Some("civil"), Some(Uuid::new_v4()), "named-share"),
+            scope.access(Some("civil"), Some(party), "citizen-delivery"),
+        ] {
+            assert!(!hidden.sees());
+            assert!(hidden.actions(DocumentStatus::Ready).is_empty());
+        }
+    }
+
+    #[test]
     fn every_problem_is_sorted_into_a_refusal_or_a_plain_answer() {
         let refusals: Vec<ProblemCode> = ProblemCode::ALL
             .iter()
@@ -1878,8 +2181,13 @@ mod tests {
         assert_eq!(
             refusals,
             [
+                ProblemCode::ActingForUnsupported,
                 ProblemCode::AuthenticationRefused,
+                ProblemCode::CallContextInvalid,
+                ProblemCode::CallContextRequired,
                 ProblemCode::CustodyNotPermitted,
+                ProblemCode::MandateRefused,
+                ProblemCode::MandateUnavailable,
                 ProblemCode::ProfileNotAuthorized,
                 ProblemCode::ResourceNotFound,
             ]

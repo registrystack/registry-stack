@@ -5,6 +5,10 @@
 //! The service's answers and the gateway fragments it generates must agree on
 //! these values, so both read them from here.
 
+use registry_platform_oidc::call_context::{
+    ACTING_FOR_ACTOR_HEADER, ACTING_FOR_HEADER, ACTING_FOR_UNSUPPORTED_CODE, TXN_TOKEN_HEADER,
+};
+
 /// The response header that only the session service's own answers carry: the
 /// check's denials, the gateway's local reply when the check fails, and the
 /// public routes' problem answers. A page reads it to tell the session's own
@@ -106,10 +110,45 @@ pub const FUNCTION_STATUS_HEADER: &str = "registry-function-status";
 /// The binding's response marker for a handler failure after a possible write.
 pub(crate) const FUNCTION_OUTCOME_HEADER: &str = "registry-function-outcome";
 
+/// The party and signed-context request headers that Session owns. Each door
+/// forwards them to its check so caller-sent values are refused, and gateway
+/// verification protects them from operator filters and logs.
+pub const CALL_CONTEXT_HEADERS: [&str; 3] =
+    [ACTING_FOR_HEADER, ACTING_FOR_ACTOR_HEADER, TXN_TOKEN_HEADER];
+
+/// The context headers Session itself may overwrite on an allow answer from the
+/// module check or pass door. Session never sets `registry-acting-for-actor`.
+pub const CALL_CONTEXT_UPSTREAM_HEADERS: [&str; 2] = [TXN_TOKEN_HEADER, ACTING_FOR_HEADER];
+
+/// The request headers the gateway forwards to the machine door: the bearer,
+/// idempotency key, Coordinator run headers, and the party and signed-context
+/// headers, which the door reads only to refuse them.
+pub const MACHINE_CHECK_REQUEST_HEADERS: [&str; 9] = [
+    "authorization",
+    IDEMPOTENCY_KEY_HEADER,
+    RUN_HEADERS[0],
+    RUN_HEADERS[1],
+    RUN_HEADERS[2],
+    RUN_HEADERS[3],
+    ACTING_FOR_HEADER,
+    ACTING_FOR_ACTOR_HEADER,
+    TXN_TOKEN_HEADER,
+];
+
+/// The request headers the review listener forwards to the review door: the
+/// Casework bearer, and the party and signed-context headers, which the door
+/// reads only to refuse them.
+pub const REVIEW_CHECK_REQUEST_HEADERS: [&str; 4] = [
+    "authorization",
+    ACTING_FOR_HEADER,
+    ACTING_FOR_ACTOR_HEADER,
+    TXN_TOKEN_HEADER,
+];
+
 /// The request headers the internal listener forwards to the pass door: the
-/// pass, what the binding sends, and the cookie and source selector, which
-/// the door reads only to refuse them.
-pub const PASS_CHECK_REQUEST_HEADERS: [&str; 7] = [
+/// pass, what the binding sends, and the cookie, source selector, party and
+/// signed-context headers, which the door reads only to refuse them.
+pub const PASS_CHECK_REQUEST_HEADERS: [&str; 10] = [
     "authorization",
     FUNCTION_AUTHORITY_HEADER,
     DECLARATION_DIGEST_HEADER,
@@ -117,6 +156,9 @@ pub const PASS_CHECK_REQUEST_HEADERS: [&str; 7] = [
     FUNCTION_STATUS_HEADER,
     "cookie",
     SOURCE_PROFILE_HEADER,
+    ACTING_FOR_HEADER,
+    ACTING_FOR_ACTOR_HEADER,
+    TXN_TOKEN_HEADER,
 ];
 
 /// The headers the check sets on a function call, in the order the gateway
@@ -129,23 +171,35 @@ pub const CALL_HEADERS: [&str; 5] = [
     TRACEPARENT_HEADER,
 ];
 
-/// The request headers the gateway forwards to the check: the session cookie
-/// the cross-site inputs and the source profile selector.
-pub const CHECK_REQUEST_HEADERS: [&str; 5] = [
+/// The request headers the gateway forwards to the check: the session cookie,
+/// the cross-site inputs, and the source profile, party and signed-context
+/// headers, which the check reads to refuse client-sent values.
+pub const CHECK_REQUEST_HEADERS: [&str; 8] = [
     "cookie",
     ORIGIN_HEADER,
     FETCH_SITE_HEADER,
     CLIENT_HEADER,
     SOURCE_PROFILE_HEADER,
+    ACTING_FOR_HEADER,
+    ACTING_FOR_ACTOR_HEADER,
+    TXN_TOKEN_HEADER,
 ];
 
-/// The prefix of every session problem's `type` URI.
+/// The prefix of every `session.*` problem's `type` URI.
 const PROBLEM_TYPE_PREFIX: &str =
     "https://id.registrystack.org/problems/registry-platform/session/";
 
-/// Every problem the service answers: its code suffix and the one `type` URI
-/// that goes with it. A client treats a 401 or 503 as the session's own answer
-/// only when the marker header and this URI both arrive.
+/// The exact `type` URI of [`ProblemKind::ActingForUnsupported`], which
+/// reuses the shared `acting-for.unsupported` code without a `session.` prefix.
+const ACTING_FOR_UNSUPPORTED_TYPE_URI: &str =
+    "https://id.registrystack.org/problems/registry-platform/acting-for/unsupported";
+
+/// Every problem the service answers: its code (and journal reason) and the
+/// one `type` URI that goes with it. All kinds use the `session.` prefix
+/// except [`Self::ActingForUnsupported`], which uses the shared
+/// `acting-for.unsupported` code and its platform `type` URI. A client treats
+/// a 401 or 503 as the session's own answer only when the marker header and
+/// this URI both arrive.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ProblemKind {
     Refused,
@@ -162,11 +216,13 @@ pub enum ProblemKind {
     DeclarationMismatch,
     CoordinatorRunHeaders,
     CoordinatorTimeout,
+    ActingForUnsupported,
+    ActingForInvalid,
 }
 
 impl ProblemKind {
     /// Every kind, for tests that cover each one.
-    pub const ALL: [Self; 14] = [
+    pub const ALL: [Self; 16] = [
         Self::Refused,
         Self::Expired,
         Self::Unavailable,
@@ -181,17 +237,19 @@ impl ProblemKind {
         Self::DeclarationMismatch,
         Self::CoordinatorRunHeaders,
         Self::CoordinatorTimeout,
+        Self::ActingForUnsupported,
+        Self::ActingForInvalid,
     ];
 
     /// The HTTP status used by the service for this problem, for the catalog.
     #[must_use]
     pub const fn http_status(self) -> u16 {
         match self {
-            Self::Refused | Self::CallEnded => 403,
+            Self::Refused | Self::CallEnded | Self::ActingForUnsupported => 403,
             Self::DeclarationMismatch => 409,
             Self::Expired => 401,
             Self::Unavailable | Self::Busy | Self::Restarted => 503,
-            Self::ReturnRefused | Self::CoordinatorRunHeaders => 400,
+            Self::ReturnRefused | Self::CoordinatorRunHeaders | Self::ActingForInvalid => 400,
             Self::RateLimited => 429,
             Self::NotFound => 404,
             Self::MethodNotAllowed => 405,
@@ -208,10 +266,10 @@ impl ProblemKind {
         match self {
             Self::Refused => &[403, 400, 401],
             Self::Expired => &[401],
-            Self::CallEnded => &[403],
+            Self::CallEnded | Self::ActingForUnsupported => &[403],
             Self::DeclarationMismatch => &[409],
             Self::Unavailable | Self::Busy | Self::Restarted => &[503],
-            Self::ReturnRefused | Self::CoordinatorRunHeaders => &[400],
+            Self::ReturnRefused | Self::CoordinatorRunHeaders | Self::ActingForInvalid => &[400],
             Self::RateLimited => &[429],
             Self::NotFound => &[404],
             Self::MethodNotAllowed => &[405],
@@ -253,10 +311,19 @@ impl ProblemKind {
                  service holds. Deploy the function and the session service's configuration from \
                  one build."
             }
+            Self::ActingForUnsupported => {
+                "Acting for a party is not supported by this session service or destination."
+            }
+            Self::ActingForInvalid => {
+                "The acting-for choice must be a JSON object supplying a register this service \
+                 reaches and a canonical lowercase party UUID."
+            }
         }
     }
 
-    /// The suffix of the code and of the `type` URI.
+    /// The journal reason for this problem: the suffix after `session.` for
+    /// `session.*` problems, or the full shared `acting-for.unsupported` code
+    /// for [`Self::ActingForUnsupported`].
     #[must_use]
     pub const fn suffix(self) -> &'static str {
         match self {
@@ -274,19 +341,27 @@ impl ProblemKind {
             Self::DeclarationMismatch => "declaration-mismatch",
             Self::CoordinatorRunHeaders => "coordinator-run-headers",
             Self::CoordinatorTimeout => "coordinator-timeout",
+            Self::ActingForUnsupported => ACTING_FOR_UNSUPPORTED_CODE,
+            Self::ActingForInvalid => "acting-for-invalid",
         }
     }
 
     /// The problem's `code` member.
     #[must_use]
     pub fn code(self) -> String {
-        format!("session.{}", self.suffix())
+        match self {
+            Self::ActingForUnsupported => ACTING_FOR_UNSUPPORTED_CODE.to_owned(),
+            _ => format!("session.{}", self.suffix()),
+        }
     }
 
     /// The problem's `type` URI.
     #[must_use]
     pub fn type_uri(self) -> String {
-        format!("{PROBLEM_TYPE_PREFIX}{}", self.suffix())
+        match self {
+            Self::ActingForUnsupported => ACTING_FOR_UNSUPPORTED_TYPE_URI.to_owned(),
+            _ => format!("{PROBLEM_TYPE_PREFIX}{}", self.suffix()),
+        }
     }
 
     /// The problem's `title` member.
@@ -307,6 +382,8 @@ impl ProblemKind {
             Self::DeclarationMismatch => "Declaration mismatch",
             Self::CoordinatorRunHeaders => "Invalid Coordinator run headers",
             Self::CoordinatorTimeout => "Function call timed out",
+            Self::ActingForUnsupported => "Acting for a party not supported",
+            Self::ActingForInvalid => "Invalid acting-for choice",
         }
     }
 }
@@ -521,7 +598,7 @@ mod tests {
             inventory, variants,
             "every enum variant appears once, in order"
         );
-        for (kind, suffix, status) in [
+        let session_kinds = [
             (ProblemKind::Refused, "refused", 403),
             (ProblemKind::Expired, "expired", 401),
             (ProblemKind::Unavailable, "unavailable", 503),
@@ -544,13 +621,47 @@ mod tests {
                 400,
             ),
             (ProblemKind::CoordinatorTimeout, "coordinator-timeout", 504),
-        ] {
+            (ProblemKind::ActingForInvalid, "acting-for-invalid", 400),
+        ];
+        let mut seen_codes = std::collections::HashSet::new();
+        assert_eq!(ProblemKind::ALL.len(), session_kinds.len() + 1);
+        for (kind, suffix, status) in session_kinds {
+            assert!(ProblemKind::ALL.contains(&kind));
+            assert!(seen_codes.insert(kind.code()), "unique code for {kind:?}");
+            assert_eq!(kind.suffix(), suffix);
             assert_eq!(kind.code(), format!("session.{suffix}"));
             assert_eq!(kind.type_uri(), format!("{PROBLEM_TYPE_PREFIX}{suffix}"));
             assert_eq!(kind.http_status(), status);
-            assert_eq!(kind.http_statuses()[0], status);
+            if kind == ProblemKind::Refused {
+                assert_eq!(kind.http_statuses(), &[403, 400, 401]);
+            } else {
+                assert_eq!(kind.http_statuses(), &[status]);
+            }
             assert!(!kind.description().is_empty());
         }
+        assert_eq!(
+            ProblemKind::ActingForInvalid.type_uri(),
+            "https://id.registrystack.org/problems/registry-platform/session/acting-for-invalid"
+        );
+        assert_eq!(
+            ProblemKind::ActingForInvalid.description(),
+            "The acting-for choice must be a JSON object supplying a register this service reaches \
+             and a canonical lowercase party UUID."
+        );
+        // ActingForUnsupported is the sole Session problem outside `session.`.
+        let unsupported = ProblemKind::ActingForUnsupported;
+        assert!(ProblemKind::ALL.contains(&unsupported));
+        assert!(
+            seen_codes.insert(unsupported.code()),
+            "unique code for {unsupported:?}"
+        );
+        assert_eq!(seen_codes.len(), ProblemKind::ALL.len());
+        assert_eq!(unsupported.suffix(), ACTING_FOR_UNSUPPORTED_CODE);
+        assert_eq!(unsupported.code(), ACTING_FOR_UNSUPPORTED_CODE);
+        assert_eq!(unsupported.type_uri(), ACTING_FOR_UNSUPPORTED_TYPE_URI);
+        assert_eq!(unsupported.http_status(), 403);
+        assert_eq!(unsupported.http_statuses(), &[403]);
+        assert!(!unsupported.description().is_empty());
     }
 
     #[tokio::test]
@@ -571,10 +682,16 @@ mod tests {
             let body: serde_json::Value = serde_json::from_slice(&bytes).expect("json");
             assert_eq!(body["type"], kind.type_uri());
             assert_eq!(body["code"], kind.code());
-            assert!(kind.type_uri().starts_with(PROBLEM_TYPE_PREFIX));
+            if kind == ProblemKind::ActingForUnsupported {
+                assert_eq!(kind.code(), ACTING_FOR_UNSUPPORTED_CODE);
+                assert_eq!(kind.type_uri(), ACTING_FOR_UNSUPPORTED_TYPE_URI);
+            } else {
+                assert!(kind.code().starts_with("session."));
+                assert!(kind.type_uri().starts_with(PROBLEM_TYPE_PREFIX));
+            }
             assert!(seen.insert(kind.type_uri()), "one URI per code");
         }
-        assert_eq!(seen.len(), 14);
+        assert_eq!(seen.len(), 16);
     }
 
     /// A busy answer, and a pass from before a restart, say when to try
@@ -591,6 +708,101 @@ mod tests {
                 assert_eq!(retry, Some("1"));
             } else {
                 assert_eq!(retry, None, "{kind:?}");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn session_unsupported_problem_has_shared_code_and_platform_type() {
+        let mut matches = ProblemKind::ALL
+            .into_iter()
+            .filter(|kind| kind.code() == ACTING_FOR_UNSUPPORTED_CODE);
+        let kind = matches
+            .next()
+            .expect("ProblemKind::ALL must include acting-for.unsupported");
+        assert_eq!(matches.next(), None, "acting-for.unsupported appears once");
+        assert_eq!(kind, ProblemKind::ActingForUnsupported);
+        assert_eq!(kind.http_status(), 403);
+        assert_eq!(kind.http_statuses(), &[403]);
+        assert_eq!(kind.code(), ACTING_FOR_UNSUPPORTED_CODE);
+        assert_eq!(kind.suffix(), ACTING_FOR_UNSUPPORTED_CODE);
+        assert!(!kind.suffix().starts_with("session."));
+        assert_eq!(
+            kind.type_uri(),
+            "https://id.registrystack.org/problems/registry-platform/acting-for/unsupported"
+        );
+
+        let response = problem(kind, StatusCode::FORBIDDEN);
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+        assert_eq!(
+            response
+                .headers()
+                .get(axum::http::header::CONTENT_TYPE)
+                .and_then(|v| v.to_str().ok()),
+            Some("application/problem+json")
+        );
+        assert_eq!(
+            response
+                .headers()
+                .get(axum::http::header::CACHE_CONTROL)
+                .and_then(|v| v.to_str().ok()),
+            Some("no-store")
+        );
+        assert_eq!(
+            response
+                .headers()
+                .get(ANSWER_MARKER_HEADER)
+                .and_then(|v| v.to_str().ok()),
+            Some(ANSWER_MARKER_VALUE)
+        );
+        assert!(response
+            .headers()
+            .get(axum::http::header::RETRY_AFTER)
+            .is_none());
+
+        let bytes = axum::body::to_bytes(response.into_body(), 4096)
+            .await
+            .expect("body");
+        let body: serde_json::Value = serde_json::from_slice(&bytes).expect("json");
+        let object = body.as_object().expect("problem object");
+        assert_eq!(
+            object.len(),
+            4,
+            "value-free problem carries no extra members"
+        );
+        assert_eq!(
+            body["type"],
+            "https://id.registrystack.org/problems/registry-platform/acting-for/unsupported"
+        );
+        assert_eq!(body["code"], ACTING_FOR_UNSUPPORTED_CODE);
+        assert_eq!(body["status"], 403);
+        assert!(body["title"]
+            .as_str()
+            .is_some_and(|title| !title.is_empty()));
+    }
+
+    #[test]
+    fn call_context_header_lists_match_the_door_contracts() {
+        assert_eq!(
+            CALL_CONTEXT_HEADERS,
+            [ACTING_FOR_HEADER, ACTING_FOR_ACTOR_HEADER, TXN_TOKEN_HEADER]
+        );
+        assert_eq!(
+            CALL_CONTEXT_UPSTREAM_HEADERS,
+            [TXN_TOKEN_HEADER, ACTING_FOR_HEADER]
+        );
+        assert!(!CALL_CONTEXT_UPSTREAM_HEADERS.contains(&ACTING_FOR_ACTOR_HEADER));
+        for (door, list) in [
+            ("check", CHECK_REQUEST_HEADERS.as_slice()),
+            ("pass", PASS_CHECK_REQUEST_HEADERS.as_slice()),
+            ("machine", MACHINE_CHECK_REQUEST_HEADERS.as_slice()),
+            ("review", REVIEW_CHECK_REQUEST_HEADERS.as_slice()),
+        ] {
+            for header in CALL_CONTEXT_HEADERS {
+                assert!(
+                    list.contains(&header),
+                    "{door} request headers must include {header}"
+                );
             }
         }
     }

@@ -415,6 +415,7 @@ async fn refusal_with_acting_for(
                 selected_access_profile: selected.map(str::to_owned),
                 purpose_present: claims.purpose().is_some(),
                 acting_for,
+                party_basis: claims.party_basis(acting_for),
                 correlation: correlation.clone(),
             })
             .await

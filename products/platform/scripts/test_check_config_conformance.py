@@ -139,6 +139,33 @@ class ConfigConformanceFixtureTest(unittest.TestCase):
             "block ListenerConfig"
         )
 
+    def test_each_runtime_requires_its_representation_blocks(self) -> None:
+        for product, missing in (
+            ("adapter", "CallContextVerifierConfig"),
+            ("breg", "CallContextVerifierConfig"),
+            ("casework", "CallContextVerifierConfig"),
+            ("documents", "CallContextVerifierConfig"),
+            ("documents", "MandateCheckConfig"),
+            ("messaging", "CallContextVerifierConfig"),
+            ("render", "CallContextVerifierConfig"),
+            ("scheduling", "CallContextVerifierConfig"),
+        ):
+            with self.subTest(product=product, missing=missing):
+                runtime = next(entry for entry in gate.ROWS if entry.product == product)
+                canonical = {
+                    name: {"type": "object"} for name in (*runtime.shared_blocks, missing)
+                }
+                defs = canonical.copy()
+                del defs[missing]
+                self.write_json(runtime.runtime_schema, {"$defs": defs})
+                self.assertEqual(
+                    [
+                        f"{product}: {runtime.runtime_schema} does not embed "
+                        f"shared block {missing}"
+                    ],
+                    gate.check_schema(self.root, runtime, canonical),
+                )
+
     def test_an_undeclared_copy_of_a_shared_block_must_still_match(self) -> None:
         self.edit_runtime_schema(
             lambda defs: defs.update({"PackageConfig": {"type": "object"}})

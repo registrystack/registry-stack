@@ -11,19 +11,29 @@ use registry_breg::api::{authenticated_router, HttpService, ReadRuntimeIdentity}
 use registry_breg::audit::test_support::{capturing, AuditCapture};
 use registry_breg::auth::{AuthenticatorIssuer, AuthorityClaimConfig, RegistryAuthenticator};
 use registry_breg::compiler::compile_project;
+use registry_breg::contract::Operation;
 use registry_breg::cursor::CursorCodec;
+use registry_breg::mutation::MutationFaultPoint;
 use registry_breg::postgres::{
     initialize_compiled_registry_state_for_test, install_compiled_schema,
     PostgresRecordMutationService, PostgresRecordReadService, PostgresRevisionReadService,
     PostgresSnapshotReadService, RegistryLockKey, RegistryStateTestIdentity,
 };
 use registry_breg::{parse_project_json, CompileProfile};
-use registry_platform_audit::AuditProfile;
+use registry_platform_audit::{
+    derive_acting_for_reference, derive_principal_pseudonym, AuditProfile,
+};
 use registry_platform_httputil::FetchUrlPolicy;
+use registry_platform_oidc::call_context::{
+    ActingForContext, CallContextCall, CallContextPerson, CallContextSigner,
+    CallContextSigningInput, CallContextVerifier, TXN_TOKEN_HEADER,
+};
 use registry_platform_oidc::{
     ActorKind, ClaimNames, DeclaredKinds, JwksFetcher, JwksFetcherConfig,
 };
-use registry_platform_testing::{oidc_verifier_config, MockIdp};
+use registry_platform_testing::{
+    access_token_test_key, assert_json_absent_strings, oidc_verifier_config, MockIdp,
+};
 use serde_json::{json, Value};
 use std::sync::Arc;
 use std::time::Duration;
@@ -325,12 +335,38 @@ struct ActingForFixture {
 }
 
 impl ActingForFixture {
+    fn audit_profile() -> AuditProfile {
+        AuditProfile::production_from_secret_bytes(Zeroizing::new(vec![0x5a; 32]))
+            .expect("audit profile builds")
+    }
+
     async fn create() -> Self {
         Self::create_with(acting_for_project()).await
     }
 
     async fn create_with(project: Value) -> Self {
-        let compiled = Self::compile(&project);
+        Self::create_with_verifier(project, None).await
+    }
+
+    async fn create_with_verifier(project: Value, verifier: Option<CallContextVerifier>) -> Self {
+        Self::create_compiled(Self::compile(&project), verifier).await
+    }
+
+    async fn create_compiled(
+        compiled: Arc<registry_breg::CompiledRegistry>,
+        verifier: Option<CallContextVerifier>,
+    ) -> Self {
+        let (database, expected) = Self::install(&compiled).await;
+        let idp = MockIdp::start().await;
+        Self::serve(database, expected, compiled, idp, verifier, None)
+    }
+
+    async fn install(
+        compiled: &registry_breg::CompiledRegistry,
+    ) -> (
+        TestDatabase,
+        registry_breg::postgres::ExpectedRegistryIdentity,
+    ) {
         let database = TestDatabase::create(4).await;
         database
             .admin
@@ -338,13 +374,13 @@ impl ActingForFixture {
             .await
             .expect("admin installs btree_gist");
         let (migration, task) = database.connect_migration().await;
-        install_compiled_schema(&migration, &compiled, &database.runtime_role)
+        install_compiled_schema(&migration, compiled, &database.runtime_role)
             .await
             .expect("schema installs");
         let expected = initialize_compiled_registry_state_for_test(
             &migration,
             &database.runtime_role,
-            &compiled,
+            compiled,
             RegistryStateTestIdentity {
                 package_id: "acting-for-fixture",
                 database_id: "db-acting-for",
@@ -354,9 +390,7 @@ impl ActingForFixture {
         .await
         .expect("registry state initializes");
         task.abort();
-
-        let idp = MockIdp::start().await;
-        Self::serve(database, expected, compiled, idp)
+        (database, expected)
     }
 
     fn compile(project: &Value) -> Arc<registry_breg::CompiledRegistry> {
@@ -375,15 +409,30 @@ impl ActingForFixture {
         expected: registry_breg::postgres::ExpectedRegistryIdentity,
         compiled: Arc<registry_breg::CompiledRegistry>,
         idp: MockIdp,
+        verifier: Option<CallContextVerifier>,
+        fault: Option<MutationFaultPoint>,
     ) -> Self {
-        let mut verifier_config = oidc_verifier_config(idp.issuer(), vec![AUDIENCE.into()]);
+        let issuer = Self::issuer("primary", &idp, AUDIENCE);
+        Self::serve_with_issuers(
+            database,
+            expected,
+            compiled,
+            idp,
+            vec![issuer],
+            verifier,
+            fault,
+        )
+    }
+
+    fn issuer(id: &str, idp: &MockIdp, audience: &str) -> AuthenticatorIssuer {
+        let mut verifier_config = oidc_verifier_config(idp.issuer(), vec![audience.into()]);
         verifier_config.allowed_clients = vec![
             "test-client".to_owned(),
             "test-agent-client".to_owned(),
             "test-service-client".to_owned(),
         ];
-        let issuer = AuthenticatorIssuer::new(
-            "primary",
+        AuthenticatorIssuer::new(
+            id,
             verifier_config,
             Arc::new(JwksFetcher::new_with_fetch_url_policy(
                 idp.jwks_uri(),
@@ -395,31 +444,43 @@ impl ActingForFixture {
             ("test-client".to_owned(), ActorKind::Human),
             ("test-agent-client".to_owned(), ActorKind::Agent),
             ("test-service-client".to_owned(), ActorKind::Service),
-        ])));
+        ])))
+    }
+
+    fn serve_with_issuers(
+        database: TestDatabase,
+        expected: registry_breg::postgres::ExpectedRegistryIdentity,
+        compiled: Arc<registry_breg::CompiledRegistry>,
+        idp: MockIdp,
+        issuers: Vec<AuthenticatorIssuer>,
+        verifier: Option<CallContextVerifier>,
+        fault: Option<MutationFaultPoint>,
+    ) -> Self {
+        let purpose = registry_breg::authority::authority_inventory(&compiled)
+            .expect("fixture authority inventory")
+            .purpose_required
+            .then(|| "purpose".to_owned());
         let authenticator = Arc::new(
             RegistryAuthenticator::with_issuers(
                 &compiled,
-                vec![issuer],
-                AuthorityClaimConfig::new("sub", Some("purpose".to_owned()))
-                    .with_contextual_claims(
-                        ClaimNames::default(),
-                        std::collections::BTreeMap::from([(
-                            "test-agent-client".to_owned(),
-                            TRUSTED_AGENT_ACTOR.to_owned(),
-                        )]),
-                    ),
+                issuers,
+                AuthorityClaimConfig::new("sub", purpose).with_contextual_claims(
+                    ClaimNames::default(),
+                    std::collections::BTreeMap::from([(
+                        "test-agent-client".to_owned(),
+                        TRUSTED_AGENT_ACTOR.to_owned(),
+                    )]),
+                ),
             )
-            .expect("authenticator builds"),
+            .expect("authenticator builds")
+            .with_call_context_verifier(verifier),
         );
 
         let pool = database
             .runtime_config
             .build_pool()
             .expect("runtime pool builds");
-        let audit_profile =
-            AuditProfile::production_from_secret_bytes(Zeroizing::new(vec![0x5a; 32]))
-                .expect("audit profile builds");
-        let (audit, audit_capture) = capturing(audit_profile);
+        let (audit, audit_capture) = capturing(Self::audit_profile());
         let cursors = Arc::new(
             CursorCodec::new(Zeroizing::new(vec![0x7c; 32]), Duration::from_secs(300))
                 .expect("cursor codec builds"),
@@ -451,7 +512,7 @@ impl ActingForFixture {
             audit.clone(),
             Arc::clone(&cursors),
         ));
-        let mutations = Arc::new(PostgresRecordMutationService::new(
+        let mutations = PostgresRecordMutationService::new(
             pool,
             Arc::clone(&compiled),
             expected.clone(),
@@ -459,7 +520,11 @@ impl ActingForFixture {
             lock_key,
             Duration::from_secs(5),
             audit,
-        ));
+        );
+        let mutations = Arc::new(match fault {
+            Some(point) => mutations.with_fault_for_test(point),
+            None => mutations,
+        });
         let service = Arc::new(
             HttpService::new(
                 Arc::clone(&compiled),
@@ -1185,6 +1250,179 @@ async fn real_postgres_acting_for_refusals_cursor_idempotency_and_revocation() {
     fixture.database.cleanup().await;
 }
 
+struct PartyCreate {
+    fixture: ActingForFixture,
+    member: String,
+    party: String,
+    record_id: String,
+    etag: String,
+}
+
+impl PartyCreate {
+    const MEMBER: &str = "member-create";
+
+    async fn start(verifier: Option<CallContextVerifier>) -> Self {
+        let fixture = ActingForFixture::create_with_verifier(acting_for_project(), verifier).await;
+        let steward = fixture.token("steward", "records:manage membership:use");
+        let member = fixture.token(Self::MEMBER, "membership:use");
+        let party = fixture.create_org(&steward, "Org", "org").await;
+        fixture
+            .create_membership(&steward, &party, Self::MEMBER, true, None, None, "mem")
+            .await;
+        let (status, headers, body) = Self::post(&fixture, &member, &party, None).await;
+        assert_eq!(status, StatusCode::CREATED);
+        Self {
+            fixture,
+            member,
+            party,
+            record_id: body["data"]["recordId"].as_str().unwrap().to_owned(),
+            etag: etag_of(&headers),
+        }
+    }
+
+    fn data(party: &str) -> Value {
+        json!({"organization": party, "label": "Clinic"})
+    }
+
+    async fn post(
+        fixture: &ActingForFixture,
+        member: &str,
+        party: &str,
+        context: Option<&str>,
+    ) -> (StatusCode, axum::http::HeaderMap, Value) {
+        let mut headers = vec![
+            ("registry-acting-for", party),
+            ("idempotency-key", "party-create"),
+        ];
+        if let Some(token) = context {
+            headers.push((TXN_TOKEN_HEADER, token));
+        }
+        fixture
+            .send(
+                Method::POST,
+                "/v1/records/facilities?accessProfile=member",
+                member,
+                &headers,
+                Some(json!({"data": Self::data(party)})),
+            )
+            .await
+    }
+
+    async fn assert_refused(self, context: Option<&str>) {
+        let (status, headers, problem) =
+            Self::post(&self.fixture, &self.member, &self.party, context).await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert!(problem["code"] == "idempotency.key-reused");
+        assert!(!headers.contains_key("etag"));
+        assert!(!headers.contains_key("location"));
+        let private = [
+            self.record_id.as_str(),
+            &self.etag,
+            &self.party,
+            &self.member,
+            Self::MEMBER,
+            "Clinic",
+            "party-create",
+        ];
+        assert!(assert_json_absent_strings(&problem, private.into_iter().chain(context)).is_ok());
+        let committed = self.fixture.committed("records.facility.create");
+        assert_eq!(committed.len(), 1);
+        assert!(committed[0]["basis"] == "own-token");
+        let entries = self.fixture.audit_capture.entries();
+        let refused = &entries.last().expect("Create refusal")["record"];
+        let basis = if context.is_some() {
+            "person-context"
+        } else {
+            "own-token"
+        };
+        assert!(refused["basis"] == basis);
+
+        let (status, _, list) = self
+            .fixture
+            .send(
+                Method::GET,
+                "/v1/records/facilities?accessProfile=member",
+                &self.member,
+                &[("registry-acting-for", &self.party)],
+                None,
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK);
+        let items = list["items"].as_array().unwrap();
+        assert_eq!(items.len(), 1);
+        assert!(items[0]["recordId"] == self.record_id);
+        self.fixture.database.cleanup().await;
+    }
+}
+
+#[tokio::test]
+async fn replay_with_another_basis_is_key_reused_and_never_the_stored_answer() {
+    let (signer, verifier) = party_call_keys();
+    let create = PartyCreate::start(Some(verifier)).await;
+    let input = party_call(
+        "create-facility",
+        &create.fixture.idp.issuer(),
+        PartyCreate::MEMBER,
+        &create.party,
+    );
+    let signed = signer.sign(&input, &create.member, 60).await.unwrap();
+    create.assert_refused(Some(signed.as_str())).await;
+}
+
+fn binding_reference(prefix: &[&str], value: &Value) -> String {
+    use sha2::{Digest, Sha256};
+
+    let canonical = registry_platform_canonical_json::canonicalize_json(value).unwrap();
+    let mut digest = Sha256::new();
+    let parts = prefix.iter().map(|s| s.as_bytes());
+    for part in parts.chain([canonical.as_slice()]) {
+        digest.update((part.len() as u64).to_be_bytes());
+        digest.update(part);
+    }
+    format!("sha256:{}", hex::encode(digest.finalize()))
+}
+
+#[tokio::test]
+async fn a_party_receipt_without_a_basis_answers_key_reused_and_does_not_run_again() {
+    use registry_platform_canonical_json::canonicalize_json;
+    use sha2::{Digest, Sha256};
+
+    let create = PartyCreate::start(None).await;
+    let request = json!({
+        "method": "POST", "route": "/v1/records/facilities", "targetRecord": null,
+        "expectedEtag": null, "mutationBody": {"create": PartyCreate::data(&create.party)},
+        "responseRepresentation": "application/json",
+    });
+    let mut binding = json!({
+        "context": {
+            "entityId": "facility", "principal": PartyCreate::MEMBER,
+            "selectedAccessProfile": "member", "verifiedPurpose": null, "rowBoundaries": [],
+            "actingFor": create.party,
+        },
+        "method": request["method"], "route": request["route"], "targetRecord": null,
+        "packageRevision": create.fixture.expected.activation_id,
+        "responseFields": ["label", "number", "organization", "related"],
+        "canonicalRequestDigest": hex::encode(Sha256::digest(canonicalize_json(&request).unwrap())),
+    });
+    let reference = |value: &Value| binding_reference(&["breg-idempotency-binding-v2"], value);
+    // Match the live receipt first so the only difference is the missing basis.
+    let legacy = reference(&binding);
+    binding["context"]["basis"] = json!("own-token");
+    let changed = create
+        .fixture
+        .database
+        .admin
+        .execute(
+            "UPDATE registry_internal.registry_idempotency SET binding_reference = $1
+             WHERE binding_reference = $2 AND result_kind = 'record'",
+            &[&legacy, &reference(&binding)],
+        )
+        .await
+        .unwrap();
+    assert_eq!(changed, 1, "expected the exact current Create receipt");
+    create.assert_refused(None).await;
+}
+
 #[tokio::test]
 async fn real_postgres_acting_for_actions_proposals_etag_and_audit() {
     let fixture = ActingForFixture::create().await;
@@ -1485,6 +1723,60 @@ async fn real_postgres_acting_for_actions_proposals_etag_and_audit() {
     fixture.database.cleanup().await;
 }
 
+fn assert_parties_page(
+    headers: &axum::http::HeaderMap,
+    page: &Value,
+    register: &str,
+    parties: &[Value],
+    next_cursor: Option<&str>,
+) {
+    assert_eq!(headers["cache-control"], "no-store");
+    assert_eq!(
+        page,
+        &json!({
+            "register": register,
+            "parties": parties,
+            "pageInfo": {"hasMore": next_cursor.is_some(), "nextCursor": next_cursor}
+        })
+    );
+}
+
+#[tokio::test]
+async fn parties_list_names_the_register_the_bearer_was_accepted_for() {
+    const PARTNER_AUDIENCE: &str = "urn:breg:acting-for-partner";
+    let compiled = ActingForFixture::compile(&acting_for_project());
+    let (database, expected) = ActingForFixture::install(&compiled).await;
+    let primary = MockIdp::start().await;
+    let partner = MockIdp::start().await;
+    // Each principal-reading profile belongs to just one issuer.
+    let issuers = vec![
+        ActingForFixture::issuer("primary", &primary, AUDIENCE)
+            .with_access_profiles(["member".to_owned()]),
+        ActingForFixture::issuer("partner", &partner, PARTNER_AUDIENCE)
+            .with_access_profiles(["observer".to_owned()]),
+    ];
+    // The register is available even without a call context verifier.
+    let fixture = ActingForFixture::serve_with_issuers(
+        database, expected, compiled, primary, issuers, None, None,
+    );
+    for (idp, register) in [(&fixture.idp, AUDIENCE), (&partner, PARTNER_AUDIENCE)] {
+        // Identical audience lists make the accepting rule the only way to choose.
+        let token = idp.mint_token(json!({
+            "aud": [AUDIENCE, PARTNER_AUDIENCE],
+            "sub": "member-nobody",
+            "azp": "test-client",
+            "client_id": "test-client",
+            "scope": "membership:use"
+        }));
+        let (status, headers, page) = fixture
+            .send(Method::GET, "/v1/acting-for/parties", &token, &[], None)
+            .await;
+        assert_eq!(status, StatusCode::OK, "{page}");
+        assert_parties_page(&headers, &page, register, &[], None);
+    }
+    fixture.database.cleanup().await;
+}
+
 #[tokio::test]
 async fn real_postgres_acting_for_parties_endpoint_lists_active_in_window_parties_and_paginates() {
     let fixture = ActingForFixture::create().await;
@@ -1556,11 +1848,12 @@ async fn real_postgres_acting_for_parties_endpoint_lists_active_in_window_partie
         .await;
 
     // 1. Lists ONLY active in-window parties, no display labels, omits unset validFrom/validUntil.
-    let (s, _, all) = fixture
+    let (s, headers, all) = fixture
         .send(Method::GET, "/v1/acting-for/parties", &member, &[], None)
         .await;
     assert_eq!(s, StatusCode::OK, "{all}");
     let parties = all["parties"].as_array().unwrap();
+    assert_parties_page(&headers, &all, AUDIENCE, parties, None);
     assert_eq!(parties.len(), 2, "{all}");
     assert_eq!(
         all,
@@ -1614,7 +1907,7 @@ async fn real_postgres_acting_for_parties_endpoint_lists_active_in_window_partie
     );
 
     // 2. Pagination with limit=1 + cursor stability + cross-principal cursor refusal.
-    let (s, _, p1) = fixture
+    let (s, headers, p1) = fixture
         .send(
             Method::GET,
             "/v1/acting-for/parties?limit=1",
@@ -1624,18 +1917,10 @@ async fn real_postgres_acting_for_parties_endpoint_lists_active_in_window_partie
         )
         .await;
     assert_eq!(s, StatusCode::OK, "{p1}");
-    let cursor = p1["pageInfo"]["nextCursor"].as_str().unwrap().to_owned();
-    assert_eq!(
-        p1,
-        json!({
-            "register": AUDIENCE,
-            "parties": [&parties[0]],
-            "pageInfo": {"hasMore": true, "nextCursor": &cursor},
-        }),
-        "{p1}"
-    );
+    let cursor = p1["pageInfo"]["nextCursor"].as_str().unwrap();
+    assert_parties_page(&headers, &p1, AUDIENCE, &parties[..1], Some(cursor));
 
-    let (s, _, p2) = fixture
+    let (s, headers, p2) = fixture
         .send(
             Method::GET,
             &format!("/v1/acting-for/parties?limit=1&cursor={cursor}"),
@@ -1645,15 +1930,7 @@ async fn real_postgres_acting_for_parties_endpoint_lists_active_in_window_partie
         )
         .await;
     assert_eq!(s, StatusCode::OK, "{p2}");
-    assert_eq!(
-        p2,
-        json!({
-            "register": AUDIENCE,
-            "parties": [&parties[1]],
-            "pageInfo": {"hasMore": false, "nextCursor": null},
-        }),
-        "{p2}"
-    );
+    assert_parties_page(&headers, &p2, AUDIENCE, &parties[1..], None);
     assert_ne!(p1["parties"][0]["party"], p2["parties"][0]["party"]);
 
     // Replaying member-list's cursor as member-nobody -> 400 query.cursor-invalid.
@@ -1670,7 +1947,7 @@ async fn real_postgres_acting_for_parties_endpoint_lists_active_in_window_partie
     assert_eq!(cross_cursor["code"], "query.cursor-invalid");
 
     // 3. Caller with no active memberships gets empty list.
-    let (s, _, empty) = fixture
+    let (s, headers, empty) = fixture
         .send(
             Method::GET,
             "/v1/acting-for/parties",
@@ -1680,15 +1957,7 @@ async fn real_postgres_acting_for_parties_endpoint_lists_active_in_window_partie
         )
         .await;
     assert_eq!(s, StatusCode::OK, "{empty}");
-    assert_eq!(
-        empty,
-        json!({
-            "register": AUDIENCE,
-            "parties": [],
-            "pageInfo": {"hasMore": false, "nextCursor": null},
-        }),
-        "{empty}"
-    );
+    assert_parties_page(&headers, &empty, AUDIENCE, &[], None);
 
     // 4. Sending Registry-Acting-For on /v1/acting-for/parties is refused.
     // The shared gate refuses a malformed header before the route runs and
@@ -2407,127 +2676,414 @@ async fn real_postgres_acting_for_proposal_oracle_messages_attachments_submissio
     fixture.database.cleanup().await;
 }
 
+fn party_call_keys() -> (CallContextSigner, CallContextVerifier) {
+    let signer = CallContextSigner::from_private_jwk(
+        "https://session.example.test",
+        access_token_test_key(jsonwebtoken::Algorithm::ES256),
+    )
+    .unwrap();
+    let jwks = serde_json::to_vec(&json!({"keys": [signer.public_jwk()]})).unwrap();
+    let verifier = CallContextVerifier::from_jwks_bytes(signer.trust_domain(), &jwks).unwrap();
+    (signer, verifier)
+}
+
+fn party_call(id: &str, issuer: &str, member: &str, party: &str) -> CallContextSigningInput {
+    CallContextSigningInput {
+        call_id: id.to_owned(),
+        audience: AUDIENCE.to_owned(),
+        call: CallContextCall::DirectPageParty {
+            person: CallContextPerson {
+                sign_in_issuer: issuer.to_owned(),
+                subject: member.to_owned(),
+                sign_in: "citizen".to_owned(),
+            },
+            acting_for: ActingForContext {
+                register: AUDIENCE.to_owned(),
+                party: party.to_owned(),
+            },
+        },
+    }
+}
+
 #[tokio::test]
 async fn real_postgres_acting_for_ingestion_runs_bind_party_and_refuse_revoked_and_non_membership()
 {
-    let fixture = ActingForFixture::create().await;
-    let steward = fixture.token("steward", "records:manage membership:use");
-    let member = fixture.token("member-ing", "membership:use");
+    use sha2::{Digest, Sha256};
+
+    const RUNS: &str = "/v1/records/facilities/ingestion-runs";
+    const MEMBER: &str = "member-ing";
+    const STEWARD: &str = "ingestion-steward";
+    const INGESTION: &str = "breg-ingestion-audit/v1";
+    const REGULAR: &str = "breg-audit/v3";
+    let (signer, verifier) = party_call_keys();
+    let mut project = stated_record_project();
+    // The same service also holds a Batch grant without actingFor.
+    let mut direct = project["accessProfiles"]["service-member"].clone();
+    direct["permissions"]["records"] =
+        project["accessProfiles"]["member"]["permissions"]["records"].clone();
+    project["accessProfiles"]["service-direct"] = direct;
+    project["recordTypes"]["membership"]["membership"]["profiles"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!("service-direct"));
+    let fixture =
+        ActingForFixture::create_with_verifier(project.clone(), Some(verifier.clone())).await;
+    let steward = fixture.token(STEWARD, "records:manage membership:use");
+    let member = fixture.token(MEMBER, "membership:use");
 
     let org1 = fixture.create_org(&steward, "Ing Org 1", "ing-o1").await;
     let org2 = fixture.create_org(&steward, "Ing Org 2", "ing-o2").await;
     let (mem1_id, mem1_etag) = fixture
-        .create_membership(&steward, &org1, "member-ing", true, None, None, "ing-m1")
+        .create_membership(&steward, &org1, MEMBER, true, None, None, "ing-m1")
         .await;
-    fixture
-        .create_membership(&steward, &org2, "member-ing", true, None, None, "ing-m2")
+    let (mem2_id, _) = fixture
+        .create_membership(&steward, &org2, MEMBER, true, None, None, "ing-m2")
         .await;
 
-    let chunk_items = vec![json!({
-        "operation": "create",
-        "data": {"organization": org1, "label": "Ingested Clinic"}
-    })];
-    let canonical_bytes =
-        registry_platform_canonical_json::canonicalize_json(&json!({"items": chunk_items}))
-            .unwrap();
-    let chunk_digest: String = <sha2::Sha256 as sha2::Digest>::digest(&canonical_bytes)
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect();
-    let run_body = json!({
-        "packageRevision": fixture.expected.package_digest,
-        "schemaFingerprint": fixture.expected.schema_fingerprint,
-        "profileId": "member",
-        "operation": "create",
-        "inputDigest": chunk_digest,
-        "inputLength": canonical_bytes.len(),
-        "itemCount": 1,
-        "chunkCount": 1,
-        "chunkAlgorithmVersion": "greedy-canonical-http-batch-v1"
-    });
+    let hasher = ActingForFixture::audit_profile().key_hasher();
+    let issuer = fixture.idp.issuer();
+    let principal = hasher
+        .audit_reference_hash(
+            "breg-ingestion-principal-v1",
+            &fixture.expected.database_id,
+            MEMBER,
+        )
+        .unwrap();
+    let subject_digest = hex::encode(Sha256::digest(MEMBER));
+    let steward_digest = hex::encode(Sha256::digest(STEWARD));
+    let exchange = async |fixture: &ActingForFixture,
+                          method: Method,
+                          uri: &str,
+                          party: &str,
+                          bearer: &str,
+                          body: Option<&Value>,
+                          call_id: Option<&str>| {
+        let mut headers = vec![("registry-acting-for", party)];
+        let mut forbidden = vec![
+            MEMBER,
+            STEWARD,
+            "test-client",
+            &issuer,
+            &subject_digest,
+            &steward_digest,
+            &org1,
+            &org2,
+            &mem1_id,
+            &mem2_id,
+            &member,
+            &steward,
+            "Ingested Clinic",
+        ];
+        let signed;
+        if let Some(id) = call_id {
+            let input = party_call(id, &issuer, MEMBER, party);
+            signed = signer.sign(&input, bearer, 60).await.unwrap();
+            headers.push((TXN_TOKEN_HEADER, signed.as_str()));
+            forbidden.push(signed.as_str());
+        }
+        let before = fixture.audit_capture.entries().len();
+        let (actual, _, response) = fixture
+            .send(method, uri, bearer, &headers, body.cloned())
+            .await;
+        let entries = fixture.audit_capture.entries().split_off(before);
+        let reference = registry_breg::audit::acting_for_reference(
+            &hasher,
+            &fixture.expected.activation_id,
+            party.parse().unwrap(),
+        )
+        .unwrap();
+        let context = call_id.map(|id| json!({
+            "callerKind": "person", "via": "page", "callId": id, "signIn": "citizen",
+            "principalPseudonym": derive_principal_pseudonym(&hasher, &issuer, MEMBER).unwrap(),
+            "actingForRegister": AUDIENCE,
+            "actingForReference": derive_acting_for_reference(&hasher, AUDIENCE, party).unwrap(),
+        }));
+        let basis = if call_id.is_some() {
+            "person-context"
+        } else {
+            "own-token"
+        };
+        for (index, entry) in entries.iter().enumerate() {
+            assert!(
+                assert_json_absent_strings(entry, &forbidden).is_ok(),
+                "raw value in audit"
+            );
+            let record = &entry["record"];
+            assert!(entry["correlation"].is_string());
+            assert_eq!(entry["correlation"], entries[0]["correlation"]);
+            assert!(record["actingForReference"] == reference);
+            assert_eq!(
+                record["basis"], basis,
+                "entry {index} for {} ({call_id:?})",
+                entries[0]["record"]["transition"]
+            );
+            if entry["schema"] == INGESTION {
+                assert!(record["principalReference"] == principal);
+                assert_eq!(record["selectedAccessProfile"], "member");
+            }
+            if index == 0 && entries.len() > 1 {
+                assert_eq!(entry["phase"], "request");
+                assert!(record.get("callContext") == context.as_ref());
+            } else {
+                assert_eq!(entry["phase"], "response");
+                assert!(record.get("callContext").is_none());
+            }
+        }
+        (actual, response, entries)
+    };
+    let assert_refusal = |entries: &[Value]| {
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0]["schema"], REGULAR);
+        assert_eq!(entries[0]["record"]["phase"], "refusal");
+        assert!(entries[0]["record"].get("memberships").is_none());
+    };
+    let assert_run = |entries: &[Value], transition: &str, outcome: &str| {
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0]["schema"], INGESTION);
+        assert_eq!(entries[0]["record"]["transition"], transition);
+        assert_eq!(entries[1]["schema"], INGESTION);
+        if outcome == "disclosure" {
+            assert_eq!(entries[1]["record"]["kind"], "ingestionReceipt");
+            assert_eq!(entries[1]["record"]["phase"], "disclosure");
+        } else {
+            assert_eq!(entries[1]["record"]["kind"], "ingestionRun");
+            assert_eq!(entries[1]["record"]["outcome"], outcome);
+            if outcome == "refused" {
+                assert!(entries[1]["record"].get("memberships").is_none());
+            }
+        }
+    };
+    let runs = format!("{RUNS}?accessProfile=member");
+    let plan = |party: &str, label: &str| {
+        let chunk_items = vec![json!({
+            "operation": "create",
+            "data": {"organization": party, "label": label}
+        })];
+        let canonical_bytes =
+            registry_platform_canonical_json::canonicalize_json(&json!({"items": chunk_items}))
+                .unwrap();
+        let chunk_digest = hex::encode(Sha256::digest(&canonical_bytes));
+        let run_body = json!({
+            "packageRevision": fixture.expected.package_digest,
+            "schemaFingerprint": fixture.expected.schema_fingerprint,
+            "profileId": "member",
+            "operation": "create",
+            "inputDigest": chunk_digest,
+            "inputLength": canonical_bytes.len(),
+            "itemCount": 1,
+            "chunkCount": 1,
+            "chunkAlgorithmVersion": "greedy-canonical-http-batch-v1"
+        });
+        let chunk = json!({
+            "chunkIndex": 0,
+            "digest": chunk_digest,
+            "prefixDigest": chunk_digest,
+            "items": chunk_items
+        });
+
+        (run_body, chunk)
+    };
+    let (run_body, chunk) = plan(&org1, "Ingested Clinic A");
 
     // Non-membership steward profile refuses Registry-Acting-For on ingestion runs with 400.
     let mut steward_run = run_body.clone();
     steward_run["profileId"] = json!("steward");
-    let (s, _, non_mem) = fixture
-        .send(
-            Method::POST,
-            "/v1/records/facilities/ingestion-runs?accessProfile=steward",
-            &steward,
-            &[("registry-acting-for", &org1)],
-            Some(steward_run),
-        )
-        .await;
-    assert_eq!(s, StatusCode::BAD_REQUEST, "{non_mem}");
+    let (s, non_mem, entries) = exchange(
+        &fixture,
+        Method::POST,
+        "/v1/records/facilities/ingestion-runs?accessProfile=steward",
+        &org1,
+        &steward,
+        Some(&steward_run),
+        None,
+    )
+    .await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
     assert_eq!(non_mem["code"], "request.acting-for-not-applicable");
+    assert_refusal(&entries);
 
-    // Membership-bounded member creates an ingestion run bound to org1.
-    let (s, _, created) = fixture
-        .send(
+    let create = async |party: &str, body: &Value, call_id: Option<&str>| {
+        let (s, created, entries) = exchange(
+            &fixture,
             Method::POST,
-            "/v1/records/facilities/ingestion-runs?accessProfile=member",
+            &runs,
+            party,
             &member,
-            &[("registry-acting-for", &org1)],
-            Some(run_body),
+            Some(body),
+            call_id,
         )
         .await;
-    assert_eq!(s, StatusCode::CREATED, "{created}");
-    let run_id = created["run"]["runId"].as_str().unwrap().to_owned();
+        assert_eq!(s, StatusCode::CREATED);
+        assert_run(&entries, "create", "created");
+        created["run"]["runId"].as_str().unwrap().to_owned()
+    };
+    // Membership-bounded member creates an ingestion run bound to org1.
+    let run_id = create(&org1, &run_body, None).await;
+
+    // Even a service stating a current member must be refused before a run
+    // lookup. The table lock makes a lookup observable even if it returns no rows.
+    let service = fixture.service_token("svc-holder", "membership:service");
+    let admin = &fixture.database.admin;
+    admin
+        .batch_execute(
+            "BEGIN; LOCK TABLE registry_internal.registry_ingestion_runs IN ACCESS EXCLUSIVE MODE",
+        )
+        .await
+        .unwrap();
+    let mut unexpected = Vec::new();
+    for profile in ["service-member", "service-direct"] {
+        let mut body = run_body.clone();
+        body["profileId"] = json!(profile);
+        for (step, method, suffix, body) in [
+            ("create", Method::POST, String::new(), Some(body)),
+            ("list", Method::GET, String::new(), None),
+            ("read", Method::GET, format!("/{run_id}"), None),
+            (
+                "submit",
+                Method::POST,
+                format!("/{run_id}/chunks"),
+                Some(chunk.clone()),
+            ),
+        ] {
+            let uri = format!("{RUNS}{suffix}?accessProfile={profile}");
+            let headers = [
+                ("registry-acting-for", org1.as_str()),
+                ("registry-acting-for-actor", MEMBER),
+                ("registry-run-id", "clinic-run"),
+                ("registry-run-step", step),
+                ("registry-run-attempt", "1"),
+            ];
+            let request = fixture.send(method, &uri, &service, &headers, body);
+            let answer = tokio::time::timeout(Duration::from_secs(5), request)
+                .await
+                .map(|(status, _, problem)| (status, problem["code"].clone()));
+            if !matches!(&answer, Ok((StatusCode::BAD_REQUEST, code))
+                if code == "request.acting-for-statement-not-accepted")
+            {
+                unexpected.push((profile, step, answer));
+            }
+        }
+    }
+    admin.batch_execute("ROLLBACK").await.unwrap();
+    let stored = admin
+        .query_one(
+            "SELECT run_id::text, next_chunk_index, last_attempt_outcome,
+                    (SELECT count(*) FROM registry_internal.registry_ingestion_run_chunks),
+                    (SELECT count(*) FROM registry_internal.registry_revision_commit_members)
+               FROM registry_internal.registry_ingestion_runs",
+            &[],
+        )
+        .await
+        .expect("only the member's run exists");
+    assert_eq!(stored.get::<_, String>(0), run_id);
+    assert_eq!(stored.get::<_, i64>(1), 0, "checkpoint unchanged");
+    assert_eq!(stored.get::<_, Option<String>>(2), None, "no attempt");
+    assert_eq!(stored.get::<_, i64>(3), 0, "no chunk receipt");
+    assert_eq!(
+        stored.get::<_, i64>(4),
+        4,
+        "only two parties and two memberships"
+    );
+
+    let member_call = async |method, path: &str, body: Option<&Value>, call_id: Option<&str>| {
+        exchange(&fixture, method, path, &org1, &member, body, call_id).await
+    };
 
     // Listing under org1 shows the run; listing under org2 does NOT.
-    let (s, _, list1) = fixture
-        .send(
-            Method::GET,
-            "/v1/records/facilities/ingestion-runs?accessProfile=member",
-            &member,
-            &[("registry-acting-for", &org1)],
-            None,
-        )
-        .await;
-    assert_eq!(s, StatusCode::OK, "{list1}");
-    assert_eq!(list1["runs"].as_array().unwrap().len(), 1);
-
-    let (s, _, list2) = fixture
-        .send(
-            Method::GET,
-            "/v1/records/facilities/ingestion-runs?accessProfile=member",
-            &member,
-            &[("registry-acting-for", &org2)],
-            None,
-        )
-        .await;
-    assert_eq!(s, StatusCode::OK, "{list2}");
-    assert_eq!(list2["runs"].as_array().unwrap().len(), 0);
+    for (party, count) in [(&org1, 1), (&org2, 0)] {
+        let (s, list, _) = exchange(&fixture, Method::GET, &runs, party, &member, None, None).await;
+        assert_eq!(s, StatusCode::OK);
+        assert_eq!(list["runs"].as_array().unwrap().len(), count);
+    }
 
     // Reading the run under org2 is refused with profile-mismatch (bound context differs).
-    let (s, _, read_wrong) = fixture
-        .send(
-            Method::GET,
-            &format!("/v1/records/facilities/ingestion-runs/{run_id}?accessProfile=member"),
-            &member,
-            &[("registry-acting-for", &org2)],
-            None,
-        )
-        .await;
-    assert_eq!(s, StatusCode::FORBIDDEN, "{read_wrong}");
+    let read = format!("{RUNS}/{run_id}?accessProfile=member");
+    let (s, read_wrong, _) =
+        exchange(&fixture, Method::GET, &read, &org2, &member, None, None).await;
+    assert_eq!(s, StatusCode::FORBIDDEN);
     assert_eq!(read_wrong["code"], "ingestion.profile-mismatch");
 
-    // Submitting chunk 0 under org1 succeeds and writes changeContext.actingFor == org1.
-    let (s, _, chunk_res) = fixture
-        .send(
-            Method::POST,
-            &format!("/v1/records/facilities/ingestion-runs/{run_id}/chunks?accessProfile=member"),
-            &member,
-            &[("registry-acting-for", &org1)],
-            Some(json!({
-                "chunkIndex": 0,
-                "digest": chunk_digest,
-                "prefixDigest": chunk_digest,
-                "items": chunk_items
-            })),
+    // v0.59.0 bound the party without a basis. Match the current reference
+    // before replacing just that binding on an otherwise identical open run.
+    let legacy_id = create(&org1, &run_body, None).await;
+    let mut context = json!({
+        "entityId": "facility", "principal": MEMBER, "selectedAccessProfile": "member",
+        "verifiedPurpose": null, "rowBoundaries": [], "actingFor": org1,
+    });
+    let scope = ["breg-ingestion-context-v2", &fixture.expected.database_id];
+    let legacy = binding_reference(&scope, &context);
+    context["basis"] = json!("own-token");
+    let current = binding_reference(&scope, &context);
+    let changed = admin
+        .execute(
+            "UPDATE registry_internal.registry_ingestion_runs SET bound_context_reference = $1
+             WHERE run_id::text = $2 AND bound_context_reference = $3",
+            &[&legacy, &legacy_id, &current],
         )
-        .await;
-    assert_eq!(s, StatusCode::OK, "{chunk_res}");
+        .await
+        .unwrap();
+    assert_eq!(changed, 1, "expected the exact current party run");
+
+    // The same member still holds org1 and sees only the current run.
+    let (s, list, _) = member_call(Method::GET, &runs, None, None).await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(list["runs"].as_array().unwrap().len(), 1);
+    assert_eq!(list["runs"][0]["runId"], run_id);
+    for (method, suffix, body) in [
+        (Method::GET, "", None),
+        (Method::POST, "/chunks", Some(&chunk)),
+        (Method::POST, "/cancel", None),
+    ] {
+        let path = format!("{RUNS}/{legacy_id}{suffix}?accessProfile=member");
+        let (s, refused, _) = member_call(method, &path, body, None).await;
+        assert_eq!(s, StatusCode::FORBIDDEN, "{path}");
+        assert_eq!(refused["code"], "ingestion.profile-mismatch", "{path}");
+    }
+    let stored = admin
+        .query_one(
+            "SELECT status, next_chunk_index, committed_items, committed_prefix_digest,
+                    last_attempt_outcome
+               FROM registry_internal.registry_ingestion_runs WHERE run_id::text = $1",
+            &[&legacy_id],
+        )
+        .await
+        .unwrap();
+    assert_eq!(stored.get::<_, String>(0), "open");
+    assert_eq!(stored.get::<_, i64>(1), 0);
+    assert_eq!(stored.get::<_, i64>(2), 0);
+    assert_eq!(stored.get::<_, String>(3), hex::encode(Sha256::digest([])));
+    assert_eq!(stored.get::<_, Option<String>>(4), None);
+
+    // Submitting chunk 0 under org1 succeeds and writes changeContext.actingFor == org1.
+    let chunks = format!("{RUNS}/{run_id}/chunks?accessProfile=member");
+    let receipt = format!("{RUNS}/{run_id}/chunks/0/receipt?accessProfile=member");
+    let submit = async |path: &str, chunk: &Value, call_id: Option<&str>| {
+        let (s, response, entries) = member_call(Method::POST, path, Some(chunk), call_id).await;
+        assert_eq!(
+            s,
+            StatusCode::OK,
+            "fresh chunk, signed={}",
+            call_id.is_some()
+        );
+        assert_eq!(entries.len(), 3);
+        assert_eq!(entries[0]["schema"], REGULAR);
+        assert_eq!(entries[1]["schema"], REGULAR);
+        assert_eq!(entries[1]["record"]["outcome"], "committed");
+        let membership = hasher
+            .audit_reference_hash("breg-record-v1", &fixture.expected.activation_id, &mem1_id)
+            .unwrap();
+        assert!(
+            entries[1]["record"]["memberships"]
+                == json!([{
+                    "recordType": "membership", "recordReference": membership, "recordRevision": 1,
+                }])
+        );
+        assert_eq!(entries[2]["schema"], INGESTION);
+        assert_eq!(entries[2]["record"]["outcome"], "committed");
+        assert_eq!(response["receipt"]["replayed"], false);
+        response
+    };
+    let chunk_res = submit(&chunks, &chunk, None).await;
     let fac_id = chunk_res["receipt"]["batch"]["results"][0]["record"]["recordId"]
         .as_str()
         .unwrap()
@@ -2544,16 +3100,68 @@ async fn real_postgres_acting_for_ingestion_runs_bind_party_and_refuse_revoked_a
     assert_eq!(s, StatusCode::OK, "{revs}");
     assert_eq!(revs["items"][0]["changeContext"]["actingFor"], org1);
 
-    // Ingestion run audit entries carry actingForReference.
-    let entries = fixture.audit_capture.entries();
-    assert!(
-        entries.iter().any(|e| {
-            e["record"]["kind"] == "ingestionRun"
-                && e["record"]["outcome"] == "created"
-                && e["record"]["actingForReference"].is_string()
-        }),
-        "ingestion run created audit must carry actingForReference"
-    );
+    // A signed fresh chunk has one context on the batch request alone.
+    // A separate run creates another facility, whose label must be unique.
+    let (signed_body, signed_chunk) = plan(&org1, "Ingested Clinic B");
+    let signed_id = create(&org1, &signed_body, Some("create")).await;
+    let signed_chunks = format!("{RUNS}/{signed_id}/chunks?accessProfile=member");
+    let signed_receipt = format!("{RUNS}/{signed_id}/chunks/0/receipt?accessProfile=member");
+
+    // The same member and party cannot switch basis for a replay or a fresh chunk.
+    // Both fail the run binding before a run attempt opens.
+    for (path, body, call_id) in [
+        (&chunks, &chunk, Some("cross-replay")),
+        (&signed_chunks, &signed_chunk, None),
+    ] {
+        let (s, refused, entries) = member_call(Method::POST, path, Some(body), call_id).await;
+        assert_eq!(s, StatusCode::FORBIDDEN);
+        assert_eq!(refused["code"], "ingestion.profile-mismatch");
+        assert_refusal(&entries);
+    }
+    submit(&signed_chunks, &signed_chunk, Some("submit")).await;
+
+    // Each disclosure carries actingForReference and the run's original basis.
+    for (path, body, receipt_path, replay, recover) in [
+        (&chunks, &chunk, &receipt, None, None),
+        (
+            &signed_chunks,
+            &signed_chunk,
+            &signed_receipt,
+            Some("replay"),
+            Some("recover"),
+        ),
+    ] {
+        let (s, replayed, entries) = member_call(Method::POST, path, Some(body), replay).await;
+        assert_eq!(s, StatusCode::OK);
+        assert_eq!(replayed["receipt"]["replayed"], true);
+        assert_run(&entries, "submitChunk", "disclosure");
+        let (s, recovered, entries) = member_call(Method::GET, receipt_path, None, recover).await;
+        assert_eq!(s, StatusCode::OK);
+        assert!(recovered == replayed["receipt"]);
+        assert_run(&entries, "chunkReceipt", "disclosure");
+    }
+
+    let open_id = create(&org1, &run_body, Some("open")).await;
+    let cancel = format!("{RUNS}/{open_id}/cancel?accessProfile=member");
+    // Receipt recovery and cancellation open an audited attempt before checking the binding.
+    for (method, path, transition, call_id) in [
+        (Method::GET, &receipt, "chunkReceipt", Some("cross-recover")),
+        (Method::POST, &cancel, "cancel", None),
+    ] {
+        let (s, refused, entries) = member_call(method, path, None, call_id).await;
+        assert_eq!(s, StatusCode::FORBIDDEN);
+        assert_eq!(refused["code"], "ingestion.profile-mismatch");
+        assert_run(&entries, transition, "refused");
+    }
+    let (s, _, entries) = member_call(Method::POST, &cancel, None, Some("cancel")).await;
+    assert_eq!(s, StatusCode::OK);
+    assert_run(&entries, "cancel", "cancelled");
+
+    let open_id = create(&org1, &run_body, None).await;
+    let cancel = format!("{RUNS}/{open_id}/cancel?accessProfile=member");
+    let (s, _, entries) = member_call(Method::POST, &cancel, None, None).await;
+    assert_eq!(s, StatusCode::OK);
+    assert_run(&entries, "cancel", "cancelled");
 
     // Revoking org1 membership causes read, list, receipt recovery, and cancel to return 403 acting-for.not-held.
     let (s, _, _) = fixture
@@ -2567,20 +3175,96 @@ async fn real_postgres_acting_for_ingestion_runs_bind_party_and_refuse_revoked_a
         .await;
     assert_eq!(s, StatusCode::OK);
 
-    for (method, path) in [
-        (Method::GET, "/v1/records/facilities/ingestion-runs?accessProfile=member".to_owned()),
-        (Method::GET, format!("/v1/records/facilities/ingestion-runs/{run_id}?accessProfile=member")),
-        (Method::GET, format!("/v1/records/facilities/ingestion-runs/{run_id}/chunks/0/receipt?accessProfile=member")),
-        (Method::POST, format!("/v1/records/facilities/ingestion-runs/{run_id}/cancel?accessProfile=member")),
-    ] {
-        let (s, _, refused) = fixture
-            .send(method.clone(), &path, &member, &[("registry-acting-for", &org1)], None)
-            .await;
-        assert_eq!(s, StatusCode::FORBIDDEN, "{method} {path}: {refused}");
+    for path in [&runs, &read] {
+        let (s, refused, _) = member_call(Method::GET, path, None, None).await;
+        assert_eq!(s, StatusCode::FORBIDDEN);
         assert_eq!(refused["code"], "acting-for.not-held");
+    }
+    // A revoked chunk is refused before a run attempt opens.
+    for call_id in [None, Some("revoked-chunk")] {
+        let (s, refused, entries) = member_call(Method::POST, &chunks, Some(&chunk), call_id).await;
+        assert_eq!(s, StatusCode::FORBIDDEN);
+        assert_eq!(refused["code"], "acting-for.not-held");
+        assert_refusal(&entries);
+    }
+    let cancel = format!("{RUNS}/{run_id}/cancel?accessProfile=member");
+    for (method, path, body, transition, call_id) in [
+        (Method::POST, &runs, Some(&run_body), "create", None),
+        (Method::GET, &receipt, None, "chunkReceipt", None),
+        (Method::POST, &cancel, None, "cancel", None),
+        (Method::GET, &receipt, None, "chunkReceipt", Some("revoked")),
+    ] {
+        let (s, refused, entries) = member_call(method, path, body, call_id).await;
+        assert_eq!(s, StatusCode::FORBIDDEN);
+        assert_eq!(refused["code"], "acting-for.not-held");
+        assert_run(&entries, transition, "refused");
+    }
+
+    // Membership in org2 is still active. A package change blocks its open run.
+    let (mut run_body, chunk) = plan(&org2, "Ingested Clinic C");
+    let open_id = create(&org2, &run_body, None).await;
+    let mut successor = fixture.expected;
+    successor.package_digest = registry_breg::postgres::test_package_digest("acting-for-2");
+    successor.activation_id = registry_breg::postgres::test_activation_id("acting-for-2");
+    assert_eq!(
+        fixture
+            .database
+            .admin
+            .execute(
+                "UPDATE registry_internal.registry_state
+                    SET active_package_digest=$1, active_activation_id=$2::text::uuid WHERE singleton",
+                &[&successor.package_digest, &successor.activation_id],
+            )
+            .await
+            .unwrap(),
+        1
+    );
+    let fixture = ActingForFixture::serve(
+        fixture.database,
+        successor,
+        ActingForFixture::compile(&project),
+        fixture.idp,
+        Some(verifier),
+        Some(MutationFaultPoint::AfterCommitBeforeResponseRelease),
+    );
+    let chunks = format!("{RUNS}/{open_id}/chunks?accessProfile=member");
+    let (s, blocked, entries) = exchange(
+        &fixture,
+        Method::POST,
+        &chunks,
+        &org2,
+        &member,
+        Some(&chunk),
+        None,
+    )
+    .await;
+    assert_eq!(s, StatusCode::CONFLICT);
+    assert_eq!(blocked["code"], "ingestion.run-blocked");
+    assert_run(&entries, "submitChunk", "blocked");
+
+    // Losing the response after commit must retain the basis on the unfinished entry.
+    run_body["packageRevision"] = json!(fixture.expected.package_digest);
+    for call_id in [None, Some("unfinished")] {
+        let (s, lost, entries) = exchange(
+            &fixture,
+            Method::POST,
+            &runs,
+            &org2,
+            &member,
+            Some(&run_body),
+            call_id,
+        )
+        .await;
+        assert_eq!(s, StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(lost["code"], "service.unavailable");
+        assert_run(&entries, "create", "unfinished");
     }
 
     fixture.database.cleanup().await;
+    assert!(
+        unexpected.is_empty(),
+        "unexpected ingestion answers: {unexpected:?}"
+    );
 }
 
 #[tokio::test]
@@ -3374,6 +4058,3020 @@ fn service_member_project() -> Value {
 }
 
 #[tokio::test]
+async fn stated_immediate_action_checks_the_actor_on_target_conditions_and_invoke() {
+    use registry_breg::audit::principal_pseudonym;
+
+    const SERVICE: &str = "svc-holder";
+    const ACTOR: &str = "actor-a";
+    const OTHER: &str = "actor-b";
+    const RUN: &str = "rename-run";
+    let mut project = service_member_project();
+    project["actions"]["rename-facility"] = json!({
+        "execution": {"mode": "immediate"},
+        "inputs": [
+            {"id": "facility", "type": "reference", "target": "facility",
+             "required": true, "classification": "internal"},
+            {"id": "label", "type": "string", "maximumLength": 80,
+             "required": true, "classification": "internal"}
+        ],
+        "commitGuards": {"targets": [{"input": "facility", "revision": "unchanged"}]},
+        "plan": {"type": "fixed", "effects": [{
+            "id": "rename", "target": {"fromInput": "facility"},
+            "operation": "patch", "set": {"label": {"fromInput": "label"}}
+        }]}
+    });
+    let profile = &mut project["accessProfiles"]["service-member"];
+    profile["requesterClients"] = json!(["test-service-client"]);
+    profile["permissions"] = json!({"actions": [{
+        "action": "rename-facility", "operations": ["invoke"], "results": ["rename"],
+        "targets": [{"recordType": "facility",
+                     "rowBoundaries": [{"field": "organization", "membership": "membership"}]}],
+        "actingFor": {"sourceLabel": "directory"}
+    }]});
+    let fixture = ActingForFixture::create_with(project).await;
+    let steward = fixture.token("steward", "records:manage membership:use");
+    let service = fixture.service_token(SERVICE, "membership:service");
+    let party = fixture.create_org(&steward, "Org", "org").await;
+    let (membership, etag) = fixture
+        .create_membership(&steward, &party, ACTOR, true, None, None, "mem-actor")
+        .await;
+    let (other_membership, _) = fixture
+        .create_membership(&steward, &party, OTHER, true, None, None, "mem-other")
+        .await;
+    let (status, _, created) = fixture
+        .send(
+            Method::POST,
+            "/v1/records/facilities?accessProfile=steward",
+            &steward,
+            &[("idempotency-key", "seed")],
+            Some(json!({"data": PartyCreate::data(&party)})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let facility = created["data"]["recordId"].as_str().unwrap();
+    let scope = &fixture.expected.activation_id;
+    let hasher = ActingForFixture::audit_profile().key_hasher();
+    let principal = principal_pseudonym(&hasher, scope, SERVICE, None).unwrap();
+    let member = hasher
+        .audit_reference_hash("breg-record-v1", scope, &membership)
+        .unwrap();
+
+    let exchange = async |actor: &str,
+                          attempt: u32,
+                          invoke: Option<(&str, &str, &Value)>,
+                          expected: StatusCode| {
+        let attempt_header = attempt.to_string();
+        let mut headers = vec![
+            ("registry-acting-for", party.as_str()),
+            ("registry-acting-for-actor", actor),
+            ("registry-run-id", RUN),
+            ("registry-run-step", "rename"),
+            ("registry-run-attempt", attempt_header.as_str()),
+        ];
+        let (path, operation, request) = match invoke {
+            None => (
+                "/v1/actions/rename-facility/target-conditions?accessProfile=service-member",
+                "actions.rename-facility.target-conditions",
+                json!({"input": {"facility": facility}}),
+            ),
+            Some((key, label, conditions)) => {
+                headers.push(("idempotency-key", key));
+                (
+                    "/v1/actions/rename-facility?accessProfile=service-member",
+                    "actions.rename-facility.invoke",
+                    json!({"input": {"facility": facility, "label": label},
+                           "preconditions": conditions["preconditions"]}),
+                )
+            }
+        };
+        let before = fixture.audit_capture.entries().len();
+        let (status, response_headers, body) = fixture
+            .send(Method::POST, path, &service, &headers, Some(request))
+            .await;
+        assert_eq!(status, expected, "{operation}");
+        assert!(!response_headers.contains_key("registry-acting-for-actor"));
+        let entries = fixture.audit_capture.entries().split_off(before);
+        assert_eq!(entries.len(), 2, "{operation}");
+        let first = &entries[0]["record"];
+        assert!(first["phase"] == "attempt");
+        assert!(first["principalReference"] == principal);
+        let last = &entries[1]["record"];
+        for entry in &entries {
+            let private = [
+                SERVICE,
+                "test-service-client",
+                ACTOR,
+                OTHER,
+                RUN,
+                &party,
+                &membership,
+                &other_membership,
+                facility,
+            ];
+            assert!(
+                assert_json_absent_strings(entry, private).is_ok(),
+                "raw value in audit"
+            );
+            let record = &entry["record"];
+            assert!(record["operationId"] == operation);
+            assert!(record["sourceLabel"] == "directory");
+            assert_stated_audit(record, scope, &party, actor, Some((RUN, "rename", attempt)));
+        }
+        if status.is_client_error() {
+            let code = match status {
+                StatusCode::CONFLICT => "idempotency.key-reused",
+                StatusCode::FORBIDDEN => "acting-for.not-held",
+                _ => unreachable!(),
+            };
+            assert!(body["code"] == code);
+            assert!(body.get("results").is_none());
+            assert!(last["phase"] == "refusal");
+            assert!(last["principalReference"] == principal);
+        } else if invoke.is_some() {
+            assert!(body["actingFor"] == party);
+            assert!(body["results"]["rename"]["recordId"] == facility);
+            assert_eq!(body["results"]["rename"]["revision"], 2);
+            assert!(last["phase"] == "terminal");
+            assert!(last["principalReference"] == principal);
+        } else {
+            assert!(body["preconditions"]["facility"]["ifMatch"].is_string());
+            assert!(last["phase"] == "terminal" && last["outcome"] == "returned");
+        }
+        (body, last.clone())
+    };
+
+    let (conditions, _) = exchange(ACTOR, 1, None, StatusCode::OK).await;
+    let rename = Some(("rename-1", "Renamed", &conditions));
+    let (receipt, commit) = exchange(ACTOR, 1, rename, StatusCode::OK).await;
+    assert!(commit["outcome"] == "committed");
+    assert!(
+        commit["memberships"]
+            == json!([{
+                "recordType": "membership", "recordRevision": 1, "recordReference": member
+            }])
+    );
+
+    let (replayed, retry) = exchange(ACTOR, 2, rename, StatusCode::OK).await;
+    assert!(replayed == receipt, "stored Action receipt");
+    assert!(retry["outcome"] == "replayed");
+    exchange(OTHER, 2, rename, StatusCode::CONFLICT).await;
+
+    // Prepare against the committed revision so only the mandate changes before invocation.
+    let (current, _) = exchange(ACTOR, 2, None, StatusCode::OK).await;
+    assert!(conditions["preconditions"] != current["preconditions"]);
+    revoke_stated_membership(&fixture, &membership, &etag).await;
+    exchange(ACTOR, 2, None, StatusCode::FORBIDDEN).await;
+    let fresh = Some(("rename-2", "Refused", &current));
+    exchange(ACTOR, 2, fresh, StatusCode::FORBIDDEN).await;
+    exchange(ACTOR, 3, rename, StatusCode::FORBIDDEN).await;
+    let (status, _, stored) = fixture
+        .send(
+            Method::GET,
+            &format!("/v1/records/facilities/{facility}?accessProfile=steward"),
+            &steward,
+            &[],
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(stored["data"]["revisionId"], "2");
+    assert_eq!(stored["data"]["domainData"]["label"], "Renamed");
+    fixture.database.cleanup().await;
+}
+
+async fn stated_proposal_fixture() -> (ActingForFixture, String, (String, String)) {
+    let mut project = service_member_project();
+    let targets =
+        project["accessProfiles"]["member"]["permissions"]["proposals"][0]["targets"].clone();
+    let profile = &mut project["accessProfiles"]["service-member"];
+    profile["requesterClients"] = json!(["test-service-client"]);
+    profile["permissions"] = json!({
+        "actions": [{
+            "action": "propose-facility", "operations": ["start"], "targets": targets,
+            "actingFor": {"sourceLabel": "directory"}
+        }],
+        "proposals": [{
+            "action": "propose-facility", "party": "owner", "targets": targets,
+            "operations": ["get", "list", "edit", "submit", "cancel"],
+            "readableInputs": ["organization", "label"],
+            "readableAttachments": ["support"],
+            "writableAttachments": ["support"],
+            "actingFor": {"sourceLabel": "clinic-follow-up"}
+        }]
+    });
+    // The steward acts in its own right, without a party role or membership boundary.
+    project["accessProfiles"]["steward"]["permissions"]["proposals"][0]["operations"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!("cancel"));
+    let fixture = ActingForFixture::create_with(project).await;
+    let steward = fixture.token("steward", "records:manage membership:use");
+    let party = fixture.create_org(&steward, "Org", "org").await;
+    let admit = async |actor: &str| {
+        let key = format!("mem-{actor}");
+        fixture
+            .create_membership(&steward, &party, actor, true, None, None, &key)
+            .await
+    };
+    let membership_a = admit("actor-a").await;
+    admit("actor-b").await;
+    (fixture, party, membership_a)
+}
+
+#[tokio::test]
+async fn two_stated_actors_cannot_touch_each_others_proposal() {
+    let (fixture, party, _) = stated_proposal_fixture().await;
+    let service = fixture.service_token("svc-holder", "membership:service");
+    let actors = [
+        ("actor-a", "actor-b", "North Clinic"),
+        ("actor-b", "actor-a", "South Clinic"),
+    ];
+
+    // Keep the trace fixed to compare the entire problem document.
+    let request = async |actor: &str, path: &str, body: Option<Value>, etag: Option<&str>| {
+        let mut headers = vec![
+            ("registry-acting-for", party.as_str()),
+            ("registry-acting-for-actor", actor),
+            (
+                "traceparent",
+                "00-11111111111111111111111111111111-2222222222222222-01",
+            ),
+        ];
+        let key = Uuid::new_v4().to_string();
+        let method = if body.is_some() {
+            headers.push(("idempotency-key", &key));
+            Method::POST
+        } else {
+            Method::GET
+        };
+        if let Some(etag) = etag {
+            headers.push(("if-match", etag));
+        }
+        let uri = format!("{path}?accessProfile=service-member");
+        let response = fixture.send(method, &uri, &service, &headers, body).await;
+        assert!(!response.1.contains_key("registry-acting-for-actor"));
+        response
+    };
+    let read_draft = async |owner: &str, id: &str, label: &str| {
+        let (status, headers, draft) =
+            request(owner, &format!("/v1/proposals/{id}"), None, None).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(draft["id"], id);
+        assert_eq!(draft["state"], "draft");
+        assert_eq!(draft["actingFor"], party);
+        assert_eq!(
+            draft["input"],
+            json!({"organization": party, "label": label})
+        );
+        etag_of(&headers)
+    };
+
+    let mut drafts = Vec::new();
+    for (owner, other, label) in actors {
+        let (status, _, started) = request(
+            owner,
+            "/v1/actions/propose-facility/proposals",
+            Some(json!({"input": {"organization": party, "label": label}})),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED, "Start: {}", started["code"]);
+        let id = started["id"].as_str().unwrap();
+        let etag = read_draft(owner, id, label).await;
+        drafts.push((owner, other, label, id.to_owned(), etag));
+    }
+
+    let missing = Uuid::new_v4();
+    for (owner, other, label, id, etag) in drafts {
+        let (status, _, list) = request(owner, "/v1/proposals", None, None).await;
+        assert_eq!(status, StatusCode::OK);
+        let items = list["items"].as_array().unwrap();
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0]["id"], id);
+
+        for (suffix, body) in [
+            ("", None),
+            (
+                "/edit",
+                Some(json!({"input": {"organization": party, "label": "Edited Clinic"}})),
+            ),
+            ("/submit", Some(json!({}))),
+            ("/cancel", Some(json!({}))),
+        ] {
+            let current = body.as_ref().map(|_| etag.as_str());
+            let hidden = format!("/v1/proposals/{id}{suffix}");
+            let absent = format!("/v1/proposals/{missing}{suffix}");
+            let (status, headers, problem) = request(other, &hidden, body.clone(), current).await;
+            let (missing_status, missing_headers, missing_problem) =
+                request(other, &absent, body, current).await;
+            assert_eq!(status, StatusCode::NOT_FOUND, "{suffix}");
+            assert_eq!(status, missing_status, "{suffix}");
+            assert_eq!(problem["code"], "resource.not-found");
+            let private = [owner, other, &party, &id, label, &etag];
+            assert!(assert_json_absent_strings(&problem, private).is_ok());
+            assert_eq!(problem, missing_problem, "{suffix}");
+            assert!(!headers.contains_key("etag"));
+            for name in ["content-type", "cache-control", "etag"] {
+                assert_eq!(headers.get(name), missing_headers.get(name), "{suffix}");
+            }
+        }
+        assert_eq!(read_draft(owner, &id, label).await, etag);
+    }
+    fixture.database.cleanup().await;
+}
+
+fn assert_stated_audit(
+    record: &Value,
+    scope: &str,
+    party: &str,
+    actor: &str,
+    run: Option<(&str, &str, u32)>,
+) {
+    let hasher = ActingForFixture::audit_profile().key_hasher();
+    let reference =
+        |class: &str, value: &str| hasher.audit_reference_hash(class, scope, value).unwrap();
+    let party_reference =
+        registry_breg::audit::acting_for_reference(&hasher, scope, party.parse().unwrap()).unwrap();
+    assert!(record["basis"] == "service-stated", "statement basis");
+    assert!(record["selectedAccessProfile"] == "service-member");
+    assert!(record["actingForReference"] == party_reference);
+    assert!(record["clientReference"] == reference("breg-client-v1", "test-service-client"));
+    assert!(record["actorReference"] == reference("breg-actor-v1", actor));
+    if let Some((run_id, step, attempt)) = run {
+        assert!(record["runReference"] == reference("breg-run-v1", run_id));
+        assert!(record["runStep"] == step);
+        assert!(record["runAttempt"] == attempt);
+    } else {
+        for field in ["runReference", "runStep", "runAttempt"] {
+            assert!(record.get(field).is_none(), "{field}");
+        }
+    }
+    if record["phase"] == "refusal" || record["outcome"] == "refused" {
+        assert!(record.get("memberships").is_none());
+    }
+}
+
+// The usual echo assertion prints header values on mismatch. Keep failures value-free.
+async fn stated_proposal_request(
+    fixture: &ActingForFixture,
+    service: &str,
+    party: &str,
+    actor: &str,
+    id: Option<&str>,
+    run: Option<(&str, &str, u32)>,
+) -> axum::response::Response {
+    use tower::ServiceExt as _;
+
+    let (mut request, body) = match id {
+        None => (
+            Request::post("/v1/actions/propose-facility/proposals")
+                .header("content-type", "application/json")
+                .header("idempotency-key", "audit-start"),
+            Body::from(json!({"input": {"organization": party, "label": "Clinic"}}).to_string()),
+        ),
+        Some(id) => (Request::get(format!("/v1/proposals/{id}")), Body::empty()),
+    };
+    request = request
+        .header("authorization", format!("Bearer {service}"))
+        .header("registry-acting-for", party)
+        .header("registry-acting-for-actor", actor);
+    if let Some((run_id, step, attempt)) = run {
+        request = request
+            .header("registry-run-id", run_id)
+            .header("registry-run-step", step)
+            .header("registry-run-attempt", attempt.to_string());
+    }
+    fixture
+        .app
+        .clone()
+        .oneshot(request.body(body).unwrap())
+        .await
+        .unwrap()
+}
+
+fn proposal_actor_reference(fixture: &ActingForFixture, principal: &str) -> String {
+    use registry_breg::idempotency::EMBEDDED_CALLER_ISSUER;
+
+    ActingForFixture::audit_profile()
+        .key_hasher()
+        .audit_reference_hash(
+            "breg-proposal-actor-v1",
+            &fixture.expected.database_id,
+            &json!({"issuer": EMBEDDED_CALLER_ISSUER, "principal": principal}).to_string(),
+        )
+        .unwrap()
+}
+
+#[tokio::test]
+async fn stated_actor_never_changes_the_principal_for_ownership_claims_or_attachments() {
+    use tower::ServiceExt as _;
+
+    const SERVICE: &str = "svc-holder";
+    const NOTE: &str = "supporting note";
+    let (fixture, party, _) = stated_proposal_fixture().await;
+    let service = fixture.service_token(SERVICE, "membership:service");
+    let other_service = fixture.service_token("svc-other", "membership:service");
+    let started = stated_proposal_request(&fixture, &service, &party, "actor-a", None, None).await;
+    assert_eq!(started.status(), StatusCode::CREATED);
+    let etag = etag_of(started.headers());
+    let draft = stated_record_body(started, &party).await;
+    let id = Uuid::parse_str(draft["id"].as_str().unwrap()).unwrap();
+    let path = format!("/v1/proposals/{id}/attachments/support?accessProfile=service-member");
+    let request = |token: &str, actor: &str| {
+        Request::builder()
+            .header("authorization", format!("Bearer {token}"))
+            .header("registry-acting-for", &party)
+            .header("registry-acting-for-actor", actor)
+    };
+    let upload = request(&service, "actor-a")
+        .method(Method::PATCH)
+        .uri(&path)
+        .header("content-type", "text/plain")
+        .header("if-match", etag)
+        .header("idempotency-key", "upload-support")
+        .body(Body::from(NOTE))
+        .unwrap();
+    let uploaded = fixture.app.clone().oneshot(upload).await.unwrap();
+    assert_eq!(uploaded.status(), StatusCode::OK);
+
+    // The slot records the uploader. The Proposal owns access to the bytes.
+    let row = fixture
+        .database
+        .admin
+        .query_one(
+            "SELECT uploaded_by FROM registry_internal.registry_proposal_attachments
+             WHERE proposal_id = $1 AND submission_version = 1 AND slot_id = 'support'",
+            &[&id],
+        )
+        .await
+        .unwrap();
+    assert!(row.get::<_, &str>(0) == proposal_actor_reference(&fixture, SERVICE));
+
+    let download = async |token: &str, actor: &str| {
+        let get = request(token, actor)
+            .uri(format!("{path}&submissionVersion=1"))
+            .body(Body::empty())
+            .unwrap();
+        fixture.app.clone().oneshot(get).await.unwrap()
+    };
+    // Both actors hold a mandate for this party. Vary one part of the owner at a time.
+    for (token, actor) in [(&service, "actor-b"), (&other_service, "actor-a")] {
+        let hidden = download(token, actor).await;
+        assert_eq!(hidden.status(), StatusCode::NOT_FOUND);
+        let problem = stated_record_body(hidden, &party).await;
+        assert!(problem["code"] == "resource.not-found");
+    }
+    let original = download(&service, "actor-a").await;
+    assert_eq!(original.status(), StatusCode::OK);
+    let bytes = to_bytes(original.into_body(), NOTE.len()).await.unwrap();
+    assert!(bytes.as_ref() == NOTE.as_bytes());
+    fixture.database.cleanup().await;
+}
+
+#[tokio::test]
+async fn audit_records_actor_reference_basis_label_and_run() {
+    use registry_breg::audit::principal_pseudonym;
+
+    const SERVICE: &str = "svc-holder";
+    let (fixture, party, (membership, _)) = stated_proposal_fixture().await;
+    let service = fixture.service_token(SERVICE, "membership:service");
+    let hasher = ActingForFixture::audit_profile().key_hasher();
+    let scope = &fixture.expected.activation_id;
+    let principal = principal_pseudonym(&hasher, scope, SERVICE, None).unwrap();
+    // Proposal reads use the database-scoped actor. Start commits use the Action revision.
+    let reader = proposal_actor_reference(&fixture, SERVICE);
+    let member = hasher
+        .audit_reference_hash("breg-record-v1", scope, &membership)
+        .unwrap();
+
+    let exchange = async |actor: &str,
+                          id: Option<&str>,
+                          run: Option<(&str, &str, u32)>,
+                          status: StatusCode| {
+        let label = match id {
+            None => "directory",
+            Some(_) => "clinic-follow-up",
+        };
+        let before = fixture.audit_capture.entries().len();
+        let response = stated_proposal_request(&fixture, &service, &party, actor, id, run).await;
+        assert_eq!(response.status(), status);
+        let bytes = to_bytes(response.into_body(), 1024 * 1024).await.unwrap();
+        let body: Value = serde_json::from_slice(&bytes).unwrap();
+        let entries = fixture.audit_capture.entries().split_off(before);
+        if matches!(status, StatusCode::FORBIDDEN | StatusCode::NOT_FOUND) {
+            assert_eq!(entries.len(), 1);
+            let record = &entries[0]["record"];
+            assert!(record["phase"] == "refusal");
+            if status == StatusCode::NOT_FOUND {
+                assert!(body["code"] == "resource.not-found");
+                assert!(record.get("actionId").is_none());
+                assert!(assert_json_absent_strings(&entries[0], [id.unwrap()]).is_ok());
+            } else {
+                assert!(body["code"] == "acting-for.not-held");
+            }
+        } else {
+            assert_eq!(entries.len(), 2);
+            assert!(entries[0]["record"]["phase"] == "attempt");
+            let terminal = &entries[1]["record"];
+            assert!(terminal["phase"] == "terminal");
+            if id.is_some() {
+                assert!(terminal["outcome"] == "returned");
+                assert!(terminal["principalReference"] == reader);
+            } else {
+                let revision = body["actionRevision"].as_str().unwrap();
+                let writer = principal_pseudonym(&hasher, revision, SERVICE, None).unwrap();
+                assert!(terminal["outcome"] == "committed");
+                assert!(terminal["principalReference"] == writer);
+                assert!(
+                    terminal["memberships"]
+                        == json!([{
+                            "recordType": "membership", "recordRevision": 1, "recordReference": member,
+                        }])
+                );
+            }
+        }
+        assert!(entries[0]["record"]["principalReference"] == principal);
+        for entry in &entries {
+            let private = [
+                "actor-a",
+                "actor-b",
+                "actor-c",
+                "clinic-run",
+                "other-run",
+                &party,
+                &membership,
+            ];
+            assert!(
+                assert_json_absent_strings(entry, private).is_ok(),
+                "raw value in audit"
+            );
+            let record = &entry["record"];
+            assert_stated_audit(record, scope, &party, actor, run);
+            assert!(record["sourceLabel"] == label, "grant label");
+        }
+        body
+    };
+
+    let started = exchange(
+        "actor-a",
+        None,
+        Some(("clinic-run", "file", 1)),
+        StatusCode::CREATED,
+    )
+    .await;
+    let id = Some(started["id"].as_str().unwrap());
+    let observe = Some(("clinic-run", "observe", 2));
+    exchange("actor-a", id, observe, StatusCode::OK).await;
+    exchange("actor-a", id, None, StatusCode::OK).await;
+    // Both actors hold a mandate for the party, but only actor-a owns this Proposal.
+    exchange("actor-b", id, observe, StatusCode::NOT_FOUND).await;
+    // Vary the actor alone, then the run alone. This actor never held a mandate.
+    exchange("actor-c", id, observe, StatusCode::FORBIDDEN).await;
+    exchange(
+        "actor-c",
+        id,
+        Some(("other-run", "observe", 2)),
+        StatusCode::FORBIDDEN,
+    )
+    .await;
+    fixture.database.cleanup().await;
+}
+
+async fn assert_stated_proposal_refusal(
+    held: usize,
+    labels: [&str; 2],
+    expected_label: Option<&str>,
+) {
+    use registry_breg::audit::principal_pseudonym;
+    use registry_breg::problem::ProblemCode;
+
+    let mut project = service_member_project();
+    let targets =
+        project["accessProfiles"]["member"]["permissions"]["proposals"][0]["targets"].clone();
+    let grant = |action: &str, label: &str| {
+        json!({
+            "action": action, "party": "owner", "targets": targets,
+            "operations": ["get"], "actingFor": {"sourceLabel": label}
+        })
+    };
+    let profile = &mut project["accessProfiles"]["service-member"];
+    profile["requesterClients"] = json!(["test-service-client"]);
+    profile["permissions"] = json!({"proposals": [
+        grant("propose-facility", labels[0]),
+        grant("propose-move", labels[1])
+    ]});
+    if held > 0 {
+        // Actions are probed in order: propose-facility, then propose-move.
+        // Give the other profile the empty source first or the held source last.
+        // In both cases the first held profile must be service-member.
+        let (index, source) = match held {
+            1 => (0, "task-gated-membership"),
+            2 => (1, "membership"),
+            _ => panic!("only two grants"),
+        };
+        let mut other = profile.clone();
+        let mut grant = profile["permissions"]["proposals"]
+            .as_array_mut()
+            .unwrap()
+            .remove(index);
+        for target in grant["targets"].as_array_mut().unwrap() {
+            target["rowBoundaries"][0]["membership"] = json!(source);
+        }
+        other["permissions"]["proposals"] = json!([grant]);
+        project["accessProfiles"]["other-service"] = other;
+        project["recordTypes"][source]["membership"]["profiles"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!("other-service"));
+    }
+    let fixture = ActingForFixture::create_with(project).await;
+    let steward = fixture.token("steward", "records:manage membership:use");
+    let party = fixture.create_org(&steward, "Org", "org").await;
+    let service = fixture.service_token("svc-holder", "membership:service");
+    let id = Uuid::new_v4().to_string();
+    let run = ("clinic-run", "observe", 2);
+
+    let membership = if held == 0 {
+        // Neither grant admits the actor. Even a lookup that discarded its result
+        // would block on this lock and fail the request.
+        fixture
+            .database
+            .admin
+            .batch_execute(
+                "BEGIN; LOCK TABLE registry_internal.registry_proposal_state IN ACCESS EXCLUSIVE MODE",
+            )
+            .await
+            .unwrap();
+        None
+    } else {
+        let (membership, _) = fixture
+            .create_membership(&steward, &party, "actor-c", true, None, None, "mem-c")
+            .await;
+        Some(membership)
+    };
+    let read =
+        || stated_proposal_request(&fixture, &service, &party, "actor-c", Some(&id), Some(run));
+    let before = fixture.audit_capture.entries().len();
+    let response = read().await;
+    let entries = fixture.audit_capture.entries().split_off(before);
+    let (status, code, name) = if held == 0 {
+        fixture
+            .database
+            .admin
+            .batch_execute("ROLLBACK")
+            .await
+            .unwrap();
+        (
+            StatusCode::FORBIDDEN,
+            ProblemCode::ActingForNotHeld,
+            "acting-for.not-held",
+        )
+    } else {
+        // Capture drains detached writes too. A failed append proves the
+        // refusal must complete before the concealed answer can be released.
+        fixture
+            .audit_capture
+            .fail_on(registry_breg::audit::AUDIT_SCHEMA, "refusal");
+        let failed = read().await;
+        assert_eq!(failed.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(fixture.audit_capture.matched_refusal_count(), 1);
+        let bytes = to_bytes(failed.into_body(), 1024 * 1024).await.unwrap();
+        let problem: Value = serde_json::from_slice(&bytes).unwrap();
+        assert!(problem["code"] == "source.unavailable");
+        (
+            StatusCode::NOT_FOUND,
+            ProblemCode::ResourceNotFound,
+            "resource.not-found",
+        )
+    };
+    fixture.database.cleanup().await;
+
+    assert_eq!(response.status(), status);
+    for name in ["etag", "registry-acting-for", "registry-acting-for-actor"] {
+        assert!(!response.headers().contains_key(name));
+    }
+    assert_eq!(entries.len(), 1);
+    let record = &entries[0]["record"];
+    let bytes = to_bytes(response.into_body(), 1024 * 1024).await.unwrap();
+    let problem: Value = serde_json::from_slice(&bytes).unwrap();
+    assert!(
+        problem
+            == json!({
+                "type": code.type_uri(), "title": code.title(), "status": status.as_u16(),
+                "detail": code.description(), "code": name, "traceId": record["traceId"]
+            }),
+        "unchanged refusal disclosure"
+    );
+
+    assert!(record["phase"] == "refusal");
+    assert!(record["operationId"] == "proposals.get");
+    assert!(record.get("actionId").is_none());
+    let scope = &fixture.expected.activation_id;
+    let hasher = ActingForFixture::audit_profile().key_hasher();
+    let principal = principal_pseudonym(&hasher, scope, "svc-holder", None).unwrap();
+    assert!(record["principalReference"] == principal);
+    assert_stated_audit(record, scope, &party, "actor-c", Some(run));
+    let private = [
+        &id,
+        &party,
+        &service,
+        "svc-holder",
+        "test-service-client",
+        "actor-c",
+        run.0,
+    ];
+    let forbidden = private.into_iter().chain(membership.as_deref()).chain(
+        labels
+            .into_iter()
+            .filter(|label| Some(*label) != expected_label),
+    );
+    assert!(assert_json_absent_strings(&entries[0], forbidden).is_ok());
+    match expected_label {
+        Some(label) => assert!(record["sourceLabel"] == label, "shared grant label"),
+        None => assert!(record.get("sourceLabel").is_none()),
+    }
+}
+
+#[tokio::test]
+async fn a_refusal_before_lookup_records_the_shared_source_label() {
+    assert_stated_proposal_refusal(0, ["clinic-follow-up"; 2], Some("clinic-follow-up")).await;
+}
+
+#[tokio::test]
+async fn a_refusal_before_lookup_with_two_labels_records_none() {
+    assert_stated_proposal_refusal(0, ["clinic-follow-up", "move-follow-up"], None).await;
+}
+
+#[tokio::test]
+async fn a_missing_proposal_records_only_the_held_grant() {
+    assert_stated_proposal_refusal(
+        1,
+        ["clinic-follow-up", "move-follow-up"],
+        Some("move-follow-up"),
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn a_missing_proposal_records_the_shared_held_label() {
+    assert_stated_proposal_refusal(2, ["clinic-follow-up"; 2], Some("clinic-follow-up")).await;
+}
+
+#[tokio::test]
+async fn a_missing_proposal_with_two_held_labels_records_none() {
+    assert_stated_proposal_refusal(2, ["clinic-follow-up", "move-follow-up"], None).await;
+}
+
+#[tokio::test]
+async fn a_second_attempt_with_other_run_headers_replays_the_stored_answer() {
+    let (fixture, party, (membership, _)) = stated_proposal_fixture().await;
+    let service = fixture.service_token("svc-holder", "membership:service");
+    let start = async |run: (&str, &str, u32)| {
+        let response =
+            stated_proposal_request(&fixture, &service, &party, "actor-a", None, Some(run)).await;
+        assert_eq!(response.status(), StatusCode::CREATED);
+        let etag = etag_of(response.headers());
+        let bytes = to_bytes(response.into_body(), 1024 * 1024).await.unwrap();
+        (etag, bytes)
+    };
+
+    let before = fixture.audit_capture.entries().len();
+    let started = start(("clinic-run", "file", 1)).await;
+    let draft: Value = serde_json::from_slice(&started.1).unwrap();
+    let id = draft["id"].as_str().unwrap();
+    let after_start = fixture.audit_capture.entries().len();
+    let retry = ("other-run", "retry", 2);
+    let replay = start(retry).await;
+    assert!(replay == started, "stored Start ETag and body");
+    let operation = "proposals.propose-facility.start";
+    assert_eq!(fixture.committed(operation).len(), 1);
+
+    let mut entries = fixture.audit_capture.entries();
+    let terminal = &entries[after_start..].last().expect("replay audit")["record"];
+    assert_stated_audit(
+        terminal,
+        &fixture.expected.activation_id,
+        &party,
+        "actor-a",
+        Some(retry),
+    );
+    assert!(terminal["sourceLabel"] == "directory", "Start grant label");
+    let private = [
+        party.as_str(),
+        &membership,
+        &service,
+        "actor-a",
+        "svc-holder",
+        "test-service-client",
+        "clinic-run",
+        "other-run",
+        "audit-start",
+        "Clinic",
+    ];
+    for (offset, entry) in entries[before..].iter().enumerate() {
+        for (index, value) in private.iter().enumerate() {
+            assert!(
+                assert_json_absent_strings(entry, [value]).is_ok(),
+                "raw value in audit entry {}, private index {index}",
+                offset + 1
+            );
+        }
+    }
+
+    // Only the two terminal Start references may name the authorized Proposal.
+    let revision = draft["revision"].as_u64().unwrap();
+    let reference = format!("proposal:{id}:{revision}");
+    for (range, outcome) in [
+        (before..after_start, "committed"),
+        (after_start..entries.len(), "replayed"),
+    ] {
+        let terminal = &mut entries[range].last_mut().expect("Start audit")["record"];
+        assert!(terminal["phase"] == "terminal");
+        assert!(terminal["operationId"] == operation);
+        assert!(terminal["outcome"] == outcome);
+        assert!(
+            terminal["applicationReference"].take() == reference,
+            "{outcome} Start application reference"
+        );
+    }
+    for (offset, entry) in entries[before..].iter().enumerate() {
+        assert!(
+            assert_json_absent_strings(entry, [id]).is_ok(),
+            "raw Proposal id in audit entry {}",
+            offset + 1
+        );
+    }
+    fixture.database.cleanup().await;
+}
+
+async fn assert_refused_start_replay(
+    fixture: &ActingForFixture,
+    party: &str,
+    started: axum::response::Response,
+    refused: axum::response::Response,
+    code: &str,
+) {
+    let etag = etag_of(started.headers());
+    let bytes = to_bytes(started.into_body(), 1024 * 1024).await.unwrap();
+    let draft: Value = serde_json::from_slice(&bytes).unwrap();
+    let id = draft["id"].as_str().unwrap();
+
+    for header in [
+        "etag",
+        "location",
+        "registry-acting-for",
+        "registry-acting-for-actor",
+    ] {
+        assert!(!refused.headers().contains_key(header));
+    }
+    let bytes = to_bytes(refused.into_body(), 1024 * 1024).await.unwrap();
+    let problem: Value = serde_json::from_slice(&bytes).unwrap();
+    assert!(problem["code"] == code);
+    let private = [
+        id,
+        &etag,
+        party,
+        "Clinic",
+        "actor-a",
+        "actor-b",
+        "audit-start",
+    ];
+    assert!(assert_json_absent_strings(&problem, private).is_ok());
+
+    // query_one requires the original draft to be the only Proposal.
+    let row = fixture
+        .database
+        .admin
+        .query_one(
+            "SELECT proposal_id::text, state, workflow_revision
+             FROM registry_internal.registry_proposal_state",
+            &[],
+        )
+        .await
+        .unwrap();
+    assert!(row.get::<_, &str>(0) == id);
+    assert!(row.get::<_, &str>(1) == "draft");
+    assert!(row.get::<_, i64>(2) == draft["revision"].as_i64().unwrap());
+    assert_eq!(
+        fixture.committed("proposals.propose-facility.start").len(),
+        1
+    );
+}
+
+async fn revoke_stated_membership(fixture: &ActingForFixture, membership: &str, etag: &str) {
+    let steward = fixture.token("steward", "records:manage membership:use");
+    let (status, _, _) = fixture
+        .send(
+            Method::PATCH,
+            &format!("/v1/records/memberships/{membership}?accessProfile=steward"),
+            &steward,
+            &[("idempotency-key", "revoke-a"), ("if-match", etag)],
+            Some(json!([{"op": "replace", "path": "/data/active", "value": false}])),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn replay_with_another_actor_is_refused() {
+    let (fixture, party, _) = stated_proposal_fixture().await;
+    let service = fixture.service_token("svc-holder", "membership:service");
+    let start = async |actor: &str| {
+        stated_proposal_request(&fixture, &service, &party, actor, None, None).await
+    };
+    let started = start("actor-a").await;
+    assert_eq!(started.status(), StatusCode::CREATED);
+
+    // Both actors hold a current mandate for the same party.
+    let refused = start("actor-b").await;
+    assert_eq!(refused.status(), StatusCode::CONFLICT);
+    assert_refused_start_replay(&fixture, &party, started, refused, "idempotency.key-reused").await;
+    fixture.database.cleanup().await;
+}
+
+#[tokio::test]
+async fn replay_after_revocation_is_refused() {
+    let (fixture, party, (membership, etag)) = stated_proposal_fixture().await;
+    let service = fixture.service_token("svc-holder", "membership:service");
+    let start = || stated_proposal_request(&fixture, &service, &party, "actor-a", None, None);
+    let started = start().await;
+    assert_eq!(started.status(), StatusCode::CREATED);
+
+    revoke_stated_membership(&fixture, &membership, &etag).await;
+    let refused = start().await;
+    assert_eq!(refused.status(), StatusCode::FORBIDDEN);
+    assert_refused_start_replay(&fixture, &party, started, refused, "acting-for.not-held").await;
+    fixture.database.cleanup().await;
+}
+
+#[tokio::test]
+async fn proposal_read_under_a_statement_answers_not_held_after_revocation() {
+    let (fixture, party, (membership, etag)) = stated_proposal_fixture().await;
+    let service = fixture.service_token("svc-holder", "membership:service");
+    let start = async |actor: &str, run: &str, step: &str, attempt: &str| {
+        fixture
+            .send(
+                Method::POST,
+                "/v1/actions/propose-facility/proposals?accessProfile=service-member",
+                &service,
+                &[
+                    ("registry-acting-for", &party),
+                    ("registry-acting-for-actor", actor),
+                    ("registry-run-id", run),
+                    ("registry-run-step", step),
+                    ("registry-run-attempt", attempt),
+                    ("idempotency-key", "start-clinic"),
+                ],
+                Some(json!({"input": {"organization": party, "label": "North Clinic"}})),
+            )
+            .await
+    };
+    let read = async |id: &str| {
+        fixture
+            .send(
+                Method::GET,
+                &format!("/v1/proposals/{id}?accessProfile=service-member"),
+                &service,
+                &[
+                    ("registry-acting-for", &party),
+                    ("registry-acting-for-actor", "actor-a"),
+                    ("registry-run-id", "clinic-run"),
+                    ("registry-run-step", "observe"),
+                    ("registry-run-attempt", "2"),
+                    (
+                        "traceparent",
+                        "00-11111111111111111111111111111111-2222222222222222-01",
+                    ),
+                ],
+                None,
+            )
+            .await
+    };
+
+    let (status, headers, started) = start("actor-a", "clinic-run", "file", "1").await;
+    assert_eq!(status, StatusCode::CREATED, "Start: {}", started["code"]);
+    let id = started["id"].as_str().unwrap();
+    let (status, _, draft) = read(id).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(draft["id"], id);
+
+    // Both actors hold the party. The binding includes the actor and excludes run metadata.
+    let (status, _, conflict) = start("actor-b", "clinic-run", "file", "1").await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(conflict["code"], "idempotency.key-reused");
+    assert!(assert_json_absent_strings(&conflict, [id, "North Clinic"]).is_ok());
+    let (status, replay_headers, replay) = start("actor-a", "other-run", "retry", "3").await;
+    assert_eq!(status, StatusCode::CREATED);
+    assert_eq!(replay, started);
+    assert_eq!(etag_of(&replay_headers), etag_of(&headers));
+
+    // Leave B's mandate active while revoking A's only mandate.
+    revoke_stated_membership(&fixture, &membership, &etag).await;
+
+    let assert_not_held = |before: usize, response, step: &str, attempt: u32| {
+        let (status, headers, problem): (StatusCode, axum::http::HeaderMap, Value) = response;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        assert_eq!(problem["code"], "acting-for.not-held");
+        assert!(!headers.contains_key("etag"));
+        assert!(!headers.contains_key("registry-acting-for-actor"));
+        let private = [
+            id,
+            "North Clinic",
+            &party,
+            "actor-a",
+            "clinic-run",
+            "start-clinic",
+        ];
+        assert!(assert_json_absent_strings(&problem, private).is_ok());
+        let entries = fixture.audit_capture.entries();
+        let record = &entries[before..].last().expect("refusal audit")["record"];
+        assert!(record["phase"] == "refusal" || record["outcome"] == "refused");
+        assert_stated_audit(
+            record,
+            &fixture.expected.activation_id,
+            &party,
+            "actor-a",
+            Some(("clinic-run", step, attempt)),
+        );
+        assert!(assert_json_absent_strings(record, private).is_ok());
+        problem
+    };
+    let refused_read = async |target: &str| {
+        let before = fixture.audit_capture.entries().len();
+        assert_not_held(before, read(target).await, "observe", 2)
+    };
+    let existing = refused_read(id).await;
+    let missing = refused_read(&Uuid::new_v4().to_string()).await;
+    assert_eq!(existing, missing);
+
+    let before = fixture.audit_capture.entries().len();
+    let retry = start("actor-a", "clinic-run", "file", "1").await;
+    assert_not_held(before, retry, "file", 1);
+    assert_eq!(
+        fixture.committed("proposals.propose-facility.start").len(),
+        1
+    );
+    fixture.database.cleanup().await;
+}
+
+#[tokio::test]
+async fn steward_cancels_a_party_draft_after_revocation_blocks_stated_submit() {
+    let (fixture, party, (membership, membership_etag)) = stated_proposal_fixture().await;
+    let service = fixture.service_token("svc-holder", "membership:service");
+    let steward = fixture.token("steward", "records:manage membership:use");
+    let start = stated_proposal_request(&fixture, &service, &party, "actor-a", None, None).await;
+    assert_eq!(start.status(), StatusCode::CREATED);
+    let start_etag = etag_of(start.headers());
+    let bytes = to_bytes(start.into_body(), 1024 * 1024).await.unwrap();
+    let started: Value = serde_json::from_slice(&bytes).unwrap();
+    let id = started["id"].as_str().unwrap();
+
+    let (status, _, _) = fixture
+        .send(
+            Method::PATCH,
+            &format!("/v1/records/memberships/{membership}?accessProfile=steward"),
+            &steward,
+            &[
+                ("idempotency-key", "revoke-a"),
+                ("if-match", &membership_etag),
+            ],
+            Some(json!([{"op": "replace", "path": "/data/active", "value": false}])),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _, problem) = fixture
+        .send(
+            Method::POST,
+            &format!("/v1/proposals/{id}/submit?accessProfile=service-member"),
+            &service,
+            &[
+                ("registry-acting-for", &party),
+                ("registry-acting-for-actor", "actor-a"),
+                ("idempotency-key", "submit"),
+                ("if-match", &start_etag),
+            ],
+            Some(json!({})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert!(problem["code"] == "acting-for.not-held");
+
+    let read_as_steward = async |state: &str| {
+        let (status, headers, proposal) = fixture
+            .send(
+                Method::GET,
+                &format!("/v1/proposals/{id}?accessProfile=steward"),
+                &steward,
+                &[],
+                None,
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(proposal["id"] == id);
+        assert!(proposal["actingFor"] == party);
+        assert!(proposal["state"] == state);
+        etag_of(&headers)
+    };
+    let etag = read_as_steward("draft").await;
+    let (status, _, _) = fixture
+        .send(
+            Method::POST,
+            &format!("/v1/proposals/{id}/cancel?accessProfile=steward"),
+            &steward,
+            &[("idempotency-key", "staff-cancel"), ("if-match", &etag)],
+            Some(json!({})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    read_as_steward("cancelled").await;
+    fixture.database.cleanup().await;
+}
+
+fn stated_record_project() -> Value {
+    let mut project = service_member_project();
+    // Keep the bounded organization read needed to write a facility reference.
+    let mut records = project["accessProfiles"]["member"]["permissions"]["records"].clone();
+    for grant in records.as_array_mut().unwrap() {
+        let label = if grant["recordType"] == "facility" {
+            "directory"
+        } else {
+            "organization-lookup"
+        };
+        grant["actingFor"] = json!({"sourceLabel": label});
+    }
+    let profile = &mut project["accessProfiles"]["service-member"];
+    profile["requesterClients"] = json!(["test-service-client"]);
+    profile["permissions"]["records"] = records;
+    project
+}
+
+fn relationship_project() -> Value {
+    let mut project = super::membership_fixture::source("facility");
+    project["package"] = json!({"sourceRevision": "membership-path"});
+    project["recordTypes"]["organization"]["readPaths"] = json!([{
+        "id": "sites", "route": "sites", "through": "assignment", "to": "facility"
+    }]);
+    project["recordTypes"]["assignment"] = json!({
+        "primaryDataset": "test-dataset", "route": "assignments", "mutationMode": "mutable",
+        "fields": [
+            {"id": "organization", "type": "reference", "target": "organization", "classification": "internal"},
+            {"id": "facility", "type": "reference", "target": "facility", "classification": "internal"}
+        ]
+    });
+    let steward = &mut project["accessProfiles"]["steward"];
+    steward["principalClaim"] = json!("sub");
+    steward["permissions"]["records"].as_array_mut().unwrap().push(json!({
+        "recordType": "assignment", "operations": ["create", "get"], "rowBoundaries": "unrestricted",
+        "readableFields": ["organization", "facility"], "writableFields": ["organization", "facility"]
+    }));
+
+    // Neither reader can list organizations or read facilities directly.
+    let mut root = json!({
+        "recordType": "organization", "operations": ["get"], "readableFields": ["name"],
+        "rowBoundaries": [{"field": "id", "membership": "membership"}],
+        "readPaths": [{"path": "sites", "readableFields": ["label"]}]
+    });
+    project["accessProfiles"]["member"] = json!({
+        "principalClaim": "sub", "actorKind": "human", "requiredScopes": ["membership:use"],
+        "permissions": {"records": [root]}
+    });
+    root["actingFor"] = json!({"sourceLabel": "directory"});
+    project["accessProfiles"]["service-member"] = json!({
+        "principalClaim": "sub", "actorKind": "service", "requiredScopes": ["membership:use"],
+        "requesterClients": ["test-service-client"], "permissions": {"records": [root]}
+    });
+    project["recordTypes"]["membership"]["membership"]["profiles"] =
+        json!(["member", "service-member"]);
+    project
+}
+
+#[tokio::test]
+async fn relationship_list_checks_the_root_mandate_under_each_party_basis() {
+    const ACTOR: &str = "member-path";
+    let (signer, verifier) = party_call_keys();
+    let fixture =
+        ActingForFixture::create_with_verifier(relationship_project(), Some(verifier)).await;
+    let steward = fixture.token("steward", "records:manage membership:use");
+    let member = fixture.token(ACTOR, "membership:use");
+    let service = fixture.service_token("directory-service", "membership:use");
+    let seed = async |label: &str| {
+        let org = fixture
+            .create_org(&steward, label, &format!("org-{label}"))
+            .await;
+        let membership = fixture
+            .create_membership(
+                &steward,
+                &org,
+                ACTOR,
+                true,
+                None,
+                None,
+                &format!("member-{label}"),
+            )
+            .await;
+        let (site, _) = super::create(
+            &fixture.app,
+            "facilities",
+            json!({"organization": org, "label": label}),
+            &format!("site-{label}"),
+            &steward,
+        )
+        .await;
+        super::create(
+            &fixture.app,
+            "assignments",
+            json!({"organization": org, "facility": site}),
+            &format!("link-{label}"),
+            &steward,
+        )
+        .await;
+        (org, site, membership)
+    };
+    let (party, site, (membership, etag)) = seed("north").await;
+    let (other, other_site, _) = seed("south").await;
+    let input = party_call("list-sites", &fixture.idp.issuer(), ACTOR, &party);
+    let signed = signer.sign(&input, &member, 60).await.unwrap();
+    let acting_for = ("registry-acting-for", party.as_str());
+    let cases = [
+        ("own-token", "member", &member, vec![acting_for]),
+        (
+            "person-context",
+            "member",
+            &member,
+            vec![acting_for, (TXN_TOKEN_HEADER, signed.as_str())],
+        ),
+        (
+            "service-stated",
+            "service-member",
+            &service,
+            vec![acting_for, ("registry-acting-for-actor", ACTOR)],
+        ),
+    ];
+    let list = async |root: &str, profile: &str, token: &str, headers: &[(&str, &str)]| {
+        let uri = format!("/v1/records/organizations/{root}/sites?accessProfile={profile}");
+        let (status, _, body) = fixture.send(Method::GET, &uri, token, headers, None).await;
+        (status, body)
+    };
+    let projected = |body: &Value, id: &str, label: &str| {
+        body["items"].as_array().is_some_and(|items| {
+            items.len() == 1
+                && items[0]["recordId"] == id
+                && items[0]["domainData"] == json!({"label": label})
+        })
+    };
+    let mut unexpected = Vec::new();
+    for (basis, profile, token, headers) in &cases {
+        let (status, body) = list(&party, profile, token, headers).await;
+        if status != StatusCode::OK
+            || !projected(&body, &site, "north")
+            || !fixture
+                .audit_capture
+                .entries()
+                .last()
+                .is_some_and(|entry| entry["record"]["basis"] == *basis)
+        {
+            unexpected.push((*basis, "held", status, body["code"].clone()));
+        }
+        // The same person holds both mandates, but chose only the northern organization.
+        let (status, body) = list(&other, profile, token, headers).await;
+        if status != StatusCode::OK || body["items"] != json!([]) {
+            unexpected.push((*basis, "concealed", status, body["code"].clone()));
+        }
+    }
+    let (status, body) = list(&other, "member", &member, &[]).await;
+    if status != StatusCode::OK || !projected(&body, &other_site, "south") {
+        unexpected.push(("headerless", "member", status, body["code"].clone()));
+    }
+    let (status, body) = list(&party, "service-member", &service, &[]).await;
+    if status != StatusCode::BAD_REQUEST || body["code"] != "request.acting-for-statement-required"
+    {
+        unexpected.push(("headerless", "service", status, body["code"].clone()));
+    }
+
+    revoke_stated_membership(&fixture, &membership, &etag).await;
+    for (basis, profile, token, headers) in &cases {
+        let (status, body) = list(&party, profile, token, headers).await;
+        if status != StatusCode::FORBIDDEN
+            || body["code"] != "acting-for.not-held"
+            || body.get("items").is_some()
+        {
+            unexpected.push((*basis, "revoked", status, body["code"].clone()));
+        }
+    }
+    let (status, body) = list(&party, "member", &member, &[]).await;
+    if status != StatusCode::OK || body["items"] != json!([]) {
+        unexpected.push(("headerless", "revoked", status, body["code"].clone()));
+    }
+    fixture.database.cleanup().await;
+    assert!(
+        unexpected.is_empty(),
+        "unexpected path responses: {unexpected:?}"
+    );
+}
+
+async fn stated_record_body(response: axum::response::Response, party: &str) -> Value {
+    let mut echoes = response.headers().get_all("registry-acting-for").iter();
+    if response.status().is_success() {
+        assert!(echoes.next().is_some_and(|value| value == party));
+    }
+    assert!(echoes.next().is_none());
+    assert!(!response.headers().contains_key("registry-acting-for-actor"));
+    let bytes = to_bytes(response.into_body(), 1024 * 1024).await.unwrap();
+    serde_json::from_slice(&bytes).unwrap()
+}
+
+#[tokio::test]
+async fn stated_record_create_and_get_check_the_actor_and_audit_the_service() {
+    use registry_breg::audit::principal_pseudonym;
+    use tower::ServiceExt as _;
+
+    const SERVICE: &str = "svc-holder";
+    const ACTOR: &str = "actor-a";
+    const RUN: &str = "clinic-run";
+    let fixture = ActingForFixture::create_with(stated_record_project()).await;
+    let steward = fixture.token("steward", "records:manage membership:use");
+    let service = fixture.service_token(SERVICE, "membership:service");
+    let party = fixture.create_org(&steward, "Org", "org").await;
+    let (membership, etag) = fixture
+        .create_membership(&steward, &party, ACTOR, true, None, None, "mem-actor")
+        .await;
+    let scope = &fixture.expected.activation_id;
+    let hasher = ActingForFixture::audit_profile().key_hasher();
+    let principal = principal_pseudonym(&hasher, scope, SERVICE, None).unwrap();
+    let member = hasher
+        .audit_reference_hash("breg-record-v1", scope, &membership)
+        .unwrap();
+
+    let exchange = async |id: Option<&str>, attempt: u32, status: StatusCode| {
+        let (request, body, operation, step) = match id {
+            None => (
+                Request::post("/v1/records/facilities?accessProfile=service-member")
+                    .header("content-type", "application/json")
+                    .header("idempotency-key", format!("clinic-create-{attempt}")),
+                Body::from(json!({"data": PartyCreate::data(&party)}).to_string()),
+                "records.facility.create",
+                "register",
+            ),
+            Some(id) => (
+                Request::get(format!(
+                    "/v1/records/facilities/{id}?accessProfile=service-member"
+                )),
+                Body::empty(),
+                "records.facility.get",
+                "observe",
+            ),
+        };
+        let request = request
+            .header("authorization", format!("Bearer {service}"))
+            .header("registry-acting-for", &party)
+            .header("registry-acting-for-actor", ACTOR)
+            .header("registry-run-id", RUN)
+            .header("registry-run-step", step)
+            .header("registry-run-attempt", attempt.to_string())
+            .body(body)
+            .unwrap();
+        let before = fixture.audit_capture.entries().len();
+        let response = fixture.app.clone().oneshot(request).await.unwrap();
+        assert_eq!(response.status(), status, "{operation}");
+        let body = stated_record_body(response, &party).await;
+        let entries = fixture.audit_capture.entries().split_off(before);
+        assert_eq!(entries.len(), 2, "{operation}");
+        assert!(entries[0]["record"]["phase"] == "attempt");
+        let terminal = &entries[1]["record"];
+        let private = [
+            SERVICE,
+            "test-service-client",
+            &service,
+            ACTOR,
+            RUN,
+            &party,
+            &membership,
+            "Clinic",
+            "clinic-create-",
+        ];
+        if status == StatusCode::FORBIDDEN {
+            assert!(body["code"] == "acting-for.not-held");
+            assert!(assert_json_absent_strings(&body, private.into_iter().chain(id)).is_ok());
+            assert!(terminal["phase"] == "refusal" || terminal["outcome"] == "refused");
+        } else {
+            assert!(body["data"]["domainData"]["organization"] == party);
+            assert!(body["data"]["domainData"]["label"] == "Clinic");
+            assert!(terminal["phase"] == "terminal");
+            if let Some(id) = id {
+                assert!(body["data"]["recordId"] == id);
+                assert!(terminal["outcome"] == "returned");
+            } else {
+                assert!(terminal["outcome"] == "committed");
+                assert!(
+                    terminal["memberships"]
+                        == json!([{
+                            "recordType": "membership", "recordRevision": 1, "recordReference": member,
+                        }])
+                );
+            }
+        }
+        let record_id = id.or_else(|| body["data"]["recordId"].as_str());
+        for entry in &entries {
+            assert!(
+                assert_json_absent_strings(entry, private.into_iter().chain(record_id)).is_ok()
+            );
+            let record = &entry["record"];
+            assert!(record["operationId"] == operation);
+            assert!(record["principalReference"] == principal);
+            assert!(record["sourceLabel"] == "directory");
+            assert_stated_audit(record, scope, &party, ACTOR, Some((RUN, step, attempt)));
+        }
+        body
+    };
+
+    let created = exchange(None, 1, StatusCode::CREATED).await;
+    let id = Some(created["data"]["recordId"].as_str().unwrap());
+    exchange(id, 1, StatusCode::OK).await;
+
+    // The service's own mandate cannot replace the revoked actor's mandate.
+    fixture
+        .create_membership(&steward, &party, SERVICE, true, None, None, "mem-service")
+        .await;
+    revoke_stated_membership(&fixture, &membership, &etag).await;
+    exchange(id, 2, StatusCode::FORBIDDEN).await;
+    exchange(None, 2, StatusCode::FORBIDDEN).await;
+    fixture.database.cleanup().await;
+}
+
+#[tokio::test]
+async fn stated_create_checks_reference_only_partners_without_granting_a_read() {
+    check_reference_only_partners(Operation::Create).await;
+}
+
+#[tokio::test]
+async fn stated_patch_checks_reference_only_partners_without_granting_a_read() {
+    check_reference_only_partners(Operation::Patch).await;
+}
+
+#[tokio::test]
+async fn stated_batch_checks_reference_only_partners_atomically_without_granting_a_read() {
+    check_reference_only_partners(Operation::Batch).await;
+}
+
+fn reference_only_partner_project() -> Value {
+    let mut project = stated_record_project();
+    // Keep the facility's party fixed while varying only the referenced partner.
+    project["recordTypes"]["facility"]["fields"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({
+            "id": "partner", "type": "reference", "target": "organization",
+            "classification": "internal"
+        }));
+    for grant in project["accessProfiles"]["service-member"]["permissions"]["records"]
+        .as_array_mut()
+        .unwrap()
+    {
+        if grant["recordType"] == "organization" {
+            grant["operations"] = json!(["reference"]);
+            grant["readableFields"] = json!([]);
+        } else if grant["recordType"] == "facility" {
+            for fields in ["readableFields", "writableFields"] {
+                grant[fields].as_array_mut().unwrap().push(json!("partner"));
+            }
+        }
+    }
+    project
+}
+
+fn assert_partner_record<'a>(record: &'a Value, party: &str, label: &str) -> &'a str {
+    let data = &record["domainData"];
+    assert!(data["organization"] == party && data["partner"] == party);
+    assert!(data["label"] == label);
+    record["recordId"].as_str().unwrap()
+}
+
+async fn committed_facility_ids(fixture: &ActingForFixture) -> Vec<String> {
+    fixture
+        .database
+        .admin
+        .query(
+            "SELECT record_id::text FROM registry_internal.registry_revision_commit_members
+              WHERE entity_id = 'facility'",
+            &[],
+        )
+        .await
+        .unwrap()
+        .iter()
+        .map(|row| row.get(0))
+        .collect()
+}
+
+async fn check_reference_only_partners(write_operation: Operation) {
+    use registry_breg::audit::principal_pseudonym;
+    use tower::ServiceExt as _;
+
+    const SERVICE: &str = "svc-holder";
+    const ACTOR: &str = "actor-a";
+    const RUN: &str = "clinic-run";
+    let compiled = ActingForFixture::compile(&reference_only_partner_project());
+    let table = &compiled.entities()["facility"].physical_table;
+    let fixture = ActingForFixture::create_compiled(Arc::clone(&compiled), None).await;
+    let steward = fixture.token("steward", "records:manage membership:use");
+    let service = fixture.service_token(SERVICE, "membership:service");
+    let party = fixture.create_org(&steward, "Party name", "org").await;
+    let other = fixture
+        .create_org(&steward, "Other name", "other-org")
+        .await;
+    let missing = Uuid::new_v4().to_string();
+    let (membership, _) = fixture
+        .create_membership(&steward, &party, ACTOR, true, None, None, "mem-actor")
+        .await;
+    // The actor holds both mandates, but the statement names only the first.
+    let (other_membership, _) = fixture
+        .create_membership(&steward, &other, ACTOR, true, None, None, "mem-other")
+        .await;
+
+    let stated = |request: axum::http::request::Builder| {
+        request
+            .header("authorization", format!("Bearer {service}"))
+            .header("registry-acting-for", &party)
+            .header("registry-acting-for-actor", ACTOR)
+    };
+    let create = || {
+        Request::post("/v1/records/facilities?accessProfile=service-member")
+            .header("content-type", "application/json")
+    };
+    let (facility, operation, step, expected) = if write_operation == Operation::Patch {
+        // The ETag binds the service's profile and projection. Seed without a partner.
+        let seed = stated(create())
+            .header("idempotency-key", "clinic-create-seed")
+            .body(Body::from(
+                json!({"data": PartyCreate::data(&party)}).to_string(),
+            ))
+            .unwrap();
+        let response = fixture.app.clone().oneshot(seed).await.unwrap();
+        assert_eq!(response.status(), StatusCode::CREATED);
+        let etag = etag_of(response.headers());
+        let body = stated_record_body(response, &party).await;
+        let id = body["data"]["recordId"].as_str().unwrap().to_owned();
+        (Some((id, etag)), "patch", "patch", StatusCode::OK)
+    } else if write_operation == Operation::Batch {
+        (None, "batch", "register", StatusCode::OK)
+    } else {
+        (None, "create", "register", StatusCode::CREATED)
+    };
+    let key_prefix = format!("clinic-{operation}-");
+    let write = async |partner: &str, attempt: u32| {
+        let data = |label: &str, target: &str| json!({"organization": party, "label": label, "partner": target});
+        let (request, body) = if let Some((id, etag)) = &facility {
+            (
+                Request::patch(format!(
+                    "/v1/records/facilities/{id}?accessProfile=service-member"
+                ))
+                .header("if-match", etag)
+                .header("content-type", "application/json-patch+json"),
+                json!([{"op": "add", "path": "/data/partner", "value": partner}]),
+            )
+        } else if write_operation == Operation::Batch {
+            // Only the second item's partner varies across the three attempts.
+            (
+                Request::post("/v1/records/facilities:batch?accessProfile=service-member")
+                    .header("content-type", "application/json"),
+                json!({"items": [
+                    {"operation": "create", "data": data("Annex", &party)},
+                    {"operation": "create", "data": data("Clinic", partner)}
+                ]}),
+            )
+        } else {
+            (create(), json!({"data": data("Clinic", partner)}))
+        };
+        let request = stated(request)
+            .header("idempotency-key", format!("{key_prefix}{attempt}"))
+            .header("registry-run-id", RUN)
+            .header("registry-run-step", step)
+            .header("registry-run-attempt", attempt.to_string())
+            .body(Body::from(body.to_string()))
+            .unwrap();
+        let before = fixture.audit_capture.entries().len();
+        let response = fixture.app.clone().oneshot(request).await.unwrap();
+        (response, fixture.audit_capture.entries().split_off(before))
+    };
+    let state = async || {
+        fixture.database.admin.query_one(
+            &format!(
+                "SELECT jsonb_build_array(
+                   (SELECT jsonb_agg(f) FROM registry_data.\"{table}\" f),
+                   (SELECT count(*) FROM registry_internal.registry_revisions),
+                   (SELECT count(*) FROM registry_internal.registry_revision_commits),
+                   (SELECT count(*) FROM registry_internal.registry_revision_commit_members),
+                   (SELECT count(*) FROM registry_internal.registry_outbox),
+                   (SELECT count(*) FROM registry_internal.registry_idempotency),
+                   (SELECT count(*) FROM registry_internal.registry_generated_identifier_reservations),
+                   (SELECT sum(next_value) FROM registry_internal.registry_generated_identifier_counters))"
+            ),
+            &[],
+        ).await.unwrap().get::<_, Value>(0)
+    };
+    // Both refusals must leave the unique labels or the original ETag available.
+    let before = state().await;
+    let (hidden, hidden_audit) = write(&other, 1).await;
+    let after_hidden = state().await;
+    let (absent, absent_audit) = write(&missing, 2).await;
+    let after_absent = state().await;
+    let (written, commit) = write(&party, 3).await;
+    let writes = committed_facility_ids(&fixture).await;
+    let get = stated(Request::get(format!(
+        "/v1/records/organizations/{party}?accessProfile=service-member"
+    )))
+    .body(Body::empty())
+    .unwrap();
+    let denied = fixture.app.clone().oneshot(get).await.unwrap();
+    fixture.database.cleanup().await;
+
+    assert!(
+        before == after_hidden && before == after_absent,
+        "refused references leave no partial writes"
+    );
+    let private = [
+        SERVICE,
+        "test-service-client",
+        &service,
+        ACTOR,
+        RUN,
+        &key_prefix,
+        &membership,
+        &other_membership,
+        &other,
+        &missing,
+        "Party name",
+        "Other name",
+    ];
+    assert_eq!(written.status(), expected);
+    let body = stated_record_body(written, &party).await;
+    assert!(assert_json_absent_strings(&body, private).is_ok());
+    let mut sensitive = vec![party.as_str(), "Clinic"];
+    if write_operation == Operation::Batch {
+        let results = body["results"].as_array().unwrap();
+        assert_eq!(results.len(), 2);
+        assert!(results.iter().all(|item| item["operation"] == "create"));
+        let first = assert_partner_record(&results[0]["record"], &party, "Annex");
+        let second = assert_partner_record(&results[1]["record"], &party, "Clinic");
+        assert!(first != second);
+        assert_eq!(writes.len(), 2);
+        for id in [first, second] {
+            assert!(writes.iter().any(|row| row == id));
+        }
+        sensitive.extend(["Annex", first, second, body["snapshot"].as_str().unwrap()]);
+        sensitive.extend(results.iter().map(|item| item["etag"].as_str().unwrap()));
+    } else {
+        let id = assert_partner_record(&body["data"], &party, "Clinic");
+        sensitive.push(id);
+        if let Some((target, etag)) = &facility {
+            assert!(id == target && body["data"]["revisionId"] == "2");
+            sensitive.push(etag);
+        }
+    }
+    let protected = || private.into_iter().chain(sensitive.iter().copied());
+    assert_eq!(denied.status(), StatusCode::FORBIDDEN);
+    let problem = stated_record_body(denied, &party).await;
+    assert!(problem["code"] == "profile.not-authorized");
+    assert!(assert_json_absent_strings(&problem, protected()).is_ok());
+
+    let conflict = async |response: axum::response::Response| {
+        assert_eq!(response.status(), StatusCode::CONFLICT);
+        let mut headers = response.headers().clone();
+        assert!(!headers.contains_key("etag") && !headers.contains_key("location"));
+        for name in ["traceparent", "x-request-id", "date"] {
+            headers.remove(name);
+        }
+        let mut problem = stated_record_body(response, &party).await;
+        assert!(problem["code"] == "mutation.conflict");
+        assert!(problem.get("fieldPath").is_none());
+        assert!(problem.get("results").is_none() && problem.get("snapshot").is_none());
+        assert!(assert_json_absent_strings(&problem, protected()).is_ok());
+        problem.as_object_mut().unwrap().remove("traceId").unwrap();
+        (headers, problem)
+    };
+    assert!(conflict(hidden).await == conflict(absent).await);
+
+    let scope = &fixture.expected.activation_id;
+    let hasher = ActingForFixture::audit_profile().key_hasher();
+    let principal = principal_pseudonym(&hasher, scope, SERVICE, None).unwrap();
+    let member = hasher
+        .audit_reference_hash("breg-record-v1", scope, &membership)
+        .unwrap();
+    for (entries, attempt, phase) in [
+        (hidden_audit, 1, "refusal"),
+        (absent_audit, 2, "refusal"),
+        (commit, 3, "terminal"),
+    ] {
+        assert_eq!(entries.len(), 2, "the reference probe adds no linked read");
+        assert!(entries[0]["record"]["phase"] == "attempt");
+        let terminal = &entries[1]["record"];
+        assert!(terminal["phase"] == phase);
+        if phase == "terminal" {
+            assert!(terminal["outcome"] == "committed");
+            assert!(
+                terminal["memberships"]
+                    == json!([{
+                        "recordType": "membership", "recordRevision": 1, "recordReference": member,
+                    }])
+            );
+        }
+        for entry in &entries {
+            assert!(assert_json_absent_strings(entry, protected()).is_ok());
+            let record = &entry["record"];
+            assert!(record["operationId"] == format!("records.facility.{operation}"));
+            assert!(record["principalReference"] == principal);
+            assert!(record["sourceLabel"] == "directory");
+            assert_stated_audit(record, scope, &party, ACTOR, Some((RUN, step, attempt)));
+        }
+    }
+}
+
+#[tokio::test]
+async fn stated_batch_replay_requires_the_same_actor_and_a_current_mandate() {
+    use registry_breg::audit::principal_pseudonym;
+    use tower::ServiceExt as _;
+
+    const SERVICE: &str = "svc-holder";
+    const ACTOR: &str = "actor-a";
+    const OTHER: &str = "actor-b";
+    const RUN: &str = "clinic-run";
+    const KEY: &str = "clinic-batch";
+    let fixture = ActingForFixture::create_with(stated_record_project()).await;
+    let steward = fixture.token("steward", "records:manage membership:use");
+    let service = fixture.service_token(SERVICE, "membership:service");
+    let party = fixture.create_org(&steward, "Org", "org").await;
+    let (membership, etag) = fixture
+        .create_membership(&steward, &party, ACTOR, true, None, None, "mem-actor")
+        .await;
+    fixture
+        .create_membership(&steward, &party, OTHER, true, None, None, "mem-other")
+        .await;
+
+    let batch = async |actor: &str, attempt: u32| {
+        let body = json!({"items": [{"operation": "create", "data": PartyCreate::data(&party)}]});
+        let request = Request::post("/v1/records/facilities:batch?accessProfile=service-member")
+            .header("content-type", "application/json")
+            .header("authorization", format!("Bearer {service}"))
+            .header("idempotency-key", KEY)
+            .header("registry-acting-for", &party)
+            .header("registry-acting-for-actor", actor)
+            .header("registry-run-id", RUN)
+            .header("registry-run-step", "register")
+            .header("registry-run-attempt", attempt.to_string())
+            .body(Body::from(body.to_string()))
+            .unwrap();
+        let before = fixture.audit_capture.entries().len();
+        let response = fixture.app.clone().oneshot(request).await.unwrap();
+        (response, fixture.audit_capture.entries().split_off(before))
+    };
+    let (created, commit) = batch(ACTOR, 1).await;
+    let (replayed, replay) = batch(ACTOR, 2).await;
+    let (conflict, reuse) = batch(OTHER, 2).await;
+
+    // The service's own membership must not release the stored receipt.
+    fixture
+        .create_membership(&steward, &party, SERVICE, true, None, None, "mem-service")
+        .await;
+    revoke_stated_membership(&fixture, &membership, &etag).await;
+    let (revoked, refusal) = batch(ACTOR, 3).await;
+    let writes = committed_facility_ids(&fixture).await;
+    fixture.database.cleanup().await;
+
+    assert_eq!(created.status(), StatusCode::OK);
+    assert_eq!(replayed.status(), StatusCode::OK);
+    let receipt = stated_record_body(created, &party).await;
+    assert!(stated_record_body(replayed, &party).await == receipt);
+    assert_eq!(receipt["results"].as_array().unwrap().len(), 1);
+    let item = &receipt["results"][0];
+    assert!(item["operation"] == "create");
+    assert!(item["record"]["domainData"]["organization"] == party);
+    assert!(item["record"]["domainData"]["label"] == "Clinic");
+    let id = item["record"]["recordId"].as_str().unwrap();
+    assert_eq!(writes.len(), 1);
+    assert!(writes[0] == id);
+
+    let private = [
+        SERVICE,
+        "test-service-client",
+        &service,
+        ACTOR,
+        OTHER,
+        RUN,
+        KEY,
+        &membership,
+    ];
+    assert!(assert_json_absent_strings(&receipt, private).is_ok());
+    let protected = || {
+        private.into_iter().chain([
+            party.as_str(),
+            id,
+            "Clinic",
+            item["etag"].as_str().unwrap(),
+            receipt["snapshot"].as_str().unwrap(),
+        ])
+    };
+    assert_eq!(conflict.status(), StatusCode::CONFLICT);
+    assert_eq!(revoked.status(), StatusCode::FORBIDDEN);
+    for (response, code) in [
+        (conflict, "idempotency.key-reused"),
+        (revoked, "acting-for.not-held"),
+    ] {
+        assert!(!response.headers().contains_key("etag"));
+        assert!(!response.headers().contains_key("location"));
+        let problem = stated_record_body(response, &party).await;
+        assert!(problem["code"] == code);
+        assert!(problem.get("results").is_none());
+        assert!(assert_json_absent_strings(&problem, protected()).is_ok());
+    }
+
+    let scope = &fixture.expected.activation_id;
+    let hasher = ActingForFixture::audit_profile().key_hasher();
+    let principal = principal_pseudonym(&hasher, scope, SERVICE, None).unwrap();
+    for (entries, actor, attempt, outcome) in [
+        (commit, ACTOR, 1, Some("committed")),
+        (replay, ACTOR, 2, Some("replayed")),
+        (reuse, OTHER, 2, None),
+        (refusal, ACTOR, 3, None),
+    ] {
+        assert_eq!(entries.len(), 2);
+        assert!(entries[0]["record"]["phase"] == "attempt");
+        for entry in &entries {
+            assert!(assert_json_absent_strings(entry, protected()).is_ok());
+        }
+        let terminal = &entries[1]["record"];
+        if let Some(outcome) = outcome {
+            assert!(terminal["phase"] == "terminal" && terminal["outcome"] == outcome);
+        } else {
+            assert!(terminal["phase"] == "refusal");
+        }
+        assert!(terminal["operationId"] == "records.facility.batch");
+        assert!(terminal["principalReference"] == principal);
+        assert!(terminal["sourceLabel"] == "directory");
+        assert_stated_audit(
+            terminal,
+            scope,
+            &party,
+            actor,
+            Some((RUN, "register", attempt)),
+        );
+    }
+}
+
+async fn seed_stated_facility(
+    fixture: &ActingForFixture,
+    steward: &str,
+    actor: &str,
+) -> (String, String, (String, String)) {
+    let party = fixture.create_org(steward, "Org", "org").await;
+    let membership = fixture
+        .create_membership(steward, &party, actor, true, None, None, "mem-actor")
+        .await;
+    let (id, _) = super::create(
+        &fixture.app,
+        "facilities",
+        PartyCreate::data(&party),
+        "clinic",
+        steward,
+    )
+    .await;
+    (party, id, membership)
+}
+
+async fn seed_other_stated_facility(
+    fixture: &ActingForFixture,
+    steward: &str,
+    actor: &str,
+) -> (String, String) {
+    // The actor also holds the other mandate. Only the named party may be read.
+    let other = fixture.create_org(steward, "Other", "other-org").await;
+    fixture
+        .create_membership(steward, &other, actor, true, None, None, "mem-other")
+        .await;
+    let (hidden, _) = super::create(
+        &fixture.app,
+        "facilities",
+        json!({"organization": other, "label": "Other clinic"}),
+        "other-clinic",
+        steward,
+    )
+    .await;
+    (other, hidden)
+}
+
+#[tokio::test]
+async fn stated_actor_narrows_and_never_widens() {
+    use tower::ServiceExt as _;
+
+    const ACTOR: &str = "actor-a";
+    let mut project = stated_record_project();
+    let grant = &mut project["accessProfiles"]["service-member"]["permissions"]["records"][0];
+    grant["operations"] = json!(["get"]);
+    grant["readableFields"] = json!(["label"]);
+    for key in ["writableFields", "revisionAccess", "provenanceFields"] {
+        grant.as_object_mut().unwrap().remove(key);
+    }
+    let fixture = ActingForFixture::create_with(project).await;
+    let steward = fixture.token("steward", "records:manage membership:use");
+    let service = fixture.service_token("svc-holder", "membership:service");
+    let (party, id, _) = seed_stated_facility(&fixture, &steward, ACTOR).await;
+    let (other, hidden) = seed_other_stated_facility(&fixture, &steward, ACTOR).await;
+
+    let (status, _, stored) = fixture
+        .send(
+            Method::GET,
+            &format!("/v1/records/facilities/{id}?accessProfile=steward"),
+            &steward,
+            &[],
+            None,
+        )
+        .await;
+    let get = async |uri: &str, party: &str| {
+        let request = Request::get(uri)
+            .header("authorization", format!("Bearer {service}"))
+            .header("registry-acting-for", party)
+            .header("registry-acting-for-actor", ACTOR)
+            .header("registry-run-id", "clinic-run")
+            .header("registry-run-step", "observe")
+            .header("registry-run-attempt", "1")
+            .body(Body::empty())
+            .unwrap();
+        fixture.app.clone().oneshot(request).await.unwrap()
+    };
+    let record = format!("/v1/records/facilities/{id}?accessProfile=service-member");
+    let second = format!("/v1/records/facilities/{hidden}?accessProfile=service-member");
+    let visible = get(&record, &party).await;
+    let concealed = get(&second, &party).await;
+    let control = get(&second, &other).await;
+    let select = get(&format!("{record}&$select=label,organization"), &party).await;
+    let list = get(
+        "/v1/records/facilities?accessProfile=service-member",
+        &party,
+    )
+    .await;
+    fixture.database.cleanup().await;
+
+    assert_eq!(status, StatusCode::OK);
+    assert!(stored["data"]["domainData"]["organization"] == party);
+    for (response, party, id, label) in [
+        (visible, &party, &id, "Clinic"),
+        (control, &other, &hidden, "Other clinic"),
+    ] {
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = stated_record_body(response, party).await;
+        assert!(body["data"]["recordId"] == *id);
+        assert!(body["data"]["domainData"] == json!({"label": label}));
+    }
+    for (response, status, code) in [
+        (concealed, StatusCode::NOT_FOUND, "resource.not-found"),
+        (select, StatusCode::FORBIDDEN, "profile.not-authorized"),
+        (list, StatusCode::FORBIDDEN, "profile.not-authorized"),
+    ] {
+        assert_eq!(response.status(), status);
+        let problem = stated_record_body(response, &party).await;
+        assert!(problem["code"] == code);
+        let private = [
+            ACTOR,
+            &service,
+            &party,
+            &other,
+            &id,
+            &hidden,
+            "Clinic",
+            "Other clinic",
+        ];
+        assert!(assert_json_absent_strings(&problem, private).is_ok());
+    }
+}
+
+#[tokio::test]
+async fn stated_batch_get_narrows_each_item_and_withholds_unaudited_refusal() {
+    use registry_breg::audit::{principal_pseudonym, AUDIT_SCHEMA};
+    use tower::ServiceExt as _;
+
+    const SERVICE: &str = "svc-holder";
+    const ACTOR: &str = "actor-a";
+    const RUN: &str = "clinic-run";
+    let fixture = ActingForFixture::create_with(stated_record_project()).await;
+    let steward = fixture.token("steward", "records:manage membership:use");
+    let service = fixture.service_token(SERVICE, "membership:service");
+    let (party, id, (membership, etag)) = seed_stated_facility(&fixture, &steward, ACTOR).await;
+    let (other, hidden) = seed_other_stated_facility(&fixture, &steward, ACTOR).await;
+    let read = async |attempt: u32| {
+        let request = Request::post("/v1/records/facilities:get?accessProfile=service-member")
+            .header("content-type", "application/json")
+            .header("authorization", format!("Bearer {service}"))
+            .header("registry-acting-for", &party)
+            .header("registry-acting-for-actor", ACTOR)
+            .header("registry-run-id", RUN)
+            .header("registry-run-step", "observe")
+            .header("registry-run-attempt", attempt.to_string())
+            .body(Body::from(json!({"ids": [id, hidden]}).to_string()))
+            .unwrap();
+        fixture.app.clone().oneshot(request).await.unwrap()
+    };
+    let before = fixture.audit_capture.entries().len();
+    let held = read(1).await;
+    let entries = fixture.audit_capture.entries().split_off(before);
+
+    fixture
+        .create_membership(&steward, &party, SERVICE, true, None, None, "mem-service")
+        .await;
+    revoke_stated_membership(&fixture, &membership, &etag).await;
+    let before = fixture.audit_capture.entries().len();
+    let revoked = read(2).await;
+    let refusal = fixture.audit_capture.entries().split_off(before);
+    fixture.audit_capture.fail_on(AUDIT_SCHEMA, "terminal");
+    let failed = read(3).await;
+    fixture.database.cleanup().await;
+
+    let private = [
+        SERVICE,
+        "test-service-client",
+        &service,
+        ACTOR,
+        RUN,
+        &membership,
+        &other,
+        "Other clinic",
+    ];
+    let protected = || {
+        private
+            .into_iter()
+            .chain([party.as_str(), &id, &hidden, "Clinic"])
+    };
+    assert_eq!(held.status(), StatusCode::OK);
+    let body = stated_record_body(held, &party).await;
+    assert!(assert_json_absent_strings(&body, private).is_ok());
+    let items = body["items"].as_array().expect("batch items");
+    assert_eq!(items.len(), 2);
+    assert!(items[0]["id"] == id);
+    assert!(items[0].get("problem").is_none());
+    let visible = &items[0]["record"]["data"];
+    assert!(visible["recordId"] == id);
+    assert!(visible["domainData"]["organization"] == party);
+    assert!(visible["domainData"]["label"] == "Clinic");
+    assert!(items[1] == json!({"id": hidden, "problem": {"code": "resource.not-found"}}));
+
+    assert_eq!(revoked.status(), StatusCode::FORBIDDEN);
+    assert_eq!(fixture.audit_capture.matched_refusal_count(), 1);
+    assert_eq!(failed.status(), StatusCode::SERVICE_UNAVAILABLE);
+    for (response, code) in [
+        (revoked, "acting-for.not-held"),
+        (failed, "source.unavailable"),
+    ] {
+        let problem = stated_record_body(response, &party).await;
+        assert!(problem["code"] == code);
+        assert!(problem.get("items").is_none());
+        assert!(assert_json_absent_strings(&problem, protected()).is_ok());
+    }
+
+    let scope = &fixture.expected.activation_id;
+    let hasher = ActingForFixture::audit_profile().key_hasher();
+    let principal = principal_pseudonym(&hasher, scope, SERVICE, None).unwrap();
+    assert_eq!(entries.len(), 4);
+    assert_eq!(refusal.len(), 2);
+    for (pair, target, outcome, attempt) in [
+        (&entries[..2], &id, "returned", 1),
+        (&entries[2..], &hidden, "empty", 1),
+        (&refusal[..], &id, "refused", 2),
+    ] {
+        for entry in pair {
+            assert!(assert_json_absent_strings(entry, protected()).is_ok());
+        }
+        assert!(pair[0]["record"]["phase"] == "attempt");
+        let terminal = &pair[1]["record"];
+        assert!(terminal["phase"] == "terminal");
+        assert!(terminal["outcome"] == outcome);
+        assert!(terminal["operationId"] == "records.facility.get");
+        assert!(terminal["principalReference"] == principal);
+        assert!(terminal["sourceLabel"] == "directory");
+        let reference = hasher
+            .audit_reference_hash("breg-record-v1", scope, target)
+            .unwrap();
+        assert!(terminal["recordReference"] == reference);
+        assert_stated_audit(
+            terminal,
+            scope,
+            &party,
+            ACTOR,
+            Some((RUN, "observe", attempt)),
+        );
+    }
+}
+
+#[tokio::test]
+async fn stated_lookup_narrows_to_the_named_party_and_withholds_unaudited_refusal() {
+    use registry_breg::audit::{principal_pseudonym, AUDIT_SCHEMA};
+    use tower::ServiceExt as _;
+
+    const SERVICE: &str = "svc-holder";
+    const ACTOR: &str = "actor-a";
+    const RUN: &str = "clinic-run";
+    let mut project = stated_record_project();
+    let facility = &mut project["accessProfiles"]["service-member"]["permissions"]["records"][0];
+    facility["operations"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!("lookup"));
+    facility["lookups"] = json!([{"selector": "label", "valueOrigin": "request"}]);
+    let fixture = ActingForFixture::create_with(project).await;
+    let steward = fixture.token("steward", "records:manage membership:use");
+    let service = fixture.service_token(SERVICE, "membership:service");
+    let (party, id, (membership, etag)) = seed_stated_facility(&fixture, &steward, ACTOR).await;
+    let (other, hidden) = seed_other_stated_facility(&fixture, &steward, ACTOR).await;
+    let lookup = async |label: &str, attempt: u32| {
+        let body = json!({"selector": "label", "values": {"label": label}});
+        let request = Request::post("/v1/records/facilities:lookup?accessProfile=service-member")
+            .header("content-type", "application/json")
+            .header("authorization", format!("Bearer {service}"))
+            .header("registry-acting-for", &party)
+            .header("registry-acting-for-actor", ACTOR)
+            .header("registry-run-id", RUN)
+            .header("registry-run-step", "lookup")
+            .header("registry-run-attempt", attempt.to_string())
+            .body(Body::from(body.to_string()))
+            .unwrap();
+        let before = fixture.audit_capture.entries().len();
+        let response = fixture.app.clone().oneshot(request).await.unwrap();
+        (response, fixture.audit_capture.entries().split_off(before))
+    };
+    let (held, returned) = lookup("Clinic", 1).await;
+    let (concealed, concealed_audit) = lookup("Other clinic", 2).await;
+    let (absent, absent_audit) = lookup("Missing clinic", 3).await;
+
+    let (service_membership, _) = fixture
+        .create_membership(&steward, &party, SERVICE, true, None, None, "mem-service")
+        .await;
+    revoke_stated_membership(&fixture, &membership, &etag).await;
+    let (revoked, refusal) = lookup("Clinic", 4).await;
+    fixture.audit_capture.fail_on(AUDIT_SCHEMA, "terminal");
+    let (failed, failed_audit) = lookup("Clinic", 5).await;
+    fixture.database.cleanup().await;
+
+    let private = [
+        SERVICE,
+        "test-service-client",
+        &service,
+        ACTOR,
+        RUN,
+        &membership,
+        &service_membership,
+        &other,
+        &hidden,
+        "Other clinic",
+        "Missing clinic",
+    ];
+    let protected = || private.into_iter().chain([party.as_str(), &id, "Clinic"]);
+    assert_eq!(held.status(), StatusCode::OK);
+    let body = stated_record_body(held, &party).await;
+    assert!(assert_json_absent_strings(&body, private).is_ok());
+    assert!(body["data"]["recordId"] == id);
+    assert!(body["data"]["domainData"]["organization"] == party);
+    assert!(body["data"]["domainData"]["label"] == "Clinic");
+
+    let unresolved = async |response: axum::response::Response| {
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+        let mut problem = stated_record_body(response, &party).await;
+        assert!(problem["code"] == "lookup.unresolved");
+        assert!(assert_json_absent_strings(&problem, protected()).is_ok());
+        problem.as_object_mut().unwrap().remove("traceId").unwrap();
+        problem
+    };
+    assert!(unresolved(concealed).await == unresolved(absent).await);
+    assert_eq!(revoked.status(), StatusCode::FORBIDDEN);
+    assert_eq!(fixture.audit_capture.matched_refusal_count(), 1);
+    assert_eq!(failed.status(), StatusCode::SERVICE_UNAVAILABLE);
+    for (response, code) in [
+        (revoked, "acting-for.not-held"),
+        (failed, "source.unavailable"),
+    ] {
+        let problem = stated_record_body(response, &party).await;
+        assert!(problem["code"] == code);
+        assert!(problem.get("data").is_none());
+        assert!(assert_json_absent_strings(&problem, protected()).is_ok());
+    }
+
+    let scope = &fixture.expected.activation_id;
+    let hasher = ActingForFixture::audit_profile().key_hasher();
+    let principal = principal_pseudonym(&hasher, scope, SERVICE, None).unwrap();
+    for (entries, outcome, attempt) in [
+        (returned, Some("returned"), 1),
+        (concealed_audit, Some("unresolved"), 2),
+        (absent_audit, Some("unresolved"), 3),
+        (refusal, Some("refused"), 4),
+        (failed_audit, None, 5),
+    ] {
+        assert_eq!(entries.len(), if outcome.is_some() { 2 } else { 1 });
+        assert!(entries[0]["record"]["phase"] == "attempt");
+        if let Some(outcome) = outcome {
+            let terminal = &entries[1]["record"];
+            assert!(terminal["phase"] == "terminal");
+            assert!(terminal["outcome"] == outcome);
+            if outcome == "unresolved" {
+                assert!(terminal.get("resultCount").is_none());
+                assert!(terminal.get("recordReference").is_none());
+            }
+        }
+        for entry in &entries {
+            assert!(assert_json_absent_strings(entry, protected()).is_ok());
+            let record = &entry["record"];
+            assert!(record["operationId"] == "records.facility.lookup");
+            assert!(record["principalReference"] == principal);
+            assert!(record["sourceLabel"] == "directory");
+            assert_stated_audit(record, scope, &party, ACTOR, Some((RUN, "lookup", attempt)));
+        }
+    }
+}
+
+#[tokio::test]
+async fn stated_list_narrows_to_the_named_party_and_withholds_unaudited_refusal() {
+    assert_stated_facility_collection(
+        "/v1/records/facilities?accessProfile=service-member",
+        "records.facility.list",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn stated_snapshot_narrows_to_the_named_party_and_withholds_unaudited_refusal() {
+    assert_stated_facility_collection(
+        "/v1/records/facilities:snapshot?accessProfile=service-member",
+        "records.facility.snapshot",
+    )
+    .await;
+}
+
+async fn assert_stated_facility_collection(uri: &str, operation: &str) {
+    use registry_breg::audit::{principal_pseudonym, AUDIT_SCHEMA};
+    use tower::ServiceExt as _;
+
+    const SERVICE: &str = "svc-holder";
+    const ACTOR: &str = "actor-a";
+    const RUN: &str = "clinic-run";
+    let fixture = ActingForFixture::create_with(stated_record_project()).await;
+    let steward = fixture.token("steward", "records:manage membership:use");
+    let service = fixture.service_token(SERVICE, "membership:service");
+    let (party, id, (membership, etag)) = seed_stated_facility(&fixture, &steward, ACTOR).await;
+    let (other, hidden) = seed_other_stated_facility(&fixture, &steward, ACTOR).await;
+    let read = async |attempt: u32| {
+        let request = Request::get(uri)
+            .header("authorization", format!("Bearer {service}"))
+            .header("registry-acting-for", &party)
+            .header("registry-acting-for-actor", ACTOR)
+            .header("registry-run-id", RUN)
+            .header("registry-run-step", "observe")
+            .header("registry-run-attempt", attempt.to_string())
+            .body(Body::empty())
+            .unwrap();
+        fixture.app.clone().oneshot(request).await.unwrap()
+    };
+    let before = fixture.audit_capture.entries().len();
+    let held = read(1).await;
+    let entries = fixture.audit_capture.entries().split_off(before);
+
+    fixture
+        .create_membership(&steward, &party, SERVICE, true, None, None, "mem-service")
+        .await;
+    revoke_stated_membership(&fixture, &membership, &etag).await;
+    let before = fixture.audit_capture.entries().len();
+    let revoked = read(2).await;
+    let refusal = fixture.audit_capture.entries().split_off(before);
+    fixture.audit_capture.fail_on(AUDIT_SCHEMA, "terminal");
+    let failed = read(3).await;
+    fixture.database.cleanup().await;
+
+    let private = [
+        SERVICE,
+        "test-service-client",
+        &service,
+        ACTOR,
+        RUN,
+        &membership,
+        &other,
+        &hidden,
+        "Other clinic",
+    ];
+    let protected = || private.into_iter().chain([party.as_str(), &id, "Clinic"]);
+    assert_eq!(held.status(), StatusCode::OK);
+    let body = stated_record_body(held, &party).await;
+    assert!(assert_json_absent_strings(&body, private).is_ok());
+    let items = body["items"].as_array().expect("facility collection items");
+    assert_eq!(items.len(), 1);
+    assert!(body["pageInfo"]["nextCursor"].is_null());
+    assert!(items[0]["recordId"] == id);
+    assert!(items[0]["domainData"]["organization"] == party);
+    assert!(items[0]["domainData"]["label"] == "Clinic");
+
+    assert_eq!(revoked.status(), StatusCode::FORBIDDEN);
+    assert_eq!(fixture.audit_capture.matched_refusal_count(), 1);
+    assert_eq!(failed.status(), StatusCode::SERVICE_UNAVAILABLE);
+    for (response, code) in [
+        (revoked, "acting-for.not-held"),
+        (failed, "source.unavailable"),
+    ] {
+        let problem = stated_record_body(response, &party).await;
+        assert!(problem["code"] == code);
+        assert!(problem.get("items").is_none());
+        assert!(problem.get("snapshot").is_none());
+        assert!(assert_json_absent_strings(&problem, protected()).is_ok());
+    }
+
+    let scope = &fixture.expected.activation_id;
+    let hasher = ActingForFixture::audit_profile().key_hasher();
+    let principal = principal_pseudonym(&hasher, scope, SERVICE, None).unwrap();
+    for (pair, outcome, attempt) in [(&entries, "returned", 1), (&refusal, "refused", 2)] {
+        assert_eq!(pair.len(), 2);
+        assert!(pair[0]["record"]["phase"] == "attempt");
+        assert!(pair[1]["record"]["phase"] == "terminal");
+        assert!(pair[1]["record"]["outcome"] == outcome);
+        for entry in pair {
+            assert!(assert_json_absent_strings(entry, protected()).is_ok());
+            let record = &entry["record"];
+            assert!(record["operationId"] == operation);
+            assert!(record["principalReference"] == principal);
+            assert!(record["sourceLabel"] == "directory");
+            assert_stated_audit(
+                record,
+                scope,
+                &party,
+                ACTOR,
+                Some((RUN, "observe", attempt)),
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_statement_with_no_run_header_is_served_and_audited_without_a_run_reference() {
+    assert_stated_revision_read(StatusCode::OK).await;
+}
+
+#[tokio::test]
+async fn not_held_under_a_statement_is_audited_as_service_stated() {
+    assert_stated_revision_read(StatusCode::FORBIDDEN).await;
+}
+
+async fn assert_stated_revision_read(expected: StatusCode) {
+    use registry_breg::audit::{principal_pseudonym, AUDIT_SCHEMA};
+    use tower::ServiceExt as _;
+
+    const SERVICE: &str = "svc-holder";
+    const ACTOR: &str = "actor-a";
+    let fixture = ActingForFixture::create_with(stated_record_project()).await;
+    let steward = fixture.token("steward", "records:manage membership:use");
+    let service = fixture.service_token(SERVICE, "membership:service");
+    let (party, id, (membership, etag)) = seed_stated_facility(&fixture, &steward, ACTOR).await;
+    if expected == StatusCode::FORBIDDEN {
+        // Only the service still holds a mandate for this party.
+        fixture
+            .create_membership(&steward, &party, SERVICE, true, None, None, "mem-service")
+            .await;
+        revoke_stated_membership(&fixture, &membership, &etag).await;
+    }
+
+    let uri = format!("/v1/records/facilities/{id}/revisions?accessProfile=service-member");
+    let read = async || {
+        let request = Request::get(&uri)
+            .header("authorization", format!("Bearer {service}"))
+            .header("registry-acting-for", &party)
+            .header("registry-acting-for-actor", ACTOR)
+            .body(Body::empty())
+            .unwrap();
+        fixture.app.clone().oneshot(request).await.unwrap()
+    };
+    let before = fixture.audit_capture.entries().len();
+    let response = read().await;
+    let entries = fixture.audit_capture.entries().split_off(before);
+    let failed = if expected == StatusCode::FORBIDDEN {
+        // A detached audit could still appear in the capture. A failed append
+        // must withhold the refusal itself.
+        fixture.audit_capture.fail_on(AUDIT_SCHEMA, "terminal");
+        Some(read().await)
+    } else {
+        None
+    };
+    fixture.database.cleanup().await;
+
+    assert_eq!(response.status(), expected);
+    let body = stated_record_body(response, &party).await;
+    assert_eq!(entries.len(), 2);
+    assert!(entries[0]["record"]["phase"] == "attempt");
+    let terminal = &entries[1]["record"];
+    assert!(terminal["phase"] == "terminal");
+    let scope = &fixture.expected.activation_id;
+    let hasher = ActingForFixture::audit_profile().key_hasher();
+    let principal = principal_pseudonym(&hasher, scope, SERVICE, None).unwrap();
+    let private = [
+        SERVICE,
+        "test-service-client",
+        &service,
+        ACTOR,
+        &party,
+        &membership,
+        &id,
+        "Clinic",
+    ];
+    for entry in &entries {
+        assert!(assert_json_absent_strings(entry, private).is_ok());
+        let record = &entry["record"];
+        assert!(record["operationId"] == "records.facility.revisions.list");
+        assert!(record["principalReference"] == principal);
+        assert!(record["sourceLabel"] == "directory");
+        assert_stated_audit(record, scope, &party, ACTOR, None);
+    }
+
+    if let Some(unavailable) = failed {
+        assert!(terminal["outcome"] == "refused");
+        assert!(body["code"] == "acting-for.not-held");
+        assert_eq!(fixture.audit_capture.matched_refusal_count(), 1);
+        assert_eq!(unavailable.status(), StatusCode::SERVICE_UNAVAILABLE);
+        let problem = stated_record_body(unavailable, &party).await;
+        assert!(problem["code"] == "source.unavailable");
+        for error in [&body, &problem] {
+            assert!(error.get("items").is_none());
+            assert!(assert_json_absent_strings(error, private).is_ok());
+        }
+    } else {
+        assert!(terminal["outcome"] == "returned");
+        let items = body["items"].as_array().expect("visible revisions");
+        assert_eq!(items.len(), 1);
+        assert!(items[0]["recordId"] == id);
+        assert!(items[0]["revisionId"] == "1");
+        assert!(items[0]["domainData"]["organization"] == party);
+        assert!(items[0]["domainData"]["label"] == "Clinic");
+    }
+}
+
+#[tokio::test]
+async fn revocation_waits_for_an_in_flight_stated_write() {
+    const ACTOR: &str = "actor-a";
+    let compiled = ActingForFixture::compile(&stated_record_project());
+    let fixture = ActingForFixture::create_compiled(Arc::clone(&compiled), None).await;
+    let steward = fixture.token("steward", "records:manage membership:use");
+    let service = fixture.service_token("svc-holder", "membership:service");
+    let party = fixture.create_org(&steward, "Org", "org").await;
+    let (membership, etag) = fixture
+        .create_membership(&steward, &party, ACTOR, true, None, None, "mem-actor")
+        .await;
+    let headers = [
+        ("registry-acting-for", party.as_str()),
+        ("registry-acting-for-actor", ACTOR),
+        ("idempotency-key", "clinic-create"),
+    ];
+    let create = || {
+        fixture.send(
+            Method::POST,
+            "/v1/records/facilities?accessProfile=service-member",
+            &service,
+            &headers,
+            Some(json!({"data": PartyCreate::data(&party)})),
+        )
+    };
+
+    // Stop the INSERT after the writer locks the actor's membership, before
+    // either request can contend for the revision clock.
+    let admin = &fixture.database.admin;
+    let table = &compiled.entities()["facility"].physical_table;
+    admin
+        .batch_execute(&format!(
+            "BEGIN; LOCK TABLE registry_data.\"{table}\" IN SHARE MODE"
+        ))
+        .await
+        .unwrap();
+    let wait_for_blocked_pid = async |kind: &str, blocker: Option<i32>| loop {
+        if let Some(row) = admin
+            .query_opt(
+                "SELECT pid FROM pg_locks
+                 WHERE NOT granted AND locktype = $1
+                   AND COALESCE($2, pg_backend_pid()) = ANY(pg_blocking_pids(pid))",
+                &[&kind, &blocker],
+            )
+            .await
+            .unwrap()
+        {
+            return row.get::<_, i32>(0);
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    };
+    let revoke = async {
+        let writer = wait_for_blocked_pid("relation", None).await;
+        tokio::join!(
+            revoke_stated_membership(&fixture, &membership, &etag),
+            async {
+                wait_for_blocked_pid("transactionid", Some(writer)).await;
+                admin.batch_execute("ROLLBACK").await.unwrap();
+            }
+        );
+    };
+    let result = tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::join!(create(), revoke)
+    })
+    .await;
+    let Ok(((created, _, _), ())) = result else {
+        fixture.database.cleanup().await;
+        panic!("expected the insert to wait on the table and revocation to wait on the writer");
+    };
+    let (replayed, _, problem) = create().await;
+    fixture.database.cleanup().await;
+    assert_eq!(created, StatusCode::CREATED);
+    assert_eq!(replayed, StatusCode::FORBIDDEN);
+    assert!(problem["code"] == "acting-for.not-held");
+}
+
+#[tokio::test]
+async fn stated_access_log_requires_bearer_ownership_and_a_current_actor_mandate() {
+    use registry_breg::audit::{principal_pseudonym, AUDIT_SCHEMA};
+    use tower::ServiceExt as _;
+    use tracing::instrument::WithSubscriber as _;
+
+    const SERVICE: &str = "svc-holder";
+    const ACTOR: &str = "actor-a";
+    const RUN: &str = "clinic-run";
+    let mut project = service_member_project();
+    project["recordTypes"]["facility"]["accessLog"] = json!({"subjectField": "label"});
+    let profile = &mut project["accessProfiles"]["service-member"];
+    profile["requesterClients"] = json!(["test-service-client"]);
+    let grant = &mut profile["permissions"]["records"][0];
+    grant["operations"] = json!(["get"]);
+    grant["actingFor"] = json!({"sourceLabel": "directory"});
+    let fixture = ActingForFixture::create_with(project).await;
+    let steward = fixture.token("steward", "records:manage membership:use");
+    let service = fixture.service_token(SERVICE, "membership:service");
+    let party = fixture.create_org(&steward, "Org", "org").await;
+    let (membership, etag) = fixture
+        .create_membership(&steward, &party, ACTOR, true, None, None, "mem-actor")
+        .await;
+    let read = async |id: &str, suffix: &str, attempt: u32| {
+        let request = Request::get(format!(
+            "/v1/records/facilities/{id}{suffix}?accessProfile=service-member"
+        ))
+        .header("authorization", format!("Bearer {service}"))
+        .header("registry-acting-for", &party)
+        .header("registry-acting-for-actor", ACTOR)
+        .header("registry-run-id", RUN)
+        .header("registry-run-step", "history")
+        .header("registry-run-attempt", attempt.to_string())
+        .body(Body::empty())
+        .unwrap();
+        fixture.app.clone().oneshot(request).await.unwrap()
+    };
+
+    // Each Record is visible under the same mandate and has a real read to disclose.
+    let seed = async |subject: &str, key: &str| {
+        let (id, _) = super::create(
+            &fixture.app,
+            "facilities",
+            json!({"organization": party, "label": subject}),
+            key,
+            &steward,
+        )
+        .await;
+        assert_eq!(read(&id, "", 1).await.status(), StatusCode::OK);
+        id
+    };
+    let owned = seed(SERVICE, "service-record").await;
+    let actor_record = seed(ACTOR, "actor-record").await;
+    let party_record = seed(&party, "party-record").await;
+    let held = read(&owned, "/access-log", 1).await;
+    let actor_log = read(&actor_record, "/access-log", 1).await;
+    let party_log = read(&party_record, "/access-log", 1).await;
+
+    fixture
+        .create_membership(&steward, &party, SERVICE, true, None, None, "mem-service")
+        .await;
+    revoke_stated_membership(&fixture, &membership, &etag).await;
+    let before = fixture.audit_capture.entries().len();
+    let revoked = read(&owned, "/access-log", 2).await;
+    let refusal = fixture.audit_capture.entries().split_off(before);
+    fixture.audit_capture.fail_on(AUDIT_SCHEMA, "terminal");
+    let logs = registry_platform_testing::CapturedDiagnosticLogs::default();
+    let failed = read(&owned, "/access-log", 3)
+        .with_subscriber(logs.subscriber())
+        .await;
+    fixture.database.cleanup().await;
+
+    assert_eq!(held.status(), StatusCode::OK);
+    let page = stated_record_body(held, &party).await;
+    let events = page["events"].as_array().expect("access log events");
+    assert_eq!(events.len(), 1);
+    assert!(events[0]["operationId"] == "records.facility.get");
+    let private = [
+        SERVICE,
+        ACTOR,
+        RUN,
+        "test-service-client",
+        &service,
+        &party,
+        &membership,
+        &owned,
+        &actor_record,
+        &party_record,
+    ];
+    for (response, status, code) in [
+        (actor_log, StatusCode::NOT_FOUND, "resource.not-found"),
+        (party_log, StatusCode::NOT_FOUND, "resource.not-found"),
+        (revoked, StatusCode::FORBIDDEN, "acting-for.not-held"),
+        (
+            failed,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "source.unavailable",
+        ),
+    ] {
+        assert_eq!(response.status(), status);
+        let problem = stated_record_body(response, &party).await;
+        assert!(problem["code"] == code);
+        assert!(problem.get("events").is_none());
+        assert!(assert_json_absent_strings(&problem, private).is_ok());
+    }
+
+    assert_eq!(refusal.len(), 2);
+    assert!(refusal[0]["record"]["phase"] == "attempt");
+    assert!(refusal[0]["correlation"] == refusal[1]["correlation"]);
+    let terminal = &refusal[1]["record"];
+    let scope = &fixture.expected.activation_id;
+    let hasher = ActingForFixture::audit_profile().key_hasher();
+    let principal = principal_pseudonym(&hasher, scope, SERVICE, None).unwrap();
+    assert!(terminal["phase"] == "terminal");
+    assert!(terminal["outcome"] == "refused");
+    assert!(terminal["operationId"] == "records.facility.get:access-log");
+    assert!(terminal["principalReference"] == principal);
+    assert!(terminal["sourceLabel"] == "directory");
+    assert_stated_audit(terminal, scope, &party, ACTOR, Some((RUN, "history", 2)));
+    assert!(assert_json_absent_strings(terminal, private).is_ok());
+    assert_eq!(fixture.audit_capture.matched_refusal_count(), 1);
+    let diagnostics = logs.text();
+    assert!(diagnostics.contains("terminal audit entry was not recorded"));
+    assert!(private.iter().all(|value| !diagnostics.contains(value)));
+}
+
+#[tokio::test]
+async fn stated_record_attachment_withholds_not_held_until_audited() {
+    use registry_breg::audit::{principal_pseudonym, AUDIT_SCHEMA};
+
+    const SERVICE: &str = "svc-holder";
+    const ACTOR: &str = "actor-a";
+    let mut project = stated_record_project();
+    project["recordTypes"]["facility"]["attachments"] = json!([{
+        "id": "evidence", "maximumBytes": 64, "contentTypes": ["text/plain"],
+        "classification": "restricted", "writeOnce": true
+    }]);
+    let facility = &mut project["accessProfiles"]["service-member"]["permissions"]["records"][0];
+    facility["readableAttachments"] = json!(["evidence"]);
+    let fixture = ActingForFixture::create_with(project).await;
+    let steward = fixture.token("steward", "records:manage membership:use");
+    let service = fixture.service_token(SERVICE, "membership:service");
+    let (party, id, (membership, etag)) = seed_stated_facility(&fixture, &steward, ACTOR).await;
+    let uri =
+        format!("/v1/records/facilities/{id}/attachments/evidence?accessProfile=service-member");
+    let headers = [
+        ("registry-acting-for", party.as_str()),
+        ("registry-acting-for-actor", ACTOR),
+        ("registry-run-id", "clinic-run"),
+        ("registry-run-step", "download"),
+        ("registry-run-attempt", "1"),
+    ];
+    let download = || fixture.send(Method::GET, &uri, &service, &headers, None);
+
+    // The actor holds the mandate, but the readable slot is empty.
+    let (status, _, problem) = download().await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(problem["code"], "resource.not-found");
+
+    revoke_stated_membership(&fixture, &membership, &etag).await;
+    let before = fixture.audit_capture.entries().len();
+    let (status, _, problem) = download().await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(problem["code"], "acting-for.not-held");
+    let entries = fixture.audit_capture.entries();
+    let terminal = &entries[before..].last().expect("attachment refusal audit")["record"];
+    let scope = &fixture.expected.activation_id;
+    let hasher = ActingForFixture::audit_profile().key_hasher();
+    let principal = principal_pseudonym(&hasher, scope, SERVICE, None).unwrap();
+    assert_eq!(terminal["phase"], "terminal");
+    assert_eq!(terminal["outcome"], "refused");
+    assert_eq!(
+        terminal["operationId"],
+        "records.facility.get:attachment:evidence"
+    );
+    assert!(terminal["principalReference"] == principal);
+    assert_eq!(terminal["sourceLabel"], "directory");
+    assert_stated_audit(
+        terminal,
+        scope,
+        &party,
+        ACTOR,
+        Some(("clinic-run", "download", 1)),
+    );
+
+    fixture.audit_capture.fail_on(AUDIT_SCHEMA, "terminal");
+    let (status, _, problem) = download().await;
+    assert_eq!(fixture.audit_capture.matched_refusal_count(), 1);
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(problem["code"], "source.unavailable");
+    fixture.database.cleanup().await;
+}
+
+#[tokio::test]
+async fn stated_record_patch_and_tombstone_recheck_the_actor_mandate() {
+    use registry_breg::audit::principal_pseudonym;
+    use tower::ServiceExt as _;
+
+    const SERVICE: &str = "svc-holder";
+    const ACTOR: &str = "actor-a";
+    const RUN: &str = "clinic-run";
+    let fixture = ActingForFixture::create_with(stated_record_project()).await;
+    let steward = fixture.token("steward", "records:manage membership:use");
+    let service = fixture.service_token(SERVICE, "membership:service");
+    let (party, id, (membership, membership_etag)) =
+        seed_stated_facility(&fixture, &steward, ACTOR).await;
+    let (live, _) = super::create(
+        &fixture.app,
+        "facilities",
+        json!({"organization": party, "label": "Live clinic"}),
+        "live-clinic",
+        &steward,
+    )
+    .await;
+    let scope = &fixture.expected.activation_id;
+    let hasher = ActingForFixture::audit_profile().key_hasher();
+    let principal = principal_pseudonym(&hasher, scope, SERVICE, None).unwrap();
+    let reference = |value: &str| {
+        hasher
+            .audit_reference_hash("breg-record-v1", scope, value)
+            .unwrap()
+    };
+    let memberships = json!([{
+        "recordType": "membership", "recordRevision": 1, "recordReference": reference(&membership),
+    }]);
+    let private = [
+        SERVICE,
+        "test-service-client",
+        &service,
+        ACTOR,
+        RUN,
+        &membership,
+    ];
+    let hidden = [party.as_str(), &id, &live, "Clinic", "Live clinic"];
+
+    for (target, attempt, label, expected) in [
+        (&id, 1, "Renamed clinic", StatusCode::OK),
+        (&live, 2, "Refused clinic", StatusCode::FORBIDDEN),
+    ] {
+        let uri = format!("/v1/records/facilities/{target}?accessProfile=service-member");
+        let request = |method| {
+            Request::builder()
+                .method(method)
+                .uri(&uri)
+                .header("authorization", format!("Bearer {service}"))
+                .header("registry-acting-for", &party)
+                .header("registry-acting-for-actor", ACTOR)
+        };
+        // Read each live row as the service while the stated actor still holds the mandate.
+        let response = fixture
+            .app
+            .clone()
+            .oneshot(request(Method::GET).body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let mut etag = etag_of(response.headers());
+        let seed = stated_record_body(response, &party).await;
+        assert!(seed["data"]["recordId"] == target.as_str());
+        let number = seed["data"]["domainData"]["number"].as_str().unwrap();
+        if expected == StatusCode::FORBIDDEN {
+            fixture
+                .create_membership(&steward, &party, SERVICE, true, None, None, "mem-service")
+                .await;
+            revoke_stated_membership(&fixture, &membership, &membership_etag).await;
+        }
+
+        let patch = json!([{"op": "replace", "path": "/data/label", "value": label}]);
+        for (step, revision, builder, payload) in [
+            (
+                "patch",
+                2,
+                request(Method::PATCH).header("content-type", "application/json-patch+json"),
+                Body::from(patch.to_string()),
+            ),
+            ("tombstone", 3, request(Method::DELETE), Body::empty()),
+        ] {
+            let key = format!("clinic-{step}-{attempt}");
+            let write = builder
+                .header("idempotency-key", &key)
+                .header("if-match", &etag)
+                .header("registry-run-id", RUN)
+                .header("registry-run-step", step)
+                .header("registry-run-attempt", attempt.to_string())
+                .body(payload)
+                .unwrap();
+            let before = fixture.audit_capture.entries().len();
+            let response = fixture.app.clone().oneshot(write).await.unwrap();
+            assert_eq!(response.status(), expected, "{step}");
+            let entries = fixture.audit_capture.entries().split_off(before);
+            assert_eq!(entries.len(), 2);
+            assert!(entries[0]["record"]["phase"] == "attempt");
+            let terminal = &entries[1]["record"];
+            let sensitive = || private.into_iter().chain([key.as_str(), etag.as_str()]);
+            let protected = || sensitive().chain(hidden).chain([number, label]);
+            for entry in &entries {
+                assert!(assert_json_absent_strings(entry, protected()).is_ok());
+                let record = &entry["record"];
+                assert!(record["operationId"] == format!("records.facility.{step}"));
+                assert!(record["principalReference"] == principal);
+                assert!(record["recordReference"] == reference(target));
+                assert!(record["sourceLabel"] == "directory");
+                assert_stated_audit(record, scope, &party, ACTOR, Some((RUN, step, attempt)));
+            }
+            if expected == StatusCode::FORBIDDEN {
+                assert!(terminal["phase"] == "refusal");
+                assert!(!response.headers().contains_key("etag"));
+                assert!(!response.headers().contains_key("location"));
+                let problem = stated_record_body(response, &party).await;
+                assert!(problem["code"] == "acting-for.not-held");
+                assert!(problem.get("data").is_none());
+                assert!(assert_json_absent_strings(&problem, protected()).is_ok());
+            } else {
+                assert!(terminal["phase"] == "terminal" && terminal["outcome"] == "committed");
+                assert!(terminal["recordRevision"] == revision);
+                assert!(terminal["memberships"] == memberships);
+                let next = etag_of(response.headers());
+                let body = stated_record_body(response, &party).await;
+                assert!(assert_json_absent_strings(&body, sensitive()).is_ok());
+                assert!(body["data"]["recordId"] == target.as_str());
+                let revision_id = revision.to_string();
+                assert!(body["data"]["revisionId"] == revision_id);
+                assert!(body["data"]["domainData"]["organization"] == party);
+                assert!(body["data"]["domainData"]["label"] == label);
+                etag = next;
+            }
+        }
+    }
+
+    let (status, _, current) = fixture
+        .send(
+            Method::GET,
+            &format!("/v1/records/facilities/{live}?accessProfile=steward"),
+            &steward,
+            &[],
+            None,
+        )
+        .await;
+    let revisions = fixture
+        .database
+        .admin
+        .query(
+            "SELECT record_id::text, record_revision, mutation_kind, record_lifecycle
+               FROM registry_internal.registry_revisions
+              WHERE entity_id = 'facility'
+              ORDER BY (record_id::text = $1) DESC, record_revision",
+            &[&id],
+        )
+        .await
+        .unwrap();
+    fixture.database.cleanup().await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(current["data"]["revisionId"] == "1");
+    assert!(current["data"]["domainData"]["label"] == "Live clinic");
+    let expected = [
+        (&id, 1, "create", "active"),
+        (&id, 2, "patch", "active"),
+        (&id, 3, "tombstone", "tombstoned"),
+        (&live, 1, "create", "active"),
+    ];
+    assert_eq!(revisions.len(), expected.len());
+    for (row, (target, revision, kind, lifecycle)) in revisions.iter().zip(expected) {
+        assert!(row.get::<_, &str>(0) == target);
+        assert_eq!(row.get::<_, i64>(1), revision);
+        assert!(row.get::<_, &str>(2) == kind);
+        assert!(row.get::<_, &str>(3) == lifecycle);
+    }
+}
+
+#[tokio::test]
+async fn statement_record_mutations_require_both_headers() {
+    let compiled = ActingForFixture::compile(&stated_record_project());
+    let fixture = ActingForFixture::create_compiled(Arc::clone(&compiled), None).await;
+    let steward = fixture.token("steward", "records:manage membership:use");
+    let service = fixture.service_token("svc-holder", "membership:service");
+    let party = fixture.create_org(&steward, "Org", "org").await;
+    // An own-right membership must not substitute for a statement.
+    fixture
+        .create_membership(&steward, &party, "svc-holder", true, None, None, "mem")
+        .await;
+    let (status, _, created) = fixture
+        .send(
+            Method::POST,
+            "/v1/records/facilities?accessProfile=steward",
+            &steward,
+            &[("idempotency-key", "seed")],
+            Some(json!({"data": {"organization": party, "label": "Seed clinic"}})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    let id = created["data"]["recordId"].as_str().unwrap();
+    let target = format!("/v1/records/facilities/{id}?accessProfile=service-member");
+    // The steward's ETag is bound to a different principal and profile.
+    let claims = registry_breg::postgres::ClaimContext::for_compiled(
+        &compiled,
+        "facility",
+        Some("svc-holder".into()),
+        "service-member",
+        None,
+        vec![],
+    )
+    .unwrap();
+    let etag = registry_breg::postgres::strong_record_etag_for_test(
+        &ActingForFixture::audit_profile(),
+        &claims,
+        &fixture.expected.activation_id,
+        id,
+        1,
+        &compiled.entities()["facility"].access_profiles["service-member"].readable_fields,
+    )
+    .unwrap();
+
+    let mut unexpected = Vec::new();
+    for (operation, method, uri, body) in [
+        (
+            "create",
+            Method::POST,
+            "/v1/records/facilities?accessProfile=service-member",
+            Some(json!({"data": {"organization": party, "label": "Create clinic"}})),
+        ),
+        (
+            "patch",
+            Method::PATCH,
+            target.as_str(),
+            Some(json!([{"op": "replace", "path": "/data/label", "value": "Patch clinic"}])),
+        ),
+        ("tombstone", Method::DELETE, target.as_str(), None),
+        (
+            "batch",
+            Method::POST,
+            "/v1/records/facilities:batch?accessProfile=service-member",
+            Some(json!({"items": [{
+                "operation": "create", "data": {"organization": party, "label": "Batch clinic"}
+            }]})),
+        ),
+    ] {
+        let targeted = method != Method::POST;
+        let operation_id = format!("records.facility.{operation}");
+        for with_party in [false, true] {
+            let key = format!("statement-{operation}-{with_party}");
+            let mut headers = vec![("idempotency-key", key.as_str())];
+            if targeted {
+                headers.push(("if-match", &etag));
+            }
+            if with_party {
+                headers.push(("registry-acting-for", &party));
+            }
+            let before = fixture.audit_capture.entries().len();
+            let (status, response_headers, problem) = fixture
+                .send(method.clone(), uri, &service, &headers, body.clone())
+                .await;
+            assert!(!response_headers.contains_key("registry-acting-for-actor"));
+            let private = [party.as_str(), id, "svc-holder", "clinic", &key, &etag];
+            let hidden = ["service-member", "test-service-client", "directory"];
+            assert!(
+                assert_json_absent_strings(&problem, private.into_iter().chain(hidden)).is_ok(),
+                "{operation} reflected request values"
+            );
+            let entries = fixture.audit_capture.entries();
+            assert_eq!(entries.len(), before + 1, "{operation}");
+            let record = &entries[before]["record"];
+            assert!(assert_json_absent_strings(record, private).is_ok());
+            assert_eq!(record["phase"], "refusal");
+            assert_eq!(record["operationId"], operation_id);
+            assert_eq!(record["selectedAccessProfile"], "service-member");
+            assert_eq!(record["recordReference"].is_string(), targeted);
+            for field in ["actingForReference", "basis", "memberships"] {
+                assert!(record.get(field).is_none(), "{operation} recorded {field}");
+            }
+            if status != StatusCode::BAD_REQUEST
+                || problem["code"] != "request.acting-for-statement-required"
+            {
+                unexpected.push((operation, with_party, status, problem["code"].clone()));
+            }
+        }
+    }
+    let revisions: i64 = fixture
+        .database
+        .admin
+        .query_one(
+            "SELECT count(*) FROM registry_internal.registry_revision_commit_members",
+            &[],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    fixture.database.cleanup().await;
+    assert_eq!(revisions, 3, "only the party, membership and seed facility");
+    assert!(
+        unexpected.is_empty(),
+        "unexpected (operation, party present, status, code): {unexpected:?}"
+    );
+}
+
+#[tokio::test]
 async fn real_postgres_acting_for_service_principal_lists_and_names_the_parties_it_holds() {
     let fixture = ActingForFixture::create_with(service_member_project()).await;
     let steward = fixture.token("steward", "records:manage membership:use");
@@ -3434,6 +7132,180 @@ async fn real_postgres_acting_for_service_principal_lists_and_names_the_parties_
     assert_eq!(s, StatusCode::BAD_REQUEST, "{refused_read}");
     assert_eq!(refused_read["code"], "request.acting-for-not-applicable");
 
+    fixture.database.cleanup().await;
+}
+
+fn person_account_project() -> Value {
+    let mut project = acting_for_project();
+    let dataset = project["recordTypes"]["organization"]["primaryDataset"].clone();
+    project["recordTypes"]["person"] = json!({
+        "primaryDataset": dataset, "route": "people", "mutationMode": "mutable",
+        "fields": [
+            {"id": "name", "type": "string", "maximumLength": 80, "classification": "internal"}
+        ]
+    });
+    project["recordTypes"]["person-account"] = json!({
+        "primaryDataset": dataset, "route": "person-accounts", "mutationMode": "mutable",
+        "classification": "restricted",
+        "fields": [
+            {"id": "person", "type": "reference", "target": "person", "required": true, "classification": "internal"},
+            {"id": "principal", "type": "string", "minimumLength": 1, "maximumLength": 255, "required": true, "classification": "restricted"},
+            {"id": "active", "type": "boolean", "required": true, "classification": "internal"}
+        ],
+        "membership": {
+            "key": "person", "principal": "principal", "active": "active", "profiles": ["resident"]
+        },
+        "lookups": [{"id": "by-person-and-principal", "fields": ["person", "principal"]}]
+    });
+    project["accessProfiles"]["resident"] = json!({
+        "principalClaim": "sub", "actorKind": "human", "requesterClients": ["test-client"],
+        "requiredScopes": "unrestricted",
+        "permissions": {"records": [{
+            "recordType": "person", "operations": ["get"], "readableFields": ["name"],
+            "rowBoundaries": [{"field": "id", "membership": "person-account"}]
+        }]}
+    });
+    project["accessProfiles"]["steward"]["permissions"]["records"]
+        .as_array_mut()
+        .unwrap()
+        .extend([
+            json!({"recordType": "person", "operations": ["create", "get"], "rowBoundaries": "unrestricted",
+                   "readableFields": ["name"], "writableFields": ["name"]}),
+            json!({"recordType": "person-account", "operations": ["create"], "rowBoundaries": "unrestricted",
+                   "readableFields": ["active"], "writableFields": ["person", "principal", "active"]}),
+        ]);
+    project["accessProfiles"]["delegation-redeemer"] = json!({
+        "principalClaim": "sub", "actorKind": "service", "requesterClients": ["test-service-client"],
+        "requiredScopes": ["registry:delegation:redeem"],
+        "permissions": {"records": [{
+            "recordType": "person-account", "operations": ["lookup"], "rowBoundaries": "unrestricted",
+            "lookups": [{"selector": "by-person-and-principal", "valueOrigin": "request"}],
+            "readableFields": []
+        }]}
+    });
+    project
+}
+
+#[tokio::test]
+async fn delegation_redeemer_looks_up_person_account_without_reading_fields() {
+    let fixture = ActingForFixture::create_with(person_account_project()).await;
+    let steward = fixture.token("steward", "records:manage membership:use");
+    let (person, _) = super::create(
+        &fixture.app,
+        "people",
+        json!({"name": "Resident"}),
+        "person",
+        &steward,
+    )
+    .await;
+    let (account, _) = super::create(
+        &fixture.app,
+        "person-accounts",
+        json!({"person": person, "principal": "holder", "active": true}),
+        "account",
+        &steward,
+    )
+    .await;
+
+    let service = fixture.service_token("delegation-redeemer", "registry:delegation:redeem");
+    let lookup = |principal: &str| {
+        fixture.send(
+            Method::POST,
+            "/v1/records/person-accounts:lookup?accessProfile=delegation-redeemer",
+            &service,
+            &[],
+            Some(json!({
+                "selector": "by-person-and-principal",
+                "values": {"person": person, "principal": principal}
+            })),
+        )
+    };
+    let (status, _, body) = lookup("holder").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["data"]["recordId"], account);
+    assert_eq!(body["data"]["domainData"], json!({}));
+
+    let (status, _, body) = lookup("other").await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+    assert_eq!(body["code"], "lookup.unresolved");
+    fixture.database.cleanup().await;
+}
+
+#[tokio::test]
+async fn delegate_cannot_end_another_delegates_row() {
+    let mut project = acting_for_project();
+    project["actions"]["end-delegation"] = json!({
+        "execution": {"mode": "immediate", "concurrency": "current-revision"},
+        "inputs": [{"id": "membership", "type": "reference", "target": "membership",
+                    "required": true, "classification": "internal"}],
+        "commitGuards": {"targets": [{"input": "membership", "field": "active", "equals": true}]},
+        "plan": {"type": "fixed", "effects": [{
+            "id": "end", "operation": "patch", "target": {"fromInput": "membership"},
+            "set": {"active": {"value": false}}
+        }]}
+    });
+    project["accessProfiles"]["delegate"] = json!({
+        "principalClaim": "sub", "actorKind": "human", "requesterClients": ["test-client"],
+        "requiredScopes": "unrestricted",
+        "permissions": {"actions": [{
+            "action": "end-delegation", "operations": ["invoke"],
+            "targets": [{"recordType": "membership", "rowBoundaries": [
+                {"field": "principal", "claim": "sub", "operator": "equals"}
+            ]}]
+        }]}
+    });
+    let fixture = ActingForFixture::create_with(project).await;
+    let steward = fixture.token("steward", "records:manage membership:use");
+    let delegate = fixture.token("alice", "");
+    let org = fixture.create_org(&steward, "Party", "party").await;
+    let (own, _) = fixture
+        .create_membership(&steward, &org, "alice", true, None, None, "own")
+        .await;
+    let (other, _) = fixture
+        .create_membership(&steward, &org, "bob", true, None, None, "other")
+        .await;
+
+    let read = async |id: &str| {
+        let (status, _, body) = fixture
+            .send(
+                Method::GET,
+                &format!("/v1/records/memberships/{id}?accessProfile=steward"),
+                &steward,
+                &[],
+                None,
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        body["data"].clone()
+    };
+    let end = async |id: &str, key: &str| {
+        fixture
+            .send(
+                Method::POST,
+                "/v1/actions/end-delegation?accessProfile=delegate",
+                &delegate,
+                &[("idempotency-key", key)],
+                Some(json!({"input": {"membership": id}})),
+            )
+            .await
+    };
+
+    let before = read(&other).await;
+    assert_eq!(before["revisionId"], "1");
+    assert_eq!(before["domainData"]["active"], true);
+    let (status, _, refused) = end(&other, "end-other").await;
+    assert_eq!(status, StatusCode::PRECONDITION_FAILED, "{refused}");
+    assert_eq!(refused["code"], "precondition.failed");
+    assert_eq!(read(&other).await, before);
+    let unchanged = read(&own).await;
+    assert_eq!(unchanged["revisionId"], "1");
+    assert_eq!(unchanged["domainData"]["active"], true);
+
+    let (status, _, receipt) = end(&own, "end-own").await;
+    assert_eq!(status, StatusCode::OK, "{receipt}");
+    let ended = read(&own).await;
+    assert_eq!(ended["revisionId"], "2");
+    assert_eq!(ended["domainData"]["active"], false);
     fixture.database.cleanup().await;
 }
 
@@ -5670,7 +9542,7 @@ impl ScopedLink {
         tx.commit().await.unwrap();
         task.abort();
         Self {
-            fixture: ActingForFixture::serve(database, expected, compiled, idp),
+            fixture: ActingForFixture::serve(database, expected, compiled, idp, None, None),
             ..self
         }
     }

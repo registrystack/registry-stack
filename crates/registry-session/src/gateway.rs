@@ -26,10 +26,11 @@ use crate::{
         SESSION_PREFIX,
     },
     wire::{
-        FunctionProblem, ProblemKind, ANSWER_MARKER_HEADER, ANSWER_MARKER_VALUE, CALL_HEADERS,
-        CALL_HEADER_PREFIX, CALL_ID_HEADER, CARRIER_STATUS, CHECK_REQUEST_HEADERS,
-        FUNCTION_OUTCOME_HEADER, PASS_CHECK_REQUEST_HEADERS, SESSION_STATUS_HEADER,
-        SOURCE_AUTHORIZATION_HEADER, TRACEPARENT_HEADER,
+        FunctionProblem, ProblemKind, ANSWER_MARKER_HEADER, ANSWER_MARKER_VALUE,
+        CALL_CONTEXT_UPSTREAM_HEADERS, CALL_HEADERS, CALL_HEADER_PREFIX, CALL_ID_HEADER,
+        CARRIER_STATUS, CHECK_REQUEST_HEADERS, FUNCTION_OUTCOME_HEADER,
+        MACHINE_CHECK_REQUEST_HEADERS, PASS_CHECK_REQUEST_HEADERS, REVIEW_CHECK_REQUEST_HEADERS,
+        SESSION_STATUS_HEADER, SOURCE_AUTHORIZATION_HEADER, TRACEPARENT_HEADER,
     },
 };
 
@@ -98,12 +99,13 @@ impl fmt::Display for GatewayError {
 impl std::error::Error for GatewayError {}
 
 /// The public routes the service serves itself, each matched exactly.
-pub const PUBLIC_PATHS: [&str; 5] = [
+pub const PUBLIC_PATHS: [&str; 6] = [
     "/session/sign-in",
     "/session/callback",
     "/session/sign-out",
     "/session/me",
     "/session/signed-out",
+    "/session/acting-for",
 ];
 
 /// The check's answer headers the gateway passes on to the browser.
@@ -913,6 +915,11 @@ fn http_filters(
         prefix = quoted(CHECK_PREFIX),
         authorization = quoted(AUTHORIZATION_HEADER),
     ));
+    // A direct module allow may attach a signed context and chosen party;
+    // Envoy overwrites any value the request held and never appends.
+    for name in CALL_CONTEXT_UPSTREAM_HEADERS {
+        out.push_str(&format!("            - exact: {}\n", quoted(name)));
+    }
     if functions {
         // A function call's allow carries these in place of a bearer; Envoy
         // overwrites any the request held.
@@ -968,7 +975,7 @@ fn http_filters(
 }
 
 fn machine_filter(out: &mut String, timeout: u64) {
-    use crate::wire::{CALL_RUN_HEADERS, IDEMPOTENCY_KEY_HEADER, RUN_HEADERS};
+    use crate::wire::CALL_RUN_HEADERS;
     out.push_str(&format!(
         "- name: {name}\n  disabled: true\n  typed_config:\n    \"@type\": type.googleapis.com/envoy.extensions.filters.http.ext_authz.v3.ExtAuthz\n    failure_mode_allow: false\n    status_on_error:\n      code: ServiceUnavailable\n    http_service:\n      server_uri:\n        uri: {uri}\n        cluster: {cluster}\n        timeout: {timeout}\n      path_prefix: {prefix}\n      authorization_response:\n        allowed_upstream_headers:\n          patterns:\n",
         name = quoted(MACHINE_FILTER),
@@ -993,10 +1000,7 @@ fn machine_filter(out: &mut String, timeout: u64) {
         out.push_str(&format!("            - exact: {}\n", quoted(name)));
     }
     out.push_str("    allowed_headers:\n      patterns:\n");
-    for name in [AUTHORIZATION_HEADER, IDEMPOTENCY_KEY_HEADER]
-        .into_iter()
-        .chain(RUN_HEADERS)
-    {
+    for name in MACHINE_CHECK_REQUEST_HEADERS {
         out.push_str(&format!("        - exact: {}\n", quoted(name)));
     }
     out.push_str("    disallowed_headers:\n      patterns:\n        - exact: \"cookie\"\n");
@@ -1927,9 +1931,7 @@ fn internal_listener(
          \x20       allowed_upstream_headers:\n\
          \x20         patterns:\n\
          \x20           - exact: {authorization}\n\
-         \x20           - exact: {traceparent}\n\
-         \x20       allowed_client_headers:\n\
-         \x20         patterns:\n",
+         \x20           - exact: {traceparent}\n",
         traceparent = quoted(TRACEPARENT_HEADER),
         pass = quoted(PASS_FILTER),
         uri = quoted(&format!("http://{PASS_CLUSTER}")),
@@ -1938,6 +1940,12 @@ fn internal_listener(
         prefix = quoted(PASS_CHECK_PREFIX),
         authorization = quoted(AUTHORIZATION_HEADER),
     ));
+    // A pass swap may attach a signed context and chosen party; Envoy
+    // overwrites any value the request held and never appends.
+    for name in CALL_CONTEXT_UPSTREAM_HEADERS {
+        filters.push_str(&format!("            - exact: {}\n", quoted(name)));
+    }
+    filters.push_str("        allowed_client_headers:\n          patterns:\n");
     // A refusal reaches the host with its marker, and a carried 503 with
     // `Retry-After` and its real status, for the first mapper.
     for name in [
@@ -1968,7 +1976,7 @@ fn internal_listener(
         ));
     }
     // The door reads the pass and what the binding sends, and refuses a
-    // cookie or a source selector.
+    // cookie, source selector, party or signed-context header.
     filters.push_str("    allowed_headers:\n      patterns:\n");
     for name in PASS_CHECK_REQUEST_HEADERS {
         filters.push_str(&format!("        - exact: {}\n", quoted(name)));
@@ -2071,10 +2079,10 @@ fn review_listener(review: &Review<'_>, check_timeout_milliseconds: u64) -> Stri
     ] {
         filters.push_str(&format!("            - exact: {}\n", quoted(name)));
     }
-    filters.push_str(&format!(
-        "    allowed_headers:\n      patterns:\n        - exact: {}\n",
-        quoted(AUTHORIZATION_HEADER)
-    ));
+    filters.push_str("    allowed_headers:\n      patterns:\n");
+    for name in REVIEW_CHECK_REQUEST_HEADERS {
+        filters.push_str(&format!("        - exact: {}\n", quoted(name)));
+    }
     filters.push_str(
         "- name: \"envoy.filters.http.router\"\n\
          \x20 typed_config:\n\
@@ -2556,7 +2564,11 @@ mod tests {
         let check = &filters[2]["typed_config"];
         assert_eq!(
             check["http_service"]["authorization_response"]["allowed_upstream_headers"]["patterns"],
-            json!([{"exact": "authorization"}])
+            json!([
+                {"exact": "authorization"},
+                {"exact": "txn-token"},
+                {"exact": "registry-acting-for"},
+            ])
         );
         let routes = sequence(fragment_of(&generated, "routes.yaml"));
         let casework = routes
@@ -2615,6 +2627,7 @@ mod tests {
                 "registry-session.sign-out",
                 "registry-session.me",
                 "registry-session.signed-out",
+                "registry-session.acting-for",
                 "registry-session.reserved",
                 "module-renew",
                 "module-documents",
@@ -2736,7 +2749,7 @@ mod tests {
     fn public_routes_keep_their_cookies_and_skip_the_check() {
         let generated = files(&fixture());
         let blocks = route_blocks(file(&generated, "routes.yaml"));
-        for block in &blocks[..5] {
+        for block in &blocks[..6] {
             assert!(
                 block.contains("cluster: \"registry-session-public\""),
                 "{block}"
@@ -2757,7 +2770,7 @@ mod tests {
             }
         }
         let parsed = sequence(fragment_of(&generated, "routes.yaml"));
-        for route in &parsed[..5] {
+        for route in &parsed[..6] {
             let strip = &route["typed_per_filter_config"]["registry-session.strip-cookies"];
             assert_eq!(strip["disabled"], json!(true), "{route}");
             assert_eq!(
@@ -2765,7 +2778,7 @@ mod tests {
                 json!("type.googleapis.com/envoy.extensions.filters.http.lua.v3.LuaPerRoute")
             );
         }
-        let reserved = blocks[5];
+        let reserved = blocks[6];
         assert!(reserved.contains("prefix: \"/session/\""), "{reserved}");
         assert!(reserved.contains("status: 404"), "{reserved}");
         assert!(!reserved.contains("cluster:"), "{reserved}");
@@ -2967,11 +2980,11 @@ mod tests {
             .iter()
             .all(|file| file.name != "route-config.yaml"));
         let blocks = route_blocks(file(&generated, "routes.yaml"));
-        assert_eq!(blocks.len(), 14);
+        assert_eq!(blocks.len(), 15);
         for (index, block) in blocks.iter().enumerate() {
             let removes =
                 block.contains("response_headers_to_remove:\n    - \"registry-session-answer\"\n");
-            assert_eq!(removes, index >= 5, "{block}");
+            assert_eq!(removes, index >= 6, "{block}");
         }
     }
 
@@ -3136,14 +3149,16 @@ mod tests {
     fn no_generated_route_redirects() {
         let generated = files(&fixture());
         let routes = sequence(fragment_of(&generated, "routes.yaml"));
-        assert_eq!(routes.len(), 14);
+        assert_eq!(routes.len(), 15);
         assert!(!routes.iter().any(verify::redirects));
     }
 
     #[test]
     fn the_redirect_detector_sees_a_redirecting_route() {
         let generated = files(&fixture());
-        let reserved = sequence(fragment_of(&generated, "routes.yaml"))[5].clone();
+        let routes = sequence(fragment_of(&generated, "routes.yaml"));
+        let reserved = routes[6].clone();
+        assert_eq!(text(&reserved, "name"), Some("registry-session.reserved"));
         assert!(!verify::redirects(&reserved));
         let mut found = reserved.clone();
         found["direct_response"]["status"] = json!(302);
@@ -3151,7 +3166,8 @@ mod tests {
         let mut found = reserved.clone();
         found["redirect"] = json!({"path_redirect": "/x"});
         assert!(verify::redirects(&found));
-        let guarded = sequence(fragment_of(&generated, "routes.yaml"))[6].clone();
+        let guarded = routes[7].clone();
+        assert_eq!(text(&guarded, "name"), Some("module-renew"));
         assert!(!verify::redirects(&guarded));
         let mut found = guarded;
         found["route"]["internal_redirect_policy"] = json!({"max_internal_redirects": 1});
@@ -3366,7 +3382,10 @@ end
                 "origin",
                 "sec-fetch-site",
                 "registry-client",
-                "registry-source-profile"
+                "registry-source-profile",
+                "registry-acting-for",
+                "registry-acting-for-actor",
+                "txn-token",
             ],
             "the headers the check reads"
         );
@@ -3778,7 +3797,12 @@ run("response", {
         assert_eq!(check["path_prefix"], "/review");
         assert_eq!(
             filter["allowed_headers"]["patterns"],
-            json!([{"exact": "authorization"}])
+            json!([
+                {"exact": "authorization"},
+                {"exact": "registry-acting-for"},
+                {"exact": "registry-acting-for-actor"},
+                {"exact": "txn-token"},
+            ])
         );
         assert_eq!(
             check["authorization_response"]["allowed_upstream_headers"]["patterns"],
@@ -3832,6 +3856,8 @@ run("response", {
             check["http_service"]["authorization_response"]["allowed_upstream_headers"]["patterns"],
             json!([
                 {"exact": "authorization"},
+                {"exact": "txn-token"},
+                {"exact": "registry-acting-for"},
                 {"exact": "registry-call-pass"},
                 {"exact": "registry-call-id"},
                 {"exact": "registry-call-timeout"},
@@ -4070,9 +4096,14 @@ run("response", {
         assert_eq!(pass["http_service"]["path_prefix"], json!("/pass"));
         assert_eq!(
             pass["http_service"]["authorization_response"]["allowed_upstream_headers"]["patterns"],
-            json!([{"exact": "authorization"}, {"exact": "traceparent"}])
+            json!([
+                {"exact": "authorization"},
+                {"exact": "traceparent"},
+                {"exact": "txn-token"},
+                {"exact": "registry-acting-for"},
+            ])
         );
-        // What the binding sends, and the two the door reads only to refuse.
+        // What the binding sends, and the headers the door reads only to refuse.
         assert_eq!(
             pass["allowed_headers"]["patterns"],
             json!([
@@ -4083,6 +4114,9 @@ run("response", {
                 {"exact": "registry-function-status"},
                 {"exact": "cookie"},
                 {"exact": "registry-source-profile"},
+                {"exact": "registry-acting-for"},
+                {"exact": "registry-acting-for-actor"},
+                {"exact": "txn-token"},
             ])
         );
         let clusters = sequence(fragment_of(&generated, "clusters.yaml"));
@@ -5264,6 +5298,475 @@ end
                 let unknown =
                     mapper["body_format_override"]["json_format"]["outcomeUnknown"] == true;
                 assert_eq!(marker, unknown.then_some("unknown").as_slice(), "{mapper}");
+            }
+        }
+    }
+
+    pub(super) const MACHINE_FIXTURE: &str = include_str!("../tests/gateway/runtime-machine.yaml");
+
+    fn exact_patterns<'a>(value: &'a Value, pointer: &str) -> Vec<&'a str> {
+        value
+            .pointer(pointer)
+            .and_then(Value::as_array)
+            .expect("exact header pattern list")
+            .iter()
+            .filter_map(|pattern| text(pattern, "exact"))
+            .collect()
+    }
+
+    fn removed_request_headers(route: &Value) -> Vec<&str> {
+        route
+            .get("request_headers_to_remove")
+            .and_then(Value::as_array)
+            .map(|items| items.iter().filter_map(Value::as_str).collect())
+            .unwrap_or_default()
+    }
+
+    fn lua_request_strips_header(filter: &Value, header: &str) -> bool {
+        let source = filter
+            .pointer("/typed_config/default_source_code/inline_string")
+            .and_then(Value::as_str)
+            .expect("Lua inline_string");
+        let needle = format!("remove({})", quoted(header));
+        // Ignore response blocks so a response-side strip does not count as
+        // removing a client request header before ext_authz sees it.
+        source
+            .split("function envoy_on_response")
+            .enumerate()
+            .any(|(index, chunk)| {
+                let request_part = if index == 0 {
+                    chunk
+                } else {
+                    chunk
+                        .split_once("function envoy_on_request")
+                        .map_or("", |(_, rest)| rest)
+                };
+                request_part.contains(&needle)
+            })
+    }
+
+    fn call_context_fixtures() -> [(&'static str, RuntimeConfig); 5] {
+        [
+            ("ordinary", fixture()),
+            ("functions", functions_fixture()),
+            (
+                "public",
+                crate::config::tests::load(&public_fixture_text()).expect("public fixture loads"),
+            ),
+            (
+                "machine",
+                crate::config::tests::load(MACHINE_FIXTURE).expect("machine fixture loads"),
+            ),
+            (
+                "review",
+                crate::config::tests::load(include_str!("../tests/gateway/runtime-review.yaml"))
+                    .expect("review fixture loads"),
+            ),
+        ]
+    }
+
+    fn filter_named<'a>(filters: &'a [Value], name: &str) -> &'a Value {
+        filters
+            .iter()
+            .find(|filter| text(filter, "name") == Some(name))
+            .unwrap_or_else(|| panic!("filter {name}"))
+    }
+
+    fn listener_filters(listener: &Value) -> &[Value] {
+        listener
+            .pointer("/filter_chains/0/filters/0/typed_config/http_filters")
+            .and_then(Value::as_array)
+            .expect("listener http_filters")
+    }
+
+    fn assert_forwards_call_context_headers(label: &str, filters: &[Value], check_filter: &str) {
+        let head_pos = filters
+            .iter()
+            .position(|filter| text(filter, "name") == Some(SOURCE_STRIP_FILTER))
+            .expect("head filter");
+        let check_pos = filters
+            .iter()
+            .position(|filter| text(filter, "name") == Some(check_filter))
+            .expect("check filter");
+        assert!(
+            head_pos < check_pos,
+            "{label}: head filter runs before {check_filter}"
+        );
+        if matches!(check_filter, PASS_FILTER | REVIEW_LISTENER) {
+            assert!(
+                filters[check_pos].get("disabled").is_none(),
+                "{label}: {check_filter} stays enabled on its private listener"
+            );
+        }
+        let forwarded = exact_patterns(
+            &filters[check_pos],
+            "/typed_config/allowed_headers/patterns",
+        );
+        let disallowed: Vec<&str> = filters[check_pos]
+            .pointer("/typed_config/disallowed_headers/patterns")
+            .and_then(Value::as_array)
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(|pattern| text(pattern, "exact"))
+                    .collect()
+            })
+            .unwrap_or_default();
+        for header in crate::wire::CALL_CONTEXT_HEADERS {
+            assert!(
+                !lua_request_strips_header(&filters[head_pos], header),
+                "{label}: head filter must not strip {header} before {check_filter}"
+            );
+            assert!(
+                forwarded.contains(&header),
+                "{label}: {check_filter} must forward {header} for refusal: {forwarded:?}"
+            );
+            assert!(
+                !disallowed.contains(&header),
+                "{label}: {check_filter} must not disallow {header}: {disallowed:?}"
+            );
+        }
+    }
+
+    fn assert_no_route_context_header_removal(label: &str, route_name: &str, route: &Value) {
+        let removed = removed_request_headers(route);
+        // Every allow answer removes or overwrites these three names; route-level
+        // removal runs in the router after ext_authz and would discard Session's values.
+        for header in crate::wire::CALL_CONTEXT_HEADERS {
+            assert!(
+                !removed.contains(&header),
+                "{label} {route_name}: must not remove {header} at route level: {removed:?}"
+            );
+        }
+    }
+
+    fn assert_upstream_context_headers(label: &str, filter: &Value, expected: &[&str]) {
+        let name = text(filter, "name").expect("filter name");
+        let auth_response = filter
+            .pointer("/typed_config/http_service/authorization_response")
+            .expect("authorization_response");
+        let overwriting = exact_patterns(auth_response, "/allowed_upstream_headers/patterns");
+        for header in crate::wire::CALL_CONTEXT_HEADERS {
+            assert_eq!(
+                overwriting.contains(&header),
+                expected.contains(&header),
+                "{label} {name}: allowed_upstream_headers mismatch for {header}: {overwriting:?}"
+            );
+        }
+        if let Some(appending) = auth_response.get("allowed_upstream_headers_to_append") {
+            let serialized = serde_json::to_string(appending)
+                .expect("serialize allowed_upstream_headers_to_append")
+                .to_ascii_lowercase();
+            for header in crate::wire::CALL_CONTEXT_HEADERS {
+                assert!(
+                    !serialized.contains(header),
+                    "{label} {name}: {header} must never be appended: {appending}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn gateway_checks_forward_party_and_txn_token_headers_for_refusal() {
+        for (label, config) in call_context_fixtures() {
+            let generated = files(&config);
+            let filters = sequence(fragment_of(&generated, "http-filters.yaml"));
+            assert_forwards_call_context_headers(label, &filters, CHECK_FILTER);
+            if config.has_machine_door() {
+                assert_forwards_call_context_headers(label, &filters, MACHINE_FILTER);
+            }
+
+            if !config.functions().is_empty() {
+                let listener = fragment_of(&generated, "internal-listener.yaml");
+                let manager = &listener["filter_chains"][0]["filters"][0]["typed_config"];
+                assert_forwards_call_context_headers(
+                    label,
+                    listener_filters(&listener),
+                    PASS_FILTER,
+                );
+
+                // Release shares PASS_FILTER for refusal and has no upstream route.
+                let internal_routes = manager
+                    .pointer("/route_config/virtual_hosts/0/routes")
+                    .and_then(Value::as_array)
+                    .expect("internal listener routes");
+                let release = internal_routes
+                    .iter()
+                    .find(|route| text(route, "name") == Some("registry-session.internal.release"))
+                    .expect("release route");
+                assert_eq!(release["match"], json!({"path": RELEASE_PATH}), "{label}");
+                assert_eq!(
+                    release["direct_response"],
+                    json!({"status": 404}),
+                    "{label}: release must not route upstream"
+                );
+                assert!(release.get("route").is_none(), "{label}");
+                assert!(
+                    release.get("typed_per_filter_config").is_none(),
+                    "{label}: release must not disable {PASS_FILTER}"
+                );
+            }
+
+            if config.source_reads().is_some() {
+                let review = fragment_of(&generated, "review-listener.yaml");
+                assert_forwards_call_context_headers(
+                    label,
+                    listener_filters(&review),
+                    REVIEW_LISTENER,
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn gateway_lists_context_headers_as_overwriting_upstream_headers() {
+        for (label, config) in call_context_fixtures() {
+            let generated = files(&config);
+            let filters = sequence(fragment_of(&generated, "http-filters.yaml"));
+            assert_upstream_context_headers(
+                label,
+                filter_named(&filters, CHECK_FILTER),
+                &CALL_CONTEXT_UPSTREAM_HEADERS,
+            );
+            if config.has_machine_door() {
+                assert_upstream_context_headers(label, filter_named(&filters, MACHINE_FILTER), &[]);
+            }
+            if !config.functions().is_empty() {
+                let listener = fragment_of(&generated, "internal-listener.yaml");
+                assert_upstream_context_headers(
+                    label,
+                    filter_named(listener_filters(&listener), PASS_FILTER),
+                    &CALL_CONTEXT_UPSTREAM_HEADERS,
+                );
+            }
+            if config.source_reads().is_some() {
+                let review = fragment_of(&generated, "review-listener.yaml");
+                assert_upstream_context_headers(
+                    label,
+                    filter_named(listener_filters(&review), REVIEW_LISTENER),
+                    &[],
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn function_host_cannot_send_txn_token_or_acting_for_headers() {
+        for (label, config) in call_context_fixtures()
+            .into_iter()
+            .filter(|(_, config)| !config.functions().is_empty())
+        {
+            let generated = files(&config);
+            let listener = fragment_of(&generated, "internal-listener.yaml");
+            let manager = &listener["filter_chains"][0]["filters"][0]["typed_config"];
+            assert_forwards_call_context_headers(label, listener_filters(&listener), PASS_FILTER);
+
+            let routes = manager
+                .pointer("/route_config/virtual_hosts/0/routes")
+                .and_then(Value::as_array)
+                .expect("internal listener routes");
+            let mut product_routes = 0;
+            for route in routes {
+                let name = text(route, "name").expect("route name");
+                if name == "registry-session.internal.release" {
+                    assert!(
+                        route.get("route").is_none(),
+                        "{label}: release never routes upstream"
+                    );
+                    continue;
+                }
+                if route.get("route").is_none() {
+                    continue;
+                }
+                product_routes += 1;
+                assert_no_route_context_header_removal(label, name, route);
+            }
+            assert!(
+                product_routes >= 2,
+                "{label}: expected product routes on internal listener"
+            );
+        }
+    }
+
+    #[test]
+    fn browser_cannot_send_txn_token_or_acting_for_headers() {
+        for (label, config) in call_context_fixtures()
+            .into_iter()
+            .filter(|(label, _)| *label != "review")
+        {
+            let generated = files(&config);
+            let filters = sequence(fragment_of(&generated, "http-filters.yaml"));
+            assert_forwards_call_context_headers(label, &filters, CHECK_FILTER);
+            if config.has_machine_door() {
+                assert_forwards_call_context_headers(label, &filters, MACHINE_FILTER);
+            }
+            let routes = sequence(fragment_of(&generated, "routes.yaml"));
+
+            let mut pages = 0;
+            let mut functions = 0;
+            let mut modules = 0;
+            for route in &routes {
+                let name = text(route, "name").expect("route name");
+                assert_no_route_context_header_removal(label, name, route);
+                if name.starts_with("page-") {
+                    pages += 1;
+                } else if name.starts_with("function-")
+                    || name.starts_with("machine-function-")
+                    || name == UNKNOWN_FUNCTION_ROUTE
+                    || name == "registry-session.unknown-machine-function"
+                {
+                    functions += 1;
+                } else if name.starts_with("module-") {
+                    modules += 1;
+                }
+            }
+            assert!(pages >= 2, "{label}: expected page routes");
+            assert!(modules >= 6, "{label}: expected module routes");
+            if label != "ordinary" {
+                assert!(functions >= 2, "{label}: expected function routes");
+            }
+        }
+    }
+
+    #[test]
+    fn review_listener_forwards_context_headers_without_route_or_head_removal() {
+        let (_, config) = call_context_fixtures()
+            .into_iter()
+            .find(|(label, _)| *label == "review")
+            .expect("review fixture");
+        let generated = files(&config);
+        let review = fragment_of(&generated, "review-listener.yaml");
+        let filters = listener_filters(&review);
+        assert_forwards_call_context_headers("review", filters, REVIEW_LISTENER);
+        assert_upstream_context_headers("review", filter_named(filters, REVIEW_LISTENER), &[]);
+
+        let manager = &review["filter_chains"][0]["filters"][0]["typed_config"];
+        let routes = manager
+            .pointer("/route_config/virtual_hosts/0/routes")
+            .and_then(Value::as_array)
+            .expect("review routes");
+        let source = routes
+            .iter()
+            .find(|route| text(route, "name") == Some("registry-session.review.source"))
+            .expect("review source route");
+        assert_no_route_context_header_removal("review", "registry-session.review.source", source);
+    }
+
+    #[test]
+    fn acting_for_exact_route_matches_before_reserved_with_public_service_rules() {
+        fn route_rules(route: &Value) -> Value {
+            let mut rules = route.clone();
+            let object = rules.as_object_mut().expect("route object");
+            object.remove("name");
+            object.remove("match");
+            rules
+        }
+
+        let review =
+            crate::config::tests::load(include_str!("../tests/gateway/runtime-review.yaml"))
+                .expect("review fixture");
+        for (label, config) in [
+            ("ordinary", fixture()),
+            ("functions", functions_fixture()),
+            ("review", review),
+        ] {
+            let generated = files(&config);
+            let routes = sequence(fragment_of(&generated, "routes.yaml"));
+
+            let reserved_index = routes
+                .iter()
+                .position(|route| text(route, "name") == Some("registry-session.reserved"))
+                .expect("reserved session catch-all route");
+            let reserved = &routes[reserved_index];
+            assert_eq!(
+                reserved["match"],
+                json!({ "prefix": "/session/" }),
+                "{label}: reserved catch-all prefix"
+            );
+            assert_eq!(
+                reserved["direct_response"],
+                json!({ "status": 404 }),
+                "{label}: reserved catch-all status"
+            );
+            assert!(
+                reserved.get("route").is_none(),
+                "{label}: reserved catch-all has no upstream"
+            );
+
+            // Every route ahead of the reserved catch-all must be an exact-path
+            // match so nothing can shadow /session/acting-for or catch neighbors.
+            let before_reserved = &routes[..reserved_index];
+            let exact_paths: Vec<&str> = before_reserved
+                .iter()
+                .map(|route| {
+                    let path = text(&route["match"], "path")
+                        .unwrap_or_else(|| panic!("{label}: expected exact path matcher: {route}"));
+                    assert_eq!(
+                        route["match"],
+                        json!({ "path": path }),
+                        "{label}: exact matcher must not carry extra match rules"
+                    );
+                    path
+                })
+                .collect();
+
+            let matches: Vec<usize> = exact_paths
+                .iter()
+                .enumerate()
+                .filter_map(|(index, path)| (*path == "/session/acting-for").then_some(index))
+                .collect();
+            assert_eq!(
+                matches.len(),
+                1,
+                "{label}: /session/acting-for must appear once before reserved: {exact_paths:?}"
+            );
+            let acting_for = &before_reserved[matches[0]];
+            assert_eq!(
+                text(acting_for, "name"),
+                Some("registry-session.acting-for"),
+                "{label}: route name"
+            );
+            assert_eq!(
+                acting_for["route"],
+                json!({ "cluster": "registry-session-public" }),
+                "{label}: targets Session public cluster"
+            );
+
+            let sign_out = before_reserved
+                .iter()
+                .find(|route| text(route, "name") == Some("registry-session.sign-out"))
+                .expect("sign-out route");
+            let me = before_reserved
+                .iter()
+                .find(|route| text(route, "name") == Some("registry-session.me"))
+                .expect("me route");
+            assert_eq!(
+                route_rules(acting_for),
+                route_rules(sign_out),
+                "{label}: rules match sign-out"
+            );
+            assert_eq!(
+                route_rules(acting_for),
+                route_rules(me),
+                "{label}: rules match me"
+            );
+
+            for unknown in [
+                "/session/acting-for/",
+                "/session/acting-for/other",
+                "/session/acting-for-extra",
+                "/session/acting-fo",
+                "/session/unknown",
+                "/session/",
+            ] {
+                assert!(
+                    !exact_paths.contains(&unknown),
+                    "{label}: {unknown} must not match any exact route before reserved"
+                );
+                assert!(
+                    unknown.starts_with("/session/"),
+                    "{label}: {unknown} falls through to reserved /session/ 404"
+                );
             }
         }
     }

@@ -51,6 +51,24 @@
     - `coordinatorctl test --project ./my-follow-up` -> `coordinatorctl test ./my-follow-up`
     - `coordinatorctl package --project ./my-follow-up --output ./my-follow-up-package` -> `coordinatorctl package ./my-follow-up --output ./my-follow-up-package`
 
+- A workflow can use `workflow.actingFor` with `type: starter` or
+  `type: context` and mark BReg steps `as: party` (#3278).
+  These steps require BReg to check the stated actor's mandate on every
+  attempt. Service calls remain the default. Only a context start uses
+  the signed party, and all its party steps must target the selected register.
+- On every bearer operation, including run start, Coordinator rejects
+  `Registry-Acting-For` or `Registry-Acting-For-Actor` with
+  `403 acting-for.unsupported` after authentication and call context checks.
+  Omit both headers.
+- A definite `mandate-not-held` refusal takes the party call's
+  `onDeclaredRefusal` route or fails the run without one. A Proposal wait
+  holds instead. Use `retry-same` after the mandate returns. A refusal
+  cannot settle an earlier unknown effect.
+- When BReg accepts a draft but refuses submission, inspection records an
+  accepted effect for service and party calls. Cancelling the run then
+  gives `cancelled-after-effect`. Coordinator does not clean up the draft
+  or fall back to service authority. An uncertain submission stays unknown.
+
 ## 0.59.0
 
 - A Casework review producer connection can set `requestLink` with an

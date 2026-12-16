@@ -1,0 +1,143 @@
+# yaml-language-server: $schema=https://id.registrystack.org/schemas/breg/journeys/journeys.v1.schema.json
+# Only journeys the example's dev people can run live here. Journeys with
+# service steps or several subjects under one profile run over HTTP in
+# products/breg/scripts/test-delegate-invitation.py.
+apiVersion: id.registrystack.org/formats/breg/journeys/v1
+kind: BRegJourneys
+journeys:
+  - id: registrar-issues-invitation
+    steps:
+      - id: register-party
+        actor: registrar
+        recordType: person
+        accessProfile: registrar
+        claims:
+          actorKind: human
+          requesterClient: registrar
+          principal: synthetic-registrar
+          scopes: [registry:delegation:register]
+        request:
+          type: create
+          data:
+            name: Registrar assisted resident
+        expect:
+          outcome: success
+          status: 201
+        capture: party
+      - id: issue-as-registrar
+        actor: registrar
+        action: issue-delegation-invitation
+        accessProfile: registrar
+        claims:
+          actorKind: human
+          requesterClient: registrar
+          principal: synthetic-registrar
+          directClaims: {sub: synthetic-registrar}
+          scopes: [registry:delegation:register]
+        request:
+          type: invoke
+          idempotencyKey: issue-as-registrar
+          input:
+            party: {recordCapture: party}
+            codeDigest: "a1a2a1a2a1a2a1a2a1a2a1a2a1a2a1a2a1a2a1a2a1a2a1a2a1a2a1a2a1a2a1a2"
+            issuedBy: synthetic-registrar
+            validDays: 30
+            mandateUntil: "2099-01-01T00:00:00Z"
+        expect:
+          outcome: success
+          status: 200
+        captureResults:
+          invitation: invitation
+      - id: read-open-invitation
+        actor: registrar
+        recordType: delegation-invitation
+        accessProfile: registrar
+        claims:
+          actorKind: human
+          requesterClient: registrar
+          principal: synthetic-registrar
+          scopes: [registry:delegation:register]
+        request:
+          type: get
+          recordCapture: invitation
+        expect:
+          outcome: success
+          status: 200
+          fields:
+            status: open
+            issuedBy: synthetic-registrar
+            mandateUntil: "2099-01-01T00:00:00+00:00"
+
+  - id: issue-with-spoofed-issued-by-is-refused
+    steps:
+      - id: register-party
+        actor: registrar
+        recordType: person
+        accessProfile: registrar
+        claims:
+          actorKind: human
+          requesterClient: registrar
+          principal: synthetic-registrar
+          scopes: [registry:delegation:register]
+        request:
+          type: create
+          data:
+            name: Resident with a linked account
+        expect:
+          outcome: success
+          status: 201
+        capture: party
+      - id: link-resident-account
+        actor: registrar
+        recordType: person-account
+        accessProfile: registrar
+        claims:
+          actorKind: human
+          requesterClient: registrar
+          principal: synthetic-registrar
+          scopes: [registry:delegation:register]
+        request:
+          type: create
+          data:
+            person: {recordCapture: party}
+            principal: synthetic-resident
+            active: true
+        expect:
+          outcome: success
+          status: 201
+      - id: issue-with-spoofed-issuer
+        actor: resident
+        action: issue-delegation-invitation
+        accessProfile: resident
+        claims:
+          actorKind: human
+          requesterClient: delegate-invitation-exchange
+          principal: synthetic-resident
+          directClaims: {sub: synthetic-resident}
+        request:
+          type: invoke
+          idempotencyKey: issue-with-spoofed-issuer
+          input:
+            party: {recordCapture: party}
+            codeDigest: "a1a3a1a3a1a3a1a3a1a3a1a3a1a3a1a3a1a3a1a3a1a3a1a3a1a3a1a3a1a3a1a3"
+            issuedBy: synthetic-registrar
+            validDays: 7
+            mandateUntil: "2099-01-01T00:00:00Z"
+        expect:
+          outcome: refusal
+          status: 403
+          problemCode: write.outside-boundary
+      - id: no-invitation-for-resident
+        actor: resident
+        recordType: delegation-invitation
+        accessProfile: resident
+        claims:
+          actorKind: human
+          requesterClient: delegate-invitation-exchange
+          principal: synthetic-resident
+        request:
+          type: list
+        expect:
+          outcome: success
+          status: 200
+          count: 0

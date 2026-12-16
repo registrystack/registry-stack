@@ -12,6 +12,12 @@ required:
   - signer
   - audit
   - outboundTls
+if:
+  required: [authentication]
+then:
+  properties:
+    secretProviders:
+      required: [file]
 properties:
   apiVersion:
     description: >-
@@ -222,6 +228,39 @@ properties:
         type: object
         additionalProperties: false
         maxProperties: 0
+  authentication:
+    description: >-
+      Binds Session's call context verifier. Omit this block to leave the verifier
+      unconfigured. The governed bundle alone declares access token issuers.
+    type: object
+    additionalProperties: false
+    required: [callContext]
+    properties:
+      callContext:
+        description: Verifies the signed call context independently of the access token.
+        type: object
+        additionalProperties: false
+        required: [trustDomain, jwksSource]
+        properties:
+          trustDomain:
+            description: Session's canonical public origin without a default port or trailing slash.
+            $ref: '#/$defs/Url'
+            pattern: '^https?://[^A-Z/?#]+$'
+            not:
+              pattern: '^https://.*:443$|^http://.*:80$'
+          jwksSource:
+            description: The mounted public key set for Session's call context signatures.
+            type: object
+            additionalProperties: false
+            required: [type, documentRef]
+            properties:
+              type:
+                description: Only a static key set is supported.
+                const: static
+              documentRef:
+                description: A secret:file/ reference to the public JWKS document under secretProviders.file.root.
+                $ref: '#/$defs/SecretReference'
+                pattern: '^secret:file/'
   signer:
     description: >-
       Binds the process to the private-key transport that produces every signature over the
@@ -589,6 +628,7 @@ ownership:
     - listener binding and process limits
     - optional operator metrics listener binding
     - enabled secret providers and the file-secret root
+    - optional Session call context verifier and static public key set reference
     - signer binding to a local private JWK or workload-local Transit proxy
     - audit destination, path, rotation size, and retention
     - logical private-CA file bindings

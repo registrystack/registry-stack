@@ -4892,6 +4892,7 @@ mod tests {
         };
         let mut grant = CompiledActionPermission {
             profile_id: "operator".into(),
+            acting_for: None,
             default: false,
             actor_kind: None,
             task_grant: None,

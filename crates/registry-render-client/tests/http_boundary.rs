@@ -8,7 +8,7 @@ use axum::{
     Router,
 };
 use base64::Engine as _;
-use registry_render_client::{BearerToken, RenderClient, RenderClientConfig};
+use registry_render_client::{BearerToken, RenderClient, RenderClientConfig, RenderClientError};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 const TRACE: &str = "1234567890abcdef1234567890abcdef";
@@ -178,6 +178,94 @@ async fn bounded_product_problem_matches_status_and_trace() {
     );
     task.abort();
 }
+
+async fn refusal(status: u16, body: Value) -> RenderClientError {
+    let token = BearerToken::new("canary-render-token").unwrap();
+    let (client, task) = client(status, body).await;
+    let error = client
+        .render(&token, "receipt", &request(), None)
+        .await
+        .unwrap_err();
+    task.abort();
+    error
+}
+
+#[tokio::test]
+async fn acting_for_unsupported_requires_the_render_forbidden_problem() {
+    let body = json!({
+        "type": "https://render.registrystack.org/problems/forbidden",
+        "title": "forbidden",
+        "status": 403,
+        "detail": "Render does not support acting for a party.",
+        "code": "acting-for.unsupported",
+        "traceId": TRACE,
+    });
+    let error = refusal(403, body.clone()).await;
+    assert_eq!(error.kind, "problem");
+    assert_eq!(error.code.as_deref(), Some("acting-for.unsupported"));
+    assert_eq!(error.status, Some(403));
+    assert_eq!(error.trace_id.as_deref(), Some(TRACE));
+    assert!(!error.is_outcome_unknown());
+
+    assert_eq!(refusal(400, body.clone()).await.kind, "protocol");
+    for (status, member, value) in [
+        (400, "status", json!(400)),
+        (403, "status", json!(400)),
+        (403, "title", json!("unsupported")),
+        (
+            403,
+            "type",
+            json!("https://render.registrystack.org/problems/unsupported"),
+        ),
+        (403, "traceId", json!("f".repeat(32))),
+        (403, "code", json!("acting-for.unknown")),
+        (403, "code", json!("other.forbidden")),
+    ] {
+        let mut invalid = body.clone();
+        invalid[member] = value;
+        assert_eq!(refusal(status, invalid).await.kind, "protocol", "{member}");
+    }
+}
+
+#[tokio::test]
+async fn call_context_invalid_requires_the_render_invalid_argument_problem() {
+    let body = json!({
+        "type": "https://render.registrystack.org/problems/invalid-argument",
+        "title": "invalid-argument",
+        "status": 400,
+        "detail": "canary-detail",
+        "code": "call-context.invalid",
+        "traceId": TRACE,
+    });
+    let error = refusal(400, body.clone()).await;
+    assert_eq!(error.kind, "problem");
+    assert_eq!(error.code.as_deref(), Some("call-context.invalid"));
+    assert_eq!(error.status, Some(400));
+    assert_eq!(error.trace_id.as_deref(), Some(TRACE));
+    assert!(!error.is_outcome_unknown());
+    assert!(!format!("{error} {error:?}").contains("canary"));
+    assert!(!serde_json::to_string(&error).unwrap().contains("canary"));
+
+    assert_eq!(refusal(403, body.clone()).await.kind, "protocol");
+    for (status, member, value) in [
+        (403, "status", json!(403)),
+        (400, "status", json!(403)),
+        (400, "title", json!("invalid")),
+        (
+            400,
+            "type",
+            json!("https://render.registrystack.org/problems/invalid"),
+        ),
+        (400, "traceId", json!("f".repeat(32))),
+        (400, "code", json!("call-context.required")),
+        (400, "code", json!("acting-for.unsupported")),
+    ] {
+        let mut invalid = body.clone();
+        invalid[member] = value;
+        assert_eq!(refusal(status, invalid).await.kind, "protocol", "{member}");
+    }
+}
+
 #[test]
 fn invalid_destination_and_arguments_are_local_and_value_free() {
     let error = RenderClient::new_without_peer_policy(RenderClientConfig::new(

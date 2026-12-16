@@ -490,6 +490,25 @@
               }
             }
           },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "The request is not valid.",
+            "headers": {
+              "Cache-Control": {
+                "description": "Protected reads and errors are not stored.",
+                "schema": {
+                  "const": "no-store",
+                  "type": "string"
+                }
+              }
+            }
+          },
           "401": {
             "content": {
               "application/problem+json": {

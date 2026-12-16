@@ -96,6 +96,19 @@ async fn admit_ingestion<'a>(
     headers: &HeaderMap,
     correlation: &RequestCorrelation,
 ) -> Result<AuthorizedSurface<'a>, Response> {
+    // A Batch grant can accept a statement for Batch itself, never for a durable run.
+    if headers.contains_key(ACTING_FOR_ACTOR_HEADER) {
+        return Err(audited_mutation_refusal_response(
+            mutations,
+            route,
+            options,
+            claims,
+            None,
+            correlation,
+            fixed_problem(ProblemCode::RequestActingForStatementNotAccepted),
+        )
+        .await);
+    }
     let mut surface = match authorize_route_with_reason(service, route, claims, options) {
         Ok(surface) => surface,
         Err(RouteAdmissionError::Ambiguous(profiles)) => {

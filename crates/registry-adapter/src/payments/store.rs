@@ -4,6 +4,7 @@
 use super::model::Attempt;
 use deadpool_postgres::Pool;
 use registry_payment_protocol::PaymentProblemCode as Error;
+use registry_platform_httpsec::TraceId;
 use tokio_postgres::{Client, GenericClient};
 use uuid::Uuid;
 
@@ -52,7 +53,17 @@ pub async fn migrate(client: &mut Client) -> Result<(), Error> {
     tx.batch_execute(include_str!("migrations/declared_posture.sql"))
         .await
         .map_err(|_| Error::Unavailable)?;
+    tx.batch_execute(include_str!("migrations/call_context.sql"))
+        .await
+        .map_err(|_| Error::Unavailable)?;
     tx.commit().await.map_err(|_| Error::Unavailable)
+}
+
+/// Only HTTP requests have an effective trace. A verified call context is optional.
+#[derive(Clone)]
+pub(super) struct RequestAudit {
+    pub call_context: Option<serde_json::Value>,
+    pub trace_id: TraceId,
 }
 
 #[derive(Clone)]
@@ -61,6 +72,7 @@ pub struct PaymentStore {
     pub(crate) deployment: String,
     posture: registry_platform_config::Posture,
     pub(crate) development: Option<registry_platform_config::DevelopmentWitness>,
+    audit: Option<RequestAudit>,
 }
 
 /// The table privileges a runtime role needs for the collection tables.
@@ -82,6 +94,7 @@ impl PaymentStore {
             deployment,
             posture,
             development: None,
+            audit: None,
         }
     }
     pub fn with_development(
@@ -90,6 +103,13 @@ impl PaymentStore {
     ) -> Self {
         self.development = development;
         self
+    }
+
+    pub(super) fn for_request(&self, audit: &RequestAudit) -> Self {
+        Self {
+            audit: Some(audit.clone()),
+            ..self.clone()
+        }
     }
 
     pub async fn audit_access(
@@ -253,11 +273,23 @@ impl PaymentStore {
         principal: &str,
         kind: &str,
     ) -> Result<(), Error> {
+        let audit = self.audit.as_ref();
+        let call_context = audit.and_then(|request| request.call_context.as_ref());
+        let trace_id = audit.map(|request| request.trace_id.as_str());
         client
             .execute(
-                "INSERT INTO adapter_payment_events (deployment, attempt_id, principal, kind, posture)
-                 VALUES ($1, $2, $3, $4, $5)",
-                &[&self.deployment, &id, &principal, &kind, &self.posture.as_str()],
+                "INSERT INTO adapter_payment_events
+                 (deployment, attempt_id, principal, kind, posture, call_context, trace_id)
+                 VALUES ($1, $2, $3, $4, $5, $6, $7)",
+                &[
+                    &self.deployment,
+                    &id,
+                    &principal,
+                    &kind,
+                    &self.posture.as_str(),
+                    &call_context,
+                    &trace_id,
+                ],
             )
             .await
             .map_err(|_| Error::Unavailable)?;

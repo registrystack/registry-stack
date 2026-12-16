@@ -927,8 +927,12 @@ pub(crate) fn load_runtime_for_check(
         &absolute,
         substitute,
         |pointer| {
-            if pointer.starts_with("/oidc/issuers/") && pointer.ends_with("/issuer") {
+            if pointer == "/authentication/callContext/trustDomain"
+                || (pointer.starts_with("/oidc/issuers/") && pointer.ends_with("/issuer"))
+            {
                 "https://deferred.invalid"
+            } else if pointer == "/authentication/callContext/jwksSource/type" {
+                "static"
             } else {
                 DEFAULT_STAND_IN
             }
@@ -977,7 +981,8 @@ pub(crate) fn load_runtime_for_check(
                 "published effective contract",
                 &check,
                 ADAPTER_RUNTIME_KIND,
-            ));
+            ))
+            .chain(loaded.config.check_call_context_provider(&check));
         for diagnostic in diagnostics {
             report.push(rewrite(&diagnostic));
         }
@@ -1707,6 +1712,49 @@ fn valid_consultation_page(
 mod tests {
     use super::*;
     use serde_json::Value;
+
+    #[test]
+    fn deferred_call_context_fields_keep_the_provider_error_at_the_reference() {
+        let runtime = concat!(
+            include_str!("../../../products/adapter/examples/facade-recovery/runtime.example.yaml"),
+            "
+authentication:
+  callContext:
+    trustDomain: ${SESSION_ORIGIN}
+    jwksSource:
+      type: ${SOURCE_TYPE}
+      documentRef: secret:file/context-jwks
+"
+        );
+        let directory = tempfile::tempdir().unwrap();
+        let file = directory.path().join("runtime.yaml");
+        std::fs::write(&file, runtime).unwrap();
+        let declared = registry_platform_config::DeclaredPosture {
+            posture: registry_platform_config::Posture::Production,
+            source: registry_platform_config::PostureSource::Default,
+        };
+        let mut report = Report::new(Vec::new());
+        let mut files = 0;
+        assert!(matches!(
+            load_runtime_for_check(&file, false, &mut report, &mut files, declared),
+            Ok(Some(_))
+        ));
+        let [diagnostic] = report.diagnostics() else {
+            panic!("expected only the disabled provider diagnostic");
+        };
+        assert_eq!(diagnostic.code, "config.secret-provider-disabled");
+        assert_eq!(
+            diagnostic.path,
+            "/authentication/callContext/jwksSource/documentRef"
+        );
+        let source = diagnostic.source.as_ref().unwrap();
+        assert_eq!(source.line, Some(runtime.lines().count()));
+        assert_eq!(source.column, Some(20));
+        assert!(diagnostic
+            .suggested_action
+            .contains("secretProviders.file.root"));
+        assert!(!diagnostic.render_human().contains("context-jwks"));
+    }
 
     /// The exchange-slot signature finding names the ABI's rule and the
     /// pack's own file at the site's document position, and carries a

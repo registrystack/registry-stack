@@ -160,6 +160,51 @@ pub struct Actor {
     pub operator: bool,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+enum ActingForBasis {
+    Starter,
+    Context,
+}
+
+#[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ActingForPair {
+    issuer: String,
+    pub(crate) subject: String,
+    pub(crate) party: Uuid,
+    basis: ActingForBasis,
+}
+
+/// The encrypted snapshot is a bare string for unpaired runs. A paired run
+/// seals the same text and the verified pair together, outside user JSON.
+#[derive(Serialize, Deserialize)]
+#[serde(untagged)]
+pub(crate) enum RunSnapshot {
+    Unpaired(String),
+    Paired(String, ActingForPair),
+}
+
+impl RunSnapshot {
+    fn new(snapshot: String, pair: Option<&ActingForPair>) -> Self {
+        match pair {
+            None => Self::Unpaired(snapshot),
+            Some(pair) => Self::Paired(snapshot, pair.clone()),
+        }
+    }
+}
+
+// Definition readers and the shared cache see only the original workflow text.
+impl std::ops::Deref for RunSnapshot {
+    type Target = str;
+
+    fn deref(&self) -> &str {
+        match self {
+            Self::Unpaired(snapshot) | Self::Paired(snapshot, _) => snapshot,
+        }
+    }
+}
+
 pub struct StoreSecurity {
     pub database_id: String,
     pub keys: StateKeys,
@@ -456,7 +501,7 @@ pub struct Job {
 }
 
 pub(crate) struct Payload {
-    pub snapshot: String,
+    pub snapshot: RunSnapshot,
     pub input: Value,
     pub outputs: BTreeMap<String, Value>,
     pub command: Option<FrozenCommand>,
@@ -478,6 +523,10 @@ pub(crate) enum FrozenCommand {
 pub(crate) struct PreparedCommand {
     request: CallRequest,
     preparation: Vec<u8>,
+    /// A submit attempt left a draft in BReg. This belongs to the step,
+    /// outside the frozen request and the client's replay evidence.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    draft_accepted: bool,
 }
 
 impl FrozenCommand {
@@ -486,6 +535,7 @@ impl FrozenCommand {
             Some(preparation) => Self::Prepared(PreparedCommand {
                 request,
                 preparation,
+                draft_accepted: false,
             }),
             None => Self::Unprepared(request),
         }
@@ -553,6 +603,8 @@ pub struct Detail {
     /// A delivered mutating call whose typed result proves no product effect
     /// occurred. This matters only when cancellation raced with completion.
     pub completed_without_effect: bool,
+    /// BReg accepted the draft before a definite submit failure.
+    pub draft_accepted: bool,
     /// Seconds until a waiting step reads its result again; set only while
     /// the wait goes on.
     pub recheck_seconds: Option<u32>,
@@ -576,6 +628,7 @@ impl Detail {
             observation_pause_seconds: None,
             receipt_expired: false,
             completed_without_effect: false,
+            draft_accepted: false,
             recheck_seconds: None,
             follow: None,
             hold_detail: None,
@@ -1304,6 +1357,7 @@ impl Store {
             definition,
             input,
             producer,
+            None,
             key,
             binding_digest,
             None,
@@ -1314,11 +1368,13 @@ impl Store {
     }
 
     fn admission_identity(
-        &self,
+        keys: &StateKeys,
+        database_id: &str,
         workflow: &str,
         producer: &str,
         key: &str,
         input: &Value,
+        pair: Option<&ActingForPair>,
     ) -> Result<(String, String)> {
         if producer.is_empty() || key.is_empty() || producer.len() > 256 || key.len() > 256 {
             return Err(refused(
@@ -1340,19 +1396,30 @@ impl Store {
                 )
             })?,
         );
-        let identity = self.security.keys.commitment(
+        let identity = keys.commitment(
             "start",
             &[
-                self.security.database_id.as_bytes(),
+                database_id.as_bytes(),
                 producer.as_bytes(),
                 workflow.as_bytes(),
                 key.as_bytes(),
             ],
         );
-        let input_digest = self
-            .security
-            .keys
-            .commitment("input", &[identity.as_bytes(), &input_bytes]);
+        // A changed pair must conflict at the same spent key. Keep the
+        // original input commitment byte-for-byte for starts without a pair.
+        let input_digest = match pair {
+            None => keys.commitment("input", &[identity.as_bytes(), &input_bytes]),
+            Some(pair) => {
+                let pair_bytes = zeroize::Zeroizing::new(
+                    registry_platform_canonical_json::canonicalize_json(&serde_json::json!(pair))
+                        .map_err(|_| refused("admission-invalid", "invalid acting-for pair"))?,
+                );
+                keys.commitment(
+                    "input-acting-for",
+                    &[identity.as_bytes(), &input_bytes, &pair_bytes],
+                )
+            }
+        };
         Ok((identity, input_digest))
     }
 
@@ -1393,6 +1460,7 @@ impl Store {
         definition: &Definition,
         input: Value,
         producer: &str,
+        pair: Option<&ActingForPair>,
         key: &str,
         binding_digest: &str,
         runtime: Option<&crate::runtime::RuntimeConfig>,
@@ -1413,6 +1481,7 @@ impl Store {
                 definition,
                 input,
                 producer,
+                pair,
                 key,
                 binding_digest,
                 runtime,
@@ -1438,6 +1507,7 @@ impl Store {
         definition: &Definition,
         input: Value,
         producer: &str,
+        pair: Option<&ActingForPair>,
         key: &str,
         binding_digest: &str,
         runtime: Option<&crate::runtime::RuntimeConfig>,
@@ -1452,8 +1522,16 @@ impl Store {
                 "producer, idempotency key and binding digest must be bounded nonempty values",
             ));
         }
-        let (identity, input_digest) =
-            self.admission_identity(&definition.workflow.id, producer, key, &input)?;
+        ActingForPair::validate_admission(&definition.workflow, pair)?;
+        let (identity, input_digest) = Self::admission_identity(
+            &self.security.keys,
+            &self.security.database_id,
+            &definition.workflow.id,
+            producer,
+            key,
+            &input,
+            pair,
+        )?;
         let event_binding = event_binding.map(|binding| {
             self.security
                 .keys
@@ -1502,7 +1580,7 @@ impl Store {
             (Some(due), Some(service_deadline)) => Some(due.min(service_deadline)),
             (due, _) => due,
         };
-        let sealed_snapshot = self.seal(run, "snapshot", "", &snapshot)?;
+        let sealed_snapshot = self.seal(run, "snapshot", "", &RunSnapshot::new(snapshot, pair))?;
         let sealed_input = self.seal(run, "input", "", &input)?;
         let sealed_outputs = self.seal(run, "outputs", "", &BTreeMap::<String, Value>::new())?;
         tx.execute(&format!("INSERT INTO {}.runs (run_id,start_identity,input_digest,workflow_id,workflow_version,definition_digest,snapshot,input,binding_digest,step,admitted_at,deadline_at,service_deadline_at,outputs,owner_hash,event_binding) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)", self.namespace), &[&run, &identity, &input_digest, &definition.workflow.id, &definition.workflow.version, &definition.digest, &sealed_snapshot, &sealed_input, &binding_digest, &definition.workflow.start, &now, &deadline, &service_deadline, &sealed_outputs, &producer,&event_binding]).await.map_err(unavailable)?;
@@ -1735,6 +1813,7 @@ impl Store {
                     definition,
                     occurrence.input(),
                     &producer,
+                    None,
                     &key,
                     &binding_digest,
                     Some(runtime),
@@ -2099,7 +2178,7 @@ impl Store {
             InspectionBinding::RecordedOrRuntime(_) if settled => status.binding_digest.clone(),
             InspectionBinding::RecordedOrRuntime(runtime) => {
                 let sealed: Option<Value> = row.get(0);
-                let snapshot: String = self.open_value(
+                let snapshot: RunSnapshot = self.open_value(
                     run,
                     "snapshot",
                     "",
@@ -2122,7 +2201,10 @@ impl Store {
         let snapshot: Option<Value> = row.get(0);
         let definition = snapshot
             .as_ref()
-            .and_then(|value| self.open_value::<String>(run, "snapshot", "", value).ok())
+            .and_then(|value| {
+                self.open_value::<RunSnapshot>(run, "snapshot", "", value)
+                    .ok()
+            })
             .and_then(|snapshot| self.definition(&snapshot).ok());
         let operation = definition.as_ref().and_then(|definition| {
             match definition.workflow.steps.get(&status.step) {
@@ -2145,9 +2227,7 @@ impl Store {
                 if !call.operation.has_dispatch_risk() {
                     continue;
                 }
-                let state = if step.uncertain {
-                    Some(EffectState::Unknown)
-                } else if step.state == "delivered"
+                let delivered = step.state == "delivered"
                     && outputs
                         .as_ref()
                         .and_then(|values| values.get(&step.step))
@@ -2155,7 +2235,16 @@ impl Store {
                             definition
                                 .operation_contract(call)
                                 .is_ok_and(|contract| contract.check_output(value).is_ok())
-                        })
+                        });
+                let state = if step.uncertain {
+                    Some(EffectState::Unknown)
+                } else if delivered
+                    || (call.operation == crate::protocol::Operation::SubmitProposal
+                        && step.command_prepared
+                        && self
+                            .prepared_command(&tx, run, &step.step)
+                            .await?
+                            .draft_accepted)
                 {
                     Some(EffectState::Accepted)
                 } else {
@@ -2352,7 +2441,7 @@ impl Store {
             ));
         }
         let sealed: Option<Value> = row.get(2);
-        let snapshot: String = self.open_value(
+        let snapshot: RunSnapshot = self.open_value(
             run,
             "snapshot",
             "",
@@ -2471,6 +2560,84 @@ impl Store {
             }) if wait_for.step == step => Some(next.as_str()),
             _ => None,
         }
+    }
+
+    async fn prepared_command(
+        &self,
+        tx: &Transaction<'_>,
+        run: Uuid,
+        step: &str,
+    ) -> Result<PreparedCommand> {
+        let sealed = tx
+            .query_one(
+                &format!(
+                    "SELECT command FROM {}.jobs WHERE run_id=$1 AND step=$2",
+                    self.namespace
+                ),
+                &[&run, &step],
+            )
+            .await
+            .map_err(unavailable)?
+            .try_get(0)
+            .map_err(unavailable)?;
+        self.open_value(run, "command", step, &sealed)
+    }
+
+    fn job_definition(
+        &self,
+        run: Uuid,
+        job: &Job,
+    ) -> std::result::Result<Arc<Definition>, DispatchError> {
+        let snapshot: RunSnapshot = self
+            .open_value(run, "snapshot", "", &job.snapshot)
+            .map_err(|_| DispatchError::Unavailable)?;
+        self.definition(&snapshot)
+            .map_err(|_| DispatchError::Unavailable)
+    }
+
+    /// A refusal can advance to another job. While holding the run lock,
+    /// look for the accepted draft on any submit step, including this attempt.
+    async fn cancellation_outcome(
+        &self,
+        tx: &Transaction<'_>,
+        run: Uuid,
+        definition: &Definition,
+    ) -> std::result::Result<RunOutcome, DispatchError> {
+        let submits: Vec<_> = definition
+            .workflow
+            .steps
+            .iter()
+            .filter_map(|(name, step)| match step {
+                Step::Call { call, .. }
+                    if call.operation == crate::protocol::Operation::SubmitProposal =>
+                {
+                    Some(name.as_str())
+                }
+                _ => None,
+            })
+            .collect();
+        if submits.is_empty() {
+            return Ok(RunOutcome::Cancelled);
+        }
+        let rows = tx
+            .query(
+                &format!(
+                    "SELECT step,command FROM {}.jobs WHERE run_id=$1 AND step=ANY($2)
+                     AND command IS NOT NULL AND NOT uncertain",
+                    self.namespace
+                ),
+                &[&run, &submits],
+            )
+            .await?;
+        for row in rows {
+            let command: PreparedCommand = self
+                .open_value(run, "command", row.try_get(0)?, &row.try_get(1)?)
+                .map_err(|_| DispatchError::Unavailable)?;
+            if command.draft_accepted {
+                return Ok(RunOutcome::CancelledAfterEffect);
+            }
+        }
+        Ok(RunOutcome::Cancelled)
     }
 
     /// Apply a delivered step and return the run state it wrote.
@@ -2603,7 +2770,9 @@ impl Store {
         let state = if cancelled && dispatch_risk && !detail.completed_without_effect {
             "cancelled-after-effect"
         } else if cancelled {
-            "cancelled"
+            self.cancellation_outcome(tx, id, &definition)
+                .await?
+                .as_str()
         } else if failure.is_some() {
             "failed"
         } else if detail.outcome.is_some() {
@@ -2979,7 +3148,7 @@ impl Store {
             .get::<_, Option<Value>>(18)
             .as_ref()
             .map(|sealed| {
-                let snapshot: String = self.open_value(run_id, "snapshot", "", sealed)?;
+                let snapshot: RunSnapshot = self.open_value(run_id, "snapshot", "", sealed)?;
                 crate::definition::snapshot_step_label(&snapshot, &step)
             })
             .transpose()
@@ -3170,7 +3339,7 @@ impl DispatchStore for Store {
         let job = decode(row, first)?;
         let run: Uuid = row.try_get(0)?;
         let step: String = row.try_get(1)?;
-        let snapshot: String = self
+        let snapshot: RunSnapshot = self
             .open_value(run, "snapshot", "", &job.snapshot)
             .map_err(|_| DispatchError::Unavailable)?;
         // A lapsed lease of a run whose retained definition does not restore
@@ -3252,7 +3421,7 @@ impl DispatchStore for Store {
         tx: &Transaction<'_>,
         audit: &ReplayAudit<Job>,
     ) -> std::result::Result<(), DispatchError> {
-        let snapshot: String = self
+        let snapshot: RunSnapshot = self
             .open_value(audit.key.id(), "snapshot", "", &audit.record.snapshot)
             .map_err(|_| DispatchError::Unavailable)?;
         let definition = self
@@ -3322,7 +3491,26 @@ impl DispatchStore for Store {
             .map(|value| self.seal(id, "hold-detail", step, value))
             .transpose()
             .map_err(|_| DispatchError::Unavailable)?;
-        tx.execute(&format!("UPDATE {}.jobs SET uncertain=$3,receipt_expired=receipt_expired OR $4,failure_code=COALESCE($5,failure_code),failure_path=CASE WHEN $5::text IS NULL THEN failure_path ELSE $6 END,hold_detail=$7 WHERE run_id=$1 AND step=$2", self.namespace), &[&id, &step, &detail.uncertain, &detail.receipt_expired, &detail.failure_code, &detail.failure_path, &hold_detail]).await?;
+        // The first attempt froze the command after claim. Read that command
+        // in the completion transaction and keep the mark across retries.
+        let marked_command = if detail.draft_accepted {
+            let mut command = self
+                .prepared_command(tx, id, step)
+                .await
+                .map_err(|_| DispatchError::Unavailable)?;
+            if command.draft_accepted {
+                None
+            } else {
+                command.draft_accepted = true;
+                Some(
+                    self.seal(id, "command", step, &command)
+                        .map_err(|_| DispatchError::Unavailable)?,
+                )
+            }
+        } else {
+            None
+        };
+        tx.execute(&format!("UPDATE {}.jobs SET uncertain=$3,receipt_expired=receipt_expired OR $4,failure_code=COALESCE($5,failure_code),failure_path=CASE WHEN $5::text IS NULL THEN failure_path ELSE $6 END,hold_detail=$7,command=COALESCE($8,command) WHERE run_id=$1 AND step=$2", self.namespace), &[&id, &step, &detail.uncertain, &detail.receipt_expired, &detail.failure_code, &detail.failure_path, &hold_detail, &marked_command]).await?;
         let state = if detail.recovery_hold {
             "attention"
         } else {
@@ -3415,7 +3603,10 @@ impl DispatchStore for Store {
             let convert_to_ordinary_cancel =
                 cancel == StepCancelIntent::AuthoredPending && !detail.uncertain;
             let state = if (cancelled || convert_to_ordinary_cancel) && !detail.uncertain {
-                "cancelled"
+                let definition = self.job_definition(id, &job.job)?;
+                self.cancellation_outcome(tx, id, &definition)
+                    .await?
+                    .as_str()
             } else {
                 state
             };
@@ -3425,7 +3616,7 @@ impl DispatchStore for Store {
                      SET state=$2,
                          failure_code=$3,
                          failure_path=$4,
-                         completed_at=CASE WHEN $2 IN ('cancelled','expired','failed') THEN transaction_timestamp() ELSE completed_at END,
+                         completed_at=CASE WHEN $2 IN ('cancelled','cancelled-after-effect','expired','failed') THEN transaction_timestamp() ELSE completed_at END,
                          cancel_requested=CASE WHEN $5 THEN true ELSE cancel_requested END,
                          authored_cancel_requested=CASE WHEN $5 THEN false ELSE authored_cancel_requested END,
                          authored_cancel_pending_step=CASE WHEN $5 THEN NULL ELSE authored_cancel_pending_step END
@@ -3475,7 +3666,7 @@ impl DispatchStore for Store {
                        AND j.state='pending'
                        AND NOT j.uncertain
                        AND r.cancel_requested
-                       AND r.state='cancelled'",
+                       AND r.state IN ('cancelled','cancelled-after-effect')",
                     self.namespace
                 ),
                 &[&run, &step],
@@ -3533,12 +3724,7 @@ impl DispatchStore for Store {
         let cancel_requested: bool = cancellation.get(0);
         let authored_cancel_step: Option<String> = cancellation.get(1);
         if authored_cancel_step.as_deref() == Some(audit.key.part()) {
-            let snapshot: String = self
-                .open_value(audit.key.id(), "snapshot", "", &audit.record.snapshot)
-                .map_err(|_| DispatchError::Unavailable)?;
-            let definition = self
-                .definition(&snapshot)
-                .map_err(|_| DispatchError::Unavailable)?;
+            let definition = self.job_definition(audit.key.id(), &audit.record)?;
             if self
                 .route_authored_cancel(tx, audit.key.id(), audit.key.part(), &definition, false)
                 .await?
@@ -3553,7 +3739,10 @@ impl DispatchStore for Store {
         let state = if matches!(audit.transition, Transition::Cancelled)
             || (cancel_requested || convert_to_ordinary_cancel) && !uncertain
         {
-            "cancelled"
+            let definition = self.job_definition(audit.key.id(), &audit.record)?;
+            self.cancellation_outcome(tx, audit.key.id(), &definition)
+                .await?
+                .as_str()
         } else if matches!(
             audit.transition,
             Transition::LeaseLapsed(Disposition::RetryPending)
@@ -3584,7 +3773,7 @@ impl DispatchStore for Store {
                  SET state=$2,
                      failure_code=$3,
                      failure_path=NULL,
-                     completed_at=CASE WHEN $2 IN ('cancelled','expired','failed') THEN transaction_timestamp() ELSE completed_at END,
+                     completed_at=CASE WHEN $2 IN ('cancelled','cancelled-after-effect','expired','failed') THEN transaction_timestamp() ELSE completed_at END,
                      cancel_requested=CASE WHEN $4 THEN true ELSE cancel_requested END,
                      authored_cancel_requested=CASE WHEN $4 THEN false ELSE authored_cancel_requested END,
                      authored_cancel_pending_step=CASE WHEN $4 THEN NULL ELSE authored_cancel_pending_step END
@@ -3779,6 +3968,122 @@ mod tests {
     use super::*;
     use registry_platform_testing::MIGRATION_PIN_RULE;
     use sha2::{Digest, Sha256};
+
+    #[test]
+    fn a_draft_mark_preserves_the_original_prepared_command_for_replay() {
+        let original = br#"{"request":{"connection":"registry","operation":"breg.submit-proposal/v1","input":{},"idempotencyKey":"same-command"},"preparation":[0,1,255]}"#;
+        let command: FrozenCommand = serde_json::from_slice(original).unwrap();
+        assert!(serde_json::to_vec(&command).unwrap() == original);
+
+        let mut marked = serde_json::to_value(&command).unwrap();
+        marked["draftAccepted"] = Value::Bool(true);
+        let keys = StateKeys::new(1, BTreeMap::from([(1, [1; 32])]), [3; 32]).unwrap();
+        let sealed = keys.seal("db", "run", "command", "call", &marked).unwrap();
+        let replay: FrozenCommand = keys.open("db", "run", "command", "call", &sealed).unwrap();
+        assert!(serde_json::to_value(&replay).unwrap() == marked);
+        assert!(
+            serde_json::to_vec(replay.request()).unwrap()
+                == serde_json::to_vec(command.request()).unwrap()
+        );
+        assert!(replay.preparation() == command.preparation());
+    }
+
+    #[test]
+    fn sealed_run_snapshot_keeps_the_pair_separate_from_user_json() {
+        let keys = StateKeys::new(1, BTreeMap::from([(1, [1; 32])]), [3; 32]).unwrap();
+        let pair = ActingForPair {
+            issuer: "https://issuer.example.test".into(),
+            subject: "verified-starter".into(),
+            party: Uuid::from_u128(1),
+            basis: ActingForBasis::Starter,
+        };
+        let text = r#"{"workflow":{"id":"example"}}"#;
+        // A caller can supply exactly the same shape, but only in the input scope.
+        let input = serde_json::json!([text, pair]);
+        let sealed_input = keys.seal("db", "run", "input", "", &input).unwrap();
+        let opened_input: Value = keys.open("db", "run", "input", "", &sealed_input).unwrap();
+        assert!(opened_input == input);
+        let Err(error) = keys.open::<RunSnapshot>("db", "run", "snapshot", "", &sealed_input)
+        else {
+            panic!("user input opened as a run snapshot");
+        };
+        assert_eq!(error.code, "protected-state-unavailable");
+        for admitted in [None, Some(&pair)] {
+            let snapshot = RunSnapshot::new(text.into(), admitted);
+            if admitted.is_none() {
+                assert_eq!(
+                    serde_json::to_vec(&snapshot).unwrap(),
+                    serde_json::to_vec(&text).unwrap()
+                );
+            }
+            let sealed = keys.seal("db", "run", "snapshot", "", &snapshot).unwrap();
+            let stored = sealed.to_string();
+            for value in [&pair.issuer, &pair.subject, &pair.party.to_string()] {
+                assert!(!stored.contains(value));
+            }
+            let opened: RunSnapshot = keys.open("db", "run", "snapshot", "", &sealed).unwrap();
+            assert_eq!(&*opened, text);
+            match (admitted, opened) {
+                (None, RunSnapshot::Unpaired(_)) => {}
+                (Some(expected), RunSnapshot::Paired(_, actual)) => {
+                    assert!(&actual == expected);
+                }
+                _ => panic!("the sealed snapshot lost or invented a verified pair"),
+            }
+        }
+    }
+
+    #[test]
+    fn changing_the_pair_changes_only_the_input_commitment() {
+        let keys = StateKeys::new(1, BTreeMap::from([(1, [1; 32])]), [3; 32]).unwrap();
+        let bytes = br#"{"company":"00000000-0000-4000-8000-000000000001"}"#;
+        let input: Value = serde_json::from_slice(bytes).unwrap();
+        let admit = |pair: Option<&ActingForPair>| {
+            Store::admission_identity(&keys, "db", "flow", "owner", "key", &input, pair).unwrap()
+        };
+
+        let identity = keys.commitment("start", &[b"db", b"owner", b"flow", b"key"]);
+        let (start, unpaired) = admit(None);
+        assert_eq!(start, identity);
+        assert_eq!(
+            unpaired,
+            keys.commitment("input", &[identity.as_bytes(), bytes])
+        );
+
+        let pair = ActingForPair {
+            issuer: "issuer".into(),
+            subject: "starter".into(),
+            party: Uuid::parse_str("00000000-0000-4000-8000-000000000001").unwrap(),
+            basis: ActingForBasis::Starter,
+        };
+        let (start, digest) = admit(Some(&pair));
+        assert_eq!(start, identity);
+        assert_ne!(digest, unpaired);
+        assert_eq!(admit(Some(&pair)), (start, digest.clone()));
+
+        for other in [
+            ActingForPair {
+                issuer: "other-issuer".into(),
+                ..pair.clone()
+            },
+            ActingForPair {
+                subject: "other-starter".into(),
+                ..pair.clone()
+            },
+            ActingForPair {
+                party: Uuid::parse_str("00000000-0000-4000-8000-000000000002").unwrap(),
+                ..pair.clone()
+            },
+            ActingForPair {
+                basis: ActingForBasis::Context,
+                ..pair
+            },
+        ] {
+            let (retry, changed) = admit(Some(&other));
+            assert_eq!(retry, identity);
+            assert_ne!(changed, digest);
+        }
+    }
 
     #[test]
     fn the_public_constructor_pins_localhost_and_refuses_what_the_deployment_path_refuses() {

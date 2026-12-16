@@ -168,6 +168,97 @@ fn diff_inventory_is_deterministic_and_classification_direction_is_exact() {
 }
 
 #[test]
+fn diff_classifies_mandate_requester_restrictions_as_access_changes() {
+    use serde_json::json;
+
+    let project = registry_breg::contract::read_project_yaml(
+        "registry.yaml",
+        include_bytes!("../../../products/breg/examples/guardian-for-child/registry.yaml"),
+    )
+    .expect("guardian project parses");
+    let profile = "document-store-mandates";
+    for with_record_grant in [true, false] {
+        let directory = TestDirectory::create();
+        let mut source = project.document.to_json_value();
+        source["accessProfiles"][profile] = json!({
+            "actorKind": "service",
+            "principalClaim": "sub",
+            "requesterClients": ["documents-a", "documents-b"],
+            "requiredScopes": ["registry:mandates:check"],
+            "permissions": {"mandateChecks": ["guardianship"]}
+        });
+        if with_record_grant {
+            source["accessProfiles"][profile]["permissions"]["records"] = json!([{
+                "recordType": "guardianship",
+                "rowBoundaries": "unrestricted",
+                "operations": ["get"],
+                "readableFields": ["active"]
+            }]);
+        }
+
+        let baseline = directory.path.join("baseline");
+        prepare_package(PackageBuildRequest {
+            from_package_digest: None,
+            compiler_source_revision: source["package"]["sourceRevision"].as_str().unwrap().into(),
+            schema_fingerprint: format!("sha256:{}", "2".repeat(64)),
+            project: PackageSourceFile {
+                path: "source/registry.yaml".to_owned(),
+                bytes: serde_json::to_vec(&source).unwrap(),
+            },
+            modules: Vec::new(),
+            fixture_journeys: PackageSourceFile {
+                path: "tests/journeys.yaml".to_owned(),
+                bytes: include_bytes!(
+                    "../../../products/breg/examples/guardian-for-child/tests/journeys.yaml"
+                )
+                .to_vec(),
+            },
+            migration_plan: PackageMigrationPlanInput::InitialCompiledDdl,
+        })
+        .expect("guardian package prepares")
+        .publish_to_directory(&baseline)
+        .expect("guardian package publishes");
+
+        let candidate = directory.path.join("candidate");
+        fs::create_dir(&candidate).unwrap();
+        let diff = |source: &Value| {
+            fs::write(
+                candidate.join("registry.yaml"),
+                serde_json::to_vec(source).unwrap(),
+            )
+            .unwrap();
+            let output = run(&[
+                "--format",
+                "json",
+                "diff",
+                path(&candidate),
+                "--package",
+                path(&baseline),
+            ]);
+            assert!(output.status.success(), "{output:?}");
+            assert!(output.stderr.is_empty(), "{output:?}");
+            json_stdout(&output)
+        };
+        assert_eq!(diff(&source)["changes"], json!([]));
+        source["accessProfiles"][profile]["requesterClients"] = json!(["documents-a"]);
+        let report = diff(&source);
+        let changes = report["changes"].as_array().unwrap();
+        assert_eq!(changes.len(), 1, "{report}");
+        assert_eq!(changes[0]["change"]["code"], "access-profile-changed");
+        assert_eq!(
+            changes[0]["change"]["target"],
+            json!({"kind": "access-profile", "recordTypeId": "guardianship", "memberId": profile})
+        );
+        assert_eq!(changes[0]["classification"], "access-change", "{report}");
+        assert!(report["diagnostics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|finding| finding["code"] != "diff.classification.unsupported"));
+    }
+}
+
+#[test]
 fn a_removed_field_is_reported_as_retained_in_history_not_erased() {
     let directory = TestDirectory::create();
     let baseline = publish_package(&directory.path, "baseline", "internal");

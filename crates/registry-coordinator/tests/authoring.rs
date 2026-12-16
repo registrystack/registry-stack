@@ -834,6 +834,309 @@ fn authoring_diagnostics_locate_graph_reference_and_functions_without_runtime_va
     assert!(!error.to_string().contains(CANARY));
 }
 
+const UNVERIFIED_SOURCE: (&str, &str) = ("error", "coordinator.acting-for.unverified-source");
+const UNSUPPORTED_OPERATION: (&str, &str) =
+    ("error", "coordinator.acting-for.unsupported-operation");
+const APPROVED_CHECK_RUNTIME: &str =
+    include_str!("../../../products/coordinator/examples/approved-record-check/runtime.yaml");
+
+fn check_acting_for(root: &TempDir, expected: &[(&str, &str)]) -> Value {
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_coordinatorctl"))
+        .args(["--format", "json", "check", "--project"])
+        .arg(root.path())
+        .env_remove("COORDINATOR_TEST_DATABASE_URL")
+        .output()
+        .unwrap();
+    let report: Value = serde_json::from_slice(&output.stdout).expect("a JSON check report");
+    let exit = i32::from(expected.iter().any(|(severity, _)| *severity == "error"));
+    assert_eq!(output.status.code(), Some(exit), "{report}");
+    let findings: Vec<_> = report["diagnostics"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| {
+            (
+                item["severity"].as_str().unwrap(),
+                item["code"].as_str().unwrap(),
+            )
+        })
+        .filter(|(severity, code)| {
+            *severity == "error" || (exit == 0 && code.starts_with("coordinator.acting-for."))
+        })
+        .collect();
+    assert_eq!(findings, expected, "{report}");
+    report
+}
+
+fn party_read(acting_for: Value) -> Value {
+    let mut authored = authored_value(WORKFLOW);
+    authored["workflow"]["actingFor"] = acting_for;
+    authored["workflow"]["steps"]["read-application"]["as"] = json!("party");
+    authored
+}
+
+#[test]
+fn acting_for_event_source_is_refused_at_check() {
+    let authored = party_read(json!({"type":"event"}));
+    let report = check_acting_for(
+        &project(&authored.to_string(), SOURCE),
+        &[UNVERIFIED_SOURCE],
+    );
+    let error = report["diagnostics"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["severity"] == "error")
+        .unwrap();
+    assert_eq!(error["path"], "/workflow/actingFor/type");
+    assert_eq!(
+        error["suggestedAction"],
+        "Set type to starter with party.input, or to context."
+    );
+}
+
+#[test]
+fn acting_for_authored_rejects_previous_source_tag() {
+    for (acting_for, expected_code, expected_path) in [
+        (
+            json!({"source":"starter","party":{"input":"/applicationId"}}),
+            "config.missing-key",
+            "/workflow/actingFor",
+        ),
+        (
+            json!({"source":"context"}),
+            "config.missing-key",
+            "/workflow/actingFor",
+        ),
+        (
+            json!({"type":"starter","source":"starter","party":{"input":"/applicationId"}}),
+            "config.unknown-key",
+            "/workflow/actingFor/source",
+        ),
+        (
+            json!({"type":"context","source":"context"}),
+            "config.unknown-key",
+            "/workflow/actingFor/source",
+        ),
+    ] {
+        let authored = party_read(acting_for);
+        let report = check_acting_for(
+            &project(&authored.to_string(), SOURCE),
+            &[("error", expected_code)],
+        );
+        let error = report["diagnostics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|item| item["severity"] == "error")
+            .unwrap();
+        assert_eq!(error["path"], expected_path, "{report}");
+    }
+}
+
+#[test]
+fn acting_for_actor_from_input_is_refused_at_check() {
+    let authored = party_read(json!({
+        "type":"starter", "party":{"input":"/applicationId"}, "actor":{"input":"/applicationId"}
+    }));
+    check_acting_for(
+        &project(&authored.to_string(), SOURCE),
+        &[UNVERIFIED_SOURCE],
+    );
+}
+
+#[test]
+fn party_call_without_acting_for_is_refused_at_check() {
+    let mut authored = authored_value(WORKFLOW);
+    authored["workflow"]["steps"]["read-application"]["as"] = json!("party");
+    check_acting_for(
+        &project(&authored.to_string(), SOURCE),
+        &[UNVERIFIED_SOURCE],
+    );
+}
+
+#[test]
+fn acting_for_without_a_party_step_is_refused_at_check() {
+    for source in [
+        json!({"type":"starter","party":{"input":"/applicationId"}}),
+        json!({"type":"context"}),
+    ] {
+        let mut authored = authored_value(WORKFLOW);
+        authored["workflow"]["actingFor"] = source;
+        let report = check_acting_for(
+            &project(&authored.to_string(), SOURCE),
+            &[UNVERIFIED_SOURCE],
+        );
+        let error = report["diagnostics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|item| item["severity"] == "error")
+            .unwrap();
+        assert_eq!(error["path"], "/workflow/actingFor");
+        assert_eq!(
+            error["message"],
+            "workflow.actingFor is declared but no step is called as: party, so no register checks the party."
+        );
+        assert_eq!(
+            error["suggestedAction"],
+            "Add as: party to the BReg steps that act for the party, or remove workflow.actingFor."
+        );
+    }
+}
+
+#[test]
+fn package_refuses_acting_for_without_a_party_step_before_writing() {
+    for source in [
+        json!({"type":"starter","party":{"input":"/applicationId"}}),
+        json!({"type":"context"}),
+    ] {
+        let mut authored = authored_value(WORKFLOW);
+        authored["workflow"]["actingFor"] = source;
+        let root = project(&authored.to_string(), SOURCE);
+        let output = root.path().join("package");
+        let Err(error) = registry_coordinator::deployment::package(root.path(), &output) else {
+            panic!("a workflow without a party step must refuse packaging")
+        };
+        assert!(!output.exists(), "a refused package leaves no directory");
+        assert_eq!(error.code, UNVERIFIED_SOURCE.1);
+        assert_eq!(error.field.as_deref(), Some("/workflow/actingFor"));
+    }
+}
+
+#[test]
+fn acting_for_calendar_only_workflow_is_refused_at_check() {
+    let mut authored = json!({
+        "apiVersion":"id.registrystack.org/formats/coordinator/project/v1",
+        "kind":"CoordinatorProject",
+        "project":{"id":"monthly-report","version":"1"},
+        "workflow":{
+            "calendarTriggers":{"month-end":{"cron":"5 8 L * *","timezone":"UTC"}},
+            "input":{"type":"object","required":["scheduledAt"],"additionalProperties":false,
+                "properties":{"scheduledAt":{"type":"string","format":"date-time"}}},
+            "deadlineSeconds":3600,"start":"done",
+            "steps":{"done":{"type":"finish","outcome":"reported"}},
+            "outcomes":{"reported":{"type":"null"}}
+        }
+    });
+    // Only the calendar can start a run. Keep the operator profile for inspection.
+    let mut runtime = authored_value(APPROVED_CHECK_RUNTIME);
+    let deployment = &mut runtime["deployment"];
+    let mut entry = deployment["workflows"]["approved-record-check"].clone();
+    entry["startingProfiles"] = json!([]);
+    deployment["workflows"] = json!({"monthly-report":entry});
+    deployment["authentication"]["accessProfiles"]
+        .as_object_mut()
+        .unwrap()
+        .remove("institution-producer");
+    let root = project(&authored.to_string(), "");
+    fs::write(root.path().join("runtime.yaml"), runtime.to_string()).unwrap();
+    check_acting_for(&root, &[]);
+    authored["workflow"]["actingFor"] = json!({"type":"context"});
+    fs::write(root.path().join("workflow.yaml"), authored.to_string()).unwrap();
+    let report = check_acting_for(&root, &[UNVERIFIED_SOURCE, UNVERIFIED_SOURCE]);
+    assert_eq!(report["diagnostics"][0]["path"], "/workflow/actingFor");
+    assert_eq!(
+        report["diagnostics"][1]["path"],
+        "/deployment/workflows/monthly-report/startingProfiles"
+    );
+}
+
+#[test]
+fn acting_for_refuses_messaging_and_service_function_calls() {
+    let mut notice = authored_value(WORKFLOW);
+    notice["workflow"]["actingFor"] = json!({"type":"context"});
+    notice["workflow"]["steps"]["notify"]["as"] = json!("party");
+    check_acting_for(
+        &project(&notice.to_string(), SOURCE),
+        &[UNSUPPORTED_OPERATION],
+    );
+
+    let mut function = authored_value(include_str!("fixtures/service-function/workflow.yaml"));
+    function["workflow"]["actingFor"] = json!({"type":"context"});
+    function["workflow"]["steps"]["draft"]["as"] = json!("party");
+    let source = include_str!("fixtures/service-function/functions.rhai");
+    check_acting_for(
+        &project(&function.to_string(), source),
+        &[UNSUPPORTED_OPERATION],
+    );
+}
+
+#[test]
+fn acting_for_allows_lookup_but_refuses_read_record_v2() {
+    let mut authored = authored_value(include_str!(
+        "../../../products/coordinator/examples/record-lookup/workflow.yaml"
+    ));
+    authored["workflow"]["actingFor"] = json!({"type":"context"});
+    authored["workflow"]["steps"]["lookup"]["as"] = json!("party");
+    authored["operations"]["read-registrant"]["connection"] = json!("service-register");
+    check_acting_for(&project(&authored.to_string(), ""), &[]);
+    authored["workflow"]["steps"]["read"]["as"] = json!("party");
+    check_acting_for(
+        &project(&authored.to_string(), ""),
+        &[UNSUPPORTED_OPERATION],
+    );
+}
+
+#[test]
+fn acting_for_refuses_a_task_granted_breg_read() {
+    let mut authored = authored_value(include_str!(
+        "../../../products/coordinator/examples/approved-record-check/workflow.yaml"
+    ));
+    let root = project(&authored.to_string(), "");
+    fs::write(root.path().join("runtime.yaml"), APPROVED_CHECK_RUNTIME).unwrap();
+    check_acting_for(&root, &[]);
+    authored["workflow"]["actingFor"] = json!({"type":"starter","party":{"input":"/recordId"}});
+    authored["workflow"]["steps"]["read"]["as"] = json!("party");
+    fs::write(root.path().join("workflow.yaml"), authored.to_string()).unwrap();
+    check_acting_for(&root, &[UNSUPPORTED_OPERATION]);
+}
+
+#[test]
+fn acting_for_starter_and_context_allow_a_routed_party_read() {
+    for source in [
+        json!({"type":"starter","party":{"input":"/applicationId"}}),
+        json!({"type":"context"}),
+    ] {
+        let mut authored = party_read(source);
+        authored["workflow"]["steps"]["read-application"]["onDeclaredRefusal"] = json!("skipped");
+        check_acting_for(&project(&authored.to_string(), SOURCE), &[]);
+    }
+}
+
+#[test]
+fn acting_for_not_held_without_a_route_warns() {
+    let authored = party_read(json!({"type":"context"}));
+    check_acting_for(
+        &project(&authored.to_string(), SOURCE),
+        &[("warning", "coordinator.acting-for.not-held-unrouted")],
+    );
+}
+
+#[test]
+fn effect_before_the_first_party_step_warns() {
+    for source in [
+        json!({"type":"starter","party":{"input":"/applicationId"}}),
+        json!({"type":"context"}),
+    ] {
+        let mut authored = party_read(source);
+        authored["operations"]["party-read"] =
+            json!({"uses":"breg.read-record/v1", "connection":"party-register"});
+        let steps = &mut authored["workflow"]["steps"];
+        // The party read sorts before notify but runs after it on the send branch.
+        steps["confirm"] = steps["read-application"].clone();
+        steps["confirm"]["operation"] = json!("party-read");
+        steps["confirm"]["next"] = json!("accepted");
+        steps["confirm"]["onDeclaredRefusal"] = json!("skipped");
+        steps["notify"]["next"] = json!("confirm");
+        steps["read-application"]["as"] = json!("service");
+        check_acting_for(
+            &project(&authored.to_string(), SOURCE),
+            &[("warning", "coordinator.acting-for.effect-before-check")],
+        );
+    }
+}
+
 #[test]
 fn deferred_appointment_graph_preserves_grant_and_maps_product_contracts() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))

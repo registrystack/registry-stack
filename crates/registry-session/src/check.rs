@@ -11,7 +11,7 @@
 //! public listener must not carry a `/check` route: its tests assert that with
 //! the helper in [`testing`].
 
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
 use axum::body::Body;
@@ -23,6 +23,11 @@ use axum::Router;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
 use registry_platform_httputil::BearerToken;
+use registry_platform_oidc::call_context::{
+    ActingForContext, CallContextCall, CallContextPerson, CallContextSigner,
+    CallContextSigningError, CallContextSigningInput, SignedCallContext, ACTING_FOR_ACTOR_HEADER,
+    ACTING_FOR_HEADER, MAX_CALL_CONTEXT_LIFETIME_SECS, TXN_TOKEN_HEADER,
+};
 use registry_platform_ratelimit::token_bucket::{TokenBucketConfig, TokenBucketLimiter};
 use tokio::sync::{OwnedMutexGuard, Semaphore};
 use tokio::time::{timeout_at, Instant};
@@ -61,10 +66,17 @@ pub enum Decision {
     /// Let the call through. `authorization` is the bearer token to attach to
     /// a module call; a page call carries none.
     Allow { authorization: Option<BearerToken> },
+    /// Let a direct module call through while a party is chosen, with its
+    /// bearer token, signed `Txn-Token` context, and `Registry-Acting-For`
+    /// header.
+    AllowDirectParty(Box<DirectPartyAllow>),
     /// Send the browser to sign in. Holds the `Location` value.
     SignIn(String),
     /// 403 `session.refused`.
     Refused,
+    /// 403 `acting-for.unsupported`: a chosen party met a destination or door
+    /// that cannot carry one.
+    ActingForUnsupported,
     /// 401 `session.expired`.
     Expired,
     /// A machine bearer failed an admission rule.
@@ -79,6 +91,8 @@ pub enum Decision {
     RateLimited { retry_after: u64 },
     /// 503 `session.unavailable`.
     Unavailable,
+    /// 500 `session.internal`: the service cannot complete the request.
+    Internal,
     /// Let a page's call to a service function through with a call pass and
     /// no token.
     Call(Box<CallHeaders>),
@@ -101,6 +115,25 @@ pub enum Decision {
         call_id: String,
         answer: Box<Decision>,
     },
+}
+
+/// Direct-module allow carrying a signed `Txn-Token` context and the chosen
+/// party header.
+pub struct DirectPartyAllow {
+    authorization: BearerToken,
+    context: SignedCallContext,
+    party: String,
+}
+
+impl std::fmt::Debug for DirectPartyAllow {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("DirectPartyAllow")
+            .field("authorization", &self.authorization)
+            .field("context", &self.context)
+            .field("party", &"<redacted>")
+            .finish()
+    }
 }
 
 /// What the check tells a function's host about one call.
@@ -135,6 +168,79 @@ fn header_value(value: &str) -> HeaderValue {
     HeaderValue::from_str(value).expect("a call header value is base64url, hex or digits")
 }
 
+/// The Envoy `ext_authz` response header naming request headers to strip before
+/// forwarding upstream.
+const AUTH_HEADERS_TO_REMOVE_HEADER: &str = "x-envoy-auth-headers-to-remove";
+
+/// Build one `x-envoy-auth-headers-to-remove` value combining `base` with every
+/// [`crate::wire::CALL_CONTEXT_HEADERS`] name not in `attached` once.
+fn removal_header_value_excluding(base: &str, attached: &[&str]) -> HeaderValue {
+    let mut list = String::from(base);
+    for name in crate::wire::CALL_CONTEXT_HEADERS {
+        if attached.contains(&name) {
+            continue;
+        }
+        debug_assert!(
+            !base.split(',').any(|existing| existing == name),
+            "base removal list already includes {name}"
+        );
+        if !list.is_empty() {
+            list.push(',');
+        }
+        list.push_str(name);
+    }
+    HeaderValue::from_str(&list).expect("removal header names are lowercase ASCII")
+}
+
+/// Build one `x-envoy-auth-headers-to-remove` value combining `base` with every
+/// [`crate::wire::CALL_CONTEXT_HEADERS`] name once.
+fn removal_header_value(base: &str) -> HeaderValue {
+    removal_header_value_excluding(base, &[])
+}
+
+fn set_removed_headers(headers: &mut HeaderMap, value: &HeaderValue) {
+    headers.insert(
+        HeaderName::from_static(AUTH_HEADERS_TO_REMOVE_HEADER),
+        value.clone(),
+    );
+}
+
+fn txn_token_header_value(context: &SignedCallContext) -> HeaderValue {
+    let mut value =
+        HeaderValue::from_str(context.as_str()).expect("a compact JWS txn-token is visible ASCII");
+    value.set_sensitive(true);
+    value
+}
+
+fn acting_for_header_value(party: &str) -> HeaderValue {
+    let mut value =
+        HeaderValue::from_str(party).expect("a validated acting-for party UUID is visible ASCII");
+    value.set_sensitive(true);
+    value
+}
+
+const MODULE_ALLOW_BASE_REMOVES: &str = "cookie,registry-source-authorization";
+
+static PAGE_ALLOW_REMOVES: LazyLock<HeaderValue> =
+    LazyLock::new(|| removal_header_value("cookie,authorization,registry-source-authorization"));
+static MODULE_ALLOW_REMOVES: LazyLock<HeaderValue> =
+    LazyLock::new(|| removal_header_value(MODULE_ALLOW_BASE_REMOVES));
+static MODULE_PARTY_ALLOW_REMOVES: LazyLock<HeaderValue> = LazyLock::new(|| {
+    removal_header_value_excluding(
+        MODULE_ALLOW_BASE_REMOVES,
+        &[TXN_TOKEN_HEADER, ACTING_FOR_HEADER],
+    )
+});
+static MACHINE_CALL_REMOVES: LazyLock<HeaderValue> =
+    LazyLock::new(|| removal_header_value(crate::wire::MACHINE_REMOVES));
+static PUBLIC_CALL_REMOVES: LazyLock<HeaderValue> = LazyLock::new(|| {
+    removal_header_value(
+        "authorization,cookie,forwarded,user-agent,x-forwarded-for,x-request-id,tracestate,baggage",
+    )
+});
+static PAGE_CALL_REMOVES: LazyLock<HeaderValue> =
+    LazyLock::new(|| removal_header_value("authorization"));
+
 impl Decision {
     fn allow(authorization: Option<BearerToken>) -> Self {
         Self::Allow { authorization }
@@ -146,9 +252,26 @@ impl Decision {
         let (authorization, removed) = match self {
             Self::Allow {
                 authorization: None,
-            } => (None, "cookie,authorization,registry-source-authorization"),
-            Self::Allow { authorization } => {
-                (authorization, "cookie,registry-source-authorization")
+            } => (None, &*PAGE_ALLOW_REMOVES),
+            Self::Allow { authorization } => (authorization, &*MODULE_ALLOW_REMOVES),
+            Self::AllowDirectParty(allow) => {
+                let mut response = Response::new(Body::empty());
+                let headers = response.headers_mut();
+                // Envoy overwrites attached headers before it applies these removals.
+                set_removed_headers(headers, &MODULE_PARTY_ALLOW_REMOVES);
+                headers.insert(
+                    header::AUTHORIZATION,
+                    allow.authorization.authorization_header_value(),
+                );
+                headers.insert(
+                    HeaderName::from_static(TXN_TOKEN_HEADER),
+                    txn_token_header_value(&allow.context),
+                );
+                headers.insert(
+                    HeaderName::from_static(ACTING_FOR_HEADER),
+                    acting_for_header_value(&allow.party),
+                );
+                return response;
             }
             Self::SignIn(location) => {
                 let mut response = Response::new(Body::empty());
@@ -167,6 +290,9 @@ impl Decision {
                 return response;
             }
             Self::Refused => return problem(ProblemKind::Refused, StatusCode::FORBIDDEN),
+            Self::ActingForUnsupported => {
+                return problem(ProblemKind::ActingForUnsupported, StatusCode::FORBIDDEN);
+            }
             Self::Expired => return problem(ProblemKind::Expired, StatusCode::UNAUTHORIZED),
             Self::MachineRefused => {
                 let mut answer = problem(ProblemKind::Refused, StatusCode::UNAUTHORIZED);
@@ -198,6 +324,9 @@ impl Decision {
             Self::Unavailable => {
                 return problem(ProblemKind::Unavailable, StatusCode::SERVICE_UNAVAILABLE);
             }
+            Self::Internal => {
+                return problem(ProblemKind::Internal, StatusCode::INTERNAL_SERVER_ERROR);
+            }
             Self::Busy => return problem(ProblemKind::Busy, StatusCode::SERVICE_UNAVAILABLE),
             Self::CallEnded => return problem(ProblemKind::CallEnded, StatusCode::FORBIDDEN),
             Self::Restarted => {
@@ -220,15 +349,15 @@ impl Decision {
                 let headers = response.headers_mut();
                 // The function's host is not a product: it never sees the
                 // person's token, the browser's bearer or Session's cookies.
-                headers.insert(
-                    HeaderName::from_static("x-envoy-auth-headers-to-remove"),
-                    HeaderValue::from_static(if call.machine.is_some() {
-                        crate::wire::MACHINE_REMOVES
+                set_removed_headers(
+                    headers,
+                    if call.machine.is_some() {
+                        &MACHINE_CALL_REMOVES
                     } else if call.public {
-                        "authorization,cookie,forwarded,user-agent,x-forwarded-for,x-request-id,tracestate,baggage"
+                        &PUBLIC_CALL_REMOVES
                     } else {
-                        "authorization"
-                    }),
+                        &PAGE_CALL_REMOVES
+                    },
                 );
                 if let Some(machine) = &call.machine {
                     machine.attach(headers);
@@ -251,10 +380,7 @@ impl Decision {
         let mut response = Response::new(Body::empty());
         let headers = response.headers_mut();
         // Envoy overwrites an attached bearer before it applies these removals.
-        headers.insert(
-            HeaderName::from_static("x-envoy-auth-headers-to-remove"),
-            HeaderValue::from_static(removed),
-        );
+        set_removed_headers(headers, removed);
         if let Some(token) = authorization {
             headers.insert(header::AUTHORIZATION, token.authorization_header_value());
         }
@@ -264,9 +390,10 @@ impl Decision {
     /// The outcome word logs carry.
     fn outcome(&self) -> &'static str {
         match self {
-            Self::Allow { .. } => "allow",
+            Self::Allow { .. } | Self::AllowDirectParty(_) => "allow",
             Self::SignIn(_) => "sign-in",
             Self::Refused => "refused",
+            Self::ActingForUnsupported => "acting-for-unsupported",
             Self::Expired => "expired",
             Self::MachineRefused
             | Self::MissingMachineKey
@@ -274,6 +401,7 @@ impl Decision {
             | Self::CoordinatorTimeout => "refused",
             Self::RateLimited { .. } => "rate-limited",
             Self::Unavailable => "unavailable",
+            Self::Internal => "internal",
             Self::Call(_) => "call",
             Self::Busy => "busy",
             Self::CallEnded => "call-ended",
@@ -303,6 +431,7 @@ struct Inner<G> {
     /// The live call passes.
     passes: Arc<PassTable>,
     service_tokens: Option<crate::service_tokens::ServiceTokens>,
+    call_context_signer: Option<CallContextSigner>,
     refresh_permits: Semaphore,
     /// How many renewals have reached the session's renewal lock.
     #[cfg(test)]
@@ -346,6 +475,7 @@ impl<G: Grants> Checker<G> {
                 public_limiter,
                 passes,
                 service_tokens: None,
+                call_context_signer: None,
                 refresh_permits: Semaphore::new(MAXIMUM_CONCURRENT_REFRESHES),
                 #[cfg(test)]
                 lock_requests: std::sync::atomic::AtomicUsize::new(0),
@@ -402,6 +532,22 @@ impl<G: Grants> Checker<G> {
         self
     }
 
+    /// Attach the ES256 signer for `Txn-Token` call contexts. Only call this
+    /// before the checker is cloned.
+    #[must_use]
+    pub fn with_call_context_signer(mut self, signer: CallContextSigner) -> Self {
+        Arc::get_mut(&mut self.inner)
+            .expect("a checker is configured before it is cloned")
+            .call_context_signer = Some(signer);
+        self
+    }
+
+    /// The configured `Txn-Token` call context signer, if any.
+    #[must_use]
+    pub fn call_context_signer(&self) -> Option<&CallContextSigner> {
+        self.inner.call_context_signer.as_ref()
+    }
+
     /// The passes of this checker and where their ends are written, so the
     /// service's stop can end them.
     #[must_use]
@@ -452,7 +598,9 @@ impl<G: Grants> Checker<G> {
         };
         match route {
             Route::Page(page) if page.public => {
-                if *method != Method::GET && *method != Method::HEAD {
+                if has_forbidden_call_context_header(headers)
+                    || (*method != Method::GET && *method != Method::HEAD)
+                {
                     return Decision::Refused;
                 }
                 return match self.admit_unsigned_public().await {
@@ -517,6 +665,9 @@ impl<G: Grants> Checker<G> {
     ) -> Decision {
         let config = &self.inner.config;
         let read = method == Method::GET || method == Method::HEAD;
+        if has_forbidden_call_context_header(headers) {
+            return Decision::Refused;
+        }
         // An undeclared product can also be a Casework route. Refuse before
         // reading the session or renewing the ordinary audience grant.
         if headers.contains_key(SOURCE_PROFILE_HEADER)
@@ -566,16 +717,25 @@ impl<G: Grants> Checker<G> {
         match route {
             Route::Page(page) if page.admits(&live.kind) => Decision::allow(None),
             Route::Page(_) => sign_in(original),
-            Route::Module(module) => self.module_call(module, &key, &live, deadline).await,
+            Route::Module(module) => self.direct_module_call(module, &key, &live, deadline).await,
             Route::Function(function) => {
                 let (Some(call_id), Some(declaration)) = (call_id, config.declaration_digest())
                 else {
                     return Decision::Unavailable;
                 };
-                let facts = CallFacts::admission(function.id.as_str(), call_id, declaration);
+                let audit = match self.admission_audit(
+                    &key,
+                    function.id.as_str(),
+                    call_id,
+                    declaration,
+                    live.acting_for.as_ref(),
+                ) {
+                    Ok(audit) => audit,
+                    Err(answer) => return answer,
+                };
                 if function.admits_page(&live.kind) {
                     return self
-                        .function_call(function, &key, &live, call_id, facts)
+                        .function_call(function, &key, &live, call_id, audit)
                         .await;
                 }
                 let refused = AdmitRefusal {
@@ -583,12 +743,7 @@ impl<G: Grants> Checker<G> {
                     problem: ProblemKind::Refused,
                     answer: Decision::Refused,
                 };
-                match self.caller_pseudonym(&key) {
-                    Ok((journal, person)) => {
-                        refused.record(journal, &live.kind, &person, facts).await
-                    }
-                    Err(answer) => answer,
-                }
+                refused.record(audit, &live.kind).await
             }
         }
     }
@@ -611,6 +766,36 @@ impl<G: Grants> Checker<G> {
         Ok((journal, pseudonym))
     }
 
+    /// Build the journal handle, person pseudonym, and `function-admit` call
+    /// facts (including any chosen acting-for pair) for one person function
+    /// call. Fails closed when the journal or either keyed reference cannot be
+    /// prepared.
+    fn admission_audit(
+        &self,
+        key: &SessionKey,
+        function: &str,
+        call_id: &str,
+        declaration: &str,
+        acting_for: Option<&ActingForContext>,
+    ) -> Result<AdmissionAudit<'_>, Decision> {
+        let (journal, person) = self.caller_pseudonym(key)?;
+        let facts = CallFacts::admission(function, call_id, declaration);
+        let facts = match acting_for {
+            Some(acting_for) => facts.acting_for(journal, acting_for).map_err(|_| {
+                tracing::error!(
+                    "a function call was refused: no acting-for reference could be derived"
+                );
+                Decision::Unavailable
+            })?,
+            None => facts,
+        };
+        Ok(AdmissionAudit {
+            journal,
+            person,
+            facts,
+        })
+    }
+
     /// Mint a pass for a page's call to `function` and record the admission
     /// before the pass is given out. A call the journal cannot record does
     /// not go ahead, and its pass is released.
@@ -620,13 +805,9 @@ impl<G: Grants> Checker<G> {
         key: &SessionKey,
         live: &Live,
         call_id: &str,
-        facts: CallFacts,
+        audit: AdmissionAudit<'_>,
     ) -> Decision {
         let inner = &self.inner;
-        let (journal, pseudonym) = match self.caller_pseudonym(key) {
-            Ok(found) => found,
-            Err(answer) => return answer,
-        };
         let Some((issuer, subject)) = inner.store.person(key) else {
             return Decision::Expired;
         };
@@ -651,7 +832,8 @@ impl<G: Grants> Checker<G> {
             holder: PassHolder::Person {
                 session: *key,
                 kind: live.kind.clone(),
-                principal: pseudonym.clone(),
+                principal: audit.person.clone(),
+                acting_for: live.acting_for.clone(),
             },
             function: function.id.as_str().to_owned(),
             as_caller,
@@ -681,19 +863,20 @@ impl<G: Grants> Checker<G> {
                     problem: ProblemKind::Busy,
                     answer: Decision::Busy,
                 };
-                return busy.record(journal, &live.kind, &pseudonym, facts).await;
+                return busy.record(audit, &live.kind).await;
             }
             Err(MintError::Random(error)) => {
                 tracing::error!(%error, "the operating system random source failed");
                 return Decision::Unavailable;
             }
         };
-        if let Err(error) = journal
+        if let Err(error) = audit
+            .journal
             .record_call(
                 Action::FunctionAdmit,
                 &live.kind,
-                Some(&pseudonym),
-                facts,
+                Some(&audit.person),
+                audit.facts,
                 Outcome::Ok,
                 None,
             )
@@ -738,7 +921,9 @@ impl<G: Grants> Checker<G> {
             counts.record(function.id.as_str(), declaration, outcome);
             decision
         };
-        if !public_function_entry(method, headers, &inner.config.origin()) {
+        if has_forbidden_call_context_header(headers)
+            || !public_function_entry(method, headers, &inner.config.origin())
+        {
             return refuse(Decision::Refused, PublicOutcome::RefusedAtAdmission);
         }
         if let Err(answer) = self.admit_unsigned_public().await {
@@ -803,6 +988,14 @@ fn public_limiter(config: &RuntimeConfig) -> TokenBucketLimiter {
     .expect("validated limits have a positive rate and burst")
 }
 
+/// Prepared journal state for a person's `function-admit` record, shared
+/// between admitted calls and journaled admission refusals.
+struct AdmissionAudit<'a> {
+    journal: &'a Journal,
+    person: String,
+    facts: CallFacts,
+}
+
 /// A function call refused for a known caller: journaled before the answer
 /// leaves, as an admission is.
 struct AdmitRefusal {
@@ -814,19 +1007,14 @@ struct AdmitRefusal {
 impl AdmitRefusal {
     /// Record the function admission refusal, then give
     /// the answer; one the journal cannot record is unavailable.
-    async fn record(
-        self,
-        journal: &Journal,
-        kind: &str,
-        person: &str,
-        facts: CallFacts,
-    ) -> Decision {
-        match journal
+    async fn record(self, audit: AdmissionAudit<'_>, kind: &str) -> Decision {
+        match audit
+            .journal
             .record_call(
                 Action::FunctionAdmit,
                 kind,
-                Some(person),
-                facts,
+                Some(&audit.person),
+                audit.facts,
                 self.outcome,
                 Some(self.problem.suffix()),
             )
@@ -863,7 +1051,178 @@ impl Drop for MintedPass<'_> {
     }
 }
 
+/// Fail-closed classification of a `Txn-Token` call-context signing failure.
+enum ContextSigningFailure {
+    Unavailable,
+    Internal,
+}
+
+/// Whether a direct page call to a module declaring `product` may carry a
+/// chosen party (`breg` and `documents` only).
+const fn supports_direct_acting_for(product: Option<ModuleProduct>) -> bool {
+    matches!(
+        product,
+        Some(ModuleProduct::Breg | ModuleProduct::Documents)
+    )
+}
+
 impl<G: Grants> Checker<G> {
+    /// Sign a `Txn-Token` call context for `token` at explicit `issued_at` and
+    /// `expires_at` timestamps, failing closed without logging any token or
+    /// claim values.
+    async fn sign_call_context(
+        &self,
+        refusal_context: &'static str,
+        input: &CallContextSigningInput,
+        token: &BearerToken,
+        issued_at: i64,
+        expires_at: i64,
+    ) -> Result<SignedCallContext, ContextSigningFailure> {
+        let Some(signer) = &self.inner.call_context_signer else {
+            tracing::error!("{refusal_context}: no call context signer is configured");
+            return Err(ContextSigningFailure::Internal);
+        };
+        let authorization = token.authorization_header_value();
+        let Some(raw_bearer) = authorization
+            .to_str()
+            .ok()
+            .and_then(|value| value.strip_prefix("Bearer "))
+        else {
+            tracing::error!("{refusal_context}: selected bearer could not be signed");
+            return Err(ContextSigningFailure::Internal);
+        };
+        signer
+            .sign_at(input, raw_bearer, issued_at, expires_at)
+            .await
+            .map_err(|error| match error {
+                CallContextSigningError::SignerNotReady
+                | CallContextSigningError::SignerMetadataMismatch
+                | CallContextSigningError::SigningFailed => {
+                    tracing::error!(
+                        "{refusal_context}: call context signing provider is unavailable"
+                    );
+                    ContextSigningFailure::Unavailable
+                }
+                CallContextSigningError::InvalidClaims(_)
+                | CallContextSigningError::InvalidBearer
+                | CallContextSigningError::PayloadTooLarge
+                | CallContextSigningError::TokenTooLarge => {
+                    tracing::error!("{refusal_context}: call context input could not be signed");
+                    ContextSigningFailure::Internal
+                }
+                _ => {
+                    tracing::error!("{refusal_context}: call context signing failed");
+                    ContextSigningFailure::Internal
+                }
+            })
+    }
+
+    fn module_audience_for<'a>(&'a self, module: &'a ModuleConfig, live: &Live) -> Option<&'a str> {
+        module
+            .admits(&live.kind)
+            .then(|| self.inner.config.module_audience(module))
+            .flatten()
+    }
+
+    /// Direct page call to a module route. Without a chosen party this delegates
+    /// unchanged to [`Self::module_call`]; with a chosen party it refuses
+    /// destinations other than `breg` and `documents` (after access checks) and
+    /// signs a fresh per-request `Txn-Token` bound to the selected bearer.
+    async fn direct_module_call(
+        &self,
+        module: &ModuleConfig,
+        key: &SessionKey,
+        live: &Live,
+        deadline: Instant,
+    ) -> Decision {
+        let Some(acting_for) = live.acting_for.as_ref() else {
+            return self.module_call(module, key, live, deadline).await;
+        };
+        let Some(audience) = self.module_audience_for(module, live) else {
+            return Decision::Refused;
+        };
+        if !supports_direct_acting_for(module.product) {
+            return match self.inner.store.checked_access(key, [audience]) {
+                CheckedAccess::Gone => Decision::Expired,
+                CheckedAccess::Missing => Decision::Refused,
+                CheckedAccess::Present { .. } => Decision::ActingForUnsupported,
+            };
+        }
+        let decision = self.audience_call(key, live, audience, deadline).await;
+        let Decision::Allow {
+            authorization: Some(token),
+        } = decision
+        else {
+            if matches!(decision, Decision::Allow { .. }) {
+                tracing::error!("a direct module call was refused: the allow carried no token");
+                return Decision::Unavailable;
+            }
+            return decision;
+        };
+        self.sign_direct_party_allow(key, live, audience, token, acting_for)
+            .await
+    }
+
+    async fn sign_direct_party_allow(
+        &self,
+        key: &SessionKey,
+        live: &Live,
+        audience: &str,
+        token: BearerToken,
+        acting_for: &ActingForContext,
+    ) -> Decision {
+        let Some((sign_in_issuer, subject)) = self.inner.store.person(key) else {
+            return Decision::Expired;
+        };
+        let call_id = match random_call_id() {
+            Ok(id) => id,
+            Err(error) => {
+                tracing::error!(%error, "the operating system random source failed");
+                return Decision::Unavailable;
+            }
+        };
+        let wall_now = self.inner.store.clock().wall_now();
+        let issued_at = wall_now.unix_timestamp();
+        let Some(expires_at) = issued_at.checked_add(MAX_CALL_CONTEXT_LIFETIME_SECS) else {
+            tracing::error!("a direct module call was refused: call context expiry overflowed");
+            return Decision::Internal;
+        };
+        let input = CallContextSigningInput {
+            call_id,
+            audience: audience.to_owned(),
+            call: CallContextCall::DirectPageParty {
+                person: CallContextPerson {
+                    sign_in_issuer,
+                    subject,
+                    sign_in: live.kind.clone(),
+                },
+                acting_for: acting_for.clone(),
+            },
+        };
+        let context = match self
+            .sign_call_context(
+                "a direct module call was refused",
+                &input,
+                &token,
+                issued_at,
+                expires_at,
+            )
+            .await
+        {
+            Ok(context) => context,
+            Err(ContextSigningFailure::Unavailable) => return Decision::Unavailable,
+            Err(ContextSigningFailure::Internal) => return Decision::Internal,
+        };
+        if self.inner.store.still_live(key).is_none() {
+            return Decision::Expired;
+        }
+        Decision::AllowDirectParty(Box::new(DirectPartyAllow {
+            authorization: token,
+            context,
+            party: acting_for.party.clone(),
+        }))
+    }
+
     async fn module_call(
         &self,
         module: &ModuleConfig,
@@ -871,11 +1230,7 @@ impl<G: Grants> Checker<G> {
         live: &Live,
         deadline: Instant,
     ) -> Decision {
-        let inner = &self.inner;
-        if !module.admits(&live.kind) {
-            return Decision::Refused;
-        }
-        let Some(audience) = inner.config.module_audience(module) else {
+        let Some(audience) = self.module_audience_for(module, live) else {
             return Decision::Refused;
         };
         self.audience_call(key, live, audience, deadline).await
@@ -1101,6 +1456,15 @@ fn sign_in(original: &str) -> Decision {
         "{SIGN_IN_PATH}?return={}",
         percent_encode(original)
     ))
+}
+
+/// Whether a browser or function host sent any Session-owned party or
+/// signed-context header. Presence alone is enough to refuse, including empty
+/// values.
+fn has_forbidden_call_context_header(headers: &HeaderMap) -> bool {
+    headers.contains_key(ACTING_FOR_HEADER)
+        || headers.contains_key(ACTING_FOR_ACTOR_HEADER)
+        || headers.contains_key(TXN_TOKEN_HEADER)
 }
 
 /// The one value of the named header, or `None` when it is absent. A repeated
@@ -1372,6 +1736,11 @@ pub(crate) mod tests {
 
     use axum::body::Body;
     use axum::http::{header, HeaderValue, Request, StatusCode};
+    use registry_platform_oidc::call_context::{
+        ActingForContext, CallContextCallerKind, CallContextValidationError,
+        CallContextVerificationError, CallContextVerifier, CallVia, CALL_CONTEXT_CLOCK_LEEWAY_SECS,
+        MAX_CALL_CONTEXT_LIFETIME_SECS,
+    };
     use serde_json::{Map, Value};
     use tower::ServiceExt;
 
@@ -1379,7 +1748,239 @@ pub(crate) mod tests {
     use crate::clock::{Clock, ManualClock};
     use crate::grants::fake::FakeIssuer;
     use crate::store::{random_token, Access, AudienceGrant, Session};
-    use crate::wire::SOURCE_AUTHORIZATION_HEADER;
+    use crate::wire::{CALL_CONTEXT_HEADERS, SOURCE_AUTHORIZATION_HEADER};
+
+    fn assert_allow_context_headers(
+        label: &str,
+        headers: &HeaderMap,
+        expected_set: &[&str],
+        expected_unrelated_removed: &[&str],
+    ) {
+        for name in CALL_CONTEXT_HEADERS {
+            let want = usize::from(expected_set.contains(&name));
+            assert_eq!(
+                headers.get_all(name).iter().count(),
+                want,
+                "{label}: expected {want} {name} header(s)"
+            );
+        }
+        assert_eq!(
+            headers
+                .get_all(AUTH_HEADERS_TO_REMOVE_HEADER)
+                .iter()
+                .count(),
+            1,
+            "{label}: expected one {AUTH_HEADERS_TO_REMOVE_HEADER} header"
+        );
+        let raw_removed = headers
+            .get(AUTH_HEADERS_TO_REMOVE_HEADER)
+            .and_then(|value| value.to_str().ok())
+            .unwrap_or_else(|| panic!("{label}: {AUTH_HEADERS_TO_REMOVE_HEADER} must be ASCII"));
+        let mut actual: Vec<&str> = raw_removed.split(',').collect();
+        actual.sort_unstable();
+        let mut expected: Vec<&str> = expected_unrelated_removed
+            .iter()
+            .copied()
+            .chain(
+                CALL_CONTEXT_HEADERS
+                    .into_iter()
+                    .filter(|name| !expected_set.contains(name)),
+            )
+            .collect();
+        expected.sort_unstable();
+        debug_assert!(expected.windows(2).all(|pair| pair[0] != pair[1]));
+        assert!(
+            actual == expected,
+            "{label}: removal list mismatch (expected {} names, got {}, missing {:?})",
+            expected.len(),
+            actual.len(),
+            expected
+                .iter()
+                .copied()
+                .filter(|name| !actual.contains(name))
+                .collect::<Vec<_>>()
+        );
+    }
+
+    /// Verify an unsigned allow answer removes `expected_unrelated_removed`
+    /// plus every `CALL_CONTEXT_HEADERS` member once (preserving duplicates,
+    /// rejecting missing or unexpected names, and setting none of
+    /// `CALL_CONTEXT_HEADERS`) without printing observed header values.
+    pub(crate) fn assert_allow_removes_context_headers(
+        label: &str,
+        headers: &HeaderMap,
+        expected_unrelated_removed: &[&str],
+    ) {
+        assert_allow_context_headers(label, headers, &[], expected_unrelated_removed);
+    }
+
+    /// Verify a signed no-party allow answer attaches one sensitive `txn-token`
+    /// without listing it in `x-envoy-auth-headers-to-remove`, sets neither
+    /// party header, and removes `expected_unrelated_removed` plus the two
+    /// party headers once each, without printing observed header values.
+    pub(crate) fn assert_signed_allow_context_headers(
+        label: &str,
+        headers: &HeaderMap,
+        expected_unrelated_removed: &[&str],
+    ) {
+        assert_allow_context_headers(
+            label,
+            headers,
+            &[TXN_TOKEN_HEADER],
+            expected_unrelated_removed,
+        );
+        assert!(
+            headers
+                .get(TXN_TOKEN_HEADER)
+                .is_some_and(HeaderValue::is_sensitive),
+            "{label}: {TXN_TOKEN_HEADER} must be marked sensitive"
+        );
+    }
+
+    /// Verify that when a gateway omits `CALL_CONTEXT_HEADERS` from the check
+    /// request (so the door allows without refusing), applying Envoy's
+    /// overwrite-then-remove order ensures every header in `expected_set` is
+    /// replaced with Session's value and every other context header is removed.
+    pub(crate) fn assert_unseen_caller_context_headers_overwritten_or_removed(
+        label: &str,
+        headers: &HeaderMap,
+        expected_set: &[&str],
+        expected_unrelated_removed: &[&str],
+    ) {
+        assert_allow_context_headers(label, headers, expected_set, expected_unrelated_removed);
+        let injected_a = HeaderValue::from_static("caller-sent-1");
+        let injected_b = HeaderValue::from_static("caller-sent-2");
+        let mut upstream = HeaderMap::new();
+        for name in CALL_CONTEXT_HEADERS {
+            let header_name = HeaderName::from_static(name);
+            upstream.append(header_name.clone(), injected_a.clone());
+            upstream.append(header_name, injected_b.clone());
+        }
+        // Envoy applies allowed_upstream_headers (overwriting, never appending)
+        // first, then removes names listed in x-envoy-auth-headers-to-remove.
+        for name in crate::wire::CALL_CONTEXT_UPSTREAM_HEADERS {
+            let mut values = headers.get_all(name).iter();
+            if let Some(first) = values.next() {
+                let header_name = HeaderName::from_static(name);
+                upstream.remove(&header_name);
+                upstream.append(header_name.clone(), first.clone());
+                for extra in values {
+                    upstream.append(header_name.clone(), extra.clone());
+                }
+            }
+        }
+        let removed = headers
+            .get(AUTH_HEADERS_TO_REMOVE_HEADER)
+            .and_then(|value| value.to_str().ok())
+            .expect("removal header checked above");
+        for name in removed.split(',') {
+            upstream.remove(name);
+        }
+        for name in CALL_CONTEXT_HEADERS {
+            let surviving: Vec<&HeaderValue> = upstream.get_all(name).iter().collect();
+            if expected_set.contains(&name) {
+                assert_eq!(
+                    surviving.len(),
+                    1,
+                    "{label}: expected one overwritten {name} header upstream"
+                );
+                let expected_value = headers
+                    .get(name)
+                    .unwrap_or_else(|| panic!("{label}: allow missing {name}"));
+                assert!(
+                    surviving[0] == expected_value,
+                    "{label}: upstream {name} did not match Session value"
+                );
+                assert!(
+                    surviving[0] != injected_a && surviving[0] != injected_b,
+                    "{label}: unseen caller-sent {name} reached upstream"
+                );
+            } else {
+                assert_eq!(
+                    surviving.len(),
+                    0,
+                    "{label}: unseen caller-sent {name} reached upstream"
+                );
+            }
+        }
+    }
+
+    /// Verify that when a gateway omits `CALL_CONTEXT_HEADERS` from the check
+    /// request (so the door allows without refusing), applying the allow
+    /// answer's removal list suppresses all caller-sent context headers.
+    pub(crate) fn assert_unseen_caller_context_headers_removed(
+        label: &str,
+        headers: &HeaderMap,
+        expected_unrelated_removed: &[&str],
+    ) {
+        assert_unseen_caller_context_headers_overwritten_or_removed(
+            label,
+            headers,
+            &[],
+            expected_unrelated_removed,
+        );
+    }
+
+    /// Verify a signed party-carrying allow answer attaches one sensitive
+    /// `txn-token` and one `registry-acting-for` equal to `expected_party`
+    /// without listing either in `x-envoy-auth-headers-to-remove`, sets no
+    /// `registry-acting-for-actor`, and removes `expected_unrelated_removed`
+    /// plus `registry-acting-for-actor` once each, without printing observed
+    /// header values.
+    pub(crate) fn assert_signed_party_allow_context_headers(
+        label: &str,
+        headers: &HeaderMap,
+        expected_party: &str,
+        expected_unrelated_removed: &[&str],
+    ) {
+        assert_unseen_caller_context_headers_overwritten_or_removed(
+            label,
+            headers,
+            &[TXN_TOKEN_HEADER, ACTING_FOR_HEADER],
+            expected_unrelated_removed,
+        );
+        assert!(
+            headers
+                .get(TXN_TOKEN_HEADER)
+                .is_some_and(HeaderValue::is_sensitive),
+            "{label}: {TXN_TOKEN_HEADER} must be marked sensitive"
+        );
+        assert!(
+            headers
+                .get(ACTING_FOR_HEADER)
+                .and_then(|value| value.to_str().ok())
+                == Some(expected_party),
+            "{label}: {ACTING_FOR_HEADER} did not match chosen party"
+        );
+    }
+
+    /// Build a synthetic ES256 `Txn-Token` call-context signer pinned to
+    /// `trust_domain` for unit-test harnesses.
+    pub(crate) fn synthetic_call_context_signer(trust_domain: &str) -> CallContextSigner {
+        use registry_platform_crypto::{generate_private_jwk, GeneratedKeyAlgorithm};
+
+        let key = generate_private_jwk(GeneratedKeyAlgorithm::Es256).expect("ES256 key");
+        CallContextSigner::from_private_jwk(trust_domain, key).expect("call context signer")
+    }
+
+    /// Build a matching ES256 `Txn-Token` signer and verifier pinned to
+    /// `trust_domain` for unit-test harnesses.
+    pub(crate) fn signed_swap_keys_for(
+        trust_domain: &str,
+    ) -> (CallContextSigner, CallContextVerifier) {
+        let signer = synthetic_call_context_signer(trust_domain);
+        let jwks = serde_json::to_vec(&serde_json::json!({ "keys": [signer.public_jwk()] }))
+            .expect("jwks bytes");
+        let verifier = CallContextVerifier::from_jwks_bytes(trust_domain, &jwks)
+            .expect("call context verifier");
+        (signer, verifier)
+    }
+
+    /// Build a matching ES256 `Txn-Token` signer and verifier pinned to
+    /// `https://app.example` for unit-test harnesses.
+    pub(crate) fn signed_swap_keys() -> (CallContextSigner, CallContextVerifier) {
+        signed_swap_keys_for("https://app.example")
+    }
 
     pub(crate) const PERSON: &str = "https://api.example/person";
     const CASEWORK: &str = "https://casework.example/api";
@@ -1576,6 +2177,8 @@ pub(crate) mod tests {
         }
     }
 
+    type WriteHook = Box<dyn FnOnce() + Send>;
+
     /// An audit sink a test can read and make fail.
     #[derive(Clone, Default)]
     pub(crate) struct AuditLines {
@@ -1583,6 +2186,8 @@ pub(crate) mod tests {
         failing: Arc<std::sync::atomic::AtomicBool>,
         /// While set, a write waits until [`AuditLines::resume`].
         held: Arc<(std::sync::Mutex<bool>, std::sync::Condvar)>,
+        /// Optional one-shot hook invoked once on the next write.
+        next_write: Arc<std::sync::Mutex<Option<WriteHook>>>,
     }
 
     impl std::io::Write for AuditLines {
@@ -1597,6 +2202,9 @@ pub(crate) mod tests {
                 return Err(std::io::Error::other("the audit sink is down"));
             }
             self.lines.lock().expect("lines").extend_from_slice(bytes);
+            if let Some(hook) = self.next_write.lock().expect("next_write").take() {
+                hook();
+            }
             Ok(bytes.len())
         }
 
@@ -1621,6 +2229,11 @@ pub(crate) mod tests {
             self.held.1.notify_all();
         }
 
+        /// Run `hook` once when the next audit line is written.
+        pub(crate) fn on_next_write(&self, hook: impl FnOnce() + Send + 'static) {
+            *self.next_write.lock().expect("next_write") = Some(Box::new(hook));
+        }
+
         /// Take writes again after [`AuditLines::fail`].
         pub(crate) fn heal(&self) {
             self.failing
@@ -1643,6 +2256,25 @@ pub(crate) mod tests {
 
         pub(crate) fn journal(&self, config: &RuntimeConfig) -> Arc<Journal> {
             Arc::new(self.unshared_journal(config))
+        }
+
+        pub(crate) fn keyed_journal(
+            &self,
+            config: &RuntimeConfig,
+            secret_byte: u8,
+        ) -> Arc<Journal> {
+            let writer = registry_platform_audit::AuditWriter::from_line_sink_without_posture(
+                Box::new(self.clone()),
+            );
+            Arc::new(crate::journal::tests::keyed_journal(
+                writer,
+                &config.issuer.id,
+                config
+                    .sign_ins
+                    .iter()
+                    .map(|kind| (kind.id.as_str(), kind.client_id.as_str())),
+                secret_byte,
+            ))
         }
 
         /// [`AuditLines::journal`] that opens a fresh writer over this sink
@@ -1681,27 +2313,107 @@ pub(crate) mod tests {
 
     impl Harness {
         /// A harness over [`crate::config::functions_tests::with_function`],
-        /// with `text` edited as given, auditing to `lines`.
+        /// with `text` edited as given, auditing to `lines` and carrying a
+        /// synthetic `Txn-Token` call-context signer for the configured origin.
         pub(crate) fn with_functions(text: &str, lines: &AuditLines) -> Self {
             let harness =
                 Self::with_config(crate::config::tests::load(text).expect("config"), None);
+            let signer = synthetic_call_context_signer(&harness.config.origin());
             let journal = lines.journal(&harness.config);
-            harness.journaling(journal)
+            harness.journaling_with_signer(journal, Some(signer))
+        }
+
+        /// [`Harness::with_functions`] backed by a keyed audit journal.
+        pub(crate) fn with_keyed_functions(
+            text: &str,
+            lines: &AuditLines,
+            secret_byte: u8,
+        ) -> Self {
+            let harness =
+                Self::with_config(crate::config::tests::load(text).expect("config"), None);
+            let signer = synthetic_call_context_signer(&harness.config.origin());
+            let journal = lines.keyed_journal(&harness.config, secret_byte);
+            harness.journaling_with_signer(journal, Some(signer))
+        }
+
+        /// [`Harness::with_keyed_functions`] over a loaded [`RuntimeConfig`],
+        /// with an explicit optional `Txn-Token` signer and optional
+        /// `ServiceTokens` attached before the checker is cloned.
+        pub(crate) fn with_keyed_functions_config(
+            config: RuntimeConfig,
+            lines: &AuditLines,
+            secret_byte: u8,
+            signer: Option<CallContextSigner>,
+            service_tokens: Option<crate::service_tokens::ServiceTokens>,
+        ) -> Self {
+            let harness = Self::with_config(config, None);
+            let journal = lines.keyed_journal(&harness.config, secret_byte);
+            harness.journaling_with_signer_and_service_tokens(journal, signer, service_tokens)
+        }
+
+        /// [`Harness::with_functions`] with no `Txn-Token` call-context signer
+        /// attached.
+        pub(crate) fn with_functions_without_signer(text: &str, lines: &AuditLines) -> Self {
+            Self::with_functions_inner(text, lines, None)
+        }
+
+        /// [`Harness::with_functions`] with a `Txn-Token` call-context signer
+        /// attached before the checker is cloned into the router.
+        pub(crate) fn with_functions_and_signer(
+            text: &str,
+            lines: &AuditLines,
+            signer: CallContextSigner,
+        ) -> Self {
+            Self::with_functions_inner(text, lines, Some(signer))
+        }
+
+        fn with_functions_inner(
+            text: &str,
+            lines: &AuditLines,
+            signer: Option<CallContextSigner>,
+        ) -> Self {
+            let harness =
+                Self::with_config(crate::config::tests::load(text).expect("config"), None);
+            let journal = lines.journal(&harness.config);
+            harness.journaling_with_signer(journal, signer)
         }
 
         /// [`Harness::with_functions`] whose journal reopens a stopped writer
-        /// over `lines`, at most once a second by the harness clock.
+        /// over `lines`, at most once a second by the harness clock, carrying
+        /// a synthetic `Txn-Token` call-context signer for the configured
+        /// origin.
         pub(crate) fn with_functions_reopening(text: &str, lines: &AuditLines) -> Self {
             let harness =
                 Self::with_config(crate::config::tests::load(text).expect("config"), None);
+            let signer = synthetic_call_context_signer(&harness.config.origin());
             let journal = lines.reopening_journal(&harness.config, harness.clock.clone());
-            harness.journaling(journal)
+            harness.journaling_with_signer(journal, Some(signer))
         }
 
-        fn journaling(mut self, journal: Arc<Journal>) -> Self {
-            self.checker =
+        fn journaling_with_signer(
+            self,
+            journal: Arc<Journal>,
+            signer: Option<CallContextSigner>,
+        ) -> Self {
+            self.journaling_with_signer_and_service_tokens(journal, signer, None)
+        }
+
+        fn journaling_with_signer_and_service_tokens(
+            mut self,
+            journal: Arc<Journal>,
+            signer: Option<CallContextSigner>,
+            service_tokens: Option<crate::service_tokens::ServiceTokens>,
+        ) -> Self {
+            let mut checker =
                 Checker::new(self.config.clone(), self.store.clone(), self.issuer.clone())
                     .with_journal(journal);
+            if let Some(service_tokens) = service_tokens {
+                checker = checker.with_service_tokens(service_tokens);
+            }
+            if let Some(signer) = signer {
+                checker = checker.with_call_context_signer(signer);
+            }
+            self.checker = checker;
             self.router = check_router(self.checker.clone());
             self
         }
@@ -1720,13 +2432,14 @@ pub(crate) mod tests {
         /// A function call from the service's own page.
         pub(crate) async fn function(&self, cookie: &str, method: &str) -> Reply {
             let session = self.cookie_header(cookie);
+            let origin = self.config.origin();
             self.call(
                 method,
                 "/check/api/functions/renew",
                 &[
                     ("cookie", &session),
                     ("registry-client", "page"),
-                    ("origin", "https://app.example"),
+                    ("origin", origin.as_str()),
                     ("sec-fetch-site", "same-origin"),
                 ],
             )
@@ -1734,7 +2447,7 @@ pub(crate) mod tests {
         }
     }
 
-    async fn reply(response: Response) -> Reply {
+    pub(crate) async fn reply(response: Response) -> Reply {
         let (parts, body) = response.into_parts();
         Reply {
             status: parts.status,
@@ -1772,9 +2485,10 @@ pub(crate) mod tests {
             Some(harness.bearer(&cookie, CASEWORK))
         );
         assert!(!reply.headers.contains_key(SOURCE_AUTHORIZATION_HEADER));
-        assert_eq!(
-            reply.header("x-envoy-auth-headers-to-remove"),
-            Some("cookie,registry-source-authorization")
+        assert_allow_removes_context_headers(
+            "ordinary module",
+            &reply.headers,
+            &["cookie", "registry-source-authorization"],
         );
     }
 
@@ -1872,45 +2586,63 @@ pub(crate) mod tests {
         assert!(allowed.header(ANSWER_MARKER_HEADER).is_none());
     }
 
-    fn assert_problem(reply: &Reply, status: StatusCode, code: &str) {
+    pub(crate) fn assert_problem(reply: &Reply, status: StatusCode, code: &str) {
         assert_eq!(reply.status, status);
-        assert_eq!(
-            reply.header("content-type"),
-            Some("application/problem+json")
+        assert!(
+            reply.header("content-type") == Some("application/problem+json"),
+            "problem content-type must be application/problem+json"
         );
-        assert_eq!(reply.header("cache-control"), Some("no-store"));
-        assert!(reply.header("location").is_none());
-        assert!(reply.authorization().is_none());
+        assert!(
+            reply.header("cache-control") == Some("no-store"),
+            "problem cache-control must be no-store"
+        );
+        assert!(
+            reply.header("location").is_none(),
+            "problem must omit location"
+        );
+        assert!(
+            reply.authorization().is_none(),
+            "problem must omit authorization"
+        );
         let body = reply.json();
-        assert_eq!(body["code"], code);
-        assert_eq!(body["status"], status.as_u16());
+        assert!(
+            body["code"].as_str() == Some(code),
+            "problem code mismatch (expected {code})"
+        );
+        assert!(
+            body["status"].as_u64() == Some(u64::from(status.as_u16())),
+            "problem status mismatch (expected {})",
+            status.as_u16()
+        );
         let suffix = code.strip_prefix("session.").expect("a session code");
-        assert_eq!(
-            body["type"],
-            format!("https://id.registrystack.org/problems/registry-platform/session/{suffix}")
+        let expected_type =
+            format!("https://id.registrystack.org/problems/registry-platform/session/{suffix}");
+        assert!(
+            body["type"].as_str() == Some(expected_type.as_str()),
+            "problem type mismatch (expected {expected_type})"
         );
-        assert_eq!(
-            reply.header(ANSWER_MARKER_HEADER),
-            Some(ANSWER_MARKER_VALUE)
+        assert!(
+            reply.header(ANSWER_MARKER_HEADER) == Some(ANSWER_MARKER_VALUE),
+            "problem must carry session answer marker"
         );
-        assert!(body["title"]
-            .as_str()
-            .is_some_and(|value| !value.is_empty()));
+        assert!(
+            body["title"]
+                .as_str()
+                .is_some_and(|value| !value.is_empty()),
+            "problem title must be non-empty"
+        );
     }
 
     /// A module call is allowed with a bearer token and loses its cookie; a
     /// page call carries no token and loses its cookie and any `Authorization`.
     fn assert_allowed(reply: &Reply) {
         assert_eq!(reply.status, StatusCode::OK);
-        let removed = if reply.authorization().is_some() {
-            "cookie,registry-source-authorization"
+        let unrelated: &[&str] = if reply.authorization().is_some() {
+            &["cookie", "registry-source-authorization"]
         } else {
-            "cookie,authorization,registry-source-authorization"
+            &["cookie", "authorization", "registry-source-authorization"]
         };
-        assert_eq!(
-            reply.header("x-envoy-auth-headers-to-remove"),
-            Some(removed)
-        );
+        assert_allow_removes_context_headers("check allow", &reply.headers, unrelated);
     }
 
     // Step 1: the path is clean before anything is matched.
@@ -2720,15 +3452,17 @@ pub(crate) mod tests {
         let harness = Harness::new();
         let cookie = harness.sign_in("citizen");
         let page = harness.get(&cookie, "/check/apply/form").await;
-        assert_eq!(
-            page.header("x-envoy-auth-headers-to-remove"),
-            Some("cookie,authorization,registry-source-authorization")
+        assert_allow_removes_context_headers(
+            "signed-in page",
+            &page.headers,
+            &["cookie", "authorization", "registry-source-authorization"],
         );
         assert!(page.authorization().is_none());
         let module = harness.get(&cookie, "/check/api/registry/records").await;
-        assert_eq!(
-            module.header("x-envoy-auth-headers-to-remove"),
-            Some("cookie,registry-source-authorization")
+        assert_allow_removes_context_headers(
+            "module",
+            &module.headers,
+            &["cookie", "registry-source-authorization"],
         );
         assert!(module.authorization().is_some());
     }
@@ -2835,11 +3569,7 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn unsigned_public_page_and_function_do_not_inherit_the_cookie() {
         let lines = AuditLines::default();
-        let runtime = crate::config::functions_tests::with_public_function().replace(
-            "pages:\n",
-            "    signed:\n      prefix: /api/functions/signed\n      callers: {page: {signIns: [citizen]}}\npages:\n  - prefix: /find/\n    public: true\n",
-        );
-        let harness = Harness::with_functions(&runtime, &lines);
+        let harness = Harness::with_functions(&public_and_signed_runtime(), &lines);
         let traceparent = "00-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-bbbbbbbbbbbbbbbb-01";
         let cookie = harness.cookie_header(&harness.sign_in("citizen"));
         let public_path = "/check/api/functions/renew";
@@ -3206,9 +3936,10 @@ pub(crate) mod tests {
         let reply = harness.function(&cookie, "POST").await;
         assert_eq!(reply.status, StatusCode::OK);
         assert_eq!(reply.authorization(), None);
-        assert_eq!(
-            reply.header("x-envoy-auth-headers-to-remove"),
-            Some("authorization")
+        assert_allow_removes_context_headers(
+            "page function admission",
+            &reply.headers,
+            &["authorization"],
         );
         let pass = pass_of(&reply);
         assert!(crate::pass::well_formed_pass(pass));
@@ -3288,6 +4019,7 @@ pub(crate) mod tests {
                     .expect("journal")
                     .person_at("https://id.example", &format!("subject-{cookie}"))
                     .expect("pseudonym"),
+                acting_for: None,
             }
         );
         let audit = lines.text();
@@ -4181,6 +4913,7 @@ pub(crate) mod tests {
                     session: SessionKey::of_cookie("a"),
                     kind: "citizen".to_owned(),
                     principal: "person-pseudonym".to_owned(),
+                    acting_for: None,
                 },
                 function: "renew".to_owned(),
                 as_caller: vec![],
@@ -4189,11 +4922,38 @@ pub(crate) mod tests {
                 deadline: harness.checker.passes().now() + Duration::from_secs(10),
             })
             .expect("minted");
+        let direct_signer = synthetic_call_context_signer(&harness.config.origin());
+        let direct_context = direct_signer
+            .sign_at(
+                &CallContextSigningInput {
+                    call_id: "0123456789abcdef0123456789abcdef".to_owned(),
+                    audience: PERSON.to_owned(),
+                    call: CallContextCall::DirectPageParty {
+                        person: CallContextPerson {
+                            sign_in_issuer: "https://id.example".to_owned(),
+                            subject: "subject-carrier".to_owned(),
+                            sign_in: "citizen".to_owned(),
+                        },
+                        acting_for: direct_party_choice(),
+                    },
+                },
+                "token-value",
+                DIRECT_WALL_SECS,
+                DIRECT_WALL_SECS + MAX_CALL_CONTEXT_LIFETIME_SECS,
+            )
+            .await
+            .expect("signed direct context");
         let decisions = [
             Decision::allow(None),
             Decision::allow(Some(BearerToken::new("token-value").expect("token"))),
+            Decision::AllowDirectParty(Box::new(DirectPartyAllow {
+                authorization: BearerToken::new("token-value").expect("token"),
+                context: direct_context,
+                party: DIRECT_PARTY.to_owned(),
+            })),
             Decision::SignIn("/session/sign-in".to_owned()),
             Decision::Refused,
+            Decision::ActingForUnsupported,
             Decision::Expired,
             Decision::MachineRefused,
             Decision::MissingMachineKey,
@@ -4201,6 +4961,7 @@ pub(crate) mod tests {
             Decision::CoordinatorTimeout,
             Decision::RateLimited { retry_after: 1 },
             Decision::Unavailable,
+            Decision::Internal,
             Decision::Call(Box::new(CallHeaders {
                 pass,
                 call_id: "0123456789abcdef0123456789abcdef".to_owned(),
@@ -4225,8 +4986,10 @@ pub(crate) mod tests {
             // test lists it.
             match &decision {
                 Decision::Allow { .. }
+                | Decision::AllowDirectParty(_)
                 | Decision::SignIn(_)
                 | Decision::Refused
+                | Decision::ActingForUnsupported
                 | Decision::MachineRefused
                 | Decision::MissingMachineKey
                 | Decision::CoordinatorRunHeaders
@@ -4234,6 +4997,7 @@ pub(crate) mod tests {
                 | Decision::RateLimited { .. }
                 | Decision::Expired
                 | Decision::Unavailable
+                | Decision::Internal
                 | Decision::Call(_)
                 | Decision::Busy
                 | Decision::CallEnded
@@ -4293,9 +5057,1813 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
+    async fn page_sent_party_header_is_refused_not_forwarded() {
+        captured_logs();
+        let lines = AuditLines::default();
+        let harness = Harness::with_functions(&public_and_signed_runtime(), &lines);
+        let cookie = harness.sign_in("citizen");
+        let session = harness.cookie_header(&cookie);
+        // Move past the renewal threshold so an allowed module call would renew.
+        harness.clock.advance(Duration::from_secs(250));
+
+        let forbidden_cases = [
+            (ACTING_FOR_HEADER, "party-header-canary"),
+            (ACTING_FOR_HEADER, ""),
+            (ACTING_FOR_ACTOR_HEADER, "actor-header-canary"),
+            (ACTING_FOR_ACTOR_HEADER, ""),
+            (TXN_TOKEN_HEADER, "txn-token-canary"),
+            (TXN_TOKEN_HEADER, ""),
+        ];
+
+        for (header_name, header_value) in forbidden_cases {
+            let module = harness
+                .call(
+                    "GET",
+                    "/check/api/registry/records",
+                    &[("cookie", &session), (header_name, header_value)],
+                )
+                .await;
+            assert_problem(&module, StatusCode::FORBIDDEN, "session.refused");
+            assert_eq!(module.authorization(), None, "{header_name}={header_value}");
+
+            let signed_page = harness
+                .call(
+                    "GET",
+                    "/check/apply/form",
+                    &[("cookie", &session), (header_name, header_value)],
+                )
+                .await;
+            assert_problem(&signed_page, StatusCode::FORBIDDEN, "session.refused");
+            assert_eq!(
+                signed_page.authorization(),
+                None,
+                "{header_name}={header_value}"
+            );
+
+            let signed_function = harness
+                .call(
+                    "POST",
+                    "/check/api/functions/signed",
+                    &[
+                        ("cookie", &session),
+                        ("registry-client", "page"),
+                        ("origin", "https://app.example"),
+                        ("sec-fetch-site", "same-origin"),
+                        (header_name, header_value),
+                    ],
+                )
+                .await;
+            assert_problem(&signed_function, StatusCode::FORBIDDEN, "session.refused");
+            assert_eq!(signed_function.authorization(), None);
+            assert_eq!(signed_function.header("registry-call-pass"), None);
+            assert!(
+                signed_function.header("registry-call-id").is_some(),
+                "{header_name}={header_value}"
+            );
+
+            let public_page = harness
+                .call(
+                    "GET",
+                    "/check/find/business",
+                    &[(header_name, header_value)],
+                )
+                .await;
+            assert_problem(&public_page, StatusCode::FORBIDDEN, "session.refused");
+            assert_eq!(public_page.authorization(), None);
+
+            let public_function = harness
+                .call(
+                    "GET",
+                    "/check/api/functions/renew",
+                    &[("registry-client", "page"), (header_name, header_value)],
+                )
+                .await;
+            assert_problem(&public_function, StatusCode::FORBIDDEN, "session.refused");
+            assert_eq!(public_function.authorization(), None);
+            assert_eq!(public_function.header("registry-call-pass"), None);
+            assert_eq!(public_function.header("registry-call-id"), None);
+
+            let unknown_function = harness
+                .call(
+                    "GET",
+                    "/check/api/functions/missing",
+                    &[("registry-client", "page"), (header_name, header_value)],
+                )
+                .await;
+            assert_problem(
+                &unknown_function,
+                StatusCode::NOT_FOUND,
+                "session.not-found",
+            );
+            assert_eq!(unknown_function.header("registry-call-id"), None);
+        }
+
+        // Refusals happen before renewal, pass issuance, or signed admission journaling.
+        assert_eq!(harness.issuer.refresh_calls(), 0);
+        assert_eq!(harness.checker.passes().live(), 0);
+        assert!(lines.responses("function-admit").is_empty());
+
+        let logs = captured_logs();
+        for canary in [
+            "party-header-canary",
+            "actor-header-canary",
+            "txn-token-canary",
+        ] {
+            assert!(!logs.contains(canary), "log leaked header value {canary}");
+        }
+
+        // Control paths without the forbidden headers still work normally.
+        let module = harness.get(&cookie, "/check/api/registry/records").await;
+        assert_allowed(&module);
+        assert_eq!(
+            module.authorization(),
+            Some(harness.bearer(&cookie, PERSON))
+        );
+        assert_eq!(harness.issuer.refresh_calls(), 1);
+
+        let signed_page = harness.get(&cookie, "/check/apply/form").await;
+        assert_allowed(&signed_page);
+        assert_eq!(signed_page.authorization(), None);
+
+        let signed_function = harness
+            .call(
+                "POST",
+                "/check/api/functions/signed",
+                &[
+                    ("cookie", &session),
+                    ("registry-client", "page"),
+                    ("origin", "https://app.example"),
+                    ("sec-fetch-site", "same-origin"),
+                ],
+            )
+            .await;
+        assert_eq!(signed_function.status, StatusCode::OK);
+        assert!(signed_function.header("registry-call-pass").is_some());
+        assert_eq!(lines.responses("function-admit").len(), 1);
+
+        let public_page = harness.call("GET", "/check/find/business", &[]).await;
+        assert_eq!(public_page.status, StatusCode::OK);
+        assert_eq!(public_page.authorization(), None);
+
+        let public_function = harness
+            .call(
+                "GET",
+                "/check/api/functions/renew",
+                &[("registry-client", "page")],
+            )
+            .await;
+        assert_eq!(public_function.status, StatusCode::OK);
+        assert!(public_function.header("registry-call-pass").is_some());
+    }
+
+    #[tokio::test]
     async fn the_public_router_helper_tells_a_check_route_from_none() {
         assert!(testing::answers_404_for_check(Router::new()).await);
         let harness = Harness::new();
         assert!(!testing::answers_404_for_check(harness.router.clone()).await);
+    }
+
+    #[tokio::test]
+    async fn checker_retains_attached_call_context_signer() {
+        use registry_platform_crypto::{generate_private_jwk, GeneratedKeyAlgorithm};
+
+        let harness = Harness::new();
+        let checker = Checker::new(
+            harness.config.clone(),
+            harness.store.clone(),
+            harness.issuer.clone(),
+        );
+        assert!(checker.call_context_signer().is_none());
+
+        let key = generate_private_jwk(GeneratedKeyAlgorithm::Es256).expect("ES256 key");
+        let expected_kid = key.kid.clone().expect("fixture kid");
+        let origin = harness.config.origin();
+        let signer = CallContextSigner::from_private_jwk(origin.clone(), key).expect("signer");
+        let checker = checker.with_call_context_signer(signer);
+        let cloned = checker.clone();
+
+        for instance in [&checker, &cloned] {
+            let retained = instance
+                .call_context_signer()
+                .expect("checker retains call context signer");
+            assert_eq!(retained.trust_domain(), origin);
+            assert_eq!(retained.key_id(), expected_kid);
+        }
+    }
+
+    fn public_and_signed_runtime() -> String {
+        let base = crate::config::functions_tests::with_public_function();
+        let runtime = base.replace(
+            "pages:\n",
+            "    signed:\n      prefix: /api/functions/signed\n      callers: {page: {signIns: [citizen]}}\npages:\n  - prefix: /find/\n    public: true\n",
+        );
+        assert_ne!(
+            runtime, base,
+            "signed function and public page must be added"
+        );
+        format!("{runtime}{}", crate::config::tests::CALL_CONTEXT_BLOCK)
+    }
+
+    async fn check_allow_cases() -> Vec<(&'static str, HeaderMap, &'static [&'static str])> {
+        let lines = AuditLines::default();
+        let harness = Harness::with_functions(&public_and_signed_runtime(), &lines);
+        let cookie = harness.sign_in("citizen");
+        let session = harness.cookie_header(&cookie);
+        let cases: Vec<(&'static str, Reply, &'static [&'static str], bool)> = vec![
+            (
+                "signed-in page",
+                harness.get(&cookie, "/check/apply/form").await,
+                &["cookie", "authorization", "registry-source-authorization"],
+                false,
+            ),
+            (
+                "public page",
+                harness.call("GET", "/check/find/business", &[]).await,
+                &["cookie", "authorization", "registry-source-authorization"],
+                false,
+            ),
+            (
+                "module without chosen party",
+                harness.get(&cookie, "/check/api/registry/records").await,
+                &["cookie", "registry-source-authorization"],
+                true,
+            ),
+            (
+                "page function admission",
+                harness
+                    .call(
+                        "POST",
+                        "/check/api/functions/signed",
+                        &[
+                            ("cookie", &session),
+                            ("registry-client", "page"),
+                            ("origin", "https://app.example"),
+                            ("sec-fetch-site", "same-origin"),
+                        ],
+                    )
+                    .await,
+                &["authorization"],
+                false,
+            ),
+            (
+                "public function admission",
+                harness
+                    .call(
+                        "GET",
+                        "/check/api/functions/renew",
+                        &[("registry-client", "page")],
+                    )
+                    .await,
+                &[
+                    "authorization",
+                    "cookie",
+                    "forwarded",
+                    "user-agent",
+                    "x-forwarded-for",
+                    "x-request-id",
+                    "tracestate",
+                    "baggage",
+                ],
+                false,
+            ),
+        ];
+        cases
+            .into_iter()
+            .map(|(label, reply, expected_unrelated, expects_auth)| {
+                assert_eq!(reply.status, StatusCode::OK, "{label}");
+                assert_eq!(
+                    reply.headers.get_all(header::AUTHORIZATION).iter().count(),
+                    usize::from(expects_auth),
+                    "{label}"
+                );
+                (label, reply.headers, expected_unrelated)
+            })
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn every_allow_sets_or_removes_each_context_header_never_both() {
+        for (label, headers, expected_unrelated) in check_allow_cases().await {
+            assert_allow_removes_context_headers(label, &headers, expected_unrelated);
+        }
+    }
+
+    #[tokio::test]
+    async fn caller_sent_context_header_without_refusal_never_reaches_upstream() {
+        // None of these requests carry CALL_CONTEXT_HEADERS (modeling a
+        // hand-written gateway that fails to forward them to the check), so
+        // each returns 200 OK and must still remove all three upstream.
+        for (label, headers, expected_unrelated) in check_allow_cases().await {
+            assert_unseen_caller_context_headers_removed(label, &headers, expected_unrelated);
+        }
+    }
+
+    #[tokio::test]
+    async fn chosen_party_to_unsupported_module_is_refused_before_forwarding() {
+        let base = functions();
+        let runtime = base.replace(
+            "functions:\n",
+            concat!(
+                "  - id: coordinator\n",
+                "    product: coordinator\n",
+                "    prefix: /api/coordinator/\n",
+                "    audience: https://coordinator.example/api\n",
+                "    signIns: [citizen]\n",
+                "  - id: backend\n",
+                "    prefix: /api/backend/\n",
+                "    audience: https://backend.example/api\n",
+                "    signIns: [citizen]\n",
+                "functions:\n",
+            ),
+        );
+        assert!(runtime != base, "unsupported module fixtures must be added");
+
+        let lines = AuditLines::default();
+        let harness = Harness::with_functions(&runtime, &lines);
+        assert!(
+            harness.checker.call_context_signer().is_some(),
+            "fixture must configure the call context signer"
+        );
+
+        let cookie = harness.sign_in("citizen");
+        let key = SessionKey::of_cookie(&cookie);
+        let session = harness.cookie_header(&cookie);
+        let (_issuer, subject) = harness.store.person(&key).expect("signed-in person");
+        let page_headers = [
+            ("cookie", session.as_str()),
+            ("registry-client", "page"),
+            ("origin", "https://app.example"),
+            ("sec-fetch-site", "same-origin"),
+        ];
+
+        let cases = [
+            (
+                "coordinator module",
+                "/check/api/coordinator/runs",
+                "https://coordinator.example/api",
+            ),
+            (
+                "undeclared product module",
+                "/check/api/backend/items",
+                "https://backend.example/api",
+            ),
+        ];
+
+        for (label, target, audience) in cases {
+            let allowed = harness.call("GET", target, &page_headers).await;
+            assert_eq!(allowed.status, StatusCode::OK, "{label}: no-choice control");
+            assert_eq!(
+                allowed
+                    .headers
+                    .get_all(header::AUTHORIZATION)
+                    .iter()
+                    .count(),
+                1,
+                "{label}: no-choice control must attach one authorization"
+            );
+            assert!(
+                allowed.authorization() == Some(harness.bearer(&cookie, audience)),
+                "{label}: no-choice control authorization mismatch"
+            );
+            assert_allow_removes_context_headers(
+                label,
+                &allowed.headers,
+                &["cookie", "registry-source-authorization"],
+            );
+        }
+        assert!(
+            lines.text().is_empty(),
+            "no-choice direct module controls write no journal entries"
+        );
+
+        let party = "00000000-0000-4000-8000-000000000001";
+        assert!(
+            harness.store.set_acting_for(
+                &key,
+                Some(ActingForContext {
+                    register: PERSON.to_owned(),
+                    party: party.to_owned(),
+                }),
+            ),
+            "live session accepts acting-for choice"
+        );
+
+        let unsupported = ProblemKind::ActingForUnsupported;
+        for (label, target, audience) in cases {
+            let refused = harness.call("GET", target, &page_headers).await;
+            assert_eq!(
+                refused.status,
+                StatusCode::FORBIDDEN,
+                "{label}: chosen party must be refused before forwarding"
+            );
+            assert!(
+                refused.header("content-type") == Some("application/problem+json"),
+                "{label}: refusal content-type must be application/problem+json"
+            );
+            assert!(
+                refused.header("cache-control") == Some("no-store"),
+                "{label}: refusal cache-control must be no-store"
+            );
+            assert!(
+                refused.header(ANSWER_MARKER_HEADER) == Some(ANSWER_MARKER_VALUE),
+                "{label}: refusal must carry session answer marker"
+            );
+            assert!(
+                refused.header("location").is_none(),
+                "{label}: refusal must omit location"
+            );
+            assert_eq!(
+                refused
+                    .headers
+                    .get_all(header::AUTHORIZATION)
+                    .iter()
+                    .count(),
+                0,
+                "{label}: refusal must emit no authorization"
+            );
+            for name in CALL_CONTEXT_HEADERS {
+                assert_eq!(
+                    refused.headers.get_all(name).iter().count(),
+                    0,
+                    "{label}: refusal must emit no {name}"
+                );
+            }
+
+            let body: Value = serde_json::from_slice(&refused.body)
+                .unwrap_or_else(|_| panic!("{label}: refusal body must be valid JSON"));
+            assert!(
+                body["code"].as_str() == Some(unsupported.code().as_str()),
+                "{label}: refusal problem code mismatch"
+            );
+            assert!(
+                body["type"].as_str() == Some(unsupported.type_uri().as_str()),
+                "{label}: refusal problem type mismatch"
+            );
+            assert!(
+                body["status"].as_u64() == Some(u64::from(StatusCode::FORBIDDEN.as_u16())),
+                "{label}: refusal problem status mismatch"
+            );
+            assert!(
+                body["title"]
+                    .as_str()
+                    .is_some_and(|title| !title.is_empty()),
+                "{label}: refusal problem title must be non-empty"
+            );
+            assert!(
+                lines.text().is_empty(),
+                "{label}: direct page refusal must write no journal entry"
+            );
+
+            let body_text = std::str::from_utf8(&refused.body)
+                .unwrap_or_else(|_| panic!("{label}: refusal body must be UTF-8"));
+            let bearer_header = harness.bearer(&cookie, audience);
+            let raw_bearer = bearer_header
+                .to_str()
+                .ok()
+                .and_then(|value| value.strip_prefix("Bearer "))
+                .unwrap_or_else(|| panic!("{label}: session bearer header invalid"));
+            for (secret_label, secret) in [
+                ("cookie", cookie.as_str()),
+                ("subject", subject.as_str()),
+                ("bearer", raw_bearer),
+                ("party", party),
+            ] {
+                assert!(
+                    !body_text.contains(secret),
+                    "{label}: refusal body leaked {secret_label}"
+                );
+            }
+        }
+    }
+
+    pub(crate) const DOCUMENTS: &str = "https://documents.example/api";
+    const DIRECT_MODULE_UNRELATED_REMOVES: &[&str] = &["cookie", "registry-source-authorization"];
+    const DIRECT_WALL_SECS: i64 = 1_767_225_600;
+    pub(crate) const DIRECT_PARTY: &str = "00000000-0000-4000-8000-000000000001";
+
+    #[derive(Clone, Copy)]
+    struct DirectModule {
+        target: &'static str,
+        audience: &'static str,
+        other_audience: &'static str,
+    }
+
+    const DIRECT_BREG: DirectModule = DirectModule {
+        target: "/check/api/registry/records",
+        audience: PERSON,
+        other_audience: DOCUMENTS,
+    };
+    const DIRECT_DOCUMENTS: DirectModule = DirectModule {
+        target: "/check/api/documents/items",
+        audience: DOCUMENTS,
+        other_audience: PERSON,
+    };
+
+    fn direct_wall_time(unix_seconds: i64, millis: u64) -> time::OffsetDateTime {
+        time::OffsetDateTime::from_unix_timestamp_nanos(
+            i128::from(unix_seconds) * 1_000_000_000 + i128::from(millis) * 1_000_000,
+        )
+        .expect("valid synthetic UTC wall time")
+    }
+
+    pub(crate) fn direct_party_choice() -> ActingForContext {
+        ActingForContext {
+            register: PERSON.to_owned(),
+            party: DIRECT_PARTY.to_owned(),
+        }
+    }
+
+    pub(crate) fn raw_bearer_of<'a>(label: &str, value: &'a HeaderValue) -> &'a str {
+        value
+            .to_str()
+            .ok()
+            .and_then(|text| text.strip_prefix("Bearer "))
+            .unwrap_or_else(|| panic!("{label}: Authorization must be an ASCII Bearer value"))
+    }
+
+    struct SignedDirectCall {
+        call_id: String,
+        token: String,
+        raw_bearer: String,
+    }
+
+    struct DirectCallFixture {
+        harness: Harness,
+        verifier: CallContextVerifier,
+        lines: AuditLines,
+        cookie: String,
+    }
+
+    impl DirectCallFixture {
+        fn new() -> Self {
+            let base = functions();
+            let runtime = base.replace(
+                "    prefix: /api/documents/\n    audience: person\n",
+                "    prefix: /api/documents/\n    audience: https://documents.example/api\n",
+            );
+            assert!(
+                runtime != base,
+                "documents module must receive its own audience"
+            );
+            let (signer, verifier) = signed_swap_keys();
+            let lines = AuditLines::default();
+            let harness = Harness::with_functions_and_signer(&runtime, &lines, signer);
+            assert_eq!(harness.config.origin(), verifier.trust_domain());
+            assert!(
+                harness.checker.call_context_signer().is_some(),
+                "fixture must configure the call context signer"
+            );
+            harness
+                .clock
+                .set_wall_base(direct_wall_time(DIRECT_WALL_SECS, 0));
+            let cookie = harness.sign_in("citizen");
+            Self {
+                harness,
+                verifier,
+                lines,
+                cookie,
+            }
+        }
+
+        fn set_party(&self, label: &str, cookie: &str) {
+            assert!(
+                self.harness
+                    .store
+                    .set_acting_for(&SessionKey::of_cookie(cookie), Some(direct_party_choice())),
+                "{label}: live session accepts acting-for choice"
+            );
+        }
+
+        fn clear_party(&self, cookie: &str) {
+            let key = SessionKey::of_cookie(cookie);
+            assert!(
+                self.harness.store.clear_acting_for(&key) == Some(Some(direct_party_choice())),
+                "clearing acting-for choice removes stored pair"
+            );
+            assert!(
+                self.harness
+                    .store
+                    .live(&key)
+                    .expect("live")
+                    .acting_for
+                    .is_none(),
+                "cleared session holds no acting-for choice"
+            );
+        }
+
+        async fn allow_module(
+            &self,
+            label: &str,
+            method: &str,
+            module: DirectModule,
+            cookie: &str,
+        ) -> (Reply, HeaderValue) {
+            let session = self.harness.cookie_header(cookie);
+            let headers = [
+                ("cookie", session.as_str()),
+                ("registry-client", "page"),
+                ("origin", "https://app.example"),
+                ("sec-fetch-site", "same-origin"),
+            ];
+            let reply = self.harness.call(method, module.target, &headers).await;
+            assert_eq!(reply.status, StatusCode::OK, "{label}");
+            assert_eq!(
+                reply.headers.get_all(header::AUTHORIZATION).iter().count(),
+                1,
+                "{label}: expected one authorization header"
+            );
+            let expected_auth = self.harness.bearer(cookie, module.audience);
+            assert!(
+                reply.authorization().as_ref() == Some(&expected_auth),
+                "{label}: bearer must stay unchanged for target audience"
+            );
+            assert!(
+                reply.header(ANSWER_MARKER_HEADER).is_none()
+                    && reply.header(TRACEPARENT_HEADER).is_none(),
+                "{label}: direct allow must omit answer marker and traceparent"
+            );
+            (reply, expected_auth)
+        }
+
+        async fn assert_unsigned(
+            &self,
+            label: &str,
+            method: &str,
+            module: DirectModule,
+            cookie: &str,
+        ) {
+            let (reply, _) = self.allow_module(label, method, module, cookie).await;
+            assert_unseen_caller_context_headers_removed(
+                label,
+                &reply.headers,
+                DIRECT_MODULE_UNRELATED_REMOVES,
+            );
+        }
+
+        async fn assert_after_clear(&self, cookie: &str) {
+            for (label, module) in [
+                ("breg-after-clear", DIRECT_BREG),
+                ("documents-after-clear", DIRECT_DOCUMENTS),
+            ] {
+                self.assert_unsigned(label, "GET", module, cookie).await;
+            }
+        }
+
+        async fn assert_signed(
+            &self,
+            label: &str,
+            method: &str,
+            module: DirectModule,
+            cookie: &str,
+            expected_iat: i64,
+        ) -> SignedDirectCall {
+            let (reply, expected_auth) = self.allow_module(label, method, module, cookie).await;
+            assert_signed_party_allow_context_headers(
+                label,
+                &reply.headers,
+                DIRECT_PARTY,
+                DIRECT_MODULE_UNRELATED_REMOVES,
+            );
+
+            let txn_token = reply
+                .headers
+                .get(TXN_TOKEN_HEADER)
+                .and_then(|value| value.to_str().ok())
+                .unwrap_or_else(|| panic!("{label}: {TXN_TOKEN_HEADER} must be ASCII"));
+            let raw_bearer = raw_bearer_of(label, &expected_auth);
+            let other_auth = self.harness.bearer(cookie, module.other_audience);
+            let other_bearer = raw_bearer_of(label, &other_auth);
+            assert!(
+                raw_bearer != other_bearer,
+                "{label}: fixture bearers must differ across audiences"
+            );
+
+            let verified = self
+                .verifier
+                .verify_token_at(txn_token, module.audience, raw_bearer, expected_iat)
+                .unwrap_or_else(|err| panic!("{label}: verify failed ({})", err.reason()));
+            for (desc, audience, bearer, expected_err) in [
+                (
+                    "ath must reject another audience's bearer",
+                    module.audience,
+                    other_bearer,
+                    CallContextVerificationError::AccessTokenHashMismatch,
+                ),
+                (
+                    "tctx.audience must reject another audience",
+                    module.other_audience,
+                    raw_bearer,
+                    CallContextVerificationError::TargetAudienceMismatch,
+                ),
+            ] {
+                assert_eq!(
+                    self.verifier
+                        .verify_token_at(txn_token, audience, bearer, expected_iat),
+                    Err(expected_err),
+                    "{label}: {desc}"
+                );
+            }
+
+            assert!(
+                verified.call_id.len() == 32
+                    && verified
+                        .call_id
+                        .bytes()
+                        .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+                    && verified.call_id != "00000000000000000000000000000000",
+                "{label}: txn must be a non-zero 32-hex call id"
+            );
+            assert_eq!(
+                (
+                    verified.trust_domain.as_str(),
+                    verified.audience.as_str(),
+                    verified.issued_at,
+                    verified.expires_at,
+                ),
+                (
+                    self.harness.config.origin().as_str(),
+                    module.audience,
+                    expected_iat,
+                    expected_iat + MAX_CALL_CONTEXT_LIFETIME_SECS,
+                ),
+                "{label}: envelope claims"
+            );
+            assert!(
+                verified.function.is_none() && verified.service_role.is_none(),
+                "{label}: direct call must omit function and serviceRole claims"
+            );
+
+            let person = verified.person().expect("person subject");
+            assert_eq!(
+                (
+                    verified.caller_kind(),
+                    verified.via(),
+                    person.sign_in.as_str()
+                ),
+                (CallContextCallerKind::Person, CallVia::Page, "citizen"),
+                "{label}: rctx caller"
+            );
+            let (expected_issuer, expected_subject) = self
+                .harness
+                .store
+                .person(&SessionKey::of_cookie(cookie))
+                .expect("live session person");
+            assert!(
+                person.sign_in_issuer == expected_issuer && person.subject == expected_subject,
+                "{label}: rctx person identity mismatch"
+            );
+
+            let acting_for = verified
+                .acting_for
+                .as_ref()
+                .unwrap_or_else(|| panic!("{label}: missing tctx.actingFor"));
+            assert_eq!(
+                acting_for.register, PERSON,
+                "{label}: tctx.actingFor.register must stay the BReg audience"
+            );
+            assert!(
+                acting_for.party == DIRECT_PARTY,
+                "{label}: tctx.actingFor.party mismatch"
+            );
+            let matched = verified
+                .match_acting_for_header(&reply.headers, PERSON)
+                .unwrap_or_else(|err| panic!("{label}: header parity failed ({})", err.reason()));
+            assert!(
+                matched == Some(acting_for),
+                "{label}: matched acting-for header differed from verified context"
+            );
+            if module.audience != PERSON {
+                assert_eq!(
+                    verified.match_acting_for_header(&reply.headers, module.audience),
+                    Err(CallContextVerificationError::ActingForRegisterMismatch),
+                    "{label}: register must not equal non-BReg target audience"
+                );
+            }
+
+            SignedDirectCall {
+                call_id: verified.call_id,
+                token: txn_token.to_owned(),
+                raw_bearer: raw_bearer.to_owned(),
+            }
+        }
+
+        fn assert_expiry_bounds(
+            &self,
+            label: &str,
+            signed: &SignedDirectCall,
+            audience: &str,
+            iat: i64,
+            stale_now: Option<i64>,
+        ) {
+            let exp = iat + MAX_CALL_CONTEXT_LIFETIME_SECS;
+            let verify = |at| {
+                self.verifier
+                    .verify_token_at(&signed.token, audience, &signed.raw_bearer, at)
+            };
+            for (desc, at) in [
+                ("at exp", exp),
+                ("at exp + leeway", exp + CALL_CONTEXT_CLOCK_LEEWAY_SECS),
+            ] {
+                assert!(verify(at).is_ok(), "{label}: token must verify {desc}");
+            }
+            for (desc, at, err) in [
+                (
+                    "past exp + leeway",
+                    Some(exp + CALL_CONTEXT_CLOCK_LEEWAY_SECS + 1),
+                    CallContextValidationError::Expired,
+                ),
+                (
+                    "at pre-correction wall time",
+                    stale_now,
+                    CallContextValidationError::IssuedInFuture,
+                ),
+            ] {
+                if let Some(at) = at {
+                    assert_eq!(
+                        verify(at),
+                        Err(CallContextVerificationError::InvalidClaims(err)),
+                        "{label}: token must reject {desc}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn direct_call_without_party_sends_no_context() {
+        let fx = DirectCallFixture::new();
+        for (label, method, module) in [
+            ("breg-get-no-party", "GET", DIRECT_BREG),
+            ("breg-post-no-party", "POST", DIRECT_BREG),
+            ("documents-get-no-party", "GET", DIRECT_DOCUMENTS),
+        ] {
+            fx.assert_unsigned(label, method, module, &fx.cookie).await;
+        }
+        fx.set_party("citizen", &fx.cookie);
+        fx.clear_party(&fx.cookie);
+        fx.assert_after_clear(&fx.cookie).await;
+        assert!(
+            fx.lines.text().is_empty(),
+            "direct calls without a party or after clear write no journal entries"
+        );
+    }
+
+    #[tokio::test]
+    async fn direct_call_with_party_signs_per_request_with_ath_of_that_bearer() {
+        let fx = DirectCallFixture::new();
+        fx.set_party("citizen", &fx.cookie);
+
+        let mut seen_call_ids = Vec::new();
+        let mut seen_tokens = Vec::new();
+        for (label, method, module) in [
+            ("breg-first", "GET", DIRECT_BREG),
+            ("breg-repeat", "POST", DIRECT_BREG),
+            ("documents-with-party", "GET", DIRECT_DOCUMENTS),
+        ] {
+            let signed = fx
+                .assert_signed(label, method, module, &fx.cookie, DIRECT_WALL_SECS)
+                .await;
+            assert!(
+                !seen_call_ids.contains(&signed.call_id),
+                "{label}: direct call must mint a fresh txn call id"
+            );
+            assert!(
+                !seen_tokens.contains(&signed.token),
+                "{label}: direct call must sign a fresh Txn-Token"
+            );
+            seen_call_ids.push(signed.call_id);
+            seen_tokens.push(signed.token);
+        }
+
+        fx.clear_party(&fx.cookie);
+        fx.assert_after_clear(&fx.cookie).await;
+        assert!(
+            fx.lines.text().is_empty(),
+            "direct calls with a party or after clear write no journal entries"
+        );
+    }
+
+    #[tokio::test]
+    async fn direct_call_with_party_expires_60s_after_issue() {
+        enum ClockStep {
+            Keep,
+            Advance(Duration),
+            CorrectWall(time::OffsetDateTime),
+        }
+
+        let fx = DirectCallFixture::new();
+        let short_cookie =
+            fx.harness
+                .sign_in_for("citizen", false, Some(Duration::from_secs(20)), None);
+        for (label, cookie) in [("ordinary", &fx.cookie), ("short-bearer", &short_cookie)] {
+            fx.set_party(label, cookie);
+        }
+
+        let elapsed = Duration::from_millis(15_700);
+        let initial_wall = direct_wall_time(DIRECT_WALL_SECS, 0);
+        let corrected_wall = direct_wall_time(DIRECT_WALL_SECS + 3_600, 250);
+        for (label, step, cookie, module, iat, wall, stale_now) in [
+            (
+                "whole-second-breg",
+                ClockStep::Keep,
+                &fx.cookie,
+                DIRECT_BREG,
+                DIRECT_WALL_SECS,
+                initial_wall,
+                None,
+            ),
+            (
+                "fractional-second-documents",
+                ClockStep::Advance(elapsed),
+                &fx.cookie,
+                DIRECT_DOCUMENTS,
+                DIRECT_WALL_SECS + 15,
+                direct_wall_time(DIRECT_WALL_SECS + 15, 700),
+                None,
+            ),
+            (
+                "wall-corrected-breg",
+                ClockStep::CorrectWall(corrected_wall - elapsed),
+                &fx.cookie,
+                DIRECT_BREG,
+                DIRECT_WALL_SECS + 3_600,
+                corrected_wall,
+                Some(DIRECT_WALL_SECS),
+            ),
+            (
+                "short-bearer-breg",
+                ClockStep::Keep,
+                &short_cookie,
+                DIRECT_BREG,
+                DIRECT_WALL_SECS + 3_600,
+                corrected_wall,
+                None,
+            ),
+        ] {
+            match step {
+                ClockStep::Keep => {}
+                ClockStep::Advance(delta) => fx.harness.clock.advance(delta),
+                ClockStep::CorrectWall(base) => {
+                    let mono = fx.harness.clock.now();
+                    fx.harness.clock.set_wall_base(base);
+                    assert_eq!(fx.harness.clock.now(), mono, "{label}: monotonic clock");
+                }
+            }
+            assert_eq!(fx.harness.clock.wall_now(), wall, "{label}: wall clock");
+
+            let signed = fx.assert_signed(label, "GET", module, cookie, iat).await;
+            fx.assert_expiry_bounds(label, &signed, module.audience, iat, stale_now);
+        }
+
+        assert!(
+            fx.lines.text().is_empty(),
+            "direct calls write no journal entries"
+        );
+    }
+
+    pub(crate) const SIGNING_PROVIDER_ERROR_CANARY: &str = "provider-sign-failure-canary";
+
+    /// Minimal in-memory `SigningProvider` double with a generated ES256 public
+    /// key that reports a fixed readiness and always fails `sign()`.
+    pub(crate) struct FailingSigningProvider {
+        key_id: String,
+        public_jwk: registry_platform_crypto::PublicJwk,
+        readiness: registry_platform_crypto::KeyReadiness,
+        sign_calls: std::sync::atomic::AtomicUsize,
+    }
+
+    impl FailingSigningProvider {
+        pub(crate) fn new(readiness: registry_platform_crypto::KeyReadiness) -> Self {
+            let public_jwk = registry_platform_crypto::generate_private_jwk(
+                registry_platform_crypto::GeneratedKeyAlgorithm::Es256,
+            )
+            .expect("ES256 key")
+            .public();
+            let key_id = public_jwk.kid.clone().expect("generated ES256 kid");
+            Self {
+                key_id,
+                public_jwk,
+                readiness,
+                sign_calls: std::sync::atomic::AtomicUsize::new(0),
+            }
+        }
+
+        pub(crate) fn calls(&self) -> usize {
+            self.sign_calls.load(std::sync::atomic::Ordering::SeqCst)
+        }
+    }
+
+    impl registry_platform_crypto::SigningProvider for FailingSigningProvider {
+        fn algorithm(&self) -> registry_platform_crypto::SigningAlgorithm {
+            registry_platform_crypto::SigningAlgorithm::Es256
+        }
+        fn key_id(&self) -> &str {
+            &self.key_id
+        }
+        fn public_jwk(&self) -> registry_platform_crypto::PublicJwk {
+            self.public_jwk.clone()
+        }
+        fn readiness(&self) -> registry_platform_crypto::KeyReadiness {
+            self.readiness
+        }
+        fn sign<'life0, 'life1, 'async_trait>(
+            &'life0 self,
+            _payload: &'life1 [u8],
+        ) -> std::pin::Pin<
+            Box<
+                dyn std::future::Future<
+                        Output = Result<Vec<u8>, registry_platform_crypto::SigningError>,
+                    > + Send
+                    + 'async_trait,
+            >,
+        >
+        where
+            'life0: 'async_trait,
+            'life1: 'async_trait,
+            Self: 'async_trait,
+        {
+            self.sign_calls
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Box::pin(async {
+                Err(registry_platform_crypto::SigningError::external(
+                    SIGNING_PROVIDER_ERROR_CANARY,
+                ))
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn direct_call_with_party_preserves_access_checks_and_liveness_precedence() {
+        let base = functions();
+        let runtime = base.replace(
+            "functions:\n",
+            concat!(
+                "  - id: staff-coordinator\n",
+                "    product: coordinator\n",
+                "    prefix: /api/staff-coordinator/\n",
+                "    audience: https://coordinator.example/api\n",
+                "    signIns: [staff]\n",
+                "  - id: scheduling\n",
+                "    product: scheduling\n",
+                "    prefix: /api/scheduling/\n",
+                "    audience: https://scheduling.example/api\n",
+                "    signIns: [citizen]\n",
+                "  - id: backend\n",
+                "    prefix: /api/backend/\n",
+                "    audience: https://backend.example/api\n",
+                "    signIns: [citizen]\n",
+                "functions:\n",
+            ),
+        );
+        assert!(runtime != base, "precedence fixtures must be added");
+
+        let lines = AuditLines::default();
+        let harness = Harness::with_functions(&runtime, &lines);
+        let citizen = harness.sign_in_short("citizen", Duration::from_secs(10));
+        let key = SessionKey::of_cookie(&citizen);
+        assert!(harness
+            .store
+            .set_acting_for(&key, Some(direct_party_choice())));
+        let cookie = harness.cookie_header(&citizen);
+        let page_headers = [
+            ("cookie", cookie.as_str()),
+            ("registry-client", "page"),
+            ("origin", "https://app.example"),
+            ("sec-fetch-site", "same-origin"),
+        ];
+
+        // 1. Unadmitted sign-in kind keeps 403 session.refused (not acting-for.unsupported).
+        let unadmitted = harness
+            .call("GET", "/check/api/staff-coordinator/runs", &page_headers)
+            .await;
+        assert_eq!(unadmitted.status, StatusCode::FORBIDDEN);
+        assert_eq!(unadmitted.code(), "session.refused");
+        assert!(unadmitted.authorization().is_none());
+
+        // 2. Unsupported modules refuse without triggering an issuer refresh on a due token.
+        harness.clock.advance(Duration::from_secs(6));
+        for target in ["/check/api/scheduling/slots", "/check/api/backend/items"] {
+            let refused = harness.call("GET", target, &page_headers).await;
+            assert_eq!(refused.status, StatusCode::FORBIDDEN, "{target}");
+            assert_eq!(
+                refused.code(),
+                ProblemKind::ActingForUnsupported.code(),
+                "{target}"
+            );
+            assert_eq!(
+                refused.header(ANSWER_MARKER_HEADER),
+                Some(ANSWER_MARKER_VALUE),
+                "{target}"
+            );
+            assert!(refused.authorization().is_none(), "{target}");
+            for name in CALL_CONTEXT_HEADERS {
+                assert_eq!(refused.headers.get_all(name).iter().count(), 0, "{target}");
+            }
+        }
+        assert_eq!(
+            harness.issuer.refresh_calls(),
+            0,
+            "unsupported direct module refusal must not trigger token renewal"
+        );
+
+        // 3. Missing audience grant on an unsupported module keeps 403 session.refused.
+        let grantless = random_token().expect("cookie");
+        let grantless_key = SessionKey::of_cookie(&grantless);
+        let _ = harness
+            .store
+            .insert(
+                &grantless_key,
+                Session::new(
+                    "citizen".to_owned(),
+                    "https://id.example".to_owned(),
+                    "subject-grantless".to_owned(),
+                    Map::new(),
+                    vec![],
+                    harness.clock.now() + Duration::from_secs(300),
+                ),
+            )
+            .expect("room");
+        assert!(harness
+            .store
+            .set_acting_for(&grantless_key, Some(direct_party_choice())));
+        let grantless_cookie = harness.cookie_header(&grantless);
+        let missing = harness
+            .call(
+                "GET",
+                "/check/api/scheduling/slots",
+                &[
+                    ("cookie", grantless_cookie.as_str()),
+                    ("registry-client", "page"),
+                    ("origin", "https://app.example"),
+                    ("sec-fetch-site", "same-origin"),
+                ],
+            )
+            .await;
+        assert_eq!(missing.status, StatusCode::FORBIDDEN);
+        assert_eq!(missing.code(), "session.refused");
+        assert!(missing.authorization().is_none());
+
+        assert!(
+            lines.text().is_empty(),
+            "direct module precedence refusals write no journal entries"
+        );
+    }
+
+    #[tokio::test]
+    async fn direct_call_with_party_signing_failures_fail_closed() {
+        captured_logs();
+
+        let runtime = functions();
+        async fn check_failure(
+            label: &str,
+            harness: &Harness,
+            lines: &AuditLines,
+            party: &str,
+            expected_status: StatusCode,
+            expected_problem: ProblemKind,
+            extra_secrets: &[&str],
+        ) {
+            let cookie = harness.sign_in("citizen");
+            let key = SessionKey::of_cookie(&cookie);
+            let (_issuer, subject) = harness.store.person(&key).expect("person");
+            let raw_bearer = raw_bearer_of(label, &harness.bearer(&cookie, PERSON)).to_owned();
+            assert!(harness.store.set_acting_for(
+                &key,
+                Some(ActingForContext {
+                    register: PERSON.to_owned(),
+                    party: party.to_owned(),
+                }),
+            ));
+            let session = harness.cookie_header(&cookie);
+            let reply = harness
+                .call(
+                    "GET",
+                    "/check/api/registry/records",
+                    &[
+                        ("cookie", session.as_str()),
+                        ("registry-client", "page"),
+                        ("origin", "https://app.example"),
+                        ("sec-fetch-site", "same-origin"),
+                    ],
+                )
+                .await;
+            assert_eq!(reply.status, expected_status, "{label}: HTTP status");
+            assert_eq!(reply.code(), expected_problem.code(), "{label}: code");
+            assert_eq!(
+                reply.header(ANSWER_MARKER_HEADER),
+                Some(ANSWER_MARKER_VALUE),
+                "{label}: answer marker"
+            );
+            assert!(reply.authorization().is_none(), "{label}: no bearer");
+            for name in CALL_CONTEXT_HEADERS {
+                assert_eq!(reply.headers.get_all(name).iter().count(), 0, "{label}");
+            }
+            let body = String::from_utf8_lossy(&reply.body);
+            for secret in [
+                cookie.as_str(),
+                subject.as_str(),
+                raw_bearer.as_str(),
+                party,
+            ]
+            .into_iter()
+            .chain(extra_secrets.iter().copied())
+            {
+                assert!(!body.contains(secret), "{label}: body leaked secret");
+            }
+            assert!(lines.text().is_empty(), "{label}: no direct journal entry");
+        }
+
+        // 1. Missing signer -> 500 session.internal.
+        let lines = AuditLines::default();
+        let harness = Harness::with_functions_without_signer(&runtime, &lines);
+        check_failure(
+            "missing signer",
+            &harness,
+            &lines,
+            DIRECT_PARTY,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            ProblemKind::Internal,
+            &[],
+        )
+        .await;
+
+        // 2. Provider not ready and provider sign failure -> 503 session.unavailable.
+        for (label, readiness, expected_calls) in [
+            (
+                "provider not ready",
+                registry_platform_crypto::KeyReadiness::NotReady,
+                0usize,
+            ),
+            (
+                "provider sign failed",
+                registry_platform_crypto::KeyReadiness::Ready,
+                1usize,
+            ),
+        ] {
+            let lines = AuditLines::default();
+            let provider = Arc::new(FailingSigningProvider::new(readiness));
+            let signer = CallContextSigner::new("https://app.example", provider.clone())
+                .expect("failing provider signer");
+            let harness = Harness::with_functions_and_signer(&runtime, &lines, signer);
+            check_failure(
+                label,
+                &harness,
+                &lines,
+                DIRECT_PARTY,
+                StatusCode::SERVICE_UNAVAILABLE,
+                ProblemKind::Unavailable,
+                &[SIGNING_PROVIDER_ERROR_CANARY],
+            )
+            .await;
+            assert_eq!(provider.calls(), expected_calls, "{label}: sign calls");
+        }
+
+        // 3. Invalid claims input (malformed party UUID stored directly) -> 500 session.internal.
+        let bad_party = "not-a-valid-uuid-canary";
+        let fx = DirectCallFixture::new();
+        check_failure(
+            "invalid signing input",
+            &fx.harness,
+            &fx.lines,
+            bad_party,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            ProblemKind::Internal,
+            &[],
+        )
+        .await;
+
+        let logs = captured_logs();
+        assert!(
+            !logs.contains(SIGNING_PROVIDER_ERROR_CANARY)
+                && !logs.contains(DIRECT_PARTY)
+                && !logs.contains(bad_party),
+            "signing failure logs must not leak provider error details or party values"
+        );
+    }
+
+    #[tokio::test]
+    async fn direct_call_with_party_signs_renewed_bearer() {
+        let fx = DirectCallFixture::new();
+        let cookie = fx.harness.sign_in_short("citizen", Duration::from_secs(10));
+        fx.set_party("renewed-bearer", &cookie);
+        let old_auth = fx.harness.bearer(&cookie, PERSON);
+        let old_bearer = raw_bearer_of("before-renewal", &old_auth).to_owned();
+
+        // Expire the access token so module_call must renew before returning.
+        fx.harness.clock.advance(Duration::from_secs(12));
+        let signed = fx
+            .assert_signed(
+                "renewed-breg",
+                "GET",
+                DIRECT_BREG,
+                &cookie,
+                DIRECT_WALL_SECS + 12,
+            )
+            .await;
+        assert_eq!(fx.harness.issuer.refresh_calls(), 1);
+        assert!(
+            signed.raw_bearer != old_bearer,
+            "renewal must produce a distinct bearer"
+        );
+        assert_eq!(
+            fx.verifier
+                .verify_token_at(&signed.token, PERSON, &old_bearer, DIRECT_WALL_SECS + 12),
+            Err(CallContextVerificationError::AccessTokenHashMismatch),
+            "signed Txn-Token must bind ath to the renewed bearer, not the expired one"
+        );
+        assert!(fx.lines.text().is_empty());
+    }
+
+    pub(crate) const ADMISSION_AUDIT_KEY: u8 = 0x42;
+
+    pub(crate) fn expected_admission_party_reference(
+        secret_byte: u8,
+        choice: &ActingForContext,
+    ) -> String {
+        let reference = registry_platform_audit::AuditProfile::production_from_secret_bytes(
+            zeroize::Zeroizing::new(vec![secret_byte; 32]),
+        )
+        .expect("keyed audit profile")
+        .key_hasher()
+        .audit_reference_hash(
+            "session-acting-for-v1",
+            "",
+            &serde_json::json!([choice.register, choice.party]).to_string(),
+        )
+        .expect("direct acting-for reference");
+        assert!(
+            reference.starts_with("hmac-sha256:"),
+            "acting-for reference must use keyed hmac-sha256 prefix"
+        );
+        assert!(
+            !reference.contains(&choice.party),
+            "acting-for reference must not contain raw party UUID"
+        );
+        reference
+    }
+
+    pub(crate) fn assert_call_journal_party(
+        label: &str,
+        lines: &AuditLines,
+        action: &str,
+        call_id: &str,
+        expected_outcome: &str,
+        expected_reason: Option<&str>,
+        expected_party: Option<(&str, &str)>,
+    ) -> Value {
+        let entries: Vec<Value> = lines
+            .text()
+            .lines()
+            .map(|line| serde_json::from_str::<Value>(line).expect("json line"))
+            .filter(|entry| {
+                entry["record"]["action"] == action && entry["record"]["callId"] == call_id
+            })
+            .collect();
+        assert_eq!(
+            entries.len(),
+            2,
+            "{label}: expected request and response {action} entries"
+        );
+        let [request, response] = entries.as_slice() else {
+            unreachable!();
+        };
+        assert_eq!(request["phase"], "request", "{label}: request phase");
+        assert_eq!(response["phase"], "response", "{label}: response phase");
+        assert!(request["correlation"].is_string(), "{label}: correlation");
+        assert_eq!(
+            request["correlation"], response["correlation"],
+            "{label}: matching correlation"
+        );
+        assert_eq!(
+            response["record"]["outcome"], expected_outcome,
+            "{label}: outcome"
+        );
+        assert_eq!(
+            response["record"].get("reason").and_then(Value::as_str),
+            expected_reason,
+            "{label}: reason"
+        );
+        for (phase, entry) in [("request", request), ("response", response)] {
+            let record = &entry["record"];
+            match expected_party {
+                Some((register, reference)) => {
+                    assert_eq!(
+                        record.get("actingForRegister").and_then(Value::as_str),
+                        Some(register),
+                        "{label}: {phase} actingForRegister"
+                    );
+                    assert_eq!(
+                        record.get("actingForReference").and_then(Value::as_str),
+                        Some(reference),
+                        "{label}: {phase} actingForReference"
+                    );
+                }
+                None => {
+                    assert!(
+                        record.get("actingForRegister").is_none()
+                            && record.get("actingForReference").is_none(),
+                        "{label}: {phase} {action} must carry no party members"
+                    );
+                }
+            }
+        }
+        response["record"].clone()
+    }
+
+    fn assert_admitted_host_headers_omit_bearer_context_and_party(
+        label: &str,
+        reply: &Reply,
+        party: &str,
+    ) -> String {
+        assert_eq!(reply.status, StatusCode::OK, "{label}: status");
+        assert!(reply.authorization().is_none(), "{label}: no bearer");
+        assert_unseen_caller_context_headers_removed(label, &reply.headers, &["authorization"]);
+        for (name, value) in &reply.headers {
+            assert!(
+                name.as_str().starts_with("registry-call-")
+                    || name == "traceparent"
+                    || name == AUTH_HEADERS_TO_REMOVE_HEADER
+                    || name == header::CONTENT_LENGTH,
+                "{label}: unexpected host header {name}"
+            );
+            let text = value.to_str().expect("ascii host header");
+            assert!(
+                !text.contains("access-") && !text.contains(party),
+                "{label}: host header {name} leaked bearer or party"
+            );
+        }
+        let caller = URL_SAFE_NO_PAD
+            .decode(reply.header(CALL_CALLER_HEADER).expect("caller header"))
+            .expect("base64url caller");
+        let caller_text = String::from_utf8(caller).expect("utf-8 caller");
+        assert!(
+            !caller_text.contains(party),
+            "{label}: caller header leaked party"
+        );
+        reply
+            .header(CALL_ID_HEADER)
+            .expect("admitted call carries call id")
+            .to_owned()
+    }
+
+    fn assert_refused_admission_omits_pass_bearer_context_and_party(
+        label: &str,
+        reply: &Reply,
+        status: StatusCode,
+        code: &str,
+        party: &str,
+    ) -> String {
+        assert_problem(reply, status, code);
+        assert!(
+            reply.authorization().is_none(),
+            "{label}: refused admission must omit bearer"
+        );
+        assert!(
+            reply.header(CALL_PASS_HEADER).is_none(),
+            "{label}: refused admission must not mint a pass"
+        );
+        for name in CALL_CONTEXT_HEADERS {
+            assert_eq!(
+                reply.headers.get_all(name).iter().count(),
+                0,
+                "{label}: refused admission must omit {name}"
+            );
+        }
+        let body = String::from_utf8_lossy(&reply.body);
+        assert!(
+            !body.contains(party),
+            "{label}: refusal body must not contain raw party"
+        );
+        reply
+            .header(CALL_ID_HEADER)
+            .expect("refused admission carries call id")
+            .to_owned()
+    }
+
+    #[tokio::test]
+    async fn person_function_admission_journals_chosen_party_and_omits_on_unchosen_clear_and_end() {
+        let lines = AuditLines::default();
+        let harness = Harness::with_keyed_functions(&functions(), &lines, ADMISSION_AUDIT_KEY);
+        let choice = direct_party_choice();
+        let expected_ref = expected_admission_party_reference(ADMISSION_AUDIT_KEY, &choice);
+
+        let cookie = harness.sign_in("citizen");
+        let key = SessionKey::of_cookie(&cookie);
+
+        // 1. Unchosen session: function-admit ok carries no party members.
+        let unchosen = harness.function(&cookie, "POST").await;
+        let unchosen_call_id = assert_admitted_host_headers_omit_bearer_context_and_party(
+            "unchosen",
+            &unchosen,
+            DIRECT_PARTY,
+        );
+        assert_call_journal_party(
+            "unchosen",
+            &lines,
+            "function-admit",
+            &unchosen_call_id,
+            "ok",
+            None,
+            None,
+        );
+
+        // 2. Chosen party: function-admit ok names both pair members; host gets no bearer or context.
+        assert!(harness.store.set_acting_for(&key, Some(choice.clone())));
+        let with_party = harness.function(&cookie, "POST").await;
+        let party_call_id = assert_admitted_host_headers_omit_bearer_context_and_party(
+            "with-party",
+            &with_party,
+            DIRECT_PARTY,
+        );
+        let party_pass = pass_of(&with_party).to_owned();
+        let party_admit = assert_call_journal_party(
+            "with-party",
+            &lines,
+            "function-admit",
+            &party_call_id,
+            "ok",
+            None,
+            Some((PERSON, expected_ref.as_str())),
+        );
+        assert_eq!(party_admit["signIn"], "citizen");
+        assert_eq!(party_admit["function"], "renew");
+        assert_eq!(party_admit["door"], "cookie");
+        assert_eq!(party_admit["via"], "page");
+        assert_eq!(party_admit["callerKind"], "person");
+
+        // 3. After clear: next admission carries no party members.
+        assert!(harness.store.clear_acting_for(&key) == Some(Some(choice)));
+        let cleared = harness.function(&cookie, "POST").await;
+        let cleared_call_id = assert_admitted_host_headers_omit_bearer_context_and_party(
+            "after-clear",
+            &cleared,
+            DIRECT_PARTY,
+        );
+        assert_call_journal_party(
+            "after-clear",
+            &lines,
+            "function-admit",
+            &cleared_call_id,
+            "ok",
+            None,
+            None,
+        );
+
+        // 4. Ending the party-admitted pass writes function-end without party members.
+        assert!(harness.checker.passes().release(&party_pass));
+        harness.clock.advance(Duration::from_secs(10));
+        harness.checker.passes().reap();
+        harness.ends_settled().await;
+        let end = assert_call_journal_party(
+            "party-pass-end",
+            &lines,
+            "function-end",
+            &party_call_id,
+            "ok",
+            None,
+            None,
+        );
+        assert_eq!(end["ended"], "released");
+
+        let raw = lines.text();
+        assert!(!raw.contains(DIRECT_PARTY), "journal leaked raw party UUID");
+        assert!(!raw.contains(&cookie), "journal leaked session cookie");
+        assert!(!raw.contains("subject-"), "journal leaked raw subject");
+    }
+
+    #[tokio::test]
+    async fn refused_admission_with_a_party_names_the_pair() {
+        let lines = AuditLines::default();
+        let harness = Harness::with_keyed_functions(&functions(), &lines, ADMISSION_AUDIT_KEY);
+        let choice = direct_party_choice();
+        let expected_ref = expected_admission_party_reference(ADMISSION_AUDIT_KEY, &choice);
+
+        // 1. Known caller whose sign-in kind the function does not admit.
+        let staff = harness.sign_in("staff");
+        let staff_key = SessionKey::of_cookie(&staff);
+        assert!(harness
+            .store
+            .set_acting_for(&staff_key, Some(choice.clone())));
+        let refused = harness.function(&staff, "POST").await;
+        let refused_call_id = assert_refused_admission_omits_pass_bearer_context_and_party(
+            "staff-with-party",
+            &refused,
+            StatusCode::FORBIDDEN,
+            "session.refused",
+            DIRECT_PARTY,
+        );
+        let refused_record = assert_call_journal_party(
+            "staff-with-party",
+            &lines,
+            "function-admit",
+            &refused_call_id,
+            "refused",
+            Some("refused"),
+            Some((PERSON, expected_ref.as_str())),
+        );
+        assert_eq!(refused_record["signIn"], "staff");
+
+        // Clearing the party omits party members from subsequent refusals.
+        assert!(harness.store.clear_acting_for(&staff_key) == Some(Some(choice.clone())));
+        let refused_after_clear = harness.function(&staff, "POST").await;
+        let cleared_refused_call_id = assert_refused_admission_omits_pass_bearer_context_and_party(
+            "staff-after-clear",
+            &refused_after_clear,
+            StatusCode::FORBIDDEN,
+            "session.refused",
+            DIRECT_PARTY,
+        );
+        assert_call_journal_party(
+            "staff-after-clear",
+            &lines,
+            "function-admit",
+            &cleared_refused_call_id,
+            "refused",
+            Some("refused"),
+            None,
+        );
+
+        // 2. Known caller at the per-session bound of live passes is refused as busy.
+        let citizen = harness.sign_in("citizen");
+        let citizen_key = SessionKey::of_cookie(&citizen);
+        for _ in 0..16 {
+            assert_eq!(
+                harness.function(&citizen, "POST").await.status,
+                StatusCode::OK
+            );
+        }
+        assert!(harness.store.set_acting_for(&citizen_key, Some(choice)));
+        let busy = harness.function(&citizen, "POST").await;
+        let busy_call_id = assert_refused_admission_omits_pass_bearer_context_and_party(
+            "citizen-busy-with-party",
+            &busy,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "session.busy",
+            DIRECT_PARTY,
+        );
+        let busy_record = assert_call_journal_party(
+            "citizen-busy-with-party",
+            &lines,
+            "function-admit",
+            &busy_call_id,
+            "busy",
+            Some("busy"),
+            Some((PERSON, expected_ref.as_str())),
+        );
+        assert_eq!(busy_record["signIn"], "citizen");
+
+        // 3. Journal unavailability fails closed for both allowed and refused callers
+        // without minting a pass or leaking the chosen party.
+        let citizen_unavailable = harness.sign_in("citizen");
+        let citizen_unavailable_key = SessionKey::of_cookie(&citizen_unavailable);
+        assert!(harness
+            .store
+            .set_acting_for(&citizen_unavailable_key, Some(direct_party_choice())));
+        assert!(harness
+            .store
+            .set_acting_for(&staff_key, Some(direct_party_choice())));
+        let live_before = harness.checker.passes().live();
+        lines.fail();
+        let unavailable_allow = harness.function(&citizen_unavailable, "POST").await;
+        assert_refused_admission_omits_pass_bearer_context_and_party(
+            "citizen-journal-unavailable",
+            &unavailable_allow,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "session.unavailable",
+            DIRECT_PARTY,
+        );
+        assert_eq!(
+            harness.checker.passes().live(),
+            live_before,
+            "failed journal write must discard the minted pass"
+        );
+        let unavailable_refusal = harness.function(&staff, "POST").await;
+        assert_refused_admission_omits_pass_bearer_context_and_party(
+            "staff-journal-unavailable",
+            &unavailable_refusal,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "session.unavailable",
+            DIRECT_PARTY,
+        );
+
+        assert!(
+            !lines.text().contains(DIRECT_PARTY),
+            "journal leaked raw party UUID"
+        );
+    }
+
+    #[tokio::test]
+    async fn person_pass_snapshots_acting_for_across_session_clear_and_replacement_and_redacts_debug(
+    ) {
+        const SECOND_PARTY: &str = "22222222-2222-4222-8222-222222222222";
+
+        let lines = AuditLines::default();
+        let harness = Harness::with_keyed_functions(&functions(), &lines, ADMISSION_AUDIT_KEY);
+        let first = direct_party_choice();
+        let second = ActingForContext {
+            register: PERSON.to_owned(),
+            party: SECOND_PARTY.to_owned(),
+        };
+
+        let cookie = harness.sign_in("citizen");
+        let key = SessionKey::of_cookie(&cookie);
+
+        // 1. Admit with first party chosen.
+        assert!(harness.store.set_acting_for(&key, Some(first.clone())));
+        let first_reply = harness.function(&cookie, "POST").await;
+        assert_admitted_host_headers_omit_bearer_context_and_party(
+            "snapshot-first",
+            &first_reply,
+            DIRECT_PARTY,
+        );
+        let first_pass = pass_of(&first_reply).to_owned();
+
+        let pass_acting_for = |pass: &str| match harness.checker.passes().find(pass) {
+            Some(PassGrant {
+                holder: PassHolder::Person { acting_for, .. },
+                ..
+            }) => acting_for,
+            _ => panic!("expected live person pass"),
+        };
+        assert!(
+            pass_acting_for(&first_pass).as_ref() == Some(&first),
+            "first pass must snapshot the chosen party at admission"
+        );
+
+        // 2. Replacing the session's party leaves the admitted pass untouched,
+        // while a new admission snapshots the replacement.
+        assert!(harness.store.set_acting_for(&key, Some(second.clone())));
+        assert!(
+            pass_acting_for(&first_pass).as_ref() == Some(&first),
+            "first pass snapshot must survive session replacement"
+        );
+        let second_reply = harness.function(&cookie, "POST").await;
+        assert_admitted_host_headers_omit_bearer_context_and_party(
+            "snapshot-second",
+            &second_reply,
+            SECOND_PARTY,
+        );
+        let second_pass = pass_of(&second_reply).to_owned();
+        assert!(
+            pass_acting_for(&second_pass).as_ref() == Some(&second),
+            "second pass must snapshot the replacement party"
+        );
+
+        // 3. Clearing the session's party leaves both admitted passes untouched,
+        // while a later admission snapshots None.
+        assert!(harness.store.clear_acting_for(&key) == Some(Some(second.clone())));
+        assert!(
+            pass_acting_for(&first_pass).as_ref() == Some(&first),
+            "first pass snapshot must survive session clear"
+        );
+        assert!(
+            pass_acting_for(&second_pass).as_ref() == Some(&second),
+            "second pass snapshot must survive session clear"
+        );
+        let cleared_reply = harness.function(&cookie, "POST").await;
+        assert_admitted_host_headers_omit_bearer_context_and_party(
+            "snapshot-cleared",
+            &cleared_reply,
+            DIRECT_PARTY,
+        );
+        let cleared_pass = pass_of(&cleared_reply).to_owned();
+        assert!(
+            pass_acting_for(&cleared_pass).is_none(),
+            "admission after clear must snapshot no party"
+        );
+
+        // 4. Debug output at pass level must omit party and register values.
+        let first_grant = harness.checker.passes().find(&first_pass).expect("live");
+        let second_grant = harness.checker.passes().find(&second_pass).expect("live");
+        for (surface, rendered) in [
+            ("first grant compact", format!("{first_grant:?}")),
+            ("first grant pretty", format!("{first_grant:#?}")),
+            ("first holder compact", format!("{:?}", first_grant.holder)),
+            ("first holder pretty", format!("{:#?}", first_grant.holder)),
+            ("second grant compact", format!("{second_grant:?}")),
+            ("second grant pretty", format!("{second_grant:#?}")),
+            (
+                "pass table compact",
+                format!("{:?}", harness.checker.passes()),
+            ),
+            (
+                "pass table pretty",
+                format!("{:#?}", harness.checker.passes()),
+            ),
+        ] {
+            for forbidden in [
+                DIRECT_PARTY,
+                SECOND_PARTY,
+                PERSON,
+                "ActingForContext",
+                &first_pass,
+                &second_pass,
+            ] {
+                assert!(
+                    !rendered.contains(forbidden),
+                    "{surface} debug leaked acting-for or pass value"
+                );
+            }
+        }
     }
 }

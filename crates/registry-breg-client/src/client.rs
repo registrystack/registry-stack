@@ -84,21 +84,143 @@ fn with_access_reason(
     }
 }
 
+/// A service's statement of a party and actor, optionally tied to a run attempt.
+/// All values are validated before the client acquires a credential.
+#[derive(Clone)]
+pub struct BRegActorStatement {
+    party: HeaderValue,
+    actor: HeaderValue,
+    run: Option<[HeaderValue; 3]>,
+}
+
+impl BRegActorStatement {
+    /// Maximum size of the actor in visible ASCII bytes.
+    pub const MAX_ACTOR_BYTES: usize = 512;
+
+    /// State a non-nil party and an actor of 1 to 512 visible ASCII bytes.
+    pub fn new(party: Uuid, actor: &str) -> Result<Self, BaseRegistryClientError> {
+        const INVALID_PARTY: &str = "the stated party must be a non-nil UUID";
+        const INVALID_ACTOR: &str = "the stated actor requires 1 to 512 visible ASCII bytes";
+        if party.is_nil() {
+            return Err(BaseRegistryClientError::invalid_request(INVALID_PARTY));
+        }
+        if !(1..=Self::MAX_ACTOR_BYTES).contains(&actor.len())
+            || !actor.bytes().all(|byte| byte.is_ascii_graphic())
+        {
+            return Err(BaseRegistryClientError::invalid_request(INVALID_ACTOR));
+        }
+        Ok(Self {
+            party: Self::header(&party.to_string(), INVALID_PARTY)?,
+            actor: Self::header(actor, INVALID_ACTOR)?,
+            run: None,
+        })
+    }
+
+    /// Attach or replace the run ID, step and positive attempt number together.
+    /// IDs and steps accept 1 to 128 ASCII letters, digits, hyphens or underscores.
+    pub fn with_run(
+        mut self,
+        run_id: &str,
+        step: &str,
+        attempt: u32,
+    ) -> Result<Self, BaseRegistryClientError> {
+        const INVALID_RUN: &str = "run headers require an id and a step of 1 to 128 letters, digits, hyphens or underscores, and an attempt of at least 1";
+        let valid = |part: &str| {
+            (1..=128).contains(&part.len())
+                && part
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+        };
+        if !valid(run_id) || !valid(step) || attempt == 0 {
+            return Err(BaseRegistryClientError::invalid_request(INVALID_RUN));
+        }
+        self.run = Some([
+            Self::header(run_id, INVALID_RUN)?,
+            Self::header(step, INVALID_RUN)?,
+            Self::header(&attempt.to_string(), INVALID_RUN)?,
+        ]);
+        Ok(self)
+    }
+
+    fn header(value: &str, reason: &'static str) -> Result<HeaderValue, BaseRegistryClientError> {
+        let mut header = HeaderValue::from_str(value)
+            .map_err(|_| BaseRegistryClientError::invalid_request(reason))?;
+        header.set_sensitive(true);
+        Ok(header)
+    }
+
+    fn apply(&self, builder: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
+        let builder = builder
+            .header("registry-acting-for", self.party.clone())
+            .header("registry-acting-for-actor", self.actor.clone());
+        match &self.run {
+            Some([id, step, attempt]) => builder
+                .header("registry-run-id", id.clone())
+                .header("registry-run-step", step.clone())
+                .header("registry-run-attempt", attempt.clone()),
+            None => builder,
+        }
+    }
+}
+
+impl fmt::Debug for BRegActorStatement {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("BRegActorStatement")
+            .field("run", &self.run.is_some())
+            .finish_non_exhaustive()
+    }
+}
+
+#[derive(Clone)]
+enum Caller {
+    Service,
+    Stated(BRegActorStatement),
+    Forwarded,
+}
+
 /// One explicitly initiated exchange with one Base Registry Engine deployment.
 pub struct BaseRegistryClient {
     config: BaseRegistryClientConfig,
     transport: Transport,
+    caller: Caller,
 }
 
 impl BaseRegistryClient {
     pub fn new(config: BaseRegistryClientConfig) -> Result<Self, BaseRegistryClientError> {
         config.validate()?;
         let transport = Transport::new(&config)?;
-        Ok(Self { config, transport })
+        Ok(Self {
+            config,
+            transport,
+            caller: Caller::Service,
+        })
+    }
+
+    /// Derive a client that states an actor with the service's own bearer.
+    ///
+    /// This replaces any prior statement. Only authenticated data requests
+    /// carry it, including keyed retries. Probes and metadata reads omit it.
+    /// A client derived with [`Self::with_bearer_token`] cannot state an actor.
+    pub fn with_actor_statement(
+        &self,
+        statement: BRegActorStatement,
+    ) -> Result<Self, BaseRegistryClientError> {
+        if matches!(self.caller, Caller::Forwarded) {
+            return Err(BaseRegistryClientError::invalid_request(
+                "a stated actor is sent with the service's own credential. Derive it from the service client, not from a client made with with_bearer_token",
+            ));
+        }
+        Ok(Self {
+            config: self.config.clone(),
+            transport: self.transport.clone(),
+            caller: Caller::Stated(statement),
+        })
     }
 
     /// Return a caller-scoped client that presents `token` on authenticated
     /// exchanges while reusing this client's transport and connection pool.
+    /// The derived client drops any actor statement and cannot accept one.
     ///
     /// The original client is unchanged. Each derived client owns an immutable
     /// credential, so independently derived clients may be used concurrently
@@ -116,6 +238,7 @@ impl BaseRegistryClient {
         Self {
             config,
             transport: self.transport.clone(),
+            caller: Caller::Forwarded,
         }
     }
 
@@ -130,7 +253,11 @@ impl BaseRegistryClient {
         config.validate()?;
         let mut transport = self.transport.clone();
         transport.maximum_response_bytes = maximum;
-        Ok(Self { config, transport })
+        Ok(Self {
+            config,
+            transport,
+            caller: self.caller.clone(),
+        })
     }
 
     /// Unauthenticated liveness probe. Configured bearer credentials are never
@@ -150,7 +277,8 @@ impl BaseRegistryClient {
         &self,
         access_profile: Option<&str>,
     ) -> Result<BRegComplete<BRegRawDocument>, BaseRegistryClientError> {
-        self.raw_document(&["openapi.json"], access_profile).await
+        self.raw_document(&["openapi.json"], access_profile, Credential::BearerOnly)
+            .await
     }
 
     /// Retrieve caller-filtered Registry metadata as inert bounded bytes.
@@ -158,7 +286,8 @@ impl BaseRegistryClient {
         &self,
         access_profile: Option<&str>,
     ) -> Result<BRegComplete<BRegRawDocument>, BaseRegistryClientError> {
-        self.raw_document(&["v1", "registry"], access_profile).await
+        self.raw_document(&["v1", "registry"], access_profile, Credential::BearerOnly)
+            .await
     }
 
     /// Retrieve and strictly validate caller-filtered Registry Metadata v2.
@@ -227,8 +356,12 @@ impl BaseRegistryClient {
             record_type_identifier,
             "the Base Registry Engine entity identifier is invalid",
         )?;
-        self.raw_document(&["v1", "schemas", record_type_identifier], access_profile)
-            .await
+        self.raw_document(
+            &["v1", "schemas", record_type_identifier],
+            access_profile,
+            Credential::BearerOnly,
+        )
+        .await
     }
 
     /// Read one canonical UUID record as a Registry Record v1 single envelope.
@@ -890,6 +1023,7 @@ impl BaseRegistryClient {
                 "revisions",
             ],
             access_profile,
+            Credential::Optional,
         )
         .await
     }
@@ -1346,6 +1480,7 @@ impl BaseRegistryClient {
         &self,
         segments: &[&str],
         access_profile: Option<&str>,
+        credential: Credential,
     ) -> Result<BRegComplete<BRegRawDocument>, BaseRegistryClientError> {
         let pairs = access_profile_query(access_profile)?;
         let wire = self
@@ -1353,7 +1488,7 @@ impl BaseRegistryClient {
                 segments,
                 &pairs,
                 APPLICATION_JSON,
-                Credential::Optional,
+                credential,
                 EntityTagExpectation::Forbidden,
             )
             .await?;
@@ -2201,11 +2336,16 @@ impl BaseRegistryClient {
         mut builder: reqwest::RequestBuilder,
         credential: Credential,
     ) -> Result<reqwest::RequestBuilder, BaseRegistryClientError> {
-        if matches!(credential, Credential::Optional) {
-            if let Some(provider) = &self.config.token_provider {
-                let token = provider.bearer_token().await?;
-                builder = builder.header(AUTHORIZATION, token.authorization_header_value());
-            }
+        if matches!(credential, Credential::None) {
+            return Ok(builder);
+        }
+        let Some(provider) = &self.config.token_provider else {
+            return Ok(builder);
+        };
+        let token = provider.bearer_token().await?;
+        builder = builder.header(AUTHORIZATION, token.authorization_header_value());
+        if let (Credential::Optional, Caller::Stated(statement)) = (credential, &self.caller) {
+            builder = statement.apply(builder);
         }
         Ok(builder)
     }
@@ -2458,9 +2598,13 @@ impl TokenProvider for PerCallToken {
 
 impl fmt::Debug for BaseRegistryClient {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let statement = match &self.caller {
+            Caller::Stated(statement) => Some(statement),
+            Caller::Service | Caller::Forwarded => None,
+        };
         formatter
             .debug_struct("BaseRegistryClient")
-            .field("config", &self.config)
+            .field("actor_statement", &statement)
             .finish_non_exhaustive()
     }
 }
@@ -2468,6 +2612,7 @@ impl fmt::Debug for BaseRegistryClient {
 #[derive(Clone, Copy)]
 enum Credential {
     None,
+    BearerOnly,
     Optional,
 }
 
@@ -3726,6 +3871,41 @@ fn problem_failure(status: StatusCode, trace_id: TraceId) -> BaseRegistryClientE
         BRegProtocolFailure::Problem,
         Some(trace_id),
     )
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn actor_statement_headers_are_sensitive_on_the_authorized_request() {
+    let config = BaseRegistryClientConfig::new_without_peer_policy(
+        "https://example.invalid/".parse().unwrap(),
+    )
+    .with_token_provider(std::sync::Arc::new(
+        StaticToken::new("fixture-service").unwrap(),
+    ));
+    let statement = BRegActorStatement::new(Uuid::from_u128(1), "actor")
+        .unwrap()
+        .with_run("run", "step", 1)
+        .unwrap();
+    let client = BaseRegistryClient::new(config)
+        .unwrap()
+        .with_actor_statement(statement)
+        .unwrap();
+    let builder = client.transport.http.get(client.config.base_url.clone());
+    let request = client
+        .authorize(builder, Credential::Optional)
+        .await
+        .unwrap()
+        .build()
+        .unwrap();
+    for name in [
+        "registry-acting-for",
+        "registry-acting-for-actor",
+        "registry-run-id",
+        "registry-run-step",
+        "registry-run-attempt",
+    ] {
+        assert!(request.headers()[name].is_sensitive(), "{name}");
+    }
 }
 
 #[cfg(test)]

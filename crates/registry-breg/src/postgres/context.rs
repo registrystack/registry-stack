@@ -14,6 +14,7 @@ use uuid::Uuid;
 
 use crate::contract::{BoundaryOperator, Operation, RowBoundaryOperand};
 use crate::data::{validate_field_value as validate_data_field_value, FieldValue};
+use crate::idempotency::PartyBinding;
 use crate::model::{
     CompiledActionTargetUseSource, CompiledPlanEffect, CompiledPlanMutation,
     CompiledPlanTargetBinding, CompiledRegistry,
@@ -61,7 +62,7 @@ pub(crate) struct ActionClaimContext {
     audit_context: Option<crate::audit::RequestAuditContext>,
     task_grant: Option<crate::task_grant::TaskGrantBinding>,
     caller_issuer: Option<String>,
-    acting_for: Option<Uuid>,
+    acting_for: Option<PartyBinding>,
 }
 
 impl ActionClaimContext {
@@ -88,14 +89,22 @@ impl ActionClaimContext {
         Ok(context)
     }
 
-    pub(crate) fn with_acting_for(mut self, acting_for: Option<Uuid>) -> Self {
+    pub(crate) fn with_acting_for(self, acting_for: Option<Uuid>) -> Self {
+        self.with_party_binding(acting_for.map(PartyBinding::direct))
+    }
+
+    pub(crate) fn with_party_binding(mut self, acting_for: Option<PartyBinding>) -> Self {
         self.acting_for = acting_for;
         self
     }
 
+    pub(crate) fn party_binding(&self) -> Option<&PartyBinding> {
+        self.acting_for.as_ref()
+    }
+
     #[must_use]
     pub(crate) fn acting_for(&self) -> Option<Uuid> {
-        self.acting_for
+        self.party_binding().map(|binding| binding.party)
     }
 
     pub(crate) fn target_memberships(
@@ -375,7 +384,7 @@ pub struct ClaimContext {
     /// The caller's canonical row boundaries for each Record type a direct
     /// write may reference, resolved from the same verified claims.
     reference_row_boundaries: BTreeMap<String, String>,
-    acting_for: Option<Uuid>,
+    acting_for: Option<PartyBinding>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -426,19 +435,27 @@ impl ClaimContext {
         self.write_attribution.as_ref()
     }
 
-    /// Name the issuer that verified the caller. Its idempotency keys and
-    /// ingestion runs are recorded under it. An issuer in the engine's
-    /// reserved namespace is refused.
-    pub fn with_acting_for(mut self, acting_for: Option<Uuid>) -> Self {
+    pub fn with_acting_for(self, acting_for: Option<Uuid>) -> Self {
+        self.with_party_binding(acting_for.map(PartyBinding::direct))
+    }
+
+    pub(crate) fn with_party_binding(mut self, acting_for: Option<PartyBinding>) -> Self {
         self.acting_for = acting_for;
         self
     }
 
-    #[must_use]
-    pub fn acting_for(&self) -> Option<Uuid> {
-        self.acting_for
+    pub(crate) fn party_binding(&self) -> Option<&PartyBinding> {
+        self.acting_for.as_ref()
     }
 
+    #[must_use]
+    pub fn acting_for(&self) -> Option<Uuid> {
+        self.party_binding().map(|binding| binding.party)
+    }
+
+    /// Name the issuer that verified the caller. Its idempotency keys and
+    /// ingestion runs are recorded under it. An issuer in the engine's
+    /// reserved namespace is refused.
     pub fn with_caller_issuer(mut self, issuer: impl Into<String>) -> Result<Self> {
         self.caller_issuer = Some(validate_caller_issuer(issuer.into())?);
         Ok(self)
@@ -2121,6 +2138,31 @@ impl GuardedTransaction<'_> {
         Ok(())
     }
 
+    /// Install the authenticated caller for a membership probe. A forwarded
+    /// person is a probe argument and never replaces the caller.
+    pub(super) async fn install_membership_context(
+        &self,
+        principal: &str,
+        profile: &str,
+        activation_id: &str,
+    ) -> Result<()> {
+        self.transaction
+            .execute_typed(
+                "SELECT set_config('registry.principal', $1, true),
+                        set_config('registry.access_profile', $2, true),
+                        set_config('registry.active_package_revision', $3, true),
+                        set_config('registry.acting_for', '', true),
+                        set_config('registry.stated_actor', '', true)",
+                &[
+                    (&principal, Type::TEXT),
+                    (&profile, Type::TEXT),
+                    (&activation_id, Type::TEXT),
+                ],
+            )
+            .await?;
+        Ok(())
+    }
+
     pub(crate) async fn install_immediate_action_target_context(
         &self,
         context: &ImmediateActionTargetContext,
@@ -2383,6 +2425,27 @@ pub(crate) async fn begin_record_transaction_for_write<'a>(
     Ok(guarded)
 }
 
+const INSTALL_CLAIMS: &str = "SELECT set_config('registry.principal', $1, true),
+                                    set_config('registry.access_profile', $2, true),
+                                    set_config('registry.purpose', $3, true),
+                                    set_config('registry.row_boundaries', $4, true),
+                                    set_config('registry.active_package_revision', $5, true),
+                                    set_config('registry.recipients', $6, true),
+                                    set_config('registry.acting_for', $7, true),
+                                    set_config('registry.stated_actor', $8, true)";
+
+// Reinstall both settings even when a transaction switches to an unstated
+// party or no party. Only membership probes may use the stated actor.
+fn party_settings(binding: Option<&PartyBinding>) -> (String, &str) {
+    match binding {
+        Some(binding) => (
+            binding.party.to_string(),
+            binding.stated_actor().unwrap_or(""),
+        ),
+        None => (String::new(), ""),
+    }
+}
+
 pub(crate) async fn install_record_claims(
     transaction: &tokio_postgres::Transaction<'_>,
     expected: &ExpectedRegistryIdentity,
@@ -2391,19 +2454,10 @@ pub(crate) async fn install_record_claims(
     claims.validate()?;
     // A JSON array of strings; `[]` for a client no organization lists.
     let recipients = serde_json::to_string(&claims.recipients).map_err(|_| invalid_context())?;
-    let acting_for = claims
-        .acting_for
-        .map(|party| party.to_string())
-        .unwrap_or_default();
+    let (acting_for, stated_actor) = party_settings(claims.party_binding());
     transaction
         .execute_typed(
-            "SELECT set_config('registry.principal', $1, true),
-                    set_config('registry.access_profile', $2, true),
-                    set_config('registry.purpose', $3, true),
-                    set_config('registry.row_boundaries', $4, true),
-                    set_config('registry.active_package_revision', $5, true),
-                    set_config('registry.recipients', $6, true),
-                    set_config('registry.acting_for', $7, true)",
+            INSTALL_CLAIMS,
             &[
                 (&claims.principal.as_deref().unwrap_or(""), Type::TEXT),
                 (&claims.access_profile, Type::TEXT),
@@ -2412,6 +2466,7 @@ pub(crate) async fn install_record_claims(
                 (&expected.activation_id, Type::TEXT),
                 (&recipients, Type::TEXT),
                 (&acting_for, Type::TEXT),
+                (&stated_actor, Type::TEXT),
             ],
         )
         .await?;
@@ -2450,20 +2505,19 @@ pub(crate) async fn begin_action_transaction_for_write<'a>(
         isolation,
     )
     .await?;
-    let transaction = guarded.transaction();
-    let acting_for = claims
-        .acting_for()
-        .map(|party| party.to_string())
-        .unwrap_or_default();
+    install_action_claims(guarded.transaction(), expected, claims).await?;
+    Ok(guarded)
+}
+
+async fn install_action_claims(
+    transaction: &tokio_postgres::Transaction<'_>,
+    expected: &ExpectedRegistryIdentity,
+    claims: &ActionClaimContext,
+) -> Result<()> {
+    let (acting_for, stated_actor) = party_settings(claims.party_binding());
     transaction
         .execute(
-            "SELECT set_config('registry.principal', $1, true),
-                    set_config('registry.access_profile', $2, true),
-                    set_config('registry.purpose', $3, true),
-                    set_config('registry.row_boundaries', $4, true),
-                    set_config('registry.active_package_revision', $5, true),
-                    set_config('registry.recipients', $6, true),
-                    set_config('registry.acting_for', $7, true)",
+            INSTALL_CLAIMS,
             &[
                 &claims.principal(),
                 &claims.access_profile(),
@@ -2474,10 +2528,11 @@ pub(crate) async fn begin_action_transaction_for_write<'a>(
                 // evaluates a consent probe.
                 &"[]",
                 &acting_for,
+                &stated_actor,
             ],
         )
         .await?;
-    Ok(guarded)
+    Ok(())
 }
 
 /// Starts one internally claimed record-timer Action. The reserved system
@@ -2500,23 +2555,7 @@ pub(crate) async fn begin_timer_action_transaction<'a>(
         return Err(invalid_context());
     }
     let guarded = begin_registry_transaction(client, lock_key, lock_timeout, expected).await?;
-    guarded
-        .transaction()
-        .execute(
-            "SELECT set_config('registry.principal', $1, true),
-                    set_config('registry.access_profile', $2, true),
-                    set_config('registry.purpose', '', true),
-                    set_config('registry.row_boundaries', '[]', true),
-                    set_config('registry.active_package_revision', $3, true),
-                    set_config('registry.recipients', '[]', true),
-                    set_config('registry.acting_for', '', true)",
-            &[
-                &crate::mutation::TIMER_PRINCIPAL,
-                &crate::mutation::TIMER_ACCESS_PROFILE,
-                &expected.activation_id,
-            ],
-        )
-        .await?;
+    install_action_claims(guarded.transaction(), expected, claims).await?;
     Ok(guarded)
 }
 
@@ -2648,6 +2687,133 @@ mod tests {
     use crate::contract::{parse_project_json, Operation};
 
     use super::*;
+
+    #[cfg(feature = "postgres-test")]
+    fn stated_claims() -> (ClaimContext, ActionClaimContext) {
+        let binding = PartyBinding::stated_for_test(Uuid::from_u128(42), "actor");
+        let record = ClaimContext::kernel_for_test(
+            "caller".into(),
+            "editor".into(),
+            Some("review".into()),
+            "north".into(),
+        )
+        .unwrap()
+        .with_party_binding(Some(binding.clone()));
+        let action = ActionClaimContext::new(
+            "edit".into(),
+            "caller".into(),
+            "editor".into(),
+            None,
+            BTreeSet::new(),
+        )
+        .unwrap()
+        .with_party_binding(Some(binding));
+        (record, action)
+    }
+
+    #[cfg(feature = "postgres-test")]
+    #[test]
+    fn stated_actor_is_separate_from_the_caller_and_clears_with_the_statement() {
+        let (record, action) = stated_claims();
+        let party = Uuid::from_u128(42);
+        assert_eq!(record.principal(), Some("caller"));
+        assert_eq!(action.principal(), "caller");
+        for binding in [record.party_binding(), action.party_binding()] {
+            assert_eq!(party_settings(binding), (party.to_string(), "actor"));
+        }
+        let record = record.with_acting_for(Some(party));
+        let action = action.with_acting_for(Some(party));
+        for binding in [record.party_binding(), action.party_binding()] {
+            assert_eq!(party_settings(binding), (party.to_string(), ""));
+        }
+        let record = record.with_acting_for(None);
+        let action = action.with_acting_for(None);
+        for binding in [record.party_binding(), action.party_binding()] {
+            assert_eq!(party_settings(binding), (String::new(), ""));
+        }
+    }
+
+    #[cfg(feature = "postgres-test")]
+    #[tokio::test]
+    async fn real_postgres_stated_actor_is_transaction_local_and_clears_on_switch() {
+        use crate::postgres::{ConnectionConfig, PoolBounds};
+
+        async fn check(
+            tx: &tokio_postgres::Transaction<'_>,
+            caller: &str,
+            party: &str,
+            actor: &str,
+        ) {
+            let row = tx
+                .query_one(
+                    "SELECT current_setting('registry.principal', true),
+                        current_setting('registry.acting_for', true),
+                        current_setting('registry.stated_actor', true)",
+                    &[],
+                )
+                .await
+                .unwrap();
+            assert_eq!(row.get::<_, &str>(0), caller);
+            assert_eq!(row.get::<_, &str>(1), party);
+            assert_eq!(row.get::<_, &str>(2), actor);
+        }
+
+        let url = std::env::var("BREG_TEST_DATABASE_URL").expect("test database required");
+        let timeout = Duration::from_secs(5);
+        let bounds = PoolBounds::new(1, timeout, timeout, timeout).unwrap();
+        let pool = ConnectionConfig::test_only_plaintext(&url, bounds)
+            .unwrap()
+            .build_pool()
+            .unwrap();
+        let mut client = pool.get().await.unwrap();
+        let expected = ExpectedRegistryIdentity {
+            package_id: "package".into(),
+            database_id: "database".into(),
+            package_digest: "digest".into(),
+            activation_id: Uuid::from_u128(1).to_string(),
+            schema_fingerprint: "schema".into(),
+        };
+        let (record, action) = stated_claims();
+        let party = record.acting_for().unwrap().to_string();
+        let guarded = GuardedTransaction {
+            transaction: client.transaction().await.unwrap(),
+        };
+        let tx = guarded.transaction();
+        install_record_claims(tx, &expected, &record).await.unwrap();
+        check(tx, "caller", &party, "actor").await;
+        let direct = record.clone().with_acting_for(record.acting_for());
+        install_record_claims(tx, &expected, &direct).await.unwrap();
+        check(tx, "caller", &party, "").await;
+        install_action_claims(tx, &expected, &action).await.unwrap();
+        check(tx, "caller", &party, "actor").await;
+        guarded
+            .install_membership_context("probe", "reader", &expected.activation_id)
+            .await
+            .unwrap();
+        check(tx, "probe", "", "").await;
+        install_record_claims(tx, &expected, &record).await.unwrap();
+        let timer = ActionClaimContext::new(
+            "refresh".into(),
+            crate::mutation::TIMER_PRINCIPAL.into(),
+            crate::mutation::TIMER_ACCESS_PROFILE.into(),
+            None,
+            BTreeSet::new(),
+        )
+        .unwrap();
+        install_action_claims(tx, &expected, &timer).await.unwrap();
+        check(tx, crate::mutation::TIMER_PRINCIPAL, "", "").await;
+        install_action_claims(tx, &expected, &action).await.unwrap();
+        guarded.commit().await.unwrap();
+        let tx = client.transaction().await.unwrap();
+        check(&tx, "", "", "").await;
+        install_record_claims(&tx, &expected, &record)
+            .await
+            .unwrap();
+        tx.rollback().await.unwrap();
+        let tx = client.transaction().await.unwrap();
+        check(&tx, "", "", "").await;
+        tx.rollback().await.unwrap();
+    }
 
     #[test]
     fn compiled_context_is_exact_bounded_and_value_redacted() {

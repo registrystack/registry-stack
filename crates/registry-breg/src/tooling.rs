@@ -828,6 +828,14 @@ fn access_profile_direction(
             .get(entity_id)
             .and_then(|entity| entity.access_profiles.get(profile_id)),
     ) else {
+        // A mandate grant can carry this target without a Record grant on either side.
+        if [baseline, candidate]
+            .into_iter()
+            .flat_map(|registry| &registry.access().mandate_checks)
+            .any(|grant| grant.profile.id == profile_id && grant.sources.contains(entity_id))
+        {
+            return DiffClassification::AccessChange;
+        }
         return DiffClassification::Unsupported;
     };
     if before.readable_fields == after.readable_fields {

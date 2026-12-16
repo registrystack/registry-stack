@@ -17,7 +17,8 @@ use serde_json::{json, Value};
 use tokio_postgres::GenericClient;
 use uuid::Uuid;
 
-use crate::postgres::SqlIdentifier;
+use crate::audit::{DirectPartyBasis, RegistryAudit, RegistryAuditError};
+use crate::postgres::{ClaimContext, SqlIdentifier};
 
 /// The product-owned ingestion tables and the privileges the runtime role
 /// holds on them. Catalog closure consumes this exact list.
@@ -1235,7 +1236,7 @@ pub const INGESTION_AUDIT_SCHEMA: &str = "breg-ingestion-audit/v1";
 /// caller until the append is accepted. The entry correlates by the record's
 /// request correlation, or by its run id when the transition had no request.
 pub(crate) async fn append_run_audit(
-    audit: &crate::audit::RegistryAudit,
+    audit: &RegistryAudit,
     record: Value,
 ) -> Result<(), IngestionStoreError> {
     let correlation = record
@@ -1254,6 +1255,40 @@ pub(crate) async fn append_run_audit(
         .map_err(|_| IngestionStoreError::Unavailable)
 }
 
+/// The party and its basis belong to the current request, including when
+/// disclosing a receipt from a run opened under a different basis.
+pub(crate) struct RunParty {
+    reference: String,
+    basis: DirectPartyBasis,
+}
+
+impl RunParty {
+    pub(crate) fn from_claims(
+        audit: &RegistryAudit,
+        activation: &str,
+        claims: &ClaimContext,
+    ) -> Result<Option<Self>, RegistryAuditError> {
+        let Some(party) = claims.acting_for() else {
+            return Ok(None);
+        };
+        Ok(Some(Self {
+            reference: crate::audit::acting_for_reference(
+                &audit.profile().key_hasher(),
+                activation,
+                party,
+            )?,
+            basis: DirectPartyBasis::from_context(claims.audit_context()),
+        }))
+    }
+}
+
+fn insert_run_party(record: &mut Value, party: Option<&RunParty>) {
+    if let Some(party) = party {
+        record["actingForReference"] = json!(party.reference);
+        record["basis"] = json!(party.basis);
+    }
+}
+
 /// The request a run transition is about to serve: what its `request` entry
 /// names before the transition's first protected read or write.
 pub(crate) struct RunRequest<'a> {
@@ -1265,7 +1300,8 @@ pub(crate) struct RunRequest<'a> {
     pub(crate) entity_id: &'a str,
     pub(crate) profile_id: &'a str,
     pub(crate) principal_reference: &'a str,
-    pub(crate) acting_for_reference: Option<&'a str>,
+    pub(crate) party: Option<&'a RunParty>,
+    pub(crate) audit_context: Option<&'a crate::audit::RequestAuditContext>,
     pub(crate) correlation: &'a str,
 }
 
@@ -1313,10 +1349,9 @@ fn outcome_record(request: &Value, outcome: &str) -> Value {
 /// write and perform none unless it is accepted; the transition's `response`
 /// entry, appended after commit, shares the correlation and answers it. A
 /// transition that ends without one writes the `unfinished` outcome when the
-/// handle is dropped. The entry names only what that response entry already
-/// records.
+/// handle is dropped. Only the request entry carries verified call context.
 pub(crate) async fn begin_run_request(
-    audit: &crate::audit::RegistryAudit,
+    audit: &RegistryAudit,
     request: RunRequest<'_>,
 ) -> Result<RunAttempt, IngestionStoreError> {
     if !crate::audit::profile_is_keyed(audit.profile()) {
@@ -1338,15 +1373,20 @@ pub(crate) async fn begin_run_request(
     if let Some(chunk_index) = request.chunk_index {
         record["chunkIndex"] = json!(chunk_index);
     }
-    if let Some(acting_for_reference) = request.acting_for_reference {
-        record["actingForReference"] = json!(acting_for_reference);
-    }
+    insert_run_party(&mut record, request.party);
+    let mut request_record = record.clone();
+    crate::audit::insert_request_call_context(
+        &mut request_record,
+        request.audit_context,
+        audit.profile(),
+    )
+    .map_err(|_| IngestionStoreError::Unavailable)?;
     let request = audit
         .begin(
             AuditEntry::request(
                 INGESTION_AUDIT_SCHEMA,
                 request.correlation.to_owned(),
-                record.clone(),
+                request_record,
             ),
             outcome_record(&record, "unfinished"),
         )
@@ -1361,7 +1401,7 @@ pub(crate) fn run_audit_record(
     run: &IngestionRunRecord,
     package_revision: &str,
     principal_reference: &str,
-    acting_for_reference: Option<&str>,
+    party: Option<&RunParty>,
     correlation: Option<&str>,
 ) -> Value {
     let mut record = json!({
@@ -1378,9 +1418,7 @@ pub(crate) fn run_audit_record(
         "nextChunkIndex": run.next_chunk_index,
         "status": run.status.as_str(),
     });
-    if let Some(acting_for_reference) = acting_for_reference {
-        record["actingForReference"] = json!(acting_for_reference);
-    }
+    insert_run_party(&mut record, party);
     if let Some(authority_id) = run.import_authority_id {
         record["importAuthorityId"] = json!(authority_id.to_string());
     }
@@ -1401,7 +1439,7 @@ pub(crate) fn receipt_disclosure_record(
     run: &IngestionRunRecord,
     chunk_index: i64,
     principal_reference: &str,
-    acting_for_reference: Option<&str>,
+    party: Option<&RunParty>,
     correlation: Option<&str>,
 ) -> Value {
     let mut record = json!({
@@ -1416,9 +1454,7 @@ pub(crate) fn receipt_disclosure_record(
         "principalReference": principal_reference,
         "status": run.status.as_str(),
     });
-    if let Some(acting_for_reference) = acting_for_reference {
-        record["actingForReference"] = json!(acting_for_reference);
-    }
+    insert_run_party(&mut record, party);
     if let Some(correlation) = correlation {
         record["correlation"] = json!(correlation);
     }
@@ -1428,6 +1464,55 @@ pub(crate) fn receipt_disclosure_record(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn dropped_run_attempt_keeps_the_party_basis() {
+        let profile =
+            registry_platform_audit::AuditProfile::production_from_secret_bytes(vec![9; 32].into())
+                .unwrap();
+        let (audit, capture) = crate::audit::test_support::capturing(profile);
+        let party = Uuid::new_v4();
+        let claims = ClaimContext::for_compiled(
+            &bindings_registry(),
+            "entry",
+            Some("principal".to_owned()),
+            "operator",
+            Some("review".to_owned()),
+            vec![],
+        )
+        .unwrap()
+        .with_acting_for(Some(party));
+        let reference =
+            crate::audit::acting_for_reference(&audit.profile().key_hasher(), "activation", party)
+                .unwrap();
+        let party = RunParty::from_claims(&audit, "activation", &claims).unwrap();
+        let attempt = begin_run_request(
+            &audit,
+            RunRequest {
+                transition: "create",
+                run_id: None,
+                chunk_index: None,
+                package_revision: "revision-1",
+                entity_id: "entry",
+                profile_id: "operator",
+                principal_reference: "principal-reference",
+                party: party.as_ref(),
+                audit_context: claims.audit_context(),
+                correlation: "create-request",
+            },
+        )
+        .await
+        .unwrap();
+        drop(attempt);
+        let entries = capture.entries();
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[1]["record"]["outcome"], "unfinished");
+        for entry in entries {
+            assert_eq!(entry["record"]["actingForReference"], reference);
+            assert_eq!(entry["record"]["basis"], "own-token");
+            assert!(entry["record"].get("callContext").is_none());
+        }
+    }
 
     #[test]
     fn the_receipt_ceiling_is_the_idempotency_response_ceiling() {

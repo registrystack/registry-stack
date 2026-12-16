@@ -15,6 +15,8 @@ const fixture = (fetch: typeof globalThis.fetch) => ({
   baseUrl: 'https://registry.example', token: () => undefined, fetch,
 })
 const bytes = Uint8Array.of(0, 255, 7)
+const traceId = '1'.repeat(32)
+const traceparent = '00-' + traceId + '-' + '2'.repeat(16) + '-01'
 
 test('Documents download accepts its declared wildcard and returns exact bytes and media', async () => {
   const documents = make(Documents, fixture(async () =>
@@ -135,13 +137,39 @@ test('unknown generated names reject asynchronously', async () => {
   await assert.rejects(facility.invoke('unknown' as never, {} as never), TypeError)
 })
 
+for (const problem of [
+  {
+    type: 'https://id.registrystack.org/problems/registry-messaging/call-context/invalid',
+    title: 'Call context invalid',
+    detail: 'The signed call context could not be verified for this request.',
+    code: 'call-context.invalid', status: 400, traceId,
+  },
+  {
+    type: 'https://id.registrystack.org/problems/registry-messaging/acting-for/unsupported',
+    title: 'Acting for a party is unsupported',
+    detail: 'Messaging does not accept requests on behalf of a represented party.',
+    code: 'acting-for.unsupported', status: 403, traceId,
+  },
+]) {
+  test('Messaging getMessage requires a matching type and trace for ' + problem.code, async () => {
+    const { status, code } = problem
+    const headers = { 'content-type': 'application/problem+json', traceparent }
+    const call = (body: typeof problem) =>
+      make(Messaging, fixture(async () => Response.json(body, { status, headers })))
+        .call('getMessage', { path: { messageId: 'fixture' } })
+    const unexpected = { kind: 'unexpected', status, problem: undefined, code: undefined }
+    await assert.rejects(call(problem), { kind: 'refused', status, code, traceId, problem })
+    const type = 'https://id.registrystack.org/problems/registry-messaging/profile/not-authorized'
+    await assert.rejects(call({ ...problem, type }), unexpected)
+    await assert.rejects(call({ ...problem, traceId: '3'.repeat(32) }), unexpected)
+  })
+}
+
 test('Messaging only exposes retry delay on a declared, correlated refusal', async () => {
-  const traceId = '1'.repeat(32)
   let type = 'https://id.registrystack.org/problems/registry-messaging/rate-limit/exceeded'
   const messaging = make(Messaging, fixture(async () => new Response(JSON.stringify({
     type, status: 429, title: 'Too Many Requests', code: 'rate-limit.exceeded', detail: 'Try again later', traceId,
-  }), { status: 429, headers: { 'Content-Type': 'application/problem+json', 'Retry-After': '30',
-    traceparent: '00-' + traceId + '-' + '2'.repeat(16) + '-01' } })))
+  }), { status: 429, headers: { 'Content-Type': 'application/problem+json', 'Retry-After': '30', traceparent } })))
   const call = () => messaging.call('submitMessage', { body: { senderProfile: 'fixture', to: { email: 'fixture@example.org' }, content: { text: 'fixture' } } })
   await assert.rejects(call(), { kind: 'refused', code: 'rate-limit.exceeded', retryAfterSeconds: 30 })
   type = 'https://id.registrystack.org/problems/registry-messaging/quota/exceeded'
@@ -195,4 +223,46 @@ test('a signed Coordinator event sends the signed bytes unchanged and no bearer 
   assert.equal(asked, 0)
   await assert.rejects(coordinator.call('admitEvent', { path: { workflowId: 'w', triggerId: 't' }, headers,
     body: { id: 'evt-1' } as never }), { name: 'TypeError', message: 'Signed request body must be the signed bytes' })
+})
+
+test('Coordinator startRun recognizes call-context.required as a typed refusal', async () => {
+  const problem = {
+    type: 'https://id.registrystack.org/problems/registry-coordinator/call-context/required',
+    title: 'Call context required',
+    detail: 'Starting this workflow requires a verified call context naming the party.',
+    code: 'call-context.required', status: 400, traceId,
+  }
+  const headers = { 'content-type': 'application/problem+json', traceparent }
+  const call = (body: Record<string, unknown>) =>
+    make(Coordinator, fixture(async () => Response.json(body, { status: 400, headers })))
+      .call('startRun', {
+        idempotencyKey: 'fixture',
+        body: { workflow: 'fixture', workflowRevision: 'sha256:' + '0'.repeat(64), input: {} },
+      })
+  await assert.rejects(call(problem), {
+    kind: 'refused', status: 400, code: problem.code, traceId, problem, outcomeUnknown: false,
+  })
+  const { traceId: _traceId, ...withoutTrace } = problem
+  await assert.rejects(call(withoutTrace), {
+    kind: 'unexpected', status: 400, problem: undefined, code: undefined,
+  })
+})
+
+test('Scheduling getAppointment recognizes acting-for.unsupported as a typed refusal', async () => {
+  const problem = {
+    type: 'https://id.registrystack.org/problems/registry-scheduling/acting-for/unsupported',
+    title: 'Acting for a party is unsupported',
+    detail: 'This operation does not support acting for a party.',
+    code: 'acting-for.unsupported', status: 403, traceId,
+  }
+  const headers = { 'content-type': 'application/problem+json', traceparent }
+  const call = (body: Record<string, unknown>) =>
+    make(Scheduling, fixture(async () => Response.json(body, { status: 403, headers })))
+      .call('getAppointment', { path: { appointmentId: 'fixture' } })
+  const unexpected = { kind: 'unexpected', status: 403, problem: undefined, code: undefined }
+  await assert.rejects(call(problem), { kind: 'refused', status: 403, code: problem.code, traceId, problem })
+  const type = 'https://id.registrystack.org/problems/registry-scheduling/profile/not-authorized'
+  await assert.rejects(call({ ...problem, type }), unexpected)
+  const { traceId: _traceId, ...withoutTrace } = problem
+  await assert.rejects(call(withoutTrace), unexpected)
 })

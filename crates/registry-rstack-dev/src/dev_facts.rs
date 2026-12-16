@@ -1041,7 +1041,7 @@ struct InvalidBregSubject;
 
 /// BReg's hosted writer deliberately excludes profiles that need no OAuth
 /// scope. Its compiled access explanation states those exact empty sets,
-/// including the equivalent record, dataset, action and Proposal decisions.
+/// including record, dataset, action, Proposal and mandate check decisions.
 fn breg_explanation(explanation: &Value, issuer: &str, audience: &str) -> Result<DevFacts> {
     let entries = |pointer: &str| {
         explanation
@@ -1055,6 +1055,10 @@ fn breg_explanation(explanation: &Value, issuer: &str, audience: &str) -> Result
     let datasets = entries("/statisticalDatasets")?
         .iter()
         .flat_map(|dataset| dataset["accessProfiles"].as_array().into_iter().flatten());
+    let mandate_checks = explanation["mandateChecks"]
+        .as_array()
+        .into_iter()
+        .flatten();
     let actions = entries("/actions/actions")?.iter();
     let policies = actions.flat_map(|action| {
         action["permissions"]
@@ -1119,7 +1123,11 @@ fn breg_explanation(explanation: &Value, issuer: &str, audience: &str) -> Result
     }
     let mut profiles = BTreeMap::<String, AccessProfile>::new();
     let mut principal_claims = BTreeMap::<String, String>::new();
-    for profile in records.chain(datasets).chain(policies) {
+    for profile in records
+        .chain(datasets)
+        .chain(policies)
+        .chain(mandate_checks)
+    {
         let profile: BregProfile = serde_json::from_value(profile.clone())
             .map_err(|_| anyhow!("the BReg access explanation contains an incompatible profile"))?;
         let Some(principal) = profile.principal_claim else {
@@ -1445,6 +1453,59 @@ mod tests {
             facts.facts.access_profiles[0].requester_clients.as_deref(),
             Some(&["worker".to_owned()][..])
         );
+    }
+
+    #[test]
+    fn a_mandate_only_role_resolves_without_record_access() {
+        // Mirror BReg's mandate_checks_retain_service_authority_without_record_access.
+        let id = "document-store-mandates";
+        let mut explanation = json!({
+            "accessProfiles": [{"id": id}],
+            "claimContract": {
+                "principalClaims": ["service_id", "sub"],
+                "requesterClients": ["documents-mandate-check"],
+                "purposeRequired": true,
+                "directClaims": {}
+            },
+            "recordTypes": [{"recordType": "guardianship", "profiles": []}],
+            "statisticalDatasets": [], "actions": {"actions": []},
+            "mandateChecks": [{
+                "profileId": id,
+                "resources": ["guardianship"],
+                "actorKind": "service",
+                "requesterClients": ["documents-mandate-check"],
+                "principalClaim": "service_id",
+                "requiredScopes": ["mandates:verify"],
+                "requiredPurposes": ["delivery"]
+            }]
+        });
+        let facts =
+            breg_explanation(&explanation, "https://issuer.example.test", "urn:breg").unwrap();
+        let [service] = facts.facts.access_profiles.as_slice() else {
+            panic!("expected the mandate-only service profile");
+        };
+        assert_eq!(service.id, id);
+        assert_eq!(
+            service.requester_clients.as_ref().unwrap(),
+            &["documents-mandate-check"]
+        );
+        assert_eq!(service.actor_kind, Some(ActorKind::Service));
+        assert_eq!(service.scopes, ["mandates:verify"]);
+        assert_eq!(service.purposes, ["delivery"]);
+        assert_eq!(facts.facts.claims["registry_purpose"], ClaimType::String);
+        assert_eq!(service.required_claims, ["service_id"]);
+        assert_eq!(facts.principal_claims[id], "service_id");
+
+        let grants = explanation["mandateChecks"].as_array_mut().unwrap();
+        let mut conflicting = grants[0].clone();
+        conflicting["requiredPurposes"] = json!(["review"]);
+        grants.push(conflicting);
+        let error = breg_explanation(&explanation, "https://issuer.example.test", "urn:breg")
+            .err()
+            .unwrap();
+        assert!(error
+            .to_string()
+            .contains("different direct token requirements"));
     }
 
     #[test]

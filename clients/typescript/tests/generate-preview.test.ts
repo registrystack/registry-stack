@@ -1699,13 +1699,13 @@ try {
 `, compile())
 })
 
-test('K2 maps door and product failures and preserves write uncertainty', t => {
+test('K2 maps door and product failures and preserves write uncertainty', async t => {
   const { generate, compile } = previewProject(t)
   const result = generate('--author-profile', 'licences=licence-holder', '--products', 'messaging',
     '--preview-function', 'renew=notifications:messaging', '--preview-service-function', 'renew=notifications:messaging')
   assert.equal(result.status, 0, result.stderr)
   const compiled = compile()
-  runScript(callFixtures + String.raw`
+  const setup = callFixtures + String.raw`
 import assert from 'node:assert/strict'
 import { pathToFileURL } from 'node:url'
 let reply
@@ -1742,6 +1742,64 @@ const assertProblem = async (promise, status, code, unknown = false, product, re
   assert.equal(answer.headers.get('retry-after'), retryAfter ?? null, code)
   return body
 }
+const message = { senderProfile: 'notifier', to: { email: 'fixture@example.test' }, content: { text: 'Fixture' } }
+const submitMessage = ctx => ctx.asService.messaging.call('submitMessage', { idempotencyKey: 'fixture-write', body: message })
+const queuedMessage = () => Response.json({ id: '00000000-0000-4000-8000-000000000001', status: 'queued',
+  links: { cancel: '/cancel', self: '/message' } }, { status: 202 })
+`
+  const actingFor = setup + String.raw`
+const unsupported = {
+  type: 'https://id.registrystack.org/problems/registry-platform/acting-for/unsupported',
+  title: 'Acting for a party not supported', status: 403, code: 'acting-for.unsupported',
+}
+const problemHeaders = { 'content-type': 'application/problem+json', 'cache-control': 'no-store' }
+const headers = { ...problemHeaders, 'registry-session-answer': '1' }
+const refused = () => Response.json(unsupported, { status: 403, headers })
+reply = refused
+const write = async (_request, ctx) => {
+  await ctx.asCaller.messaging.call('submitMessage', { idempotencyKey: 'caller-write', body: message })
+  return new Response(null, { status: 204 })
+}
+const assertUnsupported = async handler => {
+  const answer = await call(handler)
+  const { code, product, productCode, outcomeUnknown } = await answer.json()
+  assert.deepEqual({ status: answer.status, code, product, productCode, outcomeUnknown }, {
+    status: 403, code: 'function.product-refused', product: 'notifications', productCode: 'acting-for.unsupported',
+    outcomeUnknown: false,
+  })
+  assert.equal(answer.headers.get('registry-function-outcome'), null)
+}
+`
+  await t.test('asCaller read reports acting-for.unsupported', () => runScript(actingFor + String.raw`
+await assertUnsupported(async (_request, ctx) => {
+  await ctx.asCaller.messaging.call('getMessage', { path: { messageId: '00000000-0000-4000-8000-000000000001' } })
+  return new Response(null, { status: 204 })
+})
+`, compiled))
+  await t.test('asCaller first write refused with acting-for.unsupported was not forwarded', () => runScript(actingFor + String.raw`
+await assertUnsupported(write)
+`, compiled))
+  await t.test('acting-for.unsupported cannot clear an earlier write', () => runScript(actingFor + String.raw`
+await assertProblem(call(async (request, ctx) => {
+  reply = queuedMessage
+  await submitMessage(ctx)
+  reply = refused
+  return write(request, ctx)
+}), 403, 'product-refused', true, 'notifications')
+`, compiled))
+  await t.test('asCaller writes keep product validation for acting-for.unsupported lookalikes', () => runScript(actingFor + String.raw`
+for (const [problem, status, responseHeaders] of [
+  [unsupported, 403, problemHeaders],
+  [{ ...unsupported, type: 'https://id.registrystack.org/problems/registry-platform/session/refused' }, 403, headers],
+  [{ ...unsupported, status: 409 }, 403, headers],
+  [{ ...unsupported, status: 409 }, 409, headers],
+]) {
+  reply = () => Response.json(problem, { status, headers: responseHeaders })
+  const body = await assertProblem(call(write), status, 'product-refused', true, 'notifications')
+  assert.equal(body.productCode, undefined)
+}
+`, compiled))
+  runScript(setup + String.raw`
 for (const [failure, status, code, productRef, retryAfter] of [
   [door('expired', 401), 401, 'sign-in-expired'],
   [door('call-ended', 403), 504, 'timeout'],
@@ -1765,9 +1823,7 @@ for (const [failure, status, code, productRef, retryAfter] of [
 }
 reply = product(413)
 await assertProblem(call(async (_request, ctx) => {
-  await ctx.asService.messaging.call('submitMessage', { idempotencyKey: 'fixture-write', body: {
-    senderProfile: 'notifier', to: { email: 'fixture@example.test' }, content: { text: 'Fixture' },
-  } })
+  await submitMessage(ctx)
   return new Response(null, { status: 204 })
 }), 413, 'product-refused', false, 'notifications')
 const rejected = await call(() => new Response('Check the input', {
@@ -1775,11 +1831,7 @@ const rejected = await call(() => new Response('Check the input', {
 }))
 assert.equal(rejected.status, 422)
 assert.equal(rejected.headers.get('registry-function-outcome'), null)
-reply = () => Response.json({ id: '00000000-0000-4000-8000-000000000001', status: 'queued',
-  links: { cancel: '/cancel', self: '/message' } }, { status: 202 })
-const submitMessage = ctx => ctx.asService.messaging.call('submitMessage', { idempotencyKey: 'fixture-write', body: {
-    senderProfile: 'notifier', to: { email: 'fixture@example.test' }, content: { text: 'Fixture' },
-} })
+reply = queuedMessage
 const writtenRefusal = body => async (_request, ctx) => {
   await submitMessage(ctx)
   return new Response(body, { status: 422 })

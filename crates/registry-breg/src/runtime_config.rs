@@ -16,8 +16,8 @@ use jsonwebtoken::jwk::JwkSet;
 use registry_platform_audit::{AuditDestination, AuditDestinationKind, AuditProfile};
 use registry_platform_config::{
     check_metrics_bind_address, check_metrics_bind_apart, Admitted, AllowedClients, AuditKeyConfig,
-    CallerIssuerCore, CallerIssuerEntry, CallerIssuers, ClientRule, DatabaseMember,
-    DatabaseTransport, DatabaseTransportError, DeclaredPosture, DevelopmentWitness,
+    CallContextVerifierConfig, CallerIssuerCore, CallerIssuerEntry, CallerIssuers, ClientRule,
+    DatabaseMember, DatabaseTransport, DatabaseTransportError, DeclaredPosture, DevelopmentWitness,
     ExplicitProductionSetting, FoundExplicitSetting, JwksSource, LoadedRuntimeConfig,
     MetricsBindError, PackageConfig as SharedPackageConfig, Posture, PostureReport, RemovedKey,
     RuntimeConfigLoader, RuntimeEnvelope, SecretError, SecretFileCheck, SecretReference,
@@ -28,6 +28,7 @@ use registry_platform_crypto::{delivery_signature::DeliveryKeys, PublicJwk, Sign
 use registry_platform_httputil::destination::{
     MAX_DESTINATION_ORIGIN_URL_BYTES, MAX_DESTINATION_PRIVATE_CIDRS, MAX_DESTINATION_TARGET_BYTES,
 };
+use registry_platform_oidc::call_context::{CallContextVerifier, CallContextVerifierConfigError};
 use registry_platform_oidc::{
     fetch_discovery_for_issuer, public_jwks_document, AccessTokenAlgorithm, ClaimNames,
     DeclaredKinds, IssuerNetworkPolicy, JwksFetcher, JwksFetcherConfig, OidcDiscoveryConfig,
@@ -473,6 +474,10 @@ pub enum RuntimeConfigError {
     UnsafePackageRoot,
     #[error("runtime configuration contains an invalid OIDC binding")]
     InvalidOidc,
+    #[error("authentication.callContext is required when an access profile grants mandateChecks")]
+    MandateChecksWithoutCallContext,
+    #[error(transparent)]
+    CallContext(CallContextVerifierConfigError),
     // The cause is the remedy `diagnostics` reports, so the message does not repeat it.
     #[error("the static OIDC key set was refused")]
     InvalidStaticJwks(StaticJwksError),
@@ -566,7 +571,10 @@ impl RuntimeConfigError {
     fn code(&self) -> &str {
         match self {
             Self::Reader(refusal) => &refusal.deciding_diagnostic().code,
-            Self::InvalidBinding => "breg.runtime.invalid-binding",
+            Self::InvalidBinding | Self::CallContext(_) => "breg.runtime.invalid-binding",
+            Self::MandateChecksWithoutCallContext => {
+                "breg.runtime.mandate-checks-without-call-context"
+            }
             Self::InvalidExternalSource { .. } => "breg.runtime.invalid-external-sources",
             Self::InvalidTaskGrantStatus => "breg.runtime.invalid-task-grant-status",
             Self::InvalidInstanceId => "breg.runtime.invalid-instance-id",
@@ -639,6 +647,8 @@ impl RuntimeConfigError {
             Self::InvalidPackage => "/package",
             Self::PackageRootUnavailable | Self::UnsafePackageRoot => "/package/root",
             Self::InvalidOidc | Self::InvalidStaticJwks(_) => ISSUERS_POINTER,
+            Self::MandateChecksWithoutCallContext => "/authentication/callContext",
+            Self::CallContext(_) => "/authentication/callContext/jwksSource/documentRef",
             Self::InvalidOidcLeeway { pointer } | Self::IssuerEntry { pointer, .. } => pointer,
             Self::IssuerSet(problems) => problems
                 .first()
@@ -708,6 +718,8 @@ impl RuntimeConfigError {
             Self::InvalidOidc => {
                 "Correct each authentication.oidc.issuers entry and authentication.authorityClaims: use an https issuer, loopback http, or (in development only) set allowInsecureHttp: true on the entry of a declared non-loopback http issuer; keep values bounded without whitespace, list entries distinct, and claim names non-repeating."
             }
+            Self::MandateChecksWithoutCallContext => "Add authentication.callContext with Session's trust domain and public key set.",
+            Self::CallContext(_) => "Mount Session's public ES256 key set at the file named by authentication.callContext.jwksSource.documentRef.",
             // The remedy is the cause's own text, which `diagnostics` states.
             Self::InvalidStaticJwks(_) => "",
             Self::IssuerEntry { refusal, .. } => refusal.suggested_action(),
@@ -1004,6 +1016,10 @@ pub(crate) fn load_verified_startup_config(
     decide_startup_posture(&mut report, &verified, path, package_root)
         .map_err(StartupError::RuntimeConfig)?;
     let mut config = config.map_err(StartupError::RuntimeConfig)?;
+    config
+        .authentication
+        .check_mandate_checks(verified.registry())
+        .map_err(StartupError::RuntimeConfig)?;
     let profile_problems =
         config
             .authentication
@@ -1172,10 +1188,27 @@ pub fn check_runtime_config(
         let issuers = &loaded.config.authentication.oidc.issuers;
         let mut issuer_set_problems =
             issuers.check_file(ISSUERS_POINTER, &check, RUNTIME_CONFIG_KIND);
-        if !loaded.config.task_grant_status.is_empty() {
+        let mandate_checks =
+            registry.is_some_and(|registry| !registry.access().mandate_checks.is_empty());
+        if mandate_checks && loaded.config.authentication.call_context.is_none() {
+            let refusal = RuntimeConfigError::MandateChecksWithoutCallContext;
+            diagnostics.push(check.error_at(
+                RUNTIME_CONFIG_KIND,
+                refusal.code(),
+                refusal.path(),
+                refusal.to_string(),
+                refusal.suggested_action(),
+            ));
+        }
+        let one_audience = if !loaded.config.task_grant_status.is_empty() {
+            Some(TASK_GRANT_STATUS_KEY)
+        } else {
+            mandate_checks.then_some(MANDATE_CHECKS_KEY)
+        };
+        if let Some(key) = one_audience {
             issuer_set_problems.extend(issuers.check_one_audience_file(
                 ISSUERS_POINTER,
-                TASK_GRANT_STATUS_KEY,
+                key,
                 &check,
                 RUNTIME_CONFIG_KIND,
             ));
@@ -1449,6 +1482,7 @@ fn runtime_stand_in(pointer: &str) -> &'static str {
         ["metricsListener", "bind"] => "127.0.0.1:9100",
         ["metricsListener", "networkExposure"] => "private-address",
         ["listener", "publicOrigin"] => "https://registry.invalid",
+        ["authentication", "callContext", "trustDomain"] => "https://session.invalid",
         ["authentication", "oidc", "issuers", _, "issuer"] => "https://issuer.invalid",
         ["authentication", "oidc", "issuers", _, "jwksSource", "uri"] => {
             "https://issuer.invalid/jwks"
@@ -2026,6 +2060,16 @@ impl RuntimeConfig {
         &self.field_encryption
     }
 
+    /// Resolve Session's pinned public keys at startup, independently of bearer verification.
+    pub fn call_context_verifier(&self) -> Result<Option<CallContextVerifier>> {
+        let Some(config) = &self.authentication.call_context else {
+            return Ok(None);
+        };
+        CallContextVerifier::from_config(config, &self.secret_resolver()?)
+            .map(Some)
+            .map_err(RuntimeConfigError::CallContext)
+    }
+
     /// One authenticator issuer per issuer entry, in issuer id order, each
     /// with the key source its `jwksSource` names.
     pub async fn authenticator_issuers(&self) -> Result<Vec<AuthenticatorIssuer>> {
@@ -2282,6 +2326,8 @@ impl RuntimeConfig {
             .as_deref()
             .unwrap_or_else(|| Path::new("<runtime>"));
         decide_startup_posture(&mut self.posture, package, path, self.package.root())?;
+        self.authentication
+            .check_mandate_checks(package.registry())?;
         for setting in self
             .authentication
             .combination_posture_settings(package.registry())
@@ -2783,6 +2829,9 @@ impl fmt::Debug for PackageConfig {
 #[derive(Clone)]
 pub struct AuthenticationConfig {
     oidc: OidcConfig,
+    call_context: Option<CallContextVerifierConfig>,
+    // The verified package determines whether the issuer set needs a single register audience.
+    mandate_audience_problems: Vec<Diagnostic>,
     authority_claims: AuthorityClaimsConfig,
 }
 
@@ -2790,8 +2839,31 @@ impl AuthenticationConfig {
     fn from_raw(raw: RawAuthenticationConfig) -> Result<Self> {
         Ok(Self {
             oidc: OidcConfig::from_raw(&raw.oidc)?,
+            mandate_audience_problems: if raw.call_context.is_some() {
+                raw.oidc
+                    .issuers
+                    .check_one_audience(ISSUERS_POINTER, MANDATE_CHECKS_KEY)
+            } else {
+                Vec::new()
+            },
+            call_context: raw.call_context,
             authority_claims: AuthorityClaimsConfig::from_raw(raw.authority_claims)?,
         })
+    }
+
+    fn check_mandate_checks(&self, registry: &CompiledRegistry) -> Result<()> {
+        if registry.access().mandate_checks.is_empty() {
+            return Ok(());
+        }
+        if self.call_context.is_none() {
+            return Err(RuntimeConfigError::MandateChecksWithoutCallContext);
+        }
+        if !self.mandate_audience_problems.is_empty() {
+            return Err(RuntimeConfigError::IssuerSet(
+                self.mandate_audience_problems.clone(),
+            ));
+        }
+        Ok(())
     }
 
     pub fn oidc(&self) -> &OidcConfig {
@@ -3008,6 +3080,7 @@ const ISSUERS_POINTER: &str = "/authentication/oidc/issuers";
 /// The member that configures task-grant status, which reads tokens with one
 /// audience.
 const TASK_GRANT_STATUS_KEY: &str = "taskGrantStatus";
+const MANDATE_CHECKS_KEY: &str = "mandateChecks";
 
 /// Where task-grant status is configured, the problems of issuer entries that
 /// do not all name one audience: the status registry reads every token with
@@ -4405,6 +4478,10 @@ struct RawPackageConfig {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct RawAuthenticationConfig {
     oidc: RawOidcConfig,
+    /// Session's trust domain and public keys. Required for mandateChecks.
+    /// If omitted, no call context is trusted. Access tokens remain required.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    call_context: Option<CallContextVerifierConfig>,
     authority_claims: RawAuthorityClaimsConfig,
 }
 
@@ -5041,6 +5118,7 @@ fn tagged_variant(variant: &Value, tag: &str) -> Value {
 
 #[cfg(feature = "schema")]
 fn install_schema_constraints(schema: &mut Value) {
+    schema["allOf"] = registry_platform_config::schema::jwks_document_provider_requirements();
     let hook = schema
         .pointer_mut("/$defs/RawEventDestinationConfig")
         .expect("the runtime schema defines hook destinations");
@@ -6036,7 +6114,85 @@ reviewAuthorities:
 
 #[cfg(all(test, feature = "schema"))]
 mod schema_tests {
-    use serde_json::json;
+    use serde_json::{json, Value};
+
+    fn runtime_example() -> Value {
+        registry_platform_yaml::Reader::new("runtime.example.yaml")
+            .scan(include_bytes!(
+                "../../../products/breg/examples/minimal/runtime.example.yaml"
+            ))
+            .unwrap()
+            .unwrap()
+            .to_json_value()
+    }
+
+    fn published_runtime_schema() -> Value {
+        let documents = crate::schema::runtime_documents().unwrap();
+        serde_json::from_str(&documents[crate::schema::RUNTIME_CONFIG_SCHEMA_FILE]).unwrap()
+    }
+
+    fn assert_missing_provider(validator: &jsonschema::JSONSchema, runtime: &Value) {
+        let errors = validator
+            .validate(runtime)
+            .expect_err("the JWKS document needs its secret provider");
+        let paths: Vec<_> = errors
+            .map(|error| error.instance_path.to_string())
+            .collect();
+        assert_eq!(paths, ["/secretProviders"]);
+    }
+
+    #[test]
+    fn optional_call_context_uses_the_shared_verifier_and_requires_the_file_provider() {
+        let schema = published_runtime_schema();
+        let shared: Value = serde_json::from_str(
+            &registry_platform_config::schema::shared_blocks_document().unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            schema["$defs"]["RawAuthenticationConfig"]["properties"]["callContext"]["$ref"],
+            "#/$defs/CallContextVerifierConfig"
+        );
+        assert_eq!(
+            schema["$defs"]["CallContextVerifierConfig"],
+            shared["$defs"]["CallContextVerifierConfig"]
+        );
+
+        let validator = jsonschema::JSONSchema::compile(&schema).unwrap();
+        let mut runtime = runtime_example();
+        // The issuer uses discovery. Only the call context needs the file provider.
+        runtime["secretProviders"] = json!({"environment": {}});
+        runtime["database"]["runtimeUrlRef"] = json!("secret:env/RUNTIME_URL");
+        runtime["database"]["migrationUrlRef"] = json!("secret:env/MIGRATION_URL");
+        runtime["audit"]["hashKeyRef"] = json!("secret:env/AUDIT_KEY");
+        runtime["cursor"]["secretRef"] = json!("secret:env/CURSOR_KEY");
+        assert!(validator.is_valid(&runtime));
+
+        runtime["authentication"]["callContext"] = json!({
+            "trustDomain": "https://session.example",
+            "jwksSource": {"type": "static", "documentRef": "secret:file/session-jwks"}
+        });
+        assert_missing_provider(&validator, &runtime);
+
+        runtime["secretProviders"]["file"] = json!({"root": "/run/secrets"});
+        assert!(validator.is_valid(&runtime));
+    }
+
+    #[test]
+    fn static_oidc_keys_require_the_named_provider_without_call_context() {
+        let schema = published_runtime_schema();
+        let validator = jsonschema::JSONSchema::compile(&schema).unwrap();
+        let mut runtime = runtime_example();
+        let issuer = &mut runtime["authentication"]["oidc"]["issuers"]["primary"];
+        issuer["jwksSource"] = json!({"type": "static", "documentRef": "secret:file/issuer-jwks"});
+        assert!(validator.is_valid(&runtime));
+
+        runtime["authentication"]["oidc"]["issuers"]["primary"]["jwksSource"]["documentRef"] =
+            json!("secret:env/ISSUER_JWKS");
+        assert_missing_provider(&validator, &runtime);
+
+        runtime["secretProviders"]["environment"] = json!({});
+        assert!(validator.is_valid(&runtime));
+    }
 
     #[test]
     fn audit_schema_states_the_destination_rules_the_runtime_enforces() {

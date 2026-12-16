@@ -19,6 +19,9 @@ use std::{
 };
 
 use registry_platform_config::{sha256_uri, TlsTermination};
+use registry_platform_oidc::call_context::{
+    ACTING_FOR_ACTOR_HEADER, ACTING_FOR_HEADER, TXN_TOKEN_HEADER,
+};
 use registry_platform_yaml::{Reader, Refusal, ScalarHook, ScalarSite, ScalarStyle};
 use serde_json::{json, Value};
 
@@ -27,7 +30,8 @@ use crate::config::{
     door_sockets_overlap, FunctionConfig, GatewayAddress, ModuleProduct, PageConfig,
 };
 use crate::wire::{
-    CALL_PASS_HEADER, CLIENT_HEADER, FETCH_SITE_HEADER, ORIGIN_HEADER, SOURCE_PROFILE_HEADER,
+    CALL_CONTEXT_HEADERS, CALL_PASS_HEADER, CLIENT_HEADER, FETCH_SITE_HEADER, ORIGIN_HEADER,
+    SOURCE_PROFILE_HEADER,
 };
 
 /// The most bytes of an assembled configuration `--verify-assembled` reads.
@@ -39,13 +43,24 @@ pub(crate) const ROUTE_INVENTORY_KIND: &str = "PlatformSessionRouteInventory";
 const MANAGER_TYPE: &str =
     "type.googleapis.com/envoy.extensions.filters.network.http_connection_manager.v3.HttpConnectionManager";
 const ROUTER_TYPE: &str = "type.googleapis.com/envoy.extensions.filters.http.router.v3.Router";
-const CREDENTIAL_HEADERS: [&str; 5] = [
+const CREDENTIAL_HEADERS: [&str; 8] = [
     AUTHORIZATION_HEADER,
     SOURCE_AUTHORIZATION_HEADER,
     COOKIE_HEADER,
     "set-cookie",
     CALL_PASS_HEADER,
+    ACTING_FOR_HEADER,
+    ACTING_FOR_ACTOR_HEADER,
+    TXN_TOKEN_HEADER,
 ];
+
+/// The protected call-context or acting-for header `value` names, if any.
+/// Checks the longer `-actor` name first so findings name the exact header.
+fn mentioned_call_context_header(value: &Value) -> Option<&'static str> {
+    [ACTING_FOR_ACTOR_HEADER, ACTING_FOR_HEADER, TXN_TOKEN_HEADER]
+        .into_iter()
+        .find(|header| mentions(value, header))
+}
 /// The command operators that read what they format from an argument this
 /// check cannot match against a header name: an expression (`CEL`,
 /// `TYPED_CEL`) or a JSON list of other operators (`COALESCE`). `SECRET` and
@@ -2870,6 +2885,11 @@ fn verify_chain(expected: &Expected, manager: &Value, findings: &mut Vec<String>
                     "the host filter {name}, which a generated route keeps, names authorization or the source profile"
                 ));
             }
+            if let Some(header) = mentioned_call_context_header(typed) {
+                findings.push(format!(
+                    "the host filter {name}, which a generated route keeps, names {header}"
+                ));
+            }
             if mentions(typed, FUNCTION_OUTCOME_HEADER) {
                 findings.push(format!(
                     "the host filter {name}, which a generated route keeps, names {FUNCTION_OUTCOME_HEADER}"
@@ -2948,6 +2968,11 @@ fn level_rules(
                      route",
                 );
             }
+            if let Some(header) = mentioned_call_context_header(config) {
+                refuse(&format!(
+                    "names {header}, where it applies to a generated route"
+                ));
+            }
             if mentions(config, FUNCTION_OUTCOME_HEADER) {
                 refuse(&format!(
                     "references {FUNCTION_OUTCOME_HEADER}, where it applies to a generated route"
@@ -2989,13 +3014,22 @@ fn level_rules(
                      which would replace or add a credential on them"
                 ));
             }
+            if CALL_CONTEXT_HEADERS.contains(&header.as_str()) {
+                findings.push(format!(
+                    "{place} adds the {header} request header above the generated routes, \
+                     which would replace or add a call-context header on them"
+                ));
+            }
             if header == FUNCTION_OUTCOME_HEADER {
                 findings.push(format!(
                     "{place} adds the {header} request header above the generated routes"
                 ));
             }
         }
-        for header in [AUTHORIZATION_HEADER, SOURCE_AUTHORIZATION_HEADER] {
+        for header in [AUTHORIZATION_HEADER, SOURCE_AUTHORIZATION_HEADER]
+            .into_iter()
+            .chain(CALL_CONTEXT_HEADERS)
+        {
             if names_header(value.get("request_headers_to_remove"), header) {
                 findings.push(format!(
                     "{place} removes the {header} request header above the generated routes"
@@ -3487,6 +3521,7 @@ mod tests {
     use crate::config::tests::TEST_PRODUCTION;
     use crate::gateway::tests::{
         files, fragment_of, functions_fixture_text, public_fixture_text, sequence, FIXTURE,
+        MACHINE_FIXTURE,
     };
 
     const MANAGER: &str = "/static_resources/listeners/0/filter_chains/0/filters/0/typed_config";
@@ -4925,6 +4960,7 @@ end
             "registry-session.sign-out",
             "registry-session.me",
             "registry-session.signed-out",
+            "registry-session.acting-for",
             "registry-session.reserved",
         ] {
             let mut document = assembled();
@@ -5396,7 +5432,7 @@ end
         manager(&mut document)["route_config"]["response_headers_to_remove"] =
             json!(["registry-session-answer"]);
         let found = findings(&document);
-        assert_eq!(found.len(), 5, "{found:?}");
+        assert_eq!(found.len(), 6, "{found:?}");
         assert!(found
             .iter()
             .all(|finding| finding.contains("public session route")));
@@ -6850,5 +6886,697 @@ end
         let router = chain(&mut document).pop().expect("router");
         chain(&mut document).insert(4, router);
         refuses(&document, "router");
+    }
+
+    fn assert_refused_against(runtime: &str, document: &Value, needle: &str, context: &str) {
+        let Err(GatewayError::Assembled(found)) = verified_against(runtime, document) else {
+            panic!("{context}: expected refusal mentioning {needle:?}");
+        };
+        assert!(
+            found.iter().any(|finding| finding.contains(needle)),
+            "{context}: no finding mentions {needle:?}: {found:?}"
+        );
+    }
+
+    fn listener_filters_mut<'a>(
+        document: &'a mut Value,
+        listener_name: &str,
+    ) -> &'a mut Vec<Value> {
+        listeners(document)
+            .iter_mut()
+            .find(|listener| text(listener, "name") == Some(listener_name))
+            .unwrap_or_else(|| panic!("listener {listener_name}"))
+            .pointer_mut("/filter_chains/0/filters/0/typed_config/http_filters")
+            .and_then(Value::as_array_mut)
+            .unwrap_or_else(|| panic!("http_filters on {listener_name}"))
+    }
+
+    fn filter_mut<'a>(filters: &'a mut [Value], name: &str) -> &'a mut Value {
+        filters
+            .iter_mut()
+            .find(|filter| text(filter, "name") == Some(name))
+            .unwrap_or_else(|| panic!("filter {name}"))
+    }
+
+    fn header_mutation(request_mutation: Value) -> Value {
+        json!({
+            "@type": "type.googleapis.com/envoy.extensions.filters.http.header_mutation.v3.HeaderMutation",
+            "mutations": {"request_mutations": [request_mutation]},
+        })
+    }
+
+    fn standalone_fixture() -> (String, Value) {
+        let fixture_host = crate::config::tests::load(FIXTURE)
+            .expect("gateway fixture")
+            .listener
+            .bind
+            .0
+            .ip()
+            .to_string();
+        let loopback = Ipv4Addr::LOCALHOST;
+        let loopback_host = loopback.to_string();
+        let runtime = FIXTURE
+            .replace(fixture_host.as_str(), &loopback_host)
+            .replacen(
+                "    host: registry-session\n",
+                &format!("    host: {loopback_host}\n"),
+                1,
+            )
+            .replacen(
+                "  hostFilters:\n    - envoy.filters.http.cors\n    - envoy.filters.http.basic_auth\n    - envoy.filters.http.rbac\n",
+                "",
+                1,
+            )
+            .replacen("      keepHostFilters:\n        - envoy.filters.http.rbac\n", "", 1);
+        assert!(
+            !runtime.contains("hostFilters")
+                && !runtime.contains("keepHostFilters")
+                && !runtime.contains(fixture_host.as_str()),
+            "standalone runtime derived from FIXTURE"
+        );
+        let directory = tempfile::tempdir().expect("temporary directory");
+        let root = directory
+            .path()
+            .canonicalize()
+            .expect("canonical directory");
+        let runtime_path = root.join("runtime.yaml");
+        let output_path = root.join("envoy.json");
+        fs::write(&runtime_path, &runtime).expect("standalone runtime file");
+        let upstreams: Vec<String> = [
+            ("casework", 18101),
+            ("data-api", 18102),
+            ("documents", 18103),
+            ("functions", 18104),
+            ("pages", 18105),
+            ("registry", 18106),
+        ]
+        .into_iter()
+        .map(|(cluster, port)| format!("{cluster}={}", SocketAddr::from((loopback, port))))
+        .collect();
+        write_standalone(
+            &runtime_path,
+            &output_path,
+            SocketAddr::from((loopback, 18080)),
+            upstreams.iter().map(String::as_str),
+            None,
+            TEST_PRODUCTION,
+        )
+        .expect("standalone gateway writes and passes verification");
+        let bytes = fs::read(&output_path).expect("standalone output bytes");
+        let document: Value = serde_json::from_slice(&bytes).expect("standalone JSON");
+        verified_against(&runtime, &document).expect("baseline standalone assembly passes");
+        (runtime, document)
+    }
+
+    type FilterSelector = fn(&mut Value) -> &mut Value;
+
+    fn assert_refuses_dropped_forwarded_header(
+        runtime: &str,
+        valid: &Value,
+        header: &str,
+        label: &str,
+        filter_name: &str,
+        needle: &str,
+        select_filter: FilterSelector,
+    ) {
+        let mut document = valid.clone();
+        let patterns = select_filter(&mut document)
+            .pointer_mut("/typed_config/allowed_headers/patterns")
+            .and_then(Value::as_array_mut)
+            .unwrap_or_else(|| panic!("{label}: {filter_name} allowed_headers"));
+        let before = patterns.len();
+        patterns.retain(|pattern| pattern["exact"].as_str() != Some(header));
+        assert!(
+            patterns.len() < before,
+            "{label}: {filter_name} must forward {header}"
+        );
+        assert_refused_against(
+            runtime,
+            &document,
+            needle,
+            &format!("{label} {filter_name} missing {header}"),
+        );
+    }
+
+    fn assert_refuses_altered_upstream_allowlist(
+        runtime: &str,
+        valid: &Value,
+        label: &str,
+        filter_name: &str,
+        needle: &str,
+        select_filter: FilterSelector,
+    ) {
+        const AUTH_RESP_PTR: &str = "/typed_config/http_service/authorization_response";
+        const UPSTREAM_PTR: &str =
+            "/typed_config/http_service/authorization_response/allowed_upstream_headers/patterns";
+
+        for header in CALL_CONTEXT_UPSTREAM_HEADERS {
+            let mut document = valid.clone();
+            let patterns = select_filter(&mut document)
+                .pointer_mut(UPSTREAM_PTR)
+                .and_then(Value::as_array_mut)
+                .unwrap_or_else(|| panic!("{label}: {filter_name} allowed_upstream_headers"));
+            let before = patterns.len();
+            patterns.retain(|pattern| pattern["exact"].as_str() != Some(header));
+            assert!(
+                patterns.len() < before,
+                "{label}: {filter_name} must allow overwriting {header}"
+            );
+            assert_refused_against(
+                runtime,
+                &document,
+                needle,
+                &format!("{label} {filter_name} dropped {header}"),
+            );
+        }
+
+        let mut document = valid.clone();
+        select_filter(&mut document)
+            .pointer_mut(UPSTREAM_PTR)
+            .and_then(Value::as_array_mut)
+            .unwrap_or_else(|| panic!("{label}: {filter_name} allowed_upstream_headers"))
+            .push(json!({"exact": ACTING_FOR_ACTOR_HEADER}));
+        assert_refused_against(
+            runtime,
+            &document,
+            needle,
+            &format!("{label} {filter_name} added {ACTING_FOR_ACTOR_HEADER}"),
+        );
+
+        let mut document = valid.clone();
+        select_filter(&mut document)
+            .pointer_mut(AUTH_RESP_PTR)
+            .unwrap_or_else(|| panic!("{label}: {filter_name} authorization_response"))
+            ["allowed_upstream_headers_to_append"] =
+            json!({"patterns": [{"exact": CALL_CONTEXT_UPSTREAM_HEADERS[0]}]});
+        assert_refused_against(
+            runtime,
+            &document,
+            needle,
+            &format!("{label} {filter_name} appending context header"),
+        );
+    }
+
+    #[test]
+    fn assembled_verifier_rejects_missing_forwarded_party_or_txn_token_header() {
+        for (label, runtime, has_internal, has_machine, has_review) in [
+            ("ordinary", FIXTURE.to_owned(), false, false, false),
+            ("functions", functions_fixture_text(), true, false, false),
+            ("public", public_fixture_text(), true, false, false),
+            ("machine", MACHINE_FIXTURE.to_owned(), true, true, false),
+            ("review", review_text(), true, false, true),
+        ] {
+            let valid = assembled_from(&runtime);
+            verified_against(&runtime, &valid).expect("baseline assembly passes");
+
+            for header in CALL_CONTEXT_HEADERS {
+                assert_refuses_dropped_forwarded_header(
+                    &runtime,
+                    &valid,
+                    header,
+                    label,
+                    CHECK_FILTER,
+                    "allowed headers",
+                    |document| filter_mut(chain(document), CHECK_FILTER),
+                );
+                if has_machine {
+                    assert_refuses_dropped_forwarded_header(
+                        &runtime,
+                        &valid,
+                        header,
+                        label,
+                        MACHINE_FILTER,
+                        "allowed headers",
+                        |document| filter_mut(chain(document), MACHINE_FILTER),
+                    );
+                }
+                if has_internal {
+                    assert_refuses_dropped_forwarded_header(
+                        &runtime,
+                        &valid,
+                        header,
+                        label,
+                        PASS_FILTER,
+                        "registry-session.internal differs from the generated one",
+                        |document| {
+                            filter_mut(
+                                listener_filters_mut(document, INTERNAL_LISTENER),
+                                PASS_FILTER,
+                            )
+                        },
+                    );
+                }
+                if has_review {
+                    assert_refuses_dropped_forwarded_header(
+                        &runtime,
+                        &valid,
+                        header,
+                        label,
+                        REVIEW_LISTENER,
+                        "registry-session.review differs from the generated one",
+                        |document| {
+                            filter_mut(
+                                listener_filters_mut(document, REVIEW_LISTENER),
+                                REVIEW_LISTENER,
+                            )
+                        },
+                    );
+                }
+            }
+        }
+
+        // Standalone verifier rejects missing forwarded context headers too.
+        let (standalone_runtime, standalone) = standalone_fixture();
+        for header in CALL_CONTEXT_HEADERS {
+            assert_refuses_dropped_forwarded_header(
+                &standalone_runtime,
+                &standalone,
+                header,
+                "standalone",
+                CHECK_FILTER,
+                "allowed headers",
+                |document| filter_mut(chain(document), CHECK_FILTER),
+            );
+        }
+    }
+
+    #[test]
+    fn assembled_verifier_rejects_altered_context_header_allowlists() {
+        const UPSTREAM_PTR: &str =
+            "/typed_config/http_service/authorization_response/allowed_upstream_headers/patterns";
+
+        // Module (CHECK_FILTER) and pass (PASS_FILTER) must keep the exact
+        // overwriting allow-list for txn-token and registry-acting-for only,
+        // never actor and never appending.
+        for (label, runtime, has_internal) in [
+            ("ordinary", FIXTURE.to_owned(), false),
+            ("functions", functions_fixture_text(), true),
+        ] {
+            let valid = assembled_from(&runtime);
+            verified_against(&runtime, &valid).expect("baseline assembly passes");
+
+            assert_refuses_altered_upstream_allowlist(
+                &runtime,
+                &valid,
+                label,
+                CHECK_FILTER,
+                "allowed headers",
+                |document| filter_mut(chain(document), CHECK_FILTER),
+            );
+            if has_internal {
+                assert_refuses_altered_upstream_allowlist(
+                    &runtime,
+                    &valid,
+                    label,
+                    PASS_FILTER,
+                    "registry-session.internal differs from the generated one",
+                    |document| {
+                        filter_mut(
+                            listener_filters_mut(document, INTERNAL_LISTENER),
+                            PASS_FILTER,
+                        )
+                    },
+                );
+            }
+        }
+
+        // Machine and review checks never forward any of the three context
+        // headers upstream; adding one to their allow-lists is refused.
+        let review_runtime = review_text();
+        let no_upstream_doors: [(&str, &str, &str, &str, FilterSelector); 2] = [
+            (
+                "machine",
+                MACHINE_FIXTURE,
+                MACHINE_FILTER,
+                "allowed headers",
+                |document| filter_mut(chain(document), MACHINE_FILTER),
+            ),
+            (
+                "review",
+                &review_runtime,
+                REVIEW_LISTENER,
+                "registry-session.review differs from the generated one",
+                |document| {
+                    filter_mut(
+                        listener_filters_mut(document, REVIEW_LISTENER),
+                        REVIEW_LISTENER,
+                    )
+                },
+            ),
+        ];
+        for (label, runtime, filter_name, needle, select_filter) in no_upstream_doors {
+            let valid = assembled_from(runtime);
+            for header in CALL_CONTEXT_HEADERS {
+                let mut document = valid.clone();
+                select_filter(&mut document)
+                    .pointer_mut(UPSTREAM_PTR)
+                    .and_then(Value::as_array_mut)
+                    .unwrap_or_else(|| panic!("{label} allowed_upstream_headers"))
+                    .push(json!({"exact": header}));
+                assert_refused_against(
+                    runtime,
+                    &document,
+                    needle,
+                    &format!("{label} {filter_name} added upstream {header}"),
+                );
+            }
+        }
+
+        // Route-level removal runs after ext_authz; adding any context header to
+        // request_headers_to_remove on a generated route is refused.
+        {
+            let mut document = assembled();
+            route(&mut document, "module-registry")["request_headers_to_remove"]
+                .as_array_mut()
+                .expect("module-registry request_headers_to_remove")
+                .push(json!(CALL_CONTEXT_UPSTREAM_HEADERS[0]));
+            refuses(&document, "differs from the generated one");
+
+            let mut document = assembled_from(&functions_fixture_text());
+            internal(&mut document)
+                .pointer_mut(
+                    "/filter_chains/0/filters/0/typed_config/route_config/virtual_hosts/0/routes",
+                )
+                .and_then(Value::as_array_mut)
+                .expect("internal routes")
+                .iter_mut()
+                .find(|entry| {
+                    text(entry, "name") == Some("registry-session.internal.product-permits")
+                })
+                .expect("permits product route")["request_headers_to_remove"]
+                .as_array_mut()
+                .expect("product request_headers_to_remove")
+                .push(json!(CALL_CONTEXT_UPSTREAM_HEADERS[0]));
+            function_refuses(
+                &document,
+                "registry-session.internal differs from the generated one",
+            );
+
+            let mut document = assembled_from(&review_runtime);
+            listeners(&mut document)
+                .iter_mut()
+                .find(|listener| text(listener, "name") == Some(REVIEW_LISTENER))
+                .expect("review listener")
+                .pointer_mut(
+                    "/filter_chains/0/filters/0/typed_config/route_config/virtual_hosts/0/routes/0/request_headers_to_remove",
+                )
+                .and_then(Value::as_array_mut)
+                .expect("review source request_headers_to_remove")
+                .push(json!(CALL_CONTEXT_UPSTREAM_HEADERS[0]));
+            review_refuses(
+                &document,
+                "registry-session.review differs from the generated one",
+            );
+        }
+
+        // Standalone verifier rejects altered allow-lists on its generated file.
+        let (runtime, valid) = standalone_fixture();
+        assert_refuses_altered_upstream_allowlist(
+            &runtime,
+            &valid,
+            "standalone",
+            CHECK_FILTER,
+            "allowed headers",
+            |document| filter_mut(chain(document), CHECK_FILTER),
+        );
+    }
+
+    #[test]
+    fn assembled_gateway_refuses_host_filter_or_log_touching_context_headers() {
+        verified_against(FIXTURE, &assembled()).expect("baseline assembly passes");
+
+        for header in CALL_CONTEXT_HEADERS {
+            let upper = header.to_ascii_uppercase();
+            let copy_req = format!("%REQ({header})%");
+
+            // A kept host filter may not add, change or remove any context header
+            // on a protected route.
+            for mutation in [
+                json!({"append": {"header": {"key": &upper, "value": "forged"}}}),
+                json!({"remove": &upper}),
+            ] {
+                let mut document = assembled();
+                assert_eq!(chain(&mut document)[6]["name"], "envoy.filters.http.rbac");
+                chain(&mut document)[6]["typed_config"] = header_mutation(mutation);
+                refuses(&document, "envoy.filters.http.rbac");
+            }
+
+            // Even an unkept host filter may not copy a context header.
+            {
+                let mut document = assembled();
+                assert_eq!(chain(&mut document)[4]["name"], "envoy.filters.http.cors");
+                chain(&mut document)[4]["typed_config"] = header_mutation(json!({
+                    "append": {"header": {"key": "x-copy", "value": &copy_req}},
+                }));
+                refuses(&document, "copies a credential");
+            }
+
+            // Per-route host-filter overrides and header mutations above the
+            // generated routes may not add, remove or copy context headers.
+            let level_mutations = [
+                (
+                    "request_headers_to_add",
+                    json!([{
+                        "header": {"key": &upper, "value": "forged"},
+                        "append_action": "OVERWRITE_IF_EXISTS_OR_ADD",
+                    }]),
+                    header,
+                ),
+                ("request_headers_to_remove", json!([&upper]), header),
+                (
+                    "request_headers_to_add",
+                    json!([{"header": {"key": "x-copy", "value": &copy_req}}]),
+                    "copies a credential header",
+                ),
+                (
+                    "response_headers_to_add",
+                    response_header("x-echo", &copy_req),
+                    "copies a credential header",
+                ),
+            ];
+            for pointer in ["/route_config", "/route_config/virtual_hosts/0"] {
+                for config in [
+                    json!({"set": {"key": &upper, "value": "forged"}}),
+                    json!({"remove": &upper}),
+                ] {
+                    let mut document = assembled();
+                    manager(&mut document).pointer_mut(pointer).expect("level")
+                        ["typed_per_filter_config"] = json!({
+                        "envoy.filters.http.cors": {
+                            "@type": "type.googleapis.com/envoy.config.route.v3.FilterConfig",
+                            "config": config,
+                        }
+                    });
+                    let found = findings(&document);
+                    assert!(
+                        found.iter().any(|finding| {
+                            finding.contains("envoy.filters.http.cors")
+                                && finding.contains("per-route configuration")
+                        }),
+                        "{pointer} {header}: {found:?}"
+                    );
+                }
+
+                for (member, value, needle) in &level_mutations {
+                    let mut document = assembled();
+                    manager(&mut document).pointer_mut(pointer).expect("level")[*member] =
+                        value.clone();
+                    refuses(&document, needle);
+                }
+            }
+
+            // A per-route override of a kept host filter on a host route may
+            // not mention a context header either.
+            {
+                let mut document = assembled();
+                host_routes(&mut document)
+                    .iter_mut()
+                    .find(|entry| text(entry, "name") == Some("host-api"))
+                    .expect("host-api route")["typed_per_filter_config"] = json!({
+                    "envoy.filters.http.rbac": {
+                        "@type": "type.googleapis.com/envoy.config.route.v3.FilterConfig",
+                        "config": {"remove": &upper},
+                    }
+                });
+                let found = findings(&document);
+                assert!(
+                    found.iter().any(|finding| {
+                        finding.contains("envoy.filters.http.rbac")
+                            && finding.contains("per-route configuration")
+                    }),
+                    "host-api kept filter {header}: {found:?}"
+                );
+            }
+
+            // A local reply mapper or body format may not copy a context header.
+            {
+                let mut document = assembled();
+                manager(&mut document)["local_reply_config"]["mappers"]
+                    .as_array_mut()
+                    .expect("mappers")
+                    .push(json!({
+                        "filter": {"status_code_filter": {"comparison": {
+                            "op": "EQ",
+                            "value": {"default_value": 504, "runtime_key": "x"},
+                        }}},
+                        "headers_to_add": [{"header": {
+                            "key": "x-echo",
+                            "value": format!("%REQ({upper})%"),
+                        }}],
+                    }));
+                refuses(&document, "copies a credential header");
+
+                let mut document = assembled();
+                manager(&mut document)["local_reply_config"]["body_format"] = json!({
+                    "text_format_source": {"inline_string": &copy_req},
+                });
+                refuses(&document, "copies a credential header");
+            }
+
+            // Access logs and router upstream logs may not reference context headers.
+            for log in [
+                file_log(json!({"text_format": format!("%REQ({upper})%")})),
+                file_log(json!({"json_format": {"seen": &copy_req}})),
+            ] {
+                let mut document = assembled();
+                manager(&mut document)["access_log"] = log;
+                refuses(&document, "access_log references a credential");
+            }
+            for log in [
+                file_log(json!({"text_format": &copy_req})),
+                json!([{"typed_config": {"additional_request_headers_to_log": [&upper]}}]),
+            ] {
+                let mut document = assembled();
+                chain(&mut document).last_mut().expect("router")["typed_config"]["upstream_log"] =
+                    log;
+                refuses(&document, "upstream_log references a credential");
+            }
+        }
+
+        // Control: literal header names in a JSON log format read nothing and pass.
+        {
+            let mut document = assembled();
+            manager(&mut document)["access_log"] = file_log(json!({
+                "json_format": {
+                    "kind": CALL_CONTEXT_UPSTREAM_HEADERS[0],
+                    "party": CALL_CONTEXT_UPSTREAM_HEADERS[1],
+                }
+            }));
+            verified_against(FIXTURE, &document).expect("literal JSON log fields pass");
+        }
+
+        // Standalone verifier applies the same log and protected-header rules.
+        let (standalone_runtime, standalone) = standalone_fixture();
+        for header in CALL_CONTEXT_HEADERS {
+            let copy_req = format!("%REQ({header})%");
+            let mut document = standalone.clone();
+            manager(&mut document)["access_log"] = file_log(json!({"text_format": &copy_req}));
+            assert_refused_against(
+                &standalone_runtime,
+                &document,
+                "access_log references a credential",
+                &format!("standalone access_log {header}"),
+            );
+
+            let mut document = standalone.clone();
+            chain(&mut document).last_mut().expect("router")["typed_config"]["upstream_log"] =
+                file_log(json!({"text_format": &copy_req}));
+            assert_refused_against(
+                &standalone_runtime,
+                &document,
+                "upstream_log references a credential",
+                &format!("standalone upstream_log {header}"),
+            );
+
+            for (member, value, needle) in [
+                (
+                    "request_headers_to_add",
+                    json!([{
+                        "header": {"key": header, "value": "forged"},
+                        "append_action": "OVERWRITE_IF_EXISTS_OR_ADD",
+                    }]),
+                    header,
+                ),
+                ("request_headers_to_remove", json!([header]), header),
+                (
+                    "response_headers_to_add",
+                    response_header("x-echo", &copy_req),
+                    "copies a credential header",
+                ),
+            ] {
+                let mut document = standalone.clone();
+                virtual_hosts_of(&mut document)[0][member] = value;
+                assert_refused_against(
+                    &standalone_runtime,
+                    &document,
+                    needle,
+                    &format!("standalone {member} {header}"),
+                );
+            }
+
+            let mut document = standalone.clone();
+            let at = chain(&mut document).len() - 1;
+            chain(&mut document).insert(
+                at,
+                json!({
+                    "name": "operator.mutate",
+                    "typed_config": header_mutation(json!({"remove": header})),
+                }),
+            );
+            assert_refused_against(
+                &standalone_runtime,
+                &document,
+                "operator.mutate is not listed in gateway.hostFilters",
+                &format!("standalone operator filter {header}"),
+            );
+        }
+    }
+
+    #[test]
+    fn assembled_verifier_requires_exact_acting_for_route_and_rejects_omission() {
+        let document = assembled();
+        verified_against(FIXTURE, &document)
+            .expect("assembled gateway with acting-for route passes");
+
+        let routes = document
+            .pointer("/static_resources/listeners/0/filter_chains/0/filters/0/typed_config/route_config/virtual_hosts/0/routes")
+            .and_then(Value::as_array)
+            .expect("virtual host routes");
+        let acting_for_pos = routes
+            .iter()
+            .position(|entry| text(entry, "name") == Some("registry-session.acting-for"))
+            .expect("assembled gateway must include registry-session.acting-for");
+        let reserved_pos = routes
+            .iter()
+            .position(|entry| text(entry, "name") == Some("registry-session.reserved"))
+            .expect("reserved route");
+        assert!(
+            acting_for_pos < reserved_pos,
+            "registry-session.acting-for must precede registry-session.reserved"
+        );
+        assert_eq!(
+            routes[acting_for_pos]["match"],
+            json!({ "path": "/session/acting-for" })
+        );
+        assert_eq!(
+            routes[acting_for_pos]["route"],
+            json!({ "cluster": "registry-session-public" })
+        );
+
+        let mut omitted = assembled();
+        let removed = host_routes(&mut omitted).remove(acting_for_pos);
+        assert_eq!(text(&removed, "name"), Some("registry-session.acting-for"));
+        refuses(
+            &omitted,
+            "the generated route registry-session.acting-for is missing",
+        );
+
+        let mut after_reserved = assembled();
+        let moved = host_routes(&mut after_reserved).remove(acting_for_pos);
+        host_routes(&mut after_reserved).insert(reserved_pos, moved);
+        refuses(
+            &after_reserved,
+            "the generated route registry-session.acting-for is not at position",
+        );
     }
 }

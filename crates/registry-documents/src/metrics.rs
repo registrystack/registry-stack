@@ -43,7 +43,9 @@ use axum::http::header::CONTENT_TYPE;
 use axum::http::{Method, Request, StatusCode};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
-use registry_platform_authcommon::{record_refusal, DeclaredScope, RefusalNote, RefusalRecorder};
+use registry_platform_authcommon::{
+    record_refusal, DeclaredScope, FailedCheck, RefusalNote, RefusalRecorder,
+};
 use registry_platform_metrics::{
     sample_error_class, CounterVec, Exposition, LabelSpace, MetricKind, ScrapeDeadline,
     CLASS_NO_TIME_LEFT, CLASS_POOL, CONTENT_TYPE as METRICS_CONTENT_TYPE,
@@ -210,7 +212,11 @@ impl Default for Metrics {
                 LabelSpace::closed_zero_filled(&["sample"], &samples).expect(DECLARATION),
             )
             .expect(DECLARATION),
-            refusals: RefusalRecorder::new("documents").expect(DECLARATION),
+            refusals: RefusalRecorder::with_additional_checks(
+                "documents",
+                &[FailedCheck::Membership, FailedCheck::MandateCheck],
+            )
+            .expect(DECLARATION),
             started: Instant::now(),
             last_success: [AtomicU64::new(0)],
         }
@@ -404,8 +410,8 @@ pub async fn count_requests(
     let method = request.method().clone();
     let response = next.run(request).await;
     metrics.record_request(&route, &method, response.status());
-    if let Some(note) = response.extensions().get::<RefusalNote>() {
-        metrics.record_refusal_declaring(*note, response.extensions().get::<DeclaredScope>());
+    if let Some(note) = crate::http::refusal_note(&response) {
+        metrics.record_refusal_declaring(note, response.extensions().get::<DeclaredScope>());
     }
     response
 }
@@ -556,7 +562,6 @@ pub async fn serve_metrics(State(state): State<MetricsState>) -> Response {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use registry_platform_authcommon::FailedCheck;
 
     fn depth(by_state: &[(&str, i64)], oldest: i64) -> QueueDepth {
         QueueDepth {
@@ -588,6 +593,18 @@ mod tests {
         assert!(text.contains(
             "documents_http_requests_total{route=\"unmatched\",method=\"other\",status=\"2xx\"} 1"
         ));
+    }
+
+    #[test]
+    fn document_refusals_count_membership_and_mandate_outages_separately() {
+        let metrics = Metrics::default();
+        for check in [FailedCheck::Membership, FailedCheck::MandateCheck] {
+            metrics.record_refusal(RefusalNote::new(check));
+        }
+        let text = metrics.render(&Sampled::default());
+        assert!(text.contains("documents_request_refusals_total{check=\"membership\"} 1"));
+        assert!(text.contains("documents_request_refusals_total{check=\"mandate-check\"} 1"));
+        assert!(!text.contains("check=\"token-subject\""));
     }
 
     #[test]

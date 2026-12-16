@@ -17,9 +17,10 @@ use registry_platform_audit::{AuditDestination, AuditDestinationError, AuditDest
 pub use registry_platform_config::SecretReference;
 use registry_platform_config::{
     check_metrics_bind_address, check_metrics_bind_apart, contains_environment_expression,
-    Admitted, AllowedClients, AuditKeyConfig, CallerIssuerCore, CallerIssuerEntry, CallerIssuers,
-    ClientRule, JwksSource, ListenerBind, LoadedRuntimeConfig, MetricsBindError, PackageConfig,
-    RemovedKey, RuntimeConfigLoader, RuntimeEnvelope, SecretProvidersConfig,
+    Admitted, AllowedClients, AuditKeyConfig, CallContextVerifierConfig, CallerIssuerCore,
+    CallerIssuerEntry, CallerIssuers, ClientRule, JwksSource, ListenerBind, LoadedRuntimeConfig,
+    MetricsBindError, PackageConfig, RemovedKey, RuntimeConfigLoader, RuntimeEnvelope,
+    SecretProvidersConfig,
 };
 pub use registry_platform_config::{DeclaredPosture, Posture, PostureSource};
 use registry_platform_httputil::select::{select_destination, TransportClass};
@@ -2676,6 +2677,9 @@ pub struct RuntimeConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub metrics_listener: Option<MetricsListenerConfig>,
     pub secret_providers: SecretProvidersConfig,
+    /// Optional Session verifier. Access token issuers remain in the governed bundle.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub authentication: Option<RuntimeAuthenticationConfig>,
     /// Process-local binding to the signer that controls the governed active
     /// public key. This cannot change the governed key set or algorithm.
     pub signer: RuntimeSignerConfig,
@@ -2697,6 +2701,12 @@ pub struct RuntimeConfig {
     /// Retired. An empty list is read and ignored for one release.
     #[serde(default, rename = "acquisitionCapabilities", skip_serializing)]
     pub retired_acquisition_capabilities: RetiredAcquisitionCapabilities,
+}
+
+#[derive(Debug, Clone, Eq, PartialEq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RuntimeAuthenticationConfig {
+    pub call_context: CallContextVerifierConfig,
 }
 
 #[derive(Debug, Clone, Copy, Eq, PartialEq, Deserialize, Serialize)]
@@ -2819,9 +2829,14 @@ impl RuntimeConfig {
         declared: DeclaredPosture,
         environment: bool,
     ) -> Result<LoadedRuntimeConfig<Self>, ConfigError> {
-        let check = Self::loader(declared).check_offline_bytes(path, bytes, environment, |_| {
-            registry_platform_config::DEFAULT_STAND_IN
-        });
+        let check =
+            Self::loader(declared).check_offline_bytes(path, bytes, environment, |pointer| {
+                match pointer {
+                    "/authentication/callContext/trustDomain" => "https://deferred.invalid",
+                    "/authentication/callContext/jwksSource/type" => "static",
+                    _ => registry_platform_config::DEFAULT_STAND_IN,
+                }
+            });
         check
             .loaded
             .ok_or_else(|| ConfigError::Refused(Box::new(Report::new(check.diagnostics))))
@@ -2921,6 +2936,20 @@ impl RuntimeConfig {
                     "secretProviders.file.mountPolicy",
                 ),
                 COMPOSE_NATIVE_REFUSED_ACTION,
+            ));
+        }
+        if providers_enabled
+            && self.authentication.is_some()
+            && self.secret_providers.file.is_none()
+        {
+            findings.push(RuntimeFinding::at_value(
+                RUNTIME_SECRET_PROVIDERS_CODE,
+                "/authentication/callContext/jwksSource/documentRef",
+                ConfigError::InvalidField(
+                    "the call context public key set requires the file provider",
+                    "authentication.callContext.jwksSource.documentRef",
+                ),
+                "Set secretProviders.file.root to the directory containing Session's public JWKS document.",
             ));
         }
         self.signer
@@ -10659,7 +10688,6 @@ outboundTls:
         for governed_key in [
             "service",
             "issuer",
-            "authentication",
             "subjectBinding",
             "rateLimits",
             "signing",
@@ -10689,6 +10717,26 @@ outboundTls:
                 !validator.is_valid(&bundle_contract_instance(&candidate)),
                 "runtime schema accepted governed bundle key {governed_key}"
             );
+        }
+        // The runtime can bind Session's verifier, but only the bundle can
+        // declare access token issuers.
+        let empty = format!("{LOADER_RUNTIME_DOCUMENT}authentication: {{}}\n");
+        let report = runtime_report(&empty);
+        assert_eq!(deciding(&report).code, "config.missing-key");
+        assert_eq!(deciding(&report).path, "/authentication");
+        assert!(deciding(&report).message.contains("callContext"));
+        assert!(!validator.is_valid(&bundle_contract_instance(empty.as_bytes())));
+        for binding in ["authentication:\n", CALL_CONTEXT_BINDING] {
+            let document = format!("{LOADER_RUNTIME_DOCUMENT}{binding}  oidc: {{}}\n");
+            let report = runtime_report(&document);
+            assert!(
+                report
+                    .diagnostics()
+                    .iter()
+                    .any(|d| d.code == "config.unknown-key" && d.path == "/authentication/oidc"),
+                "{report}"
+            );
+            assert!(!validator.is_valid(&bundle_contract_instance(document.as_bytes())));
         }
         // The runtime `audit` block names only the destination. The keyed
         // reference key and its version stay governed in the bundle.
@@ -11343,6 +11391,173 @@ outboundTls:
   systemRoots: true
   trustProfiles: {}
 ";
+
+    const CALL_CONTEXT_BINDING: &str = "authentication:
+  callContext:
+    trustDomain: https://session.example
+    jwksSource:
+      type: static
+      documentRef: secret:file/session-jwks
+";
+
+    const DEFAULT_POSTURE: DeclaredPosture = DeclaredPosture {
+        posture: Posture::Production,
+        source: PostureSource::Default,
+    };
+
+    fn offline_runtime_report(document: &str) -> Report {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(RUNTIME_DOCUMENT_NAME);
+        std::fs::write(&path, document).unwrap();
+        crate::check::check_runtime_file(&path, false, DEFAULT_POSTURE).report()
+    }
+
+    #[test]
+    fn call_context_is_optional_and_needs_no_mounted_document_offline() {
+        let validator = runtime_contract_validator();
+        for binding in ["", CALL_CONTEXT_BINDING] {
+            let document = format!("{LOADER_RUNTIME_DOCUMENT}{binding}");
+            let loaded = RuntimeConfig::inspect_yaml(
+                Path::new(RUNTIME_DOCUMENT_NAME),
+                document.as_bytes(),
+                DEFAULT_POSTURE,
+                false,
+            )
+            .expect("offline inspection needs no mounted document");
+            loaded.config.validate().expect("valid runtime bindings");
+            let serialized = serde_json::to_value(&loaded.config).unwrap();
+            let instance = bundle_contract_instance(document.as_bytes());
+            assert_eq!(
+                serialized.get("authentication"),
+                instance.get("authentication")
+            );
+            assert!(validator.is_valid(&instance));
+        }
+    }
+
+    #[test]
+    fn call_context_rejects_invalid_members_in_the_reader_and_schema() {
+        let validator = runtime_contract_validator();
+        let reject = |binding: &str, member: &str, code: &str| {
+            let document = format!("{LOADER_RUNTIME_DOCUMENT}{binding}");
+            let report = runtime_report(&document);
+            assert_eq!(deciding(&report).code, code, "{member}");
+            assert_eq!(deciding(&report).path, format!("/authentication{member}"));
+            assert!(!report.to_string().to_lowercase().contains("canary"));
+            assert!(
+                !validator.is_valid(&bundle_contract_instance(document.as_bytes())),
+                "{member}"
+            );
+        };
+        reject("authentication: null", "", "config.null-value");
+        reject(
+            "authentication: {callContext: null}",
+            "/callContext",
+            "config.null-value",
+        );
+        reject(
+            "authentication: {callContext: {}}",
+            "/callContext",
+            "config.missing-key",
+        );
+        for (line, member) in [
+            ("    extra: canary", "/callContext/extra"),
+            ("      uri: canary", "/callContext/jwksSource/uri"),
+        ] {
+            reject(
+                &format!("{CALL_CONTEXT_BINDING}{line}"),
+                member,
+                "config.unknown-key",
+            );
+        }
+        for origin in [
+            "https://canary.example/path",
+            "https://canary.example:443",
+            "https://CANARY.example",
+        ] {
+            reject(
+                &CALL_CONTEXT_BINDING.replace("https://session.example", origin),
+                "/callContext/trustDomain",
+                "config.invalid-value",
+            );
+        }
+        reject(
+            &CALL_CONTEXT_BINDING.replace("static", "uri"),
+            "/callContext/jwksSource/type",
+            "config.unknown-variant",
+        );
+        for (reference, code) in [
+            ("secret:env/CANARY", "config.invalid-value"),
+            ("secret:file/../canary", "config.invalid-value"),
+            ("${SESSION_JWKS}", "config.substitution-not-allowed"),
+        ] {
+            reject(
+                &CALL_CONTEXT_BINDING.replace("secret:file/session-jwks", reference),
+                "/callContext/jwksSource/documentRef",
+                code,
+            );
+        }
+    }
+
+    #[test]
+    fn call_context_substitutions_cannot_hide_a_runtime_oidc_override() {
+        let report = offline_runtime_report(&format!(
+            "{LOADER_RUNTIME_DOCUMENT}{CALL_CONTEXT_BINDING}  oidc: ${{ISSUER}}\n"
+        ));
+        assert_eq!(deciding(&report).code, "config.unknown-key", "{report}");
+        assert_eq!(deciding(&report).path, "/authentication/oidc");
+    }
+
+    #[test]
+    fn call_context_defers_origin_and_source_type_but_requires_the_file_provider() {
+        let binding = CALL_CONTEXT_BINDING
+            .replace("https://session.example", "${SESSION_ORIGIN}")
+            .replace("static", "${SOURCE_TYPE}");
+        let document = format!("{LOADER_RUNTIME_DOCUMENT}{binding}");
+        let resolved = RuntimeConfig::parse_yaml_with(
+            document.as_bytes(),
+            DEFAULT_POSTURE,
+            |name| match name {
+                "SESSION_ORIGIN" => Some("https://session.example".to_owned()),
+                "SOURCE_TYPE" => Some("static".to_owned()),
+                _ => None,
+            },
+        )
+        .expect("substituted binding");
+        let literal = format!("{LOADER_RUNTIME_DOCUMENT}{CALL_CONTEXT_BINDING}");
+        assert_eq!(
+            resolved.config,
+            RuntimeConfig::parse_yaml(literal.as_bytes()).unwrap()
+        );
+
+        let environment_only = LOADER_RUNTIME_DOCUMENT
+            .replace(
+                "file: {root: /run/secrets/registry-evidence}",
+                "environment: {}",
+            )
+            .replace("secret:file/signing-key", "secret:env/EVIDENCE_SIGNING_KEY");
+        let validator = runtime_contract_validator();
+        assert!(validator.is_valid(&bundle_contract_instance(environment_only.as_bytes())));
+        let disabled = format!("{environment_only}{CALL_CONTEXT_BINDING}");
+        assert!(!validator.is_valid(&bundle_contract_instance(disabled.as_bytes())));
+        assert!(RuntimeConfig::parse_yaml(disabled.as_bytes()).is_err());
+
+        let check = |base: &str| {
+            let runtime = base.replace("/etc/registry-evidence/bundle", "${PACKAGE_ROOT}");
+            offline_runtime_report(&format!("{runtime}{binding}"))
+        };
+        let enabled = check(LOADER_RUNTIME_DOCUMENT);
+        assert_eq!(enabled.diagnostics().len(), 1, "{enabled}");
+        assert_eq!(deciding(&enabled).code, "evidence.package.not-checked");
+        let disabled = check(&environment_only);
+        let error = deciding(&disabled);
+        assert_eq!(error.code, RUNTIME_SECRET_PROVIDERS_CODE);
+        assert_eq!(
+            error.path,
+            "/authentication/callContext/jwksSource/documentRef"
+        );
+        assert!(error.suggested_action.contains("secretProviders.file"));
+    }
 
     fn runtime_report(text: &str) -> Report {
         match RuntimeConfig::parse_yaml(text.as_bytes()) {

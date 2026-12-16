@@ -48,6 +48,24 @@ test('Render renders and seals bytes, correlates calls, and refreshes bearer cre
   assert.equal(acquired, 3)
 })
 
+for (const [status, title, code] of [
+  [400, 'invalid-argument', 'call-context.invalid'],
+  [403, 'forbidden', 'acting-for.unsupported'],
+] as const) {
+  test('Render inventory preserves the ' + code + ' refusal and trace', async () => {
+    const traceId = 'a'.repeat(32)
+    const problem = { type: 'https://render.registrystack.org/problems/' + title,
+      title, status, detail: 'Request refused.', code, traceId }
+    const client = new Client(new Transport({
+      baseUrl: 'https://render.example', token: () => 'fixture',
+      fetch: async () => Response.json(problem, { status, headers: {
+        'content-type': 'application/problem+json', traceparent: '00-' + traceId + '-' + 'b'.repeat(16) + '-01',
+      } }),
+    }))
+    await assert.rejects(client.call('getV1DocumentTypes'), { kind: 'refused', status, code, traceId })
+  })
+}
+
 test('Render decodes an invalid render request to RegistryError', async () => {
   const problem = { type: 'https://render.registrystack.org/problems/invalid-argument',
     title: 'invalid-argument', status: 400, detail: 'Check the request.',

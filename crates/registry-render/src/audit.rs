@@ -10,7 +10,8 @@
 //! the record as `correlationId`. The log carries no hash chain or signature.
 //!
 //! Events carry no data values and no asset bytes: identifiers, versions,
-//! hashes, outcomes, caller, trace and correlation ids only. A sealed
+//! hashes, outcomes, caller, trace and correlation ids, and verified call
+//! facts without pseudonyms on the request only. A sealed
 //! document's entries add the seal id and, on the response, the hashes of
 //! what was sealed, the certificate and the timestamp token; never a
 //! certificate subject, a signer name or a token.
@@ -20,7 +21,11 @@ use std::sync::Arc;
 
 use serde::Serialize;
 
-use registry_platform_audit::{AuditDestination, AuditEntry, AuditRequest, AuditWriter};
+use registry_platform_audit::{
+    AuditDestination, AuditEntry, AuditRequest, AuditWriter, CallContextAudit,
+    CallContextAuditError,
+};
+use registry_platform_oidc::call_context::VerifiedCallContext;
 
 use crate::problem::{ProblemKind, RenderProblem};
 
@@ -188,6 +193,17 @@ pub fn correlation() -> String {
     uuid::Uuid::new_v4().to_string()
 }
 
+/// Render refuses party calls before projection, leaving only function calls.
+/// With no audit key the shared builders omit all identity references.
+pub(crate) fn call_context(
+    context: &VerifiedCallContext,
+) -> Result<CallContextAudit, CallContextAuditError> {
+    if context.function.is_none() {
+        return Err(CallContextAuditError::InvalidField("function"));
+    }
+    context.to_audit(None)
+}
+
 impl RenderAudit {
     /// Open the configured destination. A file destination takes the
     /// single-writer lock and creates an owner-only parent directory.
@@ -233,8 +249,22 @@ impl RenderAudit {
         correlation: &str,
         event: RenderAuditEvent,
     ) -> Result<AuditRequest, RenderProblem> {
+        self.request_with_context(correlation, event, None).await
+    }
+
+    /// Render uses the shared projection with no audit key. Keep it off
+    /// the event that seal responses and unfinished entries clone.
+    pub(crate) async fn request_with_context(
+        &self,
+        correlation: &str,
+        event: RenderAuditEvent,
+        call_context: Option<&CallContextAudit>,
+    ) -> Result<AuditRequest, RenderProblem> {
         let unfinished = unfinished(event.clone())?;
-        let record = record(event)?;
+        let mut record = record(event)?;
+        if let Some(context) = call_context {
+            record["callContext"] = serde_json::to_value(context).map_err(serialization_error)?;
+        }
         self.writer
             .begin(AUDIT_SCHEMA, correlation, record, unfinished)
             .await
@@ -296,16 +326,149 @@ fn unfinished(event: RenderAuditEvent) -> Result<serde_json::Value, RenderProble
 }
 
 fn record(event: RenderAuditEvent) -> Result<serde_json::Value, RenderProblem> {
-    serde_json::to_value(event)
-        .map_err(|err| RenderProblem::new(ProblemKind::Internal, format!("audit event: {err}")))
+    serde_json::to_value(event).map_err(serialization_error)
+}
+
+fn serialization_error(err: serde_json::Error) -> RenderProblem {
+    RenderProblem::new(ProblemKind::Internal, format!("audit event: {err}"))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use registry_platform_audit::{CallContextPerson, FunctionCallMeta, ServiceCallRoles};
+    use serde_json::json;
+
+    const CALL: FunctionCallMeta<'static> = FunctionCallMeta {
+        call_id: "call-1",
+        function: "print-notice",
+        declaration_digest:
+            "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+    };
 
     fn started() -> RenderAuditEvent {
         RenderAuditEvent::started("notice", 2, "1", "bundle-hash", "caller", None, None)
+    }
+
+    fn audit_sink() -> (RenderAudit, tempfile::NamedTempFile) {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let writer = AuditWriter::from_line_sink_without_posture(Box::new(file.reopen().unwrap()));
+        (RenderAudit::new(writer), file)
+    }
+
+    #[tokio::test]
+    async fn render_entry_without_context_is_byte_identical() {
+        let (audit, file) = audit_sink();
+        let _request = audit.request("render", started()).await.unwrap();
+        let expected = json!({
+            "documentId": "notice",
+            "documentVersion": 2,
+            "projectVersion": "1",
+            "bundleHash": "bundle-hash",
+            "caller": "caller",
+            "rendererVersion": crate::display_version(),
+            "typstPin": crate::TYPST_PIN,
+        });
+        let line = std::fs::read_to_string(file.path()).unwrap();
+        assert!(line.contains(&format!(r#""record":{expected}"#)), "{line}");
+    }
+
+    #[tokio::test]
+    async fn render_request_entry_records_call_context_without_keyed_members() {
+        let (audit, file) = audit_sink();
+        let context = CallContextAudit::person_function(
+            None,
+            CALL,
+            CallContextPerson {
+                sign_in_issuer: "https://issuer.example",
+                subject: "private-person",
+                sign_in: "staff",
+            },
+            None,
+            Some("printer"),
+        )
+        .unwrap();
+        let _request = audit
+            .request_with_context("render", started(), Some(&context))
+            .await
+            .unwrap();
+        let line = std::fs::read_to_string(file.path()).unwrap();
+        let entry: serde_json::Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(entry["schema"], "render.registrystack.org/audit/v1");
+        assert_eq!(entry["phase"], "request");
+        assert_eq!(entry["record"]["caller"], "caller");
+        assert_eq!(
+            entry["record"]["callContext"],
+            json!({
+                "callerKind": "person",
+                "via": "page",
+                "callId": CALL.call_id,
+                "function": CALL.function,
+                "declarationDigest": CALL.declaration_digest,
+                "signIn": "staff",
+                "serviceRole": "printer",
+            })
+        );
+    }
+
+    #[tokio::test]
+    async fn response_and_unfinished_omit_call_context() {
+        let (audit, file) = audit_sink();
+        let event = started().for_seal("ministry", false);
+        let problem = RenderProblem::new(ProblemKind::Internal, "refused");
+        let context = CallContextAudit::machine(
+            None,
+            CALL,
+            "private-client",
+            ServiceCallRoles {
+                caller_role: Some("batch"),
+                service_role: Some("printer"),
+            },
+        )
+        .unwrap();
+        let sealed = RenderAuditEvent {
+            outcome: Some("sealed"),
+            ..event.clone()
+        };
+        let refused = event.clone().refused_after_start(&problem);
+        for (outcome, response) in [
+            ("sealed", Some(sealed)),
+            ("refused", Some(refused)),
+            ("unfinished", None),
+        ] {
+            let _request = audit
+                .request_with_context(outcome, event.clone(), Some(&context))
+                .await
+                .unwrap();
+            if let Some(response) = response {
+                audit.response(outcome, response).await.unwrap();
+            }
+        }
+        audit.wait_for_detached_entries();
+        let lines = std::fs::read_to_string(file.path()).unwrap();
+        let entries: Vec<serde_json::Value> = lines
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        assert_eq!(entries.len(), 6);
+        for pair in entries.chunks_exact(2) {
+            assert_eq!(pair[0]["phase"], "request");
+            assert_eq!(
+                pair[0]["record"]["callContext"],
+                json!({
+                    "callerKind": "service",
+                    "via": "machine",
+                    "callId": CALL.call_id,
+                    "function": CALL.function,
+                    "declarationDigest": CALL.declaration_digest,
+                    "callerRole": "batch",
+                    "serviceRole": "printer",
+                })
+            );
+            assert_eq!(pair[1]["phase"], "response");
+            assert_eq!(pair[1]["record"]["outcome"], pair[0]["correlation"]);
+            assert!(pair[1]["record"].get("callContext").is_none());
+        }
     }
 
     #[test]
@@ -364,5 +527,6 @@ mod tests {
         .unwrap();
         assert_eq!(entry["sealId"], "ministry");
         assert_eq!(entry["problem"], "seal-client-not-allowed");
+        assert!(entry.get("callContext").is_none());
     }
 }

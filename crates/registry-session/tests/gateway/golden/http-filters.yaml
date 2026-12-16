@@ -39,6 +39,8 @@
         allowed_upstream_headers:
           patterns:
             - exact: "authorization"
+            - exact: "txn-token"
+            - exact: "registry-acting-for"
         allowed_client_headers:
           patterns:
             - exact: "content-type"
@@ -54,6 +56,9 @@
         - exact: "sec-fetch-site"
         - exact: "registry-client"
         - exact: "registry-source-profile"
+        - exact: "registry-acting-for"
+        - exact: "registry-acting-for-actor"
+        - exact: "txn-token"
     disallowed_headers:
       patterns:
         - exact: "authorization"

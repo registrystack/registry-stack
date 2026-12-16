@@ -3,6 +3,7 @@
     "headers": {
       "TraceparentHeader": {
         "description": "W3C trace context.",
+        "required": true,
         "schema": {
           "type": "string"
         }
@@ -1739,6 +1740,32 @@
         ],
         "type": "object"
       },
+      "ProblemActingForUnsupported": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/Problem"
+          },
+          {
+            "properties": {
+              "code": {
+                "const": "acting-for.unsupported"
+              },
+              "detail": {
+                "const": "Casework does not support acting for a party. Retry without a represented party."
+              },
+              "status": {
+                "const": 403
+              },
+              "title": {
+                "const": "Acting for a party is unsupported"
+              },
+              "type": {
+                "const": "https://id.registrystack.org/problems/registry-casework/acting-for/unsupported"
+              }
+            }
+          }
+        ]
+      },
       "ProblemAuthenticationRefused": {
         "allOf": [
           {
@@ -1760,6 +1787,32 @@
               },
               "type": {
                 "const": "https://id.registrystack.org/problems/registry-casework/authentication/refused"
+              }
+            }
+          }
+        ]
+      },
+      "ProblemCallContextInvalid": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/Problem"
+          },
+          {
+            "properties": {
+              "code": {
+                "const": "call-context.invalid"
+              },
+              "detail": {
+                "const": "The call context is invalid. Obtain a fresh context for this bearer and audience."
+              },
+              "status": {
+                "const": 400
+              },
+              "title": {
+                "const": "Invalid call context"
+              },
+              "type": {
+                "const": "https://id.registrystack.org/problems/registry-casework/call-context/invalid"
               }
             }
           }
@@ -7086,6 +7139,9 @@
                       "$ref": "#/components/schemas/ProblemAccessProfileAmbiguous"
                     },
                     {
+                      "$ref": "#/components/schemas/ProblemCallContextInvalid"
+                    },
+                    {
                       "$ref": "#/components/schemas/ProblemCursorInvalid"
                     },
                     {
@@ -7104,7 +7160,7 @@
                 }
               }
             },
-            "description": "Problem: access-profile.ambiguous, cursor.invalid, request.invalid, request.limit-out-of-range, source-profile.not-applicable, source-profile.required",
+            "description": "Problem: access-profile.ambiguous, call-context.invalid, cursor.invalid, request.invalid, request.limit-out-of-range, source-profile.not-applicable, source-profile.required",
             "headers": {
               "traceparent": {
                 "$ref": "#/components/headers/TraceparentHeader"
@@ -7144,6 +7200,9 @@
                 "schema": {
                   "oneOf": [
                     {
+                      "$ref": "#/components/schemas/ProblemActingForUnsupported"
+                    },
+                    {
                       "$ref": "#/components/schemas/ProblemOperationNotAuthorized"
                     },
                     {
@@ -7156,7 +7215,7 @@
                 }
               }
             },
-            "description": "Problem: operation.not-authorized, profile.not-authorized, profile.not-human",
+            "description": "Problem: acting-for.unsupported, operation.not-authorized, profile.not-authorized, profile.not-human",
             "headers": {
               "traceparent": {
                 "$ref": "#/components/headers/TraceparentHeader"
@@ -7398,6 +7457,9 @@
                 "schema": {
                   "oneOf": [
                     {
+                      "$ref": "#/components/schemas/ProblemCallContextInvalid"
+                    },
+                    {
                       "$ref": "#/components/schemas/ProblemCursorInvalid"
                     },
                     {
@@ -7416,7 +7478,7 @@
                 }
               }
             },
-            "description": "Problem: cursor.invalid, request.invalid, request.limit-out-of-range, source-profile.not-applicable, source-profile.required",
+            "description": "Problem: call-context.invalid, cursor.invalid, request.invalid, request.limit-out-of-range, source-profile.not-applicable, source-profile.required",
             "headers": {
               "traceparent": {
                 "$ref": "#/components/headers/TraceparentHeader"
@@ -7456,6 +7518,9 @@
                 "schema": {
                   "oneOf": [
                     {
+                      "$ref": "#/components/schemas/ProblemActingForUnsupported"
+                    },
+                    {
                       "$ref": "#/components/schemas/ProblemOperationNotAuthorized"
                     },
                     {
@@ -7468,7 +7533,7 @@
                 }
               }
             },
-            "description": "Problem: operation.not-authorized, profile.not-authorized, profile.not-human",
+            "description": "Problem: acting-for.unsupported, operation.not-authorized, profile.not-authorized, profile.not-human",
             "headers": {
               "traceparent": {
                 "$ref": "#/components/headers/TraceparentHeader"
@@ -7699,6 +7764,9 @@
                 "schema": {
                   "oneOf": [
                     {
+                      "$ref": "#/components/schemas/ProblemCallContextInvalid"
+                    },
+                    {
                       "$ref": "#/components/schemas/ProblemCursorInvalid"
                     },
                     {
@@ -7717,7 +7785,7 @@
                 }
               }
             },
-            "description": "Problem: cursor.invalid, request.invalid, request.limit-out-of-range, source-profile.not-applicable, source-profile.required",
+            "description": "Problem: call-context.invalid, cursor.invalid, request.invalid, request.limit-out-of-range, source-profile.not-applicable, source-profile.required",
             "headers": {
               "traceparent": {
                 "$ref": "#/components/headers/TraceparentHeader"
@@ -7757,6 +7825,9 @@
                 "schema": {
                   "oneOf": [
                     {
+                      "$ref": "#/components/schemas/ProblemActingForUnsupported"
+                    },
+                    {
                       "$ref": "#/components/schemas/ProblemOperationNotAuthorized"
                     },
                     {
@@ -7769,7 +7840,7 @@
                 }
               }
             },
-            "description": "Problem: operation.not-authorized, profile.not-authorized, profile.not-human",
+            "description": "Problem: acting-for.unsupported, operation.not-authorized, profile.not-authorized, profile.not-human",
             "headers": {
               "traceparent": {
                 "$ref": "#/components/headers/TraceparentHeader"
@@ -7980,6 +8051,9 @@
                       "$ref": "#/components/schemas/ProblemAccessProfileAmbiguous"
                     },
                     {
+                      "$ref": "#/components/schemas/ProblemCallContextInvalid"
+                    },
+                    {
                       "$ref": "#/components/schemas/ProblemCursorInvalid"
                     },
                     {
@@ -7998,7 +8072,7 @@
                 }
               }
             },
-            "description": "Problem: access-profile.ambiguous, cursor.invalid, request.invalid, request.limit-out-of-range, source-profile.not-applicable, source-profile.required",
+            "description": "Problem: access-profile.ambiguous, call-context.invalid, cursor.invalid, request.invalid, request.limit-out-of-range, source-profile.not-applicable, source-profile.required",
             "headers": {
               "traceparent": {
                 "$ref": "#/components/headers/TraceparentHeader"
@@ -8038,6 +8112,9 @@
                 "schema": {
                   "oneOf": [
                     {
+                      "$ref": "#/components/schemas/ProblemActingForUnsupported"
+                    },
+                    {
                       "$ref": "#/components/schemas/ProblemOperationNotAuthorized"
                     },
                     {
@@ -8050,7 +8127,7 @@
                 }
               }
             },
-            "description": "Problem: operation.not-authorized, profile.not-authorized, profile.not-human",
+            "description": "Problem: acting-for.unsupported, operation.not-authorized, profile.not-authorized, profile.not-human",
             "headers": {
               "traceparent": {
                 "$ref": "#/components/headers/TraceparentHeader"
@@ -8287,6 +8364,9 @@
                       "$ref": "#/components/schemas/ProblemAccessProfileAmbiguous"
                     },
                     {
+                      "$ref": "#/components/schemas/ProblemCallContextInvalid"
+                    },
+                    {
                       "$ref": "#/components/schemas/ProblemCursorInvalid"
                     },
                     {
@@ -8305,7 +8385,7 @@
                 }
               }
             },
-            "description": "Problem: access-profile.ambiguous, cursor.invalid, request.invalid, request.limit-out-of-range, source-profile.not-applicable, source-profile.required",
+            "description": "Problem: access-profile.ambiguous, call-context.invalid, cursor.invalid, request.invalid, request.limit-out-of-range, source-profile.not-applicable, source-profile.required",
             "headers": {
               "traceparent": {
                 "$ref": "#/components/headers/TraceparentHeader"
@@ -8345,6 +8425,9 @@
                 "schema": {
                   "oneOf": [
                     {
+                      "$ref": "#/components/schemas/ProblemActingForUnsupported"
+                    },
+                    {
                       "$ref": "#/components/schemas/ProblemOperationNotAuthorized"
                     },
                     {
@@ -8357,7 +8440,7 @@
                 }
               }
             },
-            "description": "Problem: operation.not-authorized, profile.not-authorized, profile.not-human",
+            "description": "Problem: acting-for.unsupported, operation.not-authorized, profile.not-authorized, profile.not-human",
             "headers": {
               "traceparent": {
                 "$ref": "#/components/headers/TraceparentHeader"
@@ -8599,6 +8682,9 @@
                       "$ref": "#/components/schemas/ProblemAccessProfileAmbiguous"
                     },
                     {
+                      "$ref": "#/components/schemas/ProblemCallContextInvalid"
+                    },
+                    {
                       "$ref": "#/components/schemas/ProblemRequestInvalid"
                     },
                     {
@@ -8611,7 +8697,7 @@
                 }
               }
             },
-            "description": "Problem: access-profile.ambiguous, request.invalid, source-profile.not-applicable, source-profile.required",
+            "description": "Problem: access-profile.ambiguous, call-context.invalid, request.invalid, source-profile.not-applicable, source-profile.required",
             "headers": {
               "traceparent": {
                 "$ref": "#/components/headers/TraceparentHeader"
@@ -8651,6 +8737,9 @@
                 "schema": {
                   "oneOf": [
                     {
+                      "$ref": "#/components/schemas/ProblemActingForUnsupported"
+                    },
+                    {
                       "$ref": "#/components/schemas/ProblemOperationNotAuthorized"
                     },
                     {
@@ -8669,7 +8758,7 @@
                 }
               }
             },
-            "description": "Problem: operation.not-authorized, profile.not-authorized, profile.not-human, review.distinct-approver-required, review.initiator-excluded",
+            "description": "Problem: acting-for.unsupported, operation.not-authorized, profile.not-authorized, profile.not-human, review.distinct-approver-required, review.initiator-excluded",
             "headers": {
               "traceparent": {
                 "$ref": "#/components/headers/TraceparentHeader"
@@ -8996,6 +9085,9 @@
                       "$ref": "#/components/schemas/ProblemAccessProfileAmbiguous"
                     },
                     {
+                      "$ref": "#/components/schemas/ProblemCallContextInvalid"
+                    },
+                    {
                       "$ref": "#/components/schemas/ProblemRequestInvalid"
                     },
                     {
@@ -9008,7 +9100,7 @@
                 }
               }
             },
-            "description": "Problem: access-profile.ambiguous, request.invalid, source-profile.not-applicable, source-profile.required",
+            "description": "Problem: access-profile.ambiguous, call-context.invalid, request.invalid, source-profile.not-applicable, source-profile.required",
             "headers": {
               "traceparent": {
                 "$ref": "#/components/headers/TraceparentHeader"
@@ -9048,6 +9140,9 @@
                 "schema": {
                   "oneOf": [
                     {
+                      "$ref": "#/components/schemas/ProblemActingForUnsupported"
+                    },
+                    {
                       "$ref": "#/components/schemas/ProblemOperationNotAuthorized"
                     },
                     {
@@ -9066,7 +9161,7 @@
                 }
               }
             },
-            "description": "Problem: operation.not-authorized, profile.not-authorized, profile.not-human, review.distinct-approver-required, review.initiator-excluded",
+            "description": "Problem: acting-for.unsupported, operation.not-authorized, profile.not-authorized, profile.not-human, review.distinct-approver-required, review.initiator-excluded",
             "headers": {
               "traceparent": {
                 "$ref": "#/components/headers/TraceparentHeader"
@@ -9395,6 +9490,9 @@
                       "$ref": "#/components/schemas/ProblemAccessProfileAmbiguous"
                     },
                     {
+                      "$ref": "#/components/schemas/ProblemCallContextInvalid"
+                    },
+                    {
                       "$ref": "#/components/schemas/ProblemRequestInvalid"
                     },
                     {
@@ -9407,7 +9505,7 @@
                 }
               }
             },
-            "description": "Problem: access-profile.ambiguous, request.invalid, source-profile.not-applicable, source-profile.required",
+            "description": "Problem: access-profile.ambiguous, call-context.invalid, request.invalid, source-profile.not-applicable, source-profile.required",
             "headers": {
               "traceparent": {
                 "$ref": "#/components/headers/TraceparentHeader"
@@ -9447,6 +9545,9 @@
                 "schema": {
                   "oneOf": [
                     {
+                      "$ref": "#/components/schemas/ProblemActingForUnsupported"
+                    },
+                    {
                       "$ref": "#/components/schemas/ProblemOperationNotAuthorized"
                     },
                     {
@@ -9465,7 +9566,7 @@
                 }
               }
             },
-            "description": "Problem: operation.not-authorized, profile.not-authorized, profile.not-human, review.distinct-approver-required, review.initiator-excluded",
+            "description": "Problem: acting-for.unsupported, operation.not-authorized, profile.not-authorized, profile.not-human, review.distinct-approver-required, review.initiator-excluded",
             "headers": {
               "traceparent": {
                 "$ref": "#/components/headers/TraceparentHeader"
@@ -9799,6 +9900,9 @@
                       "$ref": "#/components/schemas/ProblemAccessProfileAmbiguous"
                     },
                     {
+                      "$ref": "#/components/schemas/ProblemCallContextInvalid"
+                    },
+                    {
                       "$ref": "#/components/schemas/ProblemRequestInvalid"
                     },
                     {
@@ -9811,7 +9915,7 @@
                 }
               }
             },
-            "description": "Problem: access-profile.ambiguous, request.invalid, source-profile.not-applicable, source-profile.required",
+            "description": "Problem: access-profile.ambiguous, call-context.invalid, request.invalid, source-profile.not-applicable, source-profile.required",
             "headers": {
               "traceparent": {
                 "$ref": "#/components/headers/TraceparentHeader"
@@ -9851,6 +9955,9 @@
                 "schema": {
                   "oneOf": [
                     {
+                      "$ref": "#/components/schemas/ProblemActingForUnsupported"
+                    },
+                    {
                       "$ref": "#/components/schemas/ProblemOperationNotAuthorized"
                     },
                     {
@@ -9869,7 +9976,7 @@
                 }
               }
             },
-            "description": "Problem: operation.not-authorized, profile.not-authorized, profile.not-human, review.distinct-approver-required, review.initiator-excluded",
+            "description": "Problem: acting-for.unsupported, operation.not-authorized, profile.not-authorized, profile.not-human, review.distinct-approver-required, review.initiator-excluded",
             "headers": {
               "traceparent": {
                 "$ref": "#/components/headers/TraceparentHeader"
@@ -10205,6 +10312,9 @@
                       "$ref": "#/components/schemas/ProblemAccessProfileAmbiguous"
                     },
                     {
+                      "$ref": "#/components/schemas/ProblemCallContextInvalid"
+                    },
+                    {
                       "$ref": "#/components/schemas/ProblemRequestInvalid"
                     },
                     {
@@ -10217,7 +10327,7 @@
                 }
               }
             },
-            "description": "Problem: access-profile.ambiguous, request.invalid, source-profile.not-applicable, source-profile.required",
+            "description": "Problem: access-profile.ambiguous, call-context.invalid, request.invalid, source-profile.not-applicable, source-profile.required",
             "headers": {
               "traceparent": {
                 "$ref": "#/components/headers/TraceparentHeader"
@@ -10257,6 +10367,9 @@
                 "schema": {
                   "oneOf": [
                     {
+                      "$ref": "#/components/schemas/ProblemActingForUnsupported"
+                    },
+                    {
                       "$ref": "#/components/schemas/ProblemOperationNotAuthorized"
                     },
                     {
@@ -10275,7 +10388,7 @@
                 }
               }
             },
-            "description": "Problem: operation.not-authorized, profile.not-authorized, profile.not-human, review.distinct-approver-required, review.initiator-excluded",
+            "description": "Problem: acting-for.unsupported, operation.not-authorized, profile.not-authorized, profile.not-human, review.distinct-approver-required, review.initiator-excluded",
             "headers": {
               "traceparent": {
                 "$ref": "#/components/headers/TraceparentHeader"
@@ -10611,6 +10724,9 @@
                       "$ref": "#/components/schemas/ProblemAccessProfileAmbiguous"
                     },
                     {
+                      "$ref": "#/components/schemas/ProblemCallContextInvalid"
+                    },
+                    {
                       "$ref": "#/components/schemas/ProblemRequestInvalid"
                     },
                     {
@@ -10623,7 +10739,7 @@
                 }
               }
             },
-            "description": "Problem: access-profile.ambiguous, request.invalid, source-profile.not-applicable, source-profile.required",
+            "description": "Problem: access-profile.ambiguous, call-context.invalid, request.invalid, source-profile.not-applicable, source-profile.required",
             "headers": {
               "traceparent": {
                 "$ref": "#/components/headers/TraceparentHeader"
@@ -10663,6 +10779,9 @@
                 "schema": {
                   "oneOf": [
                     {
+                      "$ref": "#/components/schemas/ProblemActingForUnsupported"
+                    },
+                    {
                       "$ref": "#/components/schemas/ProblemOperationNotAuthorized"
                     },
                     {
@@ -10681,7 +10800,7 @@
                 }
               }
             },
-            "description": "Problem: operation.not-authorized, profile.not-authorized, profile.not-human, review.distinct-approver-required, review.initiator-excluded",
+            "description": "Problem: acting-for.unsupported, operation.not-authorized, profile.not-authorized, profile.not-human, review.distinct-approver-required, review.initiator-excluded",
             "headers": {
               "traceparent": {
                 "$ref": "#/components/headers/TraceparentHeader"
@@ -11017,6 +11136,9 @@
                       "$ref": "#/components/schemas/ProblemAccessProfileAmbiguous"
                     },
                     {
+                      "$ref": "#/components/schemas/ProblemCallContextInvalid"
+                    },
+                    {
                       "$ref": "#/components/schemas/ProblemRequestInvalid"
                     },
                     {
@@ -11029,7 +11151,7 @@
                 }
               }
             },
-            "description": "Problem: access-profile.ambiguous, request.invalid, source-profile.not-applicable, source-profile.required",
+            "description": "Problem: access-profile.ambiguous, call-context.invalid, request.invalid, source-profile.not-applicable, source-profile.required",
             "headers": {
               "traceparent": {
                 "$ref": "#/components/headers/TraceparentHeader"
@@ -11069,6 +11191,9 @@
                 "schema": {
                   "oneOf": [
                     {
+                      "$ref": "#/components/schemas/ProblemActingForUnsupported"
+                    },
+                    {
                       "$ref": "#/components/schemas/ProblemOperationNotAuthorized"
                     },
                     {
@@ -11087,7 +11212,7 @@
                 }
               }
             },
-            "description": "Problem: operation.not-authorized, profile.not-authorized, profile.not-human, review.distinct-approver-required, review.initiator-excluded",
+            "description": "Problem: acting-for.unsupported, operation.not-authorized, profile.not-authorized, profile.not-human, review.distinct-approver-required, review.initiator-excluded",
             "headers": {
               "traceparent": {
                 "$ref": "#/components/headers/TraceparentHeader"
@@ -11423,6 +11548,9 @@
                       "$ref": "#/components/schemas/ProblemAccessProfileAmbiguous"
                     },
                     {
+                      "$ref": "#/components/schemas/ProblemCallContextInvalid"
+                    },
+                    {
                       "$ref": "#/components/schemas/ProblemRequestInvalid"
                     },
                     {
@@ -11435,7 +11563,7 @@
                 }
               }
             },
-            "description": "Problem: access-profile.ambiguous, request.invalid, source-profile.not-applicable, source-profile.required",
+            "description": "Problem: access-profile.ambiguous, call-context.invalid, request.invalid, source-profile.not-applicable, source-profile.required",
             "headers": {
               "traceparent": {
                 "$ref": "#/components/headers/TraceparentHeader"
@@ -11475,6 +11603,9 @@
                 "schema": {
                   "oneOf": [
                     {
+                      "$ref": "#/components/schemas/ProblemActingForUnsupported"
+                    },
+                    {
                       "$ref": "#/components/schemas/ProblemOperationNotAuthorized"
                     },
                     {
@@ -11493,7 +11624,7 @@
                 }
               }
             },
-            "description": "Problem: operation.not-authorized, profile.not-authorized, profile.not-human, review.distinct-approver-required, review.initiator-excluded",
+            "description": "Problem: acting-for.unsupported, operation.not-authorized, profile.not-authorized, profile.not-human, review.distinct-approver-required, review.initiator-excluded",
             "headers": {
               "traceparent": {
                 "$ref": "#/components/headers/TraceparentHeader"
@@ -11817,6 +11948,9 @@
                       "$ref": "#/components/schemas/ProblemAccessProfileAmbiguous"
                     },
                     {
+                      "$ref": "#/components/schemas/ProblemCallContextInvalid"
+                    },
+                    {
                       "$ref": "#/components/schemas/ProblemRequestInvalid"
                     },
                     {
@@ -11829,7 +11963,7 @@
                 }
               }
             },
-            "description": "Problem: access-profile.ambiguous, request.invalid, source-profile.not-applicable, source-profile.required",
+            "description": "Problem: access-profile.ambiguous, call-context.invalid, request.invalid, source-profile.not-applicable, source-profile.required",
             "headers": {
               "traceparent": {
                 "$ref": "#/components/headers/TraceparentHeader"
@@ -11869,6 +12003,9 @@
                 "schema": {
                   "oneOf": [
                     {
+                      "$ref": "#/components/schemas/ProblemActingForUnsupported"
+                    },
+                    {
                       "$ref": "#/components/schemas/ProblemOperationNotAuthorized"
                     },
                     {
@@ -11887,7 +12024,7 @@
                 }
               }
             },
-            "description": "Problem: operation.not-authorized, profile.not-authorized, profile.not-human, review.distinct-approver-required, review.initiator-excluded",
+            "description": "Problem: acting-for.unsupported, operation.not-authorized, profile.not-authorized, profile.not-human, review.distinct-approver-required, review.initiator-excluded",
             "headers": {
               "traceparent": {
                 "$ref": "#/components/headers/TraceparentHeader"
@@ -12211,6 +12348,9 @@
                       "$ref": "#/components/schemas/ProblemAccessProfileAmbiguous"
                     },
                     {
+                      "$ref": "#/components/schemas/ProblemCallContextInvalid"
+                    },
+                    {
                       "$ref": "#/components/schemas/ProblemCursorInvalid"
                     },
                     {
@@ -12229,7 +12369,7 @@
                 }
               }
             },
-            "description": "Problem: access-profile.ambiguous, cursor.invalid, request.invalid, request.limit-out-of-range, source-profile.not-applicable, source-profile.required",
+            "description": "Problem: access-profile.ambiguous, call-context.invalid, cursor.invalid, request.invalid, request.limit-out-of-range, source-profile.not-applicable, source-profile.required",
             "headers": {
               "traceparent": {
                 "$ref": "#/components/headers/TraceparentHeader"
@@ -12269,6 +12409,9 @@
                 "schema": {
                   "oneOf": [
                     {
+                      "$ref": "#/components/schemas/ProblemActingForUnsupported"
+                    },
+                    {
                       "$ref": "#/components/schemas/ProblemOperationNotAuthorized"
                     },
                     {
@@ -12281,7 +12424,7 @@
                 }
               }
             },
-            "description": "Problem: operation.not-authorized, profile.not-authorized, profile.not-human",
+            "description": "Problem: acting-for.unsupported, operation.not-authorized, profile.not-authorized, profile.not-human",
             "headers": {
               "traceparent": {
                 "$ref": "#/components/headers/TraceparentHeader"
@@ -12563,6 +12706,9 @@
                       "$ref": "#/components/schemas/ProblemAccessProfileAmbiguous"
                     },
                     {
+                      "$ref": "#/components/schemas/ProblemCallContextInvalid"
+                    },
+                    {
                       "$ref": "#/components/schemas/ProblemCursorInvalid"
                     },
                     {
@@ -12581,7 +12727,7 @@
                 }
               }
             },
-            "description": "Problem: access-profile.ambiguous, cursor.invalid, request.invalid, request.limit-out-of-range, source-profile.not-applicable, source-profile.required",
+            "description": "Problem: access-profile.ambiguous, call-context.invalid, cursor.invalid, request.invalid, request.limit-out-of-range, source-profile.not-applicable, source-profile.required",
             "headers": {
               "traceparent": {
                 "$ref": "#/components/headers/TraceparentHeader"
@@ -12621,6 +12767,9 @@
                 "schema": {
                   "oneOf": [
                     {
+                      "$ref": "#/components/schemas/ProblemActingForUnsupported"
+                    },
+                    {
                       "$ref": "#/components/schemas/ProblemOperationNotAuthorized"
                     },
                     {
@@ -12633,7 +12782,7 @@
                 }
               }
             },
-            "description": "Problem: operation.not-authorized, profile.not-authorized, profile.not-human",
+            "description": "Problem: acting-for.unsupported, operation.not-authorized, profile.not-authorized, profile.not-human",
             "headers": {
               "traceparent": {
                 "$ref": "#/components/headers/TraceparentHeader"
@@ -12890,6 +13039,9 @@
                       "$ref": "#/components/schemas/ProblemAccessProfileAmbiguous"
                     },
                     {
+                      "$ref": "#/components/schemas/ProblemCallContextInvalid"
+                    },
+                    {
                       "$ref": "#/components/schemas/ProblemRequestInvalid"
                     },
                     {
@@ -12902,7 +13054,7 @@
                 }
               }
             },
-            "description": "Problem: access-profile.ambiguous, request.invalid, source-profile.not-applicable, source-profile.required",
+            "description": "Problem: access-profile.ambiguous, call-context.invalid, request.invalid, source-profile.not-applicable, source-profile.required",
             "headers": {
               "traceparent": {
                 "$ref": "#/components/headers/TraceparentHeader"
@@ -12942,6 +13094,9 @@
                 "schema": {
                   "oneOf": [
                     {
+                      "$ref": "#/components/schemas/ProblemActingForUnsupported"
+                    },
+                    {
                       "$ref": "#/components/schemas/ProblemOperationNotAuthorized"
                     },
                     {
@@ -12960,7 +13115,7 @@
                 }
               }
             },
-            "description": "Problem: operation.not-authorized, profile.not-authorized, profile.not-human, review.distinct-approver-required, review.initiator-excluded",
+            "description": "Problem: acting-for.unsupported, operation.not-authorized, profile.not-authorized, profile.not-human, review.distinct-approver-required, review.initiator-excluded",
             "headers": {
               "traceparent": {
                 "$ref": "#/components/headers/TraceparentHeader"
@@ -13271,6 +13426,9 @@
                       "$ref": "#/components/schemas/ProblemAccessProfileAmbiguous"
                     },
                     {
+                      "$ref": "#/components/schemas/ProblemCallContextInvalid"
+                    },
+                    {
                       "$ref": "#/components/schemas/ProblemCursorInvalid"
                     },
                     {
@@ -13289,7 +13447,7 @@
                 }
               }
             },
-            "description": "Problem: access-profile.ambiguous, cursor.invalid, request.invalid, request.limit-out-of-range, source-profile.not-applicable, source-profile.required",
+            "description": "Problem: access-profile.ambiguous, call-context.invalid, cursor.invalid, request.invalid, request.limit-out-of-range, source-profile.not-applicable, source-profile.required",
             "headers": {
               "traceparent": {
                 "$ref": "#/components/headers/TraceparentHeader"
@@ -13329,6 +13487,9 @@
                 "schema": {
                   "oneOf": [
                     {
+                      "$ref": "#/components/schemas/ProblemActingForUnsupported"
+                    },
+                    {
                       "$ref": "#/components/schemas/ProblemOperationNotAuthorized"
                     },
                     {
@@ -13341,7 +13502,7 @@
                 }
               }
             },
-            "description": "Problem: operation.not-authorized, profile.not-authorized, profile.not-human",
+            "description": "Problem: acting-for.unsupported, operation.not-authorized, profile.not-authorized, profile.not-human",
             "headers": {
               "traceparent": {
                 "$ref": "#/components/headers/TraceparentHeader"
@@ -13573,6 +13734,9 @@
                       "$ref": "#/components/schemas/ProblemAccessProfileAmbiguous"
                     },
                     {
+                      "$ref": "#/components/schemas/ProblemCallContextInvalid"
+                    },
+                    {
                       "$ref": "#/components/schemas/ProblemCursorInvalid"
                     },
                     {
@@ -13591,7 +13755,7 @@
                 }
               }
             },
-            "description": "Problem: access-profile.ambiguous, cursor.invalid, request.invalid, request.limit-out-of-range, source-profile.not-applicable, source-profile.required",
+            "description": "Problem: access-profile.ambiguous, call-context.invalid, cursor.invalid, request.invalid, request.limit-out-of-range, source-profile.not-applicable, source-profile.required",
             "headers": {
               "traceparent": {
                 "$ref": "#/components/headers/TraceparentHeader"
@@ -13631,6 +13795,9 @@
                 "schema": {
                   "oneOf": [
                     {
+                      "$ref": "#/components/schemas/ProblemActingForUnsupported"
+                    },
+                    {
                       "$ref": "#/components/schemas/ProblemOperationNotAuthorized"
                     },
                     {
@@ -13643,7 +13810,7 @@
                 }
               }
             },
-            "description": "Problem: operation.not-authorized, profile.not-authorized, profile.not-human",
+            "description": "Problem: acting-for.unsupported, operation.not-authorized, profile.not-authorized, profile.not-human",
             "headers": {
               "traceparent": {
                 "$ref": "#/components/headers/TraceparentHeader"
@@ -13854,6 +14021,9 @@
                       "$ref": "#/components/schemas/ProblemAccessProfileAmbiguous"
                     },
                     {
+                      "$ref": "#/components/schemas/ProblemCallContextInvalid"
+                    },
+                    {
                       "$ref": "#/components/schemas/ProblemCursorInvalid"
                     },
                     {
@@ -13872,7 +14042,7 @@
                 }
               }
             },
-            "description": "Problem: access-profile.ambiguous, cursor.invalid, request.invalid, request.limit-out-of-range, source-profile.not-applicable, source-profile.required",
+            "description": "Problem: access-profile.ambiguous, call-context.invalid, cursor.invalid, request.invalid, request.limit-out-of-range, source-profile.not-applicable, source-profile.required",
             "headers": {
               "traceparent": {
                 "$ref": "#/components/headers/TraceparentHeader"
@@ -13912,6 +14082,9 @@
                 "schema": {
                   "oneOf": [
                     {
+                      "$ref": "#/components/schemas/ProblemActingForUnsupported"
+                    },
+                    {
                       "$ref": "#/components/schemas/ProblemOperationNotAuthorized"
                     },
                     {
@@ -13924,7 +14097,7 @@
                 }
               }
             },
-            "description": "Problem: operation.not-authorized, profile.not-authorized, profile.not-human",
+            "description": "Problem: acting-for.unsupported, operation.not-authorized, profile.not-authorized, profile.not-human",
             "headers": {
               "traceparent": {
                 "$ref": "#/components/headers/TraceparentHeader"
@@ -14148,6 +14321,9 @@
                       "$ref": "#/components/schemas/ProblemAccessProfileAmbiguous"
                     },
                     {
+                      "$ref": "#/components/schemas/ProblemCallContextInvalid"
+                    },
+                    {
                       "$ref": "#/components/schemas/ProblemCursorInvalid"
                     },
                     {
@@ -14166,7 +14342,7 @@
                 }
               }
             },
-            "description": "Problem: access-profile.ambiguous, cursor.invalid, request.invalid, request.limit-out-of-range, source-profile.not-applicable, source-profile.required",
+            "description": "Problem: access-profile.ambiguous, call-context.invalid, cursor.invalid, request.invalid, request.limit-out-of-range, source-profile.not-applicable, source-profile.required",
             "headers": {
               "traceparent": {
                 "$ref": "#/components/headers/TraceparentHeader"
@@ -14206,6 +14382,9 @@
                 "schema": {
                   "oneOf": [
                     {
+                      "$ref": "#/components/schemas/ProblemActingForUnsupported"
+                    },
+                    {
                       "$ref": "#/components/schemas/ProblemOperationNotAuthorized"
                     },
                     {
@@ -14218,7 +14397,7 @@
                 }
               }
             },
-            "description": "Problem: operation.not-authorized, profile.not-authorized, profile.not-human",
+            "description": "Problem: acting-for.unsupported, operation.not-authorized, profile.not-authorized, profile.not-human",
             "headers": {
               "traceparent": {
                 "$ref": "#/components/headers/TraceparentHeader"
@@ -14485,6 +14664,9 @@
                       "$ref": "#/components/schemas/ProblemAccessProfileAmbiguous"
                     },
                     {
+                      "$ref": "#/components/schemas/ProblemCallContextInvalid"
+                    },
+                    {
                       "$ref": "#/components/schemas/ProblemRequestInvalid"
                     },
                     {
@@ -14497,7 +14679,7 @@
                 }
               }
             },
-            "description": "Problem: access-profile.ambiguous, request.invalid, source-profile.not-applicable, source-profile.required",
+            "description": "Problem: access-profile.ambiguous, call-context.invalid, request.invalid, source-profile.not-applicable, source-profile.required",
             "headers": {
               "Registry-Review-Validation-Path": {
                 "description": "Bounded value-free JSON path; present together with the validation reason.",
@@ -14550,6 +14732,9 @@
                 "schema": {
                   "oneOf": [
                     {
+                      "$ref": "#/components/schemas/ProblemActingForUnsupported"
+                    },
+                    {
                       "$ref": "#/components/schemas/ProblemOperationNotAuthorized"
                     },
                     {
@@ -14568,7 +14753,7 @@
                 }
               }
             },
-            "description": "Problem: operation.not-authorized, profile.not-authorized, profile.not-human, review.distinct-approver-required, review.initiator-excluded",
+            "description": "Problem: acting-for.unsupported, operation.not-authorized, profile.not-authorized, profile.not-human, review.distinct-approver-required, review.initiator-excluded",
             "headers": {
               "traceparent": {
                 "$ref": "#/components/headers/TraceparentHeader"
@@ -14895,6 +15080,9 @@
                       "$ref": "#/components/schemas/ProblemAccessProfileAmbiguous"
                     },
                     {
+                      "$ref": "#/components/schemas/ProblemCallContextInvalid"
+                    },
+                    {
                       "$ref": "#/components/schemas/ProblemCursorInvalid"
                     },
                     {
@@ -14913,7 +15101,7 @@
                 }
               }
             },
-            "description": "Problem: access-profile.ambiguous, cursor.invalid, request.invalid, request.limit-out-of-range, source-profile.not-applicable, source-profile.required",
+            "description": "Problem: access-profile.ambiguous, call-context.invalid, cursor.invalid, request.invalid, request.limit-out-of-range, source-profile.not-applicable, source-profile.required",
             "headers": {
               "traceparent": {
                 "$ref": "#/components/headers/TraceparentHeader"
@@ -14953,6 +15141,9 @@
                 "schema": {
                   "oneOf": [
                     {
+                      "$ref": "#/components/schemas/ProblemActingForUnsupported"
+                    },
+                    {
                       "$ref": "#/components/schemas/ProblemOperationNotAuthorized"
                     },
                     {
@@ -14965,7 +15156,7 @@
                 }
               }
             },
-            "description": "Problem: operation.not-authorized, profile.not-authorized, profile.not-human",
+            "description": "Problem: acting-for.unsupported, operation.not-authorized, profile.not-authorized, profile.not-human",
             "headers": {
               "traceparent": {
                 "$ref": "#/components/headers/TraceparentHeader"
@@ -15196,6 +15387,9 @@
                       "$ref": "#/components/schemas/ProblemAccessProfileAmbiguous"
                     },
                     {
+                      "$ref": "#/components/schemas/ProblemCallContextInvalid"
+                    },
+                    {
                       "$ref": "#/components/schemas/ProblemCursorInvalid"
                     },
                     {
@@ -15214,7 +15408,7 @@
                 }
               }
             },
-            "description": "Problem: access-profile.ambiguous, cursor.invalid, request.invalid, request.limit-out-of-range, source-profile.not-applicable, source-profile.required",
+            "description": "Problem: access-profile.ambiguous, call-context.invalid, cursor.invalid, request.invalid, request.limit-out-of-range, source-profile.not-applicable, source-profile.required",
             "headers": {
               "traceparent": {
                 "$ref": "#/components/headers/TraceparentHeader"
@@ -15254,6 +15448,9 @@
                 "schema": {
                   "oneOf": [
                     {
+                      "$ref": "#/components/schemas/ProblemActingForUnsupported"
+                    },
+                    {
                       "$ref": "#/components/schemas/ProblemOperationNotAuthorized"
                     },
                     {
@@ -15266,7 +15463,7 @@
                 }
               }
             },
-            "description": "Problem: operation.not-authorized, profile.not-authorized, profile.not-human",
+            "description": "Problem: acting-for.unsupported, operation.not-authorized, profile.not-authorized, profile.not-human",
             "headers": {
               "traceparent": {
                 "$ref": "#/components/headers/TraceparentHeader"
@@ -15521,13 +15718,16 @@
                       "$ref": "#/components/schemas/ProblemAccessProfileAmbiguous"
                     },
                     {
+                      "$ref": "#/components/schemas/ProblemCallContextInvalid"
+                    },
+                    {
                       "$ref": "#/components/schemas/ProblemRequestInvalid"
                     }
                   ]
                 }
               }
             },
-            "description": "Problem: access-profile.ambiguous, request.invalid",
+            "description": "Problem: access-profile.ambiguous, call-context.invalid, request.invalid",
             "headers": {
               "traceparent": {
                 "$ref": "#/components/headers/TraceparentHeader"
@@ -15560,6 +15760,9 @@
                 "schema": {
                   "oneOf": [
                     {
+                      "$ref": "#/components/schemas/ProblemActingForUnsupported"
+                    },
+                    {
                       "$ref": "#/components/schemas/ProblemOperationNotAuthorized"
                     },
                     {
@@ -15569,7 +15772,7 @@
                 }
               }
             },
-            "description": "Problem: operation.not-authorized, profile.not-authorized",
+            "description": "Problem: acting-for.unsupported, operation.not-authorized, profile.not-authorized",
             "headers": {
               "traceparent": {
                 "$ref": "#/components/headers/TraceparentHeader"
@@ -15817,6 +16020,9 @@
                       "$ref": "#/components/schemas/ProblemAccessProfileAmbiguous"
                     },
                     {
+                      "$ref": "#/components/schemas/ProblemCallContextInvalid"
+                    },
+                    {
                       "$ref": "#/components/schemas/ProblemRequestInvalid"
                     },
                     {
@@ -15829,7 +16035,7 @@
                 }
               }
             },
-            "description": "Problem: access-profile.ambiguous, request.invalid, source-profile.not-applicable, source-profile.required",
+            "description": "Problem: access-profile.ambiguous, call-context.invalid, request.invalid, source-profile.not-applicable, source-profile.required",
             "headers": {
               "traceparent": {
                 "$ref": "#/components/headers/TraceparentHeader"
@@ -15869,6 +16075,9 @@
                 "schema": {
                   "oneOf": [
                     {
+                      "$ref": "#/components/schemas/ProblemActingForUnsupported"
+                    },
+                    {
                       "$ref": "#/components/schemas/ProblemOperationNotAuthorized"
                     },
                     {
@@ -15887,7 +16096,7 @@
                 }
               }
             },
-            "description": "Problem: operation.not-authorized, profile.not-authorized, profile.not-human, review.distinct-approver-required, review.initiator-excluded",
+            "description": "Problem: acting-for.unsupported, operation.not-authorized, profile.not-authorized, profile.not-human, review.distinct-approver-required, review.initiator-excluded",
             "headers": {
               "traceparent": {
                 "$ref": "#/components/headers/TraceparentHeader"
@@ -16223,6 +16432,9 @@
                       "$ref": "#/components/schemas/ProblemAccessProfileAmbiguous"
                     },
                     {
+                      "$ref": "#/components/schemas/ProblemCallContextInvalid"
+                    },
+                    {
                       "$ref": "#/components/schemas/ProblemCursorInvalid"
                     },
                     {
@@ -16241,7 +16453,7 @@
                 }
               }
             },
-            "description": "Problem: access-profile.ambiguous, cursor.invalid, request.invalid, request.limit-out-of-range, source-profile.not-applicable, source-profile.required",
+            "description": "Problem: access-profile.ambiguous, call-context.invalid, cursor.invalid, request.invalid, request.limit-out-of-range, source-profile.not-applicable, source-profile.required",
             "headers": {
               "traceparent": {
                 "$ref": "#/components/headers/TraceparentHeader"
@@ -16281,6 +16493,9 @@
                 "schema": {
                   "oneOf": [
                     {
+                      "$ref": "#/components/schemas/ProblemActingForUnsupported"
+                    },
+                    {
                       "$ref": "#/components/schemas/ProblemOperationNotAuthorized"
                     },
                     {
@@ -16293,7 +16508,7 @@
                 }
               }
             },
-            "description": "Problem: operation.not-authorized, profile.not-authorized, profile.not-human",
+            "description": "Problem: acting-for.unsupported, operation.not-authorized, profile.not-authorized, profile.not-human",
             "headers": {
               "traceparent": {
                 "$ref": "#/components/headers/TraceparentHeader"
@@ -16560,6 +16775,9 @@
                       "$ref": "#/components/schemas/ProblemAccessProfileAmbiguous"
                     },
                     {
+                      "$ref": "#/components/schemas/ProblemCallContextInvalid"
+                    },
+                    {
                       "$ref": "#/components/schemas/ProblemCursorInvalid"
                     },
                     {
@@ -16578,7 +16796,7 @@
                 }
               }
             },
-            "description": "Problem: access-profile.ambiguous, cursor.invalid, request.invalid, request.limit-out-of-range, source-profile.not-applicable, source-profile.required",
+            "description": "Problem: access-profile.ambiguous, call-context.invalid, cursor.invalid, request.invalid, request.limit-out-of-range, source-profile.not-applicable, source-profile.required",
             "headers": {
               "traceparent": {
                 "$ref": "#/components/headers/TraceparentHeader"
@@ -16618,6 +16836,9 @@
                 "schema": {
                   "oneOf": [
                     {
+                      "$ref": "#/components/schemas/ProblemActingForUnsupported"
+                    },
+                    {
                       "$ref": "#/components/schemas/ProblemOperationNotAuthorized"
                     },
                     {
@@ -16630,7 +16851,7 @@
                 }
               }
             },
-            "description": "Problem: operation.not-authorized, profile.not-authorized, profile.not-human",
+            "description": "Problem: acting-for.unsupported, operation.not-authorized, profile.not-authorized, profile.not-human",
             "headers": {
               "traceparent": {
                 "$ref": "#/components/headers/TraceparentHeader"
@@ -16899,6 +17120,9 @@
                       "$ref": "#/components/schemas/ProblemAccessProfileAmbiguous"
                     },
                     {
+                      "$ref": "#/components/schemas/ProblemCallContextInvalid"
+                    },
+                    {
                       "$ref": "#/components/schemas/ProblemRequestInvalid"
                     },
                     {
@@ -16911,7 +17135,7 @@
                 }
               }
             },
-            "description": "Problem: access-profile.ambiguous, request.invalid, source-profile.not-applicable, source-profile.required",
+            "description": "Problem: access-profile.ambiguous, call-context.invalid, request.invalid, source-profile.not-applicable, source-profile.required",
             "headers": {
               "traceparent": {
                 "$ref": "#/components/headers/TraceparentHeader"
@@ -16951,6 +17175,9 @@
                 "schema": {
                   "oneOf": [
                     {
+                      "$ref": "#/components/schemas/ProblemActingForUnsupported"
+                    },
+                    {
                       "$ref": "#/components/schemas/ProblemOperationNotAuthorized"
                     },
                     {
@@ -16969,7 +17196,7 @@
                 }
               }
             },
-            "description": "Problem: operation.not-authorized, profile.not-authorized, profile.not-human, review.distinct-approver-required, review.initiator-excluded",
+            "description": "Problem: acting-for.unsupported, operation.not-authorized, profile.not-authorized, profile.not-human, review.distinct-approver-required, review.initiator-excluded",
             "headers": {
               "traceparent": {
                 "$ref": "#/components/headers/TraceparentHeader"
@@ -17288,6 +17515,9 @@
                       "$ref": "#/components/schemas/ProblemAccessProfileAmbiguous"
                     },
                     {
+                      "$ref": "#/components/schemas/ProblemCallContextInvalid"
+                    },
+                    {
                       "$ref": "#/components/schemas/ProblemCursorInvalid"
                     },
                     {
@@ -17306,7 +17536,7 @@
                 }
               }
             },
-            "description": "Problem: access-profile.ambiguous, cursor.invalid, request.invalid, request.limit-out-of-range, source-profile.not-applicable, source-profile.required",
+            "description": "Problem: access-profile.ambiguous, call-context.invalid, cursor.invalid, request.invalid, request.limit-out-of-range, source-profile.not-applicable, source-profile.required",
             "headers": {
               "traceparent": {
                 "$ref": "#/components/headers/TraceparentHeader"
@@ -17346,6 +17576,9 @@
                 "schema": {
                   "oneOf": [
                     {
+                      "$ref": "#/components/schemas/ProblemActingForUnsupported"
+                    },
+                    {
                       "$ref": "#/components/schemas/ProblemOperationNotAuthorized"
                     },
                     {
@@ -17358,7 +17591,7 @@
                 }
               }
             },
-            "description": "Problem: operation.not-authorized, profile.not-authorized, profile.not-human",
+            "description": "Problem: acting-for.unsupported, operation.not-authorized, profile.not-authorized, profile.not-human",
             "headers": {
               "traceparent": {
                 "$ref": "#/components/headers/TraceparentHeader"
@@ -17592,6 +17825,9 @@
                       "$ref": "#/components/schemas/ProblemAccessProfileAmbiguous"
                     },
                     {
+                      "$ref": "#/components/schemas/ProblemCallContextInvalid"
+                    },
+                    {
                       "$ref": "#/components/schemas/ProblemCursorInvalid"
                     },
                     {
@@ -17610,7 +17846,7 @@
                 }
               }
             },
-            "description": "Problem: access-profile.ambiguous, cursor.invalid, request.invalid, request.limit-out-of-range, source-profile.not-applicable, source-profile.required",
+            "description": "Problem: access-profile.ambiguous, call-context.invalid, cursor.invalid, request.invalid, request.limit-out-of-range, source-profile.not-applicable, source-profile.required",
             "headers": {
               "traceparent": {
                 "$ref": "#/components/headers/TraceparentHeader"
@@ -17650,6 +17886,9 @@
                 "schema": {
                   "oneOf": [
                     {
+                      "$ref": "#/components/schemas/ProblemActingForUnsupported"
+                    },
+                    {
                       "$ref": "#/components/schemas/ProblemOperationNotAuthorized"
                     },
                     {
@@ -17662,7 +17901,7 @@
                 }
               }
             },
-            "description": "Problem: operation.not-authorized, profile.not-authorized, profile.not-human",
+            "description": "Problem: acting-for.unsupported, operation.not-authorized, profile.not-authorized, profile.not-human",
             "headers": {
               "traceparent": {
                 "$ref": "#/components/headers/TraceparentHeader"
@@ -18056,6 +18295,9 @@
                       "$ref": "#/components/schemas/ProblemAccessProfileAmbiguous"
                     },
                     {
+                      "$ref": "#/components/schemas/ProblemCallContextInvalid"
+                    },
+                    {
                       "$ref": "#/components/schemas/ProblemCursorInvalid"
                     },
                     {
@@ -18074,7 +18316,7 @@
                 }
               }
             },
-            "description": "Problem: access-profile.ambiguous, cursor.invalid, request.invalid, request.limit-out-of-range, source-profile.not-applicable, source-profile.required",
+            "description": "Problem: access-profile.ambiguous, call-context.invalid, cursor.invalid, request.invalid, request.limit-out-of-range, source-profile.not-applicable, source-profile.required",
             "headers": {
               "traceparent": {
                 "$ref": "#/components/headers/TraceparentHeader"
@@ -18114,6 +18356,9 @@
                 "schema": {
                   "oneOf": [
                     {
+                      "$ref": "#/components/schemas/ProblemActingForUnsupported"
+                    },
+                    {
                       "$ref": "#/components/schemas/ProblemOperationNotAuthorized"
                     },
                     {
@@ -18126,7 +18371,7 @@
                 }
               }
             },
-            "description": "Problem: operation.not-authorized, profile.not-authorized, profile.not-human",
+            "description": "Problem: acting-for.unsupported, operation.not-authorized, profile.not-authorized, profile.not-human",
             "headers": {
               "traceparent": {
                 "$ref": "#/components/headers/TraceparentHeader"
@@ -18520,6 +18765,9 @@
                       "$ref": "#/components/schemas/ProblemAccessProfileAmbiguous"
                     },
                     {
+                      "$ref": "#/components/schemas/ProblemCallContextInvalid"
+                    },
+                    {
                       "$ref": "#/components/schemas/ProblemCursorInvalid"
                     },
                     {
@@ -18538,7 +18786,7 @@
                 }
               }
             },
-            "description": "Problem: access-profile.ambiguous, cursor.invalid, request.invalid, request.limit-out-of-range, source-profile.not-applicable, source-profile.required",
+            "description": "Problem: access-profile.ambiguous, call-context.invalid, cursor.invalid, request.invalid, request.limit-out-of-range, source-profile.not-applicable, source-profile.required",
             "headers": {
               "traceparent": {
                 "$ref": "#/components/headers/TraceparentHeader"
@@ -18578,6 +18826,9 @@
                 "schema": {
                   "oneOf": [
                     {
+                      "$ref": "#/components/schemas/ProblemActingForUnsupported"
+                    },
+                    {
                       "$ref": "#/components/schemas/ProblemOperationNotAuthorized"
                     },
                     {
@@ -18590,7 +18841,7 @@
                 }
               }
             },
-            "description": "Problem: operation.not-authorized, profile.not-authorized, profile.not-human",
+            "description": "Problem: acting-for.unsupported, operation.not-authorized, profile.not-authorized, profile.not-human",
             "headers": {
               "traceparent": {
                 "$ref": "#/components/headers/TraceparentHeader"
@@ -18984,6 +19235,9 @@
                       "$ref": "#/components/schemas/ProblemAccessProfileAmbiguous"
                     },
                     {
+                      "$ref": "#/components/schemas/ProblemCallContextInvalid"
+                    },
+                    {
                       "$ref": "#/components/schemas/ProblemCursorInvalid"
                     },
                     {
@@ -19002,7 +19256,7 @@
                 }
               }
             },
-            "description": "Problem: access-profile.ambiguous, cursor.invalid, request.invalid, request.limit-out-of-range, source-profile.not-applicable, source-profile.required",
+            "description": "Problem: access-profile.ambiguous, call-context.invalid, cursor.invalid, request.invalid, request.limit-out-of-range, source-profile.not-applicable, source-profile.required",
             "headers": {
               "traceparent": {
                 "$ref": "#/components/headers/TraceparentHeader"
@@ -19042,6 +19296,9 @@
                 "schema": {
                   "oneOf": [
                     {
+                      "$ref": "#/components/schemas/ProblemActingForUnsupported"
+                    },
+                    {
                       "$ref": "#/components/schemas/ProblemOperationNotAuthorized"
                     },
                     {
@@ -19054,7 +19311,7 @@
                 }
               }
             },
-            "description": "Problem: operation.not-authorized, profile.not-authorized, profile.not-human",
+            "description": "Problem: acting-for.unsupported, operation.not-authorized, profile.not-authorized, profile.not-human",
             "headers": {
               "traceparent": {
                 "$ref": "#/components/headers/TraceparentHeader"
@@ -19324,6 +19581,9 @@
                       "$ref": "#/components/schemas/ProblemAccessProfileAmbiguous"
                     },
                     {
+                      "$ref": "#/components/schemas/ProblemCallContextInvalid"
+                    },
+                    {
                       "$ref": "#/components/schemas/ProblemCursorInvalid"
                     },
                     {
@@ -19342,7 +19602,7 @@
                 }
               }
             },
-            "description": "Problem: access-profile.ambiguous, cursor.invalid, request.invalid, request.limit-out-of-range, source-profile.not-applicable, source-profile.required",
+            "description": "Problem: access-profile.ambiguous, call-context.invalid, cursor.invalid, request.invalid, request.limit-out-of-range, source-profile.not-applicable, source-profile.required",
             "headers": {
               "traceparent": {
                 "$ref": "#/components/headers/TraceparentHeader"
@@ -19382,6 +19642,9 @@
                 "schema": {
                   "oneOf": [
                     {
+                      "$ref": "#/components/schemas/ProblemActingForUnsupported"
+                    },
+                    {
                       "$ref": "#/components/schemas/ProblemOperationNotAuthorized"
                     },
                     {
@@ -19394,7 +19657,7 @@
                 }
               }
             },
-            "description": "Problem: operation.not-authorized, profile.not-authorized, profile.not-human",
+            "description": "Problem: acting-for.unsupported, operation.not-authorized, profile.not-authorized, profile.not-human",
             "headers": {
               "traceparent": {
                 "$ref": "#/components/headers/TraceparentHeader"
@@ -19683,6 +19946,9 @@
                       "$ref": "#/components/schemas/ProblemAccessProfileAmbiguous"
                     },
                     {
+                      "$ref": "#/components/schemas/ProblemCallContextInvalid"
+                    },
+                    {
                       "$ref": "#/components/schemas/ProblemCursorInvalid"
                     },
                     {
@@ -19701,7 +19967,7 @@
                 }
               }
             },
-            "description": "Problem: access-profile.ambiguous, cursor.invalid, request.invalid, request.limit-out-of-range, source-profile.not-applicable, source-profile.required",
+            "description": "Problem: access-profile.ambiguous, call-context.invalid, cursor.invalid, request.invalid, request.limit-out-of-range, source-profile.not-applicable, source-profile.required",
             "headers": {
               "traceparent": {
                 "$ref": "#/components/headers/TraceparentHeader"
@@ -19741,6 +20007,9 @@
                 "schema": {
                   "oneOf": [
                     {
+                      "$ref": "#/components/schemas/ProblemActingForUnsupported"
+                    },
+                    {
                       "$ref": "#/components/schemas/ProblemOperationNotAuthorized"
                     },
                     {
@@ -19753,7 +20022,7 @@
                 }
               }
             },
-            "description": "Problem: operation.not-authorized, profile.not-authorized, profile.not-human",
+            "description": "Problem: acting-for.unsupported, operation.not-authorized, profile.not-authorized, profile.not-human",
             "headers": {
               "traceparent": {
                 "$ref": "#/components/headers/TraceparentHeader"
@@ -19999,6 +20268,9 @@
                       "$ref": "#/components/schemas/ProblemAccessProfileAmbiguous"
                     },
                     {
+                      "$ref": "#/components/schemas/ProblemCallContextInvalid"
+                    },
+                    {
                       "$ref": "#/components/schemas/ProblemCursorInvalid"
                     },
                     {
@@ -20017,7 +20289,7 @@
                 }
               }
             },
-            "description": "Problem: access-profile.ambiguous, cursor.invalid, request.invalid, request.limit-out-of-range, source-profile.not-applicable, source-profile.required",
+            "description": "Problem: access-profile.ambiguous, call-context.invalid, cursor.invalid, request.invalid, request.limit-out-of-range, source-profile.not-applicable, source-profile.required",
             "headers": {
               "traceparent": {
                 "$ref": "#/components/headers/TraceparentHeader"
@@ -20057,6 +20329,9 @@
                 "schema": {
                   "oneOf": [
                     {
+                      "$ref": "#/components/schemas/ProblemActingForUnsupported"
+                    },
+                    {
                       "$ref": "#/components/schemas/ProblemOperationNotAuthorized"
                     },
                     {
@@ -20069,7 +20344,7 @@
                 }
               }
             },
-            "description": "Problem: operation.not-authorized, profile.not-authorized, profile.not-human",
+            "description": "Problem: acting-for.unsupported, operation.not-authorized, profile.not-authorized, profile.not-human",
             "headers": {
               "traceparent": {
                 "$ref": "#/components/headers/TraceparentHeader"
@@ -20348,6 +20623,9 @@
                       "$ref": "#/components/schemas/ProblemAccessProfileAmbiguous"
                     },
                     {
+                      "$ref": "#/components/schemas/ProblemCallContextInvalid"
+                    },
+                    {
                       "$ref": "#/components/schemas/ProblemRequestInvalid"
                     },
                     {
@@ -20360,7 +20638,7 @@
                 }
               }
             },
-            "description": "Problem: access-profile.ambiguous, request.invalid, source-profile.not-applicable, source-profile.required",
+            "description": "Problem: access-profile.ambiguous, call-context.invalid, request.invalid, source-profile.not-applicable, source-profile.required",
             "headers": {
               "traceparent": {
                 "$ref": "#/components/headers/TraceparentHeader"
@@ -20400,6 +20678,9 @@
                 "schema": {
                   "oneOf": [
                     {
+                      "$ref": "#/components/schemas/ProblemActingForUnsupported"
+                    },
+                    {
                       "$ref": "#/components/schemas/ProblemOperationNotAuthorized"
                     },
                     {
@@ -20412,7 +20693,7 @@
                 }
               }
             },
-            "description": "Problem: operation.not-authorized, profile.not-authorized, profile.not-human",
+            "description": "Problem: acting-for.unsupported, operation.not-authorized, profile.not-authorized, profile.not-human",
             "headers": {
               "traceparent": {
                 "$ref": "#/components/headers/TraceparentHeader"
@@ -20771,6 +21052,9 @@
                       "$ref": "#/components/schemas/ProblemAccessProfileAmbiguous"
                     },
                     {
+                      "$ref": "#/components/schemas/ProblemCallContextInvalid"
+                    },
+                    {
                       "$ref": "#/components/schemas/ProblemRequestInvalid"
                     },
                     {
@@ -20783,7 +21067,7 @@
                 }
               }
             },
-            "description": "Problem: access-profile.ambiguous, request.invalid, source-profile.not-applicable, source-profile.required",
+            "description": "Problem: access-profile.ambiguous, call-context.invalid, request.invalid, source-profile.not-applicable, source-profile.required",
             "headers": {
               "traceparent": {
                 "$ref": "#/components/headers/TraceparentHeader"
@@ -20823,6 +21107,9 @@
                 "schema": {
                   "oneOf": [
                     {
+                      "$ref": "#/components/schemas/ProblemActingForUnsupported"
+                    },
+                    {
                       "$ref": "#/components/schemas/ProblemOperationNotAuthorized"
                     },
                     {
@@ -20841,7 +21128,7 @@
                 }
               }
             },
-            "description": "Problem: operation.not-authorized, profile.not-authorized, profile.not-human, review.distinct-approver-required, review.initiator-excluded",
+            "description": "Problem: acting-for.unsupported, operation.not-authorized, profile.not-authorized, profile.not-human, review.distinct-approver-required, review.initiator-excluded",
             "headers": {
               "traceparent": {
                 "$ref": "#/components/headers/TraceparentHeader"
@@ -21200,6 +21487,9 @@
                       "$ref": "#/components/schemas/ProblemAccessProfileAmbiguous"
                     },
                     {
+                      "$ref": "#/components/schemas/ProblemCallContextInvalid"
+                    },
+                    {
                       "$ref": "#/components/schemas/ProblemRequestInvalid"
                     },
                     {
@@ -21212,7 +21502,7 @@
                 }
               }
             },
-            "description": "Problem: access-profile.ambiguous, request.invalid, source-profile.not-applicable, source-profile.required",
+            "description": "Problem: access-profile.ambiguous, call-context.invalid, request.invalid, source-profile.not-applicable, source-profile.required",
             "headers": {
               "traceparent": {
                 "$ref": "#/components/headers/TraceparentHeader"
@@ -21252,6 +21542,9 @@
                 "schema": {
                   "oneOf": [
                     {
+                      "$ref": "#/components/schemas/ProblemActingForUnsupported"
+                    },
+                    {
                       "$ref": "#/components/schemas/ProblemOperationNotAuthorized"
                     },
                     {
@@ -21270,7 +21563,7 @@
                 }
               }
             },
-            "description": "Problem: operation.not-authorized, profile.not-authorized, profile.not-human, review.distinct-approver-required, review.initiator-excluded",
+            "description": "Problem: acting-for.unsupported, operation.not-authorized, profile.not-authorized, profile.not-human, review.distinct-approver-required, review.initiator-excluded",
             "headers": {
               "traceparent": {
                 "$ref": "#/components/headers/TraceparentHeader"
@@ -21593,6 +21886,9 @@
                       "$ref": "#/components/schemas/ProblemAccessProfileAmbiguous"
                     },
                     {
+                      "$ref": "#/components/schemas/ProblemCallContextInvalid"
+                    },
+                    {
                       "$ref": "#/components/schemas/ProblemCursorInvalid"
                     },
                     {
@@ -21611,7 +21907,7 @@
                 }
               }
             },
-            "description": "Problem: access-profile.ambiguous, cursor.invalid, request.invalid, request.limit-out-of-range, source-profile.not-applicable, source-profile.required",
+            "description": "Problem: access-profile.ambiguous, call-context.invalid, cursor.invalid, request.invalid, request.limit-out-of-range, source-profile.not-applicable, source-profile.required",
             "headers": {
               "traceparent": {
                 "$ref": "#/components/headers/TraceparentHeader"
@@ -21651,6 +21947,9 @@
                 "schema": {
                   "oneOf": [
                     {
+                      "$ref": "#/components/schemas/ProblemActingForUnsupported"
+                    },
+                    {
                       "$ref": "#/components/schemas/ProblemOperationNotAuthorized"
                     },
                     {
@@ -21663,7 +21962,7 @@
                 }
               }
             },
-            "description": "Problem: operation.not-authorized, profile.not-authorized, profile.not-human",
+            "description": "Problem: acting-for.unsupported, operation.not-authorized, profile.not-authorized, profile.not-human",
             "headers": {
               "traceparent": {
                 "$ref": "#/components/headers/TraceparentHeader"
@@ -21935,6 +22234,9 @@
                       "$ref": "#/components/schemas/ProblemAccessProfileAmbiguous"
                     },
                     {
+                      "$ref": "#/components/schemas/ProblemCallContextInvalid"
+                    },
+                    {
                       "$ref": "#/components/schemas/ProblemRequestInvalid"
                     },
                     {
@@ -21947,7 +22249,7 @@
                 }
               }
             },
-            "description": "Problem: access-profile.ambiguous, request.invalid, source-profile.not-applicable, source-profile.required",
+            "description": "Problem: access-profile.ambiguous, call-context.invalid, request.invalid, source-profile.not-applicable, source-profile.required",
             "headers": {
               "Registry-Casework-Validation-Allowed": {
                 "description": "Comma-separated outcome identifiers available at the current stage, or the single outcome chosen by an earlier approval in that stage. Present when outcome-not-declared or approval-outcome-differs can name an allowed choice.",
@@ -22008,6 +22310,9 @@
                 "schema": {
                   "oneOf": [
                     {
+                      "$ref": "#/components/schemas/ProblemActingForUnsupported"
+                    },
+                    {
                       "$ref": "#/components/schemas/ProblemOperationNotAuthorized"
                     },
                     {
@@ -22026,7 +22331,7 @@
                 }
               }
             },
-            "description": "Problem: operation.not-authorized, profile.not-authorized, profile.not-human, review.distinct-approver-required, review.initiator-excluded",
+            "description": "Problem: acting-for.unsupported, operation.not-authorized, profile.not-authorized, profile.not-human, review.distinct-approver-required, review.initiator-excluded",
             "headers": {
               "traceparent": {
                 "$ref": "#/components/headers/TraceparentHeader"
@@ -22398,6 +22703,9 @@
                       "$ref": "#/components/schemas/ProblemAccessProfileAmbiguous"
                     },
                     {
+                      "$ref": "#/components/schemas/ProblemCallContextInvalid"
+                    },
+                    {
                       "$ref": "#/components/schemas/ProblemRequestInvalid"
                     },
                     {
@@ -22410,7 +22718,7 @@
                 }
               }
             },
-            "description": "Problem: access-profile.ambiguous, request.invalid, source-profile.not-applicable, source-profile.required",
+            "description": "Problem: access-profile.ambiguous, call-context.invalid, request.invalid, source-profile.not-applicable, source-profile.required",
             "headers": {
               "traceparent": {
                 "$ref": "#/components/headers/TraceparentHeader"
@@ -22450,6 +22758,9 @@
                 "schema": {
                   "oneOf": [
                     {
+                      "$ref": "#/components/schemas/ProblemActingForUnsupported"
+                    },
+                    {
                       "$ref": "#/components/schemas/ProblemOperationNotAuthorized"
                     },
                     {
@@ -22468,7 +22779,7 @@
                 }
               }
             },
-            "description": "Problem: operation.not-authorized, profile.not-authorized, profile.not-human, review.distinct-approver-required, review.initiator-excluded",
+            "description": "Problem: acting-for.unsupported, operation.not-authorized, profile.not-authorized, profile.not-human, review.distinct-approver-required, review.initiator-excluded",
             "headers": {
               "traceparent": {
                 "$ref": "#/components/headers/TraceparentHeader"
@@ -22820,6 +23131,9 @@
                       "$ref": "#/components/schemas/ProblemAccessProfileAmbiguous"
                     },
                     {
+                      "$ref": "#/components/schemas/ProblemCallContextInvalid"
+                    },
+                    {
                       "$ref": "#/components/schemas/ProblemRequestInvalid"
                     },
                     {
@@ -22832,7 +23146,7 @@
                 }
               }
             },
-            "description": "Problem: access-profile.ambiguous, request.invalid, source-profile.not-applicable, source-profile.required",
+            "description": "Problem: access-profile.ambiguous, call-context.invalid, request.invalid, source-profile.not-applicable, source-profile.required",
             "headers": {
               "traceparent": {
                 "$ref": "#/components/headers/TraceparentHeader"
@@ -22872,6 +23186,9 @@
                 "schema": {
                   "oneOf": [
                     {
+                      "$ref": "#/components/schemas/ProblemActingForUnsupported"
+                    },
+                    {
                       "$ref": "#/components/schemas/ProblemOperationNotAuthorized"
                     },
                     {
@@ -22890,7 +23207,7 @@
                 }
               }
             },
-            "description": "Problem: operation.not-authorized, profile.not-authorized, profile.not-human, review.distinct-approver-required, review.initiator-excluded",
+            "description": "Problem: acting-for.unsupported, operation.not-authorized, profile.not-authorized, profile.not-human, review.distinct-approver-required, review.initiator-excluded",
             "headers": {
               "traceparent": {
                 "$ref": "#/components/headers/TraceparentHeader"
@@ -23211,6 +23528,9 @@
                       "$ref": "#/components/schemas/ProblemAccessProfileAmbiguous"
                     },
                     {
+                      "$ref": "#/components/schemas/ProblemCallContextInvalid"
+                    },
+                    {
                       "$ref": "#/components/schemas/ProblemCursorInvalid"
                     },
                     {
@@ -23229,7 +23549,7 @@
                 }
               }
             },
-            "description": "Problem: access-profile.ambiguous, cursor.invalid, request.invalid, request.limit-out-of-range, source-profile.not-applicable, source-profile.required",
+            "description": "Problem: access-profile.ambiguous, call-context.invalid, cursor.invalid, request.invalid, request.limit-out-of-range, source-profile.not-applicable, source-profile.required",
             "headers": {
               "traceparent": {
                 "$ref": "#/components/headers/TraceparentHeader"
@@ -23269,6 +23589,9 @@
                 "schema": {
                   "oneOf": [
                     {
+                      "$ref": "#/components/schemas/ProblemActingForUnsupported"
+                    },
+                    {
                       "$ref": "#/components/schemas/ProblemOperationNotAuthorized"
                     },
                     {
@@ -23281,7 +23604,7 @@
                 }
               }
             },
-            "description": "Problem: operation.not-authorized, profile.not-authorized, profile.not-human",
+            "description": "Problem: acting-for.unsupported, operation.not-authorized, profile.not-authorized, profile.not-human",
             "headers": {
               "traceparent": {
                 "$ref": "#/components/headers/TraceparentHeader"
@@ -23559,6 +23882,9 @@
                       "$ref": "#/components/schemas/ProblemAccessProfileAmbiguous"
                     },
                     {
+                      "$ref": "#/components/schemas/ProblemCallContextInvalid"
+                    },
+                    {
                       "$ref": "#/components/schemas/ProblemRequestInvalid"
                     },
                     {
@@ -23571,7 +23897,7 @@
                 }
               }
             },
-            "description": "Problem: access-profile.ambiguous, request.invalid, source-profile.not-applicable, source-profile.required",
+            "description": "Problem: access-profile.ambiguous, call-context.invalid, request.invalid, source-profile.not-applicable, source-profile.required",
             "headers": {
               "traceparent": {
                 "$ref": "#/components/headers/TraceparentHeader"
@@ -23611,6 +23937,9 @@
                 "schema": {
                   "oneOf": [
                     {
+                      "$ref": "#/components/schemas/ProblemActingForUnsupported"
+                    },
+                    {
                       "$ref": "#/components/schemas/ProblemOperationNotAuthorized"
                     },
                     {
@@ -23629,7 +23958,7 @@
                 }
               }
             },
-            "description": "Problem: operation.not-authorized, profile.not-authorized, profile.not-human, review.distinct-approver-required, review.initiator-excluded",
+            "description": "Problem: acting-for.unsupported, operation.not-authorized, profile.not-authorized, profile.not-human, review.distinct-approver-required, review.initiator-excluded",
             "headers": {
               "traceparent": {
                 "$ref": "#/components/headers/TraceparentHeader"
@@ -23963,6 +24292,9 @@
                       "$ref": "#/components/schemas/ProblemAccessProfileAmbiguous"
                     },
                     {
+                      "$ref": "#/components/schemas/ProblemCallContextInvalid"
+                    },
+                    {
                       "$ref": "#/components/schemas/ProblemRequestInvalid"
                     },
                     {
@@ -23972,7 +24304,7 @@
                 }
               }
             },
-            "description": "Problem: access-profile.ambiguous, request.invalid, source-profile.not-applicable",
+            "description": "Problem: access-profile.ambiguous, call-context.invalid, request.invalid, source-profile.not-applicable",
             "headers": {
               "traceparent": {
                 "$ref": "#/components/headers/TraceparentHeader"
@@ -24005,6 +24337,9 @@
                 "schema": {
                   "oneOf": [
                     {
+                      "$ref": "#/components/schemas/ProblemActingForUnsupported"
+                    },
+                    {
                       "$ref": "#/components/schemas/ProblemOperationNotAuthorized"
                     },
                     {
@@ -24023,7 +24358,7 @@
                 }
               }
             },
-            "description": "Problem: operation.not-authorized, profile.not-authorized, profile.not-human, review.distinct-approver-required, review.initiator-excluded",
+            "description": "Problem: acting-for.unsupported, operation.not-authorized, profile.not-authorized, profile.not-human, review.distinct-approver-required, review.initiator-excluded",
             "headers": {
               "traceparent": {
                 "$ref": "#/components/headers/TraceparentHeader"
@@ -24321,6 +24656,9 @@
                       "$ref": "#/components/schemas/ProblemAccessProfileAmbiguous"
                     },
                     {
+                      "$ref": "#/components/schemas/ProblemCallContextInvalid"
+                    },
+                    {
                       "$ref": "#/components/schemas/ProblemCursorInvalid"
                     },
                     {
@@ -24339,7 +24677,7 @@
                 }
               }
             },
-            "description": "Problem: access-profile.ambiguous, cursor.invalid, request.invalid, request.limit-out-of-range, source-profile.not-applicable, source-profile.required",
+            "description": "Problem: access-profile.ambiguous, call-context.invalid, cursor.invalid, request.invalid, request.limit-out-of-range, source-profile.not-applicable, source-profile.required",
             "headers": {
               "traceparent": {
                 "$ref": "#/components/headers/TraceparentHeader"
@@ -24379,6 +24717,9 @@
                 "schema": {
                   "oneOf": [
                     {
+                      "$ref": "#/components/schemas/ProblemActingForUnsupported"
+                    },
+                    {
                       "$ref": "#/components/schemas/ProblemOperationNotAuthorized"
                     },
                     {
@@ -24391,7 +24732,7 @@
                 }
               }
             },
-            "description": "Problem: operation.not-authorized, profile.not-authorized, profile.not-human",
+            "description": "Problem: acting-for.unsupported, operation.not-authorized, profile.not-authorized, profile.not-human",
             "headers": {
               "traceparent": {
                 "$ref": "#/components/headers/TraceparentHeader"
@@ -24668,6 +25009,9 @@
                       "$ref": "#/components/schemas/ProblemAccessProfileAmbiguous"
                     },
                     {
+                      "$ref": "#/components/schemas/ProblemCallContextInvalid"
+                    },
+                    {
                       "$ref": "#/components/schemas/ProblemTaskGrantRequestInvalid"
                     },
                     {
@@ -24680,7 +25024,7 @@
                 }
               }
             },
-            "description": "Problem: access-profile.ambiguous, request.invalid, source-profile.not-applicable, source-profile.required",
+            "description": "Problem: access-profile.ambiguous, call-context.invalid, request.invalid, source-profile.not-applicable, source-profile.required",
             "headers": {
               "Registry-Casework-Validation-Path": {
                 "description": "Bounded value-free JSON path; present together with the validation reason.",
@@ -24733,6 +25077,9 @@
                 "schema": {
                   "oneOf": [
                     {
+                      "$ref": "#/components/schemas/ProblemActingForUnsupported"
+                    },
+                    {
                       "$ref": "#/components/schemas/ProblemOperationNotAuthorized"
                     },
                     {
@@ -24751,7 +25098,7 @@
                 }
               }
             },
-            "description": "Problem: operation.not-authorized, profile.not-authorized, profile.not-human, review.distinct-approver-required, review.initiator-excluded",
+            "description": "Problem: acting-for.unsupported, operation.not-authorized, profile.not-authorized, profile.not-human, review.distinct-approver-required, review.initiator-excluded",
             "headers": {
               "traceparent": {
                 "$ref": "#/components/headers/TraceparentHeader"
@@ -25072,6 +25419,9 @@
                       "$ref": "#/components/schemas/ProblemAccessProfileAmbiguous"
                     },
                     {
+                      "$ref": "#/components/schemas/ProblemCallContextInvalid"
+                    },
+                    {
                       "$ref": "#/components/schemas/ProblemRequestInvalid"
                     },
                     {
@@ -25084,7 +25434,7 @@
                 }
               }
             },
-            "description": "Problem: access-profile.ambiguous, request.invalid, source-profile.not-applicable, source-profile.required",
+            "description": "Problem: access-profile.ambiguous, call-context.invalid, request.invalid, source-profile.not-applicable, source-profile.required",
             "headers": {
               "traceparent": {
                 "$ref": "#/components/headers/TraceparentHeader"
@@ -25124,6 +25474,9 @@
                 "schema": {
                   "oneOf": [
                     {
+                      "$ref": "#/components/schemas/ProblemActingForUnsupported"
+                    },
+                    {
                       "$ref": "#/components/schemas/ProblemOperationNotAuthorized"
                     },
                     {
@@ -25142,7 +25495,7 @@
                 }
               }
             },
-            "description": "Problem: operation.not-authorized, profile.not-authorized, profile.not-human, review.distinct-approver-required, review.initiator-excluded",
+            "description": "Problem: acting-for.unsupported, operation.not-authorized, profile.not-authorized, profile.not-human, review.distinct-approver-required, review.initiator-excluded",
             "headers": {
               "traceparent": {
                 "$ref": "#/components/headers/TraceparentHeader"
@@ -25465,6 +25818,9 @@
                       "$ref": "#/components/schemas/ProblemAccessProfileAmbiguous"
                     },
                     {
+                      "$ref": "#/components/schemas/ProblemCallContextInvalid"
+                    },
+                    {
                       "$ref": "#/components/schemas/ProblemCursorInvalid"
                     },
                     {
@@ -25483,7 +25839,7 @@
                 }
               }
             },
-            "description": "Problem: access-profile.ambiguous, cursor.invalid, request.invalid, request.limit-out-of-range, source-profile.not-applicable, source-profile.required",
+            "description": "Problem: access-profile.ambiguous, call-context.invalid, cursor.invalid, request.invalid, request.limit-out-of-range, source-profile.not-applicable, source-profile.required",
             "headers": {
               "traceparent": {
                 "$ref": "#/components/headers/TraceparentHeader"
@@ -25523,6 +25879,9 @@
                 "schema": {
                   "oneOf": [
                     {
+                      "$ref": "#/components/schemas/ProblemActingForUnsupported"
+                    },
+                    {
                       "$ref": "#/components/schemas/ProblemOperationNotAuthorized"
                     },
                     {
@@ -25535,7 +25894,7 @@
                 }
               }
             },
-            "description": "Problem: operation.not-authorized, profile.not-authorized, profile.not-human",
+            "description": "Problem: acting-for.unsupported, operation.not-authorized, profile.not-authorized, profile.not-human",
             "headers": {
               "traceparent": {
                 "$ref": "#/components/headers/TraceparentHeader"
@@ -25740,6 +26099,9 @@
                 "schema": {
                   "oneOf": [
                     {
+                      "$ref": "#/components/schemas/ProblemCallContextInvalid"
+                    },
+                    {
                       "$ref": "#/components/schemas/ProblemRequestInvalid"
                     },
                     {
@@ -25752,7 +26114,7 @@
                 }
               }
             },
-            "description": "Problem: request.invalid, source-profile.not-applicable, source-profile.required",
+            "description": "Problem: call-context.invalid, request.invalid, source-profile.not-applicable, source-profile.required",
             "headers": {
               "traceparent": {
                 "$ref": "#/components/headers/TraceparentHeader"
@@ -25792,6 +26154,9 @@
                 "schema": {
                   "oneOf": [
                     {
+                      "$ref": "#/components/schemas/ProblemActingForUnsupported"
+                    },
+                    {
                       "$ref": "#/components/schemas/ProblemOperationNotAuthorized"
                     },
                     {
@@ -25810,7 +26175,7 @@
                 }
               }
             },
-            "description": "Problem: operation.not-authorized, profile.not-authorized, profile.not-human, review.distinct-approver-required, review.initiator-excluded",
+            "description": "Problem: acting-for.unsupported, operation.not-authorized, profile.not-authorized, profile.not-human, review.distinct-approver-required, review.initiator-excluded",
             "headers": {
               "traceparent": {
                 "$ref": "#/components/headers/TraceparentHeader"
@@ -26092,6 +26457,9 @@
                 "schema": {
                   "oneOf": [
                     {
+                      "$ref": "#/components/schemas/ProblemCallContextInvalid"
+                    },
+                    {
                       "$ref": "#/components/schemas/ProblemCursorInvalid"
                     },
                     {
@@ -26110,7 +26478,7 @@
                 }
               }
             },
-            "description": "Problem: cursor.invalid, request.invalid, request.limit-out-of-range, source-profile.not-applicable, source-profile.required",
+            "description": "Problem: call-context.invalid, cursor.invalid, request.invalid, request.limit-out-of-range, source-profile.not-applicable, source-profile.required",
             "headers": {
               "traceparent": {
                 "$ref": "#/components/headers/TraceparentHeader"
@@ -26150,6 +26518,9 @@
                 "schema": {
                   "oneOf": [
                     {
+                      "$ref": "#/components/schemas/ProblemActingForUnsupported"
+                    },
+                    {
                       "$ref": "#/components/schemas/ProblemOperationNotAuthorized"
                     },
                     {
@@ -26162,7 +26533,7 @@
                 }
               }
             },
-            "description": "Problem: operation.not-authorized, profile.not-authorized, profile.not-human",
+            "description": "Problem: acting-for.unsupported, operation.not-authorized, profile.not-authorized, profile.not-human",
             "headers": {
               "traceparent": {
                 "$ref": "#/components/headers/TraceparentHeader"

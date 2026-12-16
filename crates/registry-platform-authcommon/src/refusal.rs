@@ -155,7 +155,7 @@ failed_checks! {
     TaskGrantStatus => "task-grant-status",
     /// The target row is outside the caller's row boundary.
     RowBoundary => "row-boundary",
-    /// The target key failed a BReg membership check.
+    /// The target failed a membership check.
     Membership => "membership",
     /// The target exists and belongs to another caller.
     Ownership => "ownership",
@@ -165,6 +165,8 @@ failed_checks! {
     ActionGuard => "action-guard",
     /// An identity-keyed or route-keyed request budget is spent.
     RateLimit => "rate-limit",
+    /// The register could not supply a mandate decision.
+    MandateCheck => "mandate-check",
 }
 
 impl FailedCheck {
@@ -174,7 +176,10 @@ impl FailedCheck {
     }
 
     fn is_shared(self) -> bool {
-        !matches!(self, Self::Membership | Self::TokenSubject)
+        !matches!(
+            self,
+            Self::Membership | Self::TokenSubject | Self::MandateCheck
+        )
     }
 
     /// The refusal class of this check. Exhaustive, so a new member cannot
@@ -228,7 +233,9 @@ impl FailedCheck {
             | Self::Ownership
             | Self::Visibility
             | Self::ActionGuard => RefusalClass::Admission,
-            Self::KeySourceUnavailable | Self::RateLimit => RefusalClass::Unavailable,
+            Self::KeySourceUnavailable | Self::RateLimit | Self::MandateCheck => {
+                RefusalClass::Unavailable
+            }
         }
     }
 }
@@ -597,8 +604,8 @@ mod tests {
 
     #[test]
     fn the_set_is_closed_unique_and_in_declaration_order() {
-        assert_eq!(FailedCheck::ALL.len(), 47);
-        assert_eq!(FailedCheck::COUNT, 47);
+        assert_eq!(FailedCheck::ALL.len(), 48);
+        assert_eq!(FailedCheck::COUNT, 48);
         let mut seen = std::collections::HashSet::new();
         for (index, check) in FailedCheck::ALL.iter().enumerate() {
             assert_eq!(*check as usize, index);
@@ -665,6 +672,7 @@ mod tests {
             ("Visibility", "visibility"),
             ("ActionGuard", "action-guard"),
             ("RateLimit", "rate-limit"),
+            ("MandateCheck", "mandate-check"),
         ];
         let actual: Vec<(String, &str)> = FailedCheck::ALL
             .iter()
@@ -728,6 +736,7 @@ mod tests {
             (FailedCheck::Visibility, Admission),
             (FailedCheck::ActionGuard, Admission),
             (FailedCheck::RateLimit, Unavailable),
+            (FailedCheck::MandateCheck, Unavailable),
         ];
         assert_eq!(table.len(), FailedCheck::COUNT);
         let listed: Vec<FailedCheck> = table.iter().map(|(check, _)| *check).collect();
@@ -768,6 +777,7 @@ mod recorder_tests {
         let text = out.finish();
         assert!(text.contains("breg_request_refusals_total{check=\"scope\"} 0"));
         assert!(!text.contains("check=\"membership\""));
+        assert!(!text.contains("check=\"mandate-check\""));
         assert!(!text.contains("check=\"token-subject\""));
         assert_eq!(text.lines().filter(|l| l.starts_with("breg_")).count(), 45);
     }
@@ -794,7 +804,11 @@ mod recorder_tests {
     fn a_recorder_with_product_checks_exposes_them_at_zero() {
         let recorder = RefusalRecorder::with_additional_checks(
             "breg",
-            &[FailedCheck::Membership, FailedCheck::TokenSubject],
+            &[
+                FailedCheck::Membership,
+                FailedCheck::TokenSubject,
+                FailedCheck::MandateCheck,
+            ],
         )
         .unwrap();
         let mut out = Exposition::new();
@@ -910,7 +924,11 @@ mod recorder_tests {
     fn every_member_is_counted_and_logged_under_its_own_label() {
         let recorder = RefusalRecorder::with_additional_checks(
             "breg",
-            &[FailedCheck::Membership, FailedCheck::TokenSubject],
+            &[
+                FailedCheck::Membership,
+                FailedCheck::TokenSubject,
+                FailedCheck::MandateCheck,
+            ],
         )
         .unwrap();
         for check in FailedCheck::ALL {

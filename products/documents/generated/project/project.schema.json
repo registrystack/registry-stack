@@ -73,8 +73,8 @@
           "type": "string"
         },
         {
-          "const": "represented-principal",
-          "description": "The person on whose behalf custody is held.",
+          "const": "person",
+          "description": "The person a document is held for, signing in as themselves.",
           "type": "string"
         },
         {
@@ -99,11 +99,11 @@
       "oneOf": [
         {
           "const": "institution",
-          "description": "Custody stays with the reserving system, acting for its\ninstitution. The named person is recorded as the represented\nprincipal and has no standing on the document; only a document\ngrant releases it to them.",
+          "description": "Custody stays with the reserving system, acting for its\ninstitution. The named person is recorded on the document and has\nno standing on it; only a document grant releases it to them.",
           "type": "string"
         },
         {
-          "const": "represented-principal",
+          "const": "person",
           "description": "The named person is the custodian. The reserving system sees the\ndocument's metadata and status but is neither released its content\nnor allowed to grant on it.",
           "type": "string"
         }
@@ -154,6 +154,14 @@
           "type": "array",
           "uniqueItems": true
         },
+        "personGrants": {
+          "$ref": "#/$defs/PersonGrants",
+          "description": "Whether the person a document is held for may issue document grants themselves."
+        },
+        "personProfile": {
+          "$ref": "#/$defs/LocalId",
+          "description": "The profile the person a document is held for authenticates under."
+        },
         "recipientProfiles": {
           "description": "Profiles a document grant may name as its recipient.",
           "items": {
@@ -170,13 +178,9 @@
           "type": "array",
           "uniqueItems": true
         },
-        "representedPrincipalGrants": {
-          "$ref": "#/$defs/RepresentedPrincipalGrants",
-          "description": "Whether the represented principal may issue document grants itself."
-        },
-        "representedPrincipalProfile": {
-          "$ref": "#/$defs/LocalId",
-          "description": "The profile a represented principal authenticates under."
+        "representation": {
+          "$ref": "#/$defs/Representation",
+          "description": "Omit to grant no representative access and preserve the policy binding."
         },
         "version": {
           "type": "string"
@@ -187,8 +191,8 @@
         "label",
         "custodyProfiles",
         "grantingProfiles",
-        "representedPrincipalProfile",
-        "representedPrincipalGrants",
+        "personProfile",
+        "personGrants",
         "custodian",
         "recipientProfiles",
         "operatorProfiles",
@@ -349,6 +353,14 @@
       ],
       "type": "object"
     },
+    "PersonGrants": {
+      "description": "Whether the person a document is held for may issue document grants themselves.",
+      "enum": [
+        "refused",
+        "permitted"
+      ],
+      "type": "string"
+    },
     "ProjectIdentity": {
       "additionalProperties": false,
       "description": "The members that name a project (CFG-ENV-6): a project's `project` block\nholds these, and may add project-wide members of the product's own.\n`id` and `version` are required. `label` and `description` are optional\ndisplay text for people. Neither changes a product's behavior or stable\nidentity. A product whose digest covers the whole authored document, such\nas Scheduling, still sees them, so a relabel changes that digest. An absent\nmember is omitted when the block is serialized, so a project that sets\nneither compiles to the same bytes.\nSchema name `ProjectIdentity`.",
@@ -376,16 +388,42 @@
       ],
       "type": "object"
     },
-    "RepresentedPrincipalGrants": {
-      "description": "Whether a represented principal may issue document grants itself.",
-      "enum": [
-        "refused",
-        "permitted"
+    "Representation": {
+      "additionalProperties": false,
+      "description": "How a signed-in person may represent a party under this policy.",
+      "properties": {
+        "mandateSources": {
+          "description": "Membership source Record types in that register.",
+          "items": {
+            "$ref": "#/$defs/LocalId"
+          },
+          "maxItems": 8,
+          "minItems": 1,
+          "type": "array",
+          "uniqueItems": true
+        },
+        "register": {
+          "$ref": "#/$defs/LocalId",
+          "description": "Local id bound by the runtime's `mandateChecks`."
+        },
+        "representativeProfiles": {
+          "description": "Profiles with `actsAs: person` that may act for the party.",
+          "items": {
+            "$ref": "#/$defs/LocalId"
+          },
+          "type": "array",
+          "uniqueItems": true
+        }
+      },
+      "required": [
+        "register",
+        "mandateSources",
+        "representativeProfiles"
       ],
-      "type": "string"
+      "type": "object"
     }
   },
-  "$id": "https://id.registrystack.org/schemas/documents/project/project.v1alpha1.schema.json",
+  "$id": "https://id.registrystack.org/schemas/documents/project/project.v1alpha2.schema.json",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "additionalProperties": false,
   "description": "The authored project document, `documents.yaml`.",
@@ -401,7 +439,7 @@
       "type": "object"
     },
     "apiVersion": {
-      "const": "id.registrystack.org/formats/documents/project/v1alpha1",
+      "const": "id.registrystack.org/formats/documents/project/v1alpha2",
       "type": "string"
     },
     "documentPolicies": {

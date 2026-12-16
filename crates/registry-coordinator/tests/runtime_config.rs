@@ -14,6 +14,8 @@ const RUNTIME: &str =
 const CANARY: &str = "secret-config-value-never-print";
 const SCHEDULING_RUNTIME: &str =
     include_str!("../../../products/coordinator/examples/deferred-appointment/runtime.yaml");
+const APPROVED_CHECK_RUNTIME: &str =
+    include_str!("../../../products/coordinator/examples/approved-record-check/runtime.yaml");
 const REVIEW_RUNTIME: &str =
     include_str!("../../../products/coordinator/examples/reviewed-notice/runtime.yaml");
 
@@ -178,6 +180,95 @@ fn removed_jwks_tag_names_the_shared_type_replacement_without_values() {
         .contains("deployment.authentication.issuers.ISSUER_ID.jwksSource.type"));
     assert!(!error.to_string().contains(CANARY));
     assert!(removed.source.as_ref().unwrap().line.is_some());
+}
+
+fn runtime_with_call_context() -> Value {
+    let mut document = yaml_value(RUNTIME).unwrap();
+    document["deployment"]["authentication"]["callContext"] = json!({
+        "trustDomain": "https://session.example.test",
+        "jwksSource": {"type": "static", "documentRef": "secret:file/session-public.json"}
+    });
+    document
+}
+
+#[test]
+fn call_context_round_trips_offline_without_the_public_document() {
+    let mut document = runtime_with_call_context();
+    let keys = tempfile::tempdir().unwrap();
+    document["secretProviders"]["file"]["root"] = json!(keys.path());
+    let config = load(&serde_norway::to_string(&document).unwrap()).unwrap();
+    assert_eq!(
+        config.document().unwrap()["deployment"]["authentication"]["callContext"],
+        document["deployment"]["authentication"]["callContext"]
+    );
+}
+
+#[test]
+fn call_context_stays_omitted_from_existing_runtime_documents() {
+    let document = load(RUNTIME).unwrap().document().unwrap();
+    assert!(document["deployment"]["authentication"]
+        .get("callContext")
+        .is_none());
+}
+
+#[test]
+fn call_context_refuses_explicit_null_at_the_block() {
+    let mut document = yaml_value(RUNTIME).unwrap();
+    document["deployment"]["authentication"]["callContext"] = Value::Null;
+    let error = refused(&serde_norway::to_string(&document).unwrap());
+    assert!(error.diagnostics.iter().any(|d| {
+        d.code == "config.null-value" && d.path == "/deployment/authentication/callContext"
+    }));
+}
+
+#[test]
+fn call_context_requires_an_enabled_file_provider_at_the_document_reference() {
+    let mut document = runtime_with_call_context();
+    document["secretProviders"] = json!({"environment": {}});
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().canonicalize().unwrap().join("runtime.yaml");
+    let text = serde_norway::to_string(&document).unwrap();
+    fs::write(&path, &text).unwrap();
+    let checked = RuntimeConfig::check_file(&path, false);
+    let diagnostic = checked
+        .diagnostics
+        .iter()
+        .find(|d| {
+            d.severity == registry_platform_yaml::Severity::Error
+                && d.path == "/deployment/authentication/callContext/jwksSource/documentRef"
+        })
+        .expect("missing file provider for the call context public document");
+    let source = diagnostic.source.as_ref().unwrap();
+    let line = text.lines().nth(source.line.unwrap() - 1).unwrap();
+    assert_eq!(
+        &line[source.column.unwrap() - 1..],
+        "secret:file/session-public.json"
+    );
+    assert!(!diagnostic.suggested_action.is_empty());
+}
+
+#[test]
+fn call_context_refuses_an_environment_document_reference() {
+    let mut document = runtime_with_call_context();
+    document["deployment"]["authentication"]["callContext"]["jwksSource"]["documentRef"] =
+        json!("secret:env/SESSION_PUBLIC");
+    let error = refused(&serde_norway::to_string(&document).unwrap());
+    assert_eq!(
+        error.field.as_deref(),
+        Some("/deployment/authentication/callContext/jwksSource/documentRef")
+    );
+}
+
+#[test]
+fn call_context_refuses_a_non_static_source() {
+    let mut document = runtime_with_call_context();
+    document["deployment"]["authentication"]["callContext"]["jwksSource"]["type"] =
+        json!("test-issuer");
+    let error = refused(&serde_norway::to_string(&document).unwrap());
+    assert_eq!(
+        error.field.as_deref(),
+        Some("/deployment/authentication/callContext/jwksSource/type")
+    );
 }
 
 #[test]
@@ -974,6 +1065,80 @@ fn appointment_workflow_refuses_ordinary_authority_before_admission_or_activatio
     .unwrap();
     let read_only = Definition::load(root.path()).unwrap();
     config.validate_workflow(&read_only.workflow).unwrap();
+}
+
+#[test]
+fn party_read_refuses_task_authority() {
+    let root = tempfile::tempdir().unwrap();
+    let config = load(APPROVED_CHECK_RUNTIME).unwrap();
+    let mut project = document_value(
+        include_str!("../../../products/coordinator/examples/approved-record-check/workflow.yaml"),
+        registry_coordinator::authoring::API_VERSION,
+        registry_coordinator::authoring::KIND,
+    )
+    .unwrap();
+    let read = |project: &mut Value, call_as: &str| {
+        project["workflow"]["steps"]["read"]["as"] = json!(call_as);
+        fs::write(root.path().join("workflow.yaml"), project.to_string()).unwrap();
+        Definition::load(root.path()).unwrap()
+    };
+    let service = read(&mut project, "service");
+    config.validate_workflow(&service.workflow).unwrap();
+    config.binding_digest_for(&service.workflow).unwrap();
+
+    project["workflow"]["actingFor"] = json!({"type":"starter","party":{"input":"/recordId"}});
+    let party = read(&mut project, "party");
+    let error = config.validate_workflow(&party.workflow).unwrap_err();
+    assert_eq!(error.code, "coordinator.acting-for.unsupported-operation");
+    assert_eq!(error.file.as_deref().unwrap().as_os_str(), "workflow.yaml");
+    assert_eq!(error.field.as_deref(), Some("/workflow/steps/read/as"));
+    let related = &error.diagnostics[0].related[0];
+    assert_eq!(related.file, "runtime.yaml");
+    assert_eq!(
+        related.path,
+        "/connections/source/authorization/taskAuthority"
+    );
+    assert!(error
+        .suggested_action
+        .as_deref()
+        .unwrap()
+        .contains("BReg service connection without taskAuthority"));
+    assert_eq!(
+        config.binding_digest_for(&party.workflow).unwrap_err().code,
+        error.code
+    );
+}
+
+#[test]
+fn party_lookup_refuses_task_authority_before_the_service_profile_check() {
+    let root = tempfile::tempdir().unwrap();
+    let mut project = document_value(
+        include_str!("../../../products/coordinator/examples/record-lookup/workflow.yaml"),
+        registry_coordinator::authoring::API_VERSION,
+        registry_coordinator::authoring::KIND,
+    )
+    .unwrap();
+    project["workflow"]["actingFor"] = json!({"type":"context"});
+    project["workflow"]["steps"]["lookup"]["as"] = json!("party");
+    fs::write(root.path().join("workflow.yaml"), project.to_string()).unwrap();
+    let definition = Definition::load(root.path()).unwrap();
+    let mut runtime = yaml_value(include_str!(
+        "../../../products/coordinator/examples/record-lookup/runtime.yaml"
+    ))
+    .unwrap();
+    load(&runtime.to_string())
+        .unwrap()
+        .validate_workflow(&definition.workflow)
+        .unwrap();
+
+    runtime["connections"]["register"]["authorization"]["taskAuthority"] =
+        yaml_value(APPROVED_CHECK_RUNTIME).unwrap()["connections"]["source"]["authorization"]
+            ["taskAuthority"]
+            .clone();
+    let config = load(&runtime.to_string()).unwrap();
+    let error = config.validate_workflow(&definition.workflow).unwrap_err();
+    assert_eq!(error.code, "coordinator.acting-for.unsupported-operation");
+    assert_eq!(error.field.as_deref(), Some("/workflow/steps/lookup/as"));
 }
 
 #[test]

@@ -860,15 +860,24 @@ storage. The verifier binds each session to the verified caller token principal
 (`sub`), never from a request body member. `POST /v1/sessions` refuses a
 verified applicant token whose `sub` claim is missing or empty with `403`
 `forbidden` under the `token-subject` refusal check and creates no session.
-For native Registry Session sign-in kinds, a service function opens verifier
-sessions as the signed-in resident through Session `asCaller` (`product:
-evidence-oid4vp` on a dedicated verifier audience), giving per-resident session
-binding, status polling, rate limits, and audit pseudonyms. Standalone portals
-outside Session use a non-delegated resident token whose `sub` is the resident
-(tokens carrying an `act` or `may_act` claim are refused with HTTP 401). External Session sign-in kinds keep a shared service actor configured
+For native Registry Session sign-in kinds, declare `product: evidence-oid4vp`
+only on a page-only dedicated-audience module for admitted sign-in kinds so
+calls carry the signed-in resident's own verifier-audience token (giving
+per-resident session binding, status polling, rate limits, and audit
+pseudonyms). Service functions cannot target `evidence-oid4vp`: the
+`service.yaml` compiler omits it from its nine callable product kinds, and
+`registry-session` refuses `evidence-oid4vp` in non-public `asCaller` or
+`asService.products` (`platform.session-runtime.function-product-not-callable`),
+refuses it in public `asService.products`
+(`platform.session-runtime.function-public-product`), and refuses `asCaller` on
+public functions (`platform.session-runtime.function-public-caller`).
+Standalone portals outside Session use a non-delegated resident token whose
+`sub` is the resident (tokens carrying an `act` or `may_act` claim are refused
+with HTTP 401). Under external scope-free Session sign-in kinds, a standalone
+portal client outside Session functions uses a shared service actor configured
 under `applicantTokens.issuers` (`actorKind: service` or `clientActorKinds`,
-with a non-empty `sub`), which binds no resident at the session level, until
-external product-token exchange grants enforce scopes. When a shared service
+with a non-empty `sub`), which binds no resident at the session level, while
+external product-token exchange grants remain held. When a shared service
 actor opens sessions for residents, or when credential-to-resident binding is
 needed beyond session ownership, resident binding depends on `subjectLink`. With
 `attribute-match`, the requirement's `holderPresented` block declares

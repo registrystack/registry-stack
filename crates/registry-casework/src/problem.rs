@@ -2,6 +2,9 @@
 //! Closed public problem vocabulary and operations for Registry Casework.
 use axum::http::StatusCode;
 use registry_casework_core::*;
+use registry_platform_oidc::call_context::{
+    ACTING_FOR_UNSUPPORTED_CODE, CALL_CONTEXT_INVALID_CODE,
+};
 pub fn type_uri(code: &str) -> String {
     format!("{CASEWORK_PROBLEM_TYPE_BASE}{}", code.replace('.', "/"))
 }
@@ -12,7 +15,9 @@ pub enum ProblemCode {
     AbsenceOverlap,
     AbsenceSelfCover,
     AccessProfileAmbiguous,
+    ActingForUnsupported,
     AuthenticationRefused,
+    CallContextInvalid,
     ClockRecomputePreviewExpired,
     CursorExpired,
     CursorInvalid,
@@ -63,7 +68,9 @@ impl ProblemCode {
         Self::AbsenceOverlap,
         Self::AbsenceSelfCover,
         Self::AccessProfileAmbiguous,
+        Self::ActingForUnsupported,
         Self::AuthenticationRefused,
+        Self::CallContextInvalid,
         Self::ClockRecomputePreviewExpired,
         Self::CursorExpired,
         Self::CursorInvalid,
@@ -114,7 +121,9 @@ impl ProblemCode {
             Self::AbsenceOverlap => ABSENCE_OVERLAP_PROBLEM,
             Self::AbsenceSelfCover => ABSENCE_SELF_COVER_PROBLEM,
             Self::AccessProfileAmbiguous => ACCESS_PROFILE_AMBIGUOUS_PROBLEM,
+            Self::ActingForUnsupported => ACTING_FOR_UNSUPPORTED_CODE,
             Self::AuthenticationRefused => AUTHENTICATION_REFUSED_PROBLEM,
+            Self::CallContextInvalid => CALL_CONTEXT_INVALID_CODE,
             Self::ClockRecomputePreviewExpired => CLOCK_RECOMPUTE_PREVIEW_EXPIRED_PROBLEM,
             Self::CursorExpired => CURSOR_EXPIRED_PROBLEM,
             Self::CursorInvalid => CURSOR_INVALID_PROBLEM,
@@ -166,7 +175,9 @@ impl ProblemCode {
             Self::AbsenceOverlap => "Absence period overlaps",
             Self::AbsenceSelfCover => "Absence self-cover not allowed",
             Self::AccessProfileAmbiguous => "Bad Request",
+            Self::ActingForUnsupported => "Acting for a party is unsupported",
             Self::AuthenticationRefused => "Authentication refused",
+            Self::CallContextInvalid => "Invalid call context",
             Self::ClockRecomputePreviewExpired => "Clock recompute preview expired",
             Self::CursorExpired => "Cursor expired",
             Self::CursorInvalid => "Cursor invalid",
@@ -222,9 +233,11 @@ Self::AbsenceSelfCover=>"Choose a different staff member as cover.",
 Self::AccessProfileAmbiguous=>{
                 "Multiple access profiles admit this request on this route; select one with accessProfile."
             },
+Self::ActingForUnsupported=>"Casework does not support acting for a party. Retry without a represented party.",
 Self::AuthenticationRefused=>{
                 "The bearer credential is missing, invalid, or expired. Sign in again."
             },
+Self::CallContextInvalid=>"The call context is invalid. Obtain a fresh context for this bearer and audience.",
 Self::ClockRecomputePreviewExpired=>{
                 "Create a new recompute preview and review it before applying."
             },
@@ -312,7 +325,9 @@ Self::ReviewQueryTooBroad=>"Narrow the queue or exact subject query to complete 
             Self::AbsenceOverlap => 422,
             Self::AbsenceSelfCover => 422,
             Self::AccessProfileAmbiguous => 400,
+            Self::ActingForUnsupported => 403,
             Self::AuthenticationRefused => 401,
+            Self::CallContextInvalid => 400,
             Self::ClockRecomputePreviewExpired => 410,
             Self::CursorExpired => 410,
             Self::CursorInvalid => 400,
@@ -380,7 +395,9 @@ pub const FRAMEWORK_PROBLEMS: &[ProblemCode] = &[
 ];
 const READ: &[ProblemCode] = &[
     ProblemCode::AccessProfileAmbiguous,
+    ProblemCode::ActingForUnsupported,
     ProblemCode::AuthenticationRefused,
+    ProblemCode::CallContextInvalid,
     ProblemCode::ProfileNotAuthorized,
     ProblemCode::ProfileNotHuman,
     ProblemCode::OperationNotAuthorized,
@@ -402,7 +419,9 @@ const READ: &[ProblemCode] = &[
 /// Read routes that accept no `accessProfile` selector (task-grant status and
 /// delegated staff reads) cannot answer `access-profile.ambiguous`.
 const SERVICE_READ: &[ProblemCode] = &[
+    ProblemCode::ActingForUnsupported,
     ProblemCode::AuthenticationRefused,
+    ProblemCode::CallContextInvalid,
     ProblemCode::ProfileNotAuthorized,
     ProblemCode::ProfileNotHuman,
     ProblemCode::OperationNotAuthorized,
@@ -423,7 +442,9 @@ const SERVICE_READ: &[ProblemCode] = &[
 ];
 const MUTATION: &[ProblemCode] = &[
     ProblemCode::AccessProfileAmbiguous,
+    ProblemCode::ActingForUnsupported,
     ProblemCode::AuthenticationRefused,
+    ProblemCode::CallContextInvalid,
     ProblemCode::ProfileNotAuthorized,
     ProblemCode::ProfileNotHuman,
     ProblemCode::OperationNotAuthorized,
@@ -457,7 +478,9 @@ const MUTATION: &[ProblemCode] = &[
 /// boundary.
 const DECISION: &[ProblemCode] = &[
     ProblemCode::AccessProfileAmbiguous,
+    ProblemCode::ActingForUnsupported,
     ProblemCode::AuthenticationRefused,
+    ProblemCode::CallContextInvalid,
     ProblemCode::ProfileNotAuthorized,
     ProblemCode::ProfileNotHuman,
     ProblemCode::OperationNotAuthorized,
@@ -491,7 +514,9 @@ const DECISION: &[ProblemCode] = &[
 /// Mutation routes that accept no `accessProfile` selector (task-grant
 /// assertion) cannot answer `access-profile.ambiguous`.
 const SERVICE_MUTATION: &[ProblemCode] = &[
+    ProblemCode::ActingForUnsupported,
     ProblemCode::AuthenticationRefused,
+    ProblemCode::CallContextInvalid,
     ProblemCode::ProfileNotAuthorized,
     ProblemCode::ProfileNotHuman,
     ProblemCode::OperationNotAuthorized,
@@ -524,7 +549,9 @@ const SERVICE_MUTATION: &[ProblemCode] = &[
 /// What the producer's answer call can refuse with.
 const ASK_ANSWER: &[ProblemCode] = &[
     ProblemCode::AccessProfileAmbiguous,
+    ProblemCode::ActingForUnsupported,
     ProblemCode::AuthenticationRefused,
+    ProblemCode::CallContextInvalid,
     ProblemCode::ProfileNotAuthorized,
     ProblemCode::OperationNotAuthorized,
     ProblemCode::RequestInvalid,
@@ -538,7 +565,9 @@ const ASK_ANSWER: &[ProblemCode] = &[
 /// What the reviewer's ask command can refuse with.
 const ASK_COMMAND: &[ProblemCode] = &[
     ProblemCode::AccessProfileAmbiguous,
+    ProblemCode::ActingForUnsupported,
     ProblemCode::AuthenticationRefused,
+    ProblemCode::CallContextInvalid,
     ProblemCode::ProfileNotAuthorized,
     ProblemCode::ProfileNotHuman,
     ProblemCode::OperationNotAuthorized,
@@ -1074,5 +1103,26 @@ pub const OPERATION_CONTRACTS: &[OperationContract] = &[
 impl std::fmt::Display for ProblemCode {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(self.code())
+    }
+}
+
+#[test]
+fn call_context_refusals_are_declared_only_on_bearer_operations() {
+    for code in [
+        ProblemCode::CallContextInvalid,
+        ProblemCode::ActingForUnsupported,
+    ] {
+        assert!(!FRAMEWORK_PROBLEMS.contains(&code));
+        for operation in OPERATION_CONTRACTS {
+            assert_eq!(
+                operation.problems.contains(&code),
+                operation
+                    .problems
+                    .contains(&ProblemCode::AuthenticationRefused),
+                "{} {} {code}",
+                operation.method,
+                operation.path,
+            );
+        }
     }
 }

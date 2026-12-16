@@ -37,15 +37,22 @@ The launcher merges the facts and uses your deployment file to generate the issu
   (`sessionExchangeClients`), users, and the environment variable name for each secret.
   Set `roles` on every principal and give holder claim values in the deployment. Every external
   sign-in kind in a Session runtime file passed via `--session-runtime-config` requires a matching
-  `sessionExchangeClients` entry naming `id`, `identityProvider`, `products`, and `roles` (use
-  `roles: []` for scope-free use). The generator checks pairing, provider, audiences, human
-  claim-free roles without exchange profiles, per-audience scope equality, and profile scope
-  isolation in one run. On the pinned ThunderID 1.0.3 issuer, any grant resolving to non-empty
-  scopes is refused with `identity.session.exchange-grant-unenforced`. The generator also
-  refuses the retired `grants` key, profiles with missing facts, and a profile the product does
-  not admit through the client or the applications that carry a user's token. It also refuses
-  claims that select an unassigned profile the principal could use. A deployment file allows
-  up to 256 of each principal kind.
+  `sessionExchangeClients` entry approved by the registry owner, naming `id`, `identityProvider`,
+  `products`, and `roles` (use `roles: []` for scope-free use). The generator checks pairing,
+  provider, audiences, human claim-free roles without exchange profiles, per-audience scope
+  equality, and profile scope isolation in one run, and prints one plain-language summary line per
+  entry. With `roles: []` and only unscoped products, that line names the sign-in kind and the
+  products reachable without scopes and omits roles, so check those products against the expected
+  list and review `roles` in `identity-deployment.yaml`. On the pinned ThunderID 1.0.3 issuer, the
+  scope hold remains in force: the generator emits no role permissions or provider-client binding
+  on the exchange connection, and refuses any grant resolving to non-empty scopes with
+  `identity.session.exchange-grant-unenforced`. On that refusal, set `roles: []` and every
+  requested scope list in `productTokens.scopes` to `[]`, and see
+  [Scope hold and product paths](../../../configure/session/#scope-hold-and-product-paths) for
+  per-product paths and ownership limits. The generator also refuses the retired `grants` key,
+  profiles with missing facts, and a profile the product does not admit through the client or the
+  applications that carry a user's token. It also refuses claims that select an unassigned profile
+  the principal could use. A deployment file allows up to 256 of each principal kind.
 - **Browser application tokens** carry `registry_actor_kind` whenever a product reads it, whether
   or not `tokenAttributes` lists it: every user is given the kind `human`, and the Base Registry
   Engine (BReg) refuses a user token without it. They also carry `registry_purpose` when the
@@ -142,7 +149,7 @@ The launcher merges the facts and uses your deployment file to generate the issu
   on its curve is not checked.
 
 {/* Evidence: crates/registry-thunderid-tooling/src/identity_generate.rs, generate(), and key_file_refusal();
-    crates/registry-thunderid-tooling/src/identity_generate/session_exchange.rs, apply();
+    crates/registry-thunderid-tooling/src/identity_generate/session_exchange.rs, apply(), PINNED_ISSUER_ENFORCES_EXCHANGE_GRANTS, format_exchange_report_line;
     crates/registry-platform-config/src/identity_facts.rs, check();
     crates/registry-bregctl/src/identity_facts.rs, facts();
     crates/registry-caseworkctl/src/identity.rs, deployed();

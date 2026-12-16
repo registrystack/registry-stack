@@ -4594,7 +4594,10 @@ on:
             "crates/registry-casework/src/lib.rs",
             "crates/registry-breg/src/lib.rs",
             "products/platform/examples/service-previews/business-registration/dev.yaml",
+            "products/platform/examples/service-previews/delegate-invitation/dev.yaml",
+            "products/platform/examples/service-previews/delegate-invitation/project/registry.yaml",
             "products/breg/scripts/test-business-registration-claim.py",
+            "products/breg/scripts/test-delegate-invitation.py",
             "products/coordinator/examples/reviewed-notice/workflow.yaml",
             "products/coordinator/examples/reviewed-notice-service/service.yaml",
             "products/breg/acceptance/reviewed-evidence-journey/casework/casework.yaml",
@@ -4688,6 +4691,19 @@ on:
             ["binaries=$RUNNER_TEMP/ci-binaries"],
             ["uv", "run", "--script", "$proof", "config", "--bregctl", "$binaries/bregctl"],
             ["uv", "run", "--script", "$proof", "postgres", "--bregctl", "$binaries/bregctl",
+             "--breg", "$binaries/breg"],
+        ])
+        delegate = next(
+            step for step in job["steps"]
+            if step.get("name") == "Verify BReg delegate invitation PostgreSQL state"
+        )
+        self.assertLess(job["steps"].index(claim), job["steps"].index(delegate))
+        self.assertEqual(delegate["if"], "matrix.profile == 'breg'")
+        self.assertEqual([shlex.split(line) for line in delegate["run"].splitlines()], [
+            ["set", "-euo", "pipefail"],
+            ["proof=$GITHUB_WORKSPACE/products/breg/scripts/test-delegate-invitation.py"],
+            ["binaries=$RUNNER_TEMP/ci-binaries"],
+            ["uv", "run", "--script", "$proof", "--bregctl", "$binaries/bregctl",
              "--breg", "$binaries/breg"],
         ])
         journey = next(
@@ -4800,6 +4816,10 @@ on:
             "clients/typescript/preview/tests/multi-project.test.mjs",
             ".github/scripts/prepare-preview-sandbox.sh",
             "products/platform/examples/service-previews/medical-renewal/dev.yaml",
+            "products/platform/examples/service-previews/delegate-invitation/dev.yaml",
+            "products/platform/examples/service-previews/delegate-invitation/functions/issue-invitation/issue.test.mjs",
+            "products/platform/examples/service-previews/delegate-invitation/functions/redeem-invitation/redeem.test.mjs",
+            "products/platform/examples/service-previews/delegate-invitation/functions/redeem-invitation/redeem-host.test.mjs",
             "products/platform/scripts/test-service-previews.mjs",
             "products/platform/scripts/service-previews.test.mjs",
             "products/platform/scripts/service-preview-public-functions.mjs",
@@ -4866,6 +4886,23 @@ on:
             self.assertNotRegex(run, r'\$\(python3 release/scripts/release_roster\.py\s*\\?\s*coordinator-binaries-in-release[^)]*\)"\s*[!=]=')
         self.assertIn('for component in casework coordinator; do', install)
         self.assertIn('"${component}ctl ${version}"', install)
+
+    def test_delegate_invitation_function_tests_run_in_source_preview_smoke(self) -> None:
+        smoke = Path("products/platform/scripts/test-service-previews.mjs").read_text(encoding="utf-8")
+        export_call = smoke.index("const exported = await exportPreview({")
+        section = smoke[export_call:]
+        self.assertIn("if (!managed && !process.env.RSTACK_PREVIEW_EXAMPLES_DIR)", section)
+        self.assertIn("await exportBundle({", section)
+        self.assertIn("await command(process.execPath, [", section)
+        self.assertIn("'--test', '--test-timeout=30000',", section)
+        for test_path in (
+            "join(delegateProject, 'functions', 'issue-invitation', 'issue.test.mjs')",
+            "join(delegateProject, 'functions', 'redeem-invitation', 'redeem.test.mjs')",
+            "join(delegateProject, 'functions', 'redeem-invitation', 'redeem-host.test.mjs')",
+        ):
+            self.assertIn(test_path, section)
+        self.assertIn("INVITATION_FUNCTION_BUNDLE:", section)
+        self.assertIn("INVITATION_REFERENCE_HOST: join(scratch, 'reference-host', 'host.mjs')", section)
 
     def test_development_schema_drift_runs_in_the_conformance_job(self) -> None:
         for path in (

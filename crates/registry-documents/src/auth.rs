@@ -18,10 +18,15 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use axum::http::HeaderMap;
 use registry_documents_core::{
     AccessProfiles, AccessRefusal, ActorKind, ActorKindClaim, Caller, VerifiedTokenFacts,
 };
 use registry_platform_authcommon::{validate_compact_access_token, DeclaredScope, FailedCheck};
+use registry_platform_oidc::call_context::{
+    CallContextVerificationError, CallContextVerifier, VerifiedCallContext, TXN_TOKEN_HEADER,
+};
+use registry_platform_oidc::mandate::MandateCheckRegistry;
 use registry_platform_oidc::{
     CallerKind, CallerRefusal, ClaimNames, DeclaredKinds, IssuerEntry, IssuerSet, IssuerSetError,
     JwksFetcher, OidcError, PeerPolicy, TokenVerifier, TokenVerifierConfig, VerifiedCaller,
@@ -60,6 +65,8 @@ impl IssuerSource {
 /// verified is held to after verification.
 #[derive(Clone)]
 struct IssuerSettings {
+    /// The audiences the verifier accepts for this entry.
+    audiences: Vec<String>,
     /// The claim the entry reads scopes from, as configured.
     scope_claim: String,
     /// Whether the entry declared any assertion authority at all.
@@ -70,6 +77,8 @@ struct IssuerSettings {
 pub struct DocumentsAuthenticator {
     issuers: IssuerSet,
     profiles: AccessProfiles,
+    call_context: Option<CallContextVerifier>,
+    pub(crate) mandate_checks: Option<Arc<MandateCheckRegistry>>,
     /// The settings of each entry, by issuer id.
     settings: BTreeMap<String, IssuerSettings>,
 }
@@ -87,6 +96,7 @@ impl DocumentsAuthenticator {
             settings.insert(
                 source.id.clone(),
                 IssuerSettings {
+                    audiences: source.verifier.audiences.clone(),
                     scope_claim: source.verifier.scope_claim.clone(),
                     binds_assertion_issuers: !source.verifier.assertion_issuers.is_empty(),
                 },
@@ -101,6 +111,8 @@ impl DocumentsAuthenticator {
             issuers: IssuerSet::new(entries, ClaimNames::default())?
                 .with_peer_policy(PeerPolicy::RefuseDevelopmentPeer),
             profiles,
+            call_context: None,
+            mandate_checks: None,
             settings,
         })
     }
@@ -110,6 +122,21 @@ impl DocumentsAuthenticator {
     #[must_use]
     pub fn with_peer_policy(mut self, peer_policy: PeerPolicy) -> Self {
         self.issuers = self.issuers.with_peer_policy(peer_policy);
+        self
+    }
+
+    #[must_use]
+    pub(crate) fn with_call_context_verifier(
+        mut self,
+        verifier: Option<CallContextVerifier>,
+    ) -> Self {
+        self.call_context = verifier;
+        self
+    }
+
+    #[must_use]
+    pub(crate) fn with_mandate_checks(mut self, checks: MandateCheckRegistry) -> Self {
+        self.mandate_checks = Some(Arc::new(checks));
         self
     }
 
@@ -135,6 +162,41 @@ impl DocumentsAuthenticator {
     /// verifier refusal the sentence that names the setting involved. None of
     /// it comes from the token.
     pub async fn authenticate_declaring(&self, token: &str) -> Result<Caller, DeclaredRefusal> {
+        self.authenticate_with_settings(token)
+            .await
+            .map(|(caller, _)| caller)
+    }
+
+    /// Resolve the caller once, then verify the optional Session context against
+    /// that same bearer and issuer rule. Without a configured key the header
+    /// is ignored. The context grants no authority to the caller.
+    pub async fn authenticate_with_context(
+        &self,
+        token: &str,
+        headers: &HeaderMap,
+    ) -> Result<(Caller, Option<VerifiedCallContext>), RequestRefusal> {
+        let (caller, settings) = self
+            .authenticate_with_settings(token)
+            .await
+            .map_err(RequestRefusal::Authentication)?;
+        let Some(verifier) = &self.call_context else {
+            return Ok((caller, None));
+        };
+        // Each runtime issuer declares one audience. Never guess from a
+        // bearer's aud list or try another entry if the rule is ambiguous.
+        let context = match settings.audiences.as_slice() {
+            [audience] => verifier.verify_optional_header(headers, audience, token),
+            _ if !headers.contains_key(TXN_TOKEN_HEADER) => Ok(None),
+            _ => Err(CallContextVerificationError::TargetAudienceMismatch),
+        }
+        .map_err(RequestRefusal::CallContext)?;
+        Ok((caller, context))
+    }
+
+    async fn authenticate_with_settings(
+        &self,
+        token: &str,
+    ) -> Result<(Caller, &IssuerSettings), DeclaredRefusal> {
         validate_compact_access_token(token)
             .map_err(|_| AuthenticationError::Refused(FailedCheck::CredentialMalformed))?;
         let verified = self.verify(token).await.map_err(|refusal| {
@@ -173,6 +235,7 @@ impl DocumentsAuthenticator {
         };
         self.profiles
             .resolve(&facts)
+            .map(|caller| (caller, settings))
             .map_err(|refusal| match refusal {
                 AccessRefusal::Profile => {
                     let check = self.profile_check(&facts);
@@ -241,6 +304,13 @@ impl std::fmt::Debug for DocumentsAuthenticator {
             .field("issuers", &"<redacted>")
             .finish_non_exhaustive()
     }
+}
+
+/// Keep a context refusal separate from the bearer and profile checks.
+#[derive(Debug)]
+pub enum RequestRefusal {
+    Authentication(DeclaredRefusal),
+    CallContext(CallContextVerificationError),
 }
 
 /// A refusal of authentication with the values the deployment declared about
@@ -338,6 +408,11 @@ pub(crate) mod tests {
     use jsonwebtoken::{Algorithm, EncodingKey, Header};
     use registry_documents_core::DocumentsProject;
     use registry_platform_config::AccessTokenType;
+    use registry_platform_crypto::{generate_private_jwk, GeneratedKeyAlgorithm};
+    use registry_platform_oidc::call_context::{
+        CallContextCall, CallContextFunction, CallContextPerson, CallContextSigner,
+        CallContextSigningInput,
+    };
     use registry_platform_oidc::{access_token_types, JwksFetcherConfig};
     use serde_json::json;
 
@@ -997,6 +1072,153 @@ pub(crate) mod tests {
     }
 
     // Several issuers (P5)
+
+    pub(crate) fn context_keys() -> (CallContextSigner, CallContextVerifier) {
+        let mut key = generate_private_jwk(GeneratedKeyAlgorithm::Es256).unwrap();
+        key.kid = Some("session".to_owned());
+        let signer =
+            CallContextSigner::from_private_jwk("https://session.example.test", key).unwrap();
+        let keys = serde_json::to_vec(&json!({"keys": [signer.public_jwk()]})).unwrap();
+        let verifier = CallContextVerifier::from_jwks_bytes(signer.trust_domain(), &keys).unwrap();
+        (signer, verifier)
+    }
+
+    pub(crate) async fn context_headers(
+        signer: &CallContextSigner,
+        audience: &str,
+        bearer: &str,
+        service_role: Option<&str>,
+        acting_for: Option<registry_platform_oidc::call_context::ActingForContext>,
+    ) -> HeaderMap {
+        let input = CallContextSigningInput {
+            call_id: "0123456789abcdef0123456789abcdef".to_owned(),
+            audience: audience.to_owned(),
+            call: CallContextCall::PersonFunction {
+                person: CallContextPerson {
+                    sign_in_issuer: PARTNER_ISSUER.to_owned(),
+                    subject: "partner-reader".to_owned(),
+                    sign_in: "partner".to_owned(),
+                },
+                function: CallContextFunction {
+                    function: "read-letter".to_owned(),
+                    service: "portal".to_owned(),
+                    declaration_digest: format!("sha256:{}", "a".repeat(64)),
+                },
+                service_role: service_role.map(str::to_owned),
+                acting_for,
+            },
+        };
+        let signed = signer.sign(&input, bearer, 60).await.unwrap();
+        let mut headers = HeaderMap::new();
+        headers.insert(TXN_TOKEN_HEADER, signed.as_str().parse().unwrap());
+        headers
+    }
+
+    #[tokio::test]
+    async fn call_context_binds_the_original_bearer_and_the_audience_its_issuer_accepted() {
+        let (signer, verifier) = context_keys();
+        let auth = two_issuers().with_call_context_verifier(Some(verifier));
+        // The bearer lists both audiences, with the other issuer's first.
+        let bearer = partner_token(with(
+            partner_claims(),
+            "aud",
+            json!([AUDIENCE, PARTNER_AUDIENCE]),
+        ));
+        let headers = context_headers(&signer, PARTNER_AUDIENCE, &bearer, None, None).await;
+        let (caller, context) = auth
+            .authenticate_with_context(&bearer, &headers)
+            .await
+            .unwrap();
+        assert_eq!(caller.issuer, PARTNER_ISSUER);
+        assert_eq!(caller.profile_id.as_str(), "reader");
+        assert_eq!(context.unwrap().audience, PARTNER_AUDIENCE);
+
+        let wrong = context_headers(&signer, AUDIENCE, &bearer, None, None).await;
+        assert!(matches!(
+            auth.authenticate_with_context(&bearer, &wrong).await,
+            Err(RequestRefusal::CallContext(
+                CallContextVerificationError::TargetAudienceMismatch
+            ))
+        ));
+        let other = partner_token(partner_claims());
+        assert!(matches!(
+            auth.authenticate_with_context(&other, &headers).await,
+            Err(RequestRefusal::CallContext(
+                CallContextVerificationError::AccessTokenHashMismatch
+            ))
+        ));
+    }
+
+    #[tokio::test]
+    async fn call_context_naming_a_person_keeps_the_service_bearers_identity() {
+        let (signer, verifier) = context_keys();
+        let auth = two_issuers().with_call_context_verifier(Some(verifier));
+        let bearer = token(json!({
+            "sub": "issuing-service",
+            "azp": "civil-registry-app",
+            "scope": "documents:custody",
+            "registry_actor_kind": "service",
+        }));
+        let headers = context_headers(&signer, AUDIENCE, &bearer, Some("issuer"), None).await;
+        let (caller, context) = auth
+            .authenticate_with_context(&bearer, &headers)
+            .await
+            .unwrap();
+        assert_eq!(caller.kind, ActorKind::Service);
+        assert_eq!(caller.subject, "issuing-service");
+        assert_eq!(context.unwrap().person().unwrap().subject, "partner-reader");
+    }
+
+    #[tokio::test]
+    async fn call_context_cannot_supply_a_missing_scope() {
+        let (signer, verifier) = context_keys();
+        let auth = two_issuers().with_call_context_verifier(Some(verifier));
+        let bearer = partner_token(with(partner_claims(), "scp", json!("documents:other")));
+        let headers = context_headers(&signer, PARTNER_AUDIENCE, &bearer, None, None).await;
+        let Err(RequestRefusal::Authentication(refusal)) =
+            auth.authenticate_with_context(&bearer, &headers).await
+        else {
+            panic!("the access profile must refuse the bearer");
+        };
+        assert_eq!(
+            refusal.error,
+            AuthenticationError::Profile(FailedCheck::Scope)
+        );
+        assert_eq!(
+            refusal,
+            auth.authenticate_declaring(&bearer).await.unwrap_err()
+        );
+    }
+
+    #[tokio::test]
+    async fn call_context_requires_both_a_configured_verifier_and_a_header() {
+        let auth = two_issuers();
+        let bearer = partner_token(partner_claims());
+        let caller = auth.authenticate(&bearer).await.unwrap();
+        let mut headers = HeaderMap::new();
+        headers.insert(TXN_TOKEN_HEADER, "malformed-canary".parse().unwrap());
+        let (accepted, context) = auth
+            .authenticate_with_context(&bearer, &headers)
+            .await
+            .unwrap();
+        assert_eq!(accepted, caller);
+        assert!(context.is_none());
+
+        let (_, verifier) = context_keys();
+        let auth = auth.with_call_context_verifier(Some(verifier));
+        assert!(matches!(
+            auth.authenticate_with_context(&bearer, &headers).await,
+            Err(RequestRefusal::CallContext(
+                CallContextVerificationError::MalformedToken
+            ))
+        ));
+        let (accepted, context) = auth
+            .authenticate_with_context(&bearer, &HeaderMap::new())
+            .await
+            .unwrap();
+        assert_eq!(accepted, caller);
+        assert!(context.is_none());
+    }
 
     #[tokio::test]
     async fn a_token_from_each_configured_issuer_is_verified_under_its_own_rules() {

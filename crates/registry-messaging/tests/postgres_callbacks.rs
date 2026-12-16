@@ -39,12 +39,15 @@ use registry_messaging_core::{DeliveryReport, MessageStatus, Receipt};
 use registry_platform_audit::AuditWriter;
 use registry_platform_dispatch::postgres::DispatchOutcome;
 use registry_platform_dispatch::{ReceiverReference, SendOutcome};
+use registry_platform_httpsec::{response_trace_id, TraceContext};
+use registry_platform_oidc::call_context::TXN_TOKEN_HEADER;
 use serde_json::{json, Value};
 use support::{
     assert_absent, assert_logs_clean, captured_logs, email_submission, send_app, sender_token,
     sms_submission, test_audit, Harness, RefusingAuditSink, NAME, OFFICE, RECIPIENT,
 };
 use tokio::sync::Notify;
+use tower::ServiceExt as _;
 use uuid::Uuid;
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, Request as GatewayRequest, ResponseTemplate};
@@ -501,6 +504,47 @@ async fn an_hmac_sha1_url_form_callback_is_applied_and_a_forged_one_is_unverifie
 #[tokio::test]
 async fn a_path_token_callback_is_applied_and_a_wrong_token_is_unverified() {
     a_verified_callback_is_applied_and_a_forged_one_changes_nothing(Verifier::PathToken).await;
+}
+
+#[tokio::test]
+async fn provider_callbacks_audit_the_returned_trace_without_call_context() {
+    let deployment = deployment(Verifier::Body).await;
+    let reference = reference_for(deployment.sent().await);
+    let harness = &deployment.harness;
+    let inbound = TraceContext::server_created();
+    for (report, trace) in [("sent", Some(&inbound)), ("delivered", None)] {
+        let mut request = deployment.callback(&reference, report, None, false);
+        // The provider signature authenticates only the report.
+        request
+            .headers_mut()
+            .insert(TXN_TOKEN_HEADER, "unverified".parse().unwrap());
+        if let Some(parent) = trace {
+            parent.apply(request.headers_mut());
+        }
+        let before = harness.journal();
+        let response = harness.app.clone().oneshot(request).await.unwrap();
+        assert_eq!(response.status(), StatusCode::NO_CONTENT);
+        let returned = response_trace_id(response.headers()).unwrap();
+        if let Some(parent) = trace {
+            assert!(returned == parent.trace_id);
+        }
+
+        // The harness reads files in name order, so activation entries can
+        // follow the callback even though they were written first.
+        let mut entries = harness.journal();
+        entries.retain(|entry| !before.contains(entry));
+        let [requested, recorded] = entries.as_slice() else {
+            panic!("expected one receipt audit pair");
+        };
+        assert!(requested["phase"] == "request");
+        assert!(requested["record"]["event"] == "messaging.receipt.requested");
+        assert!(requested["record"]["traceId"] == returned.as_str());
+        assert!(requested["record"].get("callContext").is_none());
+        assert!(recorded["phase"] == "response");
+        assert!(recorded["record"]["event"] == RECEIPT_RECORDED_EVENT);
+        assert!(recorded["record"].get("traceId").is_none());
+        assert!(recorded["record"].get("callContext").is_none());
+    }
 }
 
 #[tokio::test]

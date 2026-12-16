@@ -1512,6 +1512,202 @@ audit: {hashKeyRef: secret:file/authored-audit, path: /var/log/session.jsonl}
             .is_none());
     }
 
+    fn page_runtime(run: &Path, origin: &str) -> Value {
+        use crate::session_run::{PreviewCallContext, SessionRuntime, SIGN_IN};
+
+        crate::issuer::Issuer::create(run).unwrap();
+        write_private(
+            &run.join("function-key"),
+            &fresh_material(MaterialKind::PrivateJwk).unwrap(),
+        )
+        .unwrap();
+        let functions = serde_json::from_value(json!({
+            "serviceId": "preview",
+            "declarationDigest": format!("sha256:{}", "a".repeat(64)),
+            "entries": {"lookup": {
+                "prefix": "/api/functions/lookup",
+                "callers": {"page": {"signIns": [SIGN_IN]}},
+                "asService": {"role": "reader", "products": [{"product": "records", "module": "records"}]},
+            }},
+            "serviceIdentities": [{
+                "role": "reader", "clientId": "lookup-service",
+                "signingKeyRef": "secret:file/function-key",
+            }],
+        })).unwrap();
+        let base = development();
+        let listener = base["listener"]["bind"].as_str().unwrap().parse().unwrap();
+        SessionRuntime {
+            run_id: base["cookieNamespace"].as_str().unwrap(),
+            call_context: &PreviewCallContext::prepare(run, origin).unwrap(),
+            issuer: base["issuer"]["id"].as_str().unwrap(),
+            public: listener,
+            check: base["checkListener"].as_str().unwrap().parse().unwrap(),
+            pass: Some(listener),
+            person_audience: "urn:registry:people",
+            modules: &[],
+            scopes: &[],
+            functions: Some(&functions),
+            review: None,
+            function_gateway: None,
+        }
+        .document(run)
+    }
+
+    fn assert_preview_pair(run: &Path, runtime: &Value, origin: &str, other_keys: &[&Path]) {
+        use registry_platform_crypto::PrivateJwk;
+        use registry_platform_oidc::call_context::{CallContextSigner, CallContextVerifier};
+
+        assert!(runtime["publicOrigin"] == origin);
+        assert!(runtime["secretProviders"]["file"]["root"] == json!(run));
+        let name = runtime["callContext"]["signingKeyRef"]
+            .as_str()
+            .and_then(|reference| reference.strip_prefix("secret:file/"))
+            .expect("page functions require a run-owned call-context signer");
+        assert!(Path::new(name).file_name().is_some_and(|file| file == name));
+        let bytes = Zeroizing::new(
+            read_private(&run.join(name))
+                .ok()
+                .flatten()
+                .expect("private run key"),
+        );
+        let key = PrivateJwk::parse(std::str::from_utf8(&bytes).unwrap()).expect("private JWK");
+        assert!(key.alg.as_deref() == Some("ES256"));
+        let public = key.public();
+        let domain = runtime["publicOrigin"].as_str().unwrap();
+        let signer = CallContextSigner::from_private_jwk(domain, key).expect("Session signer");
+        let thumbprint = public.jkt().unwrap();
+        for path in [run.join("issuer-key"), run.join("function-key")]
+            .into_iter()
+            .chain(other_keys.iter().map(PathBuf::from))
+        {
+            let other = Zeroizing::new(fs::read(path).unwrap());
+            assert!(
+                public_key(&other).unwrap().jkt().unwrap() != thumbprint,
+                "call-context key must be dedicated"
+            );
+        }
+        let expected = json!({"keys": [public]});
+        // The verifier document belongs to the run. Its filename is internal.
+        let jwks = fs::read_dir(run)
+            .unwrap()
+            .find_map(|entry| {
+                let entry = entry.unwrap();
+                if !entry.file_type().unwrap().is_file() {
+                    return None;
+                }
+                let bytes = Zeroizing::new(fs::read(entry.path()).unwrap());
+                (registry_platform_oidc::public_jwks_document(&bytes)
+                    .ok()
+                    .as_ref()
+                    == Some(&expected))
+                .then_some(bytes)
+            })
+            .expect("matching public-only call-context JWKS");
+        let verifier =
+            CallContextVerifier::from_jwks_bytes(origin, &jwks).expect("preview verifier");
+        assert!(signer.trust_domain() == verifier.trust_domain());
+    }
+
+    #[test]
+    fn synthetic_preview_pair_control() {
+        let run = tempfile::tempdir().unwrap();
+        let origin = "https://preview.example.test";
+        let mut runtime = page_runtime(run.path(), origin);
+        let key = fresh_material(MaterialKind::PrivateJwk).unwrap();
+        write_private(&run.path().join("control-key"), &key).unwrap();
+        runtime["callContext"] = json!({"signingKeyRef": "secret:file/control-key"});
+        let jwks = json!({"keys": [public_key(&key).unwrap()]});
+        write_private(
+            &run.path().join("control-jwks"),
+            &serde_json::to_vec(&jwks).unwrap(),
+        )
+        .unwrap();
+        assert_preview_pair(run.path(), &runtime, origin, &[]);
+    }
+
+    #[test]
+    fn native_page_preview_call_context_uses_the_public_origin() {
+        let run = tempfile::tempdir().unwrap();
+        let origin = "https://preview.example.test";
+        let runtime = page_runtime(run.path(), origin);
+        assert_preview_pair(run.path(), &runtime, origin, &[]);
+    }
+
+    #[test]
+    fn esignet_page_preview_call_context_keeps_the_run_pair() {
+        let source = tempfile::tempdir().unwrap();
+        let run = tempfile::tempdir().unwrap();
+        let base = development();
+        let origin = base["publicOrigin"].as_str().unwrap();
+        let generated = page_runtime(run.path(), origin);
+        let file = authored(source.path(), AUTHORED);
+        let mut settings = read_authored(&file, None).unwrap();
+        settings["secretProviders"]["file"]["root"] = json!(source.path());
+        settings["callContext"] = json!({"signingKeyRef": "secret:file/authored-context"});
+        settings["functions"] = generated["functions"].clone();
+        settings["functions"]["entries"]["lookup"]["callers"]["page"]["signIns"] =
+            json!(["resident"]);
+        settings["functions"]["serviceIdentities"][0]["signingKeyRef"] =
+            json!("secret:file/authored-function-key");
+        fs::write(&file, serde_json::to_vec(&settings).unwrap()).unwrap();
+        let authored_key = source.path().join("authored-context");
+        let material = fresh_material(MaterialKind::PrivateJwk).unwrap();
+        write_private(&authored_key, &material).unwrap();
+        let mut refs = BTreeMap::new();
+        for name in [
+            "provider-key",
+            "product-key",
+            "function-key",
+            "native-secret",
+        ] {
+            refs.insert(
+                format!("secret:file/authored-{name}"),
+                format!("secret:file/{name}"),
+            );
+        }
+        for name in ["provider-key", "product-key"] {
+            write_private(
+                &run.path().join(name),
+                &fresh_material(MaterialKind::PrivateJwk).unwrap(),
+            )
+            .unwrap();
+        }
+        let projected = project(
+            &file,
+            None,
+            DEPLOYMENT_DECLARATION_DIGEST,
+            generated.clone(),
+            &BTreeMap::from([(
+                "resident".to_owned(),
+                ProviderBinding {
+                    issuer: origin.to_owned(),
+                },
+            )]),
+            &refs,
+        )
+        .unwrap();
+        assert!(projected["callContext"] == generated["callContext"]);
+        for entry in fs::read_dir(run.path()).unwrap() {
+            let bytes = Zeroizing::new(fs::read(entry.unwrap().path()).unwrap());
+            assert!(
+                !bytes
+                    .windows(material.len())
+                    .any(|part| part == material.as_slice()),
+                "authored signing material copied into the run"
+            );
+        }
+        assert_preview_pair(
+            run.path(),
+            &projected,
+            origin,
+            &[
+                &authored_key,
+                &run.path().join("provider-key"),
+                &run.path().join("product-key"),
+            ],
+        );
+    }
+
     #[test]
     fn authored_routes_claims_and_clients_survive_only_run_binding_replacement() {
         let root = tempfile::tempdir().unwrap();

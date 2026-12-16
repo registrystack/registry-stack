@@ -18,6 +18,8 @@ use registry_platform_httputil::client::TransportKind;
 use std::fmt;
 use thiserror::Error;
 
+const ACTING_FOR_UNSUPPORTED_PROBLEM: &str = "acting-for.unsupported";
+const CALL_CONTEXT_INVALID_PROBLEM: &str = "call-context.invalid";
 const REVIEW_INITIATOR_EXCLUDED_PROBLEM: &str = "review.initiator-excluded";
 const REVIEW_INITIATOR_REQUIRED_PROBLEM: &str = "review.initiator-required";
 const REVIEW_QUERY_TOO_BROAD_PROBLEM: &str = "review.query-too-broad";
@@ -51,7 +53,9 @@ pub enum CaseworkProblemCode {
     AbsenceOverlap,
     AbsenceSelfCover,
     AccessProfileAmbiguous,
+    ActingForUnsupported,
     AuthenticationRefused,
+    CallContextInvalid,
     ClockRecomputePreviewExpired,
     CursorExpired,
     CursorInvalid,
@@ -103,13 +107,15 @@ impl CaseworkProblemCode {
     ///
     /// `Unknown` is absent: it carries whatever a newer Casework service
     /// answered, so it names no registered code.
-    pub const ALL: [Self; 48] = [
+    pub const ALL: [Self; 50] = [
         Self::AbsenceCoverCycle,
         Self::AbsenceInvalidPeriod,
         Self::AbsenceOverlap,
         Self::AbsenceSelfCover,
         Self::AccessProfileAmbiguous,
+        Self::ActingForUnsupported,
         Self::AuthenticationRefused,
+        Self::CallContextInvalid,
         Self::ClockRecomputePreviewExpired,
         Self::CursorExpired,
         Self::CursorInvalid,
@@ -162,7 +168,9 @@ impl CaseworkProblemCode {
             Self::AbsenceOverlap => ABSENCE_OVERLAP_PROBLEM,
             Self::AbsenceSelfCover => ABSENCE_SELF_COVER_PROBLEM,
             Self::AccessProfileAmbiguous => ACCESS_PROFILE_AMBIGUOUS_PROBLEM,
+            Self::ActingForUnsupported => ACTING_FOR_UNSUPPORTED_PROBLEM,
             Self::AuthenticationRefused => AUTHENTICATION_REFUSED_PROBLEM,
+            Self::CallContextInvalid => CALL_CONTEXT_INVALID_PROBLEM,
             Self::ClockRecomputePreviewExpired => CLOCK_RECOMPUTE_PREVIEW_EXPIRED_PROBLEM,
             Self::CursorExpired => CURSOR_EXPIRED_PROBLEM,
             Self::CursorInvalid => CURSOR_INVALID_PROBLEM,
@@ -216,7 +224,9 @@ impl CaseworkProblemCode {
             ABSENCE_OVERLAP_PROBLEM => Self::AbsenceOverlap,
             ABSENCE_SELF_COVER_PROBLEM => Self::AbsenceSelfCover,
             ACCESS_PROFILE_AMBIGUOUS_PROBLEM => Self::AccessProfileAmbiguous,
+            ACTING_FOR_UNSUPPORTED_PROBLEM => Self::ActingForUnsupported,
             AUTHENTICATION_REFUSED_PROBLEM => Self::AuthenticationRefused,
+            CALL_CONTEXT_INVALID_PROBLEM => Self::CallContextInvalid,
             CLOCK_RECOMPUTE_PREVIEW_EXPIRED_PROBLEM => Self::ClockRecomputePreviewExpired,
             CURSOR_EXPIRED_PROBLEM => Self::CursorExpired,
             CURSOR_INVALID_PROBLEM => Self::CursorInvalid,
@@ -305,12 +315,14 @@ impl CaseworkProblemCode {
             | Self::ReviewResultExpired => 410,
             Self::CursorInvalid => 400,
             Self::IdempotencyExpired => 410,
-            Self::ProfileNotAuthorized
+            Self::ActingForUnsupported
+            | Self::ProfileNotAuthorized
             | Self::ProfileNotHuman
             | Self::OperationNotAuthorized
             | Self::ReviewDistinctApproverRequired
             | Self::ReviewInitiatorExcluded => 403,
             Self::AccessProfileAmbiguous
+            | Self::CallContextInvalid
             | Self::RequestInvalid
             | Self::RequestLimitOutOfRange
             | Self::SourceProfileNotApplicable
@@ -365,9 +377,17 @@ impl CaseworkProblemCode {
                 "Bad Request",
                 "Multiple access profiles admit this request on this route; select one with accessProfile.",
             ),
+            Self::ActingForUnsupported => (
+                "Acting for a party is unsupported",
+                "Casework does not support acting for a party. Retry without a represented party.",
+            ),
             Self::AuthenticationRefused => (
                 "Authentication refused",
                 "The bearer credential is missing, invalid, or expired. Sign in again.",
+            ),
+            Self::CallContextInvalid => (
+                "Invalid call context",
+                "The call context is invalid. Obtain a fresh context for this bearer and audience.",
             ),
             Self::ClockRecomputePreviewExpired => (
                 "Clock recompute preview expired",
@@ -1171,6 +1191,51 @@ mod tests {
             assert_eq!(code, expected);
             assert_eq!(code.expected_status(), Some(status));
             assert_eq!(code.expected_text(), Some((title, detail)));
+        }
+    }
+
+    #[test]
+    fn call_context_invalid_has_an_exact_recovery_contract() {
+        assert_call_context_refusal(
+            "call-context.invalid",
+            "call-context/invalid",
+            400,
+            403,
+            "Invalid call context",
+            "The call context is invalid. Obtain a fresh context for this bearer and audience.",
+        );
+    }
+
+    #[test]
+    fn acting_for_unsupported_has_an_exact_recovery_contract() {
+        assert_call_context_refusal(
+            "acting-for.unsupported",
+            "acting-for/unsupported",
+            403,
+            400,
+            "Acting for a party is unsupported",
+            "Casework does not support acting for a party. Retry without a represented party.",
+        );
+    }
+
+    fn assert_call_context_refusal(
+        value: &str,
+        path: &str,
+        status: u16,
+        wrong_status: u16,
+        title: &str,
+        detail: &str,
+    ) {
+        let type_uri = format!("{CASEWORK_PROBLEM_TYPE_BASE}{path}");
+        let other_type = format!("https://example.org/problems/{path}");
+        for source in [ProblemSource::Casework, ProblemSource::Review] {
+            let code = CaseworkProblemCode::checked(status, value, &type_uri, source).unwrap();
+            assert!(CaseworkProblemCode::ALL.contains(&code), "{value}");
+            assert_eq!(code.code(), value);
+            assert_eq!(code.expected_status(), Some(status));
+            assert_eq!(code.expected_text(), Some((title, detail)));
+            assert!(CaseworkProblemCode::checked(wrong_status, value, &type_uri, source).is_none());
+            assert!(CaseworkProblemCode::checked(status, value, &other_type, source).is_none());
         }
     }
 

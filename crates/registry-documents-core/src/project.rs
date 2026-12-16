@@ -15,24 +15,42 @@ use registry_platform_hooks::{HookDeclaration, HookHandlerSource, HookPhase as S
 use registry_platform_yaml::{
     ApiVersion, BoundedU32, BoundedU64, Decoded, Diagnostic, DisplayText, Document, EnvelopeRule,
     Expect, ExternalId, FormatSpec, Identified, Invalid, LocalId, ProjectIdentity, Reader,
-    RemovedKey, Report, Severity, UniqueIdList, UniqueList,
+    RemovedKey, Report, RetiredApiVersion, Severity, UniqueIdList, UniqueList,
 };
 use serde::{Deserialize, Serialize};
 
 use crate::custody::AllowedContentTypes;
 use crate::naming::{DOCUMENTS_PROJECT_API_VERSION, DOCUMENTS_PROJECT_KIND};
 
+/// Previous apiVersion of the authored project document, retired when the
+/// person custody vocabulary was separated from acting-for representation.
+const RETIRED_DOCUMENTS_PROJECT_API_VERSION: &str =
+    "id.registrystack.org/formats/documents/project/v1alpha1";
+
 /// The format a `documents.yaml` file declares (CFG-ENV-1).
 pub const DOCUMENTS_PROJECT_FORMAT: FormatSpec<'static> = FormatSpec {
     kind: DOCUMENTS_PROJECT_KIND,
     envelope: EnvelopeRule::ApiVersionKind {
         api_versions: &[ApiVersion::current(DOCUMENTS_PROJECT_API_VERSION)],
-        retired_api_versions: &[],
+        retired_api_versions: &[RetiredApiVersion {
+            api_version: RETIRED_DOCUMENTS_PROJECT_API_VERSION,
+            replacement: "Update apiVersion to id.registrystack.org/formats/documents/project/v1alpha2, rename actsAs: represented-principal to actsAs: person, rename representedPrincipalProfile to personProfile, rename representedPrincipalGrants to personGrants, and rename custodian: represented-principal to custodian: person.",
+        }],
     },
-    removed_keys: &[RemovedKey {
-        pointer: "/accessProfiles/*/role",
-        replacement: "Write the same value as actsAs.",
-    }],
+    removed_keys: &[
+        RemovedKey {
+            pointer: "/accessProfiles/*/role",
+            replacement: "Write the same value as actsAs.",
+        },
+        RemovedKey {
+            pointer: "/documentPolicies/*/representedPrincipalProfile",
+            replacement: "Rename representedPrincipalProfile to personProfile.",
+        },
+        RemovedKey {
+            pointer: "/documentPolicies/*/representedPrincipalGrants",
+            replacement: "Rename representedPrincipalGrants to personGrants.",
+        },
+    ],
 };
 
 /// Scope names an issuer may put into a token without checking a role, so a
@@ -199,7 +217,14 @@ impl DocumentsProject {
                     OPERATOR_ROLES,
                 ),
             ];
-            for (member, list, roles) in lists {
+            let representatives = policy.representation.as_ref().map(|representation| {
+                (
+                    "representation/representativeProfiles",
+                    &representation.representative_profiles,
+                    PERSON_ROLES,
+                )
+            });
+            for (member, list, roles) in lists.into_iter().chain(representatives) {
                 for (index, profile) in list.iter().enumerate() {
                     let pointer = format!("{base}/{member}/{index}");
                     if let Some(finding) = self.profile_finding(document, &pointer, profile, roles)
@@ -219,13 +244,10 @@ impl DocumentsProject {
                     ));
                 }
             }
-            let pointer = format!("{base}/representedPrincipalProfile");
-            if let Some(finding) = self.profile_finding(
-                document,
-                &pointer,
-                &policy.represented_principal_profile,
-                REPRESENTED_PRINCIPAL_ROLES,
-            ) {
+            let pointer = format!("{base}/personProfile");
+            if let Some(finding) =
+                self.profile_finding(document, &pointer, &policy.person_profile, PERSON_ROLES)
+            {
                 findings.push(finding);
             }
             let restrictions = &policy.mandatory_restrictions;
@@ -323,7 +345,7 @@ impl DocumentsProject {
                     "documents.project.profile-role-mismatch",
                     pointer,
                     "this names an access profile whose role this member does not admit",
-                    "Custody profiles have the custodian or represented-principal role, granting profiles the custodian role, the represented principal profile the represented-principal role, recipient profiles the recipient role, and operator and recovery profiles the operator role.",
+                    "Custody profiles have the custodian or person role, granting profiles the custodian role, the person profile and representative profiles the person role, recipient profiles the recipient role, and operator and recovery profiles the operator role.",
                 ))
             }
             Some(_) => None,
@@ -332,11 +354,11 @@ impl DocumentsProject {
 }
 
 /// The roles a policy's custody profiles may have.
-const CUSTODY_ROLES: &[ActsAs] = &[ActsAs::Custodian, ActsAs::RepresentedPrincipal];
+const CUSTODY_ROLES: &[ActsAs] = &[ActsAs::Custodian, ActsAs::Person];
 /// The roles a policy's granting profiles may have.
 const GRANTING_ROLES: &[ActsAs] = &[ActsAs::Custodian];
-/// The roles a policy's represented principal profile may have.
-const REPRESENTED_PRINCIPAL_ROLES: &[ActsAs] = &[ActsAs::RepresentedPrincipal];
+/// The roles a policy's person profile may have.
+const PERSON_ROLES: &[ActsAs] = &[ActsAs::Person];
 /// The roles a policy's recipient profiles may have.
 const RECIPIENT_ROLES: &[ActsAs] = &[ActsAs::Recipient];
 /// The roles a policy's operator and recovery profiles may have.
@@ -484,8 +506,8 @@ impl ActorKind {
 pub enum ActsAs {
     /// Places documents in custody and issues document grants.
     Custodian,
-    /// The person on whose behalf custody is held.
-    RepresentedPrincipal,
+    /// The person a document is held for, signing in as themselves.
+    Person,
     /// Reads exactly the document version a document grant names.
     Recipient,
     /// Lists and reads the verification, erasure, and hook delivery work of
@@ -508,10 +530,10 @@ pub struct DocumentPolicy {
     /// custody under this policy. A system that only reserved a document for
     /// another custodian never grants on it.
     pub granting_profiles: UniqueList<LocalId>,
-    /// The profile a represented principal authenticates under.
-    pub represented_principal_profile: LocalId,
-    /// Whether the represented principal may issue document grants itself.
-    pub represented_principal_grants: RepresentedPrincipalGrants,
+    /// The profile the person a document is held for authenticates under.
+    pub person_profile: LocalId,
+    /// Whether the person a document is held for may issue document grants themselves.
+    pub person_grants: PersonGrants,
     /// Who holds a document a service places for a named person: the
     /// reserving system for its institution, or that person.
     pub custodian: CustodianRule,
@@ -523,7 +545,39 @@ pub struct DocumentPolicy {
     /// Operator profiles that may replay or discard that work. Each is also
     /// one of the `operatorProfiles`. Empty grants nobody.
     pub recovery_profiles: UniqueList<LocalId>,
+    /// Omit to grant no representative access and preserve the policy binding.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub representation: Option<Representation>,
     pub mandatory_restrictions: MandatoryRestrictions,
+}
+
+/// How a signed-in person may represent a party under this policy.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Representation {
+    /// Local id bound by the runtime's `mandateChecks`.
+    pub register: LocalId,
+    /// Membership source Record types in that register.
+    #[serde(deserialize_with = "mandate_sources")]
+    #[cfg_attr(feature = "schema", schemars(extend("minItems" = 1, "maxItems" = 8)))]
+    pub mandate_sources: UniqueList<LocalId>,
+    /// Profiles with `actsAs: person` that may act for the party.
+    pub representative_profiles: UniqueList<LocalId>,
+}
+
+fn mandate_sources<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<UniqueList<LocalId>, D::Error> {
+    let sources = UniqueList::deserialize(deserializer)?;
+    if !(1..=8).contains(&sources.len()) {
+        return Err(Invalid::expected(
+            "a list of one to eight mandate sources",
+            "List one to eight membership source Record types in the named register.",
+        )
+        .into_error());
+    }
+    Ok(sources)
 }
 
 /// Who holds a document a service places for a named person.
@@ -532,21 +586,20 @@ pub struct DocumentPolicy {
 #[serde(rename_all = "kebab-case")]
 pub enum CustodianRule {
     /// Custody stays with the reserving system, acting for its
-    /// institution. The named person is recorded as the represented
-    /// principal and has no standing on the document; only a document
-    /// grant releases it to them.
+    /// institution. The named person is recorded on the document and has
+    /// no standing on it; only a document grant releases it to them.
     Institution,
     /// The named person is the custodian. The reserving system sees the
     /// document's metadata and status but is neither released its content
     /// nor allowed to grant on it.
-    RepresentedPrincipal,
+    Person,
 }
 
-/// Whether a represented principal may issue document grants itself.
+/// Whether the person a document is held for may issue document grants themselves.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "kebab-case")]
-pub enum RepresentedPrincipalGrants {
+pub enum PersonGrants {
     Refused,
     Permitted,
 }
@@ -771,6 +824,165 @@ mod tests {
 
     const STARTER: &str =
         include_str!("../../../products/documents/examples/starter/documents.yaml");
+    const DEVELOPMENT_STARTER: &str =
+        include_str!("../../../products/documents/examples/development-starter/documents.yaml");
+
+    #[test]
+    fn the_development_starter_project_reads_as_written() {
+        let decoded = DocumentsProject::decode("documents.yaml", DEVELOPMENT_STARTER.as_bytes())
+            .unwrap_or_else(|report| {
+                panic!("the development starter project is refused: {report:?}")
+            });
+        let project = decoded.value;
+        assert_eq!(project.api_version, DOCUMENTS_PROJECT_API_VERSION);
+        assert_eq!(project.project.id.as_str(), "civil-registry-documents");
+        assert_eq!(project.access_profiles.len(), 5);
+        assert_eq!(
+            project.access_profiles[&LocalId::new("citizen").unwrap()].acts_as,
+            ActsAs::Person
+        );
+        assert_eq!(project.document_policies.len(), 3);
+        let delivery = &project.document_policies[&LocalId::new("citizen-delivery").unwrap()];
+        assert_eq!(delivery.person_profile.as_str(), "citizen");
+        assert_eq!(delivery.person_grants, PersonGrants::Permitted);
+        assert_eq!(delivery.custodian, CustodianRule::Person);
+        let institutional =
+            &project.document_policies[&LocalId::new("institutional-custody").unwrap()];
+        assert_eq!(institutional.person_profile.as_str(), "citizen");
+        assert_eq!(institutional.person_grants, PersonGrants::Refused);
+        assert_eq!(institutional.custodian, CustodianRule::Institution);
+        assert!(project.hooks.is_empty());
+    }
+
+    #[test]
+    fn a_v1alpha1_project_is_refused_as_retired_naming_every_rename() {
+        let text = STARTER.replacen(
+            DOCUMENTS_PROJECT_API_VERSION,
+            RETIRED_DOCUMENTS_PROJECT_API_VERSION,
+            1,
+        );
+        assert_ne!(text, STARTER);
+        let report = DocumentsProject::decode("documents.yaml", text.as_bytes())
+            .expect_err("v1alpha1 must be refused as retired");
+        let retired = report
+            .diagnostics()
+            .iter()
+            .find(|diagnostic| diagnostic.code == "config.retired-api-version")
+            .unwrap_or_else(|| {
+                panic!(
+                    "expected config.retired-api-version, got {:?}",
+                    report.diagnostics()
+                )
+            });
+        assert_eq!(retired.path, "/apiVersion");
+        for expected in [
+            DOCUMENTS_PROJECT_API_VERSION,
+            "actsAs: represented-principal",
+            "actsAs: person",
+            "representedPrincipalProfile",
+            "personProfile",
+            "representedPrincipalGrants",
+            "personGrants",
+            "custodian: represented-principal",
+            "custodian: person",
+        ] {
+            assert!(
+                retired.suggested_action.contains(expected),
+                "retired replacement missing `{expected}`: {:?}",
+                retired.suggested_action
+            );
+        }
+    }
+
+    #[test]
+    fn half_migrated_represented_principal_keys_name_their_v1alpha2_replacements() {
+        let text = STARTER
+            .replacen(
+                "    personProfile: citizen\n",
+                "    representedPrincipalProfile: citizen\n",
+                1,
+            )
+            .replacen(
+                "    personGrants: permitted\n",
+                "    representedPrincipalGrants: permitted\n",
+                1,
+            );
+        assert_ne!(text, STARTER);
+        let report = DocumentsProject::decode("documents.yaml", text.as_bytes())
+            .expect_err("half-migrated keys must be refused");
+        let removed: Vec<(&str, &str)> = report
+            .diagnostics()
+            .iter()
+            .filter(|diagnostic| diagnostic.code == "config.removed-key")
+            .map(|diagnostic| {
+                (
+                    diagnostic.path.as_str(),
+                    diagnostic.suggested_action.as_str(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            removed.len(),
+            2,
+            "expected two config.removed-key diagnostics, got {:?}",
+            report.diagnostics()
+        );
+        assert_eq!(
+            removed[0].0,
+            "/documentPolicies/citizen-delivery/representedPrincipalProfile"
+        );
+        assert!(
+            removed[0].1.contains("personProfile"),
+            "missing personProfile guidance: {:?}",
+            removed[0].1
+        );
+        assert_eq!(
+            removed[1].0,
+            "/documentPolicies/citizen-delivery/representedPrincipalGrants"
+        );
+        assert!(
+            removed[1].1.contains("personGrants"),
+            "missing personGrants guidance: {:?}",
+            removed[1].1
+        );
+    }
+
+    #[test]
+    fn retired_represented_principal_enum_values_are_refused_and_guide_to_person() {
+        for (written, replaced, expected_path) in [
+            (
+                "    actsAs: person\n",
+                "    actsAs: represented-principal\n",
+                "/accessProfiles/citizen/actsAs",
+            ),
+            (
+                "    custodian: person\n",
+                "    custodian: represented-principal\n",
+                "/documentPolicies/citizen-delivery/custodian",
+            ),
+        ] {
+            let text = STARTER.replacen(written, replaced, 1);
+            assert_ne!(text, STARTER, "{expected_path}");
+            let report = DocumentsProject::decode("documents.yaml", text.as_bytes())
+                .expect_err("retired enum value must be refused");
+            let diagnostic = report
+                .diagnostics()
+                .iter()
+                .find(|diagnostic| diagnostic.path == expected_path)
+                .unwrap_or_else(|| {
+                    panic!(
+                        "expected diagnostic at {expected_path}, got {:?}",
+                        report.diagnostics()
+                    )
+                });
+            assert_eq!(diagnostic.code, "config.unknown-variant");
+            assert!(
+                diagnostic.suggested_action.contains("person"),
+                "expected guidance to `person`, got {:?}",
+                diagnostic.suggested_action
+            );
+        }
+    }
 
     #[test]
     fn the_project_block_reads_a_label_and_description_that_leave_policy_bindings_unchanged() {
@@ -1020,6 +1232,80 @@ mod tests {
             .collect()
     }
 
+    fn represented_delivery(profiles: &str, sources: &str) -> String {
+        STARTER.replace(
+            "    label: Citizen delivery",
+            &format!(
+                "    label: Citizen delivery
+    representation:
+      register: civil-register
+      mandateSources: [{sources}]
+      representativeProfiles: [{profiles}]"
+            ),
+        )
+    }
+
+    #[test]
+    fn project_refuses_representation_with_an_unknown_or_non_person_profile_or_nine_sources() {
+        let eight = "one, two, three, four, five, six, seven, eight";
+        DocumentsProject::decode(
+            "documents.yaml",
+            represented_delivery("citizen", eight).as_bytes(),
+        )
+        .expect("a person profile and eight mandate sources are valid");
+
+        for (profile, code) in [
+            ("absent", "documents.project.unknown-profile"),
+            ("staff", "documents.project.profile-role-mismatch"),
+        ] {
+            assert_eq!(
+                refusals(&represented_delivery(profile, eight)),
+                [(
+                    code.to_owned(),
+                    "/documentPolicies/citizen-delivery/representation/representativeProfiles/0"
+                        .to_owned(),
+                )],
+                "{profile}"
+            );
+        }
+        for sources in ["", "one, two, three, four, five, six, seven, eight, nine"] {
+            assert_eq!(
+                refusals(&represented_delivery("citizen", sources)),
+                [(
+                    "config.invalid-value".to_owned(),
+                    "/documentPolicies/citizen-delivery/representation/mandateSources".to_owned(),
+                )],
+                "{sources}"
+            );
+        }
+    }
+
+    #[test]
+    fn policy_without_representation_keeps_its_digest() {
+        let project = DocumentsProject::decode("documents.yaml", STARTER.as_bytes())
+            .unwrap()
+            .value;
+        // SHA-256 of each original v1 canonical binding, with no representation member.
+        for (name, expected) in [
+            (
+                "citizen-delivery",
+                "9c0da7a924075da25ea5d7536416b9ef6c533e3511728910ad4d9b85aef732da",
+            ),
+            (
+                "institutional-custody",
+                "7d53f211d2caadb64f10b9176efda11f812c287afdad05f5f4db4494fa83ee82",
+            ),
+            (
+                "named-share",
+                "d54b4bdd5ac18b79bd403d6ce2bdf43ec8b602d7dd3019715275a262a510c026",
+            ),
+        ] {
+            let id = LocalId::new(name).unwrap();
+            let binding = project.document_policies[&id].binding(&id).unwrap();
+            assert_eq!(binding.digest.hex(), expected, "{name}");
+        }
+    }
+
     #[test]
     fn a_policy_naming_an_undeclared_profile_is_refused_at_the_reference() {
         for (written, replaced, path) in [
@@ -1038,11 +1324,11 @@ mod tests {
                 "/documentPolicies/institutional-custody/grantingProfiles/0",
             ),
             (
-                "    representedPrincipalProfile: citizen
+                "    personProfile: citizen
     # Whether",
-                "    representedPrincipalProfile: resident
+                "    personProfile: resident
     # Whether",
-                "/documentPolicies/citizen-delivery/representedPrincipalProfile",
+                "/documentPolicies/citizen-delivery/personProfile",
             ),
             (
                 "    recipientProfiles: [reader, staff]
@@ -1301,11 +1587,11 @@ mod tests {
                 "/documentPolicies/institutional-custody/grantingProfiles/0",
             ),
             (
-                "    representedPrincipalProfile: citizen
+                "    personProfile: citizen
     # Whether",
-                "    representedPrincipalProfile: reader
+                "    personProfile: reader
     # Whether",
-                "/documentPolicies/citizen-delivery/representedPrincipalProfile",
+                "/documentPolicies/citizen-delivery/personProfile",
             ),
         ] {
             let text = STARTER.replacen(written, replaced, 1);
@@ -1451,9 +1737,9 @@ mod tests {
                 "/documentPolicies/institutional-custody/grantingProfiles/0",
             ),
             (
-                "    representedPrincipalProfile: citizen\n    # Whether",
-                "    representedPrincipalProfile: operations\n    # Whether",
-                "/documentPolicies/citizen-delivery/representedPrincipalProfile",
+                "    personProfile: citizen\n    # Whether",
+                "    personProfile: operations\n    # Whether",
+                "/documentPolicies/citizen-delivery/personProfile",
             ),
         ] {
             let text = STARTER.replacen(written, replaced, 1);

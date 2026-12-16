@@ -2922,6 +2922,7 @@ mod tests {
             routes: CompiledRouteInventory { routes: Vec::new() },
             access: CompiledAccessInventory {
                 entries: Vec::new(),
+                mandate_checks: Vec::new(),
             },
             queries: CompiledQueryInventory {
                 operations: Vec::new(),

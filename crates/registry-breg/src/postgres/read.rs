@@ -13,6 +13,7 @@ use std::time::Duration;
 
 use registry_platform_audit::{AuditProfile, AuditRequest};
 use registry_platform_canonical_json::canonicalize_json;
+use registry_platform_oidc::mandate::{Mandate, MandateCheckAnswer};
 use serde::Serialize;
 use serde_json::{json, Map, Value};
 use tokio_postgres::types::Type;
@@ -54,7 +55,7 @@ use super::{
 
 const MAX_SQL_LIMIT: usize = 1000;
 const MAX_SPATIAL_RESPONSE_BYTES: usize = 2 * 1024 * 1024;
-const PARTIES_STATEMENT_TIMEOUT: Duration = Duration::from_secs(10);
+const MEMBERSHIP_STATEMENT_TIMEOUT: Duration = Duration::from_secs(10);
 const DEFAULT_PARTIES_LIMIT: u16 = 50;
 /// Runtime PostgreSQL implementation of the read-only record surface.
 #[derive(Clone)]
@@ -459,10 +460,8 @@ impl PostgresRecordReadService {
         Ok(())
     }
 
-    /// Record the Refused terminal of a read that failed after its attempt,
-    /// then hand back the failure. A terminal the destination refuses is
-    /// logged: the read already fails, and its held attempt then writes the
-    /// unfinished response instead.
+    /// Record the Refused terminal of a read that failed after its attempt.
+    /// Log a missing terminal and leave the attempt to write an unfinished response.
     async fn refused_read(
         &self,
         request: &RecordReadRequest,
@@ -486,6 +485,7 @@ impl PostgresRecordReadService {
         };
         if recorded.is_err() {
             tracing::error!("the refused read's terminal audit entry was not recorded");
+            return unaudited_read_error(claims, error);
         }
         error
     }
@@ -584,9 +584,10 @@ impl PostgresRecordReadService {
         #[cfg(feature = "postgres-test")]
         self.outrun_request_deadline_for_test(transaction).await?;
         if let Some(party) = claims.acting_for() {
+            // A relationship grant belongs to the root, even when projecting a different entity.
             let held = super::verify_record_acting_for_held(
                 transaction,
-                &plan.entity,
+                &plan.source_entity,
                 claims.access_profile(),
                 party,
             )
@@ -877,6 +878,60 @@ impl PostgresRecordReadService {
         })
     }
 
+    async fn probe_mandate(
+        &self,
+        check: &crate::api::AdmittedMandateCheck,
+    ) -> super::Result<MandateCheckAnswer> {
+        let principal = check
+            .claims
+            .principal()
+            .ok_or(super::PostgresKernelError::RegistryUnavailable)?;
+        let client = self.pool.get().await?;
+        let mut session = QueryCancellationGuard::new(self.pool.clone(), client);
+        let guarded = begin_registry_transaction(
+            session.client(),
+            self.lock_key,
+            self.lock_timeout,
+            &self.expected,
+        )
+        .await?;
+        guarded
+            .set_statement_budget(MEMBERSHIP_STATEMENT_TIMEOUT)
+            .await?;
+        guarded
+            .install_membership_context(principal, &check.profile, &self.expected.activation_id)
+            .await?;
+        let request = &check.request;
+        let helper = crate::membership::mandate_function_name(request.mandate_source.as_str());
+        let row = guarded
+            .transaction()
+            .query_opt(
+                &format!(
+                    "SELECT record_id, record_revision, valid_until FROM registry_context.{}($1, $2)",
+                    quote_identifier(&helper)
+                ),
+                &[&request.actor.subject, &request.party],
+            )
+            .await?;
+        guarded.commit().await?;
+        session.disarm();
+
+        let Some(row) = row else {
+            return Ok(MandateCheckAnswer::Refused {});
+        };
+        let until: Option<chrono::DateTime<chrono::Utc>> = row.try_get("valid_until")?;
+        Ok(MandateCheckAnswer::Allowed {
+            mandate: Mandate {
+                record_id: row.try_get("record_id")?,
+                revision: row.try_get("record_revision")?,
+                source: request.mandate_source.clone(),
+                valid_until: until
+                    .map(|end| end.to_rfc3339_opts(chrono::SecondsFormat::AutoSi, true)),
+                copy_age_seconds: None,
+            },
+        })
+    }
+
     async fn execute_acting_for_parties(
         &self,
         request: crate::api::ActingForPartiesRequest,
@@ -969,7 +1024,7 @@ impl PostgresRecordReadService {
             .await
             .map_err(|_| ReadServiceError::Unavailable)?;
             guarded
-                .set_statement_budget(PARTIES_STATEMENT_TIMEOUT)
+                .set_statement_budget(MEMBERSHIP_STATEMENT_TIMEOUT)
                 .await
                 .map_err(|_| ReadServiceError::Unavailable)?;
             let transaction = guarded.transaction();
@@ -991,17 +1046,11 @@ impl PostgresRecordReadService {
                     let Some(first_profile) = source.admitted_profiles.first() else {
                         continue;
                     };
-                    transaction
-                        .execute_typed(
-                            "SELECT set_config('registry.principal', $1, true),
-                                    set_config('registry.access_profile', $2, true),
-                                    set_config('registry.active_package_revision', $3, true),
-                                    set_config('registry.acting_for', '', true)",
-                            &[
-                                (&principal, Type::TEXT),
-                                (&first_profile.as_str(), Type::TEXT),
-                                (&self.expected.activation_id, Type::TEXT),
-                            ],
+                    guarded
+                        .install_membership_context(
+                            principal,
+                            first_profile,
+                            &self.expected.activation_id,
                         )
                         .await
                         .map_err(|_| ReadServiceError::Unavailable)?;
@@ -1212,6 +1261,38 @@ impl RecordReadService for PostgresRecordReadService {
         Box::pin(self.execute_acting_for_parties(request))
     }
 
+    fn check_mandate(
+        &self,
+        check: crate::api::AdmittedMandateCheck,
+    ) -> ServiceFuture<'_, Result<MandateCheckAnswer, ReadServiceError>> {
+        Box::pin(async move {
+            let attempt =
+                crate::audit::begin_mandate_check_audit(&self.audit, &self.expected, &check)
+                    .await
+                    .map_err(|_| ReadServiceError::Unavailable)?;
+            // A service-stated actor alone never authorizes a membership read.
+            let result = if check.context.is_some() {
+                self.probe_mandate(&check)
+                    .await
+                    .map_err(|_| ReadServiceError::Unavailable)
+            } else {
+                Ok(MandateCheckAnswer::Refused {})
+            };
+            let terminal = crate::audit::mandate_check_terminal_record(
+                self.audit.profile(),
+                &self.expected,
+                &check,
+                &result,
+            )
+            .map_err(|_| ReadServiceError::Unavailable)?;
+            attempt
+                .finish(terminal)
+                .await
+                .map_err(|_| ReadServiceError::Unavailable)?;
+            result
+        })
+    }
+
     fn lookup(
         &self,
         request: RecordReadRequest,
@@ -1227,29 +1308,9 @@ impl RecordReadService for PostgresRecordReadService {
         request: crate::api::RecordReadRefusal,
     ) -> ServiceFuture<'_, Result<(), ReadServiceError>> {
         Box::pin(async move {
-            crate::audit::record_http_refusal_audit(
-                &self.audit,
-                &self.expected,
-                crate::audit::HttpRefusalAudit {
-                    refusal_reason: request.refusal_reason,
-                    context: request
-                        .requester_client
-                        .as_deref()
-                        .map(crate::audit::RequestAuditContext::client_only),
-                    method: request.method.into(),
-                    operation_id: &request.operation_id,
-                    target_record: request.target_record.as_deref(),
-                    action_id: None,
-                    principal: request.principal.as_deref(),
-                    caller_issuer: request.caller_issuer.as_deref(),
-                    selected_access_profile: request.selected_access_profile.as_deref(),
-                    purpose_present: request.purpose_present,
-                    acting_for: request.acting_for,
-                    correlation: &request.correlation,
-                },
-            )
-            .await
-            .map_err(|_| ReadServiceError::Unavailable)
+            crate::audit::record_read_refusal_audit(&self.audit, &self.expected, request)
+                .await
+                .map_err(|_| ReadServiceError::Unavailable)
         })
     }
 }
@@ -2361,6 +2422,26 @@ fn valid_cursor_reference(value: &str) -> bool {
     })
 }
 
+fn stated_not_held(claims: &ClaimContext, error: ReadServiceError) -> bool {
+    error == ReadServiceError::ActingForNotHeld
+        && claims
+            .party_binding()
+            .is_some_and(|binding| binding.stated_actor().is_some())
+}
+
+/// A service may learn that a stated actor lacks a mandate only after the
+/// refusal is recorded. An unfinished response does not record that outcome.
+pub(super) fn unaudited_read_error(
+    claims: &ClaimContext,
+    error: ReadServiceError,
+) -> ReadServiceError {
+    if stated_not_held(claims, error) {
+        ReadServiceError::Unavailable
+    } else {
+        error
+    }
+}
+
 pub(crate) fn strict_claim_context(
     registry: &CompiledRegistry,
     context: &AuthorizedRequestContext,
@@ -2401,7 +2482,7 @@ pub(crate) fn strict_claim_context(
     .map(|claims| {
         claims
             .with_audit_context(context.audit_context().cloned())
-            .with_acting_for(context.acting_for())
+            .with_party_binding(context.party_binding().cloned())
     })
     .and_then(|claims| claims.with_verified_issuer(context.caller_issuer()))
     .and_then(|claims| claims.with_recipients(context.recipients().clone()))
@@ -3654,6 +3735,173 @@ mod tests {
         ReadRelations, ReadServiceError, RecordEnvelope,
     };
 
+    pub(super) fn refusal_fixture() -> (
+        super::PostgresRecordReadService,
+        crate::audit::test_support::AuditCapture,
+        RecordReadRequest,
+    ) {
+        use crate::audit::{direct_call_context_tests::lazy_pool, test_support};
+        use crate::postgres::RegistryLockKey;
+        use registry_platform_audit::AuditProfile;
+        use uuid::Uuid;
+
+        let project = crate::parse_project_yaml(include_bytes!(
+            "../../../../products/breg/examples/guardian-for-child/registry.yaml"
+        ))
+        .unwrap();
+        let registry = compile_project(&project, &[], CompileProfile::Authoring).unwrap();
+        let test_key = || {
+            let mut key = Zeroizing::new(vec![0; 32]);
+            getrandom::fill(key.as_mut_slice()).expect("generate a test key");
+            key
+        };
+        let (audit, capture) = test_support::capturing(
+            AuditProfile::production_from_secret_bytes(test_key()).unwrap(),
+        );
+        let timeout = Duration::from_secs(1);
+        let service = super::PostgresRecordReadService::new(
+            lazy_pool(timeout),
+            registry.into(),
+            ExpectedRegistryIdentity {
+                package_id: "test".into(),
+                database_id: "test".into(),
+                package_digest: "package-digest".into(),
+                activation_id: Uuid::new_v4().to_string(),
+                schema_fingerprint: "schema-fingerprint".into(),
+            },
+            RegistryLockKey::derive("test").unwrap(),
+            timeout,
+            audit,
+            CursorCodec::new(test_key(), timeout).unwrap().into(),
+        );
+        let verified = crate::api::VerifiedRequestClaims::authenticated(
+            "sub",
+            "service",
+            BTreeSet::new(),
+            None,
+            BTreeMap::new(),
+        )
+        .unwrap()
+        .with_contextual_authority(
+            Some(registry_platform_oidc::ActorKind::Service),
+            Some("client".into()),
+            None,
+            None,
+            BTreeMap::new(),
+        )
+        .unwrap();
+        let mut context = AuthorizedRequestContext::new(
+            Some("service".into()),
+            None,
+            "guardian".into(),
+            Vec::new(),
+        )
+        .with_audit_context(&verified);
+        context
+            .bind_record_party_for_test(
+                Some(crate::idempotency::PartyBinding::stated(
+                    Uuid::new_v4(),
+                    "actor-canary",
+                )),
+                Some(&crate::contract::ActingForSource {
+                    source_label: "lookup".into(),
+                }),
+            )
+            .unwrap();
+        let request = RecordReadRequest {
+            entity_id: "person".into(),
+            operation_id: "records.person.get".into(),
+            method: HttpMethod::Get,
+            context,
+            selected_fields: BTreeSet::from(["full-name".into()]),
+            representation: CursorRepresentation::Json,
+            adapter: CursorAdapter::Native,
+            adapter_origin: None,
+            geojson_next_link_prefix: None,
+            kind: RecordReadKind::Get {
+                id: Uuid::new_v4().to_string(),
+            },
+            maximum_records: 1,
+            correlation: crate::correlation::RequestCorrelation::breg_created(),
+        };
+        (service, capture, request)
+    }
+
+    #[tokio::test]
+    async fn read_refusal_records_a_stated_not_held_before_answering() {
+        let (service, capture, request) = refusal_fixture();
+        let (claims, plan, attempt) = service.prepare_read(&request).await.unwrap().unwrap();
+        let error = ReadServiceError::ActingForNotHeld;
+        assert_eq!(
+            service.refused_read(&request, &claims, &plan, error).await,
+            error
+        );
+        drop(attempt);
+        let entries = capture.entries();
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0]["correlation"], entries[1]["correlation"]);
+        let record = &entries[1]["record"];
+        assert_eq!(record["phase"], "terminal");
+        assert_eq!(record["outcome"], "refused");
+        assert_eq!(record["basis"], "service-stated");
+        assert_eq!(record["selectedAccessProfile"], "guardian");
+        assert_eq!(record["sourceLabel"], "lookup");
+        assert!(record["actorReference"].is_string());
+        assert!(!record.to_string().contains("actor-canary"));
+    }
+
+    #[tokio::test]
+    async fn read_refusal_withholds_stated_not_held_when_construction_fails() {
+        use tracing::instrument::WithSubscriber;
+
+        let (service, capture, mut request) = refusal_fixture();
+        let (claims, plan, attempt) = service.prepare_read(&request).await.unwrap().unwrap();
+        // An empty input cannot produce the terminal's keyed record reference.
+        request.kind = RecordReadKind::Get { id: String::new() };
+        let logs = registry_platform_testing::CapturedDiagnosticLogs::default();
+        let answer = service
+            .refused_read(&request, &claims, &plan, ReadServiceError::ActingForNotHeld)
+            .with_subscriber(logs.subscriber())
+            .await;
+        drop(attempt);
+        assert!(logs
+            .text()
+            .contains("terminal audit entry was not recorded"));
+        assert_eq!(capture.entries()[1]["record"]["phase"], "unfinished");
+        assert_eq!(answer, ReadServiceError::Unavailable);
+    }
+
+    #[tokio::test]
+    async fn read_refusal_withholds_only_stated_not_held_when_the_writer_fails() {
+        use tracing::instrument::WithSubscriber;
+        use ReadServiceError::{ActingForNotHeld, CursorInvalid, Unavailable};
+
+        for (stated, error, expected) in [
+            (false, ActingForNotHeld, ActingForNotHeld),
+            (true, CursorInvalid, CursorInvalid),
+            (true, ActingForNotHeld, Unavailable),
+        ] {
+            let (service, capture, mut request) = refusal_fixture();
+            if !stated {
+                let party = request.context.acting_for();
+                request.context = request.context.with_acting_for(party);
+            }
+            let (claims, plan, _attempt) = service.prepare_read(&request).await.unwrap().unwrap();
+            capture.fail_on(crate::audit::AUDIT_SCHEMA, "terminal");
+            let logs = registry_platform_testing::CapturedDiagnosticLogs::default();
+            let answer = service
+                .refused_read(&request, &claims, &plan, error)
+                .with_subscriber(logs.subscriber())
+                .await;
+            assert_eq!(capture.matched_refusal_count(), 1);
+            assert!(logs
+                .text()
+                .contains("terminal audit entry was not recorded"));
+            assert!(!logs.text().contains("actor-canary"));
+            assert_eq!(answer, expected);
+        }
+    }
+
     #[test]
     fn retained_plaintext_representation_comes_from_revision_descriptor_not_value_shape() {
         let registry = compile_project(
@@ -3918,6 +4166,7 @@ mod tests {
             "case",
         )
         .expect("the admitted grant names the request principal and purpose");
+        assert!(claims.party_binding().is_none());
         assert_eq!(
             claims.task_grant().map(|grant| grant.principal()),
             Some("agent"),

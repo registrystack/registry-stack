@@ -36,8 +36,9 @@
         "security": [{ "bearerAuth": [] }],
         "responses": {
           "200": { "description": "document type inventory; a document type the seal route takes carries its seal id as seal", "content": { "application/json": { "schema": { "type": "object", "required": ["documentTypes", "projectVersion", "bundleHash", "rendererVersion", "typstPin"], "properties": { "documentTypes": { "type": "array", "items": { "type": "object", "required": ["id", "version", "entry", "labels", "pdfStandard", "schema"], "properties": { "id": { "type": "string" }, "version": { "type": "integer", "minimum": 1 }, "entry": { "type": "string" }, "labels": { "type": "array", "items": { "type": "string" } }, "pdfStandard": { "type": ["string", "null"] }, "schema": { "type": ["string", "null"] }, "seal": { "type": "string" } } } }, "projectVersion": { "type": "string" }, "bundleHash": { "type": "string" }, "rendererVersion": { "type": "string" }, "typstPin": { "type": "string" } } } } } },
+          "400": { "description": "Render returns call-context.invalid for an invalid call context.", "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } } },
           "401": { "description": "Missing or invalid bearer credential; Bearer challenge", "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } } },
-          "403": { "description": "Verified credential is not admitted (client, actor kind, or missing render:render scope)", "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } } },
+          "403": { "description": "Verified credential is not admitted (client, actor kind, or missing render:render scope). Render returns acting-for.unsupported for a Registry-Acting-For or Registry-Acting-For-Actor header.", "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } } },
           "503": { "description": "Audit failure or credential verifier unavailable without usable cached keys", "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } } }
         }
       }
@@ -114,9 +115,9 @@
               }
             }
           },
-          "400": { "description": "Invalid request, data, or assets (problem+json with JSON pointers)", "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } } },
+          "400": { "description": "Invalid request, data, or assets (problem+json with JSON pointers). Render returns call-context.invalid for an invalid call context.", "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } } },
           "401": { "description": "Missing or invalid bearer credential; Bearer challenge", "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } } },
-          "403": { "description": "Verified credential is not admitted (client, actor kind, or missing render:render scope)", "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } } },
+          "403": { "description": "Verified credential is not admitted (client, actor kind, or missing render:render scope). Render returns acting-for.unsupported for a Registry-Acting-For or Registry-Acting-For-Actor header.", "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } } },
           "422": { "description": "Compile failure, strict warnings, or oversized output", "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } } },
           "413": { "description": "Request body over the configured limit (problem+json; audited, after authentication)", "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } } },
           "500": { "description": "Render panicked", "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } } },
@@ -247,9 +248,9 @@
               }
             }
           },
-          "400": { "description": "Invalid request, data, or assets; or document-not-sealable, a document type that names no seal", "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } } },
+          "400": { "description": "Invalid request, data, or assets; or document-not-sealable, a document type that names no seal. Render returns call-context.invalid for an invalid call context.", "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } } },
           "401": { "description": "Missing or invalid bearer credential; Bearer challenge", "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } } },
-          "403": { "description": "forbidden: the verified credential is not admitted (client, actor kind, or missing render:seal scope), or is the shared API key; seal-client-not-allowed: the verified client is not in the seal's allowedClients", "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } } },
+          "403": { "description": "forbidden: the verified credential is not admitted (client, actor kind, or missing render:seal scope), or is the shared API key; seal-client-not-allowed: the verified client is not in the seal's allowedClients. Render returns acting-for.unsupported for a Registry-Acting-For or Registry-Acting-For-Actor header.", "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } } },
           "404": { "description": "This deployment does not serve the seal route", "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } } },
           "413": { "description": "Request body over the configured limit (problem+json; audited, after authentication)", "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } } },
           "422": { "description": "Compile failure, strict warnings, or oversized output", "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } } },

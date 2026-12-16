@@ -57,7 +57,7 @@ pub fn openapi_document() -> Value {
                     "201": json_response("Session created", "CreateSessionResponse"),
                     "400": problem_response("The body is not a JSON object with one policy member"),
                     "401": bearer_problem_response("The applicant token is missing or refused"),
-                    "403": problem_response("The caller is not authorized for this operation, or the applicant token carries no non-empty sub claim"),
+                    "403": problem_response("The caller is not authorized for this operation, the applicant token carries no non-empty sub claim, or the request carries Registry-Acting-For or Registry-Acting-For-Actor (acting-for.unsupported)"),
                     "408": problem_response("The configured request deadline elapsed"),
                     "413": problem_response("The request body exceeds the configured byte limit"),
                     "415": problem_response("The request is not application/json"),
@@ -83,7 +83,7 @@ pub fn openapi_document() -> Value {
                 "responses": {
                     "200": json_response("Session status, never the presented content", "SessionStatus"),
                     "401": bearer_problem_response("The applicant token is missing or refused"),
-                    "403": problem_response("The caller is not authorized for this operation"),
+                    "403": problem_response("The caller is not authorized for this operation, or the request carries Registry-Acting-For or Registry-Acting-For-Actor (acting-for.unsupported)"),
                     "404": problem_response("Unknown, expired, or created by another applicant"),
                     "408": problem_response("The configured request deadline elapsed"),
                     "503": retry_response("The token issuer is unavailable")
@@ -159,7 +159,7 @@ pub fn openapi_document() -> Value {
                     "200": json_response("The presentation and the session context; the first successful read consumes the result", "ReadResponse"),
                     "400": problem_response("The body does not name a reference and the applicant principal"),
                     "401": bearer_problem_response("The Evidence service credential is missing or refused"),
-                    "403": problem_response("The caller is not authorized for this operation"),
+                    "403": problem_response("The caller is not authorized for this operation, or the request carries Registry-Acting-For or Registry-Acting-For-Actor (acting-for.unsupported)"),
                     "404": problem_response("Unknown, expired, already read, or created by another principal"),
                     "408": problem_response("The configured request deadline elapsed"),
                     "409": problem_response("The wallet has not presented yet"),
@@ -373,6 +373,7 @@ fn schemas() -> Value {
                 "type": {"type": "string", "format": "uri"},
                 "title": {"type": "string"},
                 "status": {"type": "integer"},
+                "code": {"type": "string", "description": "Stable problem code when published on the response body (for example, acting-for.unsupported)."},
                 "detail": {"type": "string"},
                 "failedCheck": {"type": "string", "description": "The check that refused the request, included only in development."}
             }
@@ -659,5 +660,28 @@ mod tests {
                 .unwrap()
                 .contains("byte budget")
         );
+    }
+
+    #[test]
+    fn authenticated_routes_publish_the_acting_for_unsupported_refusal() {
+        let document = openapi_document();
+        assert_eq!(
+            document["components"]["schemas"]["Problem"]["properties"]["code"]["type"],
+            "string"
+        );
+        for (path, method) in [
+            (SESSIONS_PATH, "post"),
+            (SESSION_PATH, "get"),
+            (READ_PATH, "post"),
+        ] {
+            let description = document["paths"][contract_path(path)][method]["responses"]["403"]
+                ["description"]
+                .as_str()
+                .expect("403 description");
+            assert!(
+                description.contains("acting-for.unsupported"),
+                "{path}: {description}"
+            );
+        }
     }
 }

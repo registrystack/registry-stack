@@ -1,10 +1,10 @@
 # Registry Document Store
 
-The Document Store holds document bytes in custody for an owning system and
-releases an exact, verified document version to a recipient a document grant
-names. An owning system places a document in custody under a document policy;
-content verification decides whether a version may ever be released; a
-document grant names one recipient, one version, and an expiry.
+The Document Store holds document bytes in custody for an owning system.
+It releases an exact, verified version to its custodian, a named grant
+recipient, or an authorised representative of the party it was reserved for.
+A document policy governs custody and access. A document grant names one
+recipient, one version, and an expiry.
 
 The product is in Beta and pre-1.0. Registry Stack releases ship `documents`
 and `documentsctl` from v0.57.0, with an installer, an `rstack` component, and
@@ -34,15 +34,15 @@ service places custody for, and grants to, subjects at its own issuer, and a
 person who signs in through another entry does not see them. The
 [Deploy and operate the Document Store](https://docs.registrystack.org/operate/documents/#access-tokens)
 guide states every rule.
-`generated/registry-documents.openapi.json` is the full contract.
+The generated OpenAPI description is in `generated/registry-documents.openapi.json`.
 
 | Route | Does |
 |---|---|
-| `POST /v1/documents` | Reserve a document under a policy; needs an `Idempotency-Key` |
+| `POST /v1/documents` | Reserve a document with an `Idempotency-Key`. A service may name a `party` under a policy with `representation` |
 | `PUT /v1/uploads/{uploadId}/content` | Send the reserved bytes once; the same bytes again answer the same view |
-| `GET /v1/documents` | List the documents the caller holds in custody or reserved |
-| `GET /v1/documents/{documentId}` | Read metadata and the actions the caller may take |
-| `GET /v1/documents/{documentId}/versions/{versionId}/content` | Download a releasable version, as its custodian or a grant holder |
+| `GET /v1/documents` | List documents the caller reserved or holds in custody, or those covered by a mandate for the selected party |
+| `GET /v1/documents/{documentId}` | Read metadata and available actions for the caller or the selected party |
+| `GET /v1/documents/{documentId}/versions/{versionId}/content` | Download a releasable version as custodian, grant holder, or representative |
 | `POST /v1/documents/{documentId}/grants` | Grant one named recipient one exact version until a fixed expiry; needs an `Idempotency-Key` |
 | `GET /v1/documents/{documentId}/grants` | List every grant on a document, in any state; only the custodian may |
 | `GET /v1/document-grants` | List the active grants naming the caller |
@@ -53,6 +53,13 @@ guide states every rule.
 | `POST .../replay`, `POST .../discard` on an operator item path | Replay or discard one dead-lettered item; only a `recoveryProfiles` operator may, with an `Idempotency-Key`. An erasure job is never discarded |
 | `GET /health` | No token; `200` while the process serves |
 | `GET /ready` | No token; `200` while the database carries this release's schema, its activation ledger names the served package active for the configured database identity under the current runtime role, and the audit journal accepts writes; `503 service.unavailable` otherwise |
+
+For [representative access](../../docs/site/src/content/docs/reference/documents-configuration.mdx#representative-access),
+reservation fixes the party's lowercase UUID and register audience.
+Only the reserving service and an authorised representative see `party`.
+Session supplies `Registry-Acting-For` and the signed `Txn-Token`.
+The three [reads for a selected party](../../docs/site/src/content/docs/reference/apis/registry-documents.mdx#read-for-a-selected-party)
+never fall back to personal documents or grants.
 
 The two routes that create a resource, `POST /v1/documents` and
 `POST /v1/documents/{documentId}/grants`, refuse a request without an
@@ -69,10 +76,10 @@ key: a client that lost the answer retries within the retention period.
 
 Who may issue or revoke a grant is set by the policy, and only the custodian
 does so. The custodian is the institution (the `institution` rule) or the
-person the document was placed for (`represented-principal`). The institution
+person the document was placed for (`person`). The institution
 as custodian grants only if its profile is listed in the policy's
-`grantingProfiles`; the represented principal as custodian grants only when
-`representedPrincipalGrants` is `permitted`. A reserving service that is not
+`grantingProfiles`; the person as custodian grants only when
+`personGrants` is `permitted`. A reserving service that is not
 the custodian never grants, even if its profile is listed. `grantingProfiles`
 is empty under citizen delivery: the citizen holds and shares the document,
 and the issuing institution sees its metadata and status but cannot grant on
@@ -294,11 +301,12 @@ Two operator documents configure a deployment:
   [configuration reference](https://docs.registrystack.org/reference/documents-configuration/)
   and `examples/starter/runtime.example.yaml`.
 
-Check them offline, with no database, network, or secret:
+Check them offline, with no database, network, or secret. Pass `PROJECT`
+alone, `--runtime-config FILE` alone, or both:
 
 ```bash
 cargo run --locked -p registry-documentsctl -- check \
-  --project products/documents/examples/starter \
+  products/documents/examples/starter \
   --runtime-config "$PWD/products/documents/examples/starter/runtime.example.yaml"
 ```
 
@@ -328,8 +336,10 @@ names. Pass `--issuer ISSUER_ID` when the runtime declares more than one issuer.
 The command creates a new output file and refuses an issuer entry that declares
 assertion issuers. Generate the facts from the runtime file the server runs.
 
-`package` checks the project and writes the deployable package `package.root`
-names; `--dry-run` reports its digest without writing it, for
+`documentsctl package PROJECT` takes exactly one of `--output DIRECTORY` or
+`--dry-run`. With `--output DIRECTORY`, it checks the project and writes the
+deployable package `package.root` names. With `--dry-run`, it previews the
+package with no output path and no writes, and reports the digest for
 `package.expectedDigest`. `plan` reports what `apply` would change and writes
 nothing. `apply` connects with `database.migrationUrlRef`, applies the schema,
 records the verified package digest in the activation ledger, and grants the

@@ -316,6 +316,27 @@ bytes.
     crates/registry-render/tests/serve.rs, maintained_sdk_uses_the_real_oidc_adapter_for_render_and_typed_refusals
     and unauthorized_requests_are_refused_and_audited. */}
 
+### Diagnose a Session call
+
+The [optional verifier](../../reference/render-configuration/#verify-session-call-context)
+checks Session's signed `Txn-Token` after Render admits the bearer.
+For `400 call-context.invalid`, look up the reason in the `request refused` log by response trace ID.
+Check for duplicate `Txn-Token` headers, then check the mounted keys and `trustDomain`.
+The context must match the exact bearer and the audience configured on the issuer entry that verified it.
+Check both clocks and the signed lifetime of 1 to 60 seconds.
+The fixed tolerance of 30 seconds applies only to expiry, a future issue time, and an optional not-before time.
+
+Render cannot act for a party.
+Either [party header](../../security/render/#how-refusals-are-recorded) can trigger `403 acting-for.unsupported`.
+A verified context naming a party without either header gives `400 call-context.invalid`.
+For both refusals, the audit entry carries the shared code in `record.reason` and the Render title in `record.problem`.
+
+{/* Evidence: crates/registry-render/src/server.rs, require_bearer, record_refusals, problem_answer;
+    products/render/generated/registry-render.openapi.json, crates/registry-render/src/audit.rs, RenderAuditEvent::refused;
+    crates/registry-platform-oidc/src/call_context.rs, MAX_CALL_CONTEXT_LIFETIME_SECS, CALL_CONTEXT_CLOCK_LEEWAY_SECS;
+    crates/registry-platform-oidc/src/call_context/verification.rs, verify_optional_header, verify_token_at;
+    crates/registry-platform-oidc/src/call_context/validation.rs, validate_lifetime, validate_at. */}
+
 ### Migrate a shared API key deployment to OIDC
 
 1. Register a Render resource audience with your issuer. Authorize each calling client to obtain an
@@ -811,21 +832,50 @@ Counters restart at zero when the process restarts.
 ## Keep the audit file
 
 Each line is one entry with `schema` (`render.registrystack.org/audit/v1`), `eventId`, `time`,
-`phase`, `posture`, `correlation`, and a value-free `record`: hashes, versions, the caller's key fingerprint,
-and the outcome. To list outcomes:
+`phase`, `posture`, `correlation`, and a value-free `record` with versions, hashes, and caller details.
+To list outcomes:
 
 ```sh
 jq -c '{correlation, phase, outcome: .record.outcome, problem: .record.problem}' \
   /var/lib/registry-render/audit/render.jsonl
 ```
 
-A call that reaches the renderer writes a `request` entry before the render starts and a
-`response` entry before the answer leaves; both share `correlation`. Data the schema rejects is
-found inside the render, so it also writes both. A refusal before the render, such as an unknown
-document type or a chunked body, writes one `response` entry. If any of these writes fails, the
-call fails closed with `audit-failed`. A wrong key or an oversized body also writes one entry, but
-if that write fails the refusal is still answered and the failure is logged. A call whose caller
-disconnects is recorded as `unfinished`.
+Match the trace ID in the response's `traceparent` to `record.traceId`.
+Render continues one valid inbound trace and generates one for a missing, invalid, or repeated header.
+The trace appears on request and response entries, including refusals and `unfinished` outcomes, even without signed context.
+
+Pair entries by the server's `correlation`.
+The caller's optional `Idempotency-Key` supplies `record.correlationId` and can repeat.
+A render or seal writes a `request` before work starts and a `response` before sending the answer.
+Schema rejection during rendering still produces both entries.
+A call dropped after it starts has an `unfinished` outcome.
+
+Only the `request` entry carries verified `record.callContext`, even if the operation later fails.
+Render omits the field when there is no verified context.
+Match the signed `record.callContext.callId` to `record.callId` in Session's journal.
+The context names the `function`, its `declarationDigest`, the `callerKind`, and the route into Session (`via`).
+Depending on the call, it can also name `signIn`, `serviceRole`, or `callerRole`.
+Run details use `runId`, `runStep`, and `runAttempt`.
+Webhook calls include `webhookEventId`.
+`record.caller` remains the credential fingerprint.
+A successful `GET /v1/document-types` checks the same headers but writes no audit entry.
+
+An access refusal, including a wrong key, invalid context, or unsupported party, writes only a `response`.
+So does an unknown document type.
+If a request or response write fails, Render withholds the document and returns `503 render.audit-failed`.
+Restore the audit destination before retrying.
+The early body checks also write only a `response`, but handle write failures differently.
+If the refusal write fails, Render logs the failure and preserves `413` for excessive `Content-Length`
+or `400` for any `Transfer-Encoding`.
+
+{/* Evidence: crates/registry-render/src/server.rs, lifecycle_log, correlation_id, document_types,
+    require_bearer, refuse_access, refuse_oversized_bodies, render_route, seal_route;
+    crates/registry-render/src/problem.rs, ProblemKind::AuditFailed, http_code;
+    crates/registry-render/src/audit.rs, RenderAuditEvent, unfinished();
+    crates/registry-platform-httpsec/src/server.rs, TraceContext::from_headers;
+    crates/registry-platform-oidc/src/call_context/verification.rs, VerifiedCallContext::to_audit;
+    crates/registry-platform-audit/src/call_context.rs, CallContextAudit;
+    crates/registry-session/src/journal.rs, callId. */}
 
 When the active file would pass `rotateBytes`, it is renamed to `<path>.<sequence>` and a new file
 opens. At startup and at each rotation, sealed files older than `retentionDays` are deleted. The
@@ -844,6 +894,11 @@ every render fails closed with `audit-failed` until a restart.
     DEFAULT_AUDIT_RETAIN_DAYS. */}
 
 ## Upgrade
+
+Before switching binaries, update strict `render.registrystack.org/audit/v1` readers to accept
+optional `record.callContext` on requests and `record.traceId` on both phases.
+The [audit schema name](#keep-the-audit-file) stays the same.
+Keep accepting earlier entries without these fields.
 
 A Typst, compression-library, or template change can change output bytes. Build every template
 change into a new package directory and point `package.root` at it; `registry-render package`

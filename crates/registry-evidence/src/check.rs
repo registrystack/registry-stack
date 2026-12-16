@@ -588,19 +588,13 @@ fn push_binding_plan_error(
 /// substitution fills text only, so a member that is not text refuses it
 /// whatever the environment holds. Every refusal elsewhere is kept too.
 fn push_offline_refusal(check: &mut OfflineCheck, report: Report, bytes: &[u8]) {
-    const TYPE_REFUSALS: [&str; 4] = [
-        "config.expected-integer",
-        "config.expected-number",
-        "config.expected-boolean",
-        "config.invalid-type",
-    ];
     let layout = Layout::scan(&check.file, bytes);
     let mut skipped = None;
     let mut kept = Vec::new();
     for diagnostic in report_in_file(report, &check.file.clone()).into_diagnostics() {
-        let value_check = !diagnostic.code.starts_with("config.substitution")
-            && !TYPE_REFUSALS.contains(&diagnostic.code.as_str());
-        if value_check && layout.substituted(&diagnostic.path) {
+        // The shared loader marks only deferred value checks. An unknown
+        // key is still an error when its value contains an expression.
+        if diagnostic.code == registry_platform_config::INCOMPLETE_CODE {
             skipped.get_or_insert(diagnostic.path);
         } else {
             kept.push(diagnostic);

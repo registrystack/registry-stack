@@ -34,9 +34,11 @@ pub(crate) fn append_proposal_openapi(
     let mut submit_refusals = BTreeMap::new();
     let mut submit_attachment_examples = BTreeMap::new();
     let mut apply_problems = BTreeSet::new();
-    // Profiles with a membership-bounded Proposal entry may name a party with
-    // `Registry-Acting-For` on every Proposal route they reach.
-    let mut membership_profiles = BTreeSet::new();
+    // Track the actual grants reaching each shared Proposal `(path, method)`
+    // across all Proposal Actions so acting-for and statement headers reflect
+    // only the grants that can reach that route.
+    let mut route_grants: BTreeMap<(String, &'static str), super::ActingForGrantSummary> =
+        BTreeMap::new();
     for action in &actions.actions {
         let CompiledActionExecution::Proposal { proposal } = &action.execution else {
             continue;
@@ -48,17 +50,16 @@ pub(crate) fn append_proposal_openapi(
                         keys.contains(&(action.id.clone(), grant.profile_id.clone(), operation))
                     })
             };
-            if grant
-                .operations
-                .iter()
-                .any(|operation| permitted(*operation))
-                && grant
-                    .targets
-                    .iter()
-                    .any(|target| !target.membership_boundaries.is_empty())
-            {
-                membership_profiles.insert(grant.profile_id.clone());
-            }
+            let is_statement = grant.acting_for.is_some();
+            let usable_party =
+                crate::acting_for::explain_grant(entities, grant.acting_for_targets())
+                    .is_some_and(|explanation| explanation.usable);
+            let mut record_grant = |path: String, method: &'static str| {
+                route_grants
+                    .entry((path, method))
+                    .or_default()
+                    .record(is_statement, usable_party);
+            };
             for operation in &grant.operations {
                 if matches!(
                     operation,
@@ -71,6 +72,17 @@ pub(crate) fn append_proposal_openapi(
                 }
                 if !permitted(*operation) {
                     continue;
+                }
+                if let Some((path, method)) = proposal_operation_route(*operation) {
+                    record_grant(path, method);
+                }
+                if *operation == ProposalOperation::Get {
+                    record_grant(
+                        "/v1/proposals/{proposal_id}/submissions/{submission_version}".to_owned(),
+                        "get",
+                    );
+                } else if *operation == ProposalOperation::GetReviewContext {
+                    record_grant("/v1/proposals/review-context".to_owned(), "get");
                 }
                 let (profiles, inputs) = permissions.entry(*operation).or_default();
                 profiles.insert(grant.profile_id.clone());
@@ -232,10 +244,17 @@ pub(crate) fn append_proposal_openapi(
                         operation["requestBody"] = json!({"required":true,"content":content});
                     }
                     merge_operation(paths, path.clone(), method, operation)?;
+                    record_grant(path.clone(), method);
                 }
             }
             if permitted(ProposalOperation::Message) {
                 message_profiles.insert(grant.profile_id.clone());
+                record_grant("/v1/proposals/{proposal_id}/messages".to_owned(), "get");
+                record_grant("/v1/proposals/{proposal_id}/messages".to_owned(), "post");
+                record_grant(
+                    "/v1/proposals/{proposal_id}/messages/read".to_owned(),
+                    "post",
+                );
             }
             if permitted(ProposalOperation::Add) {
                 for id in &grant.writable_forms {
@@ -246,6 +265,12 @@ pub(crate) fn append_proposal_openapi(
                         form_inputs.push(schema);
                     }
                     form_profiles.insert(grant.profile_id.clone());
+                }
+                if !grant.writable_forms.is_empty() {
+                    record_grant(
+                        "/v1/proposals/{proposal_id}/additional-forms/{form_id}".to_owned(),
+                        "post",
+                    );
                 }
             }
             if permitted(ProposalOperation::Answer) {
@@ -271,6 +296,10 @@ pub(crate) fn append_proposal_openapi(
                     "post",
                     document,
                 )?;
+                record_grant(
+                    "/v1/proposals/{proposal_id}/asks/{ask_id}/answer".to_owned(),
+                    "post",
+                );
             }
             if let Some(slot) = &proposal.additions {
                 let profiles = BTreeSet::from([grant.profile_id.clone()]);
@@ -292,7 +321,8 @@ pub(crate) fn append_proposal_openapi(
                     document["responses"]["409"] = json!({"description":"The slot count limit was reached (`attachment.limit-reached`), the Proposal was rejected (`proposal.rejected`), or the idempotency key is bound to different bytes (`idempotency.key-reused`)"});
                     document["responses"]["413"] = json!({"description":"The file exceeds maximumBytes (`attachment.too-large`)"});
                     document["responses"]["415"] = json!({"description":"The slot does not accept this media type (`attachment.content-type`)"});
-                    merge_operation(paths, path, "post", document)?;
+                    merge_operation(paths, path.clone(), "post", document)?;
+                    record_grant(path, "post");
                 }
                 let reviewer = permitted(ProposalOperation::GetReviewContext) && (matches!(proposal.review, crate::model::CompiledProposalReview::Required { .. }) || proposal.review_context.as_ref().is_some_and(|context|
                     context.fields.iter().any(|(name, field)| grant.readable_context_fields.contains(name)
@@ -302,31 +332,17 @@ pub(crate) fn append_proposal_openapi(
                     || reviewer
                 {
                     append_addition_download_path(paths, &profiles)?;
+                    record_grant(
+                        "/v1/proposals/{proposal_id}/additions/{addition_id}".to_owned(),
+                        "get",
+                    );
                 }
             }
         }
     }
     for (operation, (profiles, inputs)) in permissions {
-        let (path, method) = match operation {
-            ProposalOperation::List => ("/v1/proposals".to_owned(), "get"),
-            ProposalOperation::Get => ("/v1/proposals/{proposal_id}".to_owned(), "get"),
-            ProposalOperation::GetReviewContext => (
-                "/v1/proposals/{proposal_id}/review-context".to_owned(),
-                "get",
-            ),
-            ProposalOperation::GetReviewStatus => (
-                "/v1/proposals/{proposal_id}/review-status".to_owned(),
-                "get",
-            ),
-            ProposalOperation::GetTaskGrantContext => (
-                "/v1/proposals/{proposal_id}/task-grant-context".to_owned(),
-                "post",
-            ),
-            ProposalOperation::GetApplicationActor => continue,
-            _ => (
-                format!("/v1/proposals/{{proposal_id}}/{}", operation.as_str()),
-                "post",
-            ),
+        let Some((path, method)) = proposal_operation_route(operation) else {
+            continue;
         };
         let mut document = operation_document(
             &format!("proposals.{}", operation.as_str()),
@@ -576,38 +592,50 @@ pub(crate) fn append_proposal_openapi(
             }
         }
     }
-    if !membership_profiles.is_empty() {
-        for operation in paths
-            .iter_mut()
-            .filter(|(path, _)| path.starts_with("/v1/proposals"))
-            .flat_map(|(_, operations)| {
-                operations
-                    .as_object_mut()
-                    .expect("path operations")
-                    .values_mut()
-            })
-        {
-            let reached = operation["x-registry-accessProfiles"]
-                .as_array()
-                .is_some_and(|profiles| {
-                    profiles.iter().any(|profile| {
-                        profile
-                            .as_str()
-                            .is_some_and(|profile| membership_profiles.contains(profile))
-                    })
-                });
-            if !reached {
-                continue;
-            }
-            let mut parameters = operation["parameters"]
-                .as_array_mut()
-                .map(std::mem::take)
-                .unwrap_or_default();
-            super::append_acting_for_headers(&mut parameters, &mut operation["responses"]);
-            operation["parameters"] = Value::Array(parameters);
+    for ((path, method), summary) in route_grants {
+        let mode = summary.header_mode(true, true);
+        if mode == super::ActingForHeaderMode::None {
+            continue;
         }
+        let Some(operation) = paths
+            .get_mut(&path)
+            .and_then(Value::as_object_mut)
+            .and_then(|operations| operations.get_mut(method))
+        else {
+            continue;
+        };
+        let mut parameters = operation["parameters"]
+            .as_array_mut()
+            .map(std::mem::take)
+            .unwrap_or_default();
+        super::append_acting_for_headers(&mut parameters, &mut operation["responses"], mode);
+        operation["parameters"] = Value::Array(parameters);
     }
     Ok(())
+}
+
+fn proposal_operation_route(operation: ProposalOperation) -> Option<(String, &'static str)> {
+    match operation {
+        ProposalOperation::List => Some(("/v1/proposals".to_owned(), "get")),
+        ProposalOperation::Get => Some(("/v1/proposals/{proposal_id}".to_owned(), "get")),
+        ProposalOperation::GetReviewContext => Some((
+            "/v1/proposals/{proposal_id}/review-context".to_owned(),
+            "get",
+        )),
+        ProposalOperation::GetReviewStatus => Some((
+            "/v1/proposals/{proposal_id}/review-status".to_owned(),
+            "get",
+        )),
+        ProposalOperation::GetTaskGrantContext => Some((
+            "/v1/proposals/{proposal_id}/task-grant-context".to_owned(),
+            "post",
+        )),
+        ProposalOperation::GetApplicationActor => None,
+        _ => Some((
+            format!("/v1/proposals/{{proposal_id}}/{}", operation.as_str()),
+            "post",
+        )),
+    }
 }
 
 fn append_message_openapi(

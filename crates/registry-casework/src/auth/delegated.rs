@@ -178,14 +178,24 @@ fn delegated_recheck(
 }
 
 impl CaseworkAuthenticator {
-    pub(crate) async fn authenticate_staff_read(
+    #[cfg(test)]
+    pub(super) async fn authenticate_staff_read(
         &self,
         token: &str,
         policy_id: &str,
         source_profile: Option<&str>,
     ) -> Result<DelegatedStaffReader, AuthenticationError> {
+        let primary = self.verify_delegated_caller(token, policy_id).await?;
+        self.authorize_staff_read(primary, policy_id, source_profile)
+    }
+
+    pub(crate) fn authorize_staff_read(
+        &self,
+        (caller, facts): (VerifiedCaller, &IssuerFacts),
+        policy_id: &str,
+        source_profile: Option<&str>,
+    ) -> Result<DelegatedStaffReader, AuthenticationError> {
         let binding = self.delegated_staff_readers.get(policy_id);
-        let (caller, facts) = self.verify_delegated_caller(token, binding).await?;
         let verified = &caller.token;
         let binding = binding.ok_or(AuthenticationError::Profile(FailedCheck::AccessProfile))?;
         let profile = self

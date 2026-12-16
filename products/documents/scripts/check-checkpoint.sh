@@ -78,7 +78,7 @@ PY
 
 # The starter project and runtime document check clean together.
 variant starter none
-report=$("$documentsctl_bin" --format json check --project "$work/starter/project" \
+report=$("$documentsctl_bin" --format json check "$work/starter/project" \
   --runtime-config "$work/starter/runtime.yaml")
 python3 - "$report" <<'PY'
 import json
@@ -94,14 +94,15 @@ PY
 # Each refusal exits 1 and names the member it refused, at its JSON Pointer,
 # under its own code.
 expect_refusal() {
-  local name=$1 flag=$2 path=$3 code=$4 status=0 report target
+  local name=$1 target=$2 path=$3 code=$4 status=0 report
+  local -a args
   variant "$name" "$name"
-  if [[ "$flag" == "--project" ]]; then
-    target="$work/$name/project"
+  if [[ "$target" == "project" ]]; then
+    args=("$work/$name/project")
   else
-    target="$work/$name/runtime.yaml"
+    args=("$target" "$work/$name/runtime.yaml")
   fi
-  report=$("$documentsctl_bin" --format json check "$flag" "$target") || status=$?
+  report=$("$documentsctl_bin" --format json check "${args[@]}") || status=$?
   if [[ "$status" -ne 1 ]]; then
     printf 'documentsctl check exited %s for %s, expected a refusal\n' "$status" "$name" >&2
     exit 1
@@ -126,12 +127,12 @@ expect_refusal plaintext-hook --runtime-config /destinations/hooks/owning-system
   platform.destination.private-network-not-declared
 expect_refusal verification-disabled --runtime-config /contentVerification \
   documents.posture.content-verification-disabled
-expect_refusal unknown-project-key --project /owner config.unknown-key
+expect_refusal unknown-project-key project /owner config.unknown-key
 
 # A project directory without documents.yaml is an operational failure, never
 # an empty pass.
 status=0
-"$documentsctl_bin" --format json check --project "$work" >/dev/null || status=$?
+"$documentsctl_bin" --format json check "$work" >/dev/null || status=$?
 if [[ "$status" -ne 3 ]]; then
   printf 'documentsctl check exited %s for a missing project file, expected 3\n' "$status" >&2
   exit 1

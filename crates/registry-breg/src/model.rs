@@ -685,6 +685,8 @@ pub enum CompiledProposalRetentionMode {
 pub struct CompiledProposalPermission {
     pub profile_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub acting_for: Option<crate::contract::ActingForSource>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub review_authority: Option<String>,
     #[serde(default, skip_serializing_if = "is_false")]
     pub readable_review_progress: bool,
@@ -962,6 +964,8 @@ pub struct CompiledActionAccessEntry {
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct CompiledActionPermission {
     pub profile_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub acting_for: Option<crate::contract::ActingForSource>,
     pub default: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub actor_kind: Option<crate::contract::ActorKindSource>,
@@ -992,7 +996,31 @@ pub struct CompiledActionTargetPermission {
     pub membership_boundaries: Vec<CompiledMembershipBoundary>,
 }
 
+impl CompiledProposalPermission {
+    pub(crate) fn acting_for_targets(
+        &self,
+    ) -> impl Iterator<Item = (&str, &[CompiledMembershipBoundary])> {
+        self.targets.iter().map(|target| {
+            (
+                target.entity_id.as_str(),
+                target.membership_boundaries.as_slice(),
+            )
+        })
+    }
+}
+
 impl CompiledActionPermission {
+    pub(crate) fn acting_for_targets(
+        &self,
+    ) -> impl Iterator<Item = (&str, &[CompiledMembershipBoundary])> {
+        self.entity_target_locks().map(|target| {
+            (
+                target.entity_id.as_str(),
+                target.membership_boundaries.as_slice(),
+            )
+        })
+    }
+
     /// Whether a Record hook can use this grant without inventing caller
     /// context. The principal claim remains mandatory profile metadata, while
     /// the hook's authored principal binding selects the profile directly.
@@ -1033,6 +1061,7 @@ mod hook_authority_tests {
     fn caller_independent_grant() -> CompiledActionPermission {
         CompiledActionPermission {
             profile_id: "hook-worker".to_owned(),
+            acting_for: None,
             default: false,
             actor_kind: None,
             task_grant: None,
@@ -2066,6 +2095,16 @@ pub struct CompiledAccessEntry {
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct CompiledAccessInventory {
     pub entries: Vec<CompiledAccessEntry>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mandate_checks: Vec<CompiledMandateCheck>,
+}
+
+/// Caller requirements and membership sources for a service permission independent of Record grants.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct CompiledMandateCheck {
+    pub profile: AccessProfileSource,
+    pub sources: BTreeSet<String>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -2431,9 +2470,9 @@ impl CompiledRegistry {
     }
 
     /// This registry with the schema-bearing inventories of a retained
-    /// migration baseline. Its entities, physical names, and actions determine
-    /// generated DDL, and its External Views determine whether the catalog
-    /// includes indexed projection storage. A successor plan is computed from
+    /// migration baseline. Its entities, physical names, actions and mandate
+    /// grants determine generated DDL, and its External Views determine whether
+    /// the catalog includes indexed projection storage. A successor plan is computed from
     /// the baseline, so this is the schema the plan runs over, even when the
     /// predecessor's sources compile to more engine-owned objects under this
     /// compiler.
@@ -2447,11 +2486,11 @@ impl CompiledRegistry {
             external_views: baseline.external_views.clone(),
             physical_names: baseline.physical_names.clone(),
             action_inventory: baseline.actions.clone(),
-            ddl: crate::generated_ddl::generate_ddl_with_actions(
-                &baseline.entities,
-                &baseline.physical_names,
-                &baseline.actions,
-            ),
+            access_inventory: CompiledAccessInventory {
+                mandate_checks: baseline.access.mandate_checks.clone(),
+                entries: self.access_inventory.entries.clone(),
+            },
+            ddl: baseline.generated_ddl(),
             ..self.clone()
         }
     }

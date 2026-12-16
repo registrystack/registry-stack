@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! The development-loopback Session runtime for a browser preview.
+//! The run's call-context keys and the development-loopback Session runtime for a browser preview.
 
 use std::{
     collections::BTreeSet,
@@ -11,7 +11,10 @@ use std::{
 
 use anyhow::{ensure, Context, Result};
 use registry_platform_config::session_functions::SessionFunctionsBlock;
+use registry_platform_crypto::{generate_private_jwk, GeneratedKeyAlgorithm};
 use serde_json::{json, Value};
+
+use super::{bindings::encode_private_jwk, write_private};
 
 pub(super) const ISSUER_PREFIX: &str = "/_rstack/issuer";
 pub(super) const SIGN_IN: &str = "preview";
@@ -21,6 +24,51 @@ pub(super) const SIGN_IN_PATH: &str = "/session/sign-in";
 pub(super) const CLIENT_SECRET: &str = "session-client-secret";
 pub(super) const AUDIT_KEY: &str = "session-audit-key";
 pub(super) const RUNTIME_FILE: &str = "session-runtime.json";
+pub(super) const CALL_CONTEXT_KEY: &str = "session-call-context-key";
+const CALL_CONTEXT_JWKS: &str = "session-call-context-jwks";
+
+/// Shared by the run's product verifiers and every preview Session generation.
+pub(super) struct PreviewCallContext {
+    pub origin: String,
+    // Without a preview, keep the origin reserved for the run without serving it.
+    _reservation: Option<TcpListener>,
+}
+
+impl PreviewCallContext {
+    pub(super) fn prepare(run: &Path, origin: &str) -> Result<Self> {
+        Self::write_keys(run)
+            .map_err(|_| anyhow::anyhow!("cannot prepare Session call-context keys"))?;
+        Ok(Self {
+            origin: origin.to_owned(),
+            _reservation: None,
+        })
+    }
+
+    pub(super) fn unserved(run: &Path) -> Result<Self> {
+        let listener = reserve_listener()?;
+        let mut context = Self::prepare(run, &format!("http://{}", listener.local_addr()?))?;
+        context._reservation = Some(listener);
+        Ok(context)
+    }
+
+    pub(super) fn verifier(&self) -> Value {
+        json!({
+            "trustDomain": self.origin,
+            "jwksSource": {"type": "static", "documentRef": format!("secret:file/{CALL_CONTEXT_JWKS}")},
+        })
+    }
+
+    pub(super) fn public_jwks_path(root: &Path) -> PathBuf {
+        root.join(CALL_CONTEXT_JWKS)
+    }
+
+    fn write_keys(run: &Path) -> Result<()> {
+        let key = generate_private_jwk(GeneratedKeyAlgorithm::Es256)?;
+        let jwks = serde_json::to_vec(&json!({"keys": [key.public()]}))?;
+        write_private(&run.join(CALL_CONTEXT_KEY), &encode_private_jwk(&key)?)?;
+        write_private(&Self::public_jwks_path(run), &jwks)
+    }
+}
 
 pub(super) fn binary() -> Result<PathBuf> {
     let binary = env::var_os("RSTACK_SESSION_BIN")
@@ -80,7 +128,7 @@ pub(super) fn check_audiences(modules: &[SessionModule<'_>]) -> Result<()> {
 
 pub(super) struct SessionRuntime<'a> {
     pub run_id: &'a str,
-    pub application_origin: &'a str,
+    pub call_context: &'a PreviewCallContext,
     pub issuer: &'a str,
     pub public: SocketAddr,
     pub check: SocketAddr,
@@ -98,8 +146,9 @@ impl SessionRuntime<'_> {
         let issuer = self.issuer;
         // Tokens and verifiers use the loopback issuer identifier. Browser
         // navigation alone uses the issuer routes published by the gateway.
-        let browser_issuer = if self.application_origin.starts_with("https://") {
-            format!("{}{ISSUER_PREFIX}", self.application_origin)
+        let origin = &self.call_context.origin;
+        let browser_issuer = if origin.starts_with("https://") {
+            format!("{origin}{ISSUER_PREFIX}")
         } else {
             issuer.to_owned()
         };
@@ -141,7 +190,8 @@ impl SessionRuntime<'_> {
                 "tlsTermination": "development-loopback",
             },
             "checkListener": self.check,
-            "publicOrigin": self.application_origin,
+            "publicOrigin": origin,
+            "callContext": {"signingKeyRef": format!("secret:file/{CALL_CONTEXT_KEY}")},
             "cookieNamespace": self.run_id,
             "secretProviders": {"file": {"root": run}},
             "issuer": {
@@ -215,6 +265,16 @@ mod tests {
     use super::*;
 
     #[test]
+    fn preview_call_context_write_failure_does_not_disclose_run_values() {
+        let run = tempfile::tempdir().unwrap();
+        let missing = run.path().join("private-path-canary");
+        let error = PreviewCallContext::prepare(&missing, "https://origin.example.test")
+            .err()
+            .expect("missing run directory must refuse preparation");
+        assert!(format!("{error:#}") == "cannot prepare Session call-context keys");
+    }
+
+    #[test]
     fn a_casework_review_runtime_names_the_real_session_and_gateway_topology() {
         let modules = [
             SessionModule {
@@ -230,9 +290,14 @@ mod tests {
                 admits_people: true,
             },
         ];
+        let run = tempfile::tempdir().unwrap();
         let runtime = SessionRuntime {
             run_id: "00000000000040008000000000000123",
-            application_origin: "http://127.0.0.1:41000",
+            call_context: &PreviewCallContext::prepare(
+                run.path(),
+                &format!("http://{}:41000", Ipv4Addr::LOCALHOST),
+            )
+            .unwrap(),
             issuer: "http://127.0.0.1:41001",
             public: "127.0.0.1:41002".parse().unwrap(),
             check: "127.0.0.1:41003".parse().unwrap(),
@@ -251,7 +316,7 @@ mod tests {
             function_gateway: None,
         };
 
-        let document = runtime.document(Path::new("/private/run"));
+        let document = runtime.document(run.path());
         assert_eq!(
             document["me"]["claims"],
             json!(["sub", "name", "email", "email_verified", "rstack_dev_actor"])
@@ -317,9 +382,14 @@ mod tests {
             }},
         }))
         .unwrap();
+        let run = tempfile::tempdir().unwrap();
         let mut runtime = SessionRuntime {
             run_id: "00000000000040008000000000000123",
-            application_origin: "http://127.0.0.1:4201",
+            call_context: &PreviewCallContext::prepare(
+                run.path(),
+                &format!("http://{}:4201", Ipv4Addr::LOCALHOST),
+            )
+            .unwrap(),
             issuer: "http://127.0.0.1:4202",
             public: listener,
             check: listener,
@@ -331,16 +401,17 @@ mod tests {
             review: None,
             function_gateway: None,
         };
-        let document = runtime.document(Path::new("/run"));
+        let document = runtime.document(run.path());
+        let jwks = std::fs::read(run.path().join(CALL_CONTEXT_JWKS)).unwrap();
         assert_eq!(
             document["rateLimits"]["perPerson"],
             json!({"requestsPerMinute": 6000, "burst": 120})
         );
         assert!(document["rateLimits"].get("globalSignIn").is_none());
         runtime.functions = None;
-        assert!(runtime
-            .document(Path::new("/run"))
-            .get("rateLimits")
-            .is_none());
+        let replacement = runtime.document(run.path());
+        assert!(replacement.get("rateLimits").is_none());
+        assert!(replacement["callContext"] == document["callContext"]);
+        assert!(std::fs::read(run.path().join(CALL_CONTEXT_JWKS)).unwrap() == jwks);
     }
 }

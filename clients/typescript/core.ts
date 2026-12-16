@@ -717,7 +717,7 @@ export function validRegisterRoutePrefix(routePrefix: string): boolean {
 
 export class Transport {
   readonly #base: string
-  readonly #options: ClientOptions
+  readonly #options: ClientOptions & { callerDoorAnswers?: WeakSet<ResponseHead> }
   readonly #timeout: number
   readonly #limit: number
 
@@ -930,6 +930,15 @@ export class Transport {
       if (!response) throw new Error('Registry request failed')
       signal.throwIfAborted()
       const media = mediaType(response.headers.get('content-type'))
+      // Session refuses an unsupported party before forwarding a page or asCaller request.
+      if (response.status === 403 && (pageMode || this.#options.callerDoorAnswers?.has(response))) {
+        const refusal = markedProblem(raw, media, response.headers, 'acting-for.unsupported',
+          'https://id.registrystack.org/problems/registry-platform/acting-for/unsupported', response.status)
+        if (refusal && (!token || !containsCredential(refusal, token))) {
+          problem = refusal
+          throw failure('refused', 'status', true)
+        }
+      }
       const session = pageMode
         ? sessionFailure(raw, media, response.headers, response.status) ?? previewPairFailure(raw, media, response.headers, response.status)
         : undefined

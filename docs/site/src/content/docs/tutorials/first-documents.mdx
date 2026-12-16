@@ -70,7 +70,7 @@ created: my-documents
   service.yaml
   dev.yaml
   dev-journeys.yaml
-next: Run documentsctl check --project my-documents --runtime-config my-documents/runtime.example.yaml.
+next: Run documentsctl check my-documents --runtime-config my-documents/runtime.example.yaml.
 next: Run documentsctl package my-documents --output my-documents-package, point runtime.yaml at my-documents-package and pin its digest, run documentsctl plan, then documentsctl apply, then documents serve.
 ```
 
@@ -84,7 +84,7 @@ development plan and journey. Choose a new directory for `init`.
 ## Check it
 
 ```sh
-documentsctl check --project my-documents --runtime-config my-documents/runtime.example.yaml
+documentsctl check my-documents --runtime-config my-documents/runtime.example.yaml
 ```
 
 ```text test-expect
@@ -110,7 +110,7 @@ policy's grace period to zero in `my-documents/documents.yaml`:
 Check the project again:
 
 ```sh test-exit="1"
-documentsctl check --project my-documents
+documentsctl check my-documents
 ```
 
 ```text test-expect
@@ -132,7 +132,7 @@ with status 1. Put the value back:
 ```
 
 ```sh
-documentsctl check --project my-documents
+documentsctl check my-documents
 ```
 
 ```text test-expect
@@ -157,6 +157,10 @@ package digest: sha256:<digest>
 
 The operator points `package.root` in the runtime configuration at this directory and pins the
 digest as `package.expectedDigest`, so the service refuses to start on any other project.
+
+`documentsctl package PROJECT` takes exactly one of `--output DIR` or `--dry-run`. Pass
+`documentsctl package my-documents --dry-run` with no `--output` flag to check the project and
+print the package digest with no output path and no writes.
 
 {/* Evidence: crates/registry-documentsctl/src/lib.rs, package;
     crates/registry-documents/src/runtime.rs; crates/registry-documents/src/config.rs. */}

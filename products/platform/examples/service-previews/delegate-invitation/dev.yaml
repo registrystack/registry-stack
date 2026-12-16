@@ -1,0 +1,38 @@
+# yaml-language-server: $schema=https://id.registrystack.org/schemas/rstack/dev/dev.v1alpha1.schema.json
+apiVersion: id.registrystack.org/formats/rstack/dev/v1alpha1
+kind: RStackDev
+issuer: run
+audiences:
+  people: "urn:example:delegate-invitation"
+people:
+  resident:
+    subject: synthetic-resident
+    client: delegate-invitation-exchange
+    roles: [resident]
+  delegate:
+    subject: synthetic-delegate
+    client: delegate-invitation-exchange
+    roles: [delegate]
+  registrar:
+    subject: synthetic-registrar
+    client: registrar
+    roles: [registrar]
+journeyFile: dev-journeys.yaml
+preview:
+  page: /
+  actors:
+    resident:
+      breg:
+        get:
+          - "/v1/records/people/{recordId}"
+          - /v1/records/delegations
+        post:
+          - /v1/actions/end-delegation
+    delegate:
+      breg:
+        get:
+          - "/v1/records/people/{recordId}"
+    registrar:
+      breg:
+        get:
+          - /v1/records/people

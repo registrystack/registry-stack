@@ -23,15 +23,24 @@ use std::time::Duration;
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
-use registry_messaging::dispatch::dispatcher;
+use registry_messaging::config::{RuntimeConfig, DEFAULT_POSTURE};
+use registry_messaging::dispatch::{dispatcher, Transports};
 use registry_messaging::messages::{
     prepare_submission, MessageStore, MessageStoreError, OperatorAction, SettleOutcome,
 };
-use registry_messaging::runtime::message_reader;
+use registry_messaging::runtime::{assemble, message_reader, Listeners};
 use registry_messaging_core::{AccessProfiles, ActorKind, Caller, CallerIdentity, READY_PATH};
-use registry_platform_audit::AuditWriter;
+use registry_platform_audit::{derive_client_pseudonym, derive_principal_pseudonym, AuditWriter};
 use registry_platform_dispatch::postgres::Claim;
 use registry_platform_dispatch::{SendOutcome, Sent};
+use registry_platform_httpsec::response_trace_id;
+use registry_platform_oidc::call_context::{
+    CallContextCall, CallContextFunction, CallContextPerson, CallContextService, CallContextSigner,
+    CallContextSigningInput, TXN_TOKEN_HEADER,
+};
+use registry_platform_testing::{
+    access_token_test_key, jwks_from_private_jwk, sign_compact_jwt_with_key,
+};
 use serde_json::{json, Value};
 use support::{
     email_submission, operator_token, rotated_test_audit, sender_token, sender_token_for,
@@ -262,6 +271,237 @@ async fn readiness_fails_when_the_audit_writer_loses_its_destination() {
         .await
         .unwrap();
     assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+}
+
+/// Serve the activated package with independent issuer and Session keys.
+/// Only public keys go on disk. The served runtime has its own journal.
+fn call_context_runtime(harness: &Harness) -> (RuntimeConfig, CallContextSigner, String) {
+    use std::fs;
+    use std::os::unix::fs::DirBuilderExt as _;
+
+    let path = harness.runtime_path();
+    let root = path.parent().unwrap();
+    let keys = root.join("keys");
+    fs::DirBuilder::new().mode(0o700).create(&keys).unwrap();
+    let issuer_key = access_token_test_key(jsonwebtoken::Algorithm::ES256);
+    let mut session_key = access_token_test_key(jsonwebtoken::Algorithm::ES256);
+    session_key.kid = Some("session".to_owned());
+    let signer =
+        CallContextSigner::from_private_jwk("https://session.example.test", session_key).unwrap();
+    fs::write(
+        keys.join("issuer"),
+        jwks_from_private_jwk(&issuer_key).to_string(),
+    )
+    .unwrap();
+    fs::write(
+        keys.join("session"),
+        json!({"keys": [signer.public_jwk()]}).to_string(),
+    )
+    .unwrap();
+    let mut runtime: Value = serde_norway::from_slice(&fs::read(&path).unwrap()).unwrap();
+    runtime["secretProviders"]["file"] = json!({"root": keys});
+    let issuer = &mut runtime["authentication"]["oidc"]["issuers"]["main"];
+    issuer["scopeClaim"] = json!("registry_scopes");
+    issuer["jwksSource"] = json!({"type": "static", "documentRef": "secret:file/issuer"});
+    runtime["authentication"]["callContext"] = json!({
+        "trustDomain": signer.trust_domain(),
+        "jwksSource": {"type": "static", "documentRef": "secret:file/session"}
+    });
+    runtime["audit"]["path"] = json!(root.join("served.jsonl"));
+    let served = root.join("served.yaml");
+    fs::write(&served, serde_norway::to_string(&runtime).unwrap()).unwrap();
+    let config = RuntimeConfig::load(served, DEFAULT_POSTURE).unwrap();
+    let now = chrono::Utc::now().timestamp();
+    let mut claims = support::sender_claims(SENDER_PRINCIPAL);
+    claims["iss"] = json!(support::ISSUER);
+    claims["aud"] = json!(support::AUDIENCE);
+    claims["iat"] = json!(now);
+    claims["exp"] = json!(now + 300);
+    let bearer = sign_compact_jwt_with_key(
+        &issuer_key,
+        "at+jwt",
+        issuer_key.kid.as_deref().unwrap(),
+        claims,
+    );
+    (config, signer, bearer)
+}
+
+#[tokio::test]
+async fn http_call_context_stays_on_each_message_request_audit() {
+    const MACHINE: &str = "machine-canary";
+    const PERSON: &str = "person-canary";
+    const SIGN_IN_ISSUER: &str = "https://signin.example.test";
+
+    let harness = Harness::start().await;
+    let (config, signer, bearer) = call_context_runtime(&harness);
+    let listeners = Listeners::bind(&config).await.unwrap();
+    let app = assemble(&config, Transports::new()).await.unwrap();
+    let (stop, stopped) = tokio::sync::oneshot::channel();
+    let serving = tokio::spawn(listeners.serve_until(app, async {
+        stopped.await.expect("the test requests shutdown");
+    }));
+
+    // Both function callers use the same service bearer and receipt owner.
+    let function = CallContextFunction {
+        service: "notices".to_owned(),
+        function: "reminder".to_owned(),
+        declaration_digest: format!("sha256:{}", "a".repeat(64)),
+    };
+    let machine = CallContextCall::ServiceFunction {
+        service: CallContextService::Machine {
+            client: MACHINE.to_owned(),
+            caller_role: None,
+        },
+        function: function.clone(),
+        service_role: Some("sender".to_owned()),
+    };
+    let person = CallContextCall::PersonFunction {
+        person: CallContextPerson {
+            sign_in_issuer: SIGN_IN_ISSUER.to_owned(),
+            sign_in: "staff".to_owned(),
+            subject: PERSON.to_owned(),
+        },
+        function: function.clone(),
+        service_role: Some("sender".to_owned()),
+        acting_for: None,
+    };
+    let keys = support::test_audit_keys();
+    let client = derive_client_pseudonym(&keys, MACHINE).unwrap();
+    let principal = derive_principal_pseudonym(&keys, SIGN_IN_ISSUER, PERSON).unwrap();
+    let machine_fields =
+        json!({"callerKind": "service", "via": "machine", "clientPseudonym": client});
+    let person_fields = json!({
+        "callerKind": "person", "via": "page", "signIn": "staff", "principalPseudonym": principal
+    });
+
+    let http = reqwest::Client::builder()
+        .no_proxy()
+        .timeout(Duration::from_secs(10))
+        .build()
+        .unwrap();
+    let url = format!("http://{}/v1/messages", config.listener.bind.socket_addr());
+    // Keep the live dispatch worker from claiming the message before cancellation.
+    let mut body = email_submission();
+    body["notBefore"] = json!((chrono::Utc::now() + chrono::Duration::hours(1)).to_rfc3339());
+    let keyed = |suffix: &str| {
+        http.post(format!("{url}{suffix}"))
+            .header("idempotency-key", "context-replay")
+            .json(&body)
+    };
+    let mut calls = Vec::new();
+    let mut post = async |mut request: reqwest::RequestBuilder,
+                          call: &CallContextCall,
+                          inbound: bool,
+                          status: StatusCode| {
+        let input = CallContextSigningInput {
+            call_id: Uuid::new_v4().simple().to_string(),
+            audience: support::AUDIENCE.to_owned(),
+            call: call.clone(),
+        };
+        let signed = signer.sign(&input, &bearer, 60).await.unwrap();
+        if inbound {
+            request = request.header(
+                "traceparent",
+                format!("00-{}-1234567890abcdef-01", input.call_id),
+            );
+        }
+        let response = request
+            .bearer_auth(&bearer)
+            .header(TXN_TOKEN_HEADER, signed.as_str())
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), status);
+        let trace = response_trace_id(response.headers()).unwrap();
+        if inbound {
+            assert!(trace.as_str() == input.call_id);
+        }
+        calls.push((input.call_id, trace, signed));
+        response.json::<Value>().await.unwrap()
+    };
+
+    let original = post(keyed(""), &machine, true, StatusCode::ACCEPTED).await;
+    let replay = post(keyed(""), &person, false, StatusCode::ACCEPTED).await;
+    let lookup = post(keyed("/receipt"), &machine, false, StatusCode::OK).await;
+    assert!(replay == original);
+    assert!(lookup == original);
+    let id = Uuid::parse_str(original["id"].as_str().unwrap()).unwrap();
+    let cancel = http.post(format!("{url}/{id}/cancel"));
+    let cancelled = post(cancel, &person, true, StatusCode::OK).await;
+    assert!(cancelled["status"] == "cancelled");
+    stop.send(()).unwrap();
+    tokio::time::timeout(Duration::from_secs(10), serving)
+        .await
+        .expect("shutdown completes")
+        .expect("the server task joins")
+        .expect("the server shuts down cleanly");
+
+    let written = std::fs::read_to_string(config.audit.path.unwrap()).unwrap();
+    let mut entries: Vec<Value> = written
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    let submit = "messaging.message.requested";
+    let receipt = "messaging.message.receipt-read";
+    let transition = "messaging.dispatch.transition";
+    let events = [
+        (submit, "messaging.message.accepted", machine_fields.clone()),
+        (submit, "messaging.message.replayed", person_fields.clone()),
+        (receipt, receipt, machine_fields),
+        (transition, transition, person_fields),
+    ];
+    // The startup record precedes the four request/response pairs.
+    assert_eq!(entries.len(), 1 + 2 * events.len());
+    let pairs = entries[1..].chunks_exact_mut(2);
+    for (pair, (event, call)) in pairs.zip(events.into_iter().zip(&calls)) {
+        let (requested, answered, mut context) = event;
+        let (call_id, trace, _) = call;
+        assert!(pair[0]["phase"] == "request" && pair[1]["phase"] == "response");
+        assert!(pair[0]["correlation"] == pair[1]["correlation"]);
+        assert!(pair[0]["record"]["event"] == requested, "{requested}");
+        assert!(pair[1]["record"]["event"] == answered, "{answered}");
+        context["callId"] = json!(call_id);
+        context["function"] = json!(function.function);
+        context["declarationDigest"] = json!(function.declaration_digest);
+        context["serviceRole"] = json!("sender");
+        let record = pair[0]["record"].as_object_mut().unwrap();
+        assert!(
+            record.remove("traceId").unwrap() == trace.as_str(),
+            "{answered}"
+        );
+        assert!(
+            record.remove("callContext").unwrap() == context,
+            "{answered}"
+        );
+    }
+    // With only the verified request fields removed, no copy may remain.
+    let remainder = serde_json::to_string(&entries).unwrap();
+    let responses = json!([original, replay, lookup, cancelled]).to_string();
+    let logs = support::captured_logs();
+    assert!(!remainder.contains("traceId"));
+    for (call_id, trace, _) in &calls {
+        assert!(!remainder.contains(call_id.as_str()));
+        assert!(!remainder.contains(trace.as_str()));
+    }
+    for output in [&remainder, &responses, &logs] {
+        for private in [
+            MACHINE,
+            PERSON,
+            SIGN_IN_ISSUER,
+            SENDER_PRINCIPAL,
+            &bearer,
+            &client,
+            &principal,
+            "callContext",
+            "callId",
+            &function.declaration_digest,
+        ] {
+            assert!(!output.contains(private));
+        }
+        for (_, _, token) in &calls {
+            assert!(!output.contains(token.as_str()));
+        }
+    }
 }
 
 #[tokio::test]

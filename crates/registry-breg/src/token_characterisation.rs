@@ -39,6 +39,8 @@ const ISSUER: &str = "https://issuer.example.test";
 const AUDIENCE: &str = "urn:breg:test";
 const RECORD_ID: &str = "00000000-0000-4000-8000-000000000001";
 const BREG_GRANT_FIXTURE: &str = "development-breg-task-grant";
+const EXCHANGED_HOLDER: &str = "thunderid-1-0-3-exchanged-holder";
+const REEXCHANGED_HOLDER: &str = "thunderid-1-0-3-reexchanged-holder";
 const PORTAL_EXCHANGE_CLIENT: &str = "portal-exchange";
 const PEOPLE_EXCHANGE_CLIENTS: [&str; 2] = [PORTAL_EXCHANGE_CLIENT, "another-exchange"];
 /// The client a default configuration lists when the fixture names none, so a
@@ -54,12 +56,22 @@ async fn breg_token_characterisation() {
     let signer = TokenSigner::new();
     let mut reports = Vec::new();
     for posture in [Posture::Production, Posture::Development] {
+        let mut exchange_cases = BTreeMap::new();
         let report = corpus
             .run_product_in_posture("breg", &signer, ISSUER, AUDIENCE, posture, |case| {
+                if is_people_exchange_case(&case) {
+                    exchange_cases.insert(case.fixture.id.clone(), case.clone());
+                }
                 observe(case, posture)
             })
             .await
             .expect("the corpus runs");
+        assert_exchange_profiles(
+            &exchange_cases[EXCHANGED_HOLDER],
+            &exchange_cases[REEXCHANGED_HOLDER],
+            posture,
+        )
+        .await;
         report.print_counts(posture);
         reports.push(report);
     }
@@ -69,6 +81,51 @@ async fn breg_token_characterisation() {
     production.assert_matches();
     development.assert_matches();
     production.assert_same_admissions(development);
+}
+
+async fn assert_exchange_profiles(holder: &FixtureCase, other: &FixtureCase, posture: Posture) {
+    let shape = Shape::of(holder);
+    let mut project = shape.project(holder);
+    let mut resident = project.access_profiles.pop().expect("human profile");
+    assert_eq!(
+        resident.actor_kind,
+        Some(crate::contract::ActorKindSource::Human)
+    );
+    resident.default = false;
+    resident.required_scopes.clear();
+    resident.id = "resident".to_owned();
+    let mut delegate = resident.clone();
+    delegate.id = "delegate".to_owned();
+    project.access_profiles = vec![resident, delegate];
+
+    let (registry, authenticator, report) = shape.runtime(holder, posture, &project);
+    let token = holder.token.expose();
+    let other_token = other.token.expose();
+    assert!(authenticator.authenticate(other_token).await.is_ok());
+    for profile in ["resident", "delegate"] {
+        // OneRecord::get checks the selected profile on the actual read.
+        let admitted =
+            request_record(&registry, &authenticator, token, profile, report.clone()).await;
+        assert_eq!(admitted.status(), StatusCode::OK, "{profile}");
+        let refused = request_record(
+            &registry,
+            &authenticator,
+            other_token,
+            profile,
+            report.clone(),
+        )
+        .await;
+        assert_eq!(refused.status(), StatusCode::FORBIDDEN, "{profile}");
+        assert_eq!(
+            refused
+                .extensions()
+                .get::<RefusalNote>()
+                .expect("refusal check")
+                .check,
+            FailedCheck::RequesterClient,
+            "{profile}"
+        );
+    }
 }
 
 /// What a configuration changes in the runtime file's `authentication.oidc`
@@ -96,7 +153,7 @@ struct DeclaredKind {
 fn is_people_exchange_case(case: &FixtureCase) -> bool {
     matches!(
         case.fixture.id.as_str(),
-        "thunderid-1-0-3-exchanged-holder" | "thunderid-1-0-3-reexchanged-holder"
+        EXCHANGED_HOLDER | REEXCHANGED_HOLDER
     )
 }
 
@@ -259,9 +316,9 @@ operationalTimeouts:
 
     /// A project with the one access profile the row is read against: a
     /// default profile for any actor, or a profile for people only. Each
-    /// requires the scopes [`Shape::of`] chose and serves every client the
-    /// issuer entry admits.
-    fn project_yaml(&self, case: &FixtureCase) -> String {
+    /// requires the scopes [`Shape::of`] chose. The exchange profile admits
+    /// only the portal client, even though the issuer admits both clients.
+    fn project(&self, case: &FixtureCase) -> crate::RegistryProject {
         let mut profile = match case.against {
             Against::PlainRead => format!(
                 "  reader:\n    default: true\n    principalClaim: sub\n    requiredScopes: {}\n",
@@ -285,7 +342,7 @@ operationalTimeouts:
                 "    requesterClients: [{PORTAL_EXCHANGE_CLIENT}]\n"
             ));
         }
-        format!(
+        let yaml = format!(
             r#"
 apiVersion: id.registrystack.org/formats/breg/project/v1
 kind: BRegProject
@@ -306,7 +363,51 @@ accessProfiles:
       records:
         - {{recordType: case, operations: [get], readableFields: [label], rowBoundaries: unrestricted}}
 "#
+        );
+        parse_project_yaml(yaml.as_bytes()).expect("project parses")
+    }
+
+    fn runtime(
+        &self,
+        case: &FixtureCase,
+        posture: Posture,
+        project: &crate::RegistryProject,
+    ) -> (
+        Arc<crate::CompiledRegistry>,
+        Arc<RegistryAuthenticator>,
+        registry_platform_config::PostureReport,
+    ) {
+        let config = parse_runtime_config(
+            &self.runtime_yaml(case),
+            DeclaredPosture {
+                posture,
+                source: PostureSource::Flag,
+            },
         )
+        .expect("the runtime file for this row parses");
+        let registry = Arc::new(
+            compile_project(project, &[], CompileProfile::Authoring).expect("project compiles"),
+        );
+        let keys = Arc::new(JwksFetcher::new_static(
+            serde_json::from_value(case.jwks.clone()).expect("the key set parses"),
+            JwksFetcherConfig::defaults(),
+        ));
+        let issuers = config
+            .authentication()
+            .oidc()
+            .issuers()
+            .map(|entry| entry.authenticator_issuer(Arc::clone(&keys)))
+            .collect();
+        let authenticator = Arc::new(
+            RegistryAuthenticator::with_issuers(
+                &registry,
+                issuers,
+                config.authentication().authority_claim_config(),
+            )
+            .expect("authentication configuration")
+            .with_peer_policy(config.peer_policy()),
+        );
+        (registry, authenticator, config.posture_report().clone())
     }
 }
 
@@ -319,54 +420,13 @@ fn literal_text(fixture: &TokenFixture, claim: &str) -> Option<String> {
 
 async fn observe(case: FixtureCase, posture: Posture) -> Observation {
     let shape = Shape::of(&case);
-    let config = parse_runtime_config(
-        &shape.runtime_yaml(&case),
-        DeclaredPosture {
-            posture,
-            source: PostureSource::Flag,
-        },
-    )
-    .expect("the runtime file for this row parses");
-    let registry = Arc::new(
-        compile_project(
-            &parse_project_yaml(shape.project_yaml(&case).as_bytes()).expect("project parses"),
-            &[],
-            CompileProfile::Authoring,
-        )
-        .expect("project compiles"),
-    );
-    let keys = Arc::new(JwksFetcher::new_static(
-        serde_json::from_value(case.jwks.clone()).expect("the key set parses"),
-        JwksFetcherConfig::defaults(),
-    ));
-    let issuers = config
-        .authentication()
-        .oidc()
-        .issuers()
-        .map(|entry| entry.authenticator_issuer(Arc::clone(&keys)))
-        .collect();
-    let authenticator = Arc::new(
-        RegistryAuthenticator::with_issuers(
-            &registry,
-            issuers,
-            config.authentication().authority_claim_config(),
-        )
-        .expect("authentication configuration")
-        .with_peer_policy(config.peer_policy()),
-    );
+    let (registry, authenticator, report) = shape.runtime(&case, posture, &shape.project(&case));
     let token = case.token.expose();
     let profile = match case.against {
         Against::PlainRead => "reader",
         Against::HumanOnlyProfile => "people",
     };
-    let response = request_record(
-        &registry,
-        &authenticator,
-        token,
-        profile,
-        config.posture_report().clone(),
-    )
-    .await;
+    let response = request_record(&registry, &authenticator, token, profile, report).await;
     if response.status() == StatusCode::OK {
         let claims = authenticator
             .authenticate(token)

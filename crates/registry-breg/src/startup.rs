@@ -1883,7 +1883,12 @@ async fn finish_prepared_server(
             }
             _ => StartupError::Authentication,
         })?
-        .with_peer_policy(config.peer_policy()),
+        .with_peer_policy(config.peer_policy())
+        .with_call_context_verifier(
+            config
+                .call_context_verifier()
+                .map_err(StartupError::RuntimeConfig)?,
+        ),
     );
     let expected = startup.expected_identity().clone();
     let expected_catalog = startup.expected_catalog().clone();

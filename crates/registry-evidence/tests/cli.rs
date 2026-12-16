@@ -734,6 +734,122 @@ fn check_skips_value_checks_on_substituted_members_unless_asked_for_the_environm
     );
 }
 
+const CALL_CONTEXT_BINDING: &str = "authentication:
+  callContext:
+    trustDomain: https://session.example
+    jwksSource:
+      type: static
+      documentRef: secret:file/session-jwks
+";
+
+// Stop at the audit boundary even if the key set is ignored. Neither form of
+// the dependency check should get as far as contacting the access-token issuer.
+fn stage_call_context_preflight() -> Deployment {
+    let deployment = Deployment::stage("all-definitions");
+    deployment.stage_acceptance_secrets();
+    deployment.stage_audit_file("");
+    set_mode(&deployment.path("audit.jsonl"), 0o644);
+    deployment
+}
+
+#[test]
+fn dependency_check_refuses_an_unusable_call_context_document_before_opening_audit() {
+    let mut reached_audit = Vec::new();
+    for (document, exit) in [("missing", 3), ("unreadable", 3), ("malformed", 1)] {
+        let deployment = stage_call_context_preflight();
+        deployment.append("runtime.yaml", CALL_CONTEXT_BINDING);
+        if document == "unreadable" {
+            // A directory cannot be read as a document even by a privileged test runner.
+            fs::create_dir(deployment.path("secrets/session-jwks")).unwrap();
+        } else if document == "malformed" {
+            deployment.write("secrets/session-jwks", CANARY);
+            set_mode(&deployment.path("secrets/session-jwks"), 0o444);
+        }
+        for (mode, output) in [
+            ("locked", deployment.check_with_runtime_dependencies()),
+            ("lock-free", deployment.check_without_audit_lock()),
+        ] {
+            let stderr = legacy_diagnostics(&output.stderr);
+            assert!(output.stdout.is_empty());
+            for value in ["session-jwks", "session.example", CANARY, "bundle"] {
+                assert!(!stderr.contains(value));
+            }
+            if stderr.contains("evidence.deployment.audit-unavailable") {
+                reached_audit.push((mode, document));
+                continue;
+            }
+            assert_eq!(output.status.code(), Some(exit), "{document}: {stderr}");
+            assert!(
+                stderr.contains("authentication.callContext.jwksSource.documentRef"),
+                "{stderr}"
+            );
+            assert!(
+                stderr
+                    .lines()
+                    .any(|line| line.starts_with("  next: ") && line.contains("public key")),
+                "{stderr}"
+            );
+            assert!(stderr.contains("1 error, 0 warnings"), "{stderr}");
+        }
+    }
+    assert!(
+        reached_audit.is_empty(),
+        "preflights reached audit: {reached_audit:?}"
+    );
+}
+
+#[test]
+fn dependency_checks_reach_audit_with_a_read_only_call_context_key_set_or_no_binding() {
+    for configured in [false, true] {
+        let deployment = stage_call_context_preflight();
+        if configured {
+            deployment.append("runtime.yaml", CALL_CONTEXT_BINDING);
+            let key = registry_platform_crypto::PrivateJwk::parse(VERIFY_PRIVATE_JWK).unwrap();
+            deployment.write(
+                "secrets/session-jwks",
+                &json!({"keys": [key.public()]}).to_string(),
+            );
+            set_mode(&deployment.path("secrets/session-jwks"), 0o444);
+        }
+        for output in [
+            deployment.check_with_runtime_dependencies(),
+            deployment.check_without_audit_lock(),
+        ] {
+            assert_one_check_error(
+                &output,
+                3,
+                "evidence.deployment.audit-unavailable",
+                "runtime audit initialization failed: the audit file could not be opened: audit \
+                 files must be owner-only, singly linked regular files; chmod them 0600 and remove \
+                 any extra hard link",
+            );
+        }
+    }
+}
+
+#[test]
+fn offline_check_and_activation_need_no_mounted_call_context_document() {
+    let deployment = Deployment::stage("all-definitions");
+    deployment.append("runtime.yaml", CALL_CONTEXT_BINDING);
+    assert_success(
+        &deployment.check(),
+        "Evidence package ",
+        " passed check (4 requirements)\n",
+    );
+
+    let (deployment, document, _) = stage_activation(false);
+    deployment.unseal();
+    deployment.append("runtime.yaml", CALL_CONTEXT_BINDING);
+    deployment.seal();
+    let output = activate_authority(&deployment, &document);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(output.stdout.starts_with(b"ACTIVATED "));
+}
+
 #[test]
 fn dependency_check_proves_the_real_runtime_boundaries() {
     let key_server = JwksServer::start();

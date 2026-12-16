@@ -130,6 +130,9 @@ package's access profiles name, so the clients are written once, in `messaging.y
 accepted, and it must include every client an access profile names. Clients in the list that no
 profile names are admitted by the verifier but reach no profile.
 
+If Session calls Messaging through a function, [configure the Session verifier](../../reference/messaging-configuration/#verify-session-calls)
+to include the initiating caller in the audit journal.
+
 Each provider the package declares gets a connection with the same id and `type`:
 
 ```yaml title="runtime.yaml" test-excerpt="tutorial-work/notices/runtime.example.yaml"
@@ -171,8 +174,7 @@ message that is queued, sending, or `unknown` is never erased. The example's 7, 
 defaults, not a jurisdictional recommendation; the audit journal's start record carries the values
 a runtime enforces.
 
-[Registry Messaging configuration](../../reference/messaging-configuration/) lists every key with
-its default and bounds.
+See [Registry Messaging configuration](../../reference/messaging-configuration/) for defaults and bounds.
 
 {/* Evidence: products/messaging/generated/runtime/runtime.schema.json;
     crates/registry-messaging/src/config.rs;
@@ -672,16 +674,46 @@ shipping before `retentionDays` removes sealed segments.
 | `messaging.message.quarantined` | A send may have happened and the message is held as `unknown` |
 | `messaging.dispatch.transition` | The dispatch state changes, naming the worker, a caller, or the operator tool |
 | `messaging.message.settled` | An operator settles an unknown outcome |
-| `messaging.receipt.recorded` | A verified provider callback moves a delivery report |
-| `messaging.message.receipt-read` | A sender reads a retained submission receipt back by its idempotency key |
+| `messaging.receipt.recorded` | Messaging stores a provider receipt or advances the delivery report |
+| `messaging.message.receipt-read` | A submission receipt lookup ends with `observed` or `unresolved` |
 | `messaging.retention.erased` | A retention batch erases data |
 | `messaging.template.previewed` | A sender previews a template |
 
-The table lists outcome records. Each audited request writes a request record first:
-`messaging.message.requested`, `messaging.message.settle.requested`, `messaging.receipt.requested`,
-`messaging.retention.requested`, `messaging.template.preview.requested`, or
-`messaging.package.activation.requested`. An operation that stops before its outcome is written
-leaves a record with outcome `unfinished`, under its request event or `messaging.operation`.
+The table lists outcomes.
+To find an audited HTTP request, match the trace ID in the response `traceparent` to `record.traceId`.
+Messaging continues a single valid inbound trace.
+If the header is missing, invalid or repeated, Messaging creates the trace it returns.
+Use the envelope's `correlation` to pair the request with its outcome.
+If the operation stopped early, look for `unfinished` under the request event or `messaging.operation`.
+
+For a verified [Session call context](../../security/messaging/#audit-and-logs),
+match `record.callContext.callId` to `record.callId` in Session's journal.
+Only four request events can carry this context.
+
+- `messaging.message.requested` covers submission, including replay.
+- `messaging.template.preview.requested` covers preview.
+- `messaging.message.receipt-read` covers lookup of a retained submission receipt.
+- `messaging.dispatch.transition` covers cancellation when the request reaches the transition audit.
+
+An early refusal can precede the receipt or cancellation audit.
+The status route checks the headers but writes no entry.
+Provider callbacks use their own verifier.
+Their `messaging.receipt.requested` record carries the trace and omits `callContext` even if a `Txn-Token` arrives.
+A distinct receipt can enter history with `applied: false` and an unchanged `disposition`.
+
+Other request events include `messaging.message.settle.requested`, `messaging.retention.requested`
+and `messaging.package.activation.requested`.
+
+{/* Evidence: crates/registry-messaging/src/http.rs http_boundary, submit_message, preview_template,
+    get_message, message_receipt and cancel_message;
+    crates/registry-messaging/src/messages.rs message_receipt and cancel;
+    crates/registry-messaging/src/dispatch.rs capture_context and begin_transition_audit;
+    crates/registry-messaging/src/audit.rs MessagingAudit::begin;
+    crates/registry-messaging/src/callbacks.rs receive_callback;
+    crates/registry-messaging/src/receipts.rs record_receipt;
+    crates/registry-messaging/tests/postgres_callbacks.rs duplicate_and_out_of_order_receipts_never_regress_the_report;
+    crates/registry-platform-httpsec/src/server.rs TraceContext::from_headers;
+    crates/registry-session/src/journal.rs CallFacts. */}
 
 With `metricsListener` set, `GET /metrics` on that socket answers Prometheus text. In a container whose private address is not known when you write the file, set `metricsListener.networkExposure: container-private` to bind `0.0.0.0`: see [Scrape metrics from a container](../stuck-work/#scrape-metrics-from-a-container).
 
@@ -720,6 +752,20 @@ counters do not.
 
 ## Troubleshooting
 
+For `400 call-context.invalid`, search the rate-limited `request refused` logs for the
+trace ID from the response `traceparent` to find the reason.
+Check the mounted Session keys and `trustDomain`.
+The context must match the exact bearer and the audience of the issuer entry that verified it.
+Check both clocks.
+Messaging tolerates up to 30 seconds of clock skew for expiry, issue time and optional not-before time.
+The signed lifetime must still be 1 to 60 seconds.
+
+{/* Evidence: crates/registry-messaging/src/http.rs authenticate and record_refusals;
+    crates/registry-messaging/src/auth.rs MessagingAuthenticator;
+    crates/registry-platform-oidc/src/call_context/verification.rs verify_token_at;
+    crates/registry-platform-oidc/src/call_context.rs CALL_CONTEXT_CLOCK_LEEWAY_SECS and MAX_CALL_CONTEXT_LIFETIME_SECS;
+    crates/registry-platform-oidc/src/call_context/validation.rs validate_lifetime and validate_at. */}
+
 Each of these is the whole standard-error output of `serve`, with nothing on standard output. The
 first exits 2 and the others exit 1:
 
@@ -746,7 +792,6 @@ first exits 2 and the others exit 1:
 
 ## Next
 
-- [Registry Messaging API](../../reference/apis/registry-messaging/) for the caller contract and
-  every problem code.
+- [Registry Messaging API](../../reference/apis/registry-messaging/) for the caller contract and problem codes.
 - [Registry Messaging overview](../../start/messaging/) for what a message goes through between
   acceptance and its report.

@@ -271,6 +271,102 @@ async fn a_runtime_whose_clients_leave_a_package_client_unreachable_does_not_sta
     );
 }
 
+// Leave the database credential absent. Mandate startup faults must surface
+// before startup tries to open a database connection.
+fn mandate_runtime(extra: &str) -> tempfile::TempDir {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let directory = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
+    let root = directory.path();
+    std::fs::set_permissions(root, std::fs::Permissions::from_mode(0o700)).unwrap();
+    support::write_project_package(root, support::STARTER_PROJECT);
+    let runtime = include_str!("../../../products/documents/examples/starter/runtime.example.yaml")
+        .replace("/run/secrets/registry-documents", root.to_str().unwrap())
+        .replace(
+            "/srv/registry-documents/package",
+            root.join("package").to_str().unwrap(),
+        );
+    let configured = format!(
+        "{runtime}
+mandateChecks:
+  civil-register:
+    audience: https://register.example.test
+    baseUrl: https://register.example.test
+    tokenEndpoint: https://identity.example.test/oauth2/token
+    clientAssertionAudience: https://identity.example.test
+    clientId: documents-mandate-check
+    privateKeyRef: secret:file/mandate-key
+    {extra}
+"
+    );
+    std::fs::write(root.join("runtime.yaml"), configured).unwrap();
+    directory
+}
+
+#[tokio::test]
+async fn mandate_startup_refuses_invalid_scope_before_resolving_the_missing_key() {
+    let directory = mandate_runtime("scope: two scopes");
+    let error = prepare_with_posture(directory.path().join("runtime.yaml"), support::TEST_POSTURE)
+        .await
+        .unwrap_err();
+    let RuntimeError::ConfigurationRefused(report) = error else {
+        panic!("expected a structural mandate configuration refusal");
+    };
+    let [finding] = report.diagnostics() else {
+        panic!("expected one structural mandate configuration finding");
+    };
+    assert_eq!(finding.code, "documents.runtime.invalid-mandate-checks");
+    assert_eq!(finding.path, "/mandateChecks");
+}
+
+async fn assert_mandate_secret_failure(
+    root: &std::path::Path,
+    field: &str,
+    material: Option<&str>,
+) {
+    let error = prepare_with_posture(root.join("runtime.yaml"), support::TEST_POSTURE)
+        .await
+        .unwrap_err();
+    let expected = format!(
+        "the secret reference configured at mandateChecks.civil-register.{field} could not be resolved"
+    );
+    assert!(error.to_string().contains(&expected), "expected {expected}");
+    let diagnostic = format!("{error} {error:?}");
+    assert!(!diagnostic.contains(root.to_str().unwrap()));
+    assert!(!diagnostic.contains("secret:file/"));
+    if let Some(value) = material {
+        assert!(!diagnostic.contains(value));
+    }
+}
+
+#[tokio::test]
+async fn mandate_startup_names_the_missing_private_key_reference() {
+    let directory = mandate_runtime("");
+    assert_mandate_secret_failure(directory.path(), "privateKeyRef", None).await;
+}
+
+#[tokio::test]
+async fn mandate_startup_names_the_unusable_private_key_reference() {
+    let directory = mandate_runtime("");
+    let canary = "malformed-key-canary";
+    let jwk = serde_json::json!({"d": canary});
+    support::write_secret(directory.path(), "mandate-key", &jwk.to_string());
+    assert_mandate_secret_failure(directory.path(), "privateKeyRef", Some(canary)).await;
+}
+
+#[tokio::test]
+async fn mandate_startup_names_the_missing_ca_bundle_reference() {
+    use registry_platform_crypto::{generate_private_jwk, GeneratedKeyAlgorithm};
+
+    let directory = mandate_runtime("caBundleRef: secret:file/mandate-ca");
+    let key = generate_private_jwk(GeneratedKeyAlgorithm::Es256).unwrap();
+    // PrivateJwk serializes only the public members.
+    let mut jwk = serde_json::json!(key);
+    jwk["d"] = serde_json::json!(key.d);
+    support::write_secret(directory.path(), "mandate-key", &jwk.to_string());
+    assert_mandate_secret_failure(directory.path(), "caBundleRef", key.d.as_deref()).await;
+}
+
 #[tokio::test]
 async fn a_runtime_whose_database_refuses_the_credential_does_not_start() {
     let mut refused = Url::parse(&database_url()).unwrap();
@@ -318,7 +414,7 @@ async fn applying_the_schema_twice_applies_nothing_twice() {
         .await
         .unwrap();
     let versions: Vec<i64> = rows.iter().map(|row| row.get(0)).collect();
-    assert_eq!(versions, [100, 101]);
+    assert_eq!(versions, [100, 101, 102]);
 }
 
 const HTTP_VERIFIER: &str = "contentVerification:\n  type: http\n  url: http://127.0.0.1:9/verify\n  authorizationRef: secret:file/verifier-token\n  policyId: documents-default\n";

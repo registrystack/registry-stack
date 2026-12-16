@@ -20,17 +20,30 @@
 //! gateway reaches. It never reads a cookie: a request that carries one is
 //! refused.
 
+use std::sync::LazyLock;
+use std::time::Duration;
+
 use axum::body::Body;
 use axum::extract::{Request, State};
-use axum::http::{header, HeaderMap, Method, StatusCode};
+use axum::http::{header, HeaderMap, HeaderName, HeaderValue, Method, StatusCode};
 use axum::response::Response;
 use axum::routing::get;
 use axum::Router;
 use registry_platform_httputil::BearerToken;
+use registry_platform_oidc::call_context::{
+    ActingForContext, CallContextCall, CallContextCallerKind, CallContextFunction,
+    CallContextPerson, CallContextService, CallContextSigningInput,
+    RunCorrelation as ContextRunCorrelation, SignedCallContext, ACTING_FOR_HEADER,
+    MAX_CALL_CONTEXT_LIFETIME_SECS, TXN_TOKEN_HEADER,
+};
+use time::OffsetDateTime;
 use tokio::time::Instant;
 
-use super::{clean_path, healthy, single_header, Checker, Decision};
-use crate::config::{ModuleConfig, RELEASE_PATH};
+use super::{
+    acting_for_header_value, clean_path, healthy, single_header, supports_direct_acting_for,
+    txn_token_header_value, Checker, ContextSigningFailure, Decision,
+};
+use crate::config::{ModuleConfig, ModuleProduct, RELEASE_PATH};
 use crate::grants::Grants;
 use crate::journal::{Action, CallFacts, Outcome};
 use crate::pass::{Lookup, PassGrant, PassHolder, Release};
@@ -59,16 +72,44 @@ const SWAP_REMOVES: &str = "cookie,registry-function-authority,\
 const PUBLIC_SWAP_REMOVES: &str = "cookie,registry-function-authority,registry-declaration-digest,\
     registry-bundle-digest,traceparent,tracestate,baggage,x-request-id,user-agent,x-forwarded-for,forwarded";
 
+static SIGNED_SWAP_REMOVE_HEADER: LazyLock<HeaderValue> =
+    LazyLock::new(|| super::removal_header_value_excluding(SWAP_REMOVES, &[TXN_TOKEN_HEADER]));
+static SIGNED_PARTY_SWAP_REMOVE_HEADER: LazyLock<HeaderValue> = LazyLock::new(|| {
+    super::removal_header_value_excluding(SWAP_REMOVES, &[TXN_TOKEN_HEADER, ACTING_FOR_HEADER])
+});
+static PUBLIC_SWAP_REMOVE_HEADER: LazyLock<HeaderValue> =
+    LazyLock::new(|| super::removal_header_value(PUBLIC_SWAP_REMOVES));
+
+/// Per-call trace, signed `Txn-Token` context, and optional
+/// `Registry-Acting-For` party header attached to a non-public swap.
+struct SignedSwap {
+    traceparent: String,
+    context: SignedCallContext,
+    party: Option<String>,
+}
+
+impl std::fmt::Debug for SignedSwap {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("SignedSwap")
+            .field("traceparent", &self.traceparent)
+            .field("context", &self.context)
+            .field("party", &self.party.as_ref().map(|_| "<redacted>"))
+            .finish()
+    }
+}
+
 /// What the door decided for one request.
 #[derive(Debug)]
 enum Answer {
     /// Refuse, or report the session: the check's own decisions.
     Decided(Decision),
-    /// The person's token for the module, with the call's trace context.
-    /// It holds the token itself, so no allow leaves the door without one.
+    /// The selected bearer token for the module, with trace and signed context
+    /// on non-public swaps and neither on public swaps. It holds the token
+    /// itself, so no allow leaves the door without one.
     Swapped {
         token: BearerToken,
-        traceparent: Option<String>,
+        signed: Option<SignedSwap>,
     },
     /// 204: the pass was given back.
     Released,
@@ -78,27 +119,37 @@ impl Answer {
     fn into_response(self) -> Response {
         match self {
             Self::Decided(decision) => decision.into_response(),
-            Self::Swapped { token, traceparent } => {
+            Self::Swapped { token, signed } => {
                 let mut response = Decision::Allow {
                     authorization: Some(token),
                 }
                 .into_response();
                 let headers = response.headers_mut();
                 // What the binding sent is for the door alone.
-                headers.insert(
-                    axum::http::HeaderName::from_static("x-envoy-auth-headers-to-remove"),
-                    axum::http::HeaderValue::from_static(if traceparent.is_some() {
-                        SWAP_REMOVES
+                if let Some(signed) = signed {
+                    let removed = if signed.party.is_some() {
+                        &*SIGNED_PARTY_SWAP_REMOVE_HEADER
                     } else {
-                        PUBLIC_SWAP_REMOVES
-                    }),
-                );
-                if let Some(traceparent) = traceparent {
+                        &*SIGNED_SWAP_REMOVE_HEADER
+                    };
+                    super::set_removed_headers(headers, removed);
                     headers.insert(
-                        axum::http::HeaderName::from_static(TRACEPARENT_HEADER),
-                        axum::http::HeaderValue::from_str(&traceparent)
+                        HeaderName::from_static(TXN_TOKEN_HEADER),
+                        txn_token_header_value(&signed.context),
+                    );
+                    if let Some(party) = &signed.party {
+                        headers.insert(
+                            HeaderName::from_static(ACTING_FOR_HEADER),
+                            acting_for_header_value(party),
+                        );
+                    }
+                    headers.insert(
+                        HeaderName::from_static(TRACEPARENT_HEADER),
+                        HeaderValue::from_str(&signed.traceparent)
                             .expect("a traceparent is hex and dashes"),
                     );
+                } else {
+                    super::set_removed_headers(headers, &PUBLIC_SWAP_REMOVE_HEADER);
                 }
                 response
             }
@@ -139,10 +190,141 @@ fn product_path(path: &str) -> Option<(&str, &str)> {
     (!product.is_empty()).then_some((product, rest))
 }
 
-/// The door's answer to a swap the check allowed, with a fresh span of the
-/// call's trace. An allow without the person's token would send the pass on
-/// to the product, so it is the service's own unavailable answer instead.
-fn swapped(allowed: Decision, call_id: &str) -> Answer {
+/// Verified non-public swap facts handed into [`swapped`]: the pass grant,
+/// the resolved product audience, and the `asService` role selected for this
+/// swap (`None` for an `asCaller` swap).
+///
+/// Public passes stay outside this handoff path.
+struct SwapHandoff<'a> {
+    grant: &'a PassGrant,
+    audience: &'a str,
+    service_role: Option<&'a str>,
+}
+
+impl SwapHandoff<'_> {
+    /// Validate that this handoff carries consistent verified non-public
+    /// facts before releasing the selected bearer token.
+    fn verify(&self) -> Result<CallContextCallerKind, &'static str> {
+        let caller_kind = match &self.grant.holder {
+            PassHolder::Person { kind, .. } if kind.is_empty() => {
+                return Err("the person pass holder is missing its sign-in kind");
+            }
+            PassHolder::Person { .. } => CallContextCallerKind::Person,
+            PassHolder::Service {
+                client: _,
+                client_id,
+                role,
+                ..
+            } => {
+                // `client` is the keyed audit pseudonym for the journal only;
+                // verified identity comes from `client_id`.
+                if client_id.trim().is_empty() {
+                    return Err("the service pass holder is missing its verified client id");
+                }
+                if role.as_deref().is_some_and(str::is_empty) {
+                    return Err("the service pass holder carries an empty caller role");
+                }
+                if self.service_role.is_none() {
+                    return Err("a service pass holder cannot swap as caller");
+                }
+                CallContextCallerKind::Service
+            }
+            PassHolder::Public { .. } => {
+                return Err("public passes stay outside the per-call context path");
+            }
+        };
+        if self.grant.call_id.is_empty() || self.grant.function.is_empty() {
+            return Err("the pass grant is missing its call id or function");
+        }
+        if self.audience.is_empty() || self.audience.bytes().any(|b| b.is_ascii_whitespace()) {
+            return Err("the resolved product audience is invalid");
+        }
+        if let Some(role) = self.service_role {
+            let declared = self
+                .grant
+                .as_service
+                .as_ref()
+                .map(|service| service.role.as_str());
+            if role.is_empty() || declared != Some(role) {
+                return Err("the selected service role does not match the pass grant");
+            }
+        }
+        Ok(caller_kind)
+    }
+}
+
+/// How a non-public swap carries any party snapshotted on its pass holder.
+///
+/// Decided once from the pass holder's admission snapshot, whether the swap
+/// acts under `asService`, and the destination module's declared product.
+#[derive(Clone, Copy)]
+enum SwapParty<'a> {
+    /// No party in `tctx.actingFor`, headers, or swap journal.
+    None,
+    /// Sign `tctx.actingFor`, record in swap journal (`ok` and linked
+    /// `credentialWithheldFor`), and attach `Registry-Acting-For` (`asCaller`
+    /// to `breg` or `documents`).
+    SignedWithHeader(&'a ActingForContext),
+    /// Sign `tctx.actingFor` and record in swap journal (`ok` and linked
+    /// `credentialWithheldFor`), with no `Registry-Acting-For` header
+    /// (`asService` to `coordinator`).
+    SignedContextOnly(&'a ActingForContext),
+}
+
+impl<'a> SwapParty<'a> {
+    fn decide(
+        holder: &'a PassHolder,
+        service_swap: bool,
+        product: Option<ModuleProduct>,
+    ) -> Result<Self, SwapRefusal> {
+        let PassHolder::Person {
+            acting_for: Some(acting_for),
+            ..
+        } = holder
+        else {
+            return Ok(Self::None);
+        };
+        if service_swap {
+            if product == Some(ModuleProduct::Coordinator) {
+                Ok(Self::SignedContextOnly(acting_for))
+            } else {
+                Ok(Self::None)
+            }
+        } else if supports_direct_acting_for(product) {
+            Ok(Self::SignedWithHeader(acting_for))
+        } else {
+            Err(SwapRefusal::ACTING_FOR_UNSUPPORTED)
+        }
+    }
+
+    const fn signed(self) -> Option<&'a ActingForContext> {
+        match self {
+            Self::None => None,
+            Self::SignedWithHeader(acting_for) | Self::SignedContextOnly(acting_for) => {
+                Some(acting_for)
+            }
+        }
+    }
+
+    fn header_party(self) -> Option<&'a str> {
+        match self {
+            Self::SignedWithHeader(acting_for) => Some(acting_for.party.as_str()),
+            Self::None | Self::SignedContextOnly(_) => None,
+        }
+    }
+}
+
+/// The door's answer to a non-public swap the check allowed, with a fresh span
+/// of the call's trace, its signed `Txn-Token` call context, and an optional
+/// `Registry-Acting-For` party header. An allow without the selected bearer
+/// token, or an inconsistent or public swap handoff, is the service's own
+/// unavailable answer instead.
+fn swapped(
+    allowed: Decision,
+    handoff: &SwapHandoff<'_>,
+    context: SignedCallContext,
+    party: Option<&str>,
+) -> Answer {
     let Decision::Allow {
         authorization: Some(token),
     } = allowed
@@ -153,16 +335,107 @@ fn swapped(allowed: Decision, call_id: &str) -> Answer {
         }
         return Answer::Decided(allowed);
     };
+    if let Err(reason) = handoff.verify() {
+        tracing::error!(reason, "a pass swap was refused: invalid swap handoff");
+        return Answer::Decided(Decision::Unavailable);
+    }
     match super::random_hex(8) {
         Ok(span) => Answer::Swapped {
             token,
-            traceparent: Some(format!("00-{call_id}-{span}-01")),
+            signed: Some(SignedSwap {
+                traceparent: format!("00-{}-{span}-01", handoff.grant.call_id),
+                context,
+                party: party.map(str::to_owned),
+            }),
         },
         Err(error) => {
             tracing::error!(%error, "the operating system random source failed");
             Answer::Decided(Decision::Unavailable)
         }
     }
+}
+
+/// Compute `(iat, exp)` for a live non-public pass swap: floor `wall_now` for
+/// `iat`, ceil `wall_now + remaining` to a whole second, and cap at
+/// [`MAX_CALL_CONTEXT_LIFETIME_SECS`].
+fn swap_context_times(wall_now: OffsetDateTime, remaining: Duration) -> Option<(i64, i64)> {
+    const NANOS_PER_SECOND: u64 = 1_000_000_000;
+    const _: () = assert!(MAX_CALL_CONTEXT_LIFETIME_SECS > 0);
+    let max_lifetime = MAX_CALL_CONTEXT_LIFETIME_SECS.unsigned_abs();
+    let sum_nanos = u64::from(wall_now.nanosecond()) + u64::from(remaining.subsec_nanos());
+    let ceil_seconds = remaining
+        .as_secs()
+        .saturating_add(sum_nanos / NANOS_PER_SECOND)
+        .saturating_add(u64::from(sum_nanos % NANOS_PER_SECOND > 0));
+    let capped = ceil_seconds.min(max_lifetime);
+    let iat = wall_now.unix_timestamp();
+    let exp = iat.checked_add_unsigned(capped)?;
+    Some((iat, exp))
+}
+
+/// Build the typed `Txn-Token` signing input from verified non-public swap
+/// facts. `person_identity` supplies the live `(sign_in_issuer, subject)` for
+/// a [`PassHolder::Person`] holder, and `acting_for` is the signed party
+/// decided for this swap.
+fn swap_signing_input(
+    handoff: &SwapHandoff<'_>,
+    function: CallContextFunction,
+    person_identity: Option<(String, String)>,
+    acting_for: Option<&ActingForContext>,
+) -> Result<CallContextSigningInput, SwapRefusal> {
+    let call = match &handoff.grant.holder {
+        PassHolder::Person { kind, .. } => {
+            let Some((sign_in_issuer, subject)) = person_identity else {
+                return Err(SwapRefusal::EXPIRED);
+            };
+            CallContextCall::PersonFunction {
+                person: CallContextPerson {
+                    sign_in_issuer,
+                    subject,
+                    sign_in: kind.clone(),
+                },
+                function,
+                service_role: handoff.service_role.map(str::to_owned),
+                acting_for: acting_for.cloned(),
+            }
+        }
+        PassHolder::Service {
+            client: _,
+            client_id,
+            role,
+            run,
+        } => {
+            let service = match run {
+                Some(run) => CallContextService::Coordinator {
+                    client: client_id.clone(),
+                    caller_role: role.clone(),
+                    run: ContextRunCorrelation {
+                        id: run.id.clone(),
+                        step: run.step.clone(),
+                        attempt: run.attempt,
+                    },
+                },
+                None => CallContextService::Machine {
+                    client: client_id.clone(),
+                    caller_role: role.clone(),
+                },
+            };
+            CallContextCall::ServiceFunction {
+                service,
+                function,
+                service_role: handoff.service_role.map(str::to_owned),
+            }
+        }
+        PassHolder::Public { .. } => {
+            tracing::error!("a pass swap was refused: invalid swap handoff");
+            return Err(SwapRefusal::UNAVAILABLE);
+        }
+    };
+    Ok(CallContextSigningInput {
+        call_id: handoff.grant.call_id.clone(),
+        audience: handoff.audience.to_owned(),
+        call,
+    })
 }
 
 /// The declaration digest a swap sent, as the log names it: 64 lower-case
@@ -235,10 +508,12 @@ impl<G: Grants> Checker<G> {
             .strip_prefix(PASS_CHECK_PREFIX)
             .map(|rest| rest.split_once('?').map_or(rest, |(path, _)| path))
             .filter(|path| clean_path(path));
-        // A host holds no cookie and selects no source: a request with
-        // either did not come from a function's host as it should.
-        let forbidden_headers =
-            headers.contains_key(header::COOKIE) || headers.contains_key(SOURCE_PROFILE_HEADER);
+        // A host holds no cookie, selects no source, and never supplies
+        // Session's party or call-context headers: a request carrying any of
+        // them did not come from a function's host as it should.
+        let forbidden_headers = headers.contains_key(header::COOKIE)
+            || headers.contains_key(SOURCE_PROFILE_HEADER)
+            || super::has_forbidden_call_context_header(headers);
         if path == Some(RELEASE_PATH) && !forbidden_headers {
             if method != Method::DELETE {
                 return refused;
@@ -400,17 +675,17 @@ impl<G: Grants> Checker<G> {
                 return (Answer::Decided(Decision::Unavailable), Counted::Refused);
             }
         }
+        let Some(audience) = self.inner.config.module_audience(module) else {
+            return self.refuse_swap(grant, facts, refused).await;
+        };
         let decision = self.module_call(module, session, &live, deadline).await;
         match decision {
             Decision::Allow { .. } => {}
             Decision::Refused => return self.refuse_swap(grant, facts, refused).await,
             Decision::Unavailable => {
-                let unavailable = SwapRefusal {
-                    outcome: Outcome::Unavailable,
-                    problem: ProblemKind::Unavailable,
-                    answer: Decision::Unavailable,
-                };
-                return self.refuse_swap(grant, facts, unavailable).await;
+                return self
+                    .refuse_swap(grant, facts, SwapRefusal::UNAVAILABLE)
+                    .await;
             }
             // A renewal the issuer refused ended the session.
             other => return (Answer::Decided(other), Counted::Refused),
@@ -423,7 +698,13 @@ impl<G: Grants> Checker<G> {
             Lookup::SessionEnded => return (Answer::Decided(Decision::Expired), Counted::Already),
             _ => return (Answer::Decided(Decision::CallEnded), Counted::Already),
         }
-        self.record_swap(grant, pass, facts, decision).await
+        let handoff = SwapHandoff {
+            grant,
+            audience,
+            service_role: None,
+        };
+        self.record_swap(&handoff, module.product, pass, facts, decision)
+            .await
     }
 
     async fn swap_service(
@@ -435,18 +716,15 @@ impl<G: Grants> Checker<G> {
         deadline: Instant,
     ) -> (Answer, Counted) {
         let inner = &self.inner;
-        let unavailable = SwapRefusal {
-            outcome: Outcome::Unavailable,
-            problem: ProblemKind::Unavailable,
-            answer: Decision::Unavailable,
-        };
         let (Some(service), Some(tokens), Some(audience), Some(journal)) = (
             &grant.as_service,
             &inner.service_tokens,
             inner.config.module_audience(module),
             &inner.journal,
         ) else {
-            return self.refuse_swap(grant, facts, unavailable).await;
+            return self
+                .refuse_swap(grant, facts, SwapRefusal::UNAVAILABLE)
+                .await;
         };
         if !journal.ready().await {
             if !grant.holder.is_public() {
@@ -464,12 +742,8 @@ impl<G: Grants> Checker<G> {
                     problem: ProblemKind::RateLimited,
                     answer: Decision::RateLimited { retry_after },
                 },
-                crate::pass::ServiceChargeError::Ended => SwapRefusal {
-                    outcome: Outcome::Refused,
-                    problem: ProblemKind::CallEnded,
-                    answer: Decision::CallEnded,
-                },
-                crate::pass::ServiceChargeError::Unavailable => unavailable,
+                crate::pass::ServiceChargeError::Ended => SwapRefusal::CALL_ENDED,
+                crate::pass::ServiceChargeError::Unavailable => SwapRefusal::UNAVAILABLE,
             };
             return self.refuse_swap(grant, facts, refusal).await;
         }
@@ -479,7 +753,9 @@ impl<G: Grants> Checker<G> {
             .token(&service.role, product, audience, journal, deadline)
             .await
         else {
-            return self.refuse_swap(grant, facts, unavailable).await;
+            return self
+                .refuse_swap(grant, facts, SwapRefusal::UNAVAILABLE)
+                .await;
         };
         if let Err(refusal) = self.swap_liveness(grant, pass) {
             return self.refuse_swap(grant, facts, refusal).await;
@@ -488,31 +764,34 @@ impl<G: Grants> Checker<G> {
             return (
                 Answer::Swapped {
                     token,
-                    traceparent: None,
+                    signed: None,
                 },
                 Counted::Ok,
             );
         }
-        self.record_swap(grant, pass, facts, Decision::allow(Some(token)))
-            .await
+        let handoff = SwapHandoff {
+            grant,
+            audience,
+            service_role: Some(service.role.as_str()),
+        };
+        self.record_swap(
+            &handoff,
+            module.product,
+            pass,
+            facts,
+            Decision::allow(Some(token)),
+        )
+        .await
     }
 
     fn swap_liveness(&self, grant: &PassGrant, pass: &str) -> Result<(), SwapRefusal> {
         if let PassHolder::Person { session, .. } = &grant.holder {
             if self.inner.store.still_live(session).is_none() {
-                return Err(SwapRefusal {
-                    outcome: Outcome::Refused,
-                    problem: ProblemKind::Expired,
-                    answer: Decision::Expired,
-                });
+                return Err(SwapRefusal::EXPIRED);
             }
         }
         if !matches!(self.inner.passes.lookup(pass), Lookup::Live(_)) {
-            return Err(SwapRefusal {
-                outcome: Outcome::Refused,
-                problem: ProblemKind::CallEnded,
-                answer: Decision::CallEnded,
-            });
+            return Err(SwapRefusal::CALL_ENDED);
         }
         Ok(())
     }
@@ -543,34 +822,146 @@ impl<G: Grants> Checker<G> {
         (Answer::Decided(answer), Counted::Refused)
     }
 
-    /// Record authorization before releasing the credential, then check
-    /// that it still holds at release. A later refusal refers to the
-    /// authorization's audit correlation.
+    /// Sign the call context for a verified non-public swap using the injected
+    /// clock and the selected bearer token without its `Bearer ` prefix.
+    async fn sign_swap_context(
+        &self,
+        handoff: &SwapHandoff<'_>,
+        token: &BearerToken,
+        acting_for: Option<&ActingForContext>,
+    ) -> Result<SignedCallContext, SwapRefusal> {
+        if let Err(reason) = handoff.verify() {
+            tracing::error!(reason, "a pass swap was refused: invalid swap handoff");
+            return Err(SwapRefusal::UNAVAILABLE);
+        }
+        let Some((service_id, declaration_digest)) =
+            self.inner.config.functions.as_ref().and_then(|functions| {
+                functions
+                    .service_id
+                    .as_ref()
+                    .map(|service_id| (service_id.as_str(), functions.declaration_digest.as_str()))
+            })
+        else {
+            tracing::error!("a pass swap was refused: missing function signing configuration");
+            return Err(SwapRefusal::INTERNAL);
+        };
+        let function = CallContextFunction {
+            function: handoff.grant.function.clone(),
+            service: service_id.to_owned(),
+            declaration_digest: declaration_digest.to_owned(),
+        };
+        let person_identity = match &handoff.grant.holder {
+            PassHolder::Person { session, .. } => self.inner.store.person(session),
+            PassHolder::Service { .. } | PassHolder::Public { .. } => None,
+        };
+        let input = swap_signing_input(handoff, function, person_identity, acting_for)?;
+        let clock = self.inner.store.clock();
+        let wall_now = clock.wall_now();
+        let mono_now = clock.now();
+        let remaining = handoff.grant.deadline.saturating_duration_since(mono_now);
+        if remaining.is_zero() {
+            return Err(SwapRefusal::CALL_ENDED);
+        }
+        let Some((issued_at, expires_at)) = swap_context_times(wall_now, remaining) else {
+            tracing::error!("a pass swap was refused: call context expiry overflowed");
+            return Err(SwapRefusal::INTERNAL);
+        };
+        self.sign_call_context(
+            "a pass swap was refused",
+            &input,
+            token,
+            issued_at,
+            expires_at,
+        )
+        .await
+        .map_err(|failure| match failure {
+            ContextSigningFailure::Unavailable => SwapRefusal::UNAVAILABLE,
+            ContextSigningFailure::Internal => SwapRefusal::INTERNAL,
+        })
+    }
+
+    /// Decide any signed party, sign the call context, record authorization
+    /// before releasing the credential, then check that it still holds at
+    /// release. An unsupported destination or signing refusal is recorded as a
+    /// refused swap without party members before returning without a
+    /// credential; a later liveness refusal refers to the authorization's
+    /// audit correlation and preserves the same keyed party members.
     async fn record_swap(
         &self,
-        grant: &PassGrant,
+        handoff: &SwapHandoff<'_>,
+        product: Option<ModuleProduct>,
         pass: &str,
         facts: CallFacts,
         allowed: Decision,
     ) -> (Answer, Counted) {
+        let Decision::Allow {
+            authorization: Some(token),
+        } = allowed
+        else {
+            if matches!(allowed, Decision::Allow { .. }) {
+                tracing::error!("a pass swap was refused: the allow carried no token");
+                return self
+                    .refuse_swap(handoff.grant, facts, SwapRefusal::UNAVAILABLE)
+                    .await;
+            }
+            return (Answer::Decided(allowed), Counted::Refused);
+        };
+        let party = match SwapParty::decide(
+            &handoff.grant.holder,
+            handoff.service_role.is_some(),
+            product,
+        ) {
+            Ok(party) => party,
+            Err(refusal) => return self.refuse_swap(handoff.grant, facts, refusal).await,
+        };
+        let context = match self
+            .sign_swap_context(handoff, &token, party.signed())
+            .await
+        {
+            Ok(context) => context,
+            Err(refusal) => return self.refuse_swap(handoff.grant, facts, refusal).await,
+        };
+        let signed_facts = match party.signed() {
+            Some(acting_for) => {
+                let Some(journal) = &self.inner.journal else {
+                    tracing::error!("a pass swap was refused: the service has no audit journal");
+                    return (Answer::Decided(Decision::Unavailable), Counted::Refused);
+                };
+                match facts.acting_for(journal, acting_for) {
+                    Ok(facts) => facts,
+                    Err(_) => {
+                        tracing::error!(
+                            "a pass swap was refused: no acting-for reference could be derived"
+                        );
+                        return (Answer::Decided(Decision::Unavailable), Counted::Refused);
+                    }
+                }
+            }
+            None => facts,
+        };
         let Ok(authorization) = self
-            .journal_swap(grant, facts.clone(), Outcome::Ok, None)
+            .journal_swap(handoff.grant, signed_facts.clone(), Outcome::Ok, None)
             .await
         else {
             return (Answer::Decided(Decision::Unavailable), Counted::Refused);
         };
-        if let Err(refusal) = self.swap_liveness(grant, pass) {
+        if let Err(refusal) = self.swap_liveness(handoff.grant, pass) {
             let _ = self
                 .journal_swap(
-                    grant,
-                    facts.credential_withheld_for(&authorization),
+                    handoff.grant,
+                    signed_facts.credential_withheld_for(&authorization),
                     refusal.outcome,
                     Some(refusal.problem.suffix()),
                 )
                 .await; // journal_swap logs a failed write; the credential is already withheld.
             return (Answer::Decided(refusal.answer), Counted::Refused);
         }
-        match swapped(allowed, &grant.call_id) {
+        match swapped(
+            Decision::allow(Some(token)),
+            handoff,
+            context,
+            party.header_party(),
+        ) {
             answer @ Answer::Swapped { .. } => (answer, Counted::Ok),
             answer => (answer, Counted::Refused),
         }
@@ -603,9 +994,13 @@ fn swap_facts(
     rest: &str,
     headers: &HeaderMap,
 ) -> CallFacts {
+    let mut facts = CallFacts::swap_for_holder(&grant.function, &grant.call_id, &grant.holder);
+    if grant.holder.is_public() {
+        return facts;
+    }
     // Use the path below the product, as the gateway's access log does.
     let route = if rest.is_empty() { "/" } else { rest };
-    let mut facts = CallFacts::swap(&grant.function, &grant.call_id)
+    facts = facts
         .route(route)
         .method_class(*method == Method::GET || *method == Method::HEAD)
         .bundle_digest(bundle_digest(headers));
@@ -645,6 +1040,31 @@ impl SwapRefusal {
         outcome: Outcome::Refused,
         problem: ProblemKind::Refused,
         answer: Decision::Refused,
+    };
+    const EXPIRED: Self = Self {
+        outcome: Outcome::Refused,
+        problem: ProblemKind::Expired,
+        answer: Decision::Expired,
+    };
+    const CALL_ENDED: Self = Self {
+        outcome: Outcome::Refused,
+        problem: ProblemKind::CallEnded,
+        answer: Decision::CallEnded,
+    };
+    const UNAVAILABLE: Self = Self {
+        outcome: Outcome::Unavailable,
+        problem: ProblemKind::Unavailable,
+        answer: Decision::Unavailable,
+    };
+    const INTERNAL: Self = Self {
+        outcome: Outcome::Refused,
+        problem: ProblemKind::Internal,
+        answer: Decision::Internal,
+    };
+    const ACTING_FOR_UNSUPPORTED: Self = Self {
+        outcome: Outcome::Refused,
+        problem: ProblemKind::ActingForUnsupported,
+        answer: Decision::ActingForUnsupported,
     };
 }
 
@@ -691,8 +1111,16 @@ mod tests {
 
     use serde_json::{json, Value};
 
-    use super::super::tests::{captured_logs, AuditLines, Harness, Reply, PERSON};
+    use super::super::tests::{
+        assert_allow_removes_context_headers, assert_call_journal_party, assert_problem,
+        assert_signed_allow_context_headers, assert_signed_party_allow_context_headers,
+        assert_unseen_caller_context_headers_overwritten_or_removed, captured_logs,
+        direct_party_choice, expected_admission_party_reference, raw_bearer_of, reply,
+        signed_swap_keys, signed_swap_keys_for, AuditLines, Harness, Reply, ADMISSION_AUDIT_KEY,
+        DIRECT_PARTY, DOCUMENTS, PERSON,
+    };
     use super::*;
+    use crate::clock::Clock;
     use crate::pass::PassProduct;
     use crate::store::SessionKey;
 
@@ -702,16 +1130,53 @@ mod tests {
     /// it: bare hex.
     const DECLARATION: &str = "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd";
 
+    async fn sign_handoff_for_test(
+        signer: &CallContextSigner,
+        handoff: &SwapHandoff<'_>,
+        bearer: &str,
+    ) -> SignedCallContext {
+        let function = CallContextFunction {
+            function: handoff.grant.function.clone(),
+            service: "permits".to_owned(),
+            declaration_digest: format!("sha256:{DECLARATION}"),
+        };
+        let person_identity = matches!(handoff.grant.holder, PassHolder::Person { .. })
+            .then(|| ("https://id.example".to_owned(), "subject-unit".to_owned()));
+        let input = swap_signing_input(handoff, function, person_identity, None)
+            .ok()
+            .expect("valid test swap handoff");
+        signer
+            .sign_at(
+                &input,
+                bearer,
+                SYNTHETIC_WALL_SECS,
+                SYNTHETIC_WALL_SECS + 10,
+            )
+            .await
+            .expect("signed test context")
+    }
+
     /// No allow leaves the pass door without the person's token: an allow
     /// without one would send the pass itself on to the product.
-    #[test]
-    fn every_allow_on_the_pass_door_carries_authorization() {
+    #[tokio::test]
+    async fn every_allow_on_the_pass_door_carries_authorization() {
+        let clock = crate::clock::ManualClock::new();
+        let (signer, verifier) = signed_swap_keys();
+        let grant = grant_for(&clock, person_holder("citizen"), None);
+        let handoff = SwapHandoff {
+            grant: &grant,
+            audience: PERSON,
+            service_role: None,
+        };
         let token = registry_platform_httputil::BearerToken::new("token-value").expect("token");
+        let signed = sign_handoff_for_test(&signer, &handoff, "token-value").await;
         let allowed = swapped(
             Decision::Allow {
                 authorization: Some(token),
             },
-            "0123456789abcdef0123456789abcdef",
+            &handoff,
+            signed.clone(),
+            None,
         );
         let response = allowed.into_response();
         assert_eq!(response.status(), StatusCode::OK);
@@ -722,6 +1187,19 @@ mod tests {
                 .map(|value| value.to_str().expect("ascii")),
             Some("Bearer token-value")
         );
+        assert_signed_allow_context_headers(
+            "swapped allow",
+            response.headers(),
+            ORDINARY_SWAP_UNRELATED_REMOVES,
+        );
+        let txn_token = response
+            .headers()
+            .get(TXN_TOKEN_HEADER)
+            .and_then(|value| value.to_str().ok())
+            .expect("ascii txn-token");
+        verifier
+            .verify_token_at(txn_token, PERSON, "token-value", SYNTHETIC_WALL_SECS)
+            .expect("valid signed context");
         let removed = response
             .headers()
             .get("x-envoy-auth-headers-to-remove")
@@ -738,11 +1216,14 @@ mod tests {
             Decision::Allow {
                 authorization: None,
             },
-            "0123456789abcdef0123456789abcdef",
+            &handoff,
+            signed.clone(),
+            None,
         )
         .into_response();
         assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
         assert!(response.headers().get(header::AUTHORIZATION).is_none());
+        assert!(response.headers().get(TXN_TOKEN_HEADER).is_none());
         assert!(response
             .headers()
             .get("x-envoy-auth-headers-to-remove")
@@ -755,9 +1236,9 @@ mod tests {
             Some(ANSWER_MARKER_VALUE)
         );
         // Any other decision passes through as it is.
-        let response =
-            swapped(Decision::Expired, "0123456789abcdef0123456789abcdef").into_response();
+        let response = swapped(Decision::Expired, &handoff, signed, None).into_response();
         assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        assert!(response.headers().get(TXN_TOKEN_HEADER).is_none());
     }
 
     /// The runtime file of [`harness`]: one function the citizen and staff
@@ -811,14 +1292,25 @@ mod tests {
         /// A swap as the binding sends it: the pass as bearer, acting as the
         /// caller.
         async fn swap(&self, pass: &str, target: &str) -> Reply {
+            self.swap_with_authority(pass, target, CALLER_AUTHORITY)
+                .await
+        }
+
+        /// A swap as the binding sends it under the function's service authority.
+        async fn service_swap(&self, pass: &str, target: &str) -> Reply {
+            self.swap_with_authority(pass, target, SERVICE_AUTHORITY)
+                .await
+        }
+
+        async fn swap_with_authority(&self, pass: &str, target: &str, authority: &str) -> Reply {
             let bearer = format!("Bearer {pass}");
             self.door(
                 "GET",
                 target,
                 &[
                     ("authorization", &bearer),
-                    ("registry-function-authority", "caller"),
-                    ("registry-declaration-digest", DECLARATION),
+                    (FUNCTION_AUTHORITY_HEADER, authority),
+                    (DECLARATION_DIGEST_HEADER, DECLARATION),
                 ],
             )
             .await
@@ -1076,6 +1568,7 @@ mod tests {
                     session: SessionKey::of_cookie("a"),
                     kind: "citizen".to_owned(),
                     principal: "person-pseudonym".to_owned(),
+                    acting_for: None,
                 },
                 function: "renew".to_owned(),
                 as_caller: vec![PassProduct {
@@ -1412,12 +1905,11 @@ mod tests {
             .await;
         assert_eq!(reply.status, StatusCode::OK);
         assert_eq!(reply.authorization(), Some(harness.bearer(&cookie, PERSON)));
-        assert_eq!(
-            reply.header("x-envoy-auth-headers-to-remove"),
-            Some(
-                "cookie,registry-function-authority,\
-                 registry-declaration-digest,registry-bundle-digest"
-            )
+        // Signed non-public swaps attach Txn-Token and remove both party headers.
+        assert_signed_allow_context_headers(
+            "signed caller pass swap",
+            &reply.headers,
+            ORDINARY_SWAP_UNRELATED_REMOVES,
         );
         // The swap carries the call's own trace id, in place of any the host
         // sent.
@@ -1455,11 +1947,13 @@ mod tests {
         assert!(audit.contains("\"action\":\"function-end\""), "{audit}");
         assert!(audit.contains("\"module\":\"breg\""), "{audit}");
         let token = reply.authorization().expect("a token");
+        let txn_token = reply.header(TXN_TOKEN_HEADER).expect("txn-token");
         for secret in [
             pass.as_str(),
             &pass[pass.len() - 43..],
             &cookie,
             token.to_str().expect("ascii"),
+            txn_token,
             "query-canary",
             "record-canary",
             "bn-20261",
@@ -1550,6 +2044,7 @@ mod tests {
                     session: SessionKey::of_cookie("a"),
                     kind: "citizen".to_owned(),
                     principal: "person-pseudonym".to_owned(),
+                    acting_for: None,
                 },
                 function: "renew".to_owned(),
                 as_caller: vec![PassProduct {
@@ -1864,6 +2359,7 @@ mod tests {
                     session: SessionKey::of_cookie("gone"),
                     kind: "citizen".to_owned(),
                     principal: "person-pseudonym".to_owned(),
+                    acting_for: None,
                 },
                 function: "renew".to_owned(),
                 as_caller: vec![PassProduct {
@@ -1986,6 +2482,7 @@ mod tests {
                     session: SessionKey::of_cookie("a"),
                     kind: "citizen".to_owned(),
                     principal: "person-pseudonym".to_owned(),
+                    acting_for: None,
                 },
                 function: "renew".to_owned(),
                 as_caller: vec![],
@@ -2140,6 +2637,3254 @@ mod tests {
             access.to_str().expect("ascii"),
         ] {
             assert!(!text.contains(secret), "a log line carries a secret value");
+        }
+    }
+
+    fn person_holder(kind: &str) -> PassHolder {
+        PassHolder::Person {
+            session: SessionKey::of_cookie("session-a"),
+            kind: kind.to_owned(),
+            principal: "service-looking-pseudonym".to_owned(),
+            acting_for: None,
+        }
+    }
+
+    fn service_holder(
+        client_id: &str,
+        role: Option<&str>,
+        run: Option<crate::pass::RunCorrelation>,
+    ) -> PassHolder {
+        crate::pass::tests::service_holder("person-looking-pseudonym", client_id, role, run)
+    }
+
+    fn grant_for(
+        clock: &crate::clock::ManualClock,
+        holder: PassHolder,
+        service_role: Option<&str>,
+    ) -> PassGrant {
+        let product = || PassProduct {
+            product: "permits".to_owned(),
+            module: "breg".to_owned(),
+        };
+        let (function, as_caller, call_id) = match &holder {
+            PassHolder::Person { .. } => {
+                ("renew", vec![product()], "0123456789abcdef0123456789abcdef")
+            }
+            PassHolder::Service { .. } => ("renew", Vec::new(), "fedcba9876543210fedcba9876543210"),
+            PassHolder::Public { .. } => ("browse", Vec::new(), "0123456789abcdef0123456789abcdef"),
+        };
+        PassGrant {
+            holder,
+            function: function.to_owned(),
+            as_caller,
+            as_service: service_role.map(|role| crate::pass::PassService {
+                role: role.to_owned(),
+                products: vec![product()],
+            }),
+            call_id: call_id.to_owned(),
+            deadline: clock.now() + Duration::from_secs(10),
+        }
+    }
+
+    fn header_str(response: &Response, name: impl header::AsHeaderName) -> Option<&str> {
+        response.headers().get(name)?.to_str().ok()
+    }
+
+    #[tokio::test]
+    async fn swap_handoff_preserves_caller_kind_audience_and_independent_roles() {
+        let clock = crate::clock::ManualClock::new();
+        let (signer, verifier) = signed_swap_keys();
+        let person = grant_for(&clock, person_holder("citizen"), Some("lookup"));
+        let machine = grant_for(
+            &clock,
+            service_holder("scheduler-client", Some("scheduler"), None),
+            Some("lookup"),
+        );
+        let coordinator = grant_for(
+            &clock,
+            service_holder(
+                "coordinator-client",
+                None,
+                Some(crate::pass::RunCorrelation {
+                    id: "00000000-0000-4000-8000-000000000001".to_owned(),
+                    step: "review".to_owned(),
+                    attempt: 2,
+                }),
+            ),
+            Some("lookup"),
+        );
+
+        let cases = [
+            (
+                "person-as-caller",
+                &person,
+                PERSON,
+                None,
+                "person-bearer",
+                CallContextCallerKind::Person,
+                None,
+            ),
+            (
+                "person-as-service",
+                &person,
+                CASEWORK,
+                Some("lookup"),
+                "person-service-bearer",
+                CallContextCallerKind::Person,
+                None,
+            ),
+            (
+                "machine-as-service",
+                &machine,
+                CASEWORK,
+                Some("lookup"),
+                "machine-service-bearer",
+                CallContextCallerKind::Service,
+                Some("scheduler"),
+            ),
+            (
+                "coordinator-as-service",
+                &coordinator,
+                PERSON,
+                Some("lookup"),
+                "coordinator-service-bearer",
+                CallContextCallerKind::Service,
+                None,
+            ),
+        ];
+
+        for (label, grant, audience, service_role, bearer, expected_kind, expected_caller_role) in
+            cases
+        {
+            let handoff = SwapHandoff {
+                grant,
+                audience,
+                service_role,
+            };
+            let (client_id, caller_role) = match &handoff.grant.holder {
+                PassHolder::Service {
+                    client,
+                    client_id,
+                    role,
+                    ..
+                } => {
+                    assert!(
+                        client != client_id,
+                        "{label}: verified client_id must differ from journal pseudonym"
+                    );
+                    (Some(client_id.as_str()), role.as_deref())
+                }
+                PassHolder::Person { .. } | PassHolder::Public { .. } => (None, None),
+            };
+            let expected_client_id = match (expected_kind, expected_caller_role) {
+                (CallContextCallerKind::Service, Some(_)) => Some("scheduler-client"),
+                (CallContextCallerKind::Service, None) => Some("coordinator-client"),
+                (CallContextCallerKind::Person, _) => None,
+            };
+            assert_eq!(
+                handoff.grant.holder.caller_kind(),
+                Some(expected_kind),
+                "{label}"
+            );
+            assert!(
+                client_id == expected_client_id && caller_role == expected_caller_role,
+                "{label}: verified client_id or caller role mismatch"
+            );
+            assert_eq!(handoff.service_role, service_role, "{label}");
+            assert_eq!(handoff.audience, audience, "{label}");
+            assert_eq!(handoff.verify(), Ok(expected_kind), "{label}");
+
+            let token = BearerToken::new(bearer).expect("token");
+            let signed = sign_handoff_for_test(&signer, &handoff, bearer).await;
+            let response =
+                swapped(Decision::allow(Some(token)), &handoff, signed, None).into_response();
+            assert_eq!(response.status(), StatusCode::OK, "{label}");
+            assert_eq!(
+                header_str(&response, header::AUTHORIZATION),
+                Some(format!("Bearer {bearer}").as_str()),
+                "{label}"
+            );
+            assert!(
+                header_str(&response, TRACEPARENT_HEADER)
+                    .is_some_and(|trace| trace.starts_with(&format!("00-{}-", grant.call_id))),
+                "{label}"
+            );
+            assert_signed_allow_context_headers(
+                label,
+                response.headers(),
+                ORDINARY_SWAP_UNRELATED_REMOVES,
+            );
+            let txn_token = header_str(&response, TXN_TOKEN_HEADER).expect("txn-token");
+            let verified = verifier
+                .verify_token_at(txn_token, audience, bearer, SYNTHETIC_WALL_SECS)
+                .expect("valid signed context");
+            assert_eq!(verified.caller_kind(), expected_kind, "{label}");
+            assert_eq!(verified.audience, audience, "{label}");
+            assert_eq!(verified.service_role.as_deref(), service_role, "{label}");
+            assert_eq!(
+                verified
+                    .service()
+                    .and_then(|service| service.caller_role.as_deref()),
+                expected_caller_role,
+                "{label}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn swapped_refuses_public_and_inconsistent_handoffs_fail_closed() {
+        captured_logs();
+        let clock = crate::clock::ManualClock::new();
+        let (signer, _verifier) = signed_swap_keys();
+        let public = grant_for(
+            &clock,
+            PassHolder::Public {
+                declaration: DECLARATION.to_owned(),
+            },
+            Some("lookup"),
+        );
+        let service_grant = |client_id, role| {
+            grant_for(
+                &clock,
+                service_holder(client_id, role, None),
+                Some("lookup"),
+            )
+        };
+        let machine = service_grant("service-client-id-canary", Some("scheduler"));
+        let empty_client_id = service_grant("", Some("scheduler"));
+        let blank_client_id = service_grant("   ", Some("scheduler"));
+        let empty_caller_role = service_grant("service-client-id-canary", Some(""));
+        let person = grant_for(&clock, person_holder("citizen"), Some("lookup"));
+        let empty_kind = grant_for(&clock, person_holder(""), Some("lookup"));
+        let mut empty_call = person.clone();
+        empty_call.call_id.clear();
+        let mut empty_function = person.clone();
+        empty_function.function.clear();
+
+        let cases = [
+            (
+                &public,
+                PERSON,
+                Some("lookup"),
+                "public passes stay outside the per-call context path",
+            ),
+            (
+                &machine,
+                PERSON,
+                None,
+                "a service pass holder cannot swap as caller",
+            ),
+            (
+                &empty_client_id,
+                PERSON,
+                Some("lookup"),
+                "the service pass holder is missing its verified client id",
+            ),
+            (
+                &blank_client_id,
+                PERSON,
+                Some("lookup"),
+                "the service pass holder is missing its verified client id",
+            ),
+            (
+                &empty_caller_role,
+                PERSON,
+                Some("lookup"),
+                "the service pass holder carries an empty caller role",
+            ),
+            (
+                &empty_kind,
+                PERSON,
+                None,
+                "the person pass holder is missing its sign-in kind",
+            ),
+            (
+                &person,
+                PERSON,
+                Some("other"),
+                "the selected service role does not match the pass grant",
+            ),
+            (
+                &person,
+                "",
+                None,
+                "the resolved product audience is invalid",
+            ),
+            (
+                &person,
+                "https://api.example/with space",
+                None,
+                "the resolved product audience is invalid",
+            ),
+            (
+                &empty_call,
+                PERSON,
+                None,
+                "the pass grant is missing its call id or function",
+            ),
+            (
+                &empty_function,
+                PERSON,
+                None,
+                "the pass grant is missing its call id or function",
+            ),
+        ];
+
+        let valid_handoff = SwapHandoff {
+            grant: &person,
+            audience: PERSON,
+            service_role: None,
+        };
+        let signed = sign_handoff_for_test(&signer, &valid_handoff, "bearer-secret-canary").await;
+
+        for (grant, audience, service_role, expected_reason) in cases {
+            let handoff = SwapHandoff {
+                grant,
+                audience,
+                service_role,
+            };
+            assert_eq!(handoff.verify(), Err(expected_reason));
+            let token = BearerToken::new("bearer-secret-canary").expect("token");
+            let response = swapped(Decision::allow(Some(token)), &handoff, signed.clone(), None)
+                .into_response();
+            assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+            assert_eq!(header_str(&response, header::AUTHORIZATION), None);
+            assert_eq!(header_str(&response, TXN_TOKEN_HEADER), None);
+            assert_eq!(header_str(&response, TRACEPARENT_HEADER), None);
+            assert_eq!(
+                header_str(&response, ANSWER_MARKER_HEADER),
+                Some(ANSWER_MARKER_VALUE)
+            );
+        }
+
+        let logs = captured_logs();
+        assert!(logs.contains("invalid swap handoff"), "{logs}");
+        for (index, canary) in [
+            "bearer-secret-canary",
+            "service-looking-pseudonym",
+            "person-looking-pseudonym",
+            "service-client-id-canary",
+            signed.as_str(),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            assert!(!logs.contains(canary), "log leaked canary {index}");
+        }
+    }
+
+    #[tokio::test]
+    async fn function_host_sent_party_header_or_txn_token_is_refused() {
+        use registry_platform_oidc::call_context::{
+            ACTING_FOR_ACTOR_HEADER, ACTING_FOR_HEADER, TXN_TOKEN_HEADER,
+        };
+
+        captured_logs();
+        let lines = AuditLines::default();
+        let harness = harness(&lines);
+        let cookie = harness.sign_in_short("citizen", Duration::from_secs(10));
+        let pass = harness.pass_of(&cookie).await;
+        let bearer = format!("Bearer {pass}");
+        let target = "/pass/products/permits/records";
+        // Half the access-token lifetime, inside the pass deadline, so a valid swap renews.
+        harness.clock.advance(Duration::from_secs(5));
+
+        let forbidden_cases = [
+            (ACTING_FOR_HEADER, "pass-party-canary"),
+            (ACTING_FOR_HEADER, ""),
+            (ACTING_FOR_ACTOR_HEADER, "pass-actor-canary"),
+            (ACTING_FOR_ACTOR_HEADER, ""),
+            (TXN_TOKEN_HEADER, "pass-txn-canary"),
+            (TXN_TOKEN_HEADER, ""),
+        ];
+
+        for (header_name, header_value) in forbidden_cases {
+            let swap = harness
+                .door(
+                    "GET",
+                    target,
+                    &[
+                        ("authorization", &bearer),
+                        (FUNCTION_AUTHORITY_HEADER, CALLER_AUTHORITY),
+                        (DECLARATION_DIGEST_HEADER, DECLARATION),
+                        (header_name, header_value),
+                    ],
+                )
+                .await;
+            assert_eq!(
+                swap.status,
+                StatusCode::FORBIDDEN,
+                "{header_name}={header_value}"
+            );
+            assert_eq!(
+                swap.code(),
+                "session.refused",
+                "{header_name}={header_value}"
+            );
+            assert_eq!(
+                swap.header(ANSWER_MARKER_HEADER),
+                Some(ANSWER_MARKER_VALUE),
+                "{header_name}={header_value}"
+            );
+            assert_eq!(swap.header("cache-control"), Some("no-store"));
+            assert_eq!(swap.authorization(), None, "{header_name}={header_value}");
+
+            let release = harness.release(&pass, &[(header_name, header_value)]).await;
+            assert_eq!(
+                release.status,
+                StatusCode::FORBIDDEN,
+                "release {header_name}={header_value}"
+            );
+            assert_eq!(
+                release.code(),
+                "session.refused",
+                "release {header_name}={header_value}"
+            );
+            assert_eq!(
+                release.header(ANSWER_MARKER_HEADER),
+                Some(ANSWER_MARKER_VALUE)
+            );
+            assert_eq!(release.header("cache-control"), Some("no-store"));
+            assert_eq!(release.authorization(), None);
+            assert!(
+                harness.checker.passes().find(&pass).is_some(),
+                "refused release must keep pass live for {header_name}={header_value}"
+            );
+        }
+
+        // Refusals happen before token renewal and are journaled once each on the live pass.
+        assert_eq!(harness.issuer.refresh_calls(), 0);
+        let refused = lines.responses("function-swap");
+        assert_eq!(refused.len(), forbidden_cases.len() * 2, "{refused:?}");
+        for record in &refused {
+            assert_eq!(record["outcome"], "refused", "{record}");
+            assert_eq!(record["reason"], "refused", "{record}");
+        }
+
+        // Valid control swap without those headers succeeds and renews the due token.
+        let allowed = harness.swap(&pass, target).await;
+        assert_eq!(allowed.status, StatusCode::OK);
+        assert_eq!(
+            allowed.authorization(),
+            Some(harness.bearer(&cookie, PERSON))
+        );
+        assert_eq!(harness.issuer.refresh_calls(), 1);
+
+        // Valid release without those headers succeeds, and end accounting keeps all 6 refused swaps.
+        let released = harness
+            .release(&pass, &[(FUNCTION_STATUS_HEADER, "200")])
+            .await;
+        assert_eq!(released.status, StatusCode::NO_CONTENT);
+        harness.clock.advance(Duration::from_secs(5));
+        harness.store.reap();
+        let end = the_end(&harness, &lines).await;
+        assert_eq!(end["ended"], "released");
+        assert_eq!(end["swaps"], json!({"breg": {"ok": 1, "refused": 6}}));
+
+        // Public pass swaps and releases also refuse all three headers without releasing or journaling.
+        let public_lines = AuditLines::default();
+        let public_runtime = crate::config::functions_tests::with_public_function();
+        let public_harness = Harness::with_functions(&public_runtime, &public_lines);
+        let admitted = public_harness
+            .call("GET", "/check/api/functions/renew", &[])
+            .await;
+        assert_eq!(admitted.status, StatusCode::OK);
+        let public_pass = admitted
+            .header("registry-call-pass")
+            .expect("public pass")
+            .to_owned();
+        let public_bearer = format!("Bearer {public_pass}");
+        for (header_name, header_value) in forbidden_cases {
+            let swap = public_harness
+                .door(
+                    "GET",
+                    target,
+                    &[
+                        ("authorization", &public_bearer),
+                        (FUNCTION_AUTHORITY_HEADER, SERVICE_AUTHORITY),
+                        (DECLARATION_DIGEST_HEADER, DECLARATION),
+                        (header_name, header_value),
+                    ],
+                )
+                .await;
+            assert_eq!(
+                swap.status,
+                StatusCode::FORBIDDEN,
+                "public {header_name}={header_value}"
+            );
+            assert_eq!(swap.code(), "session.refused");
+            assert_eq!(swap.authorization(), None);
+            assert_eq!(swap.header(PUBLIC_PASS_HEADER), Some("true"));
+
+            let release = public_harness
+                .release(&public_pass, &[(header_name, header_value)])
+                .await;
+            assert_eq!(release.status, StatusCode::FORBIDDEN);
+            assert_eq!(release.code(), "session.refused");
+            assert_eq!(public_harness.checker.passes().live(), 1);
+        }
+        assert_eq!(
+            public_harness
+                .release(&public_pass, &[(FUNCTION_STATUS_HEADER, "200")])
+                .await
+                .status,
+            StatusCode::NO_CONTENT
+        );
+        assert!(public_lines.text().is_empty());
+
+        let logs = captured_logs();
+        for canary in ["pass-party-canary", "pass-actor-canary", "pass-txn-canary"] {
+            assert!(!logs.contains(canary), "log leaked header value {canary}");
+        }
+    }
+
+    #[test]
+    fn swap_facts_derives_caller_kind_from_pass_holder_not_authority_header() {
+        let clock = crate::clock::ManualClock::new();
+        let cases = [
+            (
+                grant_for(
+                    &clock,
+                    service_holder("scheduler-client", Some("scheduler"), None),
+                    Some("lookup"),
+                ),
+                CALLER_AUTHORITY,
+                Some("service"),
+            ),
+            (
+                grant_for(&clock, person_holder("citizen"), None),
+                SERVICE_AUTHORITY,
+                Some("person"),
+            ),
+            (
+                grant_for(
+                    &clock,
+                    PassHolder::Public {
+                        declaration: DECLARATION.to_owned(),
+                    },
+                    None,
+                ),
+                SERVICE_AUTHORITY,
+                None,
+            ),
+        ];
+        for (grant, authority, expected) in cases {
+            let mut headers = HeaderMap::new();
+            headers.insert(
+                FUNCTION_AUTHORITY_HEADER,
+                axum::http::HeaderValue::from_static(authority),
+            );
+            let facts = swap_facts(&grant, &Method::GET, None, "/records", &headers);
+            assert_eq!(facts.caller_kind_value(), expected);
+        }
+    }
+
+    const ORDINARY_SWAP_UNRELATED_REMOVES: &[&str] = &[
+        "cookie",
+        "registry-function-authority",
+        "registry-declaration-digest",
+        "registry-bundle-digest",
+    ];
+    const PUBLIC_SWAP_UNRELATED_REMOVES: &[&str] = &[
+        "cookie",
+        "registry-function-authority",
+        "registry-declaration-digest",
+        "registry-bundle-digest",
+        "traceparent",
+        "tracestate",
+        "baggage",
+        "x-request-id",
+        "user-agent",
+        "x-forwarded-for",
+        "forwarded",
+    ];
+
+    async fn pass_door_allow_cases() -> Vec<(
+        &'static str,
+        HeaderMap,
+        &'static [&'static str],
+        &'static [&'static str],
+    )> {
+        let lines = AuditLines::default();
+        let harness = harness(&lines);
+        let (pass, _) = harness.pass_for("citizen").await;
+        let ordinary = harness.swap(&pass, "/pass/products/permits/records").await;
+        assert_eq!(ordinary.status, StatusCode::OK);
+        let public = Answer::Swapped {
+            token: BearerToken::new("public-service-token").expect("token"),
+            signed: None,
+        }
+        .into_response();
+        assert_eq!(public.status(), StatusCode::OK);
+        [
+            (
+                "signed caller pass swap",
+                ordinary.headers,
+                &[TXN_TOKEN_HEADER][..],
+                ORDINARY_SWAP_UNRELATED_REMOVES,
+                true,
+            ),
+            (
+                "public pass swap",
+                public.into_parts().0.headers,
+                &[][..],
+                PUBLIC_SWAP_UNRELATED_REMOVES,
+                false,
+            ),
+        ]
+        .into_iter()
+        .map(
+            |(label, headers, expected_set, expected_unrelated, expects_traceparent)| {
+                assert_eq!(
+                    headers.get_all(header::AUTHORIZATION).iter().count(),
+                    1,
+                    "{label}"
+                );
+                assert_eq!(
+                    headers.get_all(TRACEPARENT_HEADER).iter().count(),
+                    usize::from(expects_traceparent),
+                    "{label}"
+                );
+                (label, headers, expected_set, expected_unrelated)
+            },
+        )
+        .collect()
+    }
+
+    #[tokio::test]
+    async fn every_allow_sets_or_removes_each_context_header_never_both() {
+        for (label, headers, expected_set, expected_unrelated) in pass_door_allow_cases().await {
+            if expected_set.is_empty() {
+                assert_allow_removes_context_headers(label, &headers, expected_unrelated);
+            } else {
+                assert_eq!(expected_set, &[TXN_TOKEN_HEADER]);
+                assert_signed_allow_context_headers(label, &headers, expected_unrelated);
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn caller_sent_context_header_without_refusal_never_reaches_upstream() {
+        // Swap request omits CALL_CONTEXT_HEADERS (modeling a gateway that
+        // failed to forward them to the pass door), so Envoy's
+        // overwrite-then-remove order ensures signed swaps replace caller-sent
+        // Txn-Token and remove both party headers, while public swaps strip
+        // all three.
+        for (label, headers, expected_set, expected_unrelated) in pass_door_allow_cases().await {
+            assert_unseen_caller_context_headers_overwritten_or_removed(
+                label,
+                &headers,
+                expected_set,
+                expected_unrelated,
+            );
+        }
+    }
+
+    const SYNTHETIC_WALL_SECS: i64 = 1_767_225_600;
+
+    fn wall_time(unix_seconds: i64, millis: u64) -> time::OffsetDateTime {
+        time::OffsetDateTime::from_unix_timestamp_nanos(
+            i128::from(unix_seconds) * 1_000_000_000 + i128::from(millis) * 1_000_000,
+        )
+        .expect("valid synthetic UTC wall time")
+    }
+
+    use registry_platform_oidc::call_context::{
+        CallContextSigner, CallContextValidationError, CallContextVerificationError,
+        CallContextVerifier, CallVia, VerifiedCallContext, ACTING_FOR_ACTOR_HEADER,
+        ACTING_FOR_HEADER,
+    };
+
+    struct SignedSwapSession {
+        harness: Harness,
+        verifier: CallContextVerifier,
+        cookie: String,
+        pass: String,
+        call_id: String,
+        journal_pseudonym: String,
+    }
+
+    impl SignedSwapSession {
+        async fn start(
+            runtime: &str,
+            lines: &AuditLines,
+            signer: CallContextSigner,
+            verifier: CallContextVerifier,
+            wall_base: time::OffsetDateTime,
+            override_lifetime: Option<Duration>,
+        ) -> Self {
+            let harness = Harness::with_functions_and_signer(runtime, lines, signer);
+            assert_eq!(harness.config.origin(), verifier.trust_domain());
+            assert!(harness.checker.call_context_signer().is_some());
+            harness.clock.set_wall_base(wall_base);
+
+            let cookie = harness.sign_in("citizen");
+            let admitted = harness.pass_of(&cookie).await;
+            let mut grant = harness.checker.passes().find(&admitted).expect("live pass");
+            let call_id = grant.call_id.clone();
+            let PassHolder::Person { principal, .. } = &grant.holder else {
+                panic!("expected person pass holder");
+            };
+            let journal_pseudonym = principal.clone();
+            let pass = match override_lifetime {
+                Some(lifetime) => {
+                    harness.checker.passes().discard(&admitted);
+                    grant.deadline = harness.clock.now() + lifetime;
+                    harness
+                        .checker
+                        .passes()
+                        .mint(grant)
+                        .expect("minted pass")
+                        .expose()
+                        .to_owned()
+                }
+                None => admitted,
+            };
+            Self {
+                harness,
+                verifier,
+                cookie,
+                pass,
+                call_id,
+                journal_pseudonym,
+            }
+        }
+
+        async fn swap_and_verify(
+            &self,
+            label: &str,
+            iat: i64,
+            expected_lifetime_secs: i64,
+            stale_check: Option<(i64, CallContextVerificationError)>,
+        ) -> VerifiedCallContext {
+            let reply = self
+                .harness
+                .swap(&self.pass, "/pass/products/permits/records")
+                .await;
+            assert_eq!(reply.status, StatusCode::OK, "{label}");
+            assert_eq!(
+                reply.headers.get_all(header::AUTHORIZATION).iter().count(),
+                1,
+                "{label}: authorization count"
+            );
+            let actual_auth = reply.headers.get(header::AUTHORIZATION).expect("bearer");
+            assert!(
+                *actual_auth == self.harness.bearer(&self.cookie, PERSON),
+                "{label}: authorization mismatch"
+            );
+            let bearer = actual_auth
+                .to_str()
+                .ok()
+                .and_then(|value| value.strip_prefix("Bearer "))
+                .expect("Bearer header");
+
+            assert_signed_allow_context_headers(
+                label,
+                &reply.headers,
+                ORDINARY_SWAP_UNRELATED_REMOVES,
+            );
+            let txn_token = reply
+                .headers
+                .get(TXN_TOKEN_HEADER)
+                .and_then(|value| value.to_str().ok())
+                .unwrap_or_else(|| panic!("{label}: txn-token must be ASCII"));
+
+            let verified = self
+                .verifier
+                .verify_token_at(txn_token, PERSON, bearer, iat)
+                .unwrap_or_else(|err| panic!("{label}: verify failed ({})", err.reason()));
+            assert_eq!(
+                self.verifier
+                    .verify_token_at(txn_token, PERSON, "other-bearer", iat),
+                Err(CallContextVerificationError::AccessTokenHashMismatch),
+                "{label}: ath binding"
+            );
+            if let Some((stale_now, expected_err)) = stale_check {
+                assert_eq!(
+                    self.verifier
+                        .verify_token_at(txn_token, PERSON, bearer, stale_now),
+                    Err(expected_err),
+                    "{label}: stale wall time"
+                );
+            }
+
+            assert_eq!(verified.call_id, self.call_id, "{label}: txn");
+            assert_eq!(
+                verified.trust_domain,
+                self.harness.config.origin(),
+                "{label}: aud"
+            );
+            assert_eq!(verified.audience, PERSON, "{label}: tctx.audience");
+            assert_eq!(verified.issued_at, iat, "{label}: iat");
+            assert_eq!(
+                verified.expires_at,
+                iat + expected_lifetime_secs,
+                "{label}: exp"
+            );
+            assert!(verified.acting_for.is_none(), "{label}: no party");
+            assert!(verified.service_role.is_none(), "{label}: no serviceRole");
+
+            let function = verified.function.as_ref().expect("function claims");
+            assert_eq!(function.function, "renew", "{label}: scope");
+            assert_eq!(function.service, "permits", "{label}: req_wl");
+            assert_eq!(
+                function.declaration_digest,
+                format!("sha256:{DECLARATION}"),
+                "{label}: tctx.declarationDigest"
+            );
+
+            assert_eq!(
+                verified.caller_kind(),
+                CallContextCallerKind::Person,
+                "{label}: callerKind"
+            );
+            assert_eq!(verified.via(), CallVia::Page, "{label}: via");
+            let person = verified.person().expect("person subject");
+            assert_eq!(person.sign_in, "citizen", "{label}: signIn");
+            let (expected_issuer, expected_subject) = self
+                .harness
+                .store
+                .person(&SessionKey::of_cookie(&self.cookie))
+                .expect("live session person");
+            assert!(
+                expected_subject != self.journal_pseudonym,
+                "{label}: fixture subject differs from pseudonym"
+            );
+            assert!(
+                person.sign_in_issuer == expected_issuer,
+                "{label}: signInIssuer"
+            );
+            assert!(person.subject == expected_subject, "{label}: sub");
+            assert!(
+                person.subject != self.journal_pseudonym,
+                "{label}: sub must not be journal pseudonym"
+            );
+            verified
+        }
+
+        async fn assert_expired_swap_refused(&self, label: &str) {
+            let expired = self
+                .harness
+                .swap(&self.pass, "/pass/products/permits/records")
+                .await;
+            assert_eq!(expired.status, StatusCode::FORBIDDEN, "{label}");
+            assert_eq!(expired.code(), "session.call-ended", "{label}");
+            assert!(expired.authorization().is_none(), "{label}");
+            for name in [TXN_TOKEN_HEADER, ACTING_FOR_HEADER, ACTING_FOR_ACTOR_HEADER] {
+                assert_eq!(
+                    expired.headers.get_all(name).iter().count(),
+                    0,
+                    "{label}: {name}"
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn context_expiry_is_min_of_60s_and_pass_deadline() {
+        let base = text();
+        let runtime = base.replace(
+            "      prefix: /api/functions/renew\n",
+            "      prefix: /api/functions/renew\n      timeoutSeconds: 20\n",
+        );
+        assert_ne!(runtime, base, "timeoutSeconds must be set on renew");
+        let (signer, verifier) = signed_swap_keys();
+
+        // (label, override_lifetime_ms, advance_ms, wall_frac_ms, expected_secs, expire_after_ms)
+        let cases = [
+            ("90s-left-whole-second", Some(90_000), 0, 0, 60, None),
+            ("90s-left-0.7s-fraction", Some(90_000), 0, 700, 60, None),
+            ("10.4s-left-whole-second", None, 9_600, 0, 11, None),
+            ("10.4s-left-0.7s-fraction", None, 9_600, 700, 12, None),
+            ("0.4s-left-whole-second", None, 19_600, 0, 1, Some(400)),
+            ("0.4s-left-0.7s-fraction", None, 19_600, 700, 2, Some(400)),
+            ("subsecond-pass-whole-second", Some(400), 0, 0, 1, Some(400)),
+            (
+                "subsecond-pass-0.7s-fraction",
+                Some(400),
+                0,
+                700,
+                2,
+                Some(400),
+            ),
+        ];
+
+        for (label, override_ms, advance_ms, wall_frac_ms, expected_secs, expire_ms) in cases {
+            let lines = AuditLines::default();
+            let advance = Duration::from_millis(advance_ms);
+            let target_wall = wall_time(SYNTHETIC_WALL_SECS, wall_frac_ms);
+            let session = SignedSwapSession::start(
+                &runtime,
+                &lines,
+                signer.clone(),
+                verifier.clone(),
+                target_wall - advance,
+                override_ms.map(Duration::from_millis),
+            )
+            .await;
+
+            session.harness.clock.advance(advance);
+            assert_eq!(session.harness.clock.wall_now(), target_wall, "{label}");
+            session
+                .swap_and_verify(label, SYNTHETIC_WALL_SECS, expected_secs, None)
+                .await;
+
+            if let Some(expire_ms) = expire_ms {
+                session
+                    .harness
+                    .clock
+                    .advance(Duration::from_millis(expire_ms));
+                session.assert_expired_swap_refused(label).await;
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn wall_clock_correction_after_start_changes_signed_times() {
+        let (signer, verifier) = signed_swap_keys();
+        let lines = AuditLines::default();
+        let session = SignedSwapSession::start(
+            &text(),
+            &lines,
+            signer,
+            verifier,
+            wall_time(SYNTHETIC_WALL_SECS, 0),
+            None,
+        )
+        .await;
+        let monotonic_start = session.harness.clock.now();
+
+        let cases = [
+            ("initial-wall-time", SYNTHETIC_WALL_SECS, 0, 10, None),
+            (
+                "forward-correction-1h",
+                SYNTHETIC_WALL_SECS + 3_600,
+                0,
+                10,
+                Some((
+                    SYNTHETIC_WALL_SECS,
+                    CallContextVerificationError::InvalidClaims(
+                        CallContextValidationError::IssuedInFuture,
+                    ),
+                )),
+            ),
+            (
+                "backward-correction-2h",
+                SYNTHETIC_WALL_SECS - 7_200,
+                700,
+                11,
+                Some((
+                    SYNTHETIC_WALL_SECS,
+                    CallContextVerificationError::InvalidClaims(
+                        CallContextValidationError::Expired,
+                    ),
+                )),
+            ),
+        ];
+
+        for (label, wall_secs, wall_millis, expected_secs, stale_check) in cases {
+            let target_wall = wall_time(wall_secs, wall_millis);
+            session.harness.clock.set_wall_base(target_wall);
+            assert_eq!(session.harness.clock.now(), monotonic_start, "{label}");
+            assert_eq!(session.harness.clock.wall_now(), target_wall, "{label}");
+            session
+                .swap_and_verify(label, wall_secs, expected_secs, stale_check)
+                .await;
+        }
+    }
+
+    #[tokio::test]
+    async fn declaration_digest_is_signed_with_its_prefix() {
+        let (signer, verifier) = signed_swap_keys();
+        let lines = AuditLines::default();
+        let session = SignedSwapSession::start(
+            &text(),
+            &lines,
+            signer,
+            verifier,
+            wall_time(SYNTHETIC_WALL_SECS, 0),
+            None,
+        )
+        .await;
+        let verified = session
+            .swap_and_verify("prefixed-declaration-digest", SYNTHETIC_WALL_SECS, 10, None)
+            .await;
+        let function = verified.function.as_ref().expect("function claims");
+        assert!(function.declaration_digest.starts_with("sha256:"));
+        assert_ne!(function.declaration_digest, DECLARATION);
+        let admits = lines.responses("function-admit");
+        assert_eq!(admits.len(), 1);
+        assert_eq!(admits[0]["declarationDigest"], DECLARATION);
+    }
+
+    use std::sync::Arc;
+
+    use registry_platform_crypto::{KeyReadiness, SigningProvider};
+    use registry_platform_oidc::call_context::CallContextSigningError;
+
+    use crate::check::tests::{FailingSigningProvider, SIGNING_PROVIDER_ERROR_CANARY};
+
+    const SIGNING_FAIL_QUERY_CANARY: &str = "signing-fail-query-canary";
+
+    fn session_raw_bearer(harness: &Harness, cookie: &str) -> String {
+        harness
+            .bearer(cookie, PERSON)
+            .to_str()
+            .ok()
+            .and_then(|value| value.strip_prefix("Bearer "))
+            .expect("synthetic session bearer")
+            .to_owned()
+    }
+
+    struct SigningFailureExpectation<'a> {
+        label: &'a str,
+        call_id: &'a str,
+        status: StatusCode,
+        problem: ProblemKind,
+        extra_redacted: &'a [&'a str],
+        extra_no_body_or_log: &'a [&'a str],
+    }
+
+    struct RefusalAudit<'a> {
+        outcome: Option<&'a str>,
+        ended: &'a str,
+        advance_before_reap: bool,
+    }
+
+    async fn assert_refused_signing_reply(
+        harness: &Harness,
+        lines: &AuditLines,
+        response: &Reply,
+        [pass, cookie, raw_bearer, subject]: [&str; 4],
+        audit: RefusalAudit<'_>,
+        expected: SigningFailureExpectation<'_>,
+    ) {
+        let label = expected.label;
+        let pass_secret = &pass[pass.len() - 43..];
+
+        assert_eq!(response.status, expected.status, "{label}: HTTP status");
+        assert_problem(response, expected.status, &expected.problem.code());
+        for name in [
+            header::AUTHORIZATION.as_str(),
+            TXN_TOKEN_HEADER,
+            ACTING_FOR_HEADER,
+            ACTING_FOR_ACTOR_HEADER,
+            TRACEPARENT_HEADER,
+            "x-envoy-auth-headers-to-remove",
+            header::RETRY_AFTER.as_str(),
+        ] {
+            assert_eq!(
+                response.headers.get_all(name).iter().count(),
+                0,
+                "{label}: refusal at signing must omit {name}"
+            );
+        }
+
+        let swap_entries: Vec<Value> = lines
+            .text()
+            .lines()
+            .map(|line| {
+                serde_json::from_str::<Value>(line)
+                    .unwrap_or_else(|_| panic!("{label}: audit entry must be valid JSON"))
+            })
+            .filter(|entry| entry["record"]["action"] == "function-swap")
+            .collect();
+        assert_eq!(swap_entries.len(), 2, "{label}: one swap request+response");
+        assert!(
+            swap_entries
+                .iter()
+                .all(|entry| entry["record"]["outcome"] != "ok"),
+            "{label}: refusal at signing must record no allowed swap"
+        );
+        let swap_responses: Vec<&Value> = swap_entries
+            .iter()
+            .filter(|entry| entry["phase"] == "response")
+            .map(|entry| &entry["record"])
+            .collect();
+        assert_eq!(swap_responses.len(), 1, "{label}: one swap response");
+        let swap = swap_responses[0];
+        assert!(
+            swap["outcome"]
+                .as_str()
+                .is_some_and(|outcome| !outcome.is_empty() && outcome != "ok"),
+            "{label}: swap outcome must indicate failure"
+        );
+        if let Some(outcome) = audit.outcome {
+            assert!(
+                swap["outcome"].as_str() == Some(outcome),
+                "{label}: swap `outcome` mismatch (expected `{outcome}`)"
+            );
+        }
+        for (field, want) in [
+            ("reason", expected.problem.suffix()),
+            ("event", "session"),
+            ("door", "pass"),
+            ("function", "renew"),
+            ("callerKind", "person"),
+            ("authority", "caller"),
+            ("module", "breg"),
+            ("product", "breg"),
+            ("route", "/records"),
+            ("methodClass", "read"),
+        ] {
+            assert!(
+                swap[field].as_str() == Some(want),
+                "{label}: swap `{field}` mismatch (expected `{want}`)"
+            );
+        }
+        assert!(
+            swap["callId"].as_str() == Some(expected.call_id),
+            "{label}: swap callId mismatch"
+        );
+        assert!(
+            swap.get("credentialWithheldFor").is_none(),
+            "{label}: refusal at signing occurs before any allowed swap record"
+        );
+
+        if audit.advance_before_reap {
+            harness.clock.advance(Duration::from_secs(10));
+        }
+        harness.store.reap();
+        let end = the_end(harness, lines).await;
+        assert!(
+            end["ended"].as_str() == Some(audit.ended),
+            "{label}: ended mismatch"
+        );
+        assert_eq!(
+            end["swaps"].as_object().map(serde_json::Map::len),
+            Some(1),
+            "{label}: end swaps must cover only breg"
+        );
+        for (counter, want) in [("ok", 0), ("refused", 1)] {
+            assert_eq!(
+                end["swaps"]["breg"][counter].as_u64(),
+                Some(want),
+                "{label}: end `{counter}` count"
+            );
+        }
+
+        let body_text = std::str::from_utf8(&response.body)
+            .unwrap_or_else(|_| panic!("{label}: problem body must be UTF-8"));
+        let final_audit = lines.text();
+        let logs = captured_logs();
+        let check_redacted = |kind: &str, sinks: &[(&str, &str)], needles: &[&str]| {
+            for (index, needle) in needles.iter().enumerate() {
+                assert!(!needle.is_empty(), "{label}: empty fixture {kind} #{index}");
+                for (sink, text) in sinks {
+                    assert!(
+                        !text.contains(needle),
+                        "{label}: {sink} leaked {kind} #{index}"
+                    );
+                }
+            }
+        };
+        let all_sinks = [
+            ("response body", body_text),
+            ("audit journal", final_audit.as_str()),
+            ("logs", logs.as_str()),
+        ];
+        let body_and_log = [("response body", body_text), ("logs", logs.as_str())];
+        let base_secrets = [
+            pass,
+            pass_secret,
+            cookie,
+            raw_bearer,
+            subject,
+            SIGNING_FAIL_QUERY_CANARY,
+            SIGNING_PROVIDER_ERROR_CANARY,
+        ];
+        check_redacted("sensitive value", &all_sinks, &base_secrets);
+        check_redacted("extra sensitive value", &all_sinks, expected.extra_redacted);
+        check_redacted("call id", &body_and_log, &[expected.call_id]);
+        check_redacted("call value", &body_and_log, expected.extra_no_body_or_log);
+    }
+
+    async fn assert_signing_failure_swap(
+        harness: &Harness,
+        lines: &AuditLines,
+        pass: &str,
+        cookie: &str,
+        expected: SigningFailureExpectation<'_>,
+    ) {
+        captured_logs();
+        let raw_bearer = session_raw_bearer(harness, cookie);
+        let (_issuer, subject) = harness
+            .store
+            .person(&SessionKey::of_cookie(cookie))
+            .expect("live session person");
+        let target = format!("/pass/products/permits/records?name={SIGNING_FAIL_QUERY_CANARY}");
+        let response = harness.swap(pass, &target).await;
+        assert_refused_signing_reply(
+            harness,
+            lines,
+            &response,
+            [pass, cookie, &raw_bearer, &subject],
+            RefusalAudit {
+                outcome: None,
+                ended: "deadline",
+                advance_before_reap: true,
+            },
+            expected,
+        )
+        .await;
+    }
+
+    async fn run_provider_signing_failure(
+        label: &str,
+        readiness: KeyReadiness,
+        expected_calls: usize,
+    ) {
+        let provider = Arc::new(FailingSigningProvider::new(readiness));
+        let signer = CallContextSigner::new("https://app.example", provider.clone())
+            .expect("call context signer");
+        assert_eq!(signer.readiness(), readiness, "{label}: signer readiness");
+
+        let lines = AuditLines::default();
+        let harness = Harness::with_functions_and_signer(&text(), &lines, signer);
+        harness
+            .clock
+            .set_wall_base(wall_time(SYNTHETIC_WALL_SECS, 0));
+        let (pass, cookie) = harness.pass_for("citizen").await;
+        let call_id = harness.checker.passes().find(&pass).expect("live").call_id;
+
+        assert_signing_failure_swap(
+            &harness,
+            &lines,
+            &pass,
+            &cookie,
+            SigningFailureExpectation {
+                label,
+                call_id: &call_id,
+                status: StatusCode::SERVICE_UNAVAILABLE,
+                problem: ProblemKind::Unavailable,
+                extra_redacted: &[provider.key_id()],
+                extra_no_body_or_log: &[],
+            },
+        )
+        .await;
+        assert_eq!(provider.calls(), expected_calls, "{label}: sign call count");
+    }
+
+    #[tokio::test]
+    async fn signing_failure_hands_over_no_bearer_and_records_no_allowed_swap_when_provider_not_ready(
+    ) {
+        run_provider_signing_failure("provider-not-ready", KeyReadiness::NotReady, 0).await;
+    }
+
+    #[tokio::test]
+    async fn signing_failure_hands_over_no_bearer_and_records_no_allowed_swap_when_provider_fails()
+    {
+        run_provider_signing_failure("provider-fails", KeyReadiness::Ready, 1).await;
+    }
+
+    #[tokio::test]
+    async fn signing_failure_hands_over_no_bearer_and_records_no_allowed_swap_on_invalid_input() {
+        const INVALID_TXN_CALL_ID: &str = "invalid-txn\tcall-canary";
+
+        let (signer, _verifier) = signed_swap_keys();
+        let key_id = signer.key_id().to_owned();
+        let lines = AuditLines::default();
+        let harness = Harness::with_functions_and_signer(&text(), &lines, signer.clone());
+        harness
+            .clock
+            .set_wall_base(wall_time(SYNTHETIC_WALL_SECS, 0));
+
+        let (admitted, cookie) = harness.pass_for("citizen").await;
+        let mut grant = harness.checker.passes().find(&admitted).expect("live pass");
+        let (sign_in_issuer, subject) = harness
+            .store
+            .person(&SessionKey::of_cookie(&cookie))
+            .expect("live session person");
+        let raw_bearer = session_raw_bearer(&harness, &cookie);
+
+        // Verify the fixture against the actual shared CallContextSigner
+        // validation and SwapHandoff::verify before driving the swap.
+        let sign_input = |call_id: &str| CallContextSigningInput {
+            call_id: call_id.to_owned(),
+            audience: PERSON.to_owned(),
+            call: CallContextCall::PersonFunction {
+                person: CallContextPerson {
+                    sign_in_issuer: sign_in_issuer.clone(),
+                    subject: subject.clone(),
+                    sign_in: "citizen".to_owned(),
+                },
+                function: CallContextFunction {
+                    function: "renew".to_owned(),
+                    service: "permits".to_owned(),
+                    declaration_digest: format!("sha256:{DECLARATION}"),
+                },
+                service_role: None,
+                acting_for: None,
+            },
+        };
+        let (iat, exp) = (SYNTHETIC_WALL_SECS, SYNTHETIC_WALL_SECS + 10);
+        assert!(
+            signer
+                .sign_at(&sign_input(&grant.call_id), &raw_bearer, iat, exp)
+                .await
+                .is_ok(),
+            "control signing input with valid call_id must sign"
+        );
+        assert_eq!(
+            signer
+                .sign_at(&sign_input(INVALID_TXN_CALL_ID), &raw_bearer, iat, exp)
+                .await
+                .expect_err("control-char txn call_id must fail shared validation"),
+            CallContextSigningError::InvalidClaims(CallContextValidationError::InvalidClaimValue(
+                "txn"
+            )),
+            "fixture must trigger InvalidClaimValue(txn) inside CallContextSigner"
+        );
+
+        grant.call_id = INVALID_TXN_CALL_ID.to_owned();
+        assert_eq!(
+            SwapHandoff {
+                grant: &grant,
+                audience: PERSON,
+                service_role: None,
+            }
+            .verify(),
+            Ok(CallContextCallerKind::Person),
+            "re-minted invalid-txn grant must pass SwapHandoff::verify and reach signing"
+        );
+
+        harness.checker.passes().discard(&admitted);
+        let pass = harness
+            .checker
+            .passes()
+            .mint(grant)
+            .expect("re-minted pass")
+            .expose()
+            .to_owned();
+
+        assert_signing_failure_swap(
+            &harness,
+            &lines,
+            &pass,
+            &cookie,
+            SigningFailureExpectation {
+                label: "invalid-signing-input",
+                call_id: INVALID_TXN_CALL_ID,
+                status: StatusCode::INTERNAL_SERVER_ERROR,
+                problem: ProblemKind::Internal,
+                extra_redacted: &[&key_id],
+                extra_no_body_or_log: &["invalid-txn", "call-canary"],
+            },
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn signing_failure_hands_over_no_bearer_and_records_no_allowed_swap_when_signer_absent() {
+        let lines = AuditLines::default();
+        let harness = Harness::with_functions_without_signer(&text(), &lines);
+        assert!(
+            harness.checker.call_context_signer().is_none(),
+            "absent-signer fixture must omit call_context_signer"
+        );
+        harness
+            .clock
+            .set_wall_base(wall_time(SYNTHETIC_WALL_SECS, 0));
+        let (pass, cookie) = harness.pass_for("citizen").await;
+        let call_id = harness.checker.passes().find(&pass).expect("live").call_id;
+
+        assert_signing_failure_swap(
+            &harness,
+            &lines,
+            &pass,
+            &cookie,
+            SigningFailureExpectation {
+                label: "absent-signer",
+                call_id: &call_id,
+                status: StatusCode::INTERNAL_SERVER_ERROR,
+                problem: ProblemKind::Internal,
+                extra_redacted: &[],
+                extra_no_body_or_log: &[],
+            },
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn record_swap_refuses_and_journals_when_pass_ends_or_person_missing_at_signing() {
+        let cases = [
+            (
+                "at-deadline-at-signing",
+                true,
+                StatusCode::FORBIDDEN,
+                ProblemKind::CallEnded,
+                "deadline",
+            ),
+            (
+                "missing-person-at-signing",
+                false,
+                StatusCode::UNAUTHORIZED,
+                ProblemKind::Expired,
+                "session-ended",
+            ),
+        ];
+
+        let mut authority_headers = HeaderMap::new();
+        authority_headers.insert(
+            FUNCTION_AUTHORITY_HEADER,
+            HeaderValue::from_static(CALLER_AUTHORITY),
+        );
+
+        for (label, expire_pass, status, problem, expected_ended) in cases {
+            captured_logs();
+            let lines = AuditLines::default();
+            let harness = harness(&lines);
+            harness
+                .clock
+                .set_wall_base(wall_time(SYNTHETIC_WALL_SECS, 0));
+
+            let (pass, cookie) = harness.pass_for("citizen").await;
+            let session_key = SessionKey::of_cookie(&cookie);
+            let grant = harness.checker.passes().find(&pass).expect("live pass");
+            let (_issuer, subject) = harness
+                .store
+                .person(&session_key)
+                .expect("live session person");
+            let token = harness
+                .store
+                .access(&session_key, PERSON)
+                .expect("selected bearer")
+                .token;
+            let raw_bearer = session_raw_bearer(&harness, &cookie);
+            let module = harness
+                .config
+                .modules
+                .iter()
+                .find(|module| module.id.as_str() == "breg")
+                .expect("breg module");
+            let facts = swap_facts(
+                &grant,
+                &Method::GET,
+                Some(module),
+                "/records",
+                &authority_headers,
+            );
+            let handoff = SwapHandoff {
+                grant: &grant,
+                audience: PERSON,
+                service_role: None,
+            };
+
+            // Earlier liveness checks pass before signing begins.
+            assert!(
+                harness.checker.swap_liveness(&grant, &pass).is_ok(),
+                "{label}: expected live pass and session before signing"
+            );
+
+            if expire_pass {
+                harness.clock.advance(Duration::from_secs(10));
+            } else {
+                harness.store.remove(&session_key).expect("signed out");
+            }
+
+            let (answer, counted) = harness
+                .checker
+                .record_swap(
+                    &handoff,
+                    module.product,
+                    &pass,
+                    facts,
+                    Decision::allow(Some(token)),
+                )
+                .await;
+            assert!(
+                matches!(counted, Counted::Refused),
+                "{label}: refusal at signing must count as refused"
+            );
+            harness.checker.passes().count_swap(&pass, "permits", false);
+
+            let response = reply(answer.into_response()).await;
+            assert_refused_signing_reply(
+                &harness,
+                &lines,
+                &response,
+                [&pass, &cookie, &raw_bearer, &subject],
+                RefusalAudit {
+                    outcome: Some("refused"),
+                    ended: expected_ended,
+                    advance_before_reap: !expire_pass,
+                },
+                SigningFailureExpectation {
+                    label,
+                    call_id: &grant.call_id,
+                    status,
+                    problem,
+                    extra_redacted: &[],
+                    extra_no_body_or_log: &[],
+                },
+            )
+            .await;
+        }
+    }
+
+    use registry_platform_oidc::call_context::ActingForContext;
+
+    const COORDINATOR: &str = "https://coordinator.example/api";
+    const SCHEDULING: &str = "https://scheduling.example/api";
+    const ADAPTER: &str = "https://adapter.example/api";
+    const EVIDENCE: &str = "https://evidence.example/api";
+    const MESSAGING: &str = "https://messaging.example/api";
+    const RENDER: &str = "https://render.example/api";
+    const SERVICE_ROLE: &str = "lookup";
+    const SERVICE_CLIENT: &str = "permits-functions-lookup";
+    const SECOND_PARTY: &str = "22222222-2222-4222-8222-222222222222";
+
+    #[derive(Clone, Copy)]
+    struct SwapTarget {
+        target: &'static str,
+        audience: &'static str,
+        product: &'static str,
+    }
+
+    impl SwapTarget {
+        const fn new(target: &'static str, audience: &'static str, product: &'static str) -> Self {
+            Self {
+                target,
+                audience,
+                product,
+            }
+        }
+    }
+
+    const SWAP_BREG: SwapTarget = SwapTarget::new("/pass/products/permits/records", PERSON, "breg");
+    const SWAP_DOCUMENTS: SwapTarget =
+        SwapTarget::new("/pass/products/documents/items", DOCUMENTS, "documents");
+    const SWAP_CASEWORK: SwapTarget =
+        SwapTarget::new("/pass/products/casework/tasks", CASEWORK, "casework");
+    const SWAP_COORDINATOR: SwapTarget = SwapTarget::new(
+        "/pass/products/coordinator/runs",
+        COORDINATOR,
+        "coordinator",
+    );
+    const SWAP_SCHEDULING: SwapTarget =
+        SwapTarget::new("/pass/products/scheduling/slots", SCHEDULING, "scheduling");
+    const SWAP_ADAPTER: SwapTarget =
+        SwapTarget::new("/pass/products/adapter/records", ADAPTER, "adapter");
+    const SWAP_EVIDENCE: SwapTarget =
+        SwapTarget::new("/pass/products/evidence/assertions", EVIDENCE, "evidence");
+    const SWAP_MESSAGING: SwapTarget =
+        SwapTarget::new("/pass/products/messaging/messages", MESSAGING, "messaging");
+    const SWAP_RENDER: SwapTarget =
+        SwapTarget::new("/pass/products/render/documents", RENDER, "render");
+    const CALLER_SWAP_TARGETS: [SwapTarget; 4] =
+        [SWAP_BREG, SWAP_DOCUMENTS, SWAP_COORDINATOR, SWAP_SCHEDULING];
+    const ALL_SERVICE_SWAP_TARGETS: [SwapTarget; 9] = [
+        SWAP_COORDINATOR,
+        SWAP_BREG,
+        SWAP_DOCUMENTS,
+        SWAP_CASEWORK,
+        SWAP_SCHEDULING,
+        SWAP_ADAPTER,
+        SWAP_EVIDENCE,
+        SWAP_MESSAGING,
+        SWAP_RENDER,
+    ];
+    const PARTY_SIGNING_TARGETS: [(&str, SwapTarget); 2] = [
+        (CALLER_AUTHORITY, SWAP_BREG),
+        (SERVICE_AUTHORITY, SWAP_COORDINATOR),
+    ];
+
+    fn assert_all_callable_products_covered(targets: &[SwapTarget]) {
+        use crate::config::ModuleProduct;
+
+        let all = [
+            ModuleProduct::Adapter,
+            ModuleProduct::Breg,
+            ModuleProduct::Casework,
+            ModuleProduct::Coordinator,
+            ModuleProduct::Documents,
+            ModuleProduct::Evidence,
+            ModuleProduct::EvidenceOid4vp,
+            ModuleProduct::Messaging,
+            ModuleProduct::Render,
+            ModuleProduct::Scheduling,
+        ];
+        for kind in all {
+            let expected_callable = match kind {
+                ModuleProduct::Adapter
+                | ModuleProduct::Breg
+                | ModuleProduct::Casework
+                | ModuleProduct::Coordinator
+                | ModuleProduct::Documents
+                | ModuleProduct::Evidence
+                | ModuleProduct::Messaging
+                | ModuleProduct::Render
+                | ModuleProduct::Scheduling => true,
+                ModuleProduct::EvidenceOid4vp => false,
+            };
+            assert_eq!(
+                kind.callable_product_kind().is_some(),
+                expected_callable,
+                "callable_product_kind for {}",
+                kind.as_str()
+            );
+            assert_eq!(
+                targets.iter().any(|target| target.product == kind.as_str()),
+                expected_callable,
+                "asService swap coverage for {}",
+                kind.as_str()
+            );
+        }
+    }
+
+    fn add_acting_for_caller_modules(base: &str) -> String {
+        let with_documents = base.replace(
+            "    prefix: /api/documents/\n    audience: person\n",
+            "    prefix: /api/documents/\n    audience: https://documents.example/api\n    signIns: [citizen]\n",
+        );
+        assert_ne!(with_documents, base, "documents audience must be updated");
+        let with_modules = with_documents.replace(
+            "functions:\n",
+            concat!(
+                "  - id: coordinator\n",
+                "    product: coordinator\n",
+                "    prefix: /api/coordinator/\n",
+                "    audience: https://coordinator.example/api\n",
+                "    signIns: [citizen]\n",
+                "  - id: scheduling\n",
+                "    product: scheduling\n",
+                "    prefix: /api/scheduling/\n",
+                "    audience: https://scheduling.example/api\n",
+                "    signIns: [citizen]\n",
+                "functions:\n",
+            ),
+        );
+        assert_ne!(with_modules, with_documents, "modules must be added");
+        let runtime = with_modules.replace(
+            "asCaller: [{product: permits, module: breg}, {product: documents, module: documents}]",
+            "asCaller: [{product: permits, module: breg}, {product: documents, module: documents}, \
+             {product: coordinator, module: coordinator}, {product: scheduling, module: scheduling}]",
+        );
+        assert_ne!(runtime, with_modules, "asCaller modules must be updated");
+        runtime
+    }
+
+    fn acting_for_swap_runtime() -> String {
+        add_acting_for_caller_modules(&crate::config::functions_tests::with_function())
+    }
+
+    fn acting_for_service_swap_runtime(issuer: &str) -> String {
+        let dev = crate::config::functions_tests::development_service_runtime();
+        let template_issuer =
+            crate::config::tests::load(&crate::config::functions_tests::development_service_keys())
+                .expect("development service fixture")
+                .issuer
+                .id;
+        let without_namespace: String = dev
+            .replace(template_issuer.as_str(), issuer)
+            .replace("      requiredScopes: {permits: [records:lookup]}\n", "")
+            .replace(
+                "audience: https://casework.example/api\n    signIns: []",
+                "audience: https://casework.example/api\n    signIns: [staff]",
+            )
+            .lines()
+            .filter(|line| !line.starts_with("cookieNamespace:"))
+            .flat_map(|line| [line, "\n"])
+            .collect();
+        assert!(
+            !without_namespace.contains(template_issuer.as_str())
+                && without_namespace.contains(issuer)
+                && !without_namespace.contains("requiredScopes:")
+                && !without_namespace.contains("cookieNamespace:")
+                && !without_namespace.contains("signIns: []"),
+            "development service fixture must be adapted for swap tests"
+        );
+        let base = add_acting_for_caller_modules(&without_namespace);
+        let with_modules = base.replace(
+            "functions:\n",
+            concat!(
+                "  - id: adapter\n",
+                "    product: adapter\n",
+                "    prefix: /api/adapter/\n",
+                "    audience: https://adapter.example/api\n",
+                "    signIns: [staff]\n",
+                "  - id: evidence\n",
+                "    product: evidence\n",
+                "    prefix: /api/evidence/\n",
+                "    audience: https://evidence.example/api\n",
+                "    signIns: [ops]\n",
+                "  - id: messaging\n",
+                "    product: messaging\n",
+                "    prefix: /api/messaging/\n",
+                "    audience: https://messaging.example/api\n",
+                "    signIns: [ops]\n",
+                "  - id: render\n",
+                "    product: render\n",
+                "    prefix: /api/render/\n",
+                "    audience: https://render.example/api\n",
+                "    signIns: [ops]\n",
+                "functions:\n",
+            ),
+        );
+        assert_ne!(with_modules, base, "service-only modules must be added");
+        let with_ops = with_modules.replace(
+            "signIns:\n",
+            concat!(
+                "signIns:\n",
+                "  ops:\n",
+                "    clientId: ops-client\n",
+                "    clientSecretRef: secret:file/ops-secret\n",
+                "    scopes: [records:read]\n",
+            ),
+        );
+        assert_ne!(with_ops, with_modules, "ops sign-in must be added");
+        let runtime = with_ops.replace(
+            "        products: [{product: permits, module: breg}, {product: review, module: casework}]\n",
+            concat!(
+                "        products:\n",
+                "          - {product: permits, module: breg}\n",
+                "          - {product: documents, module: documents}\n",
+                "          - {product: casework, module: casework}\n",
+                "          - {product: coordinator, module: coordinator}\n",
+                "          - {product: scheduling, module: scheduling}\n",
+                "          - {product: adapter, module: adapter}\n",
+                "          - {product: evidence, module: evidence}\n",
+                "          - {product: messaging, module: messaging}\n",
+                "          - {product: render, module: render}\n",
+            ),
+        );
+        assert_ne!(runtime, with_ops, "asService products must be updated");
+        runtime
+    }
+
+    struct ServiceTokenServer {
+        issuer: String,
+        secrets_dir: tempfile::TempDir,
+        issued: Arc<std::sync::Mutex<Vec<String>>>,
+        server: tokio::task::AbortHandle,
+    }
+
+    impl Drop for ServiceTokenServer {
+        fn drop(&mut self) {
+            self.server.abort();
+        }
+    }
+
+    impl ServiceTokenServer {
+        async fn start() -> Self {
+            use std::collections::HashMap;
+            use std::net::Ipv4Addr;
+            use std::sync::atomic::{AtomicU64, Ordering};
+
+            use axum::{body::Bytes, routing::post};
+            use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+            use registry_platform_crypto::{generate_private_jwk, GeneratedKeyAlgorithm};
+
+            let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+                .await
+                .expect("loopback token listener");
+            let addr = listener.local_addr().expect("listener addr");
+            let issuer = format!("http://{addr}");
+            let issued: Arc<std::sync::Mutex<Vec<String>>> = Arc::default();
+            let counter = Arc::new(AtomicU64::new(0));
+            let route_issuer = issuer.clone();
+            let route_issued = issued.clone();
+            let app = Router::new().route(
+                "/oauth2/token",
+                post(move |body: Bytes| {
+                    let route_issuer = route_issuer.clone();
+                    let route_issued = route_issued.clone();
+                    let counter = counter.clone();
+                    async move {
+                        let form: HashMap<String, String> =
+                            url::form_urlencoded::parse(&body).into_owned().collect();
+                        assert_eq!(
+                            form.get("grant_type").map(String::as_str),
+                            Some("client_credentials"),
+                            "service token grant_type"
+                        );
+                        let resource = form.get("resource").expect("service resource");
+                        let seq = counter.fetch_add(1, Ordering::SeqCst);
+                        let header = URL_SAFE_NO_PAD
+                            .encode(json!({"alg": "EdDSA", "typ": "at+jwt"}).to_string());
+                        let exp = OffsetDateTime::now_utc().unix_timestamp() + 3600;
+                        let claims = URL_SAFE_NO_PAD.encode(
+                            json!({
+                                "iss": route_issuer,
+                                "aud": resource,
+                                "client_id": SERVICE_CLIENT,
+                                "exp": exp,
+                                "jti": format!("svc-token-{seq}"),
+                            })
+                            .to_string(),
+                        );
+                        let token = format!("{header}.{claims}.synthetic-service-sig");
+                        route_issued.lock().expect("issued").push(token.clone());
+                        axum::Json(json!({
+                            "token_type": "Bearer",
+                            "access_token": token,
+                            "expires_in": 600,
+                        }))
+                    }
+                }),
+            );
+            let server = tokio::spawn(async move {
+                axum::serve(listener, app)
+                    .await
+                    .expect("service token server");
+            })
+            .abort_handle();
+
+            let secrets_dir = tempfile::tempdir().expect("service key directory");
+            let key = generate_private_jwk(GeneratedKeyAlgorithm::Ed25519).expect("service key");
+            crate::issuer::tests::write_fixture_secret(
+                secrets_dir.path(),
+                "lookup-key",
+                &crate::issuer::tests::fixture_key_document(&key).to_string(),
+            );
+            Self {
+                issuer,
+                secrets_dir,
+                issued,
+                server,
+            }
+        }
+
+        fn load_tokens(
+            &self,
+            config: &crate::config::RuntimeConfig,
+        ) -> crate::service_tokens::ServiceTokens {
+            use std::collections::HashMap;
+
+            use registry_platform_config::{SecretProvider, SecretResolver};
+            use registry_platform_httputil::PeerPolicy;
+
+            let resolver = SecretResolver::new([SecretProvider::File], self.secrets_dir.path())
+                .expect("service secret resolver");
+            crate::service_tokens::ServiceTokens::load(
+                config,
+                &resolver,
+                PeerPolicy::RefuseDevelopmentPeer,
+                &HashMap::new(),
+            )
+            .expect("service tokens")
+        }
+
+        fn issued_tokens(&self) -> Vec<String> {
+            self.issued.lock().expect("issued").clone()
+        }
+    }
+
+    fn decode_jwt_payload(label: &str, token: &str) -> Value {
+        use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+
+        let mut parts = token.split('.');
+        let _header = parts
+            .next()
+            .unwrap_or_else(|| panic!("{label}: JWT header"));
+        let payload = parts
+            .next()
+            .unwrap_or_else(|| panic!("{label}: JWT payload"));
+        let bytes = URL_SAFE_NO_PAD
+            .decode(payload)
+            .unwrap_or_else(|_| panic!("{label}: base64url JWT payload"));
+        serde_json::from_slice(&bytes).unwrap_or_else(|_| panic!("{label}: JSON JWT payload"))
+    }
+
+    struct AdmittedPass {
+        pass: String,
+        call_id: String,
+    }
+
+    #[derive(Clone, Copy)]
+    struct SwapJournalExpectation<'a> {
+        call_id: &'a str,
+        authority: &'a str,
+        target: SwapTarget,
+        outcome: &'a str,
+        reason: Option<&'a str>,
+        withheld_for: Option<&'a str>,
+        party: Option<(&'a str, &'a str)>,
+    }
+
+    impl<'a> SwapJournalExpectation<'a> {
+        fn for_refusal(
+            call_id: &'a str,
+            authority: &'a str,
+            target: SwapTarget,
+            refusal: ExpectedRefusal,
+        ) -> Self {
+            Self {
+                call_id,
+                authority,
+                target,
+                outcome: refusal.outcome,
+                reason: Some(refusal.problem.suffix()),
+                withheld_for: None,
+                party: None,
+            }
+        }
+    }
+
+    #[derive(Clone, Copy)]
+    struct ExpectedRefusal {
+        status: StatusCode,
+        problem: ProblemKind,
+        outcome: &'static str,
+    }
+
+    impl ExpectedRefusal {
+        const fn new(status: StatusCode, problem: ProblemKind, outcome: &'static str) -> Self {
+            Self {
+                status,
+                problem,
+                outcome,
+            }
+        }
+
+        const CALL_ENDED: Self =
+            Self::new(StatusCode::FORBIDDEN, ProblemKind::CallEnded, "refused");
+        const EXPIRED: Self = Self::new(StatusCode::UNAUTHORIZED, ProblemKind::Expired, "refused");
+        const UNAVAILABLE: Self = Self::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            ProblemKind::Unavailable,
+            "unavailable",
+        );
+        const INTERNAL: Self = Self::new(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            ProblemKind::Internal,
+            "refused",
+        );
+        const ACTING_FOR_UNSUPPORTED: Self = Self::new(
+            StatusCode::FORBIDDEN,
+            ProblemKind::ActingForUnsupported,
+            "refused",
+        );
+    }
+
+    #[derive(Clone, Copy)]
+    enum WithholdTrigger {
+        ReleasePass,
+        EndSession,
+    }
+
+    impl WithholdTrigger {
+        const fn refusal(self) -> ExpectedRefusal {
+            match self {
+                Self::ReleasePass => ExpectedRefusal::CALL_ENDED,
+                Self::EndSession => ExpectedRefusal::EXPIRED,
+            }
+        }
+    }
+
+    struct WithheldSwapCase<'a> {
+        label: &'a str,
+        admitted: &'a AdmittedPass,
+        authority: &'a str,
+        target: SwapTarget,
+        trigger: WithholdTrigger,
+        party: Option<(&'a str, &'a str)>,
+    }
+
+    struct ActingForSwapFixture {
+        harness: Harness,
+        verifier: CallContextVerifier,
+        lines: AuditLines,
+        cookie: String,
+        subject: String,
+        person_bearers: Vec<String>,
+        service_server: Option<ServiceTokenServer>,
+    }
+
+    impl ActingForSwapFixture {
+        fn new() -> Self {
+            let config = crate::config::tests::load(&acting_for_swap_runtime())
+                .expect("acting-for swap config");
+            let (signer, verifier) = signed_swap_keys_for(&config.origin());
+            let lines = AuditLines::default();
+            let harness = Harness::with_keyed_functions_config(
+                config,
+                &lines,
+                ADMISSION_AUDIT_KEY,
+                Some(signer),
+                None,
+            );
+            Self::finish(harness, verifier, lines, None, &CALLER_SWAP_TARGETS)
+        }
+
+        async fn with_service_tokens() -> Self {
+            Self::with_service_signer(|origin| {
+                let (signer, verifier) = signed_swap_keys_for(origin);
+                (Some(signer), verifier)
+            })
+            .await
+        }
+
+        async fn with_service_signer(
+            build_signer: impl FnOnce(&str) -> (Option<CallContextSigner>, CallContextVerifier),
+        ) -> Self {
+            let server = ServiceTokenServer::start().await;
+            let runtime = acting_for_service_swap_runtime(&server.issuer);
+            let config = crate::config::tests::load(&runtime).expect("service swap config");
+            let tokens = server.load_tokens(&config);
+            let origin = config.origin();
+            let (signer, verifier) = build_signer(&origin);
+            let lines = AuditLines::default();
+            let harness = Harness::with_keyed_functions_config(
+                config,
+                &lines,
+                ADMISSION_AUDIT_KEY,
+                signer,
+                Some(tokens),
+            );
+            Self::finish(
+                harness,
+                verifier,
+                lines,
+                Some(server),
+                &ALL_SERVICE_SWAP_TARGETS,
+            )
+        }
+
+        fn finish(
+            harness: Harness,
+            verifier: CallContextVerifier,
+            lines: AuditLines,
+            service_server: Option<ServiceTokenServer>,
+            targets: &[SwapTarget],
+        ) -> Self {
+            harness
+                .clock
+                .set_wall_base(wall_time(SYNTHETIC_WALL_SECS, 0));
+            let cookie = harness.sign_in("citizen");
+            let key = SessionKey::of_cookie(&cookie);
+            let (_issuer, subject) = harness.store.person(&key).expect("live person");
+            let person_bearers = targets
+                .iter()
+                .filter_map(|target| harness.store.access(&key, target.audience))
+                .map(|access| {
+                    raw_bearer_of("fixture", &access.token.authorization_header_value()).to_owned()
+                })
+                .collect();
+            Self {
+                harness,
+                verifier,
+                lines,
+                cookie,
+                subject,
+                person_bearers,
+                service_server,
+            }
+        }
+
+        fn key(&self) -> SessionKey {
+            SessionKey::of_cookie(&self.cookie)
+        }
+
+        fn set_party(&self, choice: &ActingForContext) -> String {
+            assert!(self
+                .harness
+                .store
+                .set_acting_for(&self.key(), Some(choice.clone())));
+            expected_admission_party_reference(ADMISSION_AUDIT_KEY, choice)
+        }
+
+        fn clear_party(&self) {
+            assert!(self.harness.store.clear_acting_for(&self.key()).is_some());
+        }
+
+        async fn admit(&self, label: &str, expected_party: Option<(&str, &str)>) -> AdmittedPass {
+            let admitted = self.harness.function(&self.cookie, "POST").await;
+            assert_eq!(admitted.status, StatusCode::OK, "{label}: admit status");
+            let pass = admitted
+                .header(crate::wire::CALL_PASS_HEADER)
+                .expect("call pass")
+                .to_owned();
+            let call_id = admitted
+                .header(crate::wire::CALL_ID_HEADER)
+                .expect("call id")
+                .to_owned();
+            assert_call_journal_party(
+                label,
+                &self.lines,
+                "function-admit",
+                &call_id,
+                "ok",
+                None,
+                expected_party,
+            );
+            AdmittedPass { pass, call_id }
+        }
+
+        async fn swap_reply(&self, pass: &str, authority: &str, target: SwapTarget) -> Reply {
+            self.harness
+                .swap_with_authority(pass, target.target, authority)
+                .await
+        }
+
+        async fn wait_service_tokens(&self, expected: usize) {
+            tokio::time::timeout(Duration::from_secs(2), async {
+                loop {
+                    if self.lines.responses("service-token").len() >= expected {
+                        break;
+                    }
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .expect("service-token journal writes settled");
+            let entries: Vec<Value> = self
+                .lines
+                .text()
+                .lines()
+                .map(|line| serde_json::from_str::<Value>(line).expect("json line"))
+                .filter(|entry| entry["record"]["action"] == "service-token")
+                .collect();
+            assert_eq!(
+                entries.len(),
+                expected * 2,
+                "expected {expected} service-token request+response pairs"
+            );
+            for entry in &entries {
+                assert!(
+                    entry["record"].get("actingForRegister").is_none()
+                        && entry["record"].get("actingForReference").is_none(),
+                    "service-token must carry no party members"
+                );
+            }
+        }
+
+        async fn warm_service_token(&self, unchosen: &AdmittedPass, target: SwapTarget) {
+            let before_tokens = self.lines.responses("service-token").len();
+            let reply = self
+                .harness
+                .service_swap(&unchosen.pass, target.target)
+                .await;
+            assert_eq!(reply.status, StatusCode::OK, "warm {}", target.product);
+            self.wait_service_tokens(before_tokens + 1).await;
+        }
+
+        async fn reap_passes(&self) {
+            self.harness.clock.advance(Duration::from_secs(10));
+            self.harness.store.reap();
+            self.harness.ends_settled().await;
+        }
+
+        fn assert_end(&self, label: &str, admitted: &AdmittedPass) -> Value {
+            assert_call_journal_party(
+                label,
+                &self.lines,
+                "function-end",
+                &admitted.call_id,
+                "ok",
+                None,
+                None,
+            )
+        }
+
+        fn assert_no_leaks(
+            &self,
+            label: &str,
+            sinks: &[(&str, &str)],
+            passes: &[&AdmittedPass],
+            redacted: &[&str],
+        ) {
+            let service_bearers = self
+                .service_server
+                .as_ref()
+                .map_or_else(Vec::new, ServiceTokenServer::issued_tokens);
+            let mut secrets: Vec<&str> = vec![self.cookie.as_str(), self.subject.as_str()];
+            secrets.extend(redacted.iter().copied());
+            for admitted in passes {
+                secrets.push(admitted.pass.as_str());
+                secrets.push(&admitted.pass[admitted.pass.len() - 43..]);
+            }
+            secrets.extend(self.person_bearers.iter().map(String::as_str));
+            secrets.extend(service_bearers.iter().map(String::as_str));
+            for (sink, text) in sinks {
+                for secret in &secrets {
+                    assert!(!secret.is_empty(), "{label}: empty secret canary");
+                    assert!(!text.contains(secret), "{label}: {sink} leaked raw value");
+                }
+            }
+        }
+
+        fn assert_swap_entries_after(
+            &self,
+            label: &str,
+            before: usize,
+            expected_count: usize,
+        ) -> Vec<Value> {
+            let mut swaps = Vec::new();
+            for line in self.lines.text().lines().skip(before) {
+                let entry: Value = serde_json::from_str(line).expect("json line");
+                if entry["record"]["action"] == "function-swap" {
+                    swaps.push(entry);
+                } else {
+                    assert_eq!(
+                        entry["record"]["action"], "service-token",
+                        "{label}: unexpected interleaved audit action"
+                    );
+                    assert!(
+                        entry["record"].get("actingForRegister").is_none()
+                            && entry["record"].get("actingForReference").is_none(),
+                        "{label}: service-token must carry no party members"
+                    );
+                }
+            }
+            assert_eq!(
+                swaps.len(),
+                expected_count,
+                "{label}: expected {expected_count} function-swap entries, got {}",
+                swaps.len()
+            );
+            swaps
+        }
+
+        fn assert_swap_pair_records(
+            label: &str,
+            request: &Value,
+            response: &Value,
+            expected: SwapJournalExpectation<'_>,
+        ) -> String {
+            assert_eq!(
+                (&request["phase"], &response["phase"]),
+                (&json!("request"), &json!("response")),
+                "{label}: phases"
+            );
+            let correlation = request["correlation"]
+                .as_str()
+                .unwrap_or_else(|| panic!("{label}: correlation must be string"))
+                .to_owned();
+            assert_eq!(
+                response["correlation"].as_str(),
+                Some(correlation.as_str()),
+                "{label}: matching correlation"
+            );
+            assert_eq!(
+                (
+                    response["record"]["outcome"].as_str(),
+                    response["record"].get("reason").and_then(Value::as_str),
+                ),
+                (Some(expected.outcome), expected.reason),
+                "{label}: outcome/reason"
+            );
+            let want_service_role =
+                (expected.authority == SERVICE_AUTHORITY).then_some(SERVICE_ROLE);
+            let (want_reg, want_ref) = expected.party.map_or((None, None), |(reg, r)| {
+                (Some(Value::from(reg)), Some(Value::from(r)))
+            });
+            for entry in [request, response] {
+                let record = &entry["record"];
+                assert_eq!(
+                    (
+                        &record["action"],
+                        &record["callId"],
+                        &record["authority"],
+                        record.get("serviceRole").and_then(Value::as_str),
+                        &record["module"],
+                        &record["product"],
+                    ),
+                    (
+                        &json!("function-swap"),
+                        &json!(expected.call_id),
+                        &json!(expected.authority),
+                        want_service_role,
+                        &json!(expected.target.product),
+                        &json!(expected.target.product),
+                    ),
+                    "{label}: swap record identity"
+                );
+                assert_eq!(
+                    record.get("credentialWithheldFor").and_then(Value::as_str),
+                    expected.withheld_for,
+                    "{label}: credentialWithheldFor"
+                );
+                assert_eq!(
+                    (
+                        record.get("actingForRegister"),
+                        record.get("actingForReference"),
+                    ),
+                    (want_reg.as_ref(), want_ref.as_ref()),
+                    "{label}: party members"
+                );
+            }
+            correlation
+        }
+
+        fn assert_latest_swap_pair(
+            &self,
+            label: &str,
+            before: usize,
+            expected: SwapJournalExpectation<'_>,
+        ) {
+            let entries = self.assert_swap_entries_after(label, before, 2);
+            let [request, response] = entries.as_slice() else {
+                unreachable!();
+            };
+            Self::assert_swap_pair_records(label, request, response, expected);
+        }
+
+        fn assert_swap_refusal_reply(label: &str, reply: &Reply, refusal: ExpectedRefusal) {
+            assert_eq!(reply.status, refusal.status, "{label}: refusal status");
+            for (name, value) in [
+                ("content-type", "application/problem+json"),
+                ("cache-control", "no-store"),
+                (ANSWER_MARKER_HEADER, ANSWER_MARKER_VALUE),
+            ] {
+                assert_eq!(reply.header(name), Some(value), "{label}: {name}");
+            }
+            for name in [
+                header::LOCATION.as_str(),
+                header::AUTHORIZATION.as_str(),
+                TXN_TOKEN_HEADER,
+                ACTING_FOR_HEADER,
+                ACTING_FOR_ACTOR_HEADER,
+                TRACEPARENT_HEADER,
+                "x-envoy-auth-headers-to-remove",
+            ] {
+                assert_eq!(
+                    reply.headers.get_all(name).iter().count(),
+                    0,
+                    "{label}: refusal must omit {name}"
+                );
+            }
+            let body: Value = serde_json::from_slice(&reply.body)
+                .unwrap_or_else(|_| panic!("{label}: problem body must be JSON"));
+            assert_eq!(
+                (&body["code"], &body["type"], &body["status"]),
+                (
+                    &json!(refusal.problem.code()),
+                    &json!(refusal.problem.type_uri()),
+                    &json!(refusal.status.as_u16()),
+                ),
+                "{label}: problem body"
+            );
+            assert!(
+                body["title"].as_str().is_some_and(|t| !t.is_empty()),
+                "{label}: title"
+            );
+        }
+
+        async fn assert_allowed_swap_with_authority(
+            &self,
+            label: &str,
+            admitted: &AdmittedPass,
+            authority: &str,
+            target: SwapTarget,
+            expected: Option<(&ActingForContext, &str)>,
+        ) {
+            let before = self.lines.text().lines().count();
+            let reply = self.swap_reply(&admitted.pass, authority, target).await;
+            assert_eq!(reply.status, StatusCode::OK, "{label}: swap status");
+            assert_eq!(
+                reply.headers.get_all(header::AUTHORIZATION).iter().count(),
+                1,
+                "{label}: authorization count"
+            );
+            let actual_auth = reply.authorization().expect("authorization");
+            let raw_bearer = raw_bearer_of(label, &actual_auth).to_owned();
+            if authority == CALLER_AUTHORITY {
+                let expected_auth = self.harness.bearer(&self.cookie, target.audience);
+                assert!(actual_auth == expected_auth, "{label}: person bearer");
+            } else {
+                let claims = decode_jwt_payload(label, &raw_bearer);
+                assert_eq!(
+                    claims["aud"].as_str(),
+                    Some(target.audience),
+                    "{label}: service token aud"
+                );
+                assert_eq!(
+                    claims["client_id"].as_str(),
+                    Some(SERVICE_CLIENT),
+                    "{label}: service token client_id"
+                );
+                if let Some(person_access) = self.harness.store.access(&self.key(), target.audience)
+                {
+                    assert!(
+                        actual_auth != person_access.token.authorization_header_value(),
+                        "{label}: service swap must not return person bearer"
+                    );
+                }
+            }
+
+            if authority == CALLER_AUTHORITY {
+                if let Some((choice, _)) = expected {
+                    assert_signed_party_allow_context_headers(
+                        label,
+                        &reply.headers,
+                        &choice.party,
+                        ORDINARY_SWAP_UNRELATED_REMOVES,
+                    );
+                } else {
+                    assert_signed_allow_context_headers(
+                        label,
+                        &reply.headers,
+                        ORDINARY_SWAP_UNRELATED_REMOVES,
+                    );
+                }
+            } else {
+                assert_signed_allow_context_headers(
+                    label,
+                    &reply.headers,
+                    ORDINARY_SWAP_UNRELATED_REMOVES,
+                );
+                assert_unseen_caller_context_headers_overwritten_or_removed(
+                    label,
+                    &reply.headers,
+                    &[TXN_TOKEN_HEADER],
+                    ORDINARY_SWAP_UNRELATED_REMOVES,
+                );
+            }
+
+            let txn_token = reply.header(TXN_TOKEN_HEADER).expect("txn-token");
+            let verified = self
+                .verifier
+                .verify_token_at(txn_token, target.audience, &raw_bearer, SYNTHETIC_WALL_SECS)
+                .unwrap_or_else(|err| panic!("{label}: verify failed ({})", err.reason()));
+            assert_eq!(
+                self.verifier.verify_token_at(
+                    txn_token,
+                    target.audience,
+                    "other-bearer",
+                    SYNTHETIC_WALL_SECS,
+                ),
+                Err(CallContextVerificationError::AccessTokenHashMismatch),
+                "{label}: ath binding"
+            );
+            assert_eq!(verified.call_id, admitted.call_id, "{label}: txn");
+            assert_eq!(verified.audience, target.audience, "{label}: audience");
+            assert_eq!(
+                verified.caller_kind(),
+                CallContextCallerKind::Person,
+                "{label}: callerKind"
+            );
+            assert_eq!(verified.via(), CallVia::Page, "{label}: via");
+            assert_eq!(
+                verified.service_role.as_deref(),
+                (authority == SERVICE_AUTHORITY).then_some(SERVICE_ROLE),
+                "{label}: serviceRole"
+            );
+
+            let expected_choice = expected.map(|(choice, _)| choice);
+            assert!(
+                verified.acting_for.as_ref() == expected_choice,
+                "{label}: tctx.actingFor mismatch"
+            );
+            if authority == CALLER_AUTHORITY {
+                assert!(
+                    verified.match_acting_for_header(&reply.headers, PERSON) == Ok(expected_choice),
+                    "{label}: Registry-Acting-For parity failed"
+                );
+                if expected.is_some() && target.audience != PERSON {
+                    assert!(
+                        verified.match_acting_for_header(&reply.headers, target.audience)
+                            == Err(CallContextVerificationError::ActingForRegisterMismatch),
+                        "{label}: register must stay BReg audience"
+                    );
+                }
+            }
+
+            self.assert_latest_swap_pair(
+                label,
+                before,
+                SwapJournalExpectation {
+                    call_id: &admitted.call_id,
+                    authority,
+                    target,
+                    outcome: "ok",
+                    reason: None,
+                    withheld_for: None,
+                    party: expected
+                        .map(|(choice, reference)| (choice.register.as_str(), reference)),
+                },
+            );
+        }
+
+        async fn assert_allowed_swap(
+            &self,
+            label: &str,
+            admitted: &AdmittedPass,
+            target: SwapTarget,
+            expected: Option<(&ActingForContext, &str)>,
+        ) {
+            self.assert_allowed_swap_with_authority(
+                label,
+                admitted,
+                CALLER_AUTHORITY,
+                target,
+                expected,
+            )
+            .await;
+        }
+
+        async fn assert_allowed_service_swap(
+            &self,
+            label: &str,
+            admitted: &AdmittedPass,
+            target: SwapTarget,
+            expected: Option<(&ActingForContext, &str)>,
+        ) {
+            self.assert_allowed_swap_with_authority(
+                label,
+                admitted,
+                SERVICE_AUTHORITY,
+                target,
+                expected,
+            )
+            .await;
+        }
+
+        async fn assert_unsupported_swap_refused(
+            &self,
+            label: &str,
+            admitted: &AdmittedPass,
+            target: SwapTarget,
+            redacted: &[&str],
+        ) {
+            captured_logs();
+            let before = self.lines.text().lines().count();
+            let reply = self.harness.swap(&admitted.pass, target.target).await;
+            let refusal = ExpectedRefusal::ACTING_FOR_UNSUPPORTED;
+            Self::assert_swap_refusal_reply(label, &reply, refusal);
+
+            let body_text = std::str::from_utf8(&reply.body)
+                .unwrap_or_else(|_| panic!("{label}: problem body must be UTF-8"));
+            let logs = captured_logs();
+            self.assert_no_leaks(
+                label,
+                &[("body", body_text), ("logs", &logs)],
+                &[admitted],
+                redacted,
+            );
+            self.assert_latest_swap_pair(
+                label,
+                before,
+                SwapJournalExpectation::for_refusal(
+                    &admitted.call_id,
+                    CALLER_AUTHORITY,
+                    target,
+                    refusal,
+                ),
+            );
+        }
+
+        async fn assert_withheld_swap(&self, case: WithheldSwapCase<'_>, redacted: &[&str]) {
+            captured_logs();
+            let before = self.lines.text().lines().count();
+            match case.trigger {
+                WithholdTrigger::ReleasePass => {
+                    let passes = self.harness.checker.passes().clone();
+                    let release_pass = case.admitted.pass.clone();
+                    self.lines
+                        .on_next_write(move || assert!(passes.release(&release_pass)));
+                }
+                WithholdTrigger::EndSession => {
+                    let store = self.harness.store.clone();
+                    let key = self.key();
+                    self.lines
+                        .on_next_write(move || assert!(store.remove(&key).is_some()));
+                }
+            }
+            let refusal = case.trigger.refusal();
+            let reply = self
+                .swap_reply(&case.admitted.pass, case.authority, case.target)
+                .await;
+            Self::assert_swap_refusal_reply(case.label, &reply, refusal);
+
+            let entries = self.assert_swap_entries_after(case.label, before, 4);
+            let [ok_req, ok_resp, withheld_req, withheld_resp] = entries.as_slice() else {
+                unreachable!();
+            };
+            let ok_expected = SwapJournalExpectation {
+                call_id: &case.admitted.call_id,
+                authority: case.authority,
+                target: case.target,
+                outcome: "ok",
+                reason: None,
+                withheld_for: None,
+                party: case.party,
+            };
+            let auth_corr = Self::assert_swap_pair_records(
+                &format!("{} ok", case.label),
+                ok_req,
+                ok_resp,
+                ok_expected,
+            );
+            let withheld_corr = Self::assert_swap_pair_records(
+                &format!("{} withheld", case.label),
+                withheld_req,
+                withheld_resp,
+                SwapJournalExpectation {
+                    outcome: refusal.outcome,
+                    reason: Some(refusal.problem.suffix()),
+                    withheld_for: Some(&auth_corr),
+                    ..ok_expected
+                },
+            );
+            assert_ne!(
+                auth_corr, withheld_corr,
+                "{}: withheld record must have distinct correlation",
+                case.label
+            );
+
+            let body_text = std::str::from_utf8(&reply.body)
+                .unwrap_or_else(|_| panic!("{}: problem body must be UTF-8", case.label));
+            let logs = captured_logs();
+            self.assert_no_leaks(
+                case.label,
+                &[("body", body_text), ("logs", &logs)],
+                &[case.admitted],
+                redacted,
+            );
+        }
+
+        async fn assert_signing_refusal_swap(
+            &self,
+            label: &str,
+            admitted: &AdmittedPass,
+            (authority, target): (&str, SwapTarget),
+            refusal: ExpectedRefusal,
+            redacted: &[&str],
+        ) {
+            captured_logs();
+            let before = self.lines.text().lines().count();
+            let reply = self.swap_reply(&admitted.pass, authority, target).await;
+            Self::assert_swap_refusal_reply(label, &reply, refusal);
+
+            let entries = self.assert_swap_entries_after(label, before, 2);
+            assert!(
+                entries
+                    .iter()
+                    .all(|entry| entry["record"]["outcome"] != "ok"),
+                "{label}: signing refusal must record no allowed swap"
+            );
+            let [request, response] = entries.as_slice() else {
+                unreachable!();
+            };
+            Self::assert_swap_pair_records(
+                label,
+                request,
+                response,
+                SwapJournalExpectation::for_refusal(&admitted.call_id, authority, target, refusal),
+            );
+
+            let body_text = std::str::from_utf8(&reply.body)
+                .unwrap_or_else(|_| panic!("{label}: problem body must be UTF-8"));
+            let logs = captured_logs();
+            self.assert_no_leaks(
+                label,
+                &[("body", body_text), ("logs", &logs)],
+                &[admitted],
+                redacted,
+            );
+        }
+
+        fn assert_end_refused_swaps(end: &Value, refused_modules: &[&str]) {
+            let swaps = end["swaps"].as_object().expect("swaps object");
+            for (module, counts) in swaps {
+                let expected = if refused_modules.contains(&module.as_str()) {
+                    json!({"ok": 0, "refused": 1})
+                } else {
+                    json!({"ok": 0, "refused": 0})
+                };
+                assert_eq!(counts, &expected, "end swaps for {module}");
+            }
+            for module in refused_modules {
+                assert!(
+                    swaps.contains_key(*module),
+                    "missing end swaps for {module}"
+                );
+            }
+        }
+
+        fn assert_journal_redacted(&self, passes: &[&AdmittedPass], redacted: &[&str]) {
+            let raw = self.lines.text();
+            let mut all = vec![SIGNING_PROVIDER_ERROR_CANARY];
+            all.extend_from_slice(redacted);
+            self.assert_no_leaks("journal", &[("journal", &raw)], passes, &all);
+        }
+    }
+
+    #[tokio::test]
+    async fn pass_admitted_before_a_clear_still_carries_the_party() {
+        let fx = ActingForSwapFixture::new();
+        let first = direct_party_choice();
+        let second = ActingForContext {
+            register: PERSON.to_owned(),
+            party: SECOND_PARTY.to_owned(),
+        };
+
+        // 1. Admit passes across party set, replacement, and clear.
+        let first_ref = fx.set_party(&first);
+        let first_pass = fx.admit("admit-first", Some((PERSON, &first_ref))).await;
+        let second_ref = fx.set_party(&second);
+        assert_ne!(first_ref, second_ref, "distinct parties need distinct refs");
+        let second_pass = fx.admit("admit-second", Some((PERSON, &second_ref))).await;
+        fx.clear_party();
+        let cleared_pass = fx.admit("admit-cleared", None).await;
+
+        // 2. After clear, earlier passes keep their snapshotted parties.
+        for (name, admitted, choice, reference) in [
+            ("first", &first_pass, &first, first_ref.as_str()),
+            ("second", &second_pass, &second, second_ref.as_str()),
+        ] {
+            for target in [SWAP_BREG, SWAP_DOCUMENTS] {
+                fx.assert_allowed_swap(
+                    &format!("{name}-after-clear-{}", target.product),
+                    admitted,
+                    target,
+                    Some((choice, reference)),
+                )
+                .await;
+            }
+        }
+
+        // 3. Re-setting the first party leaves the cleared pass unchosen and
+        // the second pass pinned to the second party.
+        let _ = fx.set_party(&first);
+        for target in [SWAP_BREG, SWAP_DOCUMENTS] {
+            fx.assert_allowed_swap(
+                &format!("cleared-after-reset-{}", target.product),
+                &cleared_pass,
+                target,
+                None,
+            )
+            .await;
+        }
+        fx.assert_allowed_swap(
+            "second-after-reset-breg",
+            &second_pass,
+            SWAP_BREG,
+            Some((&second, second_ref.as_str())),
+        )
+        .await;
+
+        fx.reap_passes().await;
+        for (label, admitted) in [
+            ("first-end", &first_pass),
+            ("second-end", &second_pass),
+            ("cleared-end", &cleared_pass),
+        ] {
+            fx.assert_end(label, admitted);
+        }
+        fx.assert_journal_redacted(
+            &[&first_pass, &second_pass, &cleared_pass],
+            &[DIRECT_PARTY, SECOND_PARTY],
+        );
+    }
+
+    #[tokio::test]
+    async fn function_swap_names_the_party_only_when_signed_into_the_context() {
+        let fx = ActingForSwapFixture::new();
+        let choice = direct_party_choice();
+        let expected_ref = fx.set_party(&choice);
+        let party_pass = fx.admit("party-admit", Some((PERSON, &expected_ref))).await;
+
+        // Allowed asCaller swaps to breg/documents carry and journal the party;
+        // unsupported destinations (including Coordinator) refuse without it.
+        for target in [SWAP_BREG, SWAP_DOCUMENTS] {
+            fx.assert_allowed_swap(
+                &format!("as-caller-{}", target.product),
+                &party_pass,
+                target,
+                Some((&choice, &expected_ref)),
+            )
+            .await;
+        }
+        for target in [SWAP_COORDINATOR, SWAP_SCHEDULING] {
+            fx.assert_unsupported_swap_refused(
+                &format!("as-caller-{}", target.product),
+                &party_pass,
+                target,
+                &[DIRECT_PARTY],
+            )
+            .await;
+        }
+
+        // Control pass without a party reaches every declared module cleanly.
+        fx.clear_party();
+        let unchosen_pass = fx.admit("unchosen-admit", None).await;
+        for target in CALLER_SWAP_TARGETS {
+            fx.assert_allowed_swap(
+                &format!("unchosen-{}", target.product),
+                &unchosen_pass,
+                target,
+                None,
+            )
+            .await;
+        }
+
+        fx.reap_passes().await;
+        assert_eq!(
+            fx.assert_end("party-end", &party_pass)["swaps"],
+            json!({
+                "breg": {"ok": 1, "refused": 0},
+                "documents": {"ok": 1, "refused": 0},
+                "coordinator": {"ok": 0, "refused": 1},
+                "scheduling": {"ok": 0, "refused": 1},
+            })
+        );
+        assert_eq!(
+            fx.assert_end("unchosen-end", &unchosen_pass)["swaps"],
+            json!({
+                "breg": {"ok": 1, "refused": 0},
+                "documents": {"ok": 1, "refused": 0},
+                "coordinator": {"ok": 1, "refused": 0},
+                "scheduling": {"ok": 1, "refused": 0},
+            })
+        );
+        fx.assert_journal_redacted(&[&party_pass, &unchosen_pass], &[DIRECT_PARTY]);
+    }
+
+    #[tokio::test]
+    async fn chosen_party_as_caller_swap_to_unsupported_module_is_refused_before_forwarding() {
+        let fx = ActingForSwapFixture::new();
+
+        // 1. Control without a party allows Coordinator and Scheduling.
+        let unchosen_pass = fx.admit("unchosen-admit", None).await;
+        for target in [SWAP_COORDINATOR, SWAP_SCHEDULING] {
+            fx.assert_allowed_swap(
+                &format!("control-{}", target.product),
+                &unchosen_pass,
+                target,
+                None,
+            )
+            .await;
+        }
+
+        // 2. Pass admitted with a party still refuses Coordinator and Scheduling
+        // even after the session clears its choice, writing one refused swap
+        // with acting-for.unsupported and no party members.
+        let choice = direct_party_choice();
+        let expected_ref = fx.set_party(&choice);
+        let party_pass = fx.admit("party-admit", Some((PERSON, &expected_ref))).await;
+        fx.clear_party();
+
+        for target in [SWAP_COORDINATOR, SWAP_SCHEDULING] {
+            fx.assert_unsupported_swap_refused(
+                &format!("refused-{}", target.product),
+                &party_pass,
+                target,
+                &[DIRECT_PARTY],
+            )
+            .await;
+        }
+
+        fx.reap_passes().await;
+        assert_eq!(
+            fx.assert_end("refused-party-end", &party_pass)["swaps"],
+            json!({
+                "breg": {"ok": 0, "refused": 0},
+                "documents": {"ok": 0, "refused": 0},
+                "coordinator": {"ok": 0, "refused": 1},
+                "scheduling": {"ok": 0, "refused": 1},
+            })
+        );
+        fx.assert_journal_redacted(&[&unchosen_pass, &party_pass], &[DIRECT_PARTY]);
+    }
+
+    #[tokio::test]
+    async fn service_swap_never_carries_party_except_to_coordinator() {
+        assert_all_callable_products_covered(&ALL_SERVICE_SWAP_TARGETS);
+        let fx = ActingForSwapFixture::with_service_tokens().await;
+
+        // 1. No-choice control pass: every supported asService product
+        // (including Coordinator) forwards without a party in context, headers,
+        // or journal.
+        let unchosen_pass = fx.admit("unchosen-admit", None).await;
+        for target in ALL_SERVICE_SWAP_TARGETS {
+            fx.assert_allowed_service_swap(
+                &format!("unchosen-as-service-{}", target.product),
+                &unchosen_pass,
+                target,
+                None,
+            )
+            .await;
+        }
+        fx.wait_service_tokens(ALL_SERVICE_SWAP_TARGETS.len()).await;
+
+        // 2. Party-holding pass: every non-Coordinator asService product
+        // (including breg and documents) forwards without a party in context,
+        // headers, or journal.
+        let choice = direct_party_choice();
+        let expected_ref = fx.set_party(&choice);
+        let party_pass = fx.admit("party-admit", Some((PERSON, &expected_ref))).await;
+        for target in &ALL_SERVICE_SWAP_TARGETS[1..] {
+            fx.assert_allowed_service_swap(
+                &format!("party-as-service-{}", target.product),
+                &party_pass,
+                *target,
+                None,
+            )
+            .await;
+        }
+
+        // 3. Coordinator receives tctx.actingFor only, no party/actor header,
+        // and both keyed journal halves name the party (before and after clear).
+        fx.assert_allowed_service_swap(
+            "party-as-service-coordinator",
+            &party_pass,
+            SWAP_COORDINATOR,
+            Some((&choice, expected_ref.as_str())),
+        )
+        .await;
+        fx.clear_party();
+        fx.assert_allowed_service_swap(
+            "party-after-clear-coordinator",
+            &party_pass,
+            SWAP_COORDINATOR,
+            Some((&choice, expected_ref.as_str())),
+        )
+        .await;
+        fx.assert_allowed_service_swap("party-after-clear-breg", &party_pass, SWAP_BREG, None)
+            .await;
+
+        fx.reap_passes().await;
+        assert_eq!(
+            fx.assert_end("party-end", &party_pass)["swaps"],
+            json!({
+                "adapter": {"ok": 1, "refused": 0},
+                "breg": {"ok": 2, "refused": 0},
+                "casework": {"ok": 1, "refused": 0},
+                "coordinator": {"ok": 2, "refused": 0},
+                "documents": {"ok": 1, "refused": 0},
+                "evidence": {"ok": 1, "refused": 0},
+                "messaging": {"ok": 1, "refused": 0},
+                "render": {"ok": 1, "refused": 0},
+                "scheduling": {"ok": 1, "refused": 0},
+            })
+        );
+        assert_eq!(
+            fx.assert_end("unchosen-end", &unchosen_pass)["swaps"],
+            json!({
+                "adapter": {"ok": 1, "refused": 0},
+                "breg": {"ok": 1, "refused": 0},
+                "casework": {"ok": 1, "refused": 0},
+                "coordinator": {"ok": 1, "refused": 0},
+                "documents": {"ok": 1, "refused": 0},
+                "evidence": {"ok": 1, "refused": 0},
+                "messaging": {"ok": 1, "refused": 0},
+                "render": {"ok": 1, "refused": 0},
+                "scheduling": {"ok": 1, "refused": 0},
+            })
+        );
+        fx.assert_journal_redacted(&[&party_pass, &unchosen_pass], &[DIRECT_PARTY]);
+    }
+
+    #[tokio::test]
+    async fn withheld_party_swap_journals_same_keyed_pair_on_ok_and_withheld() {
+        let fx = ActingForSwapFixture::with_service_tokens().await;
+        let choice = direct_party_choice();
+
+        // Warm service token cache so on_next_write hooks deterministically fire
+        // on the function-swap allowed audit write rather than service-token.
+        let control_pass = fx.admit("control-admit", None).await;
+        fx.warm_service_token(&control_pass, SWAP_COORDINATOR).await;
+        fx.warm_service_token(&control_pass, SWAP_BREG).await;
+
+        let expected_ref = fx.set_party(&choice);
+        let service_breg_pass = fx
+            .admit("service-breg-admit", Some((PERSON, &expected_ref)))
+            .await;
+        let caller_breg_pass = fx
+            .admit("caller-breg-admit", Some((PERSON, &expected_ref)))
+            .await;
+        let service_coord_pass = fx
+            .admit("service-coord-admit", Some((PERSON, &expected_ref)))
+            .await;
+        let session_end_pass = fx
+            .admit("session-end-admit", Some((PERSON, &expected_ref)))
+            .await;
+
+        let party = Some((PERSON, expected_ref.as_str()));
+        // Controls without a signed party omit party members on both ok and
+        // linked credentialWithheldFor pairs; signed party swaps carry them.
+        for (label, admitted, authority, target, trigger, expected_party) in [
+            (
+                "control-documents-pass-released",
+                &control_pass,
+                CALLER_AUTHORITY,
+                SWAP_DOCUMENTS,
+                WithholdTrigger::ReleasePass,
+                None,
+            ),
+            (
+                "service-breg-party-pass-released",
+                &service_breg_pass,
+                SERVICE_AUTHORITY,
+                SWAP_BREG,
+                WithholdTrigger::ReleasePass,
+                None,
+            ),
+            (
+                "caller-breg-pass-released",
+                &caller_breg_pass,
+                CALLER_AUTHORITY,
+                SWAP_BREG,
+                WithholdTrigger::ReleasePass,
+                party,
+            ),
+            (
+                "service-coordinator-pass-released",
+                &service_coord_pass,
+                SERVICE_AUTHORITY,
+                SWAP_COORDINATOR,
+                WithholdTrigger::ReleasePass,
+                party,
+            ),
+            (
+                "caller-documents-session-ended",
+                &session_end_pass,
+                CALLER_AUTHORITY,
+                SWAP_DOCUMENTS,
+                WithholdTrigger::EndSession,
+                party,
+            ),
+        ] {
+            fx.assert_withheld_swap(
+                WithheldSwapCase {
+                    label,
+                    admitted,
+                    authority,
+                    target,
+                    trigger,
+                    party: expected_party,
+                },
+                &[DIRECT_PARTY],
+            )
+            .await;
+        }
+
+        fx.reap_passes().await;
+        for (label, admitted) in [
+            ("caller-breg-end", &caller_breg_pass),
+            ("service-coord-end", &service_coord_pass),
+            ("service-breg-end", &service_breg_pass),
+            ("control-end", &control_pass),
+            ("session-end", &session_end_pass),
+        ] {
+            fx.assert_end(label, admitted);
+        }
+        fx.assert_journal_redacted(
+            &[
+                &caller_breg_pass,
+                &service_coord_pass,
+                &service_breg_pass,
+                &control_pass,
+                &session_end_pass,
+            ],
+            &[DIRECT_PARTY],
+        );
+    }
+
+    #[tokio::test]
+    async fn signing_failure_with_party_omits_party_and_credentials_from_refusal() {
+        const BAD_PARTY_CANARY: &str = "not-a-valid-uuid-canary";
+
+        enum SigningFailureSetup {
+            Provider {
+                readiness: KeyReadiness,
+                expected_calls: usize,
+            },
+            AbsentSigner,
+            InvalidParty(&'static str),
+        }
+
+        // 1. Provider not ready / failure (503 session.unavailable), absent
+        // signer (500 session.internal), and invalid party input (500
+        // session.internal): no allowed row, no party on refusal row, no
+        // credentials, no canary leak.
+        let door_cases = [
+            (
+                "provider-not-ready",
+                SigningFailureSetup::Provider {
+                    readiness: KeyReadiness::NotReady,
+                    expected_calls: 0,
+                },
+                ExpectedRefusal::UNAVAILABLE,
+            ),
+            (
+                "provider-fails",
+                SigningFailureSetup::Provider {
+                    readiness: KeyReadiness::Ready,
+                    expected_calls: 2,
+                },
+                ExpectedRefusal::UNAVAILABLE,
+            ),
+            (
+                "absent-signer",
+                SigningFailureSetup::AbsentSigner,
+                ExpectedRefusal::INTERNAL,
+            ),
+            (
+                "invalid-party",
+                SigningFailureSetup::InvalidParty(BAD_PARTY_CANARY),
+                ExpectedRefusal::INTERNAL,
+            ),
+        ];
+
+        for (label, setup, refusal) in door_cases {
+            let (fx, choice, provider_check, redacted) = match setup {
+                SigningFailureSetup::Provider {
+                    readiness,
+                    expected_calls,
+                } => {
+                    let provider = Arc::new(FailingSigningProvider::new(readiness));
+                    let key_id = provider.key_id().to_owned();
+                    let provider_for_signer = provider.clone();
+                    let fx = ActingForSwapFixture::with_service_signer(|origin| {
+                        let signer = CallContextSigner::new(origin, provider_for_signer)
+                            .expect("failing call context signer");
+                        let (_unused, verifier) = signed_swap_keys_for(origin);
+                        (Some(signer), verifier)
+                    })
+                    .await;
+                    (
+                        fx,
+                        direct_party_choice(),
+                        Some((provider, expected_calls)),
+                        vec![
+                            DIRECT_PARTY.to_owned(),
+                            key_id,
+                            SIGNING_PROVIDER_ERROR_CANARY.to_owned(),
+                        ],
+                    )
+                }
+                SigningFailureSetup::AbsentSigner => {
+                    let fx = ActingForSwapFixture::with_service_signer(|origin| {
+                        let (_unused, verifier) = signed_swap_keys_for(origin);
+                        (None, verifier)
+                    })
+                    .await;
+                    (
+                        fx,
+                        direct_party_choice(),
+                        None,
+                        vec![DIRECT_PARTY.to_owned()],
+                    )
+                }
+                SigningFailureSetup::InvalidParty(bad_party) => {
+                    let fx = ActingForSwapFixture::with_service_tokens().await;
+                    let bad_choice = ActingForContext {
+                        register: PERSON.to_owned(),
+                        party: bad_party.to_owned(),
+                    };
+                    (fx, bad_choice, None, vec![bad_party.to_owned()])
+                }
+            };
+
+            let redacted_refs: Vec<&str> = redacted.iter().map(String::as_str).collect();
+            let expected_ref = fx.set_party(&choice);
+            let admitted = fx.admit(label, Some((PERSON, &expected_ref))).await;
+
+            for (authority, target) in PARTY_SIGNING_TARGETS {
+                let swap_label = format!("{label}-{authority}-{}", target.product);
+                fx.assert_signing_refusal_swap(
+                    &swap_label,
+                    &admitted,
+                    (authority, target),
+                    refusal,
+                    &redacted_refs,
+                )
+                .await;
+            }
+            if let Some((provider, expected_calls)) = provider_check {
+                assert_eq!(provider.calls(), expected_calls, "{label}: sign calls");
+                assert_eq!(
+                    fx.service_server
+                        .as_ref()
+                        .expect("service server")
+                        .issued_tokens()
+                        .len(),
+                    1,
+                    "{label}: coordinator service token must be acquired before signing fails"
+                );
+            }
+            fx.reap_passes().await;
+            ActingForSwapFixture::assert_end_refused_swaps(
+                &fx.assert_end(&format!("{label}-end"), &admitted),
+                &["breg", "coordinator"],
+            );
+            fx.assert_journal_redacted(&[&admitted], &redacted_refs);
+        }
+
+        // 2. Pass deadline or session end at signing (prior to allowed record):
+        // refusal omits party members and credentials.
+        let choice = direct_party_choice();
+        for (kind_label, expire_pass, refusal) in [
+            ("deadline-at-signing", true, ExpectedRefusal::CALL_ENDED),
+            ("session-ended-at-signing", false, ExpectedRefusal::EXPIRED),
+        ] {
+            for (authority, target) in PARTY_SIGNING_TARGETS {
+                let label = format!("{authority}-{kind_label}");
+                let fx = ActingForSwapFixture::with_service_tokens().await;
+                let expected_ref = fx.set_party(&choice);
+                let admitted = fx.admit(&label, Some((PERSON, &expected_ref))).await;
+                let grant = fx
+                    .harness
+                    .checker
+                    .passes()
+                    .find(&admitted.pass)
+                    .expect("live pass");
+                let module = fx
+                    .harness
+                    .config
+                    .modules
+                    .iter()
+                    .find(|module| module.id.as_str() == target.product)
+                    .expect("target module");
+                let mut headers = HeaderMap::new();
+                headers.insert(
+                    FUNCTION_AUTHORITY_HEADER,
+                    HeaderValue::from_static(authority),
+                );
+                let facts = swap_facts(&grant, &Method::GET, Some(module), "/items", &headers);
+                let handoff = SwapHandoff {
+                    grant: &grant,
+                    audience: target.audience,
+                    service_role: (authority == SERVICE_AUTHORITY).then_some(SERVICE_ROLE),
+                };
+                let token = BearerToken::new("synthetic-signing-refusal-bearer").expect("token");
+                if expire_pass {
+                    fx.harness.clock.advance(Duration::from_secs(10));
+                } else {
+                    assert!(fx.harness.store.remove(&fx.key()).is_some());
+                }
+
+                captured_logs();
+                let before = fx.lines.text().lines().count();
+                let (answer, counted) = fx
+                    .harness
+                    .checker
+                    .record_swap(
+                        &handoff,
+                        module.product,
+                        &admitted.pass,
+                        facts,
+                        Decision::allow(Some(token)),
+                    )
+                    .await;
+                assert!(matches!(counted, Counted::Refused), "{label}: counted");
+                let response = reply(answer.into_response()).await;
+                ActingForSwapFixture::assert_swap_refusal_reply(&label, &response, refusal);
+                fx.assert_latest_swap_pair(
+                    &label,
+                    before,
+                    SwapJournalExpectation::for_refusal(
+                        &admitted.call_id,
+                        authority,
+                        target,
+                        refusal,
+                    ),
+                );
+                let body_text = std::str::from_utf8(&response.body).expect("utf-8 body");
+                let logs = captured_logs();
+                fx.assert_no_leaks(
+                    &label,
+                    &[("body", body_text), ("logs", &logs)],
+                    &[&admitted],
+                    &["synthetic-signing-refusal-bearer", DIRECT_PARTY],
+                );
+                fx.reap_passes().await;
+                fx.assert_end(&format!("{label}-end"), &admitted);
+                fx.assert_journal_redacted(&[&admitted], &[DIRECT_PARTY]);
+            }
         }
     }
 }

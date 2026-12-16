@@ -11,6 +11,7 @@ use std::{
 
 use async_trait::async_trait;
 use chrono::{SubsecRound as _, Utc};
+use http::HeaderMap;
 use registry_adapter_engine::host_protocol::acceptable_attribution_value;
 use registry_adapter_engine::route::EvidenceHttpDiagnostic;
 use registry_platform_audit::{AuditDestination, AuditError, AuditProfile};
@@ -19,7 +20,14 @@ use registry_platform_crypto::{
     LocalJwkSigner, PrivateJwk, SigningProvider, TransitInitializationError, TransitSigner,
     TransitSignerConfig,
 };
-use registry_platform_oidc::ActorKind;
+use registry_platform_httpsec::TraceId;
+use registry_platform_oidc::{
+    call_context::{
+        refuse_unsupported_acting_for, CallContextVerificationError, CallContextVerifier,
+        CallContextVerifierConfigError, VerifiedCallContext, TXN_TOKEN_HEADER,
+    },
+    ActorKind,
+};
 use serde_json::{Map as JsonMap, Value};
 use thiserror::Error;
 
@@ -110,7 +118,18 @@ pub enum RuntimeInitializationError {
     #[error("the Evidence access-token issuer TLS trust profile could not initialize")]
     IssuerTrust,
     #[error(transparent)]
+    CallContext(#[from] CallContextInitializationFault),
+    #[error(transparent)]
     Authentication(#[from] crate::auth::AuthenticationConfigurationError),
+}
+
+/// Keep document values, including key identifiers, out of startup diagnostics.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
+pub enum CallContextInitializationFault {
+    #[error("cannot read the public key set referenced by runtime authentication.callContext.jwksSource.documentRef. Check the mount and file permissions")]
+    Unavailable,
+    #[error("invalid public key set at runtime authentication.callContext.jwksSource.documentRef. Supply Session's ES256 public keys as a JWKS document")]
+    Invalid,
 }
 
 /// Why the audit boundary refused to initialize.
@@ -517,6 +536,7 @@ pub struct EvidenceRuntime {
     kernel: OfflineKernel,
     runtime_config: RuntimeConfig,
     authenticator: Arc<dyn RuntimeAuthenticator>,
+    call_context: Option<CallContextVerifier>,
     sources: BTreeMap<String, PackSourceExecutor>,
     audit: Arc<EvidenceAuditLog>,
     signer: EvidenceSigner,
@@ -686,6 +706,7 @@ struct Startup<A> {
     kernel: OfflineKernel,
     runtime_config: RuntimeConfig,
     authenticator: Arc<dyn RuntimeAuthenticator>,
+    call_context: Option<CallContextVerifier>,
     sources: BTreeMap<String, PackSourceExecutor>,
     audit: A,
     material: ValidatedSecretMaterial,
@@ -721,6 +742,17 @@ async fn assemble<A>(
     );
 
     let mut material = validate_secret_material(&bundle, &runtime_config, &secrets).await?;
+    let call_context = runtime_config
+        .authentication
+        .as_ref()
+        .map(|auth| CallContextVerifier::from_config(&auth.call_context, &secrets))
+        .transpose()
+        .map_err(|error| match error {
+            CallContextVerifierConfigError::DocumentUnavailable => {
+                CallContextInitializationFault::Unavailable
+            }
+            _ => CallContextInitializationFault::Invalid,
+        })?;
     let destination = runtime_config
         .audit
         .destination()
@@ -754,6 +786,7 @@ async fn assemble<A>(
         kernel,
         runtime_config,
         authenticator,
+        call_context,
         sources,
         audit,
         material,
@@ -878,6 +911,7 @@ impl EvidenceRuntime {
             kernel: startup.kernel,
             runtime_config: startup.runtime_config,
             authenticator: startup.authenticator,
+            call_context: startup.call_context,
             sources: startup.sources,
             audit: Arc::new(startup.audit),
             signer: startup.material.signer,
@@ -1052,6 +1086,50 @@ impl EvidenceRuntime {
             .collect()
     }
 
+    /// Only the bearer supplies authority. Keep Session's verified facts
+    /// separate from the claims used for grants and selector resolution.
+    async fn authenticate_request(
+        &self,
+        access_token: &str,
+        headers: Option<HeaderMap>,
+    ) -> Result<(AuthenticatedContext, Option<VerifiedCallContext>), RuntimeFailure> {
+        let context = self
+            .authenticator
+            .authenticate(access_token)
+            .await
+            .map_err(|error| authentication_refusal(&error))?;
+        let Some(headers) = headers else {
+            return Ok((context, None));
+        };
+        let call_context = match (&self.call_context, context.accepted_resource()) {
+            (Some(verifier), Some(resource)) => verifier
+                .verify_optional_header(&headers, resource, access_token)
+                .map_err(call_context_refusal)?,
+            (Some(_), None) if headers.contains_key(TXN_TOKEN_HEADER) => {
+                return Err(call_context_refusal(
+                    CallContextVerificationError::TargetAudienceMismatch,
+                ));
+            }
+            _ => None,
+        };
+        refuse_unsupported_acting_for(&headers).map_err(|error| {
+            refusal(
+                RefusalCode::ActingForUnsupported,
+                error.code(),
+                RefusalNote::new(error.failed_check()),
+            )
+        })?;
+        if call_context
+            .as_ref()
+            .is_some_and(|verified| verified.acting_for.is_some())
+        {
+            return Err(call_context_refusal(
+                CallContextVerificationError::MissingActingForHeader,
+            ));
+        }
+        Ok((context, call_context))
+    }
+
     /// List only the complete request shapes that the authenticated caller can
     /// currently invoke. Discovery performs no source access, credential
     /// resolution, signing, or evidence-data audit.
@@ -1059,11 +1137,15 @@ impl EvidenceRuntime {
         &self,
         access_token: &str,
     ) -> Result<EvidenceDefinitions, RuntimeFailure> {
-        let context = self
-            .authenticator
-            .authenticate(access_token)
-            .await
-            .map_err(|error| authentication_refusal(&error))?;
+        self.discover_with_headers(access_token, None).await
+    }
+
+    pub(crate) async fn discover_with_headers(
+        &self,
+        access_token: &str,
+        headers: Option<HeaderMap>,
+    ) -> Result<EvidenceDefinitions, RuntimeFailure> {
+        let (context, _) = self.authenticate_request(access_token, headers).await?;
         let rate_scope = rate_limit_scope(&self.bundle().config.service.trust_domain);
         let request_limit_key = self
             .audit
@@ -1361,19 +1443,7 @@ impl EvidenceRuntime {
         access_token: &str,
         batch: &EvidenceRequestBatch,
     ) -> Result<ReleasedEvidence, RuntimeFailure> {
-        self.evaluate_request_batch_at(operation, access_token, batch, None)
-            .await
-    }
-
-    #[cfg(test)]
-    pub(crate) async fn evaluate_batch_at_for_test(
-        &self,
-        operation: &str,
-        access_token: &str,
-        batch: &EvidenceRequestBatch,
-        evaluation_time: chrono::DateTime<Utc>,
-    ) -> Result<ReleasedEvidence, RuntimeFailure> {
-        self.evaluate_request_batch_at(operation, access_token, batch, Some(evaluation_time))
+        self.evaluate_request_batch_at(operation, access_token, None, batch, None)
             .await
     }
 
@@ -1422,10 +1492,11 @@ impl EvidenceRuntime {
         Ok(())
     }
 
-    async fn evaluate_request_batch_at(
+    pub(crate) async fn evaluate_request_batch_at(
         &self,
         operation: &str,
         access_token: &str,
+        http: Option<(HeaderMap, TraceId)>,
         batch: &EvidenceRequestBatch,
         evaluation_time: Option<chrono::DateTime<Utc>>,
     ) -> Result<ReleasedEvidence, RuntimeFailure> {
@@ -1455,11 +1526,8 @@ impl EvidenceRuntime {
         // Every logical item, physical source call, and signed assertion in
         // this outer request observes this one instant.
         let observed_at = evaluation_time.unwrap_or_else(Utc::now).trunc_subsecs(0);
-        let context = self
-            .authenticator
-            .authenticate(access_token)
-            .await
-            .map_err(|error| authentication_refusal(&error))?;
+        let (headers, trace_id) = http.unzip();
+        let (context, call_context) = self.authenticate_request(access_token, headers).await?;
         let grant_deadline = grant_release_deadline(&context);
         let rate_scope = rate_limit_scope(&self.bundle().config.service.trust_domain);
         let request_limit_key = self
@@ -1671,6 +1739,8 @@ impl EvidenceRuntime {
         }
 
         let audit_material = RequestBatchAuditMaterial {
+            trace_id,
+            call_context,
             assurance_profile: self.bundle().config.assurance_profile,
             requirement: batch.requirement.clone(),
             bundle_revision: self.bundle().package_digest().to_owned(),
@@ -1824,7 +1894,7 @@ impl EvidenceRuntime {
     /// Run the fixed authenticated signed-default path and return the JWS.
     ///
     /// This convenience wrapper deserializes the exact released bytes; the
-    /// HTTP boundary uses [`EvidenceRuntime::evaluate_with_format`] so the
+    /// HTTP boundary uses the serialized evaluation result so the
     /// bytes serialized before release audit are the bytes returned.
     pub async fn evaluate(
         &self,
@@ -1833,13 +1903,7 @@ impl EvidenceRuntime {
         request: &EvidenceRequest,
     ) -> Result<FlattenedJws, RuntimeFailure> {
         let released = self
-            .evaluate_at(
-                operation,
-                access_token,
-                request,
-                ResponseFormat::SignedJws,
-                None,
-            )
+            .evaluate_with_format(operation, access_token, request, ResponseFormat::SignedJws)
             .await?;
         serde_json::from_slice(released.bytes())
             .map_err(|_| failure(PlainCode::ServiceUnavailable, "release-serialization"))
@@ -1854,33 +1918,15 @@ impl EvidenceRuntime {
         request: &EvidenceRequest,
         format: ResponseFormat,
     ) -> Result<ReleasedEvidence, RuntimeFailure> {
-        self.evaluate_at(operation, access_token, request, format, None)
+        self.evaluate_at(operation, access_token, None, request, format, None)
             .await
     }
 
-    #[cfg(test)]
-    pub(crate) async fn evaluate_at_for_test(
+    pub(crate) async fn evaluate_at(
         &self,
         operation: &str,
         access_token: &str,
-        request: &EvidenceRequest,
-        format: ResponseFormat,
-        evaluation_time: chrono::DateTime<Utc>,
-    ) -> Result<ReleasedEvidence, RuntimeFailure> {
-        self.evaluate_at(
-            operation,
-            access_token,
-            request,
-            format,
-            Some(evaluation_time),
-        )
-        .await
-    }
-
-    async fn evaluate_at(
-        &self,
-        operation: &str,
-        access_token: &str,
+        http: Option<(HeaderMap, TraceId)>,
         request: &EvidenceRequest,
         format: ResponseFormat,
         evaluation_time: Option<chrono::DateTime<Utc>>,
@@ -1938,11 +1984,8 @@ impl EvidenceRuntime {
         // characters. Truncating once, at the single read, is what keeps the
         // three answers one instant rather than three roundings of it.
         let observed_at = evaluation_time.unwrap_or_else(Utc::now).trunc_subsecs(0);
-        let context = self
-            .authenticator
-            .authenticate(access_token)
-            .await
-            .map_err(|error| authentication_refusal(&error))?;
+        let (headers, trace_id) = http.unzip();
+        let (context, call_context) = self.authenticate_request(access_token, headers).await?;
         let grant_deadline = grant_release_deadline(&context);
         let rate_scope = rate_limit_scope(&self.bundle().config.service.trust_domain);
         let request_limit_key = self
@@ -2200,7 +2243,7 @@ impl EvidenceRuntime {
                     subjects: &resolved.subjects,
                     requester: context.source_requester(),
                 },
-                SourceStageAudit::Relying(&material),
+                SourceStageAudit::Relying(&material, call_context.as_ref(), trace_id.as_ref()),
                 operation,
                 started,
                 observed_at,
@@ -2678,24 +2721,14 @@ impl EvidenceRuntime {
         operation: &str,
         request: &PublicCheckRequest,
     ) -> Result<Vec<u8>, RuntimeFailure> {
-        self.evaluate_public_check_at(operation, request, None)
+        self.evaluate_public_check_at(operation, None, request, None)
             .await
     }
 
-    #[cfg(test)]
-    pub(crate) async fn evaluate_public_check_at_for_test(
+    pub(crate) async fn evaluate_public_check_at(
         &self,
         operation: &str,
-        request: &PublicCheckRequest,
-        evaluation_time: chrono::DateTime<Utc>,
-    ) -> Result<Vec<u8>, RuntimeFailure> {
-        self.evaluate_public_check_at(operation, request, Some(evaluation_time))
-            .await
-    }
-
-    async fn evaluate_public_check_at(
-        &self,
-        operation: &str,
+        trace_id: Option<TraceId>,
         request: &PublicCheckRequest,
         evaluation_time: Option<chrono::DateTime<Utc>>,
     ) -> Result<Vec<u8>, RuntimeFailure> {
@@ -2736,7 +2769,7 @@ impl EvidenceRuntime {
                     subjects,
                     requester: PUBLIC_CHECK_REQUESTER,
                 },
-                SourceStageAudit::PublicCheck(&material),
+                SourceStageAudit::PublicCheck(&material, trace_id.as_ref()),
                 operation,
                 started,
                 observed_at,
@@ -3194,9 +3227,15 @@ impl EvidenceRuntime {
         access.execution_bounds = Some(self.source_execution_bounds());
         access.item_indices = Some(vec![item_index]);
         access.item_groups = Some(vec![audit_material.item_group(item_index)?]);
+        access.call_context = audit_material
+            .call_context
+            .as_ref()
+            .map(|context| self.audit.call_context(context))
+            .transpose()
+            .map_err(|_| failure(PlainCode::ServiceUnavailable, "audit-pseudonym"))?;
         let hooks = Arc::new(SourceAccessIntent::new(
             Arc::clone(&self.audit),
-            SourceAccessEvent::Batch(access),
+            SourceAccessEvent::Batch(access, audit_material.trace_id.clone()),
             executor.intent(),
         ));
         let lookup = executor
@@ -3272,7 +3311,7 @@ impl EvidenceRuntime {
         let attribution =
             source_attribution(executor, request.requester, request.purpose, comparison)?;
         let access = match audit {
-            SourceStageAudit::Relying(material) => {
+            SourceStageAudit::Relying(material, call_context, trace_id) => {
                 let mut access = material.event(
                     operation,
                     AuditPhase::AccessAttempt,
@@ -3282,9 +3321,14 @@ impl EvidenceRuntime {
                 access.source_id = Some(source_id.clone());
                 access.adapter_id = Some(adapter_id.clone());
                 access.execution_bounds = Some(self.source_execution_bounds());
+                access.trace_id = trace_id.cloned();
+                access.call_context = call_context
+                    .map(|context| self.audit.call_context(context))
+                    .transpose()
+                    .map_err(|_| failure(PlainCode::ServiceUnavailable, "audit-pseudonym"))?;
                 SourceAccessEvent::Single(access)
             }
-            SourceStageAudit::PublicCheck(material) => {
+            SourceStageAudit::PublicCheck(material, trace_id) => {
                 let mut access = material.event(
                     operation,
                     AuditPhase::AccessAttempt,
@@ -3294,7 +3338,7 @@ impl EvidenceRuntime {
                     elapsed_millis(started),
                 );
                 access.execution_bounds = Some(self.source_execution_bounds());
-                SourceAccessEvent::PublicCheck(access)
+                SourceAccessEvent::PublicCheck(access, trace_id.cloned())
             }
         };
         let hooks = Arc::new(SourceAccessIntent::new(
@@ -3312,7 +3356,7 @@ impl EvidenceRuntime {
                 let failure = pack_source_diagnosed_failure(error);
                 if category != PackSourceError::Audit {
                     match audit {
-                        SourceStageAudit::Relying(material) => {
+                        SourceStageAudit::Relying(material, ..) => {
                             self.append_failure(
                                 material,
                                 operation,
@@ -3324,7 +3368,7 @@ impl EvidenceRuntime {
                             )
                             .await?;
                         }
-                        SourceStageAudit::PublicCheck(material) => {
+                        SourceStageAudit::PublicCheck(material, _) => {
                             self.append_public_check_failure(
                                 material,
                                 operation,
@@ -3737,6 +3781,8 @@ struct RequestBatchItemAuditMaterial {
 }
 
 struct RequestBatchAuditMaterial {
+    trace_id: Option<TraceId>,
+    call_context: Option<VerifiedCallContext>,
     assurance_profile: AssuranceProfile,
     requirement: String,
     bundle_revision: String,
@@ -3833,8 +3879,8 @@ impl RequestBatchAuditMaterial {
 
 enum SourceAccessEvent {
     Single(EvidenceAuditEvent),
-    Batch(EvidenceRequestBatchAuditEvent),
-    PublicCheck(EvidencePublicCheckAuditEvent),
+    Batch(EvidenceRequestBatchAuditEvent, Option<TraceId>),
+    PublicCheck(EvidencePublicCheckAuditEvent, Option<TraceId>),
 }
 
 /// One complete authorization's durable acquisition intent. Taking the event
@@ -3877,9 +3923,13 @@ impl registry_adapter_engine::evidence::EvidenceHostHooks for SourceAccessIntent
                 .ok_or(EvidenceHookError::Authority)?;
             match event {
                 SourceAccessEvent::Single(event) => self.audit.append(event).await,
-                SourceAccessEvent::Batch(event) => self.audit.append_request_batch(event).await,
-                SourceAccessEvent::PublicCheck(event) => {
-                    self.audit.append_public_check(event).await
+                SourceAccessEvent::Batch(event, trace_id) => {
+                    self.audit
+                        .append_request_batch_access(event, trace_id)
+                        .await
+                }
+                SourceAccessEvent::PublicCheck(event, trace_id) => {
+                    self.audit.append_public_check_access(event, trace_id).await
                 }
             }
             .map_err(|_| EvidenceHookError::Audit)
@@ -4091,8 +4141,12 @@ struct SourceStageRequest<'a> {
 /// The audit family one source stage records its access and failure in.
 #[derive(Clone, Copy)]
 enum SourceStageAudit<'a> {
-    Relying(&'a AuditMaterial),
-    PublicCheck(&'a PublicCheckAuditMaterial),
+    Relying(
+        &'a AuditMaterial,
+        Option<&'a VerifiedCallContext>,
+        Option<&'a TraceId>,
+    ),
+    PublicCheck(&'a PublicCheckAuditMaterial, Option<&'a TraceId>),
 }
 
 struct SourceStageOutcome {
@@ -4386,7 +4440,15 @@ fn refusal(code: RefusalCode, category: &'static str, note: RefusalNote) -> Runt
     }
 }
 
-/// Map any failed check to its HTTP refusal problem through the shared
+fn call_context_refusal(error: CallContextVerificationError) -> RuntimeFailure {
+    refusal(
+        RefusalCode::CallContextInvalid,
+        error.reason(),
+        RefusalNote::new(error.failed_check()),
+    )
+}
+
+/// Map a bearer check to its HTTP refusal problem through the shared
 /// [`RefusalClass`], so a new check cannot get a status without a class.
 #[deny(clippy::wildcard_enum_match_arm, unreachable_patterns)]
 pub(crate) const fn refusal_code_for_check(check: FailedCheck) -> RefusalCode {

@@ -694,6 +694,9 @@ pub async fn serve_from_path(
     tracing::info!(package_digest = %package_digest, "verified Casework package");
     let project = package.project();
     let secrets = secret_resolver(&config, loaded.development.as_ref())?;
+    let call_context = config
+        .call_context_verifier(&secrets)
+        .map_err(RuntimeError::ConfigurationRefused)?;
     let audit = open_audit(&config, &secrets, None, declared.posture).await?;
     let store =
         PostgresStore::connect_runtime(&config.database, &secrets, loaded.development.as_ref())?
@@ -731,6 +734,7 @@ pub async fn serve_from_path(
     let authenticator = Arc::new(
         CaseworkAuthenticator::new(project, verifiers)
             .map_err(RuntimeError::IssuerSet)?
+            .with_call_context_verifier(call_context)
             .with_peer_policy(peer_policy)
             .with_human_source_audiences(config.human_source_audiences(project))
             .with_delegated_staff_readers(

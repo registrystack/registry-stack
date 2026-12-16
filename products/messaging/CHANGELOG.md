@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+- Before upgrading, update readers that reject unknown fields in
+  `registry-messaging-audit/v1`. Accept optional `record.traceId` and
+  `record.callContext` on request records. Audited HTTP requests carry the
+  response trace ID even without a valid inbound `traceparent` or a verifier.
+  Submission, preview, receipt lookup and cancellation can also record
+  verified Session context. Audited provider callbacks include the trace ID
+  and omit `callContext`.
+- Set `authentication.callContext` beside `authentication.oidc` to verify
+  Session's optional `Txn-Token` for audit. Without the verifier Messaging
+  ignores that header. On bearer routes an invalid or repeated token with
+  verification enabled returns `400 call-context.invalid`. After that check,
+  Messaging rejects `Registry-Acting-For` or `Registry-Acting-For-Actor` with
+  `403 acting-for.unsupported` even without a verifier. A verified party
+  without either header returns `400 call-context.invalid`.
+
 ## 0.59.0
 
 - BREAKING: Messaging refuses an access token that carries `act`, `may_act`, or

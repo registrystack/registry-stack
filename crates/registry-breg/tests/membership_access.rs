@@ -49,6 +49,95 @@ fn membership_boundaries_compile_for_distinct_registry_models() {
 }
 
 #[test]
+fn every_membership_probe_of_a_stating_profile_reads_the_stated_actor_and_no_other_profile_does() {
+    use registry_breg::generated_ddl::PolicyCommand;
+
+    let mut project = registry_platform_yaml::Reader::new("registry.yaml")
+        .scan(include_bytes!(
+            "../../../products/breg/examples/guardian-for-child/registry.yaml"
+        ))
+        .unwrap()
+        .expect("guardian example is nonempty")
+        .to_json_value();
+    // Both profiles have the same client and source. Only actingFor changes the probe.
+    let ordinary = &mut project["accessProfiles"]["guardian"];
+    ordinary["actorKind"] = json!("service");
+    ordinary["requesterClients"] = json!(["coordinator"]);
+    let mut stating = ordinary.clone();
+    for kind in ["records", "actions"] {
+        for grant in stating["permissions"][kind].as_array_mut().unwrap() {
+            grant["actingFor"] = json!({"sourceLabel":"enrolment"});
+        }
+    }
+    project["accessProfiles"]["stating"] = stating;
+    project["recordTypes"]["guardianship"]["membership"]["profiles"] =
+        json!(["guardian", "stating"]);
+
+    let registry = compile(&project).expect("both profiles may use the same guardianship source");
+    let ddl = registry.ddl();
+    let table = ddl
+        .tables
+        .iter()
+        .find(|t| t.entity_id == "guardianship")
+        .unwrap();
+    let principal = &registry.entities()["guardianship"].fields["guardian-principal"].physical_name;
+    let mut mismatches = Vec::new();
+    for (profile, expected, forbidden) in [
+        ("guardian", "registry.principal", "registry.stated_actor"),
+        ("stating", "registry.stated_actor", "registry.principal"),
+    ] {
+        let predicate =
+            format!("\"{principal}\" = NULLIF(current_setting('{expected}', true), '')");
+        let mut probes = Vec::new();
+        for policy in table.policies.iter().filter(|p| {
+            p.access_profile == profile
+                && p.command == PolicyCommand::Select
+                && p.name.starts_with("registry_membership_")
+                && !p.name.starts_with("registry_membership_parties_")
+        }) {
+            let name = policy.name.strip_prefix("registry_").unwrap();
+            let id = format!("registry_context.{name}");
+            let function = ddl.statements.iter().find(|s| s.id == id).unwrap();
+            let sql = function.sql.replace("''", "'");
+            let guard = policy.using_expression.as_ref().unwrap();
+            for (part, text) in [("function", &sql), ("policy", guard)] {
+                if !text.contains(&predicate) || text.contains(forbidden) {
+                    mismatches.push(format!(
+                        "{profile} {name} {part} must match only {expected}"
+                    ));
+                }
+            }
+            assert!(guard.contains(&format!(
+                "NULLIF(current_setting('registry.access_profile', true), '') = '{profile}'"
+            )));
+            assert!(guard.contains(&format!(
+                "NULLIF(current_setting('registry.membership_probe', true), '') = '{name}'"
+            )));
+            if name.starts_with("membership_lock_") {
+                let update_name = format!("{}_update", policy.name);
+                let update = table
+                    .policies
+                    .iter()
+                    .find(|p| p.name == update_name)
+                    .unwrap();
+                assert_eq!(update.command, PolicyCommand::Update);
+                assert_eq!(update.using_expression, policy.using_expression);
+                assert_eq!(update.check_expression.as_deref(), Some("false"));
+                assert!(sql.contains("FOR SHARE"));
+                probes.push("lock");
+            } else if name.starts_with("membership_target_") {
+                probes.push("target");
+            } else {
+                probes.push("record");
+            }
+        }
+        probes.sort_unstable();
+        assert_eq!(probes, ["lock", "record", "record", "target"], "{profile}");
+    }
+    assert!(mismatches.is_empty(), "{}", mismatches.join("\n"));
+}
+
+#[test]
 fn membership_reference_uses_one_positioned_spelling() {
     let source = source("facility");
     let bytes = serde_json::to_vec(&source).unwrap();

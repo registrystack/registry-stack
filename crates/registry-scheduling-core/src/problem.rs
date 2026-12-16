@@ -8,8 +8,8 @@
 //! absent everywhere in this file: it is an audit reason family used by other
 //! Registry Stack products to describe why a decision was recorded, and audit
 //! reasons and problem codes must not be conflated. The authorization refusals
-//! callers see here are `authentication.refused`, `operation.not-authorized`,
-//! and `profile.not-authorized`.
+//! callers see here include `acting-for.unsupported`, `authentication.refused`,
+//! `operation.not-authorized`, and `profile.not-authorized`.
 //!
 //! The `request.*` family carries the request-edge rejections (a route that
 //! does not exist, a method the route refuses, a body too large or not JSON)
@@ -18,8 +18,10 @@
 use crate::naming::SCHEDULING_PROBLEM_TYPE_BASE;
 
 pub const ACCESS_PROFILE_AMBIGUOUS_PROBLEM: &str = "access-profile.ambiguous";
+pub const ACTING_FOR_UNSUPPORTED_PROBLEM: &str = "acting-for.unsupported";
 pub const AUTHENTICATION_REFUSED_PROBLEM: &str = "authentication.refused";
 pub const BOOKING_DUPLICATE_ACTIVE_PROBLEM: &str = "booking.duplicate-active";
+pub const CALL_CONTEXT_INVALID_PROBLEM: &str = "call-context.invalid";
 pub const CANCELLATION_CUTOFF_PASSED_PROBLEM: &str = "cancellation.cutoff-passed";
 pub const CAPABILITY_UNMATCHED_PROBLEM: &str = "capability.unmatched";
 pub const CAPACITY_EXHAUSTED_PROBLEM: &str = "capacity.exhausted";
@@ -58,8 +60,10 @@ pub const SERVICE_UNAVAILABLE_PROBLEM: &str = "service.unavailable";
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub enum ProblemCode {
     AccessProfileAmbiguous,
+    ActingForUnsupported,
     AuthenticationRefused,
     BookingDuplicateActive,
+    CallContextInvalid,
     CancellationCutoffPassed,
     CapabilityUnmatched,
     CapacityExhausted,
@@ -99,8 +103,10 @@ impl ProblemCode {
     /// The complete closed vocabulary, in code-string order.
     pub const ALL: &'static [Self] = &[
         Self::AccessProfileAmbiguous,
+        Self::ActingForUnsupported,
         Self::AuthenticationRefused,
         Self::BookingDuplicateActive,
+        Self::CallContextInvalid,
         Self::CancellationCutoffPassed,
         Self::CapabilityUnmatched,
         Self::CapacityExhausted,
@@ -140,8 +146,10 @@ impl ProblemCode {
     pub const fn code(self) -> &'static str {
         match self {
             Self::AccessProfileAmbiguous => ACCESS_PROFILE_AMBIGUOUS_PROBLEM,
+            Self::ActingForUnsupported => ACTING_FOR_UNSUPPORTED_PROBLEM,
             Self::AuthenticationRefused => AUTHENTICATION_REFUSED_PROBLEM,
             Self::BookingDuplicateActive => BOOKING_DUPLICATE_ACTIVE_PROBLEM,
+            Self::CallContextInvalid => CALL_CONTEXT_INVALID_PROBLEM,
             Self::CancellationCutoffPassed => CANCELLATION_CUTOFF_PASSED_PROBLEM,
             Self::CapabilityUnmatched => CAPABILITY_UNMATCHED_PROBLEM,
             Self::CapacityExhausted => CAPACITY_EXHAUSTED_PROBLEM,
@@ -204,9 +212,13 @@ impl ProblemCode {
     #[must_use]
     pub const fn http_status(self) -> u16 {
         match self {
-            Self::AccessProfileAmbiguous | Self::CursorInvalid | Self::RequestInvalid => 400,
+            Self::AccessProfileAmbiguous
+            | Self::CallContextInvalid
+            | Self::CursorInvalid
+            | Self::RequestInvalid => 400,
             Self::AuthenticationRefused | Self::PlatformTaskGrantDevelopmentAssertion => 401,
-            Self::GrantLifetimeTooLong
+            Self::ActingForUnsupported
+            | Self::GrantLifetimeTooLong
             | Self::OperationNotAuthorized
             | Self::ProfileNotAuthorized => 403,
             Self::RequestNotFound => 404,
@@ -242,9 +254,11 @@ impl ProblemCode {
     pub const fn title(self) -> &'static str {
         match self {
             Self::AccessProfileAmbiguous => "Ambiguous access profile",
+            Self::ActingForUnsupported => "Acting for a party is unsupported",
             Self::AuthenticationRefused => "Authentication refused",
             Self::PlatformTaskGrantDevelopmentAssertion => "Development task assertion",
             Self::BookingDuplicateActive => "Duplicate active booking",
+            Self::CallContextInvalid => "Invalid call context",
             Self::CancellationCutoffPassed => "Cancellation cutoff passed",
             Self::CapabilityUnmatched => "Capability unmatched",
             Self::CapacityExhausted => "Capacity exhausted",
@@ -287,6 +301,7 @@ impl ProblemCode {
             Self::AccessProfileAmbiguous => {
                 "Multiple access profiles admit this request on this route; select one with accessProfile."
             }
+            Self::ActingForUnsupported => "This operation does not support acting for a party.",
             Self::AuthenticationRefused => {
                 "The bearer credential is missing, invalid, or expired. Sign in again."
             }
@@ -294,6 +309,7 @@ impl ProblemCode {
             Self::BookingDuplicateActive => {
                 "An active booking already holds this party's duplicate key. Cancel it, or wait until it has passed, before booking again."
             }
+            Self::CallContextInvalid => "The call context could not be verified for this request.",
             Self::CancellationCutoffPassed => {
                 "The cancellation cutoff for this appointment has passed, so it can no longer be cancelled."
             }
@@ -391,7 +407,13 @@ mod tests {
 
     #[test]
     fn the_vocabulary_is_complete_and_closed() {
-        assert_eq!(ProblemCode::ALL.len(), 36);
+        assert_eq!(ProblemCode::ALL.len(), 38);
+        assert_eq!(
+            ProblemCode::from_code("call-context.invalid")
+                .unwrap()
+                .http_status(),
+            400
+        );
         for code in ProblemCode::ALL {
             assert_eq!(ProblemCode::from_code(code.code()), Some(*code));
         }

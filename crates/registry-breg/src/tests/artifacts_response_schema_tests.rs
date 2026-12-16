@@ -1616,6 +1616,7 @@ fn the_required_filter_refusal_is_documented_only_where_a_profile_requires_a_fil
             registry_identifier: registry.registry_id(),
             route,
             entity,
+            entities: registry.entities(),
             response_entity: entity,
             query: registry.queries(),
             schema_ref: "person",

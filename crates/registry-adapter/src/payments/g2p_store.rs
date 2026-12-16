@@ -6,6 +6,7 @@ use super::g2p_model::{
     G2pProviderObservation, PreparedG2pRegistryAction,
 };
 use super::provider_mapping::ProviderAcceptance;
+use super::store::RequestAudit;
 use deadpool_postgres::{GenericClient, Pool, Transaction};
 use registry_platform_config::Posture;
 use uuid::Uuid;
@@ -59,6 +60,9 @@ pub async fn migrate_g2p(client: &mut tokio_postgres::Client) -> Result<(), G2pE
     tx.batch_execute(include_str!("migrations/g2p_declared_posture.sql"))
         .await
         .map_err(|_| G2pError::Unavailable)?;
+    tx.batch_execute(include_str!("migrations/g2p_call_context.sql"))
+        .await
+        .map_err(|_| G2pError::Unavailable)?;
     tx.commit().await.map_err(|_| G2pError::Unavailable)
 }
 
@@ -67,6 +71,7 @@ pub struct G2pStore {
     pool: Pool,
     deployment: String,
     posture: Posture,
+    audit: Option<RequestAudit>,
 }
 
 #[derive(Clone)]
@@ -97,6 +102,14 @@ impl G2pStore {
             pool,
             deployment,
             posture,
+            audit: None,
+        }
+    }
+
+    pub(super) fn for_request(&self, audit: &RequestAudit) -> Self {
+        Self {
+            audit: Some(audit.clone()),
+            ..self.clone()
         }
     }
 
@@ -207,14 +220,7 @@ impl G2pStore {
         )
         .await?;
         if inserted == 1 {
-            event(
-                &tx,
-                &self.deployment,
-                &saved,
-                "g2p.attempt-reserved",
-                self.posture,
-            )
-            .await?;
+            self.event(&tx, &saved, "g2p.attempt-reserved").await?;
         }
         tx.commit().await.map_err(|_| G2pError::Unavailable)?;
         Ok(saved)
@@ -383,14 +389,7 @@ impl G2pStore {
         }
         attempt.first_send_at_unix_seconds = Some(now_unix_seconds);
         attempt.state = G2pAttemptState::DispatchStarted;
-        persist(
-            &tx,
-            &self.deployment,
-            &attempt,
-            "g2p.dispatch-started",
-            self.posture,
-        )
-        .await?;
+        self.persist(&tx, &attempt, "g2p.dispatch-started").await?;
         tx.commit().await.map_err(|_| G2pError::Unavailable)?;
         Ok(DispatchAuthorization::Send(attempt))
     }
@@ -554,10 +553,61 @@ impl G2pStore {
         attempt.validate_integrity()?;
         let after = serde_json::to_value(&attempt).map_err(|_| G2pError::Unavailable)?;
         if before != after {
-            persist(&tx, &self.deployment, &attempt, event_kind, self.posture).await?;
+            self.persist(&tx, &attempt, event_kind).await?;
         }
         tx.commit().await.map_err(|_| G2pError::Unavailable)?;
         Ok(attempt)
+    }
+
+    async fn persist(
+        &self,
+        tx: &Transaction<'_>,
+        attempt: &G2pAttempt,
+        event_kind: &str,
+    ) -> Result<(), G2pError> {
+        attempt.validate_integrity()?;
+        let document = serde_json::to_value(attempt).map_err(|_| G2pError::Unavailable)?;
+        let count = tx
+            .execute(
+                "UPDATE adapter_g2p_attempts SET state=$3,document=$4,updated_at=clock_timestamp() WHERE deployment=$1 AND id=$2",
+                &[&self.deployment, &attempt.id, &state_name(attempt.state), &document],
+            )
+            .await
+            .map_err(|_| G2pError::Unavailable)?;
+        if count != 1 {
+            return Err(G2pError::Unavailable);
+        }
+        self.event(tx, attempt, event_kind).await
+    }
+
+    async fn event(
+        &self,
+        tx: &Transaction<'_>,
+        attempt: &G2pAttempt,
+        kind: &str,
+    ) -> Result<(), G2pError> {
+        let call_context = self
+            .audit
+            .as_ref()
+            .and_then(|request| request.call_context.as_ref());
+        let trace_id = self.audit.as_ref().map(|request| request.trace_id.as_str());
+        tx.execute(
+            "INSERT INTO adapter_g2p_events
+             (deployment, attempt_id, principal, kind, posture, call_context, trace_id)
+             VALUES ($1, $2, $3, $4, $5, $6, $7)",
+            &[
+                &self.deployment,
+                &attempt.id,
+                &attempt.principal,
+                &kind,
+                &self.posture.as_str(),
+                &call_context,
+                &trace_id,
+            ],
+        )
+        .await
+        .map_err(|_| G2pError::Unavailable)?;
+        Ok(())
     }
 }
 
@@ -577,45 +627,6 @@ async fn locked(
         .map_err(|_| G2pError::Unavailable)?
         .ok_or(G2pError::NotFound)?;
     decode(row.get(0))
-}
-
-async fn persist(
-    tx: &Transaction<'_>,
-    deployment: &str,
-    attempt: &G2pAttempt,
-    event_kind: &str,
-    posture: Posture,
-) -> Result<(), G2pError> {
-    attempt.validate_integrity()?;
-    let document = serde_json::to_value(attempt).map_err(|_| G2pError::Unavailable)?;
-    let count = tx
-        .execute(
-            "UPDATE adapter_g2p_attempts SET state=$3,document=$4,updated_at=clock_timestamp() WHERE deployment=$1 AND id=$2",
-            &[&deployment, &attempt.id, &state_name(attempt.state), &document],
-        )
-        .await
-        .map_err(|_| G2pError::Unavailable)?;
-    if count != 1 {
-        return Err(G2pError::Unavailable);
-    }
-    event(tx, deployment, attempt, event_kind, posture).await
-}
-
-async fn event(
-    client: &impl GenericClient,
-    deployment: &str,
-    attempt: &G2pAttempt,
-    kind: &str,
-    posture: Posture,
-) -> Result<(), G2pError> {
-    client
-        .execute(
-            "INSERT INTO adapter_g2p_events (deployment,attempt_id,principal,kind,posture) VALUES ($1,$2,$3,$4,$5)",
-            &[&deployment, &attempt.id, &attempt.principal, &kind, &posture.as_str()],
-        )
-        .await
-        .map_err(|_| G2pError::Unavailable)?;
-    Ok(())
 }
 
 #[allow(clippy::too_many_arguments)]

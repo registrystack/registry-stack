@@ -31,9 +31,11 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use clap::{Arg, Command};
+use registry_messaging_core::AccessProfiles;
 use registry_platform_audit::{AuditProfile, AuditWriter};
 use registry_platform_config::{ProtectedSecret, SecretResolver};
 use registry_platform_dispatch::postgres::{DispatchWorker, WorkerConfig};
+use registry_platform_oidc::call_context::CallContextVerifier;
 use registry_platform_yaml::Report;
 use serde::Serialize;
 use thiserror::Error;
@@ -416,6 +418,33 @@ pub struct Assembled {
     retention: RetentionSweep,
 }
 
+/// Load the access-token issuers and the independent Session key set once at startup.
+pub(crate) async fn build_authenticator(
+    config: &RuntimeConfig,
+    secrets: &SecretResolver,
+    profiles: &AccessProfiles,
+) -> Result<MessagingAuthenticator, RuntimeConfigError> {
+    let call_context = config
+        .authentication
+        .call_context
+        .as_ref()
+        .map(|context| CallContextVerifier::from_config(context, secrets))
+        .transpose()?;
+    let sources = config.issuer_sources(secrets, profiles).await?;
+    let peer_policy = match config.posture_report().posture() {
+        registry_platform_config::Posture::Production => {
+            registry_platform_oidc::PeerPolicy::RefuseDevelopmentPeer
+        }
+        registry_platform_config::Posture::Development => {
+            registry_platform_oidc::PeerPolicy::AcceptDevelopmentPeer
+        }
+    };
+    Ok(MessagingAuthenticator::new(sources, profiles.clone())
+        .map_err(|error| RuntimeConfigError::from_issuer_set(&error))?
+        .with_peer_policy(peer_policy)
+        .with_call_context_verifier(call_context))
+}
+
 /// Build everything `serve` needs from a checked configuration: the
 /// package the ledger names active, the store, every configured provider
 /// activated into `transports` with its callback receiver, the
@@ -445,22 +474,8 @@ pub async fn assemble(
         &mut transports,
     )?);
 
-    let sources = config
-        .issuer_sources(&secrets, loaded.package.access_profiles())
-        .await?;
-    let peer_policy = match config.posture_report().posture() {
-        registry_platform_config::Posture::Production => {
-            registry_platform_oidc::PeerPolicy::RefuseDevelopmentPeer
-        }
-        registry_platform_config::Posture::Development => {
-            registry_platform_oidc::PeerPolicy::AcceptDevelopmentPeer
-        }
-    };
-    let authenticator = Arc::new(
-        MessagingAuthenticator::new(sources, loaded.package.access_profiles().clone())
-            .map_err(|error| RuntimeConfigError::from_issuer_set(&error))?
-            .with_peer_policy(peer_policy),
-    );
+    let authenticator =
+        Arc::new(build_authenticator(config, &secrets, loaded.package.access_profiles()).await?);
 
     let audit_secret = resolve_audit_secret(&secrets, config.audit.key.hash_key_ref.as_str())?;
     let audit_profile = AuditProfile::production_from_secret_bytes(zeroize::Zeroizing::new(

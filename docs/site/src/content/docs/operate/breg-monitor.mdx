@@ -456,6 +456,100 @@ A change to a frozen Evidence selector field alone leaves `refusalReason` absent
     crates/registry-breg/src/attachment_verification_worker.rs breg-attachment-verification-v2;
     crates/registry-breg/src/import_authority.rs authorityActivationId. */}
 
+### Party and stated-actor entries
+
+In `breg-audit/v3`, check the operation and phase before comparing references.
+An `unfinished` entry keeps `basis` and `clientReference` when present on the attempt.
+It omits party, actor, source, run and membership details.
+
+On Record, Action and Proposal entries that carry `actingForReference`, use `basis` to tell how the caller identified the party.
+
+- `own-token`: the caller sent `Registry-Acting-For` under its own token without a verified call context.
+  The entry carries `actingForReference` and omits `actorReference`, `sourceLabel`, and all run fields.
+- `person-context`: the caller sent `Registry-Acting-For` matching a verified `Txn-Token` call context.
+  The entry carries `actingForReference` and omits `actorReference`, `sourceLabel`, and all run fields.
+  Only the `attempt` entry also carries `callContext` with pseudonyms.
+- `service-stated`: the service supplied `Registry-Acting-For` and `Registry-Acting-For-Actor` under a grant with `actingFor`.
+  The request can still be refused.
+  The entry carries `actingForReference`, `actorReference`, and `clientReference`, plus `sourceLabel` and the run fields when applicable.
+  `principalReference` still names the calling service's own principal, never the stated actor.
+  A `service-stated` entry never carries `callContext`.
+
+`POST /v1/mandate-checks` (`operationId: mandate-checks.check`) also writes `breg-audit/v3` entries with `basis` (`person-context` or `service-stated`).
+Those entries omit `actingForReference`, `actorReference`, `sourceLabel`, and the run fields, and record `memberships` only when `outcome` is `allowed`.
+
+Keyed references on party entries use `hmac-sha256:` followed by a lowercase 64-character hex digest derived with `audit.hashKeyRef`.
+The following references are scoped to `activationId`.
+
+- `actingForReference` hashes the party UUID under `breg-acting-for-v1`.
+- `actorReference` hashes the stated actor subject under `breg-actor-v1`.
+  BReg does not receive the stated actor's issuer, so `actorReference` stays under `breg-actor-v1` even when multiple entries exist under `authentication.oidc.issuers`.
+  `actorReference` does not match a direct caller's `principalReference` (`breg-principal-v1` or `breg-issuer-principal-v1`), or `authorization.actorPseudonym` in a multi-issuer deployment.
+- `runReference` hashes `Registry-Run-Id` under `breg-run-v1`.
+- `clientReference` hashes the verified client under `breg-client-v1`.
+- `memberships[].recordReference` hashes each locked membership Record UUID under `breg-record-v1`.
+
+Because these digests are scoped to `activationId` and `audit.hashKeyRef`, activating a successor package or rotating `audit.hashKeyRef` produces new digests.
+Compare keyed references only within the same `activationId` and audit key.
+Three stated-request fields stay unhashed: `sourceLabel` (grant text), `runStep` (step name from `Registry-Run-Step`), and `runAttempt` (positive integer from `Registry-Run-Attempt`).
+
+Expect omissions in these cases:
+
+- Requests rejected at the outer header gate with `400 request.acting-for-invalid` write no audit entry.
+  That includes a malformed or repeated header, an actor without a party, or a partial set of run headers.
+- Refusals before a stating grant fits the request omit `actorReference`, `sourceLabel`, and all run fields.
+- For Record, Action and Proposal requests, only a `terminal` entry for a committed write admitted through membership carries `memberships`.
+  Reads, replayed responses and refusals omit it.
+- `runReference`, `runStep`, and `runAttempt` appear together only when a fitted stated request carried all three `Registry-Run-*` headers.
+  A service can state an actor without identifying a run.
+  BReg records run fields for audit only and ignores them for authorisation, deduplication, and idempotency.
+  A retried write can carry different run fields and still replay, and attempt numbers restart at `1` after a replay in Registry Coordinator (Coordinator).
+- `sourceLabel` is recorded from the selected grant when the target is known, and can be omitted on single-Proposal refusals when no target Proposal is visible.
+  When zero membership probes hold (`403 acting-for.not-held` before lookup), BReg records `sourceLabel` only if every probed grant shares one label.
+  BReg omits `sourceLabel` when probed labels differ.
+  When at least one probe holds and the Proposal is missing or not visible (`404 resource.not-found`), the refusal keeps `service-stated` attribution.
+  The entry records the first held grant's profile in `selectedAccessProfile` and checks `sourceLabel` across only the held grants.
+  Grants whose probe did not hold do not vote, and `sourceLabel` is omitted if the held grants carry different labels.
+
+Use these fields when investigating stated traffic within one activation:
+
+- Filter `refusal` entries with `basis: service-stated` by `clientReference`, `selectedAccessProfile`, `actorReference`, and `actingForReference` to spot repeated mandate denials or concealed `404` probes.
+- Group `attempt`, `terminal`, and `refusal` entries by `requestId` to inspect one HTTP call.
+  Group them by `runReference` with `runStep` and `runAttempt` to trace a run within one `activationId`.
+- Do not try to locate a leftover Proposal draft from a Coordinator run ID alone.
+  BReg stores only the keyed `runReference`, with no supported conversion from a run ID.
+  Coordinator's own `runRef` uses a different key, class, and scope, and `runStep`, `runAttempt`, and timestamps are not unique across runs or replays.
+- To trace a draft left after a refused Submit, follow [recover a draft after a refused Submit](../coordinator/#recover-a-draft-after-a-refused-submit).
+  Look for `terminal` entries for `proposals.<action>.start` with `outcome` `committed` or `replayed`.
+  Match `runReference` only against a keyed reference you already hold independently, then read `applicationReference` (`proposal:<UUID>:<revision>`).
+  If you lack that reference, cannot confirm the match, or find more than one matching entry, stop instead of guessing from time, step, or attempt.
+
+{/* Evidence: crates/registry-breg/src/audit.rs, AUDIT_SCHEMA, ACTING_FOR_REFERENCE_DOMAIN,
+    ACTOR_CLASSES, DirectPartyBasis, insert_party, unfinished_record, action_terminal_record,
+    begin_mandate_check_audit, mandate_check_terminal_record,
+    stated_proposal_audit_preserves_the_service_and_projects_only_admitted_fields,
+    audit_records_call_context_with_pseudonyms_only,
+    bare_party_attempt_with_a_context_key_records_own_token,
+    acting_for_terminal_records_reference_and_keeps_memberships_to_committed_writes;
+    crates/registry-platform-audit/src/lib.rs, KEYED_HASH_PREFIX, audit_reference_hash,
+    hmac_sha256_hex;
+    crates/registry-breg/src/api/acting_for.rs, parse_run_headers, enforce_acting_for_header,
+    only_a_fitted_statement_audits_the_run_before_lookup,
+    action_payload_refusal_awaits_the_fitted_grants_stated_audit;
+    crates/registry-breg/src/api/mod.rs,
+    stated_record_read_refusal_keeps_only_admitted_attribution,
+    stated_revision_refusal_keeps_only_admitted_attribution;
+    crates/registry-breg/src/api/proposals.rs, audited_proposal_route_refusal;
+    crates/registry-breg/tests/support/postgres_acting_for.rs,
+    audit_records_actor_reference_basis_label_and_run,
+    a_refusal_before_lookup_records_the_shared_source_label,
+    a_refusal_before_lookup_with_two_labels_records_none,
+    a_missing_proposal_records_only_the_held_grant,
+    a_missing_proposal_records_the_shared_held_label,
+    a_missing_proposal_with_two_held_labels_records_none,
+    a_second_attempt_with_other_run_headers_replays_the_stored_answer;
+    crates/registry-coordinator/src/store/recovery.rs, reference(). */}
+
 ## Troubleshooting
 
 Find the code the command, log, or HTTP problem printed. A `*` stands for any part of the code.

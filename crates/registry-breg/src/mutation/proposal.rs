@@ -176,7 +176,9 @@ pub(crate) fn for_same_request(
     mut derived: ProposalAuthority,
     current: &ProposalAuthority,
 ) -> ProposalAuthority {
-    derived.common = derived.common.with_acting_for(current.common.acting_for());
+    derived.common = derived
+        .common
+        .with_party_binding(current.common.party_binding().cloned());
     derived
 }
 
@@ -1124,10 +1126,25 @@ impl MutationTransaction {
     }
 
     /// The owner reference of the caller `authority` names.
+    /// A statement binds the owner to the client's profile and stated actor.
+    /// The recorded party is checked separately by `proposal_party_mismatch`.
     pub(crate) fn proposal_owner_of(&self, authority: &ActionClaimContext) -> String {
-        self.proposal_owner_reference(
-            self.caller_issuer(authority.caller_issuer()),
-            authority.principal(),
+        let issuer = self.caller_issuer(authority.caller_issuer());
+        let Some(actor) = authority
+            .party_binding()
+            .and_then(|binding| binding.stated_actor())
+        else {
+            return self.proposal_owner_reference(issuer, authority.principal());
+        };
+        crate::idempotency::sha256_reference(
+            "breg-proposal-stated-owner-v1",
+            &[
+                &self.expected.database_id,
+                issuer,
+                authority.principal(),
+                authority.access_profile(),
+                actor,
+            ],
         )
     }
 
@@ -6208,6 +6225,590 @@ mod disclosure_tests {
         );
         assert!(!owner.contains("principal-canary"));
     }
+
+    #[cfg(feature = "postgres-test")]
+    mod stated_owner {
+        use super::*;
+        use crate::idempotency::PartyBinding;
+        use crate::postgres::{posture_test_support::TestDatabase, PostgresRecordMutationService};
+
+        const PARTY: Uuid = Uuid::from_u128(42);
+        const ISSUER: &str = "https://issuer.example";
+
+        fn transaction(database: &str, key: u8) -> MutationTransaction {
+            coordinator(
+                database,
+                "00000000-0000-4000-8000-000000000001",
+                key,
+                "https://policy.example",
+            )
+        }
+
+        fn caller(principal: &str, profile: &str) -> ActionClaimContext {
+            ActionClaimContext::new(
+                "rename".into(),
+                principal.into(),
+                profile.into(),
+                None,
+                BTreeSet::new(),
+            )
+            .unwrap()
+            .with_caller_issuer(ISSUER)
+            .unwrap()
+        }
+
+        fn statement(principal: &str, profile: &str, actor: &str) -> ActionClaimContext {
+            caller(principal, profile)
+                .with_party_binding(Some(PartyBinding::stated_for_test(PARTY, actor)))
+        }
+
+        fn household_project(stated: bool) -> crate::contract::RegistryProject {
+            let mut project = crate::contract::parse_project_yaml(include_bytes!(
+                "../../../../products/breg/examples/household-head/registry.yaml"
+            ))
+            .unwrap();
+            if stated {
+                let profile = project
+                    .access_profiles
+                    .iter_mut()
+                    .find(|profile| profile.id == "household-head")
+                    .unwrap();
+                profile.actor_kind = Some(crate::contract::ActorKindSource::Service);
+                profile.requester_clients = ["client".to_owned()].into();
+                let mut direct = profile.clone();
+                direct.id = "direct".into();
+                let statement = Some(crate::contract::ActingForSource {
+                    source_label: "applications".into(),
+                });
+                for grant in &mut profile.permissions.entities {
+                    grant.acting_for = statement.clone();
+                }
+                profile.permissions.actions[0].acting_for = statement.clone();
+                profile.permissions.proposals[0].acting_for = statement;
+                let mut other = profile.clone();
+                other.id = "other".into();
+                let membership = project
+                    .entities
+                    .iter_mut()
+                    .find_map(|entity| entity.membership.as_mut())
+                    .unwrap();
+                membership
+                    .profiles
+                    .extend([other.id.clone(), direct.id.clone()]);
+                project.access_profiles.extend([other, direct]);
+            }
+            project
+        }
+
+        fn household_registry(stated: bool) -> CompiledRegistry {
+            let project = household_project(stated);
+            crate::compile_project(&project, &[], crate::CompileProfile::Authoring).unwrap()
+        }
+
+        fn household_authority(
+            registry: &CompiledRegistry,
+            action: &str,
+            profile: &str,
+            operation: ProposalAuthorityOperation,
+            party: Option<ProposalParty>,
+        ) -> ProposalAuthority {
+            ProposalAuthority::for_compiled(
+                registry,
+                action,
+                operation,
+                "client",
+                profile,
+                party,
+                None,
+                BTreeMap::from([
+                    ("household".into(), vec![]),
+                    ("benefit-application".into(), vec![]),
+                ]),
+            )
+            .unwrap()
+        }
+
+        fn check_derived_get(binding: Option<PartyBinding>) {
+            let stated_actor = binding.as_ref().and_then(PartyBinding::stated_actor);
+            let registry = household_registry(stated_actor.is_some());
+            let authority = |operation, party| {
+                household_authority(
+                    &registry,
+                    "propose-application",
+                    "household-head",
+                    operation,
+                    party,
+                )
+            };
+            let mut start = authority(ProposalAuthorityOperation::Start, None);
+            start.common = start.common.with_party_binding(binding);
+            let get = ProposalAuthorityOperation::Lifecycle(ProposalOperation::Get);
+            let owner = Some(ProposalParty::Owner);
+            let derived = for_same_request(authority(get, owner), &start);
+
+            assert_eq!(derived.operation, get);
+            assert_eq!(derived.party, owner);
+            assert!(derived.common.acting_for() == start.common.acting_for());
+            assert!(derived.common.party_binding() == start.common.party_binding());
+            let tx = transaction("database-a", 1);
+            assert!(tx.proposal_owner_of(&derived.common) == tx.proposal_owner_of(&start.common));
+        }
+
+        #[test]
+        fn derived_get_keeps_the_stated_actor_and_owner() {
+            check_derived_get(Some(PartyBinding::stated_for_test(PARTY, "actor")));
+        }
+
+        #[test]
+        fn derived_get_keeps_direct_ownership_with_or_without_a_party() {
+            check_derived_get(Some(PartyBinding::direct(PARTY)));
+            check_derived_get(None);
+        }
+
+        #[test]
+        fn rebase_and_its_separate_start_keep_the_stated_actor() {
+            let mut project = household_project(true);
+            let profile = project
+                .access_profiles
+                .iter_mut()
+                .find(|profile| profile.id == "household-head")
+                .unwrap();
+            profile.permissions.proposals[0]
+                .operations
+                .insert(ProposalOperation::Rebase);
+            let registry =
+                crate::compile_project(&project, &[], crate::CompileProfile::Authoring).unwrap();
+            let mut rebase = household_authority(
+                &registry,
+                "propose-application",
+                "household-head",
+                ProposalAuthorityOperation::Lifecycle(ProposalOperation::Rebase),
+                Some(ProposalParty::Owner),
+            );
+            let binding = PartyBinding::stated_for_test(PARTY, "actor");
+            rebase.common = rebase.common.with_party_binding(Some(binding.clone()));
+            let start = household_authority(
+                &registry,
+                rebase.common.action_id(),
+                rebase.common.access_profile(),
+                ProposalAuthorityOperation::Start,
+                None,
+            );
+            // The recorded party alone cannot distinguish a lost actor.
+            let mut document = draft(rebase.common.action_id());
+            document.header.acting_for_party = Some(PARTY);
+            let mut party_only = start.clone();
+            party_only.common = party_only
+                .common
+                .with_acting_for(rebase.common.acting_for());
+            assert!(proposal_party_mismatch(&document, &party_only).is_none());
+            assert!(party_only.common.party_binding() != Some(&binding));
+
+            let start = for_same_request(start, &rebase);
+            assert_eq!(start.operation, ProposalAuthorityOperation::Start);
+            assert_eq!(start.party, None);
+            assert!(rebase.common.party_binding() == Some(&binding));
+            assert!(start.common.party_binding() == Some(&binding));
+        }
+
+        #[test]
+        fn review_record_context_keeps_the_stated_actor() {
+            use crate::contract::{
+                ActionExecutionSource, ProposalContextValueSource, ProposalReviewContextSource,
+            };
+
+            let mut project = household_project(true);
+            let ActionExecutionSource::Proposal { proposal } = &mut project.actions[0].execution
+            else {
+                unreachable!()
+            };
+            proposal.review_context = Some(ProposalReviewContextSource {
+                id: "application".into(),
+                fields: BTreeMap::from([(
+                    "address".into(),
+                    ProposalContextValueSource::Record {
+                        input: "household".into(),
+                        field: "address".into(),
+                    },
+                )]),
+            });
+            // Exercise the copy after admission. The ordinary service profile
+            // lets the Record check run without admitting a statement over HTTP.
+            let profile = project
+                .access_profiles
+                .iter_mut()
+                .find(|profile| profile.id == "direct")
+                .unwrap();
+            let operation = ProposalOperation::GetReviewContext;
+            let grant = &mut profile.permissions.proposals[0];
+            grant.operations.insert(operation);
+            grant.readable_context_fields.insert("address".into());
+            let registry =
+                crate::compile_project(&project, &[], crate::CompileProfile::Authoring).unwrap();
+            let action = &registry.actions().actions[0];
+            let mut review = household_authority(
+                &registry,
+                &action.id,
+                "direct",
+                ProposalAuthorityOperation::Lifecycle(operation),
+                Some(ProposalParty::Owner),
+            );
+            let binding = PartyBinding::stated_for_test(PARTY, "actor");
+            review.common = review.common.with_party_binding(Some(binding.clone()));
+            let records = crate::api::proposals::review_record_authorities(
+                &registry,
+                action,
+                &service_claims(),
+                &review,
+                operation,
+                None,
+            )
+            .unwrap();
+            let context = &records["household"].context;
+            assert_eq!(context.principal(), Some("client"));
+            assert!(context.acting_for() == review.common.acting_for());
+            assert!(context.party_binding() == Some(&binding));
+        }
+
+        fn service_claims() -> crate::api::VerifiedRequestClaims {
+            crate::api::VerifiedRequestClaims::authenticated(
+                "sub",
+                "client",
+                BTreeSet::from(["registry:households:act".into()]),
+                None,
+                BTreeMap::new(),
+            )
+            .unwrap()
+            .with_contextual_authority(
+                Some(registry_platform_oidc::ActorKind::Service),
+                Some("client".into()),
+                None,
+                None,
+                BTreeMap::new(),
+            )
+            .unwrap()
+        }
+
+        #[test]
+        fn stated_owner_preselection_agrees_with_document_and_final_owner_checks() {
+            use crate::api::proposals::PartySelection;
+            use crate::postgres::{ConnectionConfig, PoolBounds};
+
+            let registry = Arc::new(household_registry(true));
+            let tx = transaction("database-a", 1);
+            // Only the in-memory party checks run. The pool never opens a connection.
+            let mut config = tokio_postgres::Config::new();
+            config.user("test").dbname("test");
+            let timeout = tx.lock_timeout;
+            let pool = ConnectionConfig::from_test_config(
+                config,
+                PoolBounds::new(1, timeout, timeout, timeout).unwrap(),
+            )
+            .unwrap()
+            .build_pool()
+            .unwrap();
+            let service = PostgresRecordMutationService::new(
+                pool,
+                registry.clone(),
+                tx.expected.clone(),
+                "instance",
+                tx.lock_key,
+                timeout,
+                tx.audit.clone(),
+            )
+            .with_idempotency_policy(tx.idempotency.clone());
+            // The verified service is the same for every request. Only the
+            // resolved profile and the statement distinguish the callers.
+            let claims = service_claims();
+            let mut start = household_authority(
+                &registry,
+                "propose-application",
+                "household-head",
+                ProposalAuthorityOperation::Start,
+                None,
+            );
+            let actor_a = PartyBinding::stated_for_test(PARTY, "actor-a");
+            start.common = start.common.with_party_binding(Some(actor_a.clone()));
+            let mut document = draft(start.common.action_id());
+            document.header.owner_reference = tx.proposal_owner_of(&start.common);
+            document.header.acting_for_party = Some(PARTY);
+            // Even a matching principal cannot make a service the subject.
+            document.header.subject_reference = Some(tx.proposal_subject_reference("client"));
+            let owner = &document.header.owner_reference;
+            let subject = document.header.subject_reference.as_deref();
+            let actor_b = PartyBinding::stated_for_test(PARTY, "actor-b");
+            let direct = PartyBinding::direct(PARTY);
+            for (case, profile, binding, owns) in [
+                ("other actor", "household-head", actor_b, false),
+                ("other profile", "other", actor_a.clone(), false),
+                ("direct service", "direct", direct, false),
+                ("stated owner", "household-head", actor_a, true),
+            ] {
+                let mut get = household_authority(
+                    &registry,
+                    "propose-application",
+                    profile,
+                    ProposalAuthorityOperation::Lifecycle(ProposalOperation::Get),
+                    Some(ProposalParty::Owner),
+                );
+                get.common = get.common.with_party_binding(Some(binding));
+                let expected = PartySelection::Proposal {
+                    owner: owns,
+                    subject: false,
+                };
+                assert_eq!(tx.party_selection(&document, &get), expected, "{case}");
+                assert_eq!(
+                    service.proposal_party_matches(&get, owner, subject),
+                    owns,
+                    "{case}"
+                );
+                assert_eq!(
+                    service.party_selection(&claims, Some(&get), owner, subject),
+                    expected,
+                    "{case}"
+                );
+            }
+        }
+
+        fn precheck_registry() -> CompiledRegistry {
+            let mut project = household_project(true);
+            // Same caller, profile and party, but the first Action checks a
+            // separate membership source that has no rows.
+            let mut source = project
+                .entities
+                .iter()
+                .find(|e| e.membership.is_some())
+                .unwrap()
+                .clone();
+            source.id = "alternate-headship".into();
+            source.route = "alternate-headships".into();
+            let mut action = project.actions[0].clone();
+            action.id = "propose-alternate".into();
+            let grants = &mut project
+                .access_profiles
+                .iter_mut()
+                .find(|p| p.id == "household-head")
+                .unwrap()
+                .permissions;
+            let mut start = grants.actions[0].clone();
+            let mut proposal = grants.proposals[0].clone();
+            start.action.clone_from(&action.id);
+            proposal.action.clone_from(&action.id);
+            for target in &mut start.targets {
+                target.membership_row_boundaries[0]
+                    .membership
+                    .clone_from(&source.id);
+            }
+            for target in &mut proposal.targets {
+                target.membership_row_boundaries[0]
+                    .membership
+                    .clone_from(&source.id);
+            }
+            grants.actions.push(start);
+            grants.proposals.push(proposal);
+            project.entities.push(source);
+            project.actions.push(action);
+            crate::compile_project(&project, &[], crate::CompileProfile::Authoring).unwrap()
+        }
+
+        async fn precheck_service(
+            database: &TestDatabase,
+            registry: &Arc<CompiledRegistry>,
+        ) -> PostgresRecordMutationService {
+            use crate::postgres::{
+                initialize_compiled_registry_state_for_test, install_compiled_schema,
+                RegistryLockKey, RegistryStateTestIdentity,
+            };
+
+            database
+                .admin
+                .batch_execute("CREATE EXTENSION btree_gist")
+                .await
+                .unwrap();
+            let (migration, task) = database.connect_migration().await;
+            install_compiled_schema(&migration, registry, &database.runtime_role)
+                .await
+                .unwrap();
+            let expected = initialize_compiled_registry_state_for_test(
+                &migration,
+                &database.runtime_role,
+                registry,
+                RegistryStateTestIdentity {
+                    package_id: "proposal-test",
+                    database_id: "database",
+                    label: "precheck",
+                },
+            )
+            .await
+            .unwrap();
+            task.abort();
+            let household = &registry.entities()["household"];
+            database
+                .admin
+                .execute(
+                    &format!(
+                        "INSERT INTO registry_data.{} (record_id, active_package_revision, {}, {})
+                         VALUES ($1, $2, 'code', 'address')",
+                        quote_identifier(&household.physical_table),
+                        quote_identifier(&household.fields["household-code"].physical_name),
+                        quote_identifier(&household.fields["address"].physical_name),
+                    ),
+                    &[&PARTY, &expected.activation_id],
+                )
+                .await
+                .unwrap();
+            let source = &registry.entities()["household-headship"];
+            database
+                .admin
+                .execute(
+                    &format!(
+                        "INSERT INTO registry_data.{}
+                         (record_id, active_package_revision, {}, {}, {})
+                         VALUES ($1, $2, $3, 'actor', true)",
+                        quote_identifier(&source.physical_table),
+                        quote_identifier(&source.fields["household"].physical_name),
+                        quote_identifier(&source.fields["principal"].physical_name),
+                        quote_identifier(&source.fields["active"].physical_name),
+                    ),
+                    &[&Uuid::new_v4(), &expected.activation_id, &PARTY],
+                )
+                .await
+                .unwrap();
+
+            let tx = transaction(&expected.database_id, 1);
+            let lock = RegistryLockKey::derive(&expected.package_id).unwrap();
+            PostgresRecordMutationService::new(
+                database.runtime_config.build_pool().unwrap(),
+                registry.clone(),
+                expected,
+                "instance",
+                lock,
+                tx.lock_timeout,
+                tx.audit,
+            )
+        }
+
+        #[tokio::test]
+        async fn real_postgres_proposal_precheck_preserves_the_stated_actor() {
+            let registry = Arc::new(precheck_registry());
+            let candidates = ["propose-alternate", "propose-application"].map(|action| {
+                let mut get = household_authority(
+                    &registry,
+                    action,
+                    "household-head",
+                    ProposalAuthorityOperation::Lifecycle(ProposalOperation::Get),
+                    Some(ProposalParty::Owner),
+                );
+                get.common = get
+                    .common
+                    .with_party_binding(Some(PartyBinding::stated_for_test(PARTY, "actor")));
+                get
+            });
+            let database = TestDatabase::create(1).await;
+            let service = precheck_service(&database, &registry).await;
+            let candidates = candidates.each_ref();
+            let exact = service.verify_proposal_acting_for_held(candidates[1]).await;
+            let route = service.held_proposal_grants(&candidates[1..], PARTY).await;
+            let missing = service.verify_proposal_acting_for_held(candidates[0]).await;
+            let later = service.held_proposal_grants(&candidates, PARTY).await;
+
+            // An unavailable first probe must stop the search even if the second would admit.
+            let probe =
+                crate::membership::target_function_name("household-head", "alternate-headship");
+            database
+                .admin
+                .batch_execute(&format!(
+                    "REVOKE EXECUTE ON FUNCTION registry_context.{}(uuid) FROM {}",
+                    quote_identifier(&probe),
+                    database.runtime_role.quoted(),
+                ))
+                .await
+                .unwrap();
+            let failed = service.held_proposal_grants(&candidates, PARTY).await;
+
+            let source = &registry.entities()["household-headship"];
+            let principal = quote_identifier(&source.fields["principal"].physical_name);
+            let changed = database
+                .admin
+                .execute(
+                    &format!(
+                        "UPDATE registry_data.{} SET {principal} = 'client'
+                         WHERE {principal} = 'actor'",
+                        quote_identifier(&source.physical_table),
+                    ),
+                    &[],
+                )
+                .await
+                .unwrap();
+            let client_exact = service.verify_proposal_acting_for_held(candidates[1]).await;
+            let client_route = service.held_proposal_grants(&candidates[1..], PARTY).await;
+            drop(service);
+            database.cleanup().await;
+
+            assert_eq!(exact, Ok(true));
+            assert_eq!(missing, Ok(false));
+            assert!(matches!(failed, Err(MutationError::Unavailable)));
+            assert_eq!(changed, 1);
+            assert_eq!(client_exact, Ok(false));
+            assert!(client_route.unwrap().is_empty());
+            for held in [route.unwrap(), later.unwrap()] {
+                assert_eq!(held.len(), 1);
+                assert_eq!(held[0].common.action_id(), "propose-application");
+            }
+        }
+
+        #[test]
+        fn different_actors_have_distinct_owners() {
+            let tx = transaction("database-a", 1);
+            let first = statement("client", "clerk", "actor-a");
+            let second = statement("client", "clerk", "actor-b");
+            assert!(tx.proposal_owner_of(&first) != tx.proposal_owner_of(&second));
+        }
+
+        #[test]
+        fn different_profiles_have_distinct_owners() {
+            let tx = transaction("database-a", 1);
+            let first = statement("client", "clerk", "actor");
+            let second = statement("client", "editor", "actor");
+            assert!(tx.proposal_owner_of(&first) != tx.proposal_owner_of(&second));
+        }
+
+        #[test]
+        fn a_statement_and_a_direct_call_have_distinct_owners() {
+            let tx = transaction("database-a", 1);
+            let stated = statement("client", "clerk", "actor");
+            let direct = caller("client", "clerk").with_acting_for(Some(PARTY));
+            assert!(tx.proposal_owner_of(&stated) != tx.proposal_owner_of(&direct));
+        }
+
+        #[test]
+        fn owner_binds_client_issuer_and_database_across_audit_key_rotation() {
+            let tx = transaction("database-a", 1);
+            let stated = statement("client", "clerk", "actor");
+            let owner = tx.proposal_owner_of(&stated);
+            let other_client = statement("other-client", "clerk", "actor");
+            let other_issuer = stated
+                .clone()
+                .with_caller_issuer("https://other.example")
+                .unwrap();
+            assert!(owner != tx.proposal_owner_of(&other_client));
+            assert!(owner != tx.proposal_owner_of(&other_issuer));
+            assert!(owner != transaction("database-b", 1).proposal_owner_of(&stated));
+            assert!(owner == transaction("database-a", 2).proposal_owner_of(&stated));
+        }
+
+        #[test]
+        fn direct_calls_keep_the_existing_owner_with_or_without_a_party() {
+            let tx = transaction("database-a", 1);
+            let expected = tx.proposal_owner_reference(ISSUER, "principal-canary");
+            for party in [None, Some(PARTY)] {
+                let context = caller("principal-canary", "clerk").with_acting_for(party);
+                assert!(expected == tx.proposal_owner_of(&context));
+                assert!(expected == transaction("database-a", 2).proposal_owner_of(&context));
+            }
+        }
+    }
+
     /// A proposal's owner and actor are named under the issuer that verified
     /// the caller. A caller no token verified is named under the policy's
     /// issuer.
@@ -6299,22 +6900,9 @@ mod disclosure_tests {
         );
     }
 
-    #[test]
-    fn proposal_etag_separates_callers_across_issuers_and_preserves_single_issuer() {
-        let project = crate::contract::parse_project_yaml(include_bytes!(
-            "../../../../products/breg/examples/minimal/registry.yaml"
-        ))
-        .expect("minimal project parses");
-        let compiled = crate::compiler::compile_project(
-            &project,
-            &[],
-            crate::compiler::CompileProfile::Authoring,
-        )
-        .expect("project compiles");
-        let activation = "00000000-0000-4000-8000-000000000001";
-        let coordinator = coordinator("database-a", activation, 1, "https://staff.example");
-        let document = ProposalDocument {
-            action_id: "register-contact".to_owned(),
+    fn draft(action_id: &str) -> ProposalDocument {
+        ProposalDocument {
+            action_id: action_id.to_owned(),
             proposal_id: Uuid::nil(),
             action_revision: "sha256:action-rev".to_owned(),
             action_title: None,
@@ -6337,7 +6925,24 @@ mod disclosure_tests {
                 acting_for_party: None,
                 party_scope: None,
             },
-        };
+        }
+    }
+
+    #[test]
+    fn proposal_etag_separates_callers_across_issuers_and_preserves_single_issuer() {
+        let project = crate::contract::parse_project_yaml(include_bytes!(
+            "../../../../products/breg/examples/minimal/registry.yaml"
+        ))
+        .expect("minimal project parses");
+        let compiled = crate::compiler::compile_project(
+            &project,
+            &[],
+            crate::compiler::CompileProfile::Authoring,
+        )
+        .expect("project compiles");
+        let activation = "00000000-0000-4000-8000-000000000001";
+        let coordinator = coordinator("database-a", activation, 1, "https://staff.example");
+        let document = draft("register-contact");
         let authority_for = |issuer: Option<&str>| {
             let mut authority = ProposalAuthority::for_compiled(
                 &compiled,

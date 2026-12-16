@@ -2,8 +2,14 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
+use std::sync::Arc;
 
+use crate::audit::ReadPartyBasis;
+use crate::contract::ActingForSource;
+use crate::idempotency::PartyBinding;
+use crate::problem::ProblemCode;
 use crate::task_grant::TaskGrantBinding;
+use registry_platform_oidc::call_context::VerifiedCallContext;
 use registry_platform_oidc::{ActorKind, GrantClaims};
 use serde_json::Value;
 
@@ -87,6 +93,8 @@ pub struct VerifiedRequestClaims {
     scope_declaration: Option<ScopeDeclaration>,
     caller_issuer: Option<String>,
     reachable_profiles: Option<BTreeSet<String>>,
+    /// Attribution for this request only. Authority comes from the bearer.
+    call_context: Option<Arc<VerifiedCallContext>>,
 }
 
 /// Where a scope refusal records the values the operator declared: the name of
@@ -94,7 +102,7 @@ pub struct VerifiedRequestClaims {
 /// layer. Both come from configuration and the request, never from the token.
 #[derive(Clone, Debug, Eq, PartialEq)]
 struct ScopeDeclaration {
-    scope_claim: std::sync::Arc<str>,
+    scope_claim: Arc<str>,
     slot: crate::correlation::DeclaredScopeSlot,
 }
 
@@ -250,7 +258,23 @@ impl VerifiedRequestClaims {
             scope_declaration: None,
             caller_issuer: None,
             reachable_profiles: None,
+            call_context: None,
         })
+    }
+
+    pub(crate) fn with_call_context(mut self, context: VerifiedCallContext) -> Self {
+        self.call_context = Some(Arc::new(context));
+        self
+    }
+
+    pub(crate) fn call_context(&self) -> Option<&Arc<VerifiedCallContext>> {
+        self.call_context.as_ref()
+    }
+
+    pub(crate) fn party_basis(&self, party: Option<uuid::Uuid>) -> Option<ReadPartyBasis> {
+        party
+            .map(|_| crate::audit::DirectPartyBasis::from_call(self.call_context.as_deref()))
+            .map(ReadPartyBasis::Direct)
     }
 
     /// Restrict profile reachability to those named on the verifying issuer
@@ -527,7 +551,7 @@ pub struct AuthorizedRequestContext {
     /// Proof for the target grants. The reason text is retained only when the
     /// written type's own grant calls for it.
     reference_reason_validated: bool,
-    acting_for: Option<uuid::Uuid>,
+    acting_for: Option<PartyBinding>,
 }
 
 impl AuthorizedRequestContext {
@@ -578,13 +602,53 @@ impl AuthorizedRequestContext {
     }
 
     pub(crate) fn with_acting_for(mut self, acting_for: Option<uuid::Uuid>) -> Self {
-        self.acting_for = acting_for;
+        self.acting_for = acting_for.map(PartyBinding::direct);
+        if let Some(context) = &mut self.audit_context {
+            context.stated = None;
+        }
         self
+    }
+
+    pub(super) fn bind_record_party(
+        &mut self,
+        binding: Option<PartyBinding>,
+        source: Option<&ActingForSource>,
+    ) -> Result<(), ProblemCode> {
+        self.acting_for = bind_grant_party(binding, source, self.audit_context.as_mut())?;
+        Ok(())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn bind_record_party_for_test(
+        &mut self,
+        binding: Option<PartyBinding>,
+        source: Option<&crate::contract::ActingForSource>,
+    ) -> Result<(), crate::problem::ProblemCode> {
+        self.bind_record_party(binding, source)
+    }
+
+    pub(crate) fn party_binding(&self) -> Option<&PartyBinding> {
+        self.acting_for.as_ref()
     }
 
     #[must_use]
     pub fn acting_for(&self) -> Option<uuid::Uuid> {
-        self.acting_for
+        self.party_binding().map(|binding| binding.party)
+    }
+
+    pub(crate) fn party_basis(&self) -> Option<crate::audit::DirectPartyBasis> {
+        self.party_binding()
+            .filter(|binding| binding.stated_actor().is_none())
+            .map(|_| crate::audit::DirectPartyBasis::from_context(self.audit_context()))
+    }
+
+    pub(super) fn read_party_basis(&self) -> Option<ReadPartyBasis> {
+        self.party_basis().map(ReadPartyBasis::Direct).or_else(|| {
+            self.audit_context()?
+                .stated
+                .clone()
+                .map(ReadPartyBasis::Stated)
+        })
     }
 
     /// Carry the verified client's consent recipient set into the session
@@ -738,6 +802,35 @@ impl fmt::Debug for AuthorizedRequestContext {
     }
 }
 
+/// Only the selected Record or Action grant can supply the statement's audit
+/// label. The service remains the principal for every other claim check.
+fn bind_grant_party(
+    binding: Option<PartyBinding>,
+    source: Option<&ActingForSource>,
+    audit: Option<&mut crate::audit::RequestAuditContext>,
+) -> Result<Option<PartyBinding>, ProblemCode> {
+    match (
+        source,
+        binding.as_ref().and_then(PartyBinding::stated_actor),
+    ) {
+        (Some(source), Some(actor)) => {
+            let context = audit.ok_or(ProblemCode::RequestActingForStatementNotAccepted)?;
+            context.stated = Some(Box::new(crate::audit::StatedAttribution {
+                actor: actor.to_owned(),
+                source_label: Some(source.source_label.clone()),
+            }));
+        }
+        (Some(_), None) => return Err(ProblemCode::RequestActingForStatementRequired),
+        (None, Some(_)) => return Err(ProblemCode::RequestActingForStatementNotAccepted),
+        (None, None) => {
+            if let Some(context) = audit {
+                context.stated = None;
+            }
+        }
+    }
+    Ok(binding)
+}
+
 /// Authority for one named immediate action, resolved from verified claims.
 ///
 /// This context is independent of an entity's ordinary CRUD profile. Target
@@ -754,7 +847,7 @@ pub struct AuthorizedActionContext {
     audit_context: Option<crate::audit::RequestAuditContext>,
     task_grant: Option<TaskGrantBinding>,
     caller_issuer: Option<String>,
-    acting_for: Option<uuid::Uuid>,
+    acting_for: Option<PartyBinding>,
 }
 
 impl AuthorizedActionContext {
@@ -781,14 +874,22 @@ impl AuthorizedActionContext {
         }
     }
 
-    pub(crate) fn with_acting_for(mut self, acting_for: Option<uuid::Uuid>) -> Self {
-        self.acting_for = acting_for;
-        self
+    pub(crate) fn bind_action_party(
+        &mut self,
+        binding: Option<PartyBinding>,
+        source: Option<&ActingForSource>,
+    ) -> Result<(), ProblemCode> {
+        self.acting_for = bind_grant_party(binding, source, self.audit_context.as_mut())?;
+        Ok(())
+    }
+
+    pub(crate) fn party_binding(&self) -> Option<&PartyBinding> {
+        self.acting_for.as_ref()
     }
 
     #[must_use]
     pub fn acting_for(&self) -> Option<uuid::Uuid> {
-        self.acting_for
+        self.party_binding().map(|binding| binding.party)
     }
 
     pub(crate) fn with_target_memberships(
@@ -895,6 +996,49 @@ fn validate_value(value: String) -> Result<String, VerifiedContextError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_direct_record_binding_cannot_inherit_a_statement() {
+        use crate::audit::{DirectPartyBasis, RequestAuditContext};
+        use crate::contract::ActingForSource;
+        use crate::problem::ProblemCode;
+
+        let party = uuid::Uuid::from_u128(42);
+        let binding = Some(PartyBinding::stated(party, "actor"));
+        let source = ActingForSource {
+            source_label: "directory".into(),
+        };
+        let mut context = AuthorizedRequestContext::new(
+            Some("service".into()),
+            None,
+            "writer".into(),
+            Vec::new(),
+        );
+        assert_eq!(
+            context.bind_record_party(binding.clone(), Some(&source)),
+            Err(ProblemCode::RequestActingForStatementNotAccepted)
+        );
+        assert!(context.party_binding().is_none());
+        context.audit_context = Some(RequestAuditContext::client_only("client"));
+        assert_eq!(
+            context.bind_record_party(binding.clone(), None),
+            Err(ProblemCode::RequestActingForStatementNotAccepted)
+        );
+        assert!(context.party_binding().is_none());
+        context.bind_record_party(binding, Some(&source)).unwrap();
+        let mut direct = context.clone();
+        direct
+            .bind_record_party(Some(PartyBinding::direct(party)), None)
+            .unwrap();
+        for direct in [direct, context.with_acting_for(Some(party))] {
+            assert!(direct.party_binding() == Some(&PartyBinding::direct(party)));
+            assert!(direct.audit_context().unwrap().stated.is_none());
+            assert!(matches!(
+                direct.party_basis(),
+                Some(DirectPartyBasis::OwnToken)
+            ));
+        }
+    }
 
     #[test]
     fn a_reference_context_requires_its_own_access_reason() {

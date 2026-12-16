@@ -6,22 +6,26 @@ const sessionProblemType = 'https://id.registrystack.org/problems/registry-platf
 const sessionStatusHeader = 'registry-session-status'
 const removalHeader = 'x-envoy-auth-headers-to-remove'
 
+const callContextHeaders = ['registry-acting-for', 'registry-acting-for-actor', 'txn-token']
+const callContextAllowHeaders = new Set(['txn-token', 'registry-acting-for'])
+
 const checkRequestHeaders = new Set([
-  'cookie', 'origin', 'sec-fetch-site', 'registry-client', 'registry-source-profile',
+  'cookie', 'origin', 'sec-fetch-site', 'registry-client', 'registry-source-profile', ...callContextHeaders,
 ])
 const passRequestHeaders = new Set([
   'authorization', 'registry-function-authority', 'registry-declaration-digest', 'registry-bundle-digest',
-  'registry-function-status', 'cookie', 'registry-source-profile',
+  'registry-function-status', 'cookie', 'registry-source-profile', ...callContextHeaders,
 ])
 const releaseRequestHeaders = new Set([...passRequestHeaders, 'registry-function-product-refused'])
-const reviewRequestHeaders = new Set(['authorization'])
+const reviewRequestHeaders = new Set(['authorization', ...callContextHeaders])
 const publicRequestHeaders = new Set([
   'accept', 'content-type', 'cookie', 'origin', 'sec-fetch-site', 'registry-client',
 ])
 const checkAllowHeaders = new Set([
   'authorization', 'registry-call-pass', 'registry-call-id', 'registry-call-timeout', 'registry-call-caller', 'traceparent',
+  ...callContextAllowHeaders,
 ])
-const passAllowHeaders = new Set(['authorization', 'traceparent'])
+const passAllowHeaders = new Set(['authorization', 'traceparent', ...callContextAllowHeaders])
 const reviewAllowHeaders = new Set(['authorization'])
 const deniedResponseHeaders = new Set([
   'cache-control', 'content-type', 'location', 'retry-after', 'registry-session-answer', 'registry-call-id',
@@ -211,9 +215,19 @@ function allowed(original, upstream, additions) {
   headers.delete(removalHeader)
   headers.delete('authorization')
   headers.delete('traceparent')
+  for (const name of callContextHeaders) headers.delete(name)
   for (const name of [...headers.keys()]) if (name.startsWith('registry-call-')) headers.delete(name)
   for (const name of remove) headers.delete(name)
-  for (const [name, value] of upstream.headers) if (additions.has(name)) headers.set(name, value)
+  // Only a module or product-swap allow (carrying a bearer and no function
+  // admission headers) may supply call context headers, and explicit removal
+  // still wins over a conflicting context addition.
+  const maySupplyContext = upstream.headers.has('authorization')
+    && ![...upstream.headers.keys()].some(name => name.startsWith('registry-call-'))
+  for (const [name, value] of upstream.headers) {
+    if (!additions.has(name)) continue
+    if (callContextAllowHeaders.has(name) && (!maySupplyContext || remove.includes(name))) continue
+    headers.set(name, value)
+  }
   return { kind: 'allow', headers }
 }
 

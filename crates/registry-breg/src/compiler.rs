@@ -368,6 +368,8 @@ fn compile_with_source_rules(
     validate_module_access_profile_task_grants(&sources, &mut diagnostics);
     disclosure::validate_module_access_reason_operations(&sources, &mut diagnostics);
     let module_profiles = crate::access::module_profile_keys(&sources);
+    let stating_profiles =
+        crate::access::validate_mandate_access(project, &sources, &mut diagnostics);
     expand_project_access(project, &mut sources, &mut diagnostics);
     resolve_readable_fields(&mut sources, &mut diagnostics);
     resolve_vocabularies(project, &mut sources, &mut action_sources, &mut diagnostics);
@@ -495,6 +497,12 @@ fn compile_with_source_rules(
             "Action compilation",
         )
     })?;
+    crate::membership::validate_acting_for_bounds(
+        &stating_profiles,
+        &entities,
+        &action_inventory,
+        &mut diagnostics,
+    );
     crate::action_evidence_contracts::compile_evidence(project, assets, &mut action_inventory)
         .map_err(|errors| {
             stopped_compile_failure(
@@ -521,8 +529,8 @@ fn compile_with_source_rules(
         &entities,
         &action_inventory,
     ));
-    let (route_inventory, access_inventory) =
-        compile_routes_and_access(&entities).map_err(|failure| {
+    let (route_inventory, access_inventory) = compile_routes_and_access(project, &entities)
+        .map_err(|failure| {
             stopped_compile_failure(failure, &findings, "route and access compilation")
         })?;
     let metadata_inventory = compile_metadata_inventory(
@@ -583,7 +591,12 @@ fn compile_with_source_rules(
         ));
         return Err(CompileFailure::from_errors(diagnostics).with_findings(&findings));
     }
-    let ddl = generate_ddl_with_actions(&entities, &physical_names, &action_inventory);
+    let ddl = generate_ddl_with_actions(
+        &entities,
+        &physical_names,
+        &action_inventory,
+        &access_inventory.mandate_checks,
+    );
     let manifest_projection = compile_manifest_projection(project, &entities);
     if let Some(projection) = manifest_projection.as_ref() {
         findings.extend(crate::manifest_adapter::cross_dataset_reference_findings(
@@ -4353,6 +4366,7 @@ pub(crate) fn expand_project_access(
             }
             entity.access_profiles.push(AccessProfileSource {
                 id: profile.id.clone(),
+                acting_for: grant.acting_for.clone(),
                 display: profile.display(),
                 default: profile.default,
                 actor_kind: profile.actor_kind,
@@ -6215,6 +6229,7 @@ fn reference_grant_is_bare(access: &AccessProfileSource) -> bool {
         required_purposes: _,
         require_access_reason: _,
         // The rows a write may name.
+        acting_for: _,
         row_boundaries: _,
         membership_boundaries: _,
         operations,
@@ -8740,6 +8755,7 @@ fn compile_entities(
 }
 
 fn compile_routes_and_access(
+    project: &RegistryProject,
     entities: &BTreeMap<String, CompiledEntity>,
 ) -> Result<(CompiledRouteInventory, CompiledAccessInventory), CompileFailure> {
     let mut routes = Vec::new();
@@ -8879,9 +8895,26 @@ fn compile_routes_and_access(
     if !errors.is_empty() {
         return Err(CompileFailure::from_errors(errors));
     }
+    let mandate_checks = project
+        .access_profiles
+        .iter()
+        .filter(|profile| !profile.permissions.mandate_checks.is_empty())
+        .map(|profile| crate::model::CompiledMandateCheck {
+            profile: statistics::authentication_profile(profile, entities),
+            sources: profile
+                .permissions
+                .mandate_checks
+                .iter()
+                .map(ToString::to_string)
+                .collect(),
+        })
+        .collect();
     Ok((
         CompiledRouteInventory { routes },
-        CompiledAccessInventory { entries },
+        CompiledAccessInventory {
+            entries,
+            mandate_checks,
+        },
     ))
 }
 

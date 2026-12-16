@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
+use std::io::Write as _;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -12,7 +13,7 @@ use registry_session::command;
 use registry_session::config::{LogLevel, RuntimeConfig};
 use registry_session::gateway::{self, Mode};
 use registry_session::offline::{self, CheckRequest, OutputFormat};
-use registry_session::runtime::{serve, Service};
+use registry_session::runtime::{call_context_public_jwks, serve, Service};
 use tracing::Level;
 use tracing_subscriber::filter::Targets;
 use tracing_subscriber::fmt::writer::MakeWriterExt;
@@ -165,6 +166,41 @@ async fn main() -> ExitCode {
                 ExitCode::FAILURE
             }
         };
+    }
+
+    if let Some(("call-context", call_context_arguments)) = matches.subcommand() {
+        let Some(("public-jwks", _)) = call_context_arguments.subcommand() else {
+            return ExitCode::from(2);
+        };
+        let loaded = match RuntimeConfig::load(path, posture) {
+            Ok(loaded) => loaded,
+            Err(error) => {
+                eprintln!("registry-session: {error}");
+                return ExitCode::FAILURE;
+            }
+        };
+        let jwks = match call_context_public_jwks(&loaded) {
+            Ok(jwks) => jwks,
+            Err(error) => {
+                eprintln!("registry-session: {error}");
+                return ExitCode::FAILURE;
+            }
+        };
+        let mut stdout = std::io::stdout().lock();
+        if let Err(error) = stdout
+            .write_all(jwks.as_bytes())
+            .and_then(|()| stdout.flush())
+        {
+            eprintln!("registry-session: could not write public JWKS: {error}");
+            return ExitCode::FAILURE;
+        }
+        let warnings = loaded.posture.diagnostics(path);
+        if !warnings.is_empty() {
+            let mut report = Report::new(warnings);
+            report.set_files_checked(1);
+            eprint!("{}", report.render_human());
+        }
+        return ExitCode::SUCCESS;
     }
 
     let environment_level = match std::env::var(LOG_VARIABLE) {

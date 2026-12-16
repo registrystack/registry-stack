@@ -7,6 +7,7 @@ use crate::action_evidence_client::EvidenceRecoveryClass;
 use crate::api::proposals::ReviewDocumentSource;
 use crate::api::proposals::{ProposalListQuery, ProposalMutationInput, ProposalTargetRead};
 use crate::api::VerifiedRequestClaims;
+use crate::idempotency::PartyBinding;
 use crate::model::{ProposalOperation, ProposalParty};
 use crate::mutation::{link_readable, CheckedProposalTaskAuthority, ProposalApplyPreflight};
 use crate::postgres::{ProposalAuthority, ProposalAuthorityOperation};
@@ -691,19 +692,17 @@ impl PostgresRecordMutationService {
         result
     }
 
-    /// Read only the stable route and ownership metadata. The handler must
-    /// admit the operation first, and the transaction rechecks authority.
-    /// Verify before any Proposal ID lookup whether the caller holds `party`
-    /// under at least one applicable route-level Proposal grant. Returning
-    /// `Ok(false)` lets the caller receive `403 acting-for.not-held` without
-    /// consulting `registry_proposal_state`, preventing an existence oracle.
-    pub(crate) async fn verify_any_proposal_acting_for_held(
+    /// Probe before any Proposal ID lookup. An empty result gives
+    /// `403 acting-for.not-held` without consulting `registry_proposal_state`.
+    /// A stated refusal needs every held grant in order for attribution.
+    pub(crate) async fn held_proposal_grants<'a>(
         &self,
-        authorities: &[ProposalAuthority],
+        authorities: &[&'a ProposalAuthority],
         party: Uuid,
-    ) -> Result<bool, MutationError> {
+    ) -> Result<Vec<&'a ProposalAuthority>, MutationError> {
+        let mut held = Vec::new();
         if authorities.is_empty() {
-            return Ok(false);
+            return Ok(held);
         }
         let client = self
             .pool
@@ -711,13 +710,21 @@ impl PostgresRecordMutationService {
             .await
             .map_err(|_| MutationError::Unavailable)?;
         let mut guard = QueryCancellationGuard::new(self.pool.clone(), client);
-        for authority in authorities {
-            let mut candidate = authority.clone();
-            candidate.common = candidate.common.with_acting_for(Some(party));
+        for &authority in authorities {
+            let mut direct;
+            let candidate = match authority.common.acting_for() {
+                Some(bound) if bound == party => authority,
+                Some(_) => continue,
+                None => {
+                    direct = authority.clone();
+                    direct.common = direct.common.with_acting_for(Some(party));
+                    &direct
+                }
+            };
             let outcome = {
                 match self
                     .coordinator
-                    .begin_proposal_transaction(guard.client(), &candidate)
+                    .begin_proposal_transaction(guard.client(), candidate)
                     .await
                 {
                     Ok(guarded) => {
@@ -732,12 +739,19 @@ impl PostgresRecordMutationService {
                 }
             };
             if outcome? {
-                guard.disarm();
-                return Ok(true);
+                held.push(authority);
+                if candidate
+                    .common
+                    .party_binding()
+                    .and_then(PartyBinding::stated_actor)
+                    .is_none()
+                {
+                    break;
+                }
             }
         }
         guard.disarm();
-        Ok(false)
+        Ok(held)
     }
 
     /// Verify whether the caller holds `authority.common.acting_for()` under
@@ -774,6 +788,8 @@ impl PostgresRecordMutationService {
         outcome
     }
 
+    /// Read only the stable route and ownership metadata. The handler must
+    /// admit the operation first, and the transaction rechecks authority.
     pub(crate) async fn proposal_route_target(
         &self,
         id: Uuid,
@@ -804,6 +820,7 @@ impl PostgresRecordMutationService {
     pub(crate) fn party_selection(
         &self,
         claims: &crate::api::VerifiedRequestClaims,
+        route_authority: Option<&ProposalAuthority>,
         owner_reference: &str,
         subject_reference: Option<&str>,
     ) -> crate::api::proposals::PartySelection {
@@ -813,11 +830,17 @@ impl PostgresRecordMutationService {
                 subject: false,
             };
         };
-        crate::api::proposals::PartySelection::Proposal {
-            owner: self.coordinator.proposal_owner_reference(
+        // Another Action may have admitted the route. Without an authority
+        // for this Action only the verified caller's direct identity is known.
+        let owner = match route_authority {
+            Some(authority) => self.coordinator.proposal_owner_of(&authority.common),
+            None => self.coordinator.proposal_owner_reference(
                 self.coordinator.caller_issuer(claims.caller_issuer()),
                 principal,
-            ) == owner_reference,
+            ),
+        };
+        crate::api::proposals::PartySelection::Proposal {
+            owner: owner == owner_reference,
             subject: self.coordinator.proposal_subject_matches(
                 subject_reference,
                 principal,

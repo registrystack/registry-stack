@@ -19,6 +19,9 @@ use registry_coordinator::{
 };
 use registry_platform_config::PackageConfig;
 use registry_platform_crypto::{generate_private_jwk, GeneratedKeyAlgorithm};
+use registry_platform_oidc::call_context::{
+    CallContextSigner, ACTING_FOR_ACTOR_HEADER, ACTING_FOR_HEADER, TXN_TOKEN_HEADER,
+};
 use registry_platform_testing::{TestAuthorizationServer, TestClient};
 use serde_json::{json, Value};
 use std::{fs, sync::Arc};
@@ -3201,6 +3204,23 @@ impl TwoFlowFixture {
         }
     }
 
+    fn configure_call_context(&mut self) -> CallContextSigner {
+        let mut key = generate_private_jwk(GeneratedKeyAlgorithm::Es256).unwrap();
+        key.kid = Some("session".into());
+        let domain = "https://session.example.test";
+        private(
+            &self.root_path.join("session.json"),
+            registry_platform_testing::jwks_from_private_jwk(&key)
+                .to_string()
+                .as_bytes(),
+        );
+        self.doc["deployment"]["authentication"]["callContext"] = json!({
+            "trustDomain": domain,
+            "jwksSource": {"type": "static", "documentRef": "secret:file/session.json"}
+        });
+        CallContextSigner::from_private_jwk(domain, key).unwrap()
+    }
+
     fn rename_profile(&mut self, old: &str, new: &str) {
         let profiles = self.doc["deployment"]["authentication"]["accessProfiles"]
             .as_object_mut()
@@ -3633,6 +3653,613 @@ async fn serve_runtime(
     workflows: &Arc<deployment::Workflows>,
 ) -> (String, tokio::task::JoinHandle<()>) {
     serve_fixture(runtime_http_state(runtime, workflows).await).await
+}
+
+/// Keep the status read pending after the request is journaled. Dropping the
+/// router future must write the unfinished response under the same correlation.
+async fn interrupt_status(
+    f: &mut TwoFlowFixture,
+    router: axum::Router,
+    request: axum::http::Request<axum::body::Body>,
+    audit: &std::path::Path,
+) {
+    use std::time::Duration;
+    use tower::ServiceExt;
+
+    let lock = f.admin.transaction().await.unwrap();
+    lock.batch_execute(&format!(
+        "LOCK TABLE {}.runs IN ACCESS EXCLUSIVE MODE",
+        f.namespace
+    ))
+    .await
+    .unwrap();
+    let lines = || fs::read_to_string(audit).unwrap().matches('\n').count();
+    let before = lines();
+    let wait_for = |count| async move {
+        while lines() < count {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(10), async {
+        tokio::select! {
+            _ = router.oneshot(request) => panic!("status answered while the run was locked"),
+            () = wait_for(before + 1) => {}
+        }
+        wait_for(before + 2).await;
+    })
+    .await
+    .expect("missing status request or unfinished response");
+    lock.rollback().await.unwrap();
+}
+
+#[tokio::test]
+async fn ordinary_start_refuses_raw_party_headers_before_workflow_authorization() {
+    for configured in [false, true] {
+        let mut f = TwoFlowFixture::start().await;
+        if configured {
+            f.configure_call_context();
+        }
+        let delayed = f.pin(&f.delayed_project, "delayed");
+        let governed = f.pin(&TwoFlowFixture::governed_project(), "governed");
+        let (_, runtime, workflows) = f.runtime("ordinary.yaml", json!([delayed, governed]));
+        let migration = deployment::open_ctl(&runtime, true).await.unwrap();
+        deployment::apply(&migration, &runtime, &workflows, &[])
+            .await
+            .unwrap();
+        let state = runtime_http_state(&runtime, &workflows).await;
+        let (origin, server) = serve_fixture(state.clone()).await;
+        // Keep the delayed grant but make its package unavailable.
+        let (_, _, governed_only) = f.runtime("governed-only.yaml", json!([governed]));
+        let (limited, limited_server) = serve_fixture(HttpState {
+            workflows: governed_only,
+            ..state
+        })
+        .await;
+        let http = reqwest::Client::new();
+        let bearer = f.token("producer-a", "owner-a", "coordinator:start");
+        let other = f.token("producer-b", "owner-b", "coordinator:start");
+        let body = json!({
+            "workflow": DELAYED,
+            "workflowRevision": workflows.get(DELAYED).unwrap().definition.digest,
+            "input": {
+                "applicationId": "00000000-0000-4000-8000-000000000021",
+                "sendAfter": (Utc::now() + chrono::Duration::minutes(20)).to_rfc3339()
+            }
+        });
+        let start_at = |origin: &str, body: &Value| {
+            http.post(format!("{origin}/v1/runs"))
+                .header("Idempotency-Key", "ordinary-start")
+                .json(body)
+        };
+        let start = || start_at(&origin, &body);
+        let refuse = async |request: reqwest::RequestBuilder, status: u16, code: &str| {
+            let response = request.send().await.unwrap();
+            assert_eq!(response.status(), status, "{code}, configured={configured}");
+            assert_eq!(response.json::<Value>().await.unwrap()["code"], code);
+        };
+        let audit = f.root_path.join("audit.jsonl");
+        let before = fs::metadata(&audit).unwrap().len();
+        let party = || start().header(ACTING_FOR_HEADER, "party");
+        refuse(party(), 401, "authentication.refused").await;
+        // Producer B may start the governed workflow only.
+        refuse(start().bearer_auth(&other), 403, "operation.not-authorized").await;
+        // Check revisions for both party sources without packaging or activating them.
+        let path = f.delayed_project.join("workflow.yaml");
+        let mut project = yaml_value(
+            &fs::read_to_string(&path).unwrap(),
+            registry_coordinator::authoring::API_VERSION,
+            registry_coordinator::authoring::KIND,
+        )
+        .unwrap();
+        let mut target = body.clone();
+        for source in [
+            None,
+            Some(json!({"type":"starter","party":{"input":"/applicationId"}})),
+            Some(json!({"type":"context"})),
+        ] {
+            if let Some(source) = source {
+                project["workflow"]["actingFor"] = source;
+                project["workflow"]["steps"]["read-application"]["as"] = json!("party");
+                fs::write(&path, project.to_string()).unwrap();
+                let definition =
+                    registry_coordinator::definition::Definition::load(&f.delayed_project).unwrap();
+                target["workflowRevision"] = json!(definition.digest);
+            }
+            let unavailable = || start_at(&limited, &target).bearer_auth(&bearer);
+            refuse(unavailable(), 404, "workflow.not-served").await;
+            for header in [ACTING_FOR_HEADER, ACTING_FOR_ACTOR_HEADER] {
+                let raw = || unavailable().header(header, "party");
+                refuse(raw(), 403, "acting-for.unsupported").await;
+                if configured {
+                    refuse(
+                        raw().header(TXN_TOKEN_HEADER, "invalid"),
+                        400,
+                        "call-context.invalid",
+                    )
+                    .await;
+                }
+            }
+        }
+        for header in [ACTING_FOR_HEADER, ACTING_FOR_ACTOR_HEADER] {
+            refuse(
+                start().bearer_auth(&other).header(header, "party"),
+                403,
+                "acting-for.unsupported",
+            )
+            .await;
+            for values in [&["party"][..], &[""], &["party", "party"]] {
+                let mut request = start().bearer_auth(&bearer);
+                for value in values {
+                    request = request.header(header, *value);
+                }
+                refuse(request, 403, "acting-for.unsupported").await;
+            }
+        }
+        let invalid = party()
+            .bearer_auth(&bearer)
+            .header(TXN_TOKEN_HEADER, "invalid");
+        if configured {
+            refuse(invalid, 400, "call-context.invalid").await;
+        } else {
+            refuse(invalid, 403, "acting-for.unsupported").await;
+        }
+        assert_eq!(fs::metadata(&audit).unwrap().len(), before);
+        assert!(f.run_rows(DELAYED).await["runs"].is_null());
+
+        // Removing the header lets the same request and key start a run.
+        let response = start().bearer_auth(&bearer).send().await.unwrap();
+        assert_eq!(response.status(), 200);
+        assert!(response.json::<Value>().await.unwrap()["runId"].is_string());
+        limited_server.abort();
+        server.abort();
+        drop(migration);
+        f.stop().await;
+    }
+}
+
+#[tokio::test]
+async fn call_context_on_request_phase_only() {
+    use axum::{body::Body, http::Request};
+    use registry_platform_audit::{
+        derive_acting_for_reference, derive_client_pseudonym, derive_principal_pseudonym,
+        AuditProfile,
+    };
+    use registry_platform_oidc::call_context::{
+        ActingForContext, CallContextCall, CallContextFunction, CallContextPerson,
+        CallContextService, CallContextSigningInput,
+    };
+    use tower::ServiceExt;
+
+    let mut f = TwoFlowFixture::start().await;
+    let signer = f.configure_call_context();
+    let delayed = f.pin(&f.delayed_project, "context-delayed");
+    let (_, runtime, workflows) = f.runtime("context.yaml", json!([delayed]));
+    let migration = deployment::open_ctl(&runtime, true).await.unwrap();
+    deployment::apply(&migration, &runtime, &workflows, &[])
+        .await
+        .unwrap();
+    let router = http::router(runtime_http_state(&runtime, &workflows).await);
+    let audit = f.root_path.join("audit.jsonl");
+    let before = fs::read_to_string(&audit).unwrap().len();
+    let bearer = f.token("producer-a", "owner-a", "coordinator:start");
+    let person = CallContextPerson {
+        sign_in_issuer: "https://login.example.test".into(),
+        subject: "page-user".into(),
+        sign_in: "staff".into(),
+    };
+    let function = CallContextFunction {
+        function: "follow-up".into(),
+        service: "portal".into(),
+        declaration_digest: format!("sha256:{}", "a".repeat(64)),
+    };
+    let page = |acting_for| CallContextSigningInput {
+        call_id: "0123456789abcdef0123456789abcdef".into(),
+        audience: "urn:coordinator:test".into(),
+        call: CallContextCall::PersonFunction {
+            person: person.clone(),
+            function: function.clone(),
+            service_role: Some("starter".into()),
+            acting_for,
+        },
+    };
+    let start = page(None);
+    let signed = signer.sign(&start, &bearer, 60).await.unwrap();
+    let mut other = page(None);
+    other.audience = "urn:coordinator:other".into();
+    let wrong_audience = signer.sign(&other, &bearer, 60).await.unwrap();
+    let other_bearer = f.token("producer-a", "shared-subject", "coordinator:start");
+    let wrong_hash = signer.sign(&start, &other_bearer, 60).await.unwrap();
+    // Keep the 60-second lifetime, with expiry beyond the 30-second leeway.
+    let now = signed.issued_at();
+    let expired = signer
+        .sign_at(&start, &bearer, now - 120, now - 60)
+        .await
+        .unwrap();
+    let party = ActingForContext {
+        register: "urn:register".into(),
+        party: Uuid::new_v4().to_string(),
+    };
+    let with_party = signer
+        .sign(&page(Some(party.clone())), &bearer, 60)
+        .await
+        .unwrap();
+    let issuer = f.issuer.issuer();
+    let assert_redacted = |text: &str| {
+        for raw in [
+            &issuer,
+            "owner-a",
+            "producer-a",
+            &person.sign_in_issuer,
+            &person.subject,
+            "source-client",
+            &party.party,
+            &bearer,
+            &other_bearer,
+            &other.audience,
+            signed.as_str(),
+            wrong_audience.as_str(),
+            wrong_hash.as_str(),
+            expired.as_str(),
+            with_party.as_str(),
+        ] {
+            assert!(!text.contains(raw), "raw identity or credential disclosed");
+        }
+    };
+    let send = async |request: Request<Body>, status: u16| {
+        let response = router.clone().oneshot(request).await.unwrap();
+        assert_eq!(response.status(), status);
+        assert!(!response.headers().contains_key(TXN_TOKEN_HEADER));
+        let bytes = axum::body::to_bytes(response.into_body(), 131_072)
+            .await
+            .unwrap();
+        let body: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_redacted(&body.to_string());
+        assert!(body.get("callContext").is_none());
+        body
+    };
+    let body = json!({
+        "workflow": DELAYED,
+        "workflowRevision": workflows.get(DELAYED).unwrap().definition.digest,
+        "input": {
+            "applicationId": "00000000-0000-4000-8000-000000000021",
+            "sendAfter": (Utc::now() + chrono::Duration::minutes(20)).to_rfc3339()
+        }
+    });
+    let start_request = |token: &str| {
+        Request::post("/v1/runs")
+            .header("authorization", format!("Bearer {bearer}"))
+            .header("content-type", "application/json")
+            .header("idempotency-key", "signed-start")
+            .header(TXN_TOKEN_HEADER, token)
+            .body(Body::from(body.to_string()))
+            .unwrap()
+    };
+    // Neither an invalid context nor a raw header matching the signed party
+    // may start a run or recover one admitted under the same key.
+    let refuse_starts = async || {
+        for token in [&wrong_audience, &wrong_hash, &expired] {
+            let refused = send(start_request(token.as_str()), 400).await;
+            assert!(refused["code"] == "call-context.invalid");
+            assert!(refused.get("runId").is_none());
+            assert!(refused.get("failedCheck").is_none());
+        }
+        for header in [ACTING_FOR_HEADER, ACTING_FOR_ACTOR_HEADER] {
+            let mut request = start_request(with_party.as_str());
+            request
+                .headers_mut()
+                .insert(header, party.party.parse().unwrap());
+            let refused = send(request, 403).await;
+            assert_eq!(refused["code"], "acting-for.unsupported");
+            assert!(refused.get("runId").is_none());
+        }
+    };
+    refuse_starts().await;
+    assert_eq!(fs::read_to_string(&audit).unwrap().len(), before);
+    assert!(f.run_rows(DELAYED).await == json!({"runs": null, "jobs": null}));
+
+    // This workflow has no actingFor. The selection cannot change run identity.
+    let admitted = send(start_request(with_party.as_str()), 200).await;
+    let after_start = fs::read_to_string(&audit).unwrap().len();
+    let run = admitted["runId"].as_str().unwrap();
+    let admitted_rows = f.run_rows(DELAYED).await;
+    refuse_starts().await;
+    assert_eq!(fs::read_to_string(&audit).unwrap().len(), after_start);
+    assert!(f.run_rows(DELAYED).await == admitted_rows);
+    let replay = send(start_request(signed.as_str()), 200).await;
+    assert!(replay["runId"] == run);
+    let after_replay = fs::read_to_string(&audit).unwrap().len();
+
+    let status = || {
+        Request::get(format!("/v1/runs/{run}")).header("authorization", format!("Bearer {bearer}"))
+    };
+    let unsigned = send(status().body(Body::empty()).unwrap(), 200).await;
+    assert!(unsigned["runId"] == run);
+
+    // Either raw header or an invalid context blocks the read.
+    let after_status = fs::read_to_string(&audit).unwrap().len();
+    for header in [ACTING_FOR_HEADER, ACTING_FOR_ACTOR_HEADER] {
+        let request = status()
+            .header(header, party.party.as_str())
+            .body(Body::empty())
+            .unwrap();
+        assert!(send(request, 403).await["code"] == "acting-for.unsupported");
+    }
+    let with_context = |token: &str| {
+        status()
+            .header(TXN_TOKEN_HEADER, token)
+            .body(Body::empty())
+            .unwrap()
+    };
+    assert!(send(with_context(wrong_hash.as_str()), 400).await["code"] == "call-context.invalid");
+    assert_eq!(fs::read_to_string(&audit).unwrap().len(), after_status);
+    assert!(send(with_context(with_party.as_str()), 200).await == unsigned);
+
+    let machine = CallContextSigningInput {
+        call_id: "fedcba9876543210fedcba9876543210".into(),
+        audience: start.audience.clone(),
+        call: CallContextCall::ServiceFunction {
+            service: CallContextService::Machine {
+                client: "source-client".into(),
+                caller_role: Some("reader".into()),
+            },
+            function: function.clone(),
+            service_role: Some("starter".into()),
+        },
+    };
+    let reading = signer.sign(&machine, &bearer, 60).await.unwrap();
+    let request = with_context(reading.as_str());
+    interrupt_status(&mut f, router, request, &audit).await;
+
+    let hasher = AuditProfile::production_from_secret_bytes(zeroize::Zeroizing::new(
+        fs::read(f.root_path.join("audit-key")).unwrap(),
+    ))
+    .unwrap()
+    .key_hasher();
+    let rows = f.run_rows(DELAYED).await;
+    let owner = rows["runs"][0]["owner_hash"].as_str().unwrap();
+    let actor_ref = hasher
+        .audit_reference_hash("actor-v1", "two-flow-test", owner)
+        .unwrap();
+    let run_ref = hasher
+        .audit_reference_hash("run-v1", "two-flow-test", run)
+        .unwrap();
+    let journal = fs::read_to_string(&audit).unwrap();
+    drop(migration);
+    f.stop().await;
+
+    let delta = &journal[before..];
+    assert_redacted(delta);
+    assert!(!delta.contains(reading.as_str()));
+    let start_records = &journal[before..after_start];
+    assert_eq!(start_records.lines().count(), 4, "admit and status pairs");
+    assert_eq!(
+        start_records.matches("\"callContext\"").count(),
+        1,
+        "one context per signed start"
+    );
+    assert_eq!(start_records.matches(&start.call_id).count(), 1);
+    assert!(!journal[after_replay..after_status].contains("\"callContext\""));
+    let entries: Vec<Value> = delta
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(entries.len(), 14);
+    let principal =
+        derive_principal_pseudonym(&hasher, &person.sign_in_issuer, &person.subject).unwrap();
+    let page_context = json!({
+        "callerKind": "person", "via": "page", "callId": start.call_id,
+        "function": function.function, "declarationDigest": function.declaration_digest,
+        "signIn": person.sign_in, "serviceRole": "starter",
+        "principalPseudonym": principal,
+    });
+    let mut party_context = page_context.clone();
+    party_context["actingForRegister"] = json!(party.register);
+    party_context["actingForReference"] =
+        json!(derive_acting_for_reference(&hasher, &party.register, &party.party).unwrap());
+    let machine_context = json!({
+        "callerKind": "service", "via": "machine", "callId": machine.call_id,
+        "function": function.function, "declarationDigest": function.declaration_digest,
+        "callerRole": "reader", "serviceRole": "starter",
+        "clientPseudonym": derive_client_pseudonym(&hasher, "source-client").unwrap(),
+    });
+    let expected = [
+        ("admit", None, Some(party_context.clone()), "accepted"),
+        ("status", Some(&run_ref), None, "accepted"),
+        ("admit", None, Some(page_context), "accepted"),
+        ("status", Some(&run_ref), None, "accepted"),
+        ("status", Some(&run_ref), None, "accepted"),
+        ("status", Some(&run_ref), Some(party_context), "accepted"),
+        ("status", Some(&run_ref), Some(machine_context), "unknown"),
+    ];
+    let mut correlations = std::collections::BTreeSet::new();
+    for (pair, (action, run, context, outcome)) in entries.chunks_exact(2).zip(expected) {
+        assert!(pair.iter().all(|entry| entry["schema"] == AUDIT_SCHEMA));
+        assert!(pair[0]["phase"] == "request" && pair[1]["phase"] == "response");
+        assert!(correlations.insert(pair[0]["correlation"].as_str().unwrap()));
+        assert!(pair[0]["correlation"] == pair[1]["correlation"]);
+        assert!(
+            pair[1]["record"] == json!({"action": action, "outcome": outcome}),
+            "response or unfinished record changed for {action}"
+        );
+        let mut request = json!({"action": action, "actorRef": actor_ref, "runRef": run});
+        if let Some(context) = context {
+            request["callContext"] = context;
+        }
+        assert!(
+            pair[0]["record"] == request,
+            "wrong request audit for {action}"
+        );
+    }
+    assert_eq!(delta.matches(&machine.call_id).count(), 1);
+}
+
+#[tokio::test]
+async fn retried_start_with_another_pair_is_an_idempotency_mismatch() {
+    use axum::{body::Body, http::Request};
+    use registry_platform_oidc::call_context::{
+        ActingForContext, CallContextCall, CallContextFunction, CallContextPerson,
+        CallContextService, CallContextSigningInput,
+    };
+    use tower::ServiceExt;
+    use wiremock::{matchers::method, Mock, MockServer, ResponseTemplate};
+
+    let mut f = TwoFlowFixture::start().await;
+    let signer = f.configure_call_context();
+    let path = f.delayed_project.join("workflow.yaml");
+    let mut project = yaml_value(
+        &fs::read_to_string(&path).unwrap(),
+        registry_coordinator::authoring::API_VERSION,
+        registry_coordinator::authoring::KIND,
+    )
+    .unwrap();
+    project["workflow"]["actingFor"] = json!({"type":"context"});
+    project["workflow"]["steps"]["read-application"]["as"] = json!("party");
+    fs::write(path, project.to_string()).unwrap();
+    let delayed = f.pin(&f.delayed_project, "context-read");
+
+    let register = &mut f.doc["connections"]["applications"];
+    let resource = register["authorization"]["resource"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let issuer = TestAuthorizationServer::builder()
+        .client(
+            TestClient::new(register["authorization"]["clientId"].as_str().unwrap())
+                .with_public_jwk(registry_platform_testing::fixtures::ed25519_pair().1)
+                .with_actor_kind(registry_platform_testing::TestActorKind::Service)
+                .with_resource(&resource),
+        )
+        .start()
+        .await;
+    let breg = MockServer::start().await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(503))
+        .mount(&breg)
+        .await;
+    register["baseUrl"] = json!(breg.uri());
+    register["authorization"]["tokenEndpoint"] = json!(issuer.token_endpoint());
+    register["authorization"]["clientAssertionAudience"] = json!(issuer.issuer());
+    let (_, runtime, workflows) = f.runtime("context-read.yaml", json!([delayed]));
+    let migration = deployment::open_ctl(&runtime, true).await.unwrap();
+    deployment::apply(&migration, &runtime, &workflows, &[])
+        .await
+        .unwrap();
+    drop(migration);
+
+    let router = http::router(runtime_http_state(&runtime, &workflows).await);
+    let send = async |request: Request<Body>, status: u16| {
+        let response = router.clone().oneshot(request).await.unwrap();
+        assert_eq!(response.status(), status);
+        let bytes = axum::body::to_bytes(response.into_body(), 131_072)
+            .await
+            .unwrap();
+        serde_json::from_slice::<Value>(&bytes).unwrap()
+    };
+    let bearer = f.token("producer-a", "owner-a", "coordinator:start");
+    let application = Uuid::new_v4();
+    let body = json!({
+        "workflow": DELAYED,
+        "workflowRevision": workflows.get(DELAYED).unwrap().definition.digest,
+        "input": {
+            "applicationId": application,
+            "sendAfter": (Utc::now() - chrono::Duration::minutes(1)).to_rfc3339()
+        }
+    });
+    let function = CallContextFunction {
+        function: "follow-up".into(),
+        service: "portal".into(),
+        declaration_digest: format!("sha256:{}", "a".repeat(64)),
+    };
+    let call_id = Uuid::new_v4().simple().to_string();
+    let start = async |call: CallContextCall, status: u16| {
+        let context = CallContextSigningInput {
+            call_id: call_id.clone(),
+            audience: "urn:coordinator:test".into(),
+            call,
+        };
+        let signed = signer.sign(&context, &bearer, 60).await.unwrap();
+        let request = Request::post("/v1/runs")
+            .header("authorization", format!("Bearer {bearer}"))
+            .header("content-type", "application/json")
+            .header("idempotency-key", "context-read")
+            .header(TXN_TOKEN_HEADER, signed.as_str())
+            .body(Body::from(body.to_string()))
+            .unwrap();
+        send(request, status).await
+    };
+    let page = |subject: &str, party: Uuid| CallContextCall::PersonFunction {
+        person: CallContextPerson {
+            sign_in_issuer: "https://login.example.test".into(),
+            subject: subject.into(),
+            sign_in: "staff".into(),
+        },
+        function: function.clone(),
+        service_role: Some("starter".into()),
+        acting_for: Some(ActingForContext {
+            register: resource.clone(),
+            party: party.to_string(),
+        }),
+    };
+
+    // A valid signed non-person service context carries no person or party and
+    // cannot start a context acting-for workflow or reserve its idempotency key.
+    let machine = CallContextCall::ServiceFunction {
+        service: CallContextService::Machine {
+            client: "source-client".into(),
+            caller_role: Some("reader".into()),
+        },
+        function: function.clone(),
+        service_role: Some("starter".into()),
+    };
+    let refused = start(machine, 400).await;
+    assert_eq!(refused["code"], "call-context.required");
+    assert!(refused.get("runId").is_none());
+    assert!(f.run_rows(DELAYED).await == json!({"runs": null, "jobs": null}));
+
+    let subject = "shared-subject";
+    let party = Uuid::new_v4();
+    let admitted = start(page(subject, party), 200).await;
+    let run = admitted["runId"].as_str().unwrap();
+    assert!(start(page(subject, party), 200).await["runId"] == run);
+    for (actor, selected) in [("other-person", party), (subject, Uuid::new_v4())] {
+        let refused = start(page(actor, selected), 409).await;
+        assert!(refused["code"] == "idempotency.key-reused");
+        assert!(refused.get("runId").is_none());
+    }
+    assert_eq!(
+        f.run_rows(DELAYED).await["runs"].as_array().unwrap().len(),
+        1
+    );
+
+    // The bearer owns the run even when the signed person can also start this workflow.
+    let status = |token: &str| {
+        Request::get(format!("/v1/runs/{run}"))
+            .header("authorization", format!("Bearer {token}"))
+            .body(Body::empty())
+            .unwrap()
+    };
+    assert!(send(status(&bearer), 200).await["runId"] == run);
+    let person = f.token("producer-a", subject, "coordinator:start");
+    assert!(send(status(&person), 404).await["code"] == "run.not-visible");
+    drop(router);
+
+    // The worker must recover the original pair from the sealed run.
+    let store = deployment::open(&runtime, false).await.unwrap();
+    let adapters = Arc::new(HttpAdapters::new(&runtime).unwrap());
+    let worker = registry_coordinator::worker::Worker::new(store, adapters);
+    assert!(worker.tick().await.expect("advance the due timer"));
+    assert!(worker.tick().await.expect("dispatch the party read"));
+    let requests = breg.received_requests().await.unwrap();
+    assert_eq!(requests.len(), 1);
+    let read = &requests[0];
+    assert!(read.url.path() == format!("/v1/records/applications/{application}"));
+    assert!(read.headers[ACTING_FOR_ACTOR_HEADER] == subject);
+    assert!(read.headers[ACTING_FOR_HEADER] == party.to_string());
+    assert!(read.headers["registry-run-id"] == run);
+    assert!(!read.headers.contains_key(TXN_TOKEN_HEADER));
+    drop(worker);
+    issuer.stop().await;
+    f.stop().await;
 }
 
 /// A listed client's token for a subject its policy does not list is refused

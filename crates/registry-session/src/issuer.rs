@@ -851,7 +851,7 @@ impl Grants for HttpIssuer {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
     use serde_json::json;
 
@@ -1070,7 +1070,7 @@ mod tests {
         assert_eq!(deadline, Some(issued_at + lifetime));
     }
 
-    fn fixture_key_document(key: &PrivateJwk) -> Value {
+    pub(crate) fn fixture_key_document(key: &PrivateJwk) -> Value {
         let mut document = serde_json::to_value(key.public()).expect("fixture public members");
         document["d"] = json!(key.d.as_deref().expect("fixture private member"));
         document
@@ -1082,7 +1082,7 @@ mod tests {
         SecretResolver::new([SecretProvider::File], root).expect("resolver")
     }
 
-    fn write_fixture_secret(root: &std::path::Path, name: &str, body: &str) {
+    pub(crate) fn write_fixture_secret(root: &std::path::Path, name: &str, body: &str) {
         use std::io::Write as _;
         use std::os::unix::fs::OpenOptionsExt as _;
 

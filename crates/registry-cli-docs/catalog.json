@@ -17153,18 +17153,19 @@
           "invocation": "documentsctl check",
           "about": "Check a project, a runtime configuration, or both, offline",
           "long_about": null,
-          "usage": "documentsctl check [OPTIONS] <--project <DIRECTORY>|--runtime-config <FILE>>",
-          "arguments": [],
-          "options": [
+          "usage": "documentsctl check [OPTIONS] <PROJECT|--runtime-config <FILE>>",
+          "arguments": [
             {
-              "display": "--project <DIRECTORY>",
+              "display": "[PROJECT]",
               "description": "The project directory holding documents.yaml",
               "always_required": false,
               "repeatable": false,
               "default_values": [],
               "possible_values": [],
               "environment": null
-            },
+            }
+          ],
+          "options": [
             {
               "display": "--runtime-config <FILE>",
               "description": "Runtime configuration file",
@@ -17239,7 +17240,7 @@
               "kind": "required-one-or-more",
               "when": null,
               "arguments": [
-                "--project <DIRECTORY>",
+                "[PROJECT]",
                 "--runtime-config <FILE>"
               ]
             },
@@ -17258,7 +17259,7 @@
           "invocation": "documentsctl package",
           "about": "Build the deployable package from a checked project",
           "long_about": null,
-          "usage": "documentsctl package [OPTIONS] --output <DIRECTORY> <PROJECT>",
+          "usage": "documentsctl package [OPTIONS] <--output <DIRECTORY>|--dry-run> <PROJECT>",
           "arguments": [
             {
               "display": "<PROJECT>",
@@ -17273,8 +17274,8 @@
           "options": [
             {
               "display": "--output <DIRECTORY>",
-              "description": "New directory to create for the package",
-              "always_required": true,
+              "description": "New directory to create for the package. Required unless --dry-run",
+              "always_required": false,
               "repeatable": false,
               "default_values": [],
               "possible_values": [],
@@ -17322,7 +17323,24 @@
               "environment": null
             }
           ],
-          "constraints": [],
+          "constraints": [
+            {
+              "kind": "required-exactly-one",
+              "when": null,
+              "arguments": [
+                "--output <DIRECTORY>",
+                "--dry-run"
+              ]
+            },
+            {
+              "kind": "mutually-exclusive",
+              "when": null,
+              "arguments": [
+                "--dry-run",
+                "--output <DIRECTORY>"
+              ]
+            }
+          ],
           "subcommands": []
         },
         {
@@ -30097,6 +30115,67 @@
                   ]
                 }
               ],
+              "subcommands": []
+            }
+          ]
+        },
+        {
+          "name": "call-context",
+          "invocation": "registry-session call-context",
+          "about": "Inspect call-context signing material from the runtime file",
+          "long_about": null,
+          "usage": "registry-session call-context [OPTIONS] <COMMAND>",
+          "arguments": [],
+          "options": [
+            {
+              "display": "--posture <POSTURE>",
+              "description": "Declared posture: development or production. Unset means production.",
+              "always_required": false,
+              "repeatable": false,
+              "default_values": [],
+              "possible_values": [],
+              "environment": null
+            },
+            {
+              "display": "-h, --help",
+              "description": "Print help",
+              "always_required": false,
+              "repeatable": false,
+              "default_values": [],
+              "possible_values": [],
+              "environment": null
+            }
+          ],
+          "constraints": [],
+          "subcommands": [
+            {
+              "name": "public-jwks",
+              "invocation": "registry-session call-context public-jwks",
+              "about": "Write the public JWKS for callContext.signingKeyRef to standard output",
+              "long_about": null,
+              "usage": "registry-session call-context public-jwks [OPTIONS]",
+              "arguments": [],
+              "options": [
+                {
+                  "display": "--posture <POSTURE>",
+                  "description": "Declared posture: development or production. Unset means production.",
+                  "always_required": false,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "-h, --help",
+                  "description": "Print help",
+                  "always_required": false,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                }
+              ],
+              "constraints": [],
               "subcommands": []
             }
           ]

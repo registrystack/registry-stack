@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Run-local bindings between the products of one development run: BReg and
-//! Casework, the Coordinator's Casework review producer and BReg client, and
-//! the scoped product identities of functions served by the preview.
+//! Casework, the Coordinator's Casework review producer and BReg client,
+//! Documents mandate checks, and the scoped product identities of functions
+//! served by the preview.
 //!
 //! The token endpoint exists only for one development run. It accepts the
 //! machine identities the plan explicitly binds, verifies their private-key
@@ -749,11 +750,29 @@ pub(super) const COORDINATOR_COMPLETION_KEY: &str = "coordinator-review-completi
 pub(super) const REVIEW_COMPLETIONS_PATH: &str = "/v1/review-completions";
 const CASEWORK_CONTEXT_CLIENT: &str = "casework-context-client";
 
+// A singleton register has the native project key "breg". The selected
+// grant retains the authored ID that Documents uses in either plan shape.
+fn mandate_bindings(plan: &Plan) -> impl Iterator<Item = (&LocalId, &plan::ProductPlan, &str)> {
+    plan.products
+        .iter()
+        .filter(|entry| entry.product == Product::Breg)
+        .flat_map(|entry| {
+            plan.people.iter().filter_map(move |(alias, person)| {
+                let role = person.grant_for(entry)?.breg_role.as_ref()?;
+                Some((role.mandate_register.as_ref()?, entry, alias.as_str()))
+            })
+        })
+}
+
+fn mandate_key(register: &LocalId) -> String {
+    format!("documents-mandate-{register}-key")
+}
+
 #[derive(Default)]
 pub(super) struct RuntimeBindings {
     server: Option<TokenServer>,
     input: Option<Arc<RunInput>>,
-    origins: BTreeMap<Product, String>,
+    origins: BTreeMap<String, String>,
     evidence_key: Option<Zeroizing<Vec<u8>>>,
     clients_report: serde_json::Map<String, Value>,
     marked_expiry: Option<Arc<AtomicU64>>,
@@ -768,39 +787,44 @@ impl RuntimeBindings {
         root: &Path,
         input: Arc<RunInput>,
         issuer: Arc<Issuer>,
-        origins: &BTreeMap<Product, String>,
+        origins: &BTreeMap<String, String>,
     ) -> Result<Self> {
         let bindings = &input.plan.bindings;
         let mut clients = Vec::new();
         let preview_services = prepare_preview_service_clients(&input, &mut clients)?;
+        for (register, entry, alias) in mandate_bindings(&input.plan) {
+            let (client, key) = machine_client(&input, alias, entry)?;
+            write_private(&root.join(mandate_key(register)), &key)?;
+            clients.push(client);
+        }
         if bindings.breg_review_authority.is_none()
             && bindings.casework_context_provider.is_none()
             && bindings.coordinator_review_producer.is_none()
             && bindings.coordinator_breg_client.is_none()
             && bindings.evidence_source.is_none()
             && !input.plan.has_marked_clients()
-            && preview_services.is_empty()
+            && clients.is_empty()
         {
             return Ok(Self::default());
         }
         bindings.validate(&input.plan)?;
         ensure!(
             bindings.coordinator_breg_client.is_none()
-                || (origins.contains_key(&Product::Coordinator)
-                    && origins.contains_key(&Product::Breg)),
+                || (origins.contains_key(Product::Coordinator.name())
+                    && origins.contains_key(Product::Breg.name())),
             "the Coordinator BReg client binding requires reserved Coordinator and BReg origins"
         );
         ensure!(
             (bindings.breg_review_authority.is_none()
                 && bindings.casework_context_provider.is_none())
-                || (origins.contains_key(&Product::Breg)
-                    && origins.contains_key(&Product::Casework)),
+                || (origins.contains_key(Product::Breg.name())
+                    && origins.contains_key(Product::Casework.name())),
             "run-local bindings require reserved BReg and Casework origins"
         );
         ensure!(
             bindings.coordinator_review_producer.is_none()
-                || (origins.contains_key(&Product::Coordinator)
-                    && origins.contains_key(&Product::Casework)),
+                || (origins.contains_key(Product::Coordinator.name())
+                    && origins.contains_key(Product::Casework.name())),
             "the Coordinator review producer binding requires reserved Coordinator and Casework origins"
         );
 
@@ -851,7 +875,8 @@ impl RuntimeBindings {
             )?;
         }
         let evidence_key = if let Some(binding) = &bindings.evidence_source {
-            let (client, key) = machine_client(&input, &binding.identity, Product::Breg)?;
+            let (client, key) =
+                machine_client(&input, &binding.identity, input.plan.product(Product::Breg))?;
             clients.push(client);
             Some(key)
         } else {
@@ -988,7 +1013,7 @@ impl RuntimeBindings {
             binding,
             &mut config,
             &input.plan.issuer,
-            &self.origins[&Product::Breg],
+            &self.origins[Product::Breg.name()],
             &self
                 .server
                 .as_ref()
@@ -1064,11 +1089,29 @@ fn render(
     plan: &Plan,
     issuer: &str,
     product: Product,
-    origins: &BTreeMap<Product, String>,
+    origins: &BTreeMap<String, String>,
     token_endpoint: &str,
     config: &mut Value,
 ) {
     match product {
+        Product::Documents => {
+            for (register, entry, alias) in mandate_bindings(plan) {
+                let person = &plan.people[alias];
+                let grant = person.grant_for(entry).expect("selected mandate grant");
+                let [scope] = grant.scopes.as_slice() else {
+                    unreachable!("a selected mandate grant has exactly one scope");
+                };
+                config["mandateChecks"][register.as_str()] = json!({
+                    "audience": entry.audience,
+                    "baseUrl": origins[entry.key()],
+                    "tokenEndpoint": token_endpoint,
+                    "clientAssertionAudience": issuer,
+                    "clientId": person.client,
+                    "privateKeyRef": format!("secret:file/{}", mandate_key(register)),
+                    "scope": scope,
+                });
+            }
+        }
         Product::Breg => {
             let Some(binding) = plan.bindings.breg_review_authority.as_ref() else {
                 return;
@@ -1076,7 +1119,7 @@ fn render(
             let grant = &plan.people[&binding.identity].grants[&Product::Casework];
             let (client_id_ref, client_assertion_key_ref) = client_refs(BREG_REVIEW_CLIENT);
             config["reviewAuthorities"][binding.id.as_str()] = json!({
-                "endpoint": origins[&Product::Casework],
+                "endpoint": origins[Product::Casework.name()],
                 "profile": grant.profile,
                 "privateKeyJwt": {
                     "tokenEndpoint": token_endpoint,
@@ -1093,7 +1136,7 @@ fn render(
         Product::Casework => {
             if let Some(binding) = plan.bindings.coordinator_review_producer.as_ref() {
                 config["destinations"]["hooks"][binding.completion_destination.as_str()] = json!({
-                    "url": format!("{}{REVIEW_COMPLETIONS_PATH}", origins[&Product::Coordinator]),
+                    "url": format!("{}{REVIEW_COMPLETIONS_PATH}", origins[Product::Coordinator.name()]),
                     "hmacSha256KeyRef": format!("secret:file/{COORDINATOR_COMPLETION_KEY}"),
                 });
             }
@@ -1106,7 +1149,7 @@ fn render(
                 "humanSourceAuthentication": {
                     "audience": plan.product(Product::Breg).audience,
                 },
-                "baseUrl": origins[&Product::Breg],
+                "baseUrl": origins[Product::Breg.name()],
                 "statusProfile": grant.profile,
                 "tokenEndpoint": token_endpoint,
                 "clientAssertionAudience": issuer,
@@ -1128,7 +1171,7 @@ fn render(
                     let person = &plan.people[&binding.identity];
                     let grant = &person.grants[&Product::Breg];
                     let (_, signing_key_ref) = client_refs(COORDINATOR_BREG_CLIENT_FILE);
-                    connection.insert("baseUrl".into(), json!(origins[&Product::Breg]));
+                    connection.insert("baseUrl".into(), json!(origins[Product::Breg.name()]));
                     connection.insert("profile".into(), json!(grant.profile));
                     connection.insert(
                         "authorization".into(),
@@ -1155,7 +1198,7 @@ fn render(
             let person = &plan.people[&binding.identity];
             let grant = &person.grants[&Product::Casework];
             let (_, signing_key_ref) = client_refs(COORDINATOR_REVIEW_CLIENT);
-            connection.insert("baseUrl".into(), json!(origins[&Product::Casework]));
+            connection.insert("baseUrl".into(), json!(origins[Product::Casework.name()]));
             connection.insert("profile".into(), json!(grant.profile));
             connection.insert(
                 "authorization".into(),
@@ -1212,11 +1255,11 @@ pub(super) fn issuer_for_check(plan: &Plan) -> &str {
 /// Writes the binding the plan configures for `product` into `config` as
 /// `start` writes it, at the origin and token endpoint `check` renders with.
 pub(super) fn render_for_check(plan: &Plan, product: Product, config: &mut Value) {
-    let origins = BTreeMap::from([
-        (Product::Breg, CHECK_ORIGIN.to_owned()),
-        (Product::Casework, CHECK_ORIGIN.to_owned()),
-        (Product::Coordinator, CHECK_ORIGIN.to_owned()),
-    ]);
+    let origins = plan
+        .products
+        .iter()
+        .map(|entry| (entry.key().to_owned(), CHECK_ORIGIN.to_owned()))
+        .collect();
     render(
         plan,
         issuer_for_check(plan),
@@ -1337,7 +1380,7 @@ fn prepare_binding(
     filename: &str,
     clients: &mut Vec<MachineClient>,
 ) -> Result<()> {
-    let (client, key) = machine_client(input, person_alias, product)?;
+    let (client, key) = machine_client(input, person_alias, input.plan.product(product))?;
     write_private(&root.join(format!("{filename}-key")), &key)?;
     write_private(
         &root.join(format!("{filename}-id")),
@@ -1474,18 +1517,20 @@ fn prepare_preview_service_clients(
 fn machine_client(
     input: &RunInput,
     person_alias: &str,
-    product: Product,
+    entry: &plan::ProductPlan,
 ) -> Result<(MachineClient, Zeroizing<Vec<u8>>)> {
-    let person = require_machine_person(&input.plan, person_alias, product, "/bindings")?;
-    let grant = &person.grants[&product];
+    let person = &input.plan.people[person_alias];
+    let grant = person
+        .grant_for(entry)
+        .context("missing machine client grant")?;
     let key = generate_private_jwk(GeneratedKeyAlgorithm::Es256)?;
     let client = MachineClient {
         client_id: person.client.clone(),
         person: person_alias.to_owned(),
         public_key: key.public(),
         grant: MachineGrant::Binding {
-            product,
-            resource: input.plan.product(product).audience.clone(),
+            project: entry.key().to_owned(),
+            resource: entry.audience.clone(),
             scope: grant.scopes.join(" "),
         },
     };
@@ -1551,7 +1596,7 @@ struct MachineClient {
 
 enum MachineGrant {
     Binding {
-        product: Product,
+        project: String,
         resource: String,
         scope: String,
     },
@@ -1960,12 +2005,23 @@ async fn issue_token(state: Arc<TokenState>, headers: HeaderMap, body: Bytes) ->
     };
     let max_expires = now.saturating_add(TOKEN_LIFETIME_SECONDS);
     let (signed, expires) = match &client.grant {
-        MachineGrant::Binding { product, .. } => (
-            issuer
-                .sign(&state.input, person, *product, max_expires)
-                .await,
-            max_expires,
-        ),
+        MachineGrant::Binding { project, .. } => {
+            let entry = state.input.plan.entry(project).expect("bound project");
+            let grant = person.grant_for(entry).expect("bound machine grant");
+            (
+                issuer
+                    .sign_client_access(
+                        &state.input,
+                        person,
+                        entry,
+                        &grant.scopes,
+                        max_expires,
+                        super::issuer::TOKEN_LIFETIME_SECONDS,
+                    )
+                    .await,
+                max_expires,
+            )
+        }
         MachineGrant::Marked(resources) => {
             let Some(granted) = resources.get(resource) else {
                 return oauth_error(StatusCode::BAD_REQUEST, "invalid_target");
@@ -3249,16 +3305,20 @@ mod tests {
         }
     }
 
+    fn review_origins() -> BTreeMap<String, String> {
+        BTreeMap::from([
+            ("breg".to_owned(), "http://127.0.0.1:31001".to_owned()),
+            ("casework".to_owned(), "http://127.0.0.1:31002".to_owned()),
+        ])
+    }
+
     #[test]
     fn stopping_the_token_server_does_not_wait_for_an_unfinished_request() {
         use std::io::Write;
 
         let root = tempfile::tempdir().unwrap();
         let issuer = Arc::new(Issuer::create(root.path()).unwrap());
-        let origins = BTreeMap::from([
-            (Product::Breg, "http://127.0.0.1:31001".to_owned()),
-            (Product::Casework, "http://127.0.0.1:31002".to_owned()),
-        ]);
+        let origins = review_origins();
         let runtime =
             RuntimeBindings::prepare(root.path(), Arc::new(input(plan())), issuer, &origins)
                 .unwrap();
@@ -3409,10 +3469,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let input = Arc::new(input(plan()));
         let issuer = Arc::new(Issuer::create(root.path()).unwrap());
-        let origins = BTreeMap::from([
-            (Product::Breg, "http://127.0.0.1:31001".to_owned()),
-            (Product::Casework, "http://127.0.0.1:31002".to_owned()),
-        ]);
+        let origins = review_origins();
         let runtime =
             RuntimeBindings::prepare(root.path(), input.clone(), issuer, &origins).unwrap();
         let endpoint = runtime.server.as_ref().unwrap().endpoint.clone();
@@ -3514,10 +3571,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let input = Arc::new(input(plan));
         let issuer = Arc::new(Issuer::create(root.path()).unwrap());
-        let origins = BTreeMap::from([
-            (Product::Breg, "http://127.0.0.1:31001".to_owned()),
-            (Product::Casework, "http://127.0.0.1:31002".to_owned()),
-        ]);
+        let origins = review_origins();
         let runtime =
             RuntimeBindings::prepare(root.path(), input.clone(), issuer, &origins).unwrap();
         let endpoint = runtime.server.as_ref().unwrap().endpoint.clone();
@@ -3695,10 +3749,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let input = Arc::new(input(plan()));
         let issuer = Arc::new(Issuer::create(root.path()).unwrap());
-        let origins = BTreeMap::from([
-            (Product::Breg, "http://127.0.0.1:31001".to_owned()),
-            (Product::Casework, "http://127.0.0.1:31002".to_owned()),
-        ]);
+        let origins = review_origins();
         let runtime = RuntimeBindings::prepare(root.path(), input, issuer, &origins).unwrap();
         let mut breg = json!({});
         runtime.configure(Product::Breg, &mut breg);
@@ -4699,10 +4750,13 @@ mod tests {
         value
     }
 
-    fn coordinator_origins() -> BTreeMap<Product, String> {
+    fn coordinator_origins() -> BTreeMap<String, String> {
         BTreeMap::from([
-            (Product::Casework, "http://127.0.0.1:31002".to_owned()),
-            (Product::Coordinator, "http://127.0.0.1:31003".to_owned()),
+            ("casework".to_owned(), "http://127.0.0.1:31002".to_owned()),
+            (
+                "coordinator".to_owned(),
+                "http://127.0.0.1:31003".to_owned(),
+            ),
         ])
     }
 
@@ -5018,10 +5072,13 @@ mod tests {
         value
     }
 
-    fn coordinator_breg_origins() -> BTreeMap<Product, String> {
+    fn coordinator_breg_origins() -> BTreeMap<String, String> {
         BTreeMap::from([
-            (Product::Breg, "http://127.0.0.1:31001".to_owned()),
-            (Product::Coordinator, "http://127.0.0.1:31003".to_owned()),
+            ("breg".to_owned(), "http://127.0.0.1:31001".to_owned()),
+            (
+                "coordinator".to_owned(),
+                "http://127.0.0.1:31003".to_owned(),
+            ),
         ])
     }
 

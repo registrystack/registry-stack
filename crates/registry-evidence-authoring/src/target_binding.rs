@@ -144,6 +144,43 @@ pub struct TargetListener {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct TargetAuthentication {
     pub oidc: TargetOidcAuthentication,
+    /// Session's call context verifier belongs only to the runtime.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub call_context: Option<TargetCallContext>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct TargetCallContext {
+    /// Session's canonical HTTP or HTTPS origin without a default port or trailing slash.
+    #[cfg_attr(
+        feature = "schema",
+        schemars(extend(
+            "pattern" = "^https?://[^A-Z/?#]+$",
+            "not" = serde_json::json!({"pattern": "^https://.*:443$|^http://.*:80$"})
+        ))
+    )]
+    pub trust_domain: Url,
+    pub jwks_source: TargetCallContextJwksSource,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema), schemars(inline))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct TargetCallContextJwksSource {
+    #[serde(rename = "type")]
+    kind: TargetCallContextJwksType,
+    /// A `secret:file/` reference to Session's public JWKS under `secretProviders.file.root`.
+    #[cfg_attr(feature = "schema", schemars(extend("pattern" = "^secret:file/")))]
+    pub document_ref: SecretReference,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema), schemars(inline))]
+#[serde(rename_all = "kebab-case")]
+enum TargetCallContextJwksType {
+    Static,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
@@ -735,8 +772,8 @@ impl TargetService {
 
 impl TargetAuthentication {
     pub fn governed_value(&self) -> Result<serde_json::Value, serde_json::Error> {
-        let mut value = serde_json::to_value(self)?;
-        let issuers = value["oidc"]["issuers"]
+        let mut oidc = serde_json::to_value(&self.oidc)?;
+        let issuers = oidc["issuers"]
             .as_object_mut()
             .expect("the typed issuer map serializes as an object");
         for issuer in issuers.values_mut() {
@@ -750,7 +787,7 @@ impl TargetAuthentication {
                 .entry("revokedKeyIds")
                 .or_insert(serde_json::json!([]));
         }
-        Ok(value)
+        Ok(serde_json::json!({"oidc": oidc}))
     }
 }
 

@@ -13878,6 +13878,7 @@ mod tests {
             )
             .expect("database"),
             oidc: crate::runtime::test_oidc("https://issuer.example.invalid"),
+            authentication: None,
             audit: AuditRetention {
                 retention_days: BoundedU32::<1, 3_650>::new(90).expect("retention"),
             },

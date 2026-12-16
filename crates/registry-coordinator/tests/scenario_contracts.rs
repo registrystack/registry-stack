@@ -62,10 +62,10 @@ fn declared_refusal_case(id: &str) -> Value {
     })
 }
 
-fn project(root: &Path, cases: Vec<Value>) {
+fn project(root: &Path, workflow: Value, cases: Vec<Value>) {
     fs::write(
         root.join("workflow.yaml"),
-        serde_json::to_string(&workflow()).unwrap(),
+        serde_json::to_string(&workflow).unwrap(),
     )
     .unwrap();
     let fixtures_dir = root.join("fixtures");
@@ -84,8 +84,15 @@ fn project(root: &Path, cases: Vec<Value>) {
 }
 
 fn tested(cases: Vec<Value>) -> registry_coordinator::Result<Vec<scenarios::ScenarioReport>> {
+    tested_with(workflow(), cases)
+}
+
+fn tested_with(
+    workflow: Value,
+    cases: Vec<Value>,
+) -> registry_coordinator::Result<Vec<scenarios::ScenarioReport>> {
     let root = tempfile::tempdir().unwrap();
-    project(root.path(), cases);
+    project(root.path(), workflow, cases);
     let definition = Definition::load(root.path()).unwrap();
     let document = scenarios::load(&root.path().join("fixtures")).unwrap();
     scenarios::check(&definition, &document)
@@ -94,7 +101,7 @@ fn tested(cases: Vec<Value>) -> registry_coordinator::Result<Vec<scenarios::Scen
 /// The one finding `coordinatorctl check` reports for the project.
 fn checked(cases: Vec<Value>) -> Value {
     let root = tempfile::tempdir().unwrap();
-    project(root.path(), cases);
+    project(root.path(), workflow(), cases);
     let output = Command::new(env!("CARGO_BIN_EXE_coordinatorctl"))
         .args(["--format", "json", "check"])
         .arg(root.path())
@@ -192,6 +199,80 @@ fn a_declared_refusal_reply_is_rejected_for_an_operation_without_that_contract()
         error.message,
         "step read calls breg.read-record/v1, which cannot return a package-declared business refusal"
     );
+}
+
+fn shared_read_workflow(uses: &str) -> Value {
+    json!({
+        "apiVersion": authoring::API_VERSION, "kind": authoring::KIND,
+        "project": {"id": "shared-read", "version": "1"},
+        "operations": {"read": {"uses": uses, "connection": "applications"}},
+        "workflow": {
+            "actingFor": {"type": "context"},
+            "input": true, "deadlineSeconds": 300, "start": "party",
+            "steps": {
+                "party": {"type": "call", "operation": "read", "as": "party",
+                    "input": {"type": "input"}, "next": "service", "onDeclaredRefusal": "refused"},
+                "service": {"type": "call", "operation": "read", "as": "service",
+                    "input": {"type": "input"}, "next": "done"},
+                "refused": {"type": "finish", "outcome": "refused",
+                    "output": {"type": "step", "step": "party"}},
+                "done": {"type": "finish", "outcome": "done"}
+            },
+            "outcomes": {"refused": {"type": "object"}, "done": {"type": "null"}}
+        }
+    })
+}
+
+fn party_refusal_case(input: Value, code: &str) -> Value {
+    json!({
+        "id": code, "admittedAt": "2026-10-09T09:00:00Z", "input": input,
+        "replies": {"party": [{"type": "declared-refusal", "refusalCode": code}]},
+        "expect": {"path": ["party", "refused"], "state": "completed",
+            "outcome": {"type": "named", "value": "refused"}, "output": {"refusalCode": code}}
+    })
+}
+
+#[test]
+fn a_party_read_routes_mandate_not_held() {
+    let input = json!({"collection": "applications", "recordId": "r-1"});
+    let case = party_refusal_case(input, "mandate-not-held");
+    tested_with(shared_read_workflow("breg.read-record/v1"), vec![case]).unwrap();
+}
+
+#[test]
+fn a_service_read_sharing_the_party_alias_rejects_mandate_not_held() {
+    let case = json!({
+        "id": "service-read", "admittedAt": "2026-10-09T09:00:00Z",
+        "input": {"collection": "applications", "recordId": "r-1"},
+        "replies": {
+            "party": [{"type": "success", "value": record(json!("v-1"))}],
+            "service": [{"type": "declared-refusal", "refusalCode": "mandate-not-held"}]
+        },
+        "expect": {"path": ["party", "service"], "state": "refused", "outcome": {"type": "none"}}
+    });
+    let error = tested_with(shared_read_workflow("breg.read-record/v1"), vec![case])
+        .err()
+        .unwrap();
+    assert_eq!(error.code, "scenario.reply");
+    assert_eq!(error.field.as_deref(), Some("/replies/service/0"));
+}
+
+#[test]
+fn a_party_lookup_routes_only_its_native_and_mandate_refusals() {
+    let workflow = shared_read_workflow("breg.lookup-record/v1");
+    let input = json!({"entity": "applications", "selector": "by-reference",
+        "values": {"reference": "a-1"}});
+    let cases = vec![
+        party_refusal_case(input.clone(), "unresolved"),
+        party_refusal_case(input.clone(), "mandate-not-held"),
+    ];
+    tested_with(workflow.clone(), cases).unwrap();
+
+    let error = tested_with(workflow, vec![party_refusal_case(input, "none-in-force")])
+        .err()
+        .unwrap();
+    assert_eq!(error.code, "scenario.reply");
+    assert_eq!(error.field.as_deref(), Some("/replies/party/0/refusalCode"));
 }
 
 #[test]

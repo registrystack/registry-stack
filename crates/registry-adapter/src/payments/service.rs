@@ -12,7 +12,7 @@ use super::{
         ProviderObservationState, ProviderPartyRole,
     },
     registry::{binding_inputs, BillState, RegistryPort},
-    store::PaymentStore,
+    store::{PaymentStore, RequestAudit},
 };
 use crate::serve::Caller;
 use async_trait::async_trait;
@@ -628,7 +628,7 @@ fn map_mifos_error(error: MifosError) -> ConnectorError {
 }
 
 pub struct PaymentService {
-    config: PaymentsConfig,
+    config: Arc<PaymentsConfig>,
     store: PaymentStore,
     registry: Arc<dyn RegistryPort>,
     provider: Arc<dyn ProviderPort>,
@@ -649,12 +649,22 @@ impl PaymentService {
             .validate(store.development.as_ref())
             .map_err(|_| Error::Unavailable)?;
         Ok(Self {
-            config,
+            config: Arc::new(config),
             store,
             registry,
             provider,
             calls: Arc::new(Semaphore::new(8)),
         })
+    }
+
+    pub(super) fn for_request(&self, audit: &RequestAudit) -> Self {
+        Self {
+            config: Arc::clone(&self.config),
+            store: self.store.for_request(audit),
+            registry: Arc::clone(&self.registry),
+            provider: Arc::clone(&self.provider),
+            calls: Arc::clone(&self.calls),
+        }
     }
 
     pub async fn audit_access(

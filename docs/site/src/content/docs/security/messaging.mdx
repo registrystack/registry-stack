@@ -120,12 +120,24 @@ returned, so a key cannot outlive the caller's authority.
     a_message_is_visible_to_its_submitter_and_an_operator_only;
     crates/registry-messaging-core/src/access.rs principal_claim. */}
 
+The optional [Session verifier](../../reference/messaging-configuration/#verify-session-calls)
+binds a signed `Txn-Token` to the exact bearer and the audience accepted for it.
+The context identifies who initiated a function call.
+It leaves the bearer identity and access profile unchanged.
+Messaging [refuses acting for a party](../../reference/apis/registry-messaging/#session-call-context)
+even without a verifier.
+
+{/* Evidence: crates/registry-messaging/src/auth.rs MessagingAuthenticator;
+    crates/registry-messaging/src/http.rs authenticate;
+    crates/registry-platform-oidc/src/call_context/verification.rs verify_token_at;
+    crates/registry-platform-oidc/src/call_context.rs refuse_unsupported_acting_for. */}
+
 ### Provider callbacks
 
 Provider callbacks carry no bearer token.
 Each is authenticated by the verifier its provider's runtime configuration names
 (`hmac-sha1-url-form`, `hmac-sha256-body`, or `path-token`; there is no `none`).
-Every cause of refusal answers `403 callback.unverified`, so the route does not reveal which
+Every callback authentication failure answers `403 callback.unverified`, so the route does not reveal which
 providers receive callbacks.
 It is 403 rather than 401 because a provider cannot answer a challenge.
 The runtime tells the causes apart for the operator only: `delivery-binding` (a path that names no
@@ -209,14 +221,34 @@ outcome class and a keyed recipient reference.
 They never carry a contact, rendered part, template data, credential or provider reference.
 Metric labels are closed sets fixed in code, and `MESSAGING_LOG` accepts only `error`, `warn` or
 `info`.
-Authentication and access-profile refusals, duplicate or no-op callbacks and reads (the status
-route, `messagingctl messages list` and `show`) are not journaled: a refusal is counted on the
-private metrics listener, and a message view releases no contact, part or data.
-The refusal counters and log lines carry the failed check only, so they hold no principal, client,
-scope, route parameter or address.
+
+In `registry-messaging-audit/v1`, only [HTTP request records](../../operate/messaging/#watch-the-journal-and-metrics)
+carry `traceId` and, when verified, `callContext`.
+The trace can come from the caller and proves no identity.
+Messaging omits absent context and writes neither field on response or unfinished records.
+A later failure can still have an attributed request.
+
+The context records `callId`, `callerKind`, `via`, `function` and `declarationDigest`.
+Messaging uses its existing audit key for `principalPseudonym` or `clientPseudonym`.
+Where applicable it includes `signIn`, `callerRole` and `serviceRole`.
+Run details use `runId`, `runStep` and `runAttempt`.
+Webhook calls include `webhookEventId`.
+It contains no raw subject, client identifier, party reference or token.
+
+Authentication and access-profile refusals open no journal entry.
+Neither do the status route, `messagingctl messages list` or `show`.
+Messaging journals a matched callback when it stores a receipt or advances the delivery report.
+It skips the audit when neither happens.
 (MESSAGING-SEC-08)
 
 {/* Evidence: products/messaging/contracts/security-invariant-matrix.yaml MESSAGING-SEC-08;
+    crates/registry-messaging/src/audit.rs MessagingAudit::begin;
+    crates/registry-messaging/src/http.rs authenticate and get_message;
+    crates/registry-messaging/src/receipts.rs record_receipt;
+    crates/registry-platform-oidc/src/call_context/verification.rs VerifiedCallContext::to_audit;
+    crates/registry-platform-oidc/src/call_context/verification/tests.rs
+    a_verified_context_converts_to_the_exact_audit_shape_for_each_of_the_seven_cases;
+    crates/registry-platform-audit/src/call_context.rs CallContextAudit;
     crates/registry-messaging/tests/postgres_callbacks.rs
     a_full_journey_leaves_no_payload_value_in_the_journal_log_or_metrics;
     crates/registry-messaging/src/runtime.rs MESSAGING_LOG. */}
@@ -426,7 +458,7 @@ rows.
 ### MESSAGING-RES-02: floods of refused or authenticated requests grow the journal
 
 - Condition: a caller sending past its rate, or repeating original-receipt observation, still makes
-  the runtime authenticate each request and write one journal record.
+  the runtime authenticate each request and journal the attempt.
   The body limit bounds each request; nothing bounds journal growth from the flood.
   The per-caller token bucket is in process: each replica enforces its own, and a restart refills
   it.

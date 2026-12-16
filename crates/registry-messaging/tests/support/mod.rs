@@ -36,7 +36,7 @@ use registry_messaging::providers::{activate_providers, CallbackReceivers};
 use registry_messaging::runtime::apply_activation;
 use registry_messaging::store::PostgresStore;
 use registry_messaging_core::{AccessProfile, AccessProfiles, Package, IDEMPOTENCY_KEY_HEADER};
-use registry_platform_audit::{AuditProfile, AuditWriter};
+use registry_platform_audit::{AuditKeyHasher, AuditProfile, AuditWriter};
 use registry_platform_oidc::{DeclaredKinds, JwksFetcher, JwksFetcherConfig, TokenVerifierConfig};
 use serde_json::{json, Value};
 use tower::ServiceExt as _;
@@ -300,10 +300,6 @@ impl Harness {
             config.development_witness(),
         )
         .expect("the store");
-        let profile = AuditProfile::production_from_secret_bytes(zeroize::Zeroizing::new(
-            AUDIT_SECRET.as_bytes().to_vec(),
-        ))
-        .expect("the audit profile");
         let audit = Arc::new(MessagingAudit::new(
             AuditWriter::open(
                 config.audit.destination().expect("audit destination"),
@@ -311,7 +307,7 @@ impl Harness {
             )
             .await
             .expect("the audit writer"),
-            profile.key_hasher(),
+            test_audit_keys(),
         ));
         let loaded = config.load_package().expect("the package");
         let mut transports = Transports::new();
@@ -635,12 +631,16 @@ impl Harness {
     }
 }
 
-pub fn test_audit(writer: AuditWriter) -> Arc<MessagingAudit> {
-    let profile = AuditProfile::production_from_secret_bytes(zeroize::Zeroizing::new(
+pub fn test_audit_keys() -> AuditKeyHasher {
+    AuditProfile::production_from_secret_bytes(zeroize::Zeroizing::new(
         AUDIT_SECRET.as_bytes().to_vec(),
     ))
-    .expect("the audit profile");
-    Arc::new(MessagingAudit::new(writer, profile.key_hasher()))
+    .expect("the audit profile")
+    .key_hasher()
+}
+
+pub fn test_audit(writer: AuditWriter) -> Arc<MessagingAudit> {
+    Arc::new(MessagingAudit::new(writer, test_audit_keys()))
 }
 
 /// A journal under a different audit reference key, as a runtime restarted
@@ -790,13 +790,17 @@ pub fn token(mut claims: Value) -> String {
     jsonwebtoken::encode(&header, &claims, &EncodingKey::from_secret(TOKEN_SECRET)).unwrap()
 }
 
-pub fn sender_token_for(principal: &str) -> String {
-    token(json!({
+pub fn sender_claims(principal: &str) -> Value {
+    json!({
         "sub": principal,
         "azp": "case-system",
         "registry_scopes": "messaging:send",
         "registry_actor_kind": "service",
-    }))
+    })
+}
+
+pub fn sender_token_for(principal: &str) -> String {
+    token(sender_claims(principal))
 }
 
 pub fn sender_token() -> String {

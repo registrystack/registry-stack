@@ -81,10 +81,12 @@ pub struct Operation {
     pub problems: &'static [ProblemCode],
 }
 
-/// Every problem an authenticated operation can answer before it reads
-/// anything of the request but its credential.
-const CALLER: [ProblemCode; 4] = [
+/// Problems common to all authenticated operations, including the checks
+/// on the caller's context and party selection.
+const CALLER: [ProblemCode; 6] = [
+    ProblemCode::ActingForUnsupported,
     ProblemCode::AuthenticationRefused,
+    ProblemCode::CallContextInvalid,
     ProblemCode::ProfileNotAuthorized,
     ProblemCode::RequestMethodNotAllowed,
     ProblemCode::ServiceUnavailable,
@@ -121,7 +123,7 @@ const fn join<const A: usize, const B: usize, const C: usize, const N: usize>(
     joined
 }
 
-const RESERVE_PROBLEMS: [ProblemCode; 15] = join(
+const RESERVE_PROBLEMS: [ProblemCode; 17] = join(
     CALLER,
     JSON_BODY,
     [
@@ -134,17 +136,27 @@ const RESERVE_PROBLEMS: [ProblemCode; 15] = join(
         ProblemCode::IdempotencyKeyReused,
     ],
 );
-const LIST_PROBLEMS: [ProblemCode; 5] = join(CALLER, [ProblemCode::RequestInvalid], []);
-const READ_PROBLEMS: [ProblemCode; 5] = join(CALLER, [ProblemCode::ResourceNotFound], []);
-const DOWNLOAD_PROBLEMS: [ProblemCode; 6] = join(
-    CALLER,
-    [
-        ProblemCode::DocumentVersionNotReleasable,
-        ProblemCode::ResourceNotFound,
-    ],
+const LIST_PROBLEMS: [ProblemCode; 7] = join(CALLER, [ProblemCode::RequestInvalid], []);
+const READ_PROBLEMS: [ProblemCode; 7] = join(CALLER, [ProblemCode::ResourceNotFound], []);
+
+/// Only document list, read and download check mandates. A refused mandate
+/// conceals an individual document behind the usual `resource.not-found`.
+const REPRESENTATION_PROBLEMS: [ProblemCode; 2] = [
+    ProblemCode::CallContextRequired,
+    ProblemCode::MandateUnavailable,
+];
+const DOCUMENT_LIST_PROBLEMS: [ProblemCode; 10] = join(
+    LIST_PROBLEMS,
+    REPRESENTATION_PROBLEMS,
+    [ProblemCode::MandateRefused],
+);
+const DOCUMENT_READ_PROBLEMS: [ProblemCode; 9] = join(READ_PROBLEMS, REPRESENTATION_PROBLEMS, []);
+const DOWNLOAD_PROBLEMS: [ProblemCode; 10] = join(
+    DOCUMENT_READ_PROBLEMS,
+    [ProblemCode::DocumentVersionNotReleasable],
     [],
 );
-const UPLOAD_PROBLEMS: [ProblemCode; 13] = join(
+const UPLOAD_PROBLEMS: [ProblemCode; 15] = join(
     CALLER,
     [
         ProblemCode::RequestBodyTooLarge,
@@ -160,7 +172,7 @@ const UPLOAD_PROBLEMS: [ProblemCode; 13] = join(
         ProblemCode::CustodyQuotaExceeded,
     ],
 );
-const ISSUE_GRANT_PROBLEMS: [ProblemCode; 13] = join(
+const ISSUE_GRANT_PROBLEMS: [ProblemCode; 15] = join(
     CALLER,
     JSON_BODY,
     [
@@ -171,17 +183,17 @@ const ISSUE_GRANT_PROBLEMS: [ProblemCode; 13] = join(
         ProblemCode::ResourceNotFound,
     ],
 );
-const LIST_GRANTS_PROBLEMS: [ProblemCode; 6] = join(
+const LIST_GRANTS_PROBLEMS: [ProblemCode; 8] = join(
     CALLER,
     [ProblemCode::RequestInvalid, ProblemCode::ResourceNotFound],
     [],
 );
 /// An operator list answers a caller that operates no policy as a missing
 /// resource, and a malformed query as invalid.
-const OPERATOR_LIST_PROBLEMS: [ProblemCode; 6] = LIST_GRANTS_PROBLEMS;
+const OPERATOR_LIST_PROBLEMS: [ProblemCode; 8] = LIST_GRANTS_PROBLEMS;
 
 /// Every problem an operator action on a job can answer.
-const JOB_ACTION_PROBLEMS: [ProblemCode; 13] = join(
+const JOB_ACTION_PROBLEMS: [ProblemCode; 15] = join(
     CALLER,
     JSON_BODY,
     [
@@ -195,13 +207,13 @@ const JOB_ACTION_PROBLEMS: [ProblemCode; 13] = join(
 /// An action that can also find the item no longer recoverable: a
 /// verification of content being removed, or a hook delivery whose payload
 /// is gone.
-const RECOVERABLE_ACTION_PROBLEMS: [ProblemCode; 14] = join(
+const RECOVERABLE_ACTION_PROBLEMS: [ProblemCode; 16] = join(
     JOB_ACTION_PROBLEMS,
     [ProblemCode::OperatorNotRecoverable],
     [],
 );
 /// An erasure discard is refused once the caller may act on the job.
-const ERASURE_DISCARD_PROBLEMS: [ProblemCode; 10] = join(
+const ERASURE_DISCARD_PROBLEMS: [ProblemCode; 12] = join(
     CALLER,
     JSON_BODY,
     [
@@ -209,6 +221,13 @@ const ERASURE_DISCARD_PROBLEMS: [ProblemCode; 10] = join(
         ProblemCode::ResourceNotFound,
     ],
 );
+
+const REPRESENTATIVE_ACCESS: &str = "For a selected party, Session supplies `Registry-Acting-For` \
+     together with a signed `Txn-Token`. Do not set these headers yourself. The store limits \
+     access to documents reserved for that party and register under policies your mandate \
+     covers. It never falls back to your own documents or grants. If a mandate check is \
+     unavailable, wait five seconds (`Retry-After: 5`) before retrying through Session with \
+     the same selection.";
 
 /// What every operator action's description says about whom it answers and
 /// how it is checked.
@@ -289,8 +308,9 @@ pub const OPERATIONS: &[Operation] = &[
         method: "get",
         path: DOCUMENTS_PATH,
         operation_id: "listDocuments",
-        summary: "List the documents the caller holds in custody or reserved.",
-        description: None,
+        summary: "List documents the caller reserved or holds in custody, or those covered \
+                  by a mandate for the selected party.",
+        description: Some(REPRESENTATIVE_ACCESS),
         authenticated: true,
         idempotent: false,
         paged: true,
@@ -298,14 +318,14 @@ pub const OPERATIONS: &[Operation] = &[
         request: Payload::Empty,
         success: 200,
         response: Payload::Json("DocumentPage"),
-        problems: &LIST_PROBLEMS,
+        problems: &DOCUMENT_LIST_PROBLEMS,
     },
     Operation {
         method: "get",
         path: DOCUMENT_PATH,
         operation_id: "readDocument",
         summary: "Read one document's metadata and the actions the caller may take.",
-        description: None,
+        description: Some(REPRESENTATIVE_ACCESS),
         authenticated: true,
         idempotent: false,
         paged: false,
@@ -313,14 +333,14 @@ pub const OPERATIONS: &[Operation] = &[
         request: Payload::Empty,
         success: 200,
         response: Payload::Json("DocumentView"),
-        problems: &READ_PROBLEMS,
+        problems: &DOCUMENT_READ_PROBLEMS,
     },
     Operation {
         method: "get",
         path: DOCUMENT_CONTENT_PATH,
         operation_id: "downloadDocumentVersion",
-        summary: "Download one releasable document version, as the custodian or a grant holder.",
-        description: None,
+        summary: "Download one releasable version as custodian, grant holder, or representative.",
+        description: Some(REPRESENTATIVE_ACCESS),
         authenticated: true,
         idempotent: false,
         paged: false,
@@ -1260,6 +1280,16 @@ mod tests {
         );
     }
 
+    fn config_validator(
+        documents: &BTreeMap<&'static str, String>,
+        file: &str,
+    ) -> jsonschema::JSONSchema {
+        jsonschema::JSONSchema::options()
+            .with_draft(jsonschema::Draft::Draft202012)
+            .compile(&schema(documents, file))
+            .unwrap_or_else(|error| panic!("{file} compiles: {error}"))
+    }
+
     #[test]
     fn the_starter_examples_satisfy_their_schemas() {
         for (documents, file, example_path) in [
@@ -1274,10 +1304,7 @@ mod tests {
                 "examples/starter/documents.yaml",
             ),
         ] {
-            let validator = jsonschema::JSONSchema::options()
-                .with_draft(jsonschema::Draft::Draft202012)
-                .compile(&schema(&documents, file))
-                .unwrap_or_else(|error| panic!("{file} compiles: {error}"));
+            let validator = config_validator(&documents, file);
             let instance = example(example_path);
             let errors: Vec<String> = match validator.validate(&instance) {
                 Ok(()) => Vec::new(),
@@ -1287,6 +1314,99 @@ mod tests {
             };
             assert!(errors.is_empty(), "{example_path}: {errors:#?}");
         }
+    }
+
+    #[test]
+    fn project_schema_checks_representation_and_its_mandate_sources() {
+        let validator = config_validator(&project_documents().unwrap(), PROJECT_SCHEMA_FILE);
+        let mut project = example("examples/starter/documents.yaml");
+        project["documentPolicies"]["citizen-delivery"]["representation"] = json!({
+            "register": "civil-register",
+            "mandateSources": ["guardianship"],
+            "representativeProfiles": ["citizen"]
+        });
+        assert!(validator.is_valid(&project));
+
+        let mut unknown = project.clone();
+        unknown["documentPolicies"]["citizen-delivery"]["representation"]["unknown"] = json!(true);
+        assert!(!validator.is_valid(&unknown), "accepted an unknown key");
+
+        let nine = [
+            "one", "two", "three", "four", "five", "six", "seven", "eight", "nine",
+        ];
+        for (sources, valid) in [
+            (json!([]), false),
+            (json!(["guardianship", "guardianship"]), false),
+            (json!(&nine[..8]), true),
+            (json!(nine), false),
+        ] {
+            project["documentPolicies"]["citizen-delivery"]["representation"]["mandateSources"] =
+                sources.clone();
+            assert_eq!(validator.is_valid(&project), valid, "{sources}");
+        }
+    }
+
+    #[test]
+    fn runtime_schema_requires_the_file_provider_for_call_context_alone() {
+        let validator = config_validator(&runtime_documents().unwrap(), RUNTIME_SCHEMA_FILE);
+        let mut runtime = example("examples/starter/runtime.example.yaml");
+        // The issuer uses discovery. Keep every other reference on the environment provider.
+        runtime["secretProviders"] = json!({"environment": {}});
+        runtime["database"]["runtimeUrlRef"] = json!("secret:env/RUNTIME_URL");
+        runtime["database"]["migrationUrlRef"] = json!("secret:env/MIGRATION_URL");
+        runtime["audit"]["hashKeyRef"] = json!("secret:env/AUDIT_KEY");
+        runtime["contentVerification"]["authorizationRef"] = json!("secret:env/VERIFIER_AUTH");
+        runtime["destinations"]["hooks"]["owning-system-events"]["hmacSha256KeyRef"] =
+            json!("secret:env/HOOK_KEY");
+        assert!(validator.is_valid(&runtime));
+
+        runtime["authentication"]["callContext"] = json!({
+            "trustDomain": "https://session.example.test",
+            "jwksSource": {"type": "static", "documentRef": "secret:file/session-context-jwks"}
+        });
+        let errors = validator
+            .validate(&runtime)
+            .expect_err("callContext requires secretProviders.file");
+        let paths: Vec<_> = errors
+            .map(|error| error.instance_path.to_string())
+            .collect();
+        assert_eq!(paths, ["/secretProviders"]);
+
+        runtime["secretProviders"]["file"] = json!({"root": "/run/secrets/registry-documents"});
+        assert!(validator.is_valid(&runtime));
+    }
+
+    #[test]
+    fn runtime_schema_checks_mandate_bindings_and_their_limit() {
+        let validator = config_validator(&runtime_documents().unwrap(), RUNTIME_SCHEMA_FILE);
+        let mut runtime = example("examples/starter/runtime.example.yaml");
+        runtime["authentication"]["callContext"] = json!({
+            "trustDomain": "https://session.example.test",
+            "jwksSource": {"type": "static", "documentRef": "secret:file/session-context-jwks"}
+        });
+        let binding = |index| {
+            json!({
+                "audience": format!("urn:register:{index}"),
+                "baseUrl": "https://register.example.test",
+                "tokenEndpoint": "https://identity.example.test/oauth2/token",
+                "clientAssertionAudience": "https://identity.example.test",
+                "clientId": "documents-mandate-check",
+                "privateKeyRef": "secret:file/documents-mandate-check-private-jwk"
+            })
+        };
+        runtime["mandateChecks"]["civil-register"] = binding(0);
+        assert!(validator.is_valid(&runtime));
+
+        let mut unknown = runtime.clone();
+        unknown["mandateChecks"]["civil-register"]["statusPath"] = json!("/other");
+        assert!(!validator.is_valid(&unknown), "accepted an unknown key");
+
+        for index in 1..32 {
+            runtime["mandateChecks"][format!("register-{index}")] = binding(index);
+        }
+        assert!(validator.is_valid(&runtime), "rejected 32 bindings");
+        runtime["mandateChecks"]["other-register"] = binding(32);
+        assert!(!validator.is_valid(&runtime), "accepted 33 bindings");
     }
 
     #[test]
@@ -1423,18 +1543,194 @@ mod tests {
         assert!(delivery["schema"].get("format").is_none());
     }
 
+    fn codes<'a>(operation: &'a Value, status: &str) -> Vec<&'a str> {
+        operation["responses"][status]["content"]["application/problem+json"]["schema"]["allOf"][1]
+            ["properties"]["code"]["enum"]
+            .as_array()
+            .unwrap_or_else(|| panic!("{} has no {status} answer", operation["operationId"]))
+            .iter()
+            .map(|code| code.as_str().unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn only_listing_documents_discloses_a_refused_mandate() {
+        let openapi = schema(&openapi_documents().unwrap(), OPENAPI_FILE);
+        for path in [DOCUMENTS_PATH, DOCUMENT_PATH, DOCUMENT_CONTENT_PATH] {
+            let operation = &openapi["paths"][path]["get"];
+            if path == DOCUMENTS_PATH {
+                assert_eq!(
+                    codes(operation, "403"),
+                    [
+                        "acting-for.unsupported",
+                        "mandate.refused",
+                        "profile.not-authorized"
+                    ]
+                );
+                assert_eq!(
+                    codes(operation, "400"),
+                    [
+                        "call-context.invalid",
+                        "call-context.required",
+                        "request.invalid"
+                    ]
+                );
+                assert!(operation["responses"].get("404").is_none());
+            } else {
+                assert_eq!(
+                    codes(operation, "400"),
+                    ["call-context.invalid", "call-context.required"],
+                    "{path}"
+                );
+                assert_eq!(
+                    codes(operation, "403"),
+                    ["acting-for.unsupported", "profile.not-authorized"],
+                    "{path}"
+                );
+                assert_eq!(codes(operation, "404"), ["resource.not-found"], "{path}");
+            }
+        }
+    }
+
+    #[test]
+    fn all_three_document_reads_can_retry_an_unavailable_mandate_check() {
+        let openapi = schema(&openapi_documents().unwrap(), OPENAPI_FILE);
+        for path in [DOCUMENT_PATH, DOCUMENT_CONTENT_PATH, DOCUMENTS_PATH] {
+            let operation = &openapi["paths"][path]["get"];
+            assert_eq!(
+                codes(operation, "503"),
+                ["mandate.unavailable", "service.unavailable"],
+                "{path}"
+            );
+            let retry = &operation["responses"]["503"]["headers"]["Retry-After"];
+            assert_eq!(retry["required"], true, "{path}");
+            assert_eq!(retry["schema"]["type"], "integer", "{path}");
+        }
+    }
+
+    #[test]
+    fn reservations_and_views_describe_an_optional_canonical_party_uuid() {
+        let openapi = schema(&openapi_documents().unwrap(), OPENAPI_FILE);
+        let schemas = &openapi["components"]["schemas"];
+        let digest = format!("sha256:{}", "a".repeat(64));
+        let request = json!({
+            "policyId": "named-share", "custodian": {"subject": "citizen-1"},
+            "expectedDigest": digest, "length": 10, "mediaType": "application/pdf"
+        });
+        let view = json!({
+            "id": "document-1", "custodian": request["custodian"], "actions": [],
+            "policy": {"id": "named-share", "version": "1", "digest": digest},
+            "version": {
+                "id": "version-1", "status": "ready", "reservedAt": "2026-01-01T00:00:00Z",
+                "expectedDigest": digest, "length": 10, "mediaType": "application/pdf"
+            }
+        });
+        let uuid = "3f6c1a52-8b7e-4d0a-9c15-2e4b7a9d6f10";
+        for (name, mut body) in [("ReserveDocumentRequest", request), ("DocumentView", view)] {
+            let party = &schemas[name]["properties"]["party"];
+            assert_eq!(party["type"], "string", "{name}");
+            assert_eq!(party["format"], "uuid", "{name}");
+            let validator = jsonschema::JSONSchema::options()
+                .with_draft(jsonschema::Draft::Draft202012)
+                .compile(&json!({
+                    "$ref": format!("#/components/schemas/{name}"),
+                    "components": openapi["components"]
+                }))
+                .unwrap();
+            assert!(validator.is_valid(&body), "{name} requires party");
+            body["party"] = json!(uuid);
+            assert!(validator.is_valid(&body), "{name} rejects a canonical UUID");
+            for invalid in [
+                Value::Null,
+                json!(uuid.to_ascii_uppercase()),
+                json!(uuid.replace('-', "")),
+                json!(format!("{{{uuid}}}")),
+                json!("not-a-uuid"),
+            ] {
+                body["party"] = invalid;
+                assert!(
+                    !validator.is_valid(&body),
+                    "{name} accepts {}",
+                    body["party"]
+                );
+            }
+        }
+        let visibility = schemas["DocumentView"]["properties"]["party"]["description"]
+            .as_str()
+            .unwrap();
+        assert!(visibility.contains("reserving service"));
+        assert!(visibility.contains("representative"));
+        let page = schemas["DocumentPage"]["description"].as_str().unwrap();
+        assert!(page.contains("selected party"));
+        assert!(page.contains("mandate"));
+    }
+
+    #[test]
+    fn represented_reads_describe_the_headers_session_supplies_without_requesting_them() {
+        let openapi = schema(&openapi_documents().unwrap(), OPENAPI_FILE);
+        for path in [DOCUMENTS_PATH, DOCUMENT_PATH, DOCUMENT_CONTENT_PATH] {
+            let operation = &openapi["paths"][path]["get"];
+            let description = operation["description"].as_str().unwrap_or_default();
+            for term in [
+                "Session",
+                "Registry-Acting-For",
+                "Txn-Token",
+                "selected party",
+                "never falls back",
+                "Retry-After: 5",
+            ] {
+                assert!(description.contains(term), "{path} omits {term}");
+            }
+            assert!(
+                !operation["parameters"].as_array().unwrap().iter().any(|p| {
+                    matches!(
+                        p["name"].as_str(),
+                        Some("Registry-Acting-For" | "Txn-Token")
+                    )
+                }),
+                "{path}"
+            );
+        }
+    }
+
+    #[test]
+    fn other_routes_never_require_a_context_or_check_a_mandate() {
+        let openapi = schema(&openapi_documents().unwrap(), OPENAPI_FILE);
+        for route in OPERATIONS {
+            let id = route.operation_id;
+            if matches!(
+                id,
+                "listDocuments" | "readDocument" | "downloadDocumentVersion"
+            ) {
+                continue;
+            }
+            let operation = &openapi["paths"][route.path][route.method];
+            if matches!(route.path, HEALTH_PATH | READY_PATH) {
+                assert!(operation["responses"].get("400").is_none(), "{id}");
+                assert!(operation["responses"].get("403").is_none(), "{id}");
+                if route.path == HEALTH_PATH {
+                    assert!(operation["responses"].get("503").is_none());
+                    continue;
+                }
+            } else {
+                let mut invalid = vec!["call-context.invalid"];
+                if route.paged || route.request != Payload::Empty {
+                    invalid.push("request.invalid");
+                }
+                assert_eq!(codes(operation, "400"), invalid, "{id}");
+                let mut forbidden = vec!["acting-for.unsupported", "profile.not-authorized"];
+                if id == "reserveDocument" {
+                    forbidden.insert(1, "custody.not-permitted");
+                }
+                assert_eq!(codes(operation, "403"), forbidden, "{id}");
+            }
+            assert_eq!(codes(operation, "503"), ["service.unavailable"], "{id}");
+        }
+    }
+
     #[test]
     fn operator_actions_take_a_key_and_a_closed_body_and_answer_their_conflicts() {
         let openapi = schema(&openapi_documents().unwrap(), OPENAPI_FILE);
-        let codes = |operation: &Value, status: &str| -> Vec<String> {
-            operation["responses"][status]["content"]["application/problem+json"]["schema"]["allOf"]
-                [1]["properties"]["code"]["enum"]
-                .as_array()
-                .unwrap_or_else(|| panic!("no {status} answer"))
-                .iter()
-                .map(|code| code.as_str().unwrap().to_owned())
-                .collect()
-        };
         for path in [
             OPERATOR_VERIFICATION_JOB_REPLAY_PATH,
             OPERATOR_VERIFICATION_JOB_DISCARD_PATH,
@@ -1458,7 +1754,10 @@ mod tests {
                 "#/components/schemas/OperatorActionRequest"
             );
             assert!(operation["responses"].get("200").is_some(), "{path}");
-            assert_eq!(codes(operation, "403"), ["profile.not-authorized"]);
+            assert_eq!(
+                codes(operation, "403"),
+                ["acting-for.unsupported", "profile.not-authorized"]
+            );
             assert_eq!(codes(operation, "404"), ["resource.not-found"]);
             let conflicts = codes(operation, "409");
             if path == OPERATOR_ERASURE_JOB_DISCARD_PATH {
@@ -1470,14 +1769,9 @@ mod tests {
                 "operator.generation-mismatch",
                 "operator.not-dead-lettered",
             ] {
-                assert!(
-                    conflicts.iter().any(|listed| listed == code),
-                    "{path} {code}"
-                );
+                assert!(conflicts.contains(&code), "{path} {code}");
             }
-            assert!(!conflicts
-                .iter()
-                .any(|code| code == "operator.erasure-discard-refused"));
+            assert!(!conflicts.contains(&"operator.erasure-discard-refused"));
         }
         let request = &openapi["components"]["schemas"]["OperatorActionRequest"];
         assert_eq!(request["additionalProperties"], false);

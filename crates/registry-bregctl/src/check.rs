@@ -1922,6 +1922,15 @@ fn action_for(code: &str, severity: Severity) -> &'static str {
         "breg.query.temporal-field-not-readable" => "Add the temporal boundary fields to this profile's readableFields if these callers may see them; otherwise remove list and snapshot from its operations.",
         "breg.record-type.api-name-invalid" => "Set apiName to a unique upper camel case name using only ASCII letters and digits.",
         "breg.record-type.stored-field-unfillable" => "Add the field to a grant's writableFields, a fixed Action set, a function plan write, or an import permission, or remove the field.",
+        "breg.access-profile.mandate-check-actor-kind" => "Move permissions.mandateChecks to a profile with actorKind: service, or remove the grant.",
+        "breg.access-profile.permission-record-type-unknown" => "Use an id declared under recordTypes, or remove the grant. For mandateChecks, choose a Record type that declares membership.",
+        "breg.access-profile.mandate-check-not-membership" => "Replace this entry in mandateChecks with the id of a Record type that declares membership, or remove the entry.",
+        "breg.access-profile.mandate-check-principal-claim" => "Choose a source where every profile listed in membership.profiles uses principalClaim: sub, or remove this source from mandateChecks.",
+        "breg.access-profile.acting-for-not-service" => "Set actorKind: service on this profile, or remove actingFor from its grants.",
+        "breg.access-profile.acting-for-clients-required" => "List the client ids allowed to state an actor under requesterClients, or remove actingFor from this profile's grants.",
+        "breg.access-profile.acting-for-principal-claim" => "Set principalClaim: sub on every profile listed in membership.profiles, choose a source whose listed profiles use sub, or remove actingFor.",
+        "breg.access-profile.acting-for-unbounded" => "Give every Record, Action and Proposal grant on this profile actingFor, set party: owner on every Proposal grant, and bound every Record grant and Action or Proposal targets entry with membership rowBoundaries keyed to one Record type. Move unmarked grants or permissions without membership targets to a separate profile without actingFor.",
+        "breg.acting-for.source-label-invalid" => "Set actingFor.sourceLabel to nonblank display text of at most 256 UTF-8 bytes.",
         "breg.access-profile.required-filters-list-required" => "Add list to this permission's operations, or remove requiredFilters from it.",
         "breg.access-profile.required-filters-export-unsupported" => "Remove allowDataExport from this permission, or remove requiredFilters from it. A bulk export lists without a filter.",
         "breg.access-profile.required-filters-too-many" => "Keep at most eight alternatives under requiredFilters, each naming at most 32 fields. Remove the ones that the others make redundant.",
@@ -1944,7 +1953,7 @@ fn action_for(code: &str, severity: Severity) -> &'static str {
         "breg.disclosure.withheld-field-exposed" => "Remove the withheld field from the profile's filterableFields, sortableFields, lookups, data export, hook projections or statistical dataset, or add the profile to exemptProfiles.",
         "breg.disclosure.withheld-field-probe" => "Keep the field out of uniqueness constraints, unique encrypted lookups and temporal non-overlap keys, or accept this finding if the profiles that can create records of this type are trusted.",
         "breg.disclosure.read-hook-access-log-required" => "Declare accessLog on the record type, so each logged read raises its alert, or remove the read hook.",
-        "breg.access-profile.access-reason-operation-unsupported" => "Remove import, invoke and start grants, allowDataExport, and the actions, proposals, datasets, externalViews and refreshExternalProjections permissions, from this profile, or drop requireAccessReason. The reason is checked on record reads and direct writes only.",
+        "breg.access-profile.access-reason-operation-unsupported" => "Remove import, invoke and start grants, allowDataExport, and the actions, proposals, datasets, externalViews, mandateChecks and refreshExternalProjections permissions from this profile, or drop requireAccessReason. The reason is checked on record reads and direct writes only.",
         "breg.disclosure.spatial-query-withheld-geometry" => "Remove spatialQueries from the profile, or add the profile to exemptProfiles of the condition that withholds the geometry field.",
         "breg.disclosure.derived-reads-withheld-field" => "Remove the derived fields from the profile's readableFields, filterableFields and sortableFields, and from its read path grants, stop the derived SQL reading the withheld field, or add the profile to exemptProfiles.",
         "breg.disclosure.derived-reads-unreadable-source" => "Grant the profile get on the record type the derived SQL reads, with only its link fields readable and the rowBoundaries of the profile's grant on the record type that owns the derived field. Or remove the derived field from the profile.",
@@ -2305,6 +2314,29 @@ mod tests {
         ] {
             let action = action_for(code, Severity::Error);
             assert!(action.contains(setting), "{code}: {action}");
+        }
+    }
+
+    #[test]
+    fn mandate_check_advice_keeps_other_access_reason_restrictions() {
+        let action = action_for(
+            "breg.access-profile.access-reason-operation-unsupported",
+            Severity::Error,
+        );
+        for setting in [
+            "import",
+            "invoke",
+            "start",
+            "allowDataExport",
+            "actions",
+            "proposals",
+            "datasets",
+            "externalViews",
+            "refreshExternalProjections",
+            "mandateChecks",
+            "requireAccessReason",
+        ] {
+            assert!(action.contains(setting), "{setting}: {action}");
         }
     }
 

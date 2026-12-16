@@ -2943,6 +2943,386 @@ fn production_allows_missing_manifest_projection_and_emits_no_manifest_artifacts
     );
 }
 
+fn guardian_project() -> Value {
+    serde_norway::from_str(include_str!(
+        "../../../products/breg/examples/guardian-for-child/registry.yaml"
+    ))
+    .expect("guardian example is YAML")
+}
+
+fn mandate_project(source: &str) -> Value {
+    let mut project = guardian_project();
+    project["accessProfiles"]["document-store-mandates"] = json!({
+        "actorKind": "service",
+        "principalClaim": "sub",
+        "requesterClients": ["documents-mandate-check"],
+        "requiredScopes": ["registry:mandates:check"],
+        "permissions": {"mandateChecks": [source]}
+    });
+    project
+}
+
+fn assert_mandate_refusal(project: &Value, code: &str, position: &str) {
+    let failure = compile_json(&source_bytes::source_bytes(project))
+        .expect_err("the compiler must refuse the mandate check");
+    let errors: Vec<_> = failure
+        .diagnostics()
+        .iter()
+        .filter(|diagnostic| diagnostic.severity == DiagnosticSeverity::Error)
+        .collect();
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    assert_eq!(errors[0].code, code);
+    let path = "project.accessProfiles[id=document-store-mandates].permissions.mandateChecks";
+    assert_eq!(errors[0].path, format!("{path}{position}"));
+}
+
+#[test]
+fn compile_refuses_mandate_checks_on_a_profile_that_is_not_a_service() {
+    for kind in [Some("human"), Some("agent"), None] {
+        let mut project = mandate_project("guardianship");
+        project["accessProfiles"]["document-store-mandates"]["actorKind"] = json!(kind);
+        assert_mandate_refusal(&project, "breg.access-profile.mandate-check-actor-kind", "");
+    }
+}
+
+#[test]
+fn compile_refuses_mandate_checks_naming_an_unknown_record_type() {
+    let mut project = mandate_project("guardianship");
+    project["accessProfiles"]["document-store-mandates"]["permissions"]["mandateChecks"] =
+        json!(["missing", "guardianship"]);
+    assert_mandate_refusal(
+        &project,
+        "breg.access-profile.permission-record-type-unknown",
+        "[value=missing]",
+    );
+}
+
+#[test]
+fn compile_refuses_mandate_checks_naming_a_record_type_without_membership() {
+    assert_mandate_refusal(
+        &mandate_project("person"),
+        "breg.access-profile.mandate-check-not-membership",
+        "[value=person]",
+    );
+}
+
+#[test]
+fn compile_refuses_mandate_checks_on_a_source_whose_profiles_do_not_use_sub() {
+    let mut project = mandate_project("guardianship");
+    project["recordTypes"]["guardianship"]["membership"]["profiles"] =
+        json!(["guardian", "registrar"]);
+    project["accessProfiles"]["registrar"]["principalClaim"] = json!("principal");
+    assert_mandate_refusal(
+        &project,
+        "breg.access-profile.mandate-check-principal-claim",
+        "[value=guardianship]",
+    );
+}
+
+fn assert_module_profile_requires_sub(mut project: Value, code: &str) {
+    project["recordTypes"]["guardianship"]["membership"]["profiles"] =
+        json!(["guardian", "observer"]);
+    project["modules"] = json!({"observers": {"version": "1"}});
+    let project = parse_project_json(&source_bytes::source_bytes(&project)).unwrap();
+    let mut module = parse_module_json(
+        br#"{
+        "apiVersion":"id.registrystack.org/formats/breg/module/v1","kind":"BRegModule",
+        "id":"observers","version":"1",
+        "extendRecordTypes":{"person":{"accessProfiles":{"observer":{
+            "principalClaim":"principal","requiredScopes":["observe"],
+            "operations":["get"],"readableFields":["full-name"],"rowBoundaries":"unrestricted"
+        }}}}
+    }"#,
+    )
+    .unwrap();
+    let failure = compile_project(
+        &project,
+        std::slice::from_ref(&module),
+        CompileProfile::Authoring,
+    )
+    .expect_err("the module profile does not use sub");
+    assert!(
+        failure
+            .diagnostics()
+            .iter()
+            .any(|d| d.severity == DiagnosticSeverity::Error && d.code == code),
+        "wanted {code}: {failure:?}"
+    );
+    module.extend_entities[0].access_profiles[0].principal_claim = "sub".to_owned();
+    compile_project(&project, &[module], CompileProfile::Authoring).expect("all profiles use sub");
+}
+
+#[test]
+fn acting_for_grant_also_requires_sub_on_module_profiles() {
+    let mut project = guardian_project();
+    project.as_object_mut().unwrap().remove("actions");
+    let guardian = &mut project["accessProfiles"]["guardian"];
+    guardian["actorKind"] = json!("service");
+    guardian["requesterClients"] = json!(["coordinator-permits"]);
+    let mut grant = guardian["permissions"]["records"][0].take();
+    grant["actingFor"] = json!({"sourceLabel":"permits-procedure"});
+    guardian["permissions"] = json!({"records":[grant]});
+    assert_module_profile_requires_sub(project, "breg.access-profile.acting-for-principal-claim");
+}
+
+#[test]
+fn mandate_checks_also_require_sub_on_module_profiles() {
+    assert_module_profile_requires_sub(
+        mandate_project("guardianship"),
+        "breg.access-profile.mandate-check-principal-claim",
+    );
+}
+
+#[test]
+fn compile_refuses_mandate_checks_when_the_profile_requires_an_access_reason() {
+    let mut project = mandate_project("guardianship");
+    project["accessProfiles"]["document-store-mandates"]["requireAccessReason"] = json!(true);
+    assert_mandate_refusal(
+        &project,
+        "breg.access-profile.access-reason-operation-unsupported",
+        "",
+    );
+}
+
+#[test]
+fn mandate_checks_change_the_revision_only_when_granted() {
+    let mut project = mandate_project("guardianship");
+    let granted = compile_json(&source_bytes::source_bytes(&project)).unwrap();
+    project["accessProfiles"]["document-store-mandates"]["permissions"]["mandateChecks"] =
+        json!([]);
+    let empty = compile_json(&source_bytes::source_bytes(&project)).unwrap();
+    project["accessProfiles"]["document-store-mandates"]["permissions"] = json!({});
+    let omitted = compile_json(&source_bytes::source_bytes(&project)).unwrap();
+    assert_ne!(granted.revision(), empty.revision());
+    assert_eq!(empty.artifacts(), omitted.artifacts());
+    assert_eq!(
+        empty
+            .artifacts()
+            .get("generated/postgres/schema.sql")
+            .unwrap()
+            .sha256,
+        "sha256:7c769d058973ed94849c792ba74a1ce2793dc0eea0d3d6386b86bb2a906f64ab"
+    );
+    let previous = canonicalize_json(&json!({"entries": empty.access().entries})).unwrap();
+    assert_eq!(
+        empty.artifacts().get("compiled/access.json").unwrap().bytes,
+        previous
+    );
+    let restored: registry_breg::model::CompiledAccessInventory =
+        serde_json::from_slice(&previous).unwrap();
+    assert_eq!(&restored, empty.access());
+}
+
+#[test]
+fn mandate_probe_limits_the_stated_actor_and_party_to_one_current_row() {
+    let project = mandate_project("guardianship");
+    let compiled = compile_json(&source_bytes::source_bytes(&project)).unwrap();
+    let source = &compiled.entities()["guardianship"];
+    let column = |field: &str| format!("membership.\"{}\"", source.fields[field].physical_name);
+    let sql = &compiled
+        .ddl()
+        .statements
+        .iter()
+        .find(|s| s.id.starts_with("registry_context.membership_mandate_"))
+        .expect("one mandate probe")
+        .sql;
+    let until = column("valid-until");
+    let from = column("valid-from");
+    assert!(sql.contains("(text, uuid) RETURNS TABLE(record_id uuid, record_revision bigint, valid_until timestamptz) LANGUAGE plpgsql STABLE STRICT SECURITY INVOKER SET search_path = pg_catalog"));
+    assert!(sql.contains(&format!("SELECT membership.record_id, membership.record_revision, {until} FROM registry_data.\"{}\"", source.physical_table)));
+    assert!(sql.contains(&format!("{} = $1", column("guardian-principal"))));
+    assert!(sql.contains(&format!("{} = $2", column("person"))));
+    assert!(!sql.contains("registry.principal"));
+    assert!(!sql.contains("registry.acting_for"));
+    assert!(sql.contains("membership.record_lifecycle = ''active''"));
+    assert!(sql.contains(&format!("{} IS TRUE", column("active"))));
+    assert!(sql.contains(&format!("({from} IS NULL OR {from} <= now())")));
+    assert!(sql.contains(&format!("({until} IS NULL OR now() < {until})")));
+    assert!(sql.contains(&format!(
+        "ORDER BY {until} DESC NULLS FIRST, membership.record_id LIMIT 1"
+    )));
+    assert!(sql
+        .contains("set_config(''registry.membership_probe'', COALESCE(prior_marker, ''''), true)"));
+    assert!(sql.contains("EXCEPTION WHEN OTHERS THEN RAISE"));
+}
+
+#[test]
+fn mandate_probe_is_shared_only_by_profiles_granted_its_source() {
+    use registry_breg::generated_ddl::{DdlPolicyRole, PolicyCommand};
+
+    let mut project = mandate_project("guardianship");
+    project["recordTypes"]["guardianship"]["membership"]
+        .as_object_mut()
+        .unwrap()
+        .remove("validity");
+    project["recordTypes"]["other"] = project["recordTypes"]["guardianship"].clone();
+    project["recordTypes"]["other"]["route"] = json!("others");
+    project["accessProfiles"]["second-service"] =
+        project["accessProfiles"]["document-store-mandates"].clone();
+    let compiled = compile_json(&source_bytes::source_bytes(&project)).unwrap();
+    let ddl = compiled.ddl();
+    let mut functions = ddl
+        .functions
+        .iter()
+        .filter(|f| f.name.starts_with("membership_mandate_"));
+    let probe = functions.next().expect("a granted source has a probe");
+    assert!(functions.next().is_none());
+    assert!(probe.runtime_execute);
+    assert_eq!(probe.arguments, "text, uuid");
+    let sql = &ddl
+        .statements
+        .iter()
+        .find(|s| s.id == probe.id)
+        .unwrap()
+        .sql;
+    assert!(sql.contains("membership.record_revision, NULL::timestamptz FROM"));
+    assert!(!sql.contains("now()"));
+    assert!(sql.contains(&format!(
+        "set_config(''registry.membership_probe'', ''{}'', true)",
+        probe.name
+    )));
+    let table = ddl
+        .tables
+        .iter()
+        .find(|t| t.entity_id == "guardianship")
+        .unwrap();
+    let policy = table
+        .policies
+        .iter()
+        .find(|p| p.name == format!("registry_{}", probe.name))
+        .unwrap();
+    assert_eq!(policy.command, PolicyCommand::Select);
+    assert_eq!(policy.applies_to, DdlPolicyRole::Runtime);
+    let guard = format!("NULLIF(current_setting('registry.membership_probe', true), '') = '{}' AND NULLIF(current_setting('registry.access_profile', true), '') IN ('document-store-mandates', 'second-service')", probe.name);
+    let using = policy.using_expression.as_ref().unwrap();
+    assert!(using.contains(&guard));
+    assert!(using.contains("record_lifecycle = 'active'"));
+    assert!(using.contains(" IS TRUE"));
+    assert!(!using.contains("registry.principal"));
+    assert!(sql.contains(&guard.replace('\'', "''")));
+    let parties = table
+        .policies
+        .iter()
+        .find(|p| p.name.starts_with("registry_membership_parties_"))
+        .unwrap();
+    assert!(parties
+        .using_expression
+        .as_ref()
+        .unwrap()
+        .contains(" IN ('guardian')"));
+}
+
+#[cfg(feature = "runtime")]
+#[test]
+fn mandate_probe_follows_package_grant_addition_and_removal() {
+    use registry_breg::package::{compiled_registry_change_set, CompiledRegistryMigrationBaseline};
+
+    let mut project = mandate_project("guardianship");
+    let granted = compile_json(&source_bytes::source_bytes(&project)).unwrap();
+    project["accessProfiles"]
+        .as_object_mut()
+        .unwrap()
+        .remove("document-store-mandates");
+    let absent = compile_json(&source_bytes::source_bytes(&project)).unwrap();
+    let baseline = CompiledRegistryMigrationBaseline::from_compiled("prior", &granted);
+    let restored = absent.with_migration_baseline_schema(&baseline);
+    assert_eq!(restored.ddl(), granted.ddl());
+    let plan = |a, b| {
+        compiled_registry_change_set(a, b, "prior")
+            .migration_plan
+            .unwrap()
+            .statements
+    };
+    assert!(plan(&granted, &granted).is_empty());
+    assert!(plan(&restored, &granted).is_empty());
+    assert!(plan(&absent, &granted).iter().any(|s| s
+        .sql
+        .starts_with("CREATE FUNCTION registry_context.\"membership_mandate_")));
+    let removed = plan(&granted, &absent);
+    assert!(removed.iter().any(|s| s
+        .sql
+        .starts_with("DROP FUNCTION registry_context.\"membership_mandate_")
+        && s.sql.ends_with("(text, uuid)")));
+    assert!(removed
+        .iter()
+        .any(|s| s.kind == DdlStatementKind::Policy
+            && s.sql.contains("registry_membership_mandate_")));
+}
+
+#[test]
+fn mandate_checks_retain_service_authority_without_record_access() {
+    let id = "document-store-mandates";
+    let mut project = mandate_project("guardianship");
+    project["accessProfiles"][id]["principalClaim"] = json!("service_id");
+    project["accessProfiles"][id]["requiredScopes"] = json!(["mandates:verify"]);
+    project["accessProfiles"][id]["requiredPurposes"] = json!(["delivery"]);
+    project["recordTypes"]["guardianship"]["accessRequirements"] =
+        json!({"requiredScopes": ["membership:use"]});
+    for profile in ["guardian", "registrar"] {
+        project["accessProfiles"][profile]["requiredScopes"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!("membership:use"));
+    }
+    let compiled = compile_json(&source_bytes::source_bytes(&project))
+        .expect("a service needs only the mandate permission");
+    let [grant] = compiled.access().mandate_checks.as_slice() else {
+        panic!("one mandate permission");
+    };
+    assert_eq!(grant.sources, BTreeSet::from(["guardianship".to_owned()]));
+    let profile = &grant.profile;
+    assert_eq!(profile.id, id);
+    assert_eq!(
+        profile.actor_kind,
+        Some(registry_breg::contract::ActorKindSource::Service)
+    );
+    assert_eq!(profile.principal_claim, "service_id");
+    assert_eq!(
+        profile.requester_clients,
+        ["documents-mandate-check".to_owned()].into()
+    );
+    assert_eq!(
+        profile.required_scopes,
+        ["mandates:verify".to_owned()].into()
+    );
+    assert_eq!(profile.required_purposes, ["delivery".to_owned()].into());
+    let authority = registry_breg::authority::authority_inventory(&compiled).unwrap();
+    assert_eq!(
+        authority.principal_claims,
+        ["sub".to_owned(), "service_id".to_owned()].into()
+    );
+    assert_eq!(
+        &authority.requester_clients,
+        profile.requester_clients.as_set()
+    );
+    assert!(authority.purpose_required);
+    assert!(authority.direct_claims.is_empty());
+    assert!(profile.operations.is_empty());
+    assert!(compiled
+        .entities()
+        .values()
+        .all(|entity| !entity.access_profiles.contains_key(id)));
+    assert!(compiled
+        .access()
+        .entries
+        .iter()
+        .all(|route| !route.profile_ids.contains(id)));
+    let explain = serde_json::to_value(registry_breg::access::explain_access(&compiled)).unwrap();
+    assert_eq!(
+        explain["mandateChecks"],
+        json!([{
+            "profileId": id,
+            "resources": ["guardianship"],
+            "actorKind": "service",
+            "requesterClients": ["documents-mandate-check"],
+            "principalClaim": "service_id",
+            "requiredScopes": ["mandates:verify"],
+            "requiredPurposes": ["delivery"]
+        }])
+    );
+    assert!(explain["routes"].get("mandateChecks").is_none());
+}
+
 #[test]
 fn project_access_profiles_use_the_entity_access_vocabulary() {
     let project = parse_project_json(
@@ -6774,6 +7154,81 @@ fn generated_openapi_pairs_acting_for_parameters_with_success_headers() {
 }
 
 #[test]
+fn generated_openapi_describes_the_mandate_check_even_without_a_grant() {
+    let compiled = compile_json(MULTI_DATASET_PROJECT).unwrap();
+    let openapi = compiled.artifacts().get("generated/openapi.json").unwrap();
+    let document = parse_json_strict(&openapi.bytes).unwrap();
+    let operation = &document["paths"]["/v1/mandate-checks"]["post"];
+    assert_eq!(operation["operationId"], "mandate-checks.check");
+    assert_eq!(operation["security"], json!([{"bearerAuth": []}]));
+    assert_eq!(
+        query_parameter_names(&operation["parameters"]),
+        ["traceparent"]
+    );
+    let trace = &operation["parameters"][0];
+    assert_eq!(trace["in"], "header");
+    assert_eq!(trace["required"], false);
+    assert!(trace["schema"].is_object());
+    assert_eq!(operation["requestBody"]["required"], true);
+
+    #[cfg(feature = "runtime")]
+    {
+        use registry_platform_oidc::mandate::MandateBasis;
+        let schema = &operation["requestBody"]["content"]["application/json"]["schema"];
+        assert_eq!(
+            schema["properties"]["basis"]["enum"],
+            json!([MandateBasis::PersonContext, MandateBasis::ServiceStated])
+        );
+        assert_eq!(
+            schema["if"]["properties"]["basis"]["const"],
+            json!(MandateBasis::PersonContext)
+        );
+    }
+
+    let responses = &operation["responses"];
+    for body in [&operation["requestBody"], &responses["200"]] {
+        assert!(body["content"]["application/json"]["schema"].is_object());
+    }
+    let problem = jsonschema::JSONSchema::options()
+        .with_draft(jsonschema::Draft::Draft202012)
+        .compile(&document["components"]["schemas"]["Problem"])
+        .unwrap();
+    for status in ["200", "400", "401", "403", "503"] {
+        let headers = &responses[status]["headers"];
+        assert_eq!(
+            headers["Cache-Control"]["schema"]["const"], "no-store",
+            "{status}"
+        );
+        assert_eq!(
+            headers["traceparent"]["schema"], trace["schema"],
+            "{status}"
+        );
+        assert!(headers.get("Registry-Acting-For").is_none());
+    }
+    for (status, code) in [
+        (400, "request.invalid"),
+        (400, "request.acting-for-invalid"),
+        (400, "request.acting-for-not-applicable"),
+        (400, "request.acting-for-statement-not-accepted"),
+        (400, "call-context.required"),
+        (400, "call-context.invalid"),
+        (401, "authentication.refused"),
+        (403, "profile.not-authorized"),
+        (503, "service.unavailable"),
+    ] {
+        let media = &responses[status.to_string()]["content"]["application/problem+json"];
+        assert_eq!(media["schema"]["$ref"], "#/components/schemas/Problem");
+        let example = &media["examples"][code]["value"];
+        assert_eq!(example["code"], code);
+        assert_eq!(example["status"], status);
+        assert!(
+            problem.is_valid(example),
+            "{code} must fit the Problem schema"
+        );
+    }
+}
+
+#[test]
 fn generated_openapi_routes_and_physical_names_share_one_compiled_inventory() {
     let compiled = compile_project(&asset_project(), &[], CompileProfile::Authoring)
         .expect("asset fixture compiles");
@@ -6897,6 +7352,8 @@ fn generated_openapi_routes_and_physical_names_share_one_compiled_inventory() {
             "attachment.verification-pending",
             "attachment.verification-rejected",
             "authentication.refused",
+            "call-context.invalid",
+            "call-context.required",
             "idempotency.expired",
             "idempotency.key-reused",
             "ingestion.chunk-mismatch",
@@ -6924,6 +7381,8 @@ fn generated_openapi_routes_and_physical_names_share_one_compiled_inventory() {
             "request.access-reason-required",
             "request.acting-for-invalid",
             "request.acting-for-not-applicable",
+            "request.acting-for-statement-not-accepted",
+            "request.acting-for-statement-required",
             "request.invalid",
             "request.timeout",
             "resource.not-found",

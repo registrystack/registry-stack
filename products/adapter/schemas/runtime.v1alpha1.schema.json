@@ -15,6 +15,20 @@
         }
       ]
     },
+    "AdapterAuthentication": {
+      "additionalProperties": false,
+      "description": "Session trust settings separate from the OIDC issuer set.",
+      "properties": {
+        "callContext": {
+          "$ref": "#/$defs/CallContextVerifierConfig",
+          "description": "Session's trust domain and mounted public key set for signed call context."
+        }
+      },
+      "required": [
+        "callContext"
+      ],
+      "type": "object"
+    },
     "AdapterCallerIssuer": {
       "additionalProperties": false,
       "description": "The trust and caller rules of one issuer.",
@@ -146,6 +160,47 @@
       },
       "required": [
         "retentionDays"
+      ],
+      "type": "object"
+    },
+    "CallContextVerifierConfig": {
+      "additionalProperties": false,
+      "description": "A product's `authentication.callContext` block for verifying Session's\nsigned call context independently of the access token issuer.",
+      "properties": {
+        "jwksSource": {
+          "additionalProperties": false,
+          "description": "The mounted public key set for Session's call context signatures.",
+          "properties": {
+            "documentRef": {
+              "$ref": "#/$defs/SecretReference",
+              "description": "A `secret:file/` reference to the mounted public JWKS document.",
+              "pattern": "^secret:file/"
+            },
+            "type": {
+              "enum": [
+                "static"
+              ],
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "documentRef"
+          ],
+          "type": "object"
+        },
+        "trustDomain": {
+          "$ref": "#/$defs/Url",
+          "description": "Session's public origin exactly as signed in `aud`. Use the canonical\nHTTP or HTTPS origin with no path, trailing slash or default port.",
+          "not": {
+            "pattern": "^https://.*:443$|^http://.*:80$"
+          },
+          "pattern": "^https?://[^A-Z/?#]+$"
+        }
+      },
+      "required": [
+        "trustDomain",
+        "jwksSource"
       ],
       "type": "object"
     },
@@ -775,6 +830,11 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "additionalProperties": false,
   "description": "The operator runtime configuration artifact (`AdapterRuntimeConfig`).",
+  "if": {
+    "required": [
+      "authentication"
+    ]
+  },
   "properties": {
     "allowedPrivateCidrs": {
       "description": "The private ranges egress may reach, at least one and at most the\nplatform bound (CFG-EMPTY-2).",
@@ -792,6 +852,10 @@
     "audit": {
       "$ref": "#/$defs/AuditRetention",
       "description": "The journal retention."
+    },
+    "authentication": {
+      "$ref": "#/$defs/AdapterAuthentication",
+      "description": "Omit this block when no Session call context verifier is configured."
     },
     "cursorKeyRef": {
       "$ref": "#/$defs/SecretReference",
@@ -863,6 +927,18 @@
     "listener",
     "oidc"
   ],
+  "then": {
+    "properties": {
+      "secretProviders": {
+        "required": [
+          "file"
+        ]
+      }
+    },
+    "required": [
+      "secretProviders"
+    ]
+  },
   "title": "Registry Adapter runtime configuration",
   "type": "object"
 }

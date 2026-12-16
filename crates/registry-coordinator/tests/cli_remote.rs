@@ -348,6 +348,12 @@ async fn a_known_refusal_code_gets_its_own_advice_and_never_the_service_text() {
     let marker = "service-supplied-advice-marker";
     for (status, code, reported, wanted) in [
         (
+            400,
+            Some("request.acting-for-invalid"),
+            "service-refused",
+            "--input",
+        ),
+        (
             409,
             Some("workflow.revision-mismatch"),
             "service-refused",
@@ -443,7 +449,7 @@ async fn a_known_refusal_code_gets_its_own_advice_and_never_the_service_text() {
     ] {
         let mut body = json!({
             "detail":"the requested operation could not complete",
-            "suggestedAction":marker
+            "suggestedAction":format!("{marker} private-subject private-party")
         });
         if let Some(code) = code {
             body["code"] = json!(code);
@@ -460,6 +466,23 @@ async fn a_known_refusal_code_gets_its_own_advice_and_never_the_service_text() {
         let action = finding["suggestedAction"].as_str().unwrap();
         assert!(action.contains(wanted), "{code:?}: {action}");
         assert!(!format!("{report}").contains(marker), "{code:?}: {report}");
+        if matches!(
+            code,
+            Some("request.acting-for-invalid" | "idempotency.key-reused")
+        ) {
+            for stream in [&output.stdout, &output.stderr] {
+                let shown = String::from_utf8_lossy(stream);
+                for value in [marker, "private-", TOKEN, KEY, "synthetic"] {
+                    assert!(!shown.contains(value), "{code:?} echoed a private value");
+                }
+            }
+            assert!(!action.contains("the requested operation could not complete"));
+            if code == Some("request.acting-for-invalid") {
+                assert!(action.contains("UUID") && action.contains("sub"));
+            } else {
+                assert!(action.contains("revision") && action.contains("party"));
+            }
+        }
         server.verify().await;
         server.reset().await;
     }

@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- Render can verify Session's `Txn-Token` with optional `authentication.callContext` beside
+  `authentication.oidc`. The loopback development key cannot use the verifier.
+  Without a verifier, Render ignores `Txn-Token`.
+- BREAKING: After bearer admission, an invalid or repeated context token with verification enabled
+  returns `400 call-context.invalid` before the party check.
+  Either `Registry-Acting-For` or `Registry-Acting-For-Actor` returns `403 acting-for.unsupported`
+  even without verification. A verified party without either header returns `400 call-context.invalid`.
+- Update strict `render.registrystack.org/audit/v1` readers to accept optional `record.callContext`
+  on render and seal requests. Both audit phases carry the response trace in `record.traceId`,
+  including when Render generates the trace. Successful document inventory reads remain unaudited.
+
 ## 0.59.0
 
 - BREAKING: Registry Render refuses an access token that carries `act`,

@@ -6,11 +6,13 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use registry_platform_audit::AuditProfile;
 use registry_platform_canonical_json::{canonicalize_json, parse_json_strict};
+use registry_platform_oidc::mandate::MandateBasis;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use tokio_postgres::Transaction;
 use uuid::Uuid;
 
+use crate::audit::{DirectPartyBasis, RequestAuditContext};
 use crate::history_reference::SnapshotReference;
 use crate::model::HttpMethod;
 use crate::postgres::{ActionClaimContext, ClaimContext, RowBoundaryContext};
@@ -654,6 +656,82 @@ fn audit_reference(
         .map_err(|_| IdempotencyError::InvalidInput)
 }
 
+/// A statement binds the actor to this party only. Run correlation belongs
+/// to audit and must not distinguish retries.
+#[derive(Clone, Eq, PartialEq)]
+pub(crate) struct PartyBinding {
+    pub(crate) party: Uuid,
+    stated_actor: Option<String>,
+}
+
+impl PartyBinding {
+    #[cfg(all(test, feature = "postgres-test"))]
+    pub(crate) fn stated_for_test(party: Uuid, actor: &str) -> Self {
+        assert!(
+            (1..=512).contains(&actor.len()) && actor.as_bytes().iter().all(u8::is_ascii_graphic)
+        );
+        Self::stated(party, actor)
+    }
+
+    pub(crate) fn stated(party: Uuid, actor: &str) -> Self {
+        Self {
+            party,
+            stated_actor: Some(actor.to_owned()),
+        }
+    }
+
+    pub(crate) fn direct(party: Uuid) -> Self {
+        Self {
+            party,
+            stated_actor: None,
+        }
+    }
+
+    pub(crate) fn stated_actor(&self) -> Option<&str> {
+        self.stated_actor.as_deref()
+    }
+
+    fn basis(&self, audit: Option<&RequestAuditContext>) -> Value {
+        if self.stated_actor.is_some() {
+            json!(MandateBasis::ServiceStated)
+        } else {
+            json!(DirectPartyBasis::from_context(audit))
+        }
+    }
+
+    fn insert_exact(&self, value: &mut Value, audit: Option<&RequestAuditContext>) {
+        value["actingFor"] = json!(self.party.to_string());
+        value["basis"] = self.basis(audit);
+        if let Some(actor) = &self.stated_actor {
+            value["actor"] = json!(actor);
+        }
+    }
+
+    fn insert_references(
+        &self,
+        value: &mut Value,
+        audit: Option<&RequestAuditContext>,
+        profile: &AuditProfile,
+        revision: &str,
+    ) -> Result<(), IdempotencyError> {
+        let hasher = profile.key_hasher();
+        let party = crate::audit::acting_for_reference(&hasher, revision, self.party)
+            .map_err(|_| IdempotencyError::InvalidInput)?;
+        value["actingForReference"] = Value::String(party);
+        value["basis"] = self.basis(audit);
+        if let Some(actor) = &self.stated_actor {
+            if !crate::audit::profile_is_keyed(profile) {
+                return Err(IdempotencyError::InvalidInput);
+            }
+            let reference = hasher
+                .audit_reference_hash("breg-actor-v1", revision, actor)
+                .map_err(|_| IdempotencyError::InvalidInput)?;
+            value["actorReference"] = Value::String(reference);
+        }
+        Ok(())
+    }
+}
+
 /// The exact verified authority one protected operation ran under, as the
 /// spent-key binding records it. It holds raw verified values, which the
 /// binding reference digests together with the canonical request digest.
@@ -666,8 +744,8 @@ pub(crate) fn binding_claim_context(context: &ClaimContext) -> Result<Value, Ide
         "verifiedPurpose": context.purpose(),
         "rowBoundaries": binding_boundaries(context.row_boundaries()),
     });
-    if let Some(acting_for) = context.acting_for() {
-        value["actingFor"] = json!(acting_for.to_string());
+    if let Some(party) = context.party_binding() {
+        party.insert_exact(&mut value, context.audit_context());
     }
     Ok(value)
 }
@@ -680,8 +758,8 @@ fn binding_action_context(context: &ActionClaimContext) -> Value {
         "verifiedPurpose": context.purpose(),
         "taskGrant": context.task_grant(),
     });
-    if let Some(acting_for) = context.acting_for() {
-        value["actingFor"] = json!(acting_for.to_string());
+    if let Some(party) = context.party_binding() {
+        party.insert_exact(&mut value, context.audit_context());
     }
     value
 }
@@ -750,11 +828,13 @@ pub(crate) fn canonical_claim_context(
         "verifiedPurpose": context.purpose(),
         "rowBoundaries": row_boundaries,
     });
-    if let Some(acting_for) = context.acting_for() {
-        let acting_for_reference =
-            crate::audit::acting_for_reference(&key_hasher, package_revision, acting_for)
-                .map_err(|_| IdempotencyError::InvalidInput)?;
-        value["actingForReference"] = json!(acting_for_reference);
+    if let Some(party) = context.party_binding() {
+        party.insert_references(
+            &mut value,
+            context.audit_context(),
+            profile,
+            package_revision,
+        )?;
     }
     Ok(value)
 }
@@ -778,11 +858,13 @@ pub(crate) fn canonical_action_context(
         "selectedAccessProfile": context.access_profile(),
         "verifiedPurpose": context.purpose(),
     });
-    if let Some(acting_for) = context.acting_for() {
-        let acting_for_reference =
-            crate::audit::acting_for_reference(&key_hasher, package_revision, acting_for)
-                .map_err(|_| IdempotencyError::InvalidInput)?;
-        value["actingForReference"] = json!(acting_for_reference);
+    if let Some(party) = context.party_binding() {
+        party.insert_references(
+            &mut value,
+            context.audit_context(),
+            profile,
+            package_revision,
+        )?;
     }
     Ok(value)
 }
@@ -986,6 +1068,32 @@ pub(crate) async fn lock_and_load(
         },
         metadata,
     }))
+}
+
+#[cfg(feature = "postgres-test")]
+#[doc(hidden)]
+pub async fn lock_and_load_record_for_test(
+    transaction: &Transaction<'_>,
+    key_reference: &str,
+    binding_reference: &str,
+    record_reference: String,
+) -> Result<(), IdempotencyError> {
+    let binding = ResolvedIdempotencyBinding {
+        key_reference: key_reference.to_owned(),
+        binding_reference: binding_reference.to_owned(),
+        request_reference: "record-request".to_owned(),
+        principal_reference: "principal".to_owned(),
+        record_reference,
+        handler_answer_digest: None,
+        caller: SpentKeyCaller {
+            issuer: "urn:test:issuer".to_owned(),
+            subject: "test-subject".to_owned(),
+            scope: "mutation",
+            key: key_reference.to_owned(),
+            receipt_retention_days: 7,
+        },
+    };
+    lock_and_load(transaction, &binding).await.map(|_| ())
 }
 
 pub(crate) async fn insert_result(
@@ -1399,6 +1507,220 @@ impl std::fmt::Debug for HeldResponse {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(feature = "postgres-test")]
+    mod party {
+        use super::*;
+
+        const PARTY: Uuid = Uuid::from_u128(42);
+
+        fn contexts() -> (ClaimContext, ActionClaimContext) {
+            let record = ClaimContext::kernel_for_test(
+                "caller".into(),
+                "editor".into(),
+                None,
+                "north".into(),
+            )
+            .unwrap();
+            let action = ActionClaimContext::new(
+                "edit".into(),
+                "caller".into(),
+                "editor".into(),
+                None,
+                BTreeSet::new(),
+            )
+            .unwrap();
+            (record, action)
+        }
+
+        fn bindings(
+            party: Option<Uuid>,
+            audit: Option<RequestAuditContext>,
+        ) -> [ResolvedIdempotencyBinding; 2] {
+            let profile =
+                AuditProfile::production_from_secret_bytes(vec![0x51; 32].into()).unwrap();
+            let policy = IdempotencyPolicy::default();
+            let (record, action) = contexts();
+            let record = record
+                .with_audit_context(audit.clone())
+                .with_acting_for(party);
+            let action = action.with_audit_context(audit).with_acting_for(party);
+            [
+                resolve_binding(
+                    &profile,
+                    &policy,
+                    &IdempotencyBinding {
+                        key: "key",
+                        context: &record,
+                        method: HttpMethod::Post,
+                        route: "/v1/records/entries",
+                        target_record: None,
+                        package_revision: "revision",
+                        response_fields: &BTreeSet::new(),
+                        canonical_request_digest: [1; 32],
+                        key_domain: IdempotencyKeyDomain::Caller,
+                    },
+                )
+                .unwrap(),
+                resolve_action_binding(
+                    &profile,
+                    &policy,
+                    &ActionIdempotencyBinding {
+                        key: "key",
+                        context: &action,
+                        method: HttpMethod::Post,
+                        route: "/v1/actions/edit",
+                        package_revision: "revision",
+                        action_contract_fingerprint: "sha256:action",
+                        target_authority: &BTreeMap::new(),
+                        result_effects: &BTreeSet::new(),
+                        canonical_request_digest: [1; 32],
+                        answer_digest: None,
+                    },
+                )
+                .unwrap(),
+            ]
+        }
+
+        #[test]
+        fn a_request_without_a_party_keeps_its_binding_digest() {
+            let [record, action] = bindings(None, None);
+            assert_eq!(
+                record.binding_reference,
+                "sha256:8a992a221f5aef460c5c5a7bd5df3d44fa23dd46d1ba4957fc880daa309f0fec"
+            );
+            assert_eq!(
+                record.request_reference,
+                "hmac-sha256:40554e10376bfb690ed74bcbf70b68f65c0a61d6619805fe4c6beb3478511097"
+            );
+            assert_eq!(
+                action.binding_reference,
+                "sha256:ba1473268d59ffc429bbff1064b658ce0d37f3f45b9fabf4a27966865ffb365d"
+            );
+            assert_eq!(
+                action.request_reference,
+                "hmac-sha256:7ef6b3a3079eb5f999fe42bc96369a8f1013f4b83390109fcb34b208e212dac2"
+            );
+        }
+
+        #[test]
+        fn a_party_binding_differs_from_the_receipt_without_a_basis() {
+            let [record, action] = bindings(Some(PARTY), None);
+            assert_ne!(
+                record.binding_reference,
+                "sha256:9a961dc83f6d4eefacf75b10f007fcb700f2cad4746b3260135f455cc066cdc7"
+            );
+            assert_ne!(
+                record.request_reference,
+                "hmac-sha256:77fe8c004ffde2e2393eb65fa14ad7391eefcb3ffde1b0242a0d22ee1ab333dc"
+            );
+            assert_ne!(
+                action.binding_reference,
+                "sha256:d08a0b7b937815fe2b0069292c0cc46ea99b6d91140d8ecd6fc8093f2fb2495f"
+            );
+            assert_ne!(
+                action.request_reference,
+                "hmac-sha256:4a590ba148c164c909789517d1c4055124844f88087e2bcfeca3551f6bd2ea99"
+            );
+        }
+
+        #[tokio::test]
+        async fn a_verified_person_context_changes_both_party_bindings_but_not_the_spent_key() {
+            use registry_platform_oidc::call_context::{
+                ActingForContext, CallContextCall, CallContextPerson, CallContextSigner,
+                CallContextSigningInput, CallContextVerifier,
+            };
+            let signer = CallContextSigner::from_private_jwk(
+                "https://session.example.test",
+                registry_platform_testing::access_token_test_key(jsonwebtoken::Algorithm::ES256),
+            )
+            .unwrap();
+            let jwks = serde_json::to_vec(&json!({"keys": [signer.public_jwk()]})).unwrap();
+            let verifier =
+                CallContextVerifier::from_jwks_bytes(signer.trust_domain(), &jwks).unwrap();
+            let input = CallContextSigningInput {
+                call_id: "edit-entry".into(),
+                audience: "urn:register".into(),
+                call: CallContextCall::DirectPageParty {
+                    person: CallContextPerson {
+                        sign_in_issuer: "https://issuer.example.test".into(),
+                        subject: "caller".into(),
+                        sign_in: "citizen".into(),
+                    },
+                    acting_for: ActingForContext {
+                        register: "urn:register".into(),
+                        party: PARTY.to_string(),
+                    },
+                },
+            };
+            let signed = signer.sign(&input, "bearer", 60).await.unwrap();
+            let call = verifier
+                .verify_token(signed.as_str(), &input.audience, "bearer")
+                .unwrap();
+            let claims = crate::api::VerifiedRequestClaims::authenticated(
+                "sub",
+                "caller",
+                BTreeSet::new(),
+                None,
+                BTreeMap::new(),
+            )
+            .unwrap()
+            .with_call_context(call);
+            let signed = bindings(Some(PARTY), RequestAuditContext::from_claims(&claims));
+            for (own, person) in bindings(Some(PARTY), None).into_iter().zip(signed) {
+                assert_eq!(own.key_reference, person.key_reference);
+                assert_ne!(own.binding_reference, person.binding_reference);
+                assert_ne!(own.request_reference, person.request_reference);
+            }
+        }
+
+        #[test]
+        fn a_service_statement_binds_the_actor_and_pseudonymizes_it() {
+            let profile =
+                AuditProfile::production_from_secret_bytes(vec![0x51; 32].into()).unwrap();
+            let statement = |actor: &str| {
+                let party = PartyBinding::stated_for_test(PARTY, actor);
+                let (record, action) = contexts();
+                let record = record.with_party_binding(Some(party.clone()));
+                let action = action.with_party_binding(Some(party));
+                assert!(!format!("{record:?} {action:?}").contains(actor));
+                assert!(matches!(
+                    canonical_claim_context(&AuditProfile::unkeyed_dev_only(), &record, "revision"),
+                    Err(IdempotencyError::InvalidInput)
+                ));
+                let exact = [
+                    binding_claim_context(&record).unwrap(),
+                    binding_action_context(&action),
+                ];
+                let pseudonymous = [
+                    canonical_claim_context(&profile, &record, "revision").unwrap(),
+                    canonical_action_context(&profile, &action, "revision").unwrap(),
+                ];
+                for value in &exact {
+                    assert_eq!(value["basis"], "service-stated");
+                    assert!(value["actor"] == actor);
+                }
+                for value in &pseudonymous {
+                    assert!(!value.to_string().contains(actor));
+                    assert_eq!(value["basis"], "service-stated");
+                    assert_eq!(
+                        value["actorReference"],
+                        profile
+                            .key_hasher()
+                            .audit_reference_hash("breg-actor-v1", "revision", actor)
+                            .unwrap()
+                    );
+                }
+                (exact, pseudonymous)
+            };
+            let (first, references) = statement("actor-canary-one");
+            let (second, others) = statement("actor-canary-two");
+            for i in 0..2 {
+                assert!(first[i] != second[i]);
+                assert_ne!(references[i], others[i]);
+            }
+        }
+    }
 
     #[test]
     fn proposal_receipt_binding_preserves_the_request_and_recovers_the_original_side() {

@@ -112,7 +112,7 @@
       },
       "DocumentPage": {
         "additionalProperties": false,
-        "description": "One page of the documents a caller holds in custody or reserved, oldest\nfirst.",
+        "description": "One page of documents, oldest first. A caller sees documents they hold\nin custody or reserved. A representative sees only documents covered by\ntheir mandate for the selected party.",
         "properties": {
           "items": {
             "items": {
@@ -272,7 +272,7 @@
       },
       "DocumentView": {
         "additionalProperties": false,
-        "description": "One document as its custodian reads it.",
+        "description": "One document as the caller reads it.",
         "properties": {
           "actions": {
             "description": "What the reading caller may do to this document now, in vocabulary\norder.",
@@ -289,6 +289,12 @@
           },
           "label": {
             "description": "The label the reserving caller chose, as written. Untrusted.",
+            "type": "string"
+          },
+          "party": {
+            "description": "The party's lowercase, hyphenated UUID supplied at reservation.\nOnly the reserving service and an authorised representative see it.",
+            "format": "uuid",
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
             "type": "string"
           },
           "policy": {
@@ -650,7 +656,10 @@
         "properties": {
           "code": {
             "enum": [
+              "acting-for.unsupported",
               "authentication.refused",
+              "call-context.invalid",
+              "call-context.required",
               "custody.not-permitted",
               "custody.quota-exceeded",
               "document-grant.expiry-out-of-range",
@@ -660,6 +669,8 @@
               "document.too-large",
               "idempotency.expired",
               "idempotency.key-reused",
+              "mandate.refused",
+              "mandate.unavailable",
               "operator.erasure-discard-refused",
               "operator.generation-mismatch",
               "operator.not-dead-lettered",
@@ -704,7 +715,10 @@
           },
           "type": {
             "enum": [
+              "https://id.registrystack.org/problems/registry-documents/acting-for/unsupported",
               "https://id.registrystack.org/problems/registry-documents/authentication/refused",
+              "https://id.registrystack.org/problems/registry-documents/call-context/invalid",
+              "https://id.registrystack.org/problems/registry-documents/call-context/required",
               "https://id.registrystack.org/problems/registry-documents/custody/not-permitted",
               "https://id.registrystack.org/problems/registry-documents/custody/quota-exceeded",
               "https://id.registrystack.org/problems/registry-documents/document-grant/expiry-out-of-range",
@@ -714,6 +728,8 @@
               "https://id.registrystack.org/problems/registry-documents/document/too-large",
               "https://id.registrystack.org/problems/registry-documents/idempotency/expired",
               "https://id.registrystack.org/problems/registry-documents/idempotency/key-reused",
+              "https://id.registrystack.org/problems/registry-documents/mandate/refused",
+              "https://id.registrystack.org/problems/registry-documents/mandate/unavailable",
               "https://id.registrystack.org/problems/registry-documents/operator/erasure-discard-refused",
               "https://id.registrystack.org/problems/registry-documents/operator/generation-mismatch",
               "https://id.registrystack.org/problems/registry-documents/operator/not-dead-lettered",
@@ -834,6 +850,12 @@
           },
           "mediaType": {
             "description": "The media type the content is declared as; the content PUT must send\nexactly this `Content-Type`.",
+            "type": "string"
+          },
+          "party": {
+            "description": "The party's lowercase, hyphenated UUID in the policy's register.\nOnly a service reserving under a policy with `representation` may supply it.",
+            "format": "uuid",
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
             "type": "string"
           },
           "policyId": {
@@ -1118,6 +1140,7 @@
                       "properties": {
                         "code": {
                           "enum": [
+                            "call-context.invalid",
                             "request.invalid"
                           ]
                         }
@@ -1127,7 +1150,7 @@
                 }
               }
             },
-            "description": "A problem: request.invalid."
+            "description": "A problem: call-context.invalid, request.invalid."
           },
           "401": {
             "content": {
@@ -1174,6 +1197,7 @@
                       "properties": {
                         "code": {
                           "enum": [
+                            "acting-for.unsupported",
                             "profile.not-authorized"
                           ]
                         }
@@ -1183,7 +1207,7 @@
                 }
               }
             },
-            "description": "A problem: profile.not-authorized."
+            "description": "A problem: acting-for.unsupported, profile.not-authorized."
           },
           "405": {
             "content": {
@@ -1275,6 +1299,29 @@
             },
             "description": "The operation succeeded."
           },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Problem"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "call-context.invalid"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "A problem: call-context.invalid."
+          },
           "401": {
             "content": {
               "application/problem+json": {
@@ -1320,6 +1367,7 @@
                       "properties": {
                         "code": {
                           "enum": [
+                            "acting-for.unsupported",
                             "profile.not-authorized"
                           ]
                         }
@@ -1329,7 +1377,7 @@
                 }
               }
             },
-            "description": "A problem: profile.not-authorized."
+            "description": "A problem: acting-for.unsupported, profile.not-authorized."
           },
           "404": {
             "content": {
@@ -1433,6 +1481,29 @@
             },
             "description": "The operation succeeded."
           },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Problem"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "call-context.invalid"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "A problem: call-context.invalid."
+          },
           "401": {
             "content": {
               "application/problem+json": {
@@ -1478,6 +1549,7 @@
                       "properties": {
                         "code": {
                           "enum": [
+                            "acting-for.unsupported",
                             "profile.not-authorized"
                           ]
                         }
@@ -1487,7 +1559,7 @@
                 }
               }
             },
-            "description": "A problem: profile.not-authorized."
+            "description": "A problem: acting-for.unsupported, profile.not-authorized."
           },
           "405": {
             "content": {
@@ -1556,6 +1628,7 @@
     },
     "/v1/documents": {
       "get": {
+        "description": "For a selected party, Session supplies `Registry-Acting-For` together with a signed `Txn-Token`. Do not set these headers yourself. The store limits access to documents reserved for that party and register under policies your mandate covers. It never falls back to your own documents or grants. If a mandate check is unavailable, wait five seconds (`Retry-After: 5`) before retrying through Session with the same selection.",
         "operationId": "listDocuments",
         "parameters": [
           {
@@ -1604,6 +1677,8 @@
                       "properties": {
                         "code": {
                           "enum": [
+                            "call-context.invalid",
+                            "call-context.required",
                             "request.invalid"
                           ]
                         }
@@ -1613,7 +1688,7 @@
                 }
               }
             },
-            "description": "A problem: request.invalid."
+            "description": "A problem: call-context.invalid, call-context.required, request.invalid."
           },
           "401": {
             "content": {
@@ -1660,6 +1735,8 @@
                       "properties": {
                         "code": {
                           "enum": [
+                            "acting-for.unsupported",
+                            "mandate.refused",
                             "profile.not-authorized"
                           ]
                         }
@@ -1669,7 +1746,7 @@
                 }
               }
             },
-            "description": "A problem: profile.not-authorized."
+            "description": "A problem: acting-for.unsupported, mandate.refused, profile.not-authorized."
           },
           "405": {
             "content": {
@@ -1706,6 +1783,7 @@
                       "properties": {
                         "code": {
                           "enum": [
+                            "mandate.unavailable",
                             "service.unavailable"
                           ]
                         }
@@ -1715,7 +1793,7 @@
                 }
               }
             },
-            "description": "A problem: service.unavailable.",
+            "description": "A problem: mandate.unavailable, service.unavailable.",
             "headers": {
               "Retry-After": {
                 "description": "Whole seconds to wait before trying again.",
@@ -1733,7 +1811,7 @@
             "bearer": []
           }
         ],
-        "summary": "List the documents the caller holds in custody or reserved."
+        "summary": "List documents the caller reserved or holds in custody, or those covered by a mandate for the selected party."
       },
       "post": {
         "operationId": "reserveDocument",
@@ -1793,6 +1871,7 @@
                       "properties": {
                         "code": {
                           "enum": [
+                            "call-context.invalid",
                             "request.invalid"
                           ]
                         }
@@ -1802,7 +1881,7 @@
                 }
               }
             },
-            "description": "A problem: request.invalid."
+            "description": "A problem: call-context.invalid, request.invalid."
           },
           "401": {
             "content": {
@@ -1849,6 +1928,7 @@
                       "properties": {
                         "code": {
                           "enum": [
+                            "acting-for.unsupported",
                             "custody.not-permitted",
                             "profile.not-authorized"
                           ]
@@ -1859,7 +1939,7 @@
                 }
               }
             },
-            "description": "A problem: custody.not-permitted, profile.not-authorized."
+            "description": "A problem: acting-for.unsupported, custody.not-permitted, profile.not-authorized."
           },
           "405": {
             "content": {
@@ -2047,6 +2127,7 @@
     },
     "/v1/documents/{documentId}": {
       "get": {
+        "description": "For a selected party, Session supplies `Registry-Acting-For` together with a signed `Txn-Token`. Do not set these headers yourself. The store limits access to documents reserved for that party and register under policies your mandate covers. It never falls back to your own documents or grants. If a mandate check is unavailable, wait five seconds (`Retry-After: 5`) before retrying through Session with the same selection.",
         "operationId": "readDocument",
         "parameters": [
           {
@@ -2069,6 +2150,30 @@
               }
             },
             "description": "The operation succeeded."
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Problem"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "call-context.invalid",
+                            "call-context.required"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "A problem: call-context.invalid, call-context.required."
           },
           "401": {
             "content": {
@@ -2115,6 +2220,7 @@
                       "properties": {
                         "code": {
                           "enum": [
+                            "acting-for.unsupported",
                             "profile.not-authorized"
                           ]
                         }
@@ -2124,7 +2230,7 @@
                 }
               }
             },
-            "description": "A problem: profile.not-authorized."
+            "description": "A problem: acting-for.unsupported, profile.not-authorized."
           },
           "404": {
             "content": {
@@ -2184,6 +2290,7 @@
                       "properties": {
                         "code": {
                           "enum": [
+                            "mandate.unavailable",
                             "service.unavailable"
                           ]
                         }
@@ -2193,7 +2300,7 @@
                 }
               }
             },
-            "description": "A problem: service.unavailable.",
+            "description": "A problem: mandate.unavailable, service.unavailable.",
             "headers": {
               "Retry-After": {
                 "description": "Whole seconds to wait before trying again.",
@@ -2240,6 +2347,29 @@
             },
             "description": "The operation succeeded."
           },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Problem"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "call-context.invalid"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "A problem: call-context.invalid."
+          },
           "401": {
             "content": {
               "application/problem+json": {
@@ -2285,6 +2415,7 @@
                       "properties": {
                         "code": {
                           "enum": [
+                            "acting-for.unsupported",
                             "profile.not-authorized"
                           ]
                         }
@@ -2294,7 +2425,7 @@
                 }
               }
             },
-            "description": "A problem: profile.not-authorized."
+            "description": "A problem: acting-for.unsupported, profile.not-authorized."
           },
           "404": {
             "content": {
@@ -2443,6 +2574,7 @@
                       "properties": {
                         "code": {
                           "enum": [
+                            "call-context.invalid",
                             "request.invalid"
                           ]
                         }
@@ -2452,7 +2584,7 @@
                 }
               }
             },
-            "description": "A problem: request.invalid."
+            "description": "A problem: call-context.invalid, request.invalid."
           },
           "401": {
             "content": {
@@ -2499,6 +2631,7 @@
                       "properties": {
                         "code": {
                           "enum": [
+                            "acting-for.unsupported",
                             "profile.not-authorized"
                           ]
                         }
@@ -2508,7 +2641,7 @@
                 }
               }
             },
-            "description": "A problem: profile.not-authorized."
+            "description": "A problem: acting-for.unsupported, profile.not-authorized."
           },
           "404": {
             "content": {
@@ -2664,6 +2797,7 @@
                       "properties": {
                         "code": {
                           "enum": [
+                            "call-context.invalid",
                             "request.invalid"
                           ]
                         }
@@ -2673,7 +2807,7 @@
                 }
               }
             },
-            "description": "A problem: request.invalid."
+            "description": "A problem: call-context.invalid, request.invalid."
           },
           "401": {
             "content": {
@@ -2720,6 +2854,7 @@
                       "properties": {
                         "code": {
                           "enum": [
+                            "acting-for.unsupported",
                             "profile.not-authorized"
                           ]
                         }
@@ -2729,7 +2864,7 @@
                 }
               }
             },
-            "description": "A problem: profile.not-authorized."
+            "description": "A problem: acting-for.unsupported, profile.not-authorized."
           },
           "404": {
             "content": {
@@ -2938,6 +3073,7 @@
     },
     "/v1/documents/{documentId}/versions/{versionId}/content": {
       "get": {
+        "description": "For a selected party, Session supplies `Registry-Acting-For` together with a signed `Txn-Token`. Do not set these headers yourself. The store limits access to documents reserved for that party and register under policies your mandate covers. It never falls back to your own documents or grants. If a mandate check is unavailable, wait five seconds (`Retry-After: 5`) before retrying through Session with the same selection.",
         "operationId": "downloadDocumentVersion",
         "parameters": [
           {
@@ -2970,6 +3106,30 @@
               }
             },
             "description": "The document version's content, exactly as reserved and verified."
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Problem"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "call-context.invalid",
+                            "call-context.required"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "A problem: call-context.invalid, call-context.required."
           },
           "401": {
             "content": {
@@ -3016,6 +3176,7 @@
                       "properties": {
                         "code": {
                           "enum": [
+                            "acting-for.unsupported",
                             "profile.not-authorized"
                           ]
                         }
@@ -3025,7 +3186,7 @@
                 }
               }
             },
-            "description": "A problem: profile.not-authorized."
+            "description": "A problem: acting-for.unsupported, profile.not-authorized."
           },
           "404": {
             "content": {
@@ -3108,6 +3269,7 @@
                       "properties": {
                         "code": {
                           "enum": [
+                            "mandate.unavailable",
                             "service.unavailable"
                           ]
                         }
@@ -3117,7 +3279,7 @@
                 }
               }
             },
-            "description": "A problem: service.unavailable.",
+            "description": "A problem: mandate.unavailable, service.unavailable.",
             "headers": {
               "Retry-After": {
                 "description": "Whole seconds to wait before trying again.",
@@ -3135,7 +3297,7 @@
             "bearer": []
           }
         ],
-        "summary": "Download one releasable document version, as the custodian or a grant holder."
+        "summary": "Download one releasable version as custodian, grant holder, or representative."
       }
     },
     "/v1/operator/erasure-jobs": {
@@ -3207,6 +3369,7 @@
                       "properties": {
                         "code": {
                           "enum": [
+                            "call-context.invalid",
                             "request.invalid"
                           ]
                         }
@@ -3216,7 +3379,7 @@
                 }
               }
             },
-            "description": "A problem: request.invalid."
+            "description": "A problem: call-context.invalid, request.invalid."
           },
           "401": {
             "content": {
@@ -3263,6 +3426,7 @@
                       "properties": {
                         "code": {
                           "enum": [
+                            "acting-for.unsupported",
                             "profile.not-authorized"
                           ]
                         }
@@ -3272,7 +3436,7 @@
                 }
               }
             },
-            "description": "A problem: profile.not-authorized."
+            "description": "A problem: acting-for.unsupported, profile.not-authorized."
           },
           "404": {
             "content": {
@@ -3388,6 +3552,29 @@
             },
             "description": "The operation succeeded."
           },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Problem"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "call-context.invalid"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "A problem: call-context.invalid."
+          },
           "401": {
             "content": {
               "application/problem+json": {
@@ -3433,6 +3620,7 @@
                       "properties": {
                         "code": {
                           "enum": [
+                            "acting-for.unsupported",
                             "profile.not-authorized"
                           ]
                         }
@@ -3442,7 +3630,7 @@
                 }
               }
             },
-            "description": "A problem: profile.not-authorized."
+            "description": "A problem: acting-for.unsupported, profile.not-authorized."
           },
           "404": {
             "content": {
@@ -3592,6 +3780,7 @@
                       "properties": {
                         "code": {
                           "enum": [
+                            "call-context.invalid",
                             "request.invalid"
                           ]
                         }
@@ -3601,7 +3790,7 @@
                 }
               }
             },
-            "description": "A problem: request.invalid."
+            "description": "A problem: call-context.invalid, request.invalid."
           },
           "401": {
             "content": {
@@ -3648,6 +3837,7 @@
                       "properties": {
                         "code": {
                           "enum": [
+                            "acting-for.unsupported",
                             "profile.not-authorized"
                           ]
                         }
@@ -3657,7 +3847,7 @@
                 }
               }
             },
-            "description": "A problem: profile.not-authorized."
+            "description": "A problem: acting-for.unsupported, profile.not-authorized."
           },
           "404": {
             "content": {
@@ -3899,6 +4089,7 @@
                       "properties": {
                         "code": {
                           "enum": [
+                            "call-context.invalid",
                             "request.invalid"
                           ]
                         }
@@ -3908,7 +4099,7 @@
                 }
               }
             },
-            "description": "A problem: request.invalid."
+            "description": "A problem: call-context.invalid, request.invalid."
           },
           "401": {
             "content": {
@@ -3955,6 +4146,7 @@
                       "properties": {
                         "code": {
                           "enum": [
+                            "acting-for.unsupported",
                             "profile.not-authorized"
                           ]
                         }
@@ -3964,7 +4156,7 @@
                 }
               }
             },
-            "description": "A problem: profile.not-authorized."
+            "description": "A problem: acting-for.unsupported, profile.not-authorized."
           },
           "404": {
             "content": {
@@ -4240,6 +4432,7 @@
                       "properties": {
                         "code": {
                           "enum": [
+                            "call-context.invalid",
                             "request.invalid"
                           ]
                         }
@@ -4249,7 +4442,7 @@
                 }
               }
             },
-            "description": "A problem: request.invalid."
+            "description": "A problem: call-context.invalid, request.invalid."
           },
           "401": {
             "content": {
@@ -4296,6 +4489,7 @@
                       "properties": {
                         "code": {
                           "enum": [
+                            "acting-for.unsupported",
                             "profile.not-authorized"
                           ]
                         }
@@ -4305,7 +4499,7 @@
                 }
               }
             },
-            "description": "A problem: profile.not-authorized."
+            "description": "A problem: acting-for.unsupported, profile.not-authorized."
           },
           "404": {
             "content": {
@@ -4430,6 +4624,29 @@
             },
             "description": "The operation succeeded."
           },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Problem"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "call-context.invalid"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "A problem: call-context.invalid."
+          },
           "401": {
             "content": {
               "application/problem+json": {
@@ -4475,6 +4692,7 @@
                       "properties": {
                         "code": {
                           "enum": [
+                            "acting-for.unsupported",
                             "profile.not-authorized"
                           ]
                         }
@@ -4484,7 +4702,7 @@
                 }
               }
             },
-            "description": "A problem: profile.not-authorized."
+            "description": "A problem: acting-for.unsupported, profile.not-authorized."
           },
           "404": {
             "content": {
@@ -4643,6 +4861,7 @@
                       "properties": {
                         "code": {
                           "enum": [
+                            "call-context.invalid",
                             "request.invalid"
                           ]
                         }
@@ -4652,7 +4871,7 @@
                 }
               }
             },
-            "description": "A problem: request.invalid."
+            "description": "A problem: call-context.invalid, request.invalid."
           },
           "401": {
             "content": {
@@ -4699,6 +4918,7 @@
                       "properties": {
                         "code": {
                           "enum": [
+                            "acting-for.unsupported",
                             "profile.not-authorized"
                           ]
                         }
@@ -4708,7 +4928,7 @@
                 }
               }
             },
-            "description": "A problem: profile.not-authorized."
+            "description": "A problem: acting-for.unsupported, profile.not-authorized."
           },
           "404": {
             "content": {
@@ -4985,6 +5205,7 @@
                       "properties": {
                         "code": {
                           "enum": [
+                            "call-context.invalid",
                             "request.invalid"
                           ]
                         }
@@ -4994,7 +5215,7 @@
                 }
               }
             },
-            "description": "A problem: request.invalid."
+            "description": "A problem: call-context.invalid, request.invalid."
           },
           "401": {
             "content": {
@@ -5041,6 +5262,7 @@
                       "properties": {
                         "code": {
                           "enum": [
+                            "acting-for.unsupported",
                             "profile.not-authorized"
                           ]
                         }
@@ -5050,7 +5272,7 @@
                 }
               }
             },
-            "description": "A problem: profile.not-authorized."
+            "description": "A problem: acting-for.unsupported, profile.not-authorized."
           },
           "404": {
             "content": {
@@ -5327,6 +5549,7 @@
                       "properties": {
                         "code": {
                           "enum": [
+                            "call-context.invalid",
                             "request.invalid"
                           ]
                         }
@@ -5336,7 +5559,7 @@
                 }
               }
             },
-            "description": "A problem: request.invalid."
+            "description": "A problem: call-context.invalid, request.invalid."
           },
           "401": {
             "content": {
@@ -5383,6 +5606,7 @@
                       "properties": {
                         "code": {
                           "enum": [
+                            "acting-for.unsupported",
                             "profile.not-authorized"
                           ]
                         }
@@ -5392,7 +5616,7 @@
                 }
               }
             },
-            "description": "A problem: profile.not-authorized."
+            "description": "A problem: acting-for.unsupported, profile.not-authorized."
           },
           "404": {
             "content": {
@@ -5508,6 +5732,29 @@
             },
             "description": "The operation succeeded."
           },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Problem"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "call-context.invalid"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "A problem: call-context.invalid."
+          },
           "401": {
             "content": {
               "application/problem+json": {
@@ -5553,6 +5800,7 @@
                       "properties": {
                         "code": {
                           "enum": [
+                            "acting-for.unsupported",
                             "profile.not-authorized"
                           ]
                         }
@@ -5562,7 +5810,7 @@
                 }
               }
             },
-            "description": "A problem: profile.not-authorized."
+            "description": "A problem: acting-for.unsupported, profile.not-authorized."
           },
           "404": {
             "content": {
@@ -5712,6 +5960,7 @@
                       "properties": {
                         "code": {
                           "enum": [
+                            "call-context.invalid",
                             "request.invalid"
                           ]
                         }
@@ -5721,7 +5970,7 @@
                 }
               }
             },
-            "description": "A problem: request.invalid."
+            "description": "A problem: call-context.invalid, request.invalid."
           },
           "401": {
             "content": {
@@ -5768,6 +6017,7 @@
                       "properties": {
                         "code": {
                           "enum": [
+                            "acting-for.unsupported",
                             "profile.not-authorized"
                           ]
                         }
@@ -5777,7 +6027,7 @@
                 }
               }
             },
-            "description": "A problem: profile.not-authorized."
+            "description": "A problem: acting-for.unsupported, profile.not-authorized."
           },
           "404": {
             "content": {
@@ -6044,6 +6294,7 @@
                       "properties": {
                         "code": {
                           "enum": [
+                            "call-context.invalid",
                             "request.invalid"
                           ]
                         }
@@ -6053,7 +6304,7 @@
                 }
               }
             },
-            "description": "A problem: request.invalid."
+            "description": "A problem: call-context.invalid, request.invalid."
           },
           "401": {
             "content": {
@@ -6100,6 +6351,7 @@
                       "properties": {
                         "code": {
                           "enum": [
+                            "acting-for.unsupported",
                             "profile.not-authorized"
                           ]
                         }
@@ -6109,7 +6361,7 @@
                 }
               }
             },
-            "description": "A problem: profile.not-authorized."
+            "description": "A problem: acting-for.unsupported, profile.not-authorized."
           },
           "404": {
             "content": {
@@ -6365,6 +6617,7 @@
                       "properties": {
                         "code": {
                           "enum": [
+                            "call-context.invalid",
                             "request.invalid"
                           ]
                         }
@@ -6374,7 +6627,7 @@
                 }
               }
             },
-            "description": "A problem: request.invalid."
+            "description": "A problem: call-context.invalid, request.invalid."
           },
           "401": {
             "content": {
@@ -6421,6 +6674,7 @@
                       "properties": {
                         "code": {
                           "enum": [
+                            "acting-for.unsupported",
                             "profile.not-authorized"
                           ]
                         }
@@ -6430,7 +6684,7 @@
                 }
               }
             },
-            "description": "A problem: profile.not-authorized."
+            "description": "A problem: acting-for.unsupported, profile.not-authorized."
           },
           "404": {
             "content": {

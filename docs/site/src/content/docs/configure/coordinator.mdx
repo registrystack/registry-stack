@@ -379,7 +379,9 @@ Run status records the category while the routed successor is current, and inspe
 The failure edge receives no output from the call, so a mapping cannot turn an operational diagnostic into a business result.
 
 A mutation cannot declare this edge, and `check` refuses an unknown target and any use on a mutation operation.
-Authentication, authorisation, credential configuration, preparation, binding, command or response validation, and protocol refusals still stop the run.
+Authentication, authorisation, credential configuration, preparation, binding, validation, and protocol
+errors never take `onFailure`.
+For a missing mandate, use [the party call's refusal route](#handle-a-missing-mandate).
 An uncertain outcome never routes, including a model request whose reply was lost after dispatch.
 In a fixture, one `retryable` reply stands for the step's automatic retries, all failed, so a reply in one of those categories takes `onFailure` at once unless an earlier reply was `uncertain`.
 
@@ -498,6 +500,15 @@ Exit codes are 0 for acceptance, 1 for refusal, 2 for usage, and 3 for unavailab
 
 ## Start runs on a calendar
 
+Use an explicit start for [workflows that act for a party](#act-for-a-party-in-breg).
+A calendar cannot supply a verified actor.
+Even if the workflow also accepts explicit starts, Coordinator refuses the calendar start and
+retries the due occurrence on later checks.
+
+{/* Evidence: crates/registry-coordinator/tests/calendar_trigger_authoring.rs
+    unverified_start_by_calendar_keeps_the_due_occurrence_for_a_mixed_workflow;
+    crates/registry-coordinator/src/calendar_trigger.rs admit_calendar_due. */}
+
 To start one run at a reviewed institutional month boundary, declare a `workflow.calendarTriggers` entry.
 A trigger names one stable key, a five-field `cron` restricted to `MIN HOUR 1|L * *` (one minute, one hour, and either the first or last local day of every month), and a named IANA `timezone`:
 
@@ -550,6 +561,12 @@ To react to product events, declare `workflow.eventTriggers` and bind each logic
 A trigger accepts a logical source, an exact event type and data-schema identity, a schema for the full event, and an ordinary typed input mapping.
 The event source owns event meaning and disclosure, and product event names and payload meanings stay in the authored project.
 The receiving workflow uses the same finite execution engine and independently authorised downstream connections as an explicit start.
+The signature identifies the producer.
+Even an event naming a party cannot start or replay a workflow with `workflow.actingFor`.
+
+{/* Evidence: crates/registry-coordinator/src/event_trigger_tests.rs
+    signed_event_maps_a_valid_party_id_but_identifies_the_producer,
+    unverified_start_by_plain_producer_or_signed_event_cannot_admit_or_replay. */}
 
 The receiver is `POST /v1/events/{workflowId}/{triggerId}`.
 It accepts the shared HookEnvelope signed with Standard Webhooks using the key configured for that workflow and trigger under `eventSources`.
@@ -649,6 +666,257 @@ Inspect and recover the held wait under its original deadline and identity.
     (PostgreSQL tests use a simulated Casework adapter, not a live Casework service);
     crates/registry-coordinator/src/store.rs WaitStatus, casework_link, request_link. */}
 
+## Act for a party in BReg
+
+Suppose a representative starts a run for a company.
+Use `workflow.actingFor` to tell Coordinator how to identify the representative (the actor) and
+the company (the party).
+Mark each call that depends on the actor's mandate with `as: party`.
+Other calls keep the default `as: service`, even in the same workflow.
+
+This `workflow.yaml` excerpt shows the first read and its routes.
+The input schema requires `company`, and `party-lookup` names a `breg.read-in-force/v1` operation.
+
+```yaml
+workflow:
+  actingFor:
+    type: starter
+    party:
+      input: /company
+  start: check-company
+  steps:
+    check-company:
+      type: call
+      operation: party-lookup
+      as: party
+      # Input mapping omitted
+      next: call
+      onDeclaredRefusal: refused
+```
+
+On success, `call` reads under the service's own authority.
+On refusal, `refused` finishes with the refusal code.
+Both `none-in-force` and `mandate-not-held` can reach that step.
+
+{/* Evidence: products/coordinator/generated/project/project.schema.json AuthoredActingFor, CallAs;
+    crates/registry-coordinator/tests/read_in_force_postgres.rs WORKFLOW, party_project,
+    revocation_between_attempts_routes_mandate_not_held. */}
+
+### Choose the actor and party source
+
+- Use `type: starter` when the verified starter holds the mandate.
+  The actor is the start token's `sub`.
+  Set `party.input` to a JSON Pointer to the party's canonical lowercase, non-nil UUID in the run input.
+  A missing or invalid UUID at that pointer gives `400 request.acting-for-invalid`.
+- Use `type: context` for a person who chose a party on a page.
+  Omit `party` from `workflow.actingFor`.
+  The operator configures `deployment.authentication.callContext` in `runtime.yaml`.
+  At start, Coordinator verifies Registry Session's signed `Txn-Token`, which lasts at most 60 seconds.
+  The actor comes from `sub` and `rctx.signInIssuer`, and the party from `tctx.actingFor.party`.
+  Every `as: party` step must call the same register.
+  Each party connection's `authorization.resource` must match `tctx.actingFor.register`,
+  even on branches the run might never take.
+  A missing context, person, or party gives `400 call-context.required`.
+  A register mismatch or nil party UUID gives `400 call-context.invalid`.
+  You get the same error for an expired context, wrong audience, or bearer mismatch.
+
+Neither source accepts an actor from input.
+The actor's subject must contain 1 to 512 visible ASCII characters without spaces, or the start
+returns `400 request.acting-for-invalid`.
+Send neither `Registry-Acting-For` nor `Registry-Acting-For-Actor` to Coordinator.
+It refuses either header with `403 acting-for.unsupported`.
+With verification configured, an invalid context still fails even on a status read.
+Only a `context` start uses a signed party selection.
+The selection cannot override `starter` input or change who can read a run.
+
+{/* Evidence: crates/registry-coordinator/src/store/recovery.rs ActingForPair, for_start,
+    context_pair_checks_each_party_resource, starter_start_ignores_a_signed_party_and_seals_the_input_party;
+    crates/registry-coordinator/src/access.rs call_context_binds_the_exact_bearer_even_for_the_same_service,
+    start_refuses_a_party_header_for_every_source_even_when_it_equals_the_signed_party,
+    status_read_with_a_signed_party_is_served, an_invalid_context_is_refused_on_every_operation_whether_or_not_it_is_read;
+    crates/registry-platform-oidc/src/call_context/validation.rs validate_person_page, validate_at;
+    products/coordinator/generated/runtime/runtime.schema.json callContext;
+    products/coordinator/generated/openapi/coordinator.openapi.json. */}
+
+The [run owner](#admit-callers-safely) remains the caller whose bearer token started the run.
+Coordinator binds that token's issuer, subject, and client in a keyed digest.
+It seals the actor's issuer and subject, the party UUID, and the source in the encrypted run payload.
+Erasing the payload erases this pair.
+The starter's client ID stays out of the pair.
+The pair counts as part of the input when Coordinator checks a repeated start.
+If the same owner retries the start with the same key but a different actor or party,
+Coordinator returns `409 idempotency.key-reused`.
+
+{/* Evidence: crates/registry-coordinator/src/store.rs ActingForPair, changing_the_pair_changes_only_the_input_commitment;
+    crates/registry-coordinator/src/store/recovery.rs owner(), pair_is_sealed_and_erased_with_the_payload;
+    crates/registry-coordinator/tests/deployment_postgres.rs retried_start_with_another_pair_is_an_idempotency_mismatch. */}
+
+### Bind the calls to BReg profiles
+
+Only eight BReg operations accept `as: party`.
+For party calls, use a service connection without `authorization.taskAuthority`.
+
+- `breg.read-record/v1`, `breg.lookup-record/v1`, and `breg.read-in-force/v1`
+- `breg.invoke-action/v1`
+- `breg.start-proposal/v1`, `breg.submit-proposal/v1`, `breg.read-proposal/v1`, and `breg.cancel-proposal/v1`
+
+Use separate [BReg connections](../../reference/coordinator-configuration/#base-registry-engine-connections)
+when the workflow also calls BReg on the service's own behalf.
+In the example, `party-lookup` uses `party-register` with profile `party-reader`.
+The next step uses `applications` with profile `follow-up-reader`.
+Both can use the same service client.
+A dedicated client for party calls lets the operator rotate its credential independently.
+
+This `runtime.yaml` excerpt binds both connections.
+
+```yaml
+connections:
+  party-register:
+    type: breg
+    baseUrl: https://applications.example.org
+    profile: party-reader
+    authorization:
+      tokenEndpoint: https://issuer.example.org/oauth/token
+      clientAssertionAudience: https://issuer.example.org
+      clientId: application-reader
+      signingKeyRef: secret:file/client-key
+      resource: urn:example:applications
+      scopes: [applications:read]
+  applications:
+    type: breg
+    baseUrl: https://applications.example.org
+    profile: follow-up-reader
+    authorization:
+      tokenEndpoint: https://issuer.example.org/oauth/token
+      clientAssertionAudience: https://issuer.example.org
+      clientId: application-reader
+      signingKeyRef: secret:file/client-key
+      resource: urn:example:applications
+      scopes: [applications:read]
+```
+
+{/* Evidence: crates/registry-coordinator/src/protocol.rs party_calls_are_limited_to_the_reviewed_versions;
+    crates/registry-coordinator/src/runtime.rs BregConnectionConfig, AuthorizationConfig;
+    products/coordinator/generated/runtime/runtime.schema.json ConnectionConfig, AuthorizationConfig;
+    products/coordinator/examples/delayed-follow-up/runtime.yaml;
+    crates/registry-coordinator/tests/read_in_force_postgres.rs party_read, assert_requests,
+    statement_and_run_headers_are_sent_on_every_attempt_and_on_recovery;
+    crates/registry-coordinator/tests/support/mod.rs. */}
+
+Use a register that accepts a service's statement of the actor and party.
+Ask the registry owner to name the client in `requesterClients` on a service profile.
+Every Record, Action, and Proposal grant on that profile needs `actingFor.sourceLabel` and a
+[membership boundary](../breg-access/#act-for-a-named-party) on every target.
+The membership source must list the profile in `membership.profiles`.
+All profiles it lists must use `principalClaim: sub`.
+Bind each Proposal grant to `party: owner`.
+Keep the service's own grants on the other profile.
+
+{/* Evidence: crates/registry-breg/src/access.rs validate_acting_for_profile;
+    crates/registry-breg/src/acting_for.rs grant_supports_acting_for;
+    crates/registry-breg/src/membership.rs validate_acting_for_bounds;
+    crates/registry-breg/src/mutation/proposal.rs proposal_owner_of;
+    crates/registry-breg/tests/membership_authoring.rs
+    acting_for_grant_requires_an_explicit_service_actor,
+    acting_for_grant_requires_named_clients,
+    a_stating_profile_with_a_grant_without_acting_for_is_refused_at_compile,
+    acting_for_grant_refuses_an_unbounded_sibling_on_the_same_profile,
+    acting_for_grant_refuses_one_unbounded_action_target,
+    acting_for_grant_refuses_an_unbounded_proposal_target,
+    acting_for_grant_over_a_non_sub_source_is_refused_at_compile,
+    acting_for_grant_whose_profile_the_source_does_not_list_is_refused_at_compile,
+    proposal_target_refuses_membership_source_that_does_not_list_the_profile,
+    a_proposal_grant_not_bound_to_the_owner_on_a_stating_profile_is_refused_at_compile;
+    crates/registry-breg/tests/support/postgres_acting_for.rs
+    two_stated_actors_cannot_touch_each_others_proposal,
+    stated_actor_never_changes_the_principal_for_ownership_claims_or_attachments. */}
+
+Coordinator authenticates with the connection's service credential.
+On an `as: party` step, Coordinator states the party UUID and actor subject on every request
+that reads or changes party data.
+It includes the run ID, step, and attempt, even during preparation, retries, and recovery.
+It sends neither the actor's issuer nor the start token to BReg.
+Registry metadata reads, `as: service` calls, and calls under a task grant carry no statement.
+Coordinator does not check the mandate at start.
+BReg must check the mandate on each party request within the profile's grants.
+
+{/* Evidence: crates/registry-coordinator/src/adapters.rs stated_breg_client;
+    crates/registry-coordinator/tests/breg_action_adapter.rs metadata_reads_of_a_party_step_carry_no_statement_and_no_run_header;
+    crates/registry-coordinator/tests/http_boundary.rs task_grant_calls_never_carry_a_statement;
+    crates/registry-breg-client/tests/actor_statement_http_boundary.rs a_stated_client_sends_all_five_headers_on_every_party_data_request,
+    a_keyed_retry_of_a_stated_client_resends_the_same_five_headers. */}
+
+### Handle a missing mandate
+
+On a party call, only `403 acting-for.not-held` on a data request becomes the declared refusal
+`{"refusalCode":"mandate-not-held"}`.
+It takes `onDeclaredRefusal`, including during preparation.
+Without that route, the run fails with `mandate-not-held`.
+Other `403` responses, including a forbidden metadata read, remain `product-forbidden`.
+If an earlier attempt of this step has an unknown outcome, the run stays held for an operator.
+The later refusal cannot settle that uncertainty or take the route.
+
+Test the route offline with a `declared-refusal` reply carrying `refusalCode: mandate-not-held`.
+Check the code before choosing a notice.
+The first call can fail because the starter supplied the wrong party.
+After a wait, a reviewer may already have applied the Proposal.
+The refusal proves neither that a mandate ended nor that anyone withdrew an application.
+
+A mandate lost during a [Proposal wait](#the-proposal-completion) holds the run.
+The wait never takes `onDeclaredRefusal`.
+While the mandate is absent the run cannot read or cancel the Proposal, even through `onCancel`.
+The service's own profile is not its owner.
+Cancelling the run leaves the Proposal in BReg.
+Authorised staff can still apply or reject a submitted Proposal.
+BReg does not recheck the submitter's mandate when a reviewer or the system applies the Proposal.
+If the wait settles first, a later party call follows its own refusal route.
+
+If BReg accepted Start but refused Submit, the draft stays in BReg whether the refusal takes `onDeclaredRefusal` or fails the run.
+The draft cannot be rejected and does not expire.
+Coordinator does not record which draft the run left behind.
+The run ID does not identify the draft in BReg.
+Ask the registry operator to [match the accepted Start in BReg](../../operate/coordinator/#recover-a-draft-after-a-refused-submit) using an independently held keyed reference.
+If more than one record matches, stop.
+Only a caller with `cancel` on that Action can cancel the identified draft.
+
+{/* Evidence: crates/registry-coordinator/src/breg_action.rs only_a_party_call_with_a_typed_not_held_403_declares_a_mandate_refusal;
+    crates/registry-coordinator/src/worker.rs mandate_not_held_during_preparation_routes_only_for_a_party,
+    unrouted_mandate_not_held_fails_the_run_with_that_code, revocation_after_unknown_outcome_holds_the_run,
+    not_held_on_an_observation_never_routes_and_never_fails_the_run,
+    a_refused_submit_keeps_the_draft_with_or_without_a_mandate_route;
+    crates/registry-coordinator/tests/breg_proposal_wait_postgres.rs assert_draft_effect;
+    crates/registry-coordinator/tests/scenario_contracts.rs a_party_lookup_routes_only_its_native_and_mandate_refusals;
+    crates/registry-breg/src/proposal_workflow.rs ProposalState, cancel, reject;
+    crates/registry-breg/tests/support/postgres_acting_for.rs real_postgres_acting_for_system_apply_after_the_submitters_membership_expired,
+    real_postgres_acting_for_steward_apply_records_the_submitted_party_without_memberships. */}
+
+### Check the workflow
+
+Run `coordinatorctl check <directory>`.
+It checks `runtime.yaml` in the project directory.
+If you keep that file elsewhere, supply `--runtime-config <file>` too.
+
+- To fix `coordinator.acting-for.unverified-source`, pair `workflow.actingFor` with at least one
+  `as: party` step or remove both.
+  The check also refuses an actor mapping, `type: event`, and a calendar-only workflow with `actingFor`.
+- `coordinator.acting-for.unsupported-operation` rejects unsupported operations, including
+  `breg.read-record/v2` and service functions, or a connection with `authorization.taskAuthority`.
+  It also flags a party call to an immediate Action that declares `mandate-not-held` itself.
+  Rename that refusal in BReg, or use `as: service` if the Action is the service's own work.
+- `coordinator.acting-for.effect-before-check` warns that a route can change product state
+  before BReg checks the mandate.
+  Put a party read first on every such route.
+- `coordinator.acting-for.not-held-unrouted` warns that a missing mandate will fail the run
+  with `mandate-not-held`.
+  Add `onDeclaredRefusal` to handle it.
+
+{/* Evidence: crates/registry-coordinator/src/project_check.rs check_directory, workflow_binding_diagnostics;
+    crates/registry-coordinator/tests/authoring.rs acting_for_without_a_party_step_is_refused_at_check,
+    acting_for_calendar_only_workflow_is_refused_at_check, acting_for_refuses_a_task_granted_breg_read,
+    acting_for_allows_lookup_but_refuses_read_record_v2, effect_before_the_first_party_step_warns;
+    crates/registry-coordinator/src/definition.rs acting_for_warnings,
+    party_invoke_of_an_action_that_declares_mandate_not_held_is_refused_at_check. */}
+
 ## Call a BReg Action
 
 A `breg.invoke-action/v1` alias names `action.contract` and `action.id`.
@@ -661,10 +929,12 @@ The operation invokes immediate Actions and returns their exact application resu
 The compiler refuses a Proposal Action with `coordinator.operation.proposal-action`, and the runtime refuses one at preparation with `action-unavailable`; Proposal Actions use the operations in [Follow a BReg Proposal](#follow-a-breg-proposal).
 A notice after application is a separate `messaging.submit-message/v1` call authorised by Messaging, and a refused notice leaves the registry application intact.
 
-`onDeclaredRefusal` routes only a validated owner-declared no-effect refusal, and its output is `{refusalCode}`.
+`onDeclaredRefusal` routes the Action's declared no-effect refusals and, for `as: party`,
+[a missing mandate](#handle-a-missing-mandate).
+Its output is `{refusalCode}`.
 Operational failures stay failures, and a later refusal cannot resolve an earlier uncertain effect.
 The success and refusal outputs are available only along their respective routes, so a join reached through both has no single output shape.
-Omit `onDeclaredRefusal` and a declared refusal fails the run with `product-refused`, like any other refusal.
+Without that route, the Action's own refusal fails the run with `product-refused`.
 
 BReg caller-filtered contract metadata uses the native client's separate 8 MiB metadata ceiling.
 The 64 KiB business-response budget still applies to records, target conditions, Action results, and Proposals.
@@ -677,7 +947,9 @@ An oversized answer after dispatching a mutation remains uncertain, because the 
 
 ## Follow a BReg Proposal
 
-When a person submits a request in the BReg staff app and the run starts with its ID, read it and wait for its outcome:
+When a person submits a request in BReg and the run starts with its ID, use a service profile
+authorised to read that person's Proposal.
+The workflow reads the Proposal and waits for its outcome.
 
 ```yaml
 steps:
@@ -718,15 +990,35 @@ No operation approves, rejects, decides, or applies a Proposal; BReg and its rev
 
 | Operation | Effect | What it does |
 | --- | --- | --- |
-| `breg.read-proposal/v1` | read | Reads the Proposal named by input `proposalId`, and declares the completion `proposal`. Use it when a person submitted the Proposal in BReg and the run started from it. |
-| `breg.start-proposal/v1` | mutation, `same-command` | Starts a draft with inputs the workflow checked, such as facts read from other registries, and declares `proposal`. A person reviews and submits the draft in BReg and so becomes its initiator. |
-| `breg.submit-proposal/v1` | mutation, `same-command` | Starts and submits a Proposal as two frozen BReg commands, each with its own idempotency key derived from the run's start identity and the step, and declares `proposal`. Use it only when no person started the run: an event, a schedule, or a batch. |
+| `breg.read-proposal/v1` | read | Reads the Proposal named by input `proposalId` and declares the completion `proposal`. |
+| `breg.start-proposal/v1` | mutation, `same-command` | Starts a draft with inputs the workflow checked and declares `proposal`. |
+| `breg.submit-proposal/v1` | mutation, `same-command` | Starts and submits a Proposal as two frozen BReg commands with separate idempotency keys and declares `proposal`. |
 | `breg.cancel-proposal/v1` | mutation, `same-command` | Cancels a Proposal this run started or submitted. |
 | `breg.read-in-force/v1` | read | Reads the one record of a temporal Record type in force for a subject on a date. |
 
 Each mutation sends its frozen command with the same key on every attempt.
 `breg.start-proposal/v1` and `breg.submit-proposal/v1` lift the Proposal refusal for their own Action only; `breg.invoke-action/v1` keeps refusing a Proposal Action.
-Coordinator never asserts who started a run.
+For `breg.submit-proposal/v1`, Coordinator repeats Start before Submit.
+Coordinator derives the Start key from the run's start identity and the step.
+It derives the Submit key from the Start key.
+If BReg accepts the draft then refuses Submit, inspection still shows an accepted effect.
+For a missing mandate, the refusal route receives the same `mandate-not-held` output whether BReg
+refused Start or Submit.
+An earlier uncertain attempt still prevents routing.
+The refusal output contains no Proposal ID, so the route cannot cancel an accepted draft.
+See [how to recover the draft in BReg](../../operate/coordinator/#recover-a-draft-after-a-refused-submit).
+
+{/* Evidence: crates/registry-coordinator/src/store.rs command_key;
+    crates/registry-coordinator/tests/breg_proposal_adapter.rs party_submit_proposal_replays_start_and_submit_with_the_current_lease;
+    crates/registry-coordinator/tests/breg_proposal_wait_postgres.rs
+    a_submit_refused_after_an_accepted_start_follows_the_route_and_keeps_its_effect,
+    mandate_refusal_on_owned_retry_keeps_an_unknown_submit_held,
+    an_unrouted_submit_refusal_after_an_accepted_start_fails_the_run_and_keeps_its_effect;
+    crates/registry-breg/src/proposal_workflow.rs ProposalState, a_rejection_is_terminal_and_refuses_every_later_transition. */}
+
+Only `mandate-not-held` can take a party Proposal call's `onDeclaredRefusal` route.
+The Proposal Action's own refusals remain `product-refused`.
+Coordinator never asserts who started a run, and stating an actor for a mandate check does not make that actor the human initiator of a workflow submission.
 An initiator-excluding review policy refuses a workflow submission in the review authority, and BReg reports an active remote refusal on Proposal Get as `handoffRefusal.code`.
 A hand-off refusal is not a review decision: the Proposal stays `submitted` and carries no `decision`.
 A follow of `breg.submit-proposal/v1` then holds the run with `proposal-handoff-refused` and shows the allowlisted code to operators.
@@ -738,12 +1030,21 @@ Compilation requires its `proposalId` input to map from the output of an earlier
 BReg separately checks the connection profile's Cancel grant and caller ownership.
 Cancellation of a Proposal a person started belongs to that person or an officer in BReg, because BReg records the authenticated draft creator as its owner throughout later submissions.
 
-Use `breg.start-proposal/v1` when the workflow must check facts in other registries first and a person then submits the draft.
-Use `breg.submit-proposal/v1` only when no person started the run.
-A draft that `breg.start-proposal/v1` creates is owned by the Coordinator's BReg connection principal.
-Have the applicant create and submit their draft in BReg when they need caller-owned progress access, and follow it with `breg.read-proposal/v1`.
+Use `breg.start-proposal/v1` when the workflow checks facts in other registries and a person
+with the necessary BReg grant then reviews and submits the draft.
+Use `breg.submit-proposal/v1` for unattended submissions.
+For `as: service`, the connection principal owns the draft.
+If the applicant needs to own the draft, have them create and submit it in BReg.
 
-{/* Evidence: crates/registry-coordinator/src/breg_proposal.rs observe, observation, classify, proposal-handoff-refused;
+With `as: party`, use `breg.read-proposal/v1` to read a Proposal the run started for the
+same party under the same actor.
+The owner grant requires the original connection principal, profile, and stated actor.
+Another representative of the same party cannot take over.
+With this grant the run cannot read a Proposal the person filed with their own token.
+
+{/* Evidence: crates/registry-coordinator/src/breg_proposal.rs observe, observation, classify, proposal-handoff-refused,
+    proposal_reads_and_mutations_pass_only_the_typed_party_mandate_refusal,
+    proposal_flattens_native_action_refusals_even_when_named_mandate_not_held;
     crates/registry-coordinator/tests/breg_proposal_follow.rs definition.proposal-not-run-owned;
     crates/registry-coordinator/tests/breg_proposal_adapter.rs each_follow_turns_the_current_proposal_into_the_contract_observation, follow_uses_only_proposal_get_when_review_progress_is_advertised, each_answered_follow_read_records_what_the_proposal_showed;
     crates/registry-breg/src/review_store.rs HANDOFF_FAILURE_REASONS, PUBLIC_REFUSAL_CODES, public_refusal_code;
@@ -768,21 +1069,41 @@ Later steps bind to that input so they act on the record the Proposal named.
 `breg.submit-proposal/v1` declares those three and `returned`, so its `choose` names four; case coverage refuses a missing case and a case the operation cannot return.
 Each read maps as follows:
 
-| Proposal read | Run started from a person's Proposal | Run submitted it |
+| Proposal read | `read-proposal` or `start-proposal` | `submit-proposal` |
 | --- | --- | --- |
 | `state: applied`, `rejected`, or `cancelled` | the same outcome | the same outcome |
 | `submitted` with a `submissionVersion` higher than the one the run submitted | keeps waiting, recording the new version | `returned` |
 | `submitted` with `handoffRefusal` present | keeps waiting, recording the code in `lastObservation` | holds with `proposal-handoff-refused` |
 | `state: draft`, or `submitted` with `turn: party` and no `handoffRefusal` | keeps waiting while the holder corrects and resubmits in BReg | `returned` |
 | `submitted` with `turn: official` or `nobody` and no `handoffRefusal` | keeps waiting | keeps waiting |
-| 404, 401, or 403 from BReg | holds with `proposal-unreadable` | holds with `proposal-unreadable` |
+| `403 acting-for.not-held` on the Proposal read after `as: party` | holds with `mandate-not-held` | holds with `mandate-not-held` |
+| Other `403`, `401`, or `404`, including refused metadata | holds with `proposal-unreadable` | holds with `proposal-unreadable` |
 
-The first column of the second table column covers `read-proposal` and `start-proposal`, and the last column covers `submit-proposal`.
+A wait that follows an `as: party` step reads the Proposal with the run's sealed actor and party.
+The read reports the wait step's own ID and attempt.
+Transport faults and `408`, `429`, or `5xx` responses leave the wait pending within its budget and timeout.
+A missing mandate puts the run in `attention` and stops polling.
+Inspection shows the last successful read in `lastObservation`.
+`check-now` cannot resume a held wait.
+After the mandate is restored, [`retry-same`](../../operate/coordinator/#recover-a-run) reads again
+with the original pair, never the operator's identity.
+The wait keeps its completion, read floor, budget, and timeout.
+If BReg refuses the mandate again, the wait holds again.
+
+{/* Evidence: crates/registry-coordinator/tests/breg_proposal_wait_postgres.rs
+    scheduled_party_proposal_reads_use_the_current_wait_lease,
+    inspect_of_a_held_party_wait_shows_the_code_and_the_last_observation_only,
+    a_restored_mandate_resumes_a_held_wait_after_retry_same;
+    crates/registry-coordinator/tests/breg_proposal_adapter.rs
+    refused_metadata_on_a_party_observation_stays_proposal_unreadable,
+    a_register_fault_on_a_party_observation_keeps_the_wait_pending;
+    crates/registry-coordinator/src/breg_proposal.rs wait_outcome. */}
+
 Route on `applied`, never on an approval: in manual application an approved Proposal is still `submitted` until an officer applies it.
 A blocked application, including `package-changed` with recovery `rebase`, is a turn change, not an outcome.
 For a follow of `breg.submit-proposal/v1`, a Revise or Rebase by someone other than the run ends the wait as `returned`.
 
-Each read stores a `lastObservation` on the wait: the Proposal `state`, `turn`, and `submissionVersion`, any allowlisted `handoffRefusal` code, `observedAt`, and `stateSince`.
+Each successful read stores a `lastObservation` on the wait: the Proposal `state`, `turn`, and `submissionVersion`, any allowlisted `handoffRefusal` code, `observedAt`, and `stateSince`.
 `stateSince` is Coordinator's first observation of the current state and turn, so it is only as precise as the read interval.
 `lastObservation` holds no person's name or other value, keeps only the latest read, and is deleted with the wait.
 BReg's own Proposal history remains the audit trail, and inspection shows it in `waits[].lastObservation`.
@@ -824,14 +1145,17 @@ BReg applies the interval's own semantics, an exclusive end or an inclusive last
 | One record | Success with that record and its provenance as the output. |
 | A successful read with zero records | The declared refusal `none-in-force`, routed by `onDeclaredRefusal`, which is required. |
 | Two records | Holds the run with `in-force-ambiguous`; inspection names the two record identifiers and the date. |
-| 401, 403, or 404 | A failure of the read through the ordinary error path, never `none-in-force`. |
+| `403 acting-for.not-held` on a party call | The declared refusal `mandate-not-held` takes the same route as `none-in-force`. |
+| Other `403`, `401`, or `404` | A failure of the read through the ordinary error path, never `none-in-force`. |
 
 BReg never answers a missing or empty row-boundary claim with an empty list: a missing claim is a 404 and an empty claim a 401, so a refused read cannot become "none in force".
 The record comes with `asOf`, the date BReg echoed in the response `meta`, and `observedAt`, Coordinator's clock when the read returned, for any Action that must record where a fact came from.
 `check` warns `coordinator.read-in-force.may-be-ambiguous` unless some `temporal-non-overlap` constraint on the entity is scoped only by fields the subject names, because otherwise BReg allows two records for the same subject on the same date.
-The read runs under the connection's service identity and takes no grant, and `check` refuses it on a connection that sets `taskAuthority`.
+The read uses the connection's service credential with an optional party statement.
+`check` refuses it on a connection that sets `taskAuthority`.
 
 {/* Evidence: crates/registry-coordinator/src/read_in_force.rs none-in-force, in-force-ambiguous;
+    crates/registry-coordinator/tests/read_in_force_postgres.rs revocation_between_attempts_routes_mandate_not_held;
     crates/registry-coordinator/tests/read_in_force_check.rs definition.read-in-force-entity,
     coordinator.read-in-force.may-be-ambiguous;
     crates/registry-coordinator/tests/read_in_force_adapter.rs. */}
@@ -848,7 +1172,8 @@ A selector that needs a verified claim and no field values cannot be reached by 
 | --- | --- |
 | One record | Success: `recordId`, a string `revisionId`, `domainData`, and `provenance`. |
 | `lookup.unresolved` | The declared refusal `unresolved`, which `onDeclaredRefusal` may route. An unrouted refusal stops the run as `product-refused`. |
-| 401, 403, or 404 other than `lookup.unresolved` | A failure of the lookup through the ordinary error path, never `unresolved`. |
+| `403 acting-for.not-held` on a party call | The declared refusal `mandate-not-held`, which `onDeclaredRefusal` may route. |
+| Other `401`, `403`, or `404` responses | A failure of the lookup through the ordinary error path, never `unresolved`. |
 
 BReg answers one value-free `lookup.unresolved` whether no record matched, two matched, the row is hidden from the profile, or a claim was missing, so neither Coordinator nor the workflow can tell those apart.
 For that reason `check` refuses an `onDeclaredRefusal` that routes `unresolved` straight to a step that creates or changes a record, with `definition.unresolved-route`: `breg.invoke-action/v1`, `breg.start-proposal/v1`, `breg.submit-proposal/v1`, `external.command/v1`, and `service.invoke-function/v1`, whose effect Coordinator cannot see.
@@ -863,10 +1188,12 @@ It says when the workflow looked, not when the fact became true, and a lookup's 
 
 The `breg` profile must grant the BReg operation `lookup` for a lookup and `get` for `breg.read-record/v2`.
 `check` does not read BReg profiles, so a missing grant shows at run time as the failure `product-forbidden`, never as `unresolved`.
-`breg.lookup-record/v1` runs under the connection's service identity and takes no grant, and `check` refuses it on a connection that sets `taskAuthority` (`workflow-binding`).
+`breg.lookup-record/v1` uses the connection's service credential with an optional party statement.
+`check` refuses a connection that sets `taskAuthority` for this lookup.
 `breg.read-record/v2` follows `breg.read-record/v1` and takes a grant on a task-authority connection.
 
 {/* Evidence: crates/registry-coordinator/tests/record_lookup_check.rs definition.unresolved-route;
+    crates/registry-coordinator/tests/scenario_contracts.rs a_party_lookup_routes_only_its_native_and_mandate_refusals;
     crates/registry-coordinator/src/definition.rs definition.unresolved-route;
     crates/registry-coordinator/src/breg_action.rs invalid-response. */}
 
@@ -885,6 +1212,9 @@ These are the codes this section introduces:
 - `definition.unresolved-route` (`check` error): creating a record from an `unresolved` route can make a duplicate.
 - `mapping.fields-depth` (`check` error): a `fields` mapping nests deeper than 4 levels.
 - `mapping.fields-count` (`check` error): a `fields` mapping builds more than 64 members across its levels.
+- `mandate-not-held` (run hold) means BReg found no mandate for the actor and party during a Proposal wait.
+  The Proposal may still be decided.
+  Use `retry-same` when the mandate is restored, or cancel the run.
 - `proposal-unreadable` (run hold): BReg refused or concealed the request; check the connection profile's `get` grant and row boundary, then retry.
 - `proposal-handoff-refused` (run hold): the review authority refused to accept the submitted Proposal with an allowlisted `handoffRefusal.code`. This is not a review decision, and a person may need to submit it.
 - `in-force-ambiguous` (run hold): two records are in force for the subject on the date; correct the register, then retry.
@@ -1154,7 +1484,8 @@ They never authorise the start input.
 Coordinator does not compare a record, subject, or recipient identifier in the input with the caller's `sub`, and no mapping can reference the caller.
 A backend that starts a run for a person must already have authorised every identifier it passes for that person.
 A run a backend starts is owned by that backend, even when its input names a citizen's record, so an application must also authorise source-record access itself, and use its own record-to-run correlation, before it displays a run's progress to a person.
-Destinations check the connection's service identity, any task grant, and their own policy; they do not know which person a run concerns.
+Destinations check the connection's service identity, any task grant, and their own policy.
+On [party calls](#act-for-a-party-in-breg), BReg also receives the actor's subject and party UUID.
 
 A caller allowed to start a workflow receives no credential.
 Coordinator acquires each connection's credential for each attempt, and each receiver checks its own current policy against that connection's identity.

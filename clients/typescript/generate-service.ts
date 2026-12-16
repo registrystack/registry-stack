@@ -1193,6 +1193,7 @@ async function serveCall(name: string, declared: DeclaredFunction, handler: Hand
   let failedSwap: FailedSwap | undefined
   let productRefused = false
   const failedProducts = new WeakMap<RegistryError, string>()
+  const callerDoorAnswers = new WeakSet<Response>()
   const refusedMutations = new WeakSet<AbortSignal>()
   let pendingMutations = 0
   let mutationOutcomeUnknown = false
@@ -1258,6 +1259,7 @@ async function serveCall(name: string, declared: DeclaredFunction, handler: Hand
       && response.headers.get("content-type")?.split(";", 1)[0]?.trim() === "application/problem+json") {
       const body = await readBody(response.clone().body!, 4096, expiresAt, ended, requestSignal)
       if (typeof body !== "string") {
+        if (authority === "caller") callerDoorAnswers.add(response)
         let refusal: unknown
         try { refusal = JSON.parse(await body.text()) } catch { refusal = undefined }
         const code = plainObject(refusal) && typeof refusal.code === "string" ? refusal.code : ""
@@ -1286,10 +1288,10 @@ async function serveCall(name: string, declared: DeclaredFunction, handler: Hand
         })
       } else {
         const baseUrl = door.base + "/products/" + product
-        clients[member] = callerClient(kind, client,
-          new Transport({ baseUrl, token: () => pass, fetch: doorFetch(product, authority), writeIdempotencyKey,
-            observeMutation,
-            onFailure: error => { failedProducts.set(error, product) } }), baseUrl)
+        const options = { baseUrl, token: () => pass, fetch: doorFetch(product, authority), writeIdempotencyKey,
+          observeMutation, callerDoorAnswers,
+          onFailure: (error: RegistryError) => { failedProducts.set(error, product) } }
+        clients[member] = callerClient(kind, client, new Transport(options), baseUrl)
       }
     }
     return Object.freeze(clients)

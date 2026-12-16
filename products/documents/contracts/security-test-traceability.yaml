@@ -73,6 +73,20 @@ entries:
       - {path: crates/registry-documents/tests/postgres_documents.rs, name: a_json_body_is_not_read_before_the_caller_is_authenticated}
       - {path: crates/registry-documents/tests/postgres_documents.rs, name: an_authenticated_json_body_over_the_limit_is_refused_as_too_large}
       - {path: crates/registry-documents/tests/postgres_documents.rs, name: the_owning_system_that_is_not_the_custodian_is_refused_the_content_as_unauthorized}
+      - {path: crates/registry-documents-core/src/project.rs, name: project_refuses_representation_with_an_unknown_or_non_person_profile_or_nine_sources}
+      - {path: crates/registry-documentsctl/tests/check_runtime.rs, name: check_refuses_a_mandate_register_the_runtime_does_not_bind}
+      - {path: crates/registry-documentsctl/tests/check_runtime.rs, name: check_refuses_representation_without_a_call_context_key}
+      - {path: crates/registry-documents/src/auth.rs, name: call_context_binds_the_original_bearer_and_the_audience_its_issuer_accepted}
+      - {path: crates/registry-documents/src/auth.rs, name: call_context_cannot_supply_a_missing_scope}
+      - {path: crates/registry-documents/src/http.rs, name: invalid_call_context_follows_bearer_checks_and_requires_a_key}
+      - {path: crates/registry-documents/src/http.rs, name: a_verified_party_never_falls_back_to_personal_access}
+      - {path: crates/registry-documents/tests/postgres_documents.rs, name: documents_party_header_alone_requires_context_with_a_bound_register}
+      - {path: crates/registry-documents/tests/postgres_documents.rs, name: documents_context_without_party_but_header_present_is_invalid}
+      - {path: crates/registry-documents/tests/postgres_documents.rs, name: signed_register_the_store_does_not_bind_is_call_context_invalid}
+      - {path: crates/registry-documents/tests/postgres_documents.rs, name: party_request_with_no_policy_for_the_caller_is_acting_for_unsupported}
+      - {path: crates/registry-documents/tests/postgres_documents.rs, name: txn_token_without_a_context_key_notes_the_missing_block}
+      - {path: crates/registry-documents/tests/postgres_documents.rs, name: party_header_requires_context_on_document_reads_and_is_unsupported_on_grants}
+      - {path: crates/registry-documents/tests/postgres_documents.rs, name: representative_cannot_reserve_upload_grant_revoke_or_erase}
   - id: DOCUMENTS-SEC-11
     tests:
       - {path: crates/registry-documents/src/config.rs, name: shared_runtime_loader_refuses_environment_expressions_in_secret_references}
@@ -124,6 +138,10 @@ entries:
     tests:
       - {path: crates/registry-documents/tests/postgres_documents.rs, name: custody_is_placed_only_by_a_custody_profile_and_a_human_only_into_its_own}
       - {path: crates/registry-documents/tests/postgres_documents.rs, name: a_person_omitting_the_custodian_holds_the_document_and_a_service_may_not_omit_it}
+      - {path: crates/registry-documents/tests/postgres_documents.rs, name: only_a_service_sets_a_party_at_reservation_and_only_under_a_policy_with_representation}
+      - {path: crates/registry-documents/tests/postgres_documents.rs, name: a_party_stays_bound_to_its_register_and_private_to_the_reserving_service}
+      - {path: crates/registry-documents/tests/postgres_documents.rs, name: the_party_migration_leaves_existing_custody_unassigned}
+      - {path: crates/registry-documents/tests/postgres_documents.rs, name: representative_lists_reads_and_downloads_a_partys_documents}
       - {path: crates/registry-documents/tests/postgres_journey.rs, name: a_rendered_document_reaches_a_named_recipient_and_outlives_its_share}
   - id: DOCUMENTS-SEC-22
     tests:
@@ -143,6 +161,26 @@ entries:
       - {path: crates/registry-documents/tests/postgres_documents.rs, name: a_recipient_s_grant_list_pages_only_grants_it_may_redeem}
       - {path: crates/registry-documents-core/src/wire.rs, name: a_grant_request_names_one_version_and_one_subject_of_one_kind}
       - {path: crates/registry-documents/tests/postgres_journey.rs, name: a_rendered_document_reaches_a_named_recipient_and_outlives_its_share}
+      - {path: crates/registry-documents/src/http.rs, name: a_shared_mandate_source_only_covers_policies_for_this_register_and_profile}
+      - {path: crates/registry-documents/src/service.rs, name: a_representative_sees_only_the_bound_party_under_an_allowed_policy}
+      - {path: crates/registry-documents/tests/postgres_documents.rs, name: representative_lists_reads_and_downloads_a_partys_documents}
+      - {path: crates/registry-documents/tests/postgres_documents.rs, name: representative_cannot_reserve_upload_grant_revoke_or_erase}
+      - {path: crates/registry-documents/tests/postgres_documents.rs, name: party_request_never_serves_the_persons_own_documents}
+      - {path: crates/registry-documents/tests/postgres_documents.rs, name: policy_without_representation_hides_its_documents_from_a_representative}
+      - {path: crates/registry-documents/tests/postgres_documents.rs, name: document_reserved_under_another_register_stays_concealed}
+      - {path: crates/registry-documents/tests/postgres_documents.rs, name: access_stops_within_60_seconds_of_a_revocation}
+      - {path: crates/registry-documents/tests/postgres_documents.rs, name: guardian_reads_is_revoked_then_is_refused}
+      - {path: crates/registry-documents/tests/postgres_documents.rs, name: refused_mandate_is_403_on_list_and_concealed_404_on_read_and_download}
+      - {path: crates/registry-documents/tests/postgres_documents.rs, name: unavailable_register_answers_503_for_an_existing_and_a_missing_document_alike}
+      - {path: crates/registry-documents/tests/postgres_documents.rs, name: mandate_unavailable_note_names_the_reason_and_no_value}
+      - {path: crates/registry-documents-core/src/problem.rs, name: mandate_refusals_pin_their_codes_and_statuses}
+      - {path: crates/registry-platform-oidc/src/mandate/tests.rs, name: mandate_check_connect_failure_and_timeout_are_unavailable}
+      - {path: crates/registry-platform-oidc/src/mandate/tests.rs, name: mandate_check_answer_for_another_source_is_unavailable}
+      - {path: crates/registry-platform-oidc/src/mandate/tests.rs, name: mandate_cache_key_separates_register_actor_party_source_operation_and_basis}
+      - {path: crates/registry-platform-oidc/src/mandate/tests.rs, name: mandate_cache_never_stores_refused_or_unavailable}
+      - {path: crates/registry-platform-oidc/src/mandate/tests.rs, name: mandate_cache_evicts_the_oldest_of_4096_entries_even_after_a_hit}
+      - {path: crates/registry-platform-oidc/src/mandate/tests.rs, name: mandate_cache_age_includes_observation_latency_and_is_bounded_locally}
+      - {path: crates/registry-platform-oidc/src/mandate/tests.rs, name: mandate_cache_never_outlives_valid_until}
   - id: DOCUMENTS-SEC-25
     tests:
       - {path: crates/registry-documents/tests/postgres_documents.rs, name: an_idempotent_grant_retry_after_revocation_releases_nothing}
@@ -170,6 +208,11 @@ entries:
       - {path: crates/registry-documents/tests/postgres_documents.rs, name: a_request_audit_failure_refuses_the_upload_and_the_download}
       - {path: crates/registry-documents/tests/postgres_documents.rs, name: a_response_audit_failure_after_commit_answers_unavailable_and_the_retry_answers_the_commit}
       - {path: crates/registry-documents/tests/postgres_documents.rs, name: an_upload_to_an_unknown_or_another_caller_s_reservation_is_journalled}
+      - {path: crates/registry-documents/tests/postgres_documents.rs, name: call_context_on_request_phase_only}
+      - {path: crates/registry-documents/tests/postgres_documents.rs, name: document_writes_record_call_context_on_request_phase_only}
+      - {path: crates/registry-documents/tests/postgres_documents.rs, name: representative_list_read_and_download_audit_the_mandate_and_the_outcome}
+      - {path: crates/registry-documents/tests/postgres_documents.rs, name: refused_and_unavailable_requests_audit_no_membership}
+      - {path: crates/registry-documents/tests/postgres_documents.rs, name: representative_reads_withhold_the_answer_when_either_audit_write_fails}
   - id: DOCUMENTS-SEC-31
     tests:
       - {path: crates/registry-documents/tests/postgres_documents.rs, name: a_label_is_bounded_and_returned_untouched}

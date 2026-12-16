@@ -16,6 +16,9 @@ use axum::response::Response;
 use registry_platform_authcommon::{
     parse_bearer_token, validate_compact_access_token, BearerParseError, FailedCheck, RefusalNote,
 };
+use registry_platform_oidc::call_context::{
+    CallContextVerificationError, CallContextVerifier, VerifiedCallContext, ACTING_FOR_ACTOR_HEADER,
+};
 use registry_platform_oidc::{
     grant_claims, is_access_token_typ_pair, Audience, ClaimNames, DeclaredKinds, GrantContextError,
     IssuerEntry, IssuerSet, IssuerSetError, JwksFetcher, OidcError, TokenVerifier,
@@ -296,7 +299,7 @@ struct IssuerRules {
     /// issuer, whatever the entry ids, so the same subject from two entries
     /// is two principals.
     namespace: Option<String>,
-    audience: String,
+    audience: Arc<str>,
     scope_claim: String,
     /// The clock leeway the verifier applies to `exp` and `nbf`, reused as
     /// the allowance for a task-grant token's `iat` ahead of this clock.
@@ -350,8 +353,8 @@ fn claim_is_principal(claim: &str, principal_claim: Option<&str>) -> bool {
     claim == "sub" || principal_claim.is_some_and(|principal| claim == principal)
 }
 
-/// Inspect every compiled access profile across records, datasets, immediate
-/// actions, and proposals.
+/// Inspect every compiled access profile across records, datasets, mandate
+/// checks, immediate actions, and proposals.
 pub(crate) fn compiled_profile_facts(
     registry: &CompiledRegistry,
 ) -> BTreeMap<String, CompiledProfileFacts> {
@@ -390,6 +393,9 @@ pub(crate) fn compiled_profile_facts(
         for profile in dataset.access_profiles.values() {
             visit_profile(profile);
         }
+    }
+    for grant in &registry.access().mandate_checks {
+        visit_profile(&grant.profile);
     }
     // `GET /v1/acting-for/parties` finds the caller's membership rows by the
     // principal for every profile a membership source lists, whether or not
@@ -472,10 +478,15 @@ pub(crate) fn issuer_reaches_profile(
         && listed.is_none_or(|profiles| profiles.iter().any(|id| id == profile_id))
 }
 
+/// Session's verifier and the configured audience of the issuer that admitted
+/// the bearer. This request extension carries no authority of its own.
+pub(crate) type CallContextBinding = (Arc<CallContextVerifier>, Arc<str>);
+
 /// Production OIDC verifiers plus the only claim mapping allowed to construct
 /// [`VerifiedRequestClaims`].
 pub struct RegistryAuthenticator {
     peer_policy: registry_platform_httputil::PeerPolicy,
+    call_context: Option<Arc<CallContextVerifier>>,
     issuers: IssuerSet,
     rules: BTreeMap<String, IssuerRules>,
     last_key_refusal_warning: Mutex<Option<Instant>>,
@@ -600,7 +611,7 @@ impl RegistryAuthenticator {
                     IssuerRules {
                         issuer: verifier.issuer.clone(),
                         namespace,
-                        audience: verifier.audiences[0].clone(),
+                        audience: Arc::from(verifier.audiences[0].as_str()),
                         scope_claim: verifier.scope_claim.clone(),
                         leeway: verifier.leeway,
                         access_profiles,
@@ -627,6 +638,7 @@ impl RegistryAuthenticator {
         let consent_decisions = crate::consent::feed_decisions(registry.entities());
         Ok(Self {
             peer_policy: registry_platform_httputil::PeerPolicy::RefuseDevelopmentPeer,
+            call_context: None,
             issuers,
             rules,
             last_key_refusal_warning: Mutex::new(None),
@@ -638,6 +650,13 @@ impl RegistryAuthenticator {
             recipients: registry.recipients().clone(),
             consent_decisions,
         })
+    }
+
+    /// Make Session's verifier available to handlers after bearer admission.
+    #[must_use]
+    pub fn with_call_context_verifier(mut self, verifier: Option<CallContextVerifier>) -> Self {
+        self.call_context = verifier.map(Arc::new);
+        self
     }
 
     pub(crate) fn with_peer_policy(
@@ -694,12 +713,11 @@ impl RegistryAuthenticator {
     }
 
     /// [`Self::authenticate`], with the check that refused the token. A
-    /// verified token comes with the audience and scope claim of the issuer
-    /// rule that verified it.
-    pub(crate) async fn authenticate_checked(
+    /// verified token comes with the rules of the issuer that verified it.
+    async fn authenticate_checked(
         &self,
         token: &str,
-    ) -> Result<(VerifiedBearer, &str), Refusal> {
+    ) -> Result<(VerifiedBearer, &IssuerRules), Refusal> {
         validate_compact_access_token(token).map_err(|_| {
             AuthenticationError::MalformedCredential.because(FailedCheck::CredentialMalformed)
         })?;
@@ -902,9 +920,9 @@ impl RegistryAuthenticator {
             (
                 VerifiedBearer {
                     claims: claims.with_reachable_profiles(rules.access_profiles.clone()),
-                    audience: rules.audience.clone(),
+                    audience: rules.audience.to_string(),
                 },
-                rules.scope_claim.as_str(),
+                rules,
             )
         })
         .map_err(|_| invalid_claims(FailedCheck::TokenClaims))
@@ -1023,27 +1041,67 @@ pub(crate) async fn authenticate_request(
 ) -> Response {
     request.extensions_mut().remove::<VerifiedBearer>();
     request.extensions_mut().remove::<VerifiedRequestClaims>();
+    request.extensions_mut().remove::<CallContextBinding>();
+    request.extensions_mut().remove::<VerifiedCallContext>();
     let token = match bearer_token(request.headers()) {
         Ok(token) => token,
         Err(check) => return authentication_refused(RefusalNote::new(check)),
     };
-    let (verified, scope_claim) = match authenticator.authenticate_checked(token).await {
+    let (mut verified, rules) = match authenticator.authenticate_checked(token).await {
         Ok(verified) => verified,
         Err(refusal) => {
             return refusal.response();
         }
     };
+    if let Some(verifier) = &authenticator.call_context {
+        let context =
+            match verifier.verify_optional_header(request.headers(), &rules.audience, token) {
+                Ok(context) => context,
+                Err(error) => return invalid_context(error),
+            };
+        // A bare party header stays subject to the route's own membership checks.
+        if let Some(context) = context {
+            if let Err(error) = context.match_acting_for_header(request.headers(), &rules.audience)
+            {
+                return invalid_context(error);
+            }
+            // Even a matching party cannot combine a verified context with a stated actor.
+            if request.headers().contains_key(ACTING_FOR_ACTOR_HEADER) {
+                let code = crate::problem::ProblemCode::RequestActingForStatementNotAccepted;
+                return crate::correlation::problem_response(
+                    StatusCode::BAD_REQUEST,
+                    code.title(),
+                    code.description(),
+                    code.code(),
+                );
+            }
+            verified.claims = verified.claims.with_call_context(context.clone());
+            request.extensions_mut().insert(context);
+        }
+        request
+            .extensions_mut()
+            .insert::<CallContextBinding>((Arc::clone(verifier), Arc::clone(&rules.audience)));
+    }
     let verified = match request
         .extensions()
         .get::<crate::correlation::RequestCorrelation>()
     {
         Some(correlation) => {
-            verified.with_scope_declaration(scope_claim, correlation.declared_scope_slot())
+            verified.with_scope_declaration(&rules.scope_claim, correlation.declared_scope_slot())
         }
         None => verified,
     };
+    let claims = verified.claims().clone();
     request.extensions_mut().insert(verified);
+    request.extensions_mut().insert(claims);
     next.run(request).await
+}
+
+pub(crate) fn invalid_context(error: CallContextVerificationError) -> Response {
+    crate::api::refusal_problem_with_note(
+        crate::problem::ProblemCode::CallContextInvalid,
+        RefusalNote::new(error.failed_check()).with_remedy(error.reason()),
+    )
 }
 
 /// The one bearer credential on a request, or the check it failed. A request
@@ -1591,6 +1649,128 @@ pub(crate) fn authentication_refused(note: RefusalNote) -> Response {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn call_context_binding_reaches_handlers_only_with_an_authenticated_bearer() {
+        use axum::{middleware, Extension, Router};
+        use registry_platform_oidc::{
+            call_context::{
+                CallContextCall, CallContextFunction, CallContextService, CallContextSigner,
+                CallContextSigningInput, TXN_TOKEN_HEADER,
+            },
+            ActorKind, JwksFetcherConfig,
+        };
+        use registry_platform_testing::{
+            access_token_test_key, fixtures, jwks_from_private_jwk, oidc_verifier_config,
+            sign_ed25519_compact_jwt_with_key,
+        };
+        use serde_json::json;
+        use tower::ServiceExt as _;
+
+        let project = crate::contract::parse_project_yaml(include_bytes!(
+            "../../../products/breg/examples/guardian-for-child/registry.yaml"
+        ))
+        .unwrap();
+        let registry =
+            crate::compile_project(&project, &[], crate::CompileProfile::Production).unwrap();
+        let issuer = "https://issuer.example.test";
+        let (key, _) = fixtures::ed25519_pair();
+        let keys = JwksFetcher::new_static(
+            serde_json::from_value(jwks_from_private_jwk(&key)).unwrap(),
+            JwksFetcherConfig::defaults(),
+        );
+        let session = CallContextSigner::from_private_jwk(
+            "https://session.example.test",
+            access_token_test_key(jsonwebtoken::Algorithm::ES256),
+        )
+        .unwrap();
+        let document = serde_json::to_vec(&json!({"keys": [session.public_jwk()]})).unwrap();
+        let verifier =
+            CallContextVerifier::from_jwks_bytes(session.trust_domain(), &document).unwrap();
+        let auth = RegistryAuthenticator::new(
+            &registry,
+            oidc_verifier_config(issuer.to_owned(), vec!["urn:register".to_owned()]),
+            Arc::new(keys),
+            AuthorityClaimConfig::new("sub", None),
+        )
+        .unwrap()
+        .with_call_context_verifier(Some(verifier.clone()));
+        let app = Router::new()
+            .fallback(
+                |Extension((verifier, audience)): Extension<CallContextBinding>,
+                 Extension(claims): Extension<VerifiedRequestClaims>,
+                 context: Option<Extension<VerifiedCallContext>>,
+                 headers: axum::http::HeaderMap| async move {
+                    assert_eq!(verifier.trust_domain(), "https://session.example.test");
+                    assert_eq!(&*audience, "urn:register");
+                    assert_eq!(claims.actor_kind(), Some(ActorKind::Service));
+                    assert_eq!(
+                        context.as_ref().map(|Extension(ctx)| ctx.call_id.as_str()),
+                        headers
+                            .contains_key(TXN_TOKEN_HEADER)
+                            .then_some("direct-call"),
+                    );
+                    StatusCode::NO_CONTENT
+                },
+            )
+            .layer(middleware::from_fn_with_state(
+                Arc::new(auth),
+                authenticate_request,
+            ));
+        let missing = app
+            .clone()
+            .oneshot(Request::new(Body::empty()))
+            .await
+            .unwrap();
+        assert_eq!(missing.status(), StatusCode::UNAUTHORIZED);
+        let now = chrono::Utc::now().timestamp();
+        let bearer = sign_ed25519_compact_jwt_with_key(
+            &key,
+            "JWT",
+            key.kid.as_deref().unwrap(),
+            json!({"iss": issuer, "aud": "urn:register", "sub": "synthetic-service",
+                "client_id": "documents", "registry_actor_kind": "service",
+                "scope": "registry:mandates:check", "iat": now, "exp": now + 300}),
+        );
+        let input = CallContextSigningInput {
+            call_id: "direct-call".to_owned(),
+            audience: "urn:register".to_owned(),
+            call: CallContextCall::ServiceFunction {
+                service: CallContextService::Machine {
+                    client: "documents".to_owned(),
+                    caller_role: None,
+                },
+                function: CallContextFunction {
+                    function: "check".to_owned(),
+                    service: "portal".to_owned(),
+                    declaration_digest: format!("sha256:{}", "a".repeat(64)),
+                },
+                service_role: None,
+            },
+        };
+        let signed = session.sign(&input, &bearer, 60).await.unwrap();
+        let supplied = verifier
+            .verify_token(signed.as_str(), "urn:register", &bearer)
+            .unwrap();
+        let request = Request::builder()
+            .header(AUTHORIZATION, format!("Bearer {bearer}"))
+            .extension(supplied)
+            .body(Body::empty())
+            .unwrap();
+        assert_eq!(
+            app.clone().oneshot(request).await.unwrap().status(),
+            StatusCode::NO_CONTENT
+        );
+        let request = Request::builder()
+            .header(AUTHORIZATION, format!("Bearer {bearer}"))
+            .header(TXN_TOKEN_HEADER, signed.as_str())
+            .body(Body::empty())
+            .unwrap();
+        assert_eq!(
+            app.oneshot(request).await.unwrap().status(),
+            StatusCode::NO_CONTENT
+        );
+    }
 
     #[test]
     fn a_grant_context_refusal_names_the_check_it_failed() {

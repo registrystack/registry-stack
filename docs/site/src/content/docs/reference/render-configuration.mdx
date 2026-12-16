@@ -53,6 +53,35 @@ Two rules are written as exclusions the tables do not show: each document's `ent
     crates/registry-render/src/check.rs, run;
     docs/site/scripts/generate-render-configuration.mjs. */}
 
+## Verify Session call context
+
+To attribute function calls in the audit file, add the optional `authentication.callContext`
+beside `authentication.oidc`.
+`rstack dev` writes the verifier for you.
+Use matching runner and Render binaries because older readers reject the block.
+
+- Set `trustDomain` to Session's canonical public origin without a path, trailing slash, or default port.
+- Set `jwksSource.type` to `static`.
+- Set `jwksSource.documentRef` to `secret:file/<name>` under `secretProviders.file.root`.
+  Mount [Session's public ES256 key set](../../configure/session/#configure-call-context-signing) and keep the private key with Session.
+  Issuer discovery and environment references cannot supply these keys.
+
+The offline check validates the reference without reading the file.
+If `serve` refuses the key set at startup, check its contents and file permissions.
+Render loads the keys once, so restart it after replacing the file.
+
+The loopback development key has no audience for the verifier.
+Combining `apiKeyRef` with `callContext` gives `render.runtime.call-context-without-oidc`
+at `/authentication/callContext`.
+Remove `authentication.callContext` or switch to `authentication.oidc`.
+
+{/* Evidence: crates/registry-render/src/runtime.rs, AuthenticationRuntime, findings(), check_runtime_only;
+    crates/registry-render/src/auth.rs, callers();
+    crates/registry-platform-config/src/blocks.rs, CallContextVerifierConfig, call_context_document_ref;
+    crates/registry-platform-oidc/src/call_context/verification.rs, CallContextVerifier::from_config;
+    crates/registry-rstack-dev/src/products.rs, additional_project_config,
+    every_product_that_reads_a_call_context_gets_the_run_trust_domain_and_key_set. */}
+
 ## Read the tables
 
 `documents[]` means an array item; `labels.*` means a map entry whose name you choose. Required

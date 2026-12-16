@@ -4,16 +4,19 @@ import assert from 'node:assert/strict'
 import { execFile } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { once } from 'node:events'
-import { cp, mkdir, mkdtemp, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
+import { copyFile, cp, lstat, mkdir, mkdtemp, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
-import { dirname, isAbsolute, join } from 'node:path'
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { promisify } from 'node:util'
 import { setTimeout as wait } from 'node:timers/promises'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
 import { removeClaimAssets } from '../../../deploy/examples/business-registration/tests/claim-config.mjs'
 import { previewClientArchive, stagePreviewClient } from './prepare-service-preview-locks.mjs'
+import {
+  checkGuardianMachineRefusal, checkGuardianReads, guardianStep, prepareGuardianDocument, stageGuardianPreview,
+} from './service-preview-guardian.mjs'
 
 const execute = promisify(execFile)
 const example = fileURLToPath(new URL('../examples/service-previews/business-registration/', import.meta.url))
@@ -280,6 +283,10 @@ export default defineFunction('machine-session-probe', async (_request, ctx) => 
   return Response.json({ caller: ctx.caller, records: items.length })
 })
 `)
+  await installPreviewClient(project)
+}
+
+async function installPreviewClient(project) {
   await command('npm', ['ci', '--prefix', project, '--ignore-scripts', '--no-audit', '--no-fund'])
 }
 
@@ -288,32 +295,124 @@ async function requestJson(context, origin, path) {
   return { status: answer.status(), body: await answer.json().catch(() => null) }
 }
 
-async function openPicker(page, origin) {
+async function openPicker(page, origin, expected = pickerPeople) {
   await page.goto(new URL('/session/sign-in?return=%2F', origin).href, { waitUntil: 'domcontentloaded' })
   assert.equal(await page.title(), 'Choose a test person')
   const offered = await page.locator('input[name="identity"]').evaluateAll(inputs =>
     inputs.map(input => input.value).sort())
-  assert.deepEqual(offered, pickerPeople)
+  assert.deepEqual(offered, expected)
   const offeredNames = (await page.locator('label').allTextContents()).map(name => name.trim()).sort()
-  assert.deepEqual(offeredNames, pickerPeople)
+  assert.deepEqual(offeredNames, expected)
 }
 
 async function signIn(context, origin, alias) {
   const page = await context.newPage()
-  await openPicker(page, origin)
+  await signInPage(page, origin, alias, people)
+  return page
+}
+
+async function signInPage(page, origin, alias, subjects) {
+  await openPicker(page, origin, Object.keys(subjects).sort())
   await page.locator(`input[name="identity"][value="${alias}"]`).check()
   await Promise.all([
     page.waitForURL(url => url.origin === origin.origin && url.pathname === '/'),
     page.getByRole('button', { name: 'Sign in' }).click(),
   ])
-  const me = await requestJson(context, origin, '/session/me')
+  const me = await requestJson(page.context(), origin, '/session/me')
   assert.equal(me.status, 200)
   assert.equal(me.body?.claims?.rstack_dev_actor, alias)
-  assert.equal(me.body?.claims?.sub, people[alias])
+  assert.equal(me.body?.claims?.sub, subjects[alias])
   assert.equal(me.body?.claims?.email, `${alias}@example.invalid`)
   if (alias === 'registrar') assert.equal(me.body?.claims?.email_verified, true)
   else assert.equal(Object.hasOwn(me.body?.claims ?? {}, 'email_verified'), false)
-  return page
+}
+
+export async function generateGuardianActionContract(bregctl, env, project, scratch, run = command) {
+  const destinationDir = join(project, 'coordinator', 'generated')
+  const destination = join(destinationDir, 'action-contracts.json')
+  await rm(destination, { force: true })
+  const outside = relative(resolve(project), resolve(scratch))
+  assert.ok(
+    outside === '..' || outside.startsWith('..' + sep) || isAbsolute(outside),
+    'Guardian action contract output directory must stay outside the staged project.',
+  )
+  const exportRoot = await mkdtemp(join(scratch, 'guardian-actions-'))
+  const exportDir = join(exportRoot, 'actions')
+  try {
+    await run(bregctl, ['generate', 'actions', join(project, 'registry'), '--output', exportDir], { env })
+    const exported = join(exportDir, 'generated', 'action-contracts.json')
+    let info
+    try {
+      info = await lstat(exported)
+    } catch (error) {
+      if (error?.code !== 'ENOENT') throw error
+    }
+    assert.ok(info?.isFile(), 'Guardian action contract export did not write generated/action-contracts.json.')
+    await mkdir(destinationDir, { recursive: true })
+    await copyFile(exported, destination)
+  } catch (error) {
+    await rm(destination, { force: true })
+    throw error
+  } finally {
+    await rm(exportRoot, { recursive: true, force: true })
+  }
+}
+
+export function startGuardian(rstack, globalFlags, env, project) {
+  return command(rstack, [...globalFlags, 'dev', 'start', project, '--ttl', '5m', '--format', 'json'], { env, failure: true })
+}
+
+export async function callGuardianFunction(rstack, globalFlags, env, project, scratch, { name, role, key, body }) {
+  assert.ok(typeof scratch === 'string' && scratch, 'Guardian function scratch directory is required.')
+  const outside = relative(resolve(project), resolve(scratch))
+  assert.ok(
+    outside === '..' || outside.startsWith('..' + sep) || isAbsolute(outside),
+    'Guardian function scratch directory must stay outside the staged project.',
+  )
+  const dir = await mkdtemp(join(scratch, 'guardian-function-'))
+  const bodyFile = join(dir, 'body.json')
+  try {
+    await writeFile(bodyFile, JSON.stringify(body), { mode: 0o600 })
+    return await command(
+      rstack,
+      [...globalFlags, 'function', 'call', name, '--as', role, '--key', key, '--body', bodyFile],
+      { env, cwd: project, failure: true },
+    )
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+}
+
+export async function browserGuardianProbe(browser, start, dev, callMachine, delay = wait) {
+  let runId
+  try {
+    const run = await guardianStep('startup', async () => {
+      const { code, stdout } = await start()
+      const report = JSON.parse(stdout)
+      assert.equal(report.status, 'ready')
+      assert.match(report.run_id, /^[0-9a-f]{32}$/u)
+      // A failed scenario exits 1 but leaves the supervisor running.
+      if (code === 0 || (code === 1 && report.scenarios?.some(item => item.result === 'failed'))) {
+        runId = report.run_id
+      }
+      assert.equal(code, 0)
+      return report
+    })
+    const document = await prepareGuardianDocument(dev, run, loopback)
+    const operator = await checkGuardianMachineRefusal(dev, run, loopback, document.party, callMachine)
+    const page = await guardianStep('page creation', () => browser.newPage())
+    try {
+      await guardianStep('guardian sign-in', async () => {
+        assert.deepEqual(run.signInAs, ['guardian'])
+        await signInPage(page, loopback(run.application), 'guardian', { guardian: 'synthetic-guardian' })
+      })
+      await checkGuardianReads(page, document, delay, operator)
+    } finally {
+      await guardianStep('page close', () => page.close())
+    }
+  } finally {
+    if (runId) await guardianStep('clean stop', () => dev('stop', runId, '--clean'))
+  }
 }
 
 async function previewSessionRestarts({ browserModule, project, start, dev, failNextStart, stagingDir, forwarded = false }) {
@@ -705,6 +804,7 @@ async function browserSessionProbe(browser, first, second, auditFile) {
         view: 'register',
         body: {
           signIn: 'preview',
+          actingFor: null,
           claims: {
             sub: people.registrar,
             email: 'registrar@example.invalid',
@@ -1077,6 +1177,20 @@ exec ${shellQuote(session)} "$@"
       browserSessionProbe(browser, first, second, join(dirname(firstReport.logs), 'session-audit.jsonl')))
     await probe('signed-in page function uses scoped service authority through Session', () =>
       browserPageAsServiceProbe(browser, serviceReport))
+    await probe('a guardian reads a child document and loses access after revocation', async () => {
+      const project = join(scratch, 'guardian')
+      await guardianStep('fixture setup', async () => {
+        await stageGuardianPreview(project, archive)
+        await generateGuardianActionContract(bregctlLauncher, env, project, scratch)
+        await installPreviewClient(project)
+      })
+      await browserGuardianProbe(
+        browser,
+        () => startGuardian(rstack, globalFlags, env, project),
+        dev,
+        request => callGuardianFunction(rstack, globalFlags, env, project, scratch, request),
+      )
+    })
   } finally {
     if (browser) await browser.close().catch(() => {})
     for (const run of runs.reverse()) {

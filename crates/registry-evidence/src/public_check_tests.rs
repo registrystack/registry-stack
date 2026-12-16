@@ -798,6 +798,7 @@ async fn a_hit_answers_the_status_and_printed_fields_and_nothing_else() {
     );
     for record in &records {
         assert_eq!(record["operation"], OPERATION);
+        assert!(record.get("traceId").is_none());
         assert_eq!(record["requirement"], REQUIREMENT);
         assert_eq!(record["purpose"], PURPOSE);
         assert_eq!(record["subjects"][0]["role"], "certificate");
@@ -910,6 +911,49 @@ fn audit_validator() -> jsonschema::JSONSchema {
         .with_draft(jsonschema::Draft::Draft202012)
         .compile(&schema)
         .expect("public-check audit event schema compiles")
+}
+
+#[tokio::test]
+async fn public_check_access_trace_matches_only_the_server_minted_response_trace() {
+    let fixture = public_check_runtime(Authority::CheckOnly).await;
+    fixture.mount_record(NUMBER, record("valid")).await;
+    let server = fixture.http();
+    let post = |code: &str| {
+        server
+            .post(PUBLIC_CHECK_ROUTE)
+            .add_header("traceparent", INBOUND_TRACEPARENT)
+            .add_header("txn-token", "ignored-context-canary")
+            .json(&check_body(NUMBER, code))
+    };
+    let hit = post(CODE).await;
+    let miss = post("AAAAAAAAAAAAAAAAAAAAAAAA").await;
+    hit.assert_status(StatusCode::OK);
+    miss.assert_status(StatusCode::NOT_FOUND);
+    assert_ne!(trace_id_of(&hit), trace_id_of(&miss));
+    assert_eq!(miss.json::<Value>()["traceId"], trace_id_of(&miss));
+
+    let audit = fixture.audit();
+    assert_absent(
+        &audit,
+        &[INBOUND_TRACE_ID, "ignored-context-canary", "callContext"],
+        "the public check audit",
+    );
+    let entries = audit_lines(&audit);
+    assert_eq!(entries.len(), 4);
+    assert_ne!(entries[0]["correlation"], entries[2]["correlation"]);
+    for (pair, response) in entries.chunks_exact(2).zip([hit, miss]) {
+        let trace = trace_id_of(&response);
+        assert_ne!(trace, INBOUND_TRACE_ID);
+        let access = &pair[0]["record"];
+        assert_eq!(access["phase"], "access-attempt");
+        assert_eq!(access["traceId"], trace);
+        assert_ne!(access["operation"], trace);
+        for entry in pair {
+            assert_eq!(entry["correlation"], access["operation"]);
+            assert_eq!(entry["record"]["operation"], access["operation"]);
+        }
+        assert!(pair[1]["record"].get("traceId").is_none());
+    }
 }
 
 /// Test 12: with no activation the route is not registered, so a POST and a

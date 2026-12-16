@@ -123,6 +123,19 @@
       },
       "type": "object"
     },
+    "ActingForSource": {
+      "additionalProperties": false,
+      "description": "A service statement of the actor whose membership bounds this grant.",
+      "properties": {
+        "sourceLabel": {
+          "$ref": "#/$defs/DisplayText"
+        }
+      },
+      "required": [
+        "sourceLabel"
+      ],
+      "type": "object"
+    },
     "ActionConcurrency": {
       "description": "How an immediate Action guards its patches against a concurrent write.\n`condition-required` asks the caller to prove the revision it saw.\n`current-revision` evaluates the Action's commit guards against the locked\ncurrent row instead, so the caller sends no condition.",
       "enum": [
@@ -649,6 +662,9 @@
       "additionalProperties": false,
       "description": "What a profile may do with one action. An action has no rows of its own:\nthe row reach of what it touches is written on each target.",
       "properties": {
+        "actingFor": {
+          "$ref": "#/$defs/ActingForSource"
+        },
         "action": {
           "type": "string"
         },
@@ -2387,6 +2403,9 @@
       "additionalProperties": false,
       "description": "What a profile may do with one entity.",
       "properties": {
+        "actingFor": {
+          "$ref": "#/$defs/ActingForSource"
+        },
         "allowCount": {
           "default": false,
           "type": "boolean"
@@ -4060,6 +4079,14 @@
           },
           "type": "array"
         },
+        "mandateChecks": {
+          "description": "Membership Record types this service may check for mandates. Grants no Record access.",
+          "items": {
+            "$ref": "#/$defs/LocalId"
+          },
+          "type": "array",
+          "uniqueItems": true
+        },
         "proposals": {
           "default": [],
           "items": {
@@ -4391,6 +4418,9 @@
     "ProposalPermissionSource": {
       "additionalProperties": false,
       "properties": {
+        "actingFor": {
+          "$ref": "#/$defs/ActingForSource"
+        },
         "action": {
           "type": "string"
         },

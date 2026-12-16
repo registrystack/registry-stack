@@ -15,6 +15,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use registry_platform_httputil::BearerToken;
+use registry_platform_oidc::call_context::ActingForContext;
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
@@ -216,12 +217,17 @@ pub struct Session {
     /// The last time a request presented the session, set by the store.
     last_seen: Instant,
     renewal: Arc<tokio::sync::Mutex<()>>,
+    /// Held by whoever changes this session's acting-for choice, so one change
+    /// runs at a time.
+    choice: Arc<tokio::sync::Mutex<()>>,
     /// The order the store admitted this session in, so a person's oldest
     /// session is the one with the smallest value.
     admitted: u64,
     /// Set after the issuer could not be reached for a renewal, so checks do
     /// not ask again at once.
     backoff: Option<Backoff>,
+    /// The party the person chose to act for in this session, if any.
+    acting_for: Option<ActingForContext>,
 }
 
 /// How long renewals wait after the issuer could not be reached: 5 seconds,
@@ -258,8 +264,10 @@ impl Session {
             external: false,
             last_seen: deadline,
             renewal: Arc::new(tokio::sync::Mutex::new(())),
+            choice: Arc::new(tokio::sync::Mutex::new(())),
             admitted: 0,
             backoff: None,
+            acting_for: None,
         }
     }
 
@@ -307,13 +315,28 @@ impl fmt::Debug for Session {
 }
 
 /// What the check needs from a live session.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct Live {
     pub kind: String,
     pub(crate) external: bool,
     /// Held by whoever renews this session's tokens, so one renewal runs at a
     /// time.
     pub renewal: Arc<tokio::sync::Mutex<()>>,
+    /// Held by whoever changes this session's acting-for choice, so one change
+    /// runs at a time.
+    pub(crate) choice: Arc<tokio::sync::Mutex<()>>,
+    /// The party the person chose to act for in this session, if any.
+    pub(crate) acting_for: Option<ActingForContext>,
+}
+
+impl fmt::Debug for Live {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("Live")
+            .field("kind", &self.kind)
+            .field("external", &self.external)
+            .finish_non_exhaustive()
+    }
 }
 
 /// An access token and when it expires.
@@ -889,7 +912,52 @@ impl Store {
             kind: session.kind.clone(),
             external: session.external,
             renewal: session.renewal.clone(),
+            choice: session.choice.clone(),
+            acting_for: session.acting_for.clone(),
         })
+    }
+
+    /// Update or clear the party the person chose to act for on a live session.
+    ///
+    /// Returns `false` if the session is absent or past its absolute or idle
+    /// deadline, removing and expiring an ended session before returning.
+    pub(crate) fn set_acting_for(
+        &self,
+        key: &SessionKey,
+        acting_for: Option<ActingForContext>,
+    ) -> bool {
+        self.replace_acting_for(key, acting_for).is_some()
+    }
+
+    /// Atomically clear the party the person chose to act for on a live
+    /// session, returning the pair that was removed.
+    ///
+    /// Returns `None` if the session is absent or past its absolute or idle
+    /// deadline (removing and expiring an ended session before returning),
+    /// `Some(None)` if the live session held no choice, and `Some(Some(pair))`
+    /// if `pair` was removed.
+    pub(crate) fn clear_acting_for(&self, key: &SessionKey) -> Option<Option<ActingForContext>> {
+        self.replace_acting_for(key, None)
+    }
+
+    fn replace_acting_for(
+        &self,
+        key: &SessionKey,
+        acting_for: Option<ActingForContext>,
+    ) -> Option<Option<ActingForContext>> {
+        let key = *key;
+        let mut sessions = lock(&self.sessions);
+        let now = self.now();
+        let session = sessions.entries.get_mut(&key)?;
+        if self.over(session, now) {
+            let ended = sessions.take(&key);
+            drop(sessions);
+            if let Some(ended) = ended {
+                self.expire(&ended);
+            }
+            return None;
+        }
+        Some(std::mem::replace(&mut session.acting_for, acting_for))
     }
 
     /// The access token the session holds for `audience`.
@@ -1900,5 +1968,202 @@ mod tests {
         let (_clock, store) = store(1, 1);
         assert!(!store.revoke_later("citizen", vec![RefreshToken::new("r").expect("token")]));
         assert!(store.revoke_later("citizen", Vec::new()));
+    }
+
+    fn acting_for(register: &str, party: &str) -> ActingForContext {
+        ActingForContext {
+            register: register.to_owned(),
+            party: party.to_owned(),
+        }
+    }
+
+    fn insert_session(store: &Store, clock: &ManualClock, cookie: &str) -> SessionKey {
+        let key = SessionKey::of_cookie(cookie);
+        let session = session_for(clock, "https://id.example", cookie);
+        let _ = store.insert(&key, session).expect("room");
+        key
+    }
+
+    #[test]
+    fn acting_for_choice_starts_none_switches_isolated_snapshots_and_clears() {
+        let (clock, store) = store(4, 1);
+        let key_a = insert_session(&store, &clock, "session-a");
+        let key_b = insert_session(&store, &clock, "session-b");
+        let check = |key: &SessionKey, want: Option<&ActingForContext>, label: &str| {
+            let live = store.live(key).expect(label);
+            let still = store.still_live(key).expect(label);
+            assert!(live.acting_for.as_ref() == want, "{label} live");
+            assert!(still.acting_for.as_ref() == want, "{label} still_live");
+            live
+        };
+        let first = acting_for("urn:register:alpha", "11111111-1111-4111-8111-111111111111");
+        let second = acting_for("urn:register:beta", "22222222-2222-4222-8222-222222222222");
+        let _ = check(&key_a, None, "initial");
+        assert!(store.set_acting_for(&key_a, Some(first.clone())), "first");
+        let snap = check(&key_a, Some(&first), "first");
+        let _ = check(&key_b, None, "other after first");
+        assert!(store.set_acting_for(&key_a, Some(second.clone())), "switch");
+        assert!(snap.acting_for.as_ref() == Some(&first), "snapshot intact");
+        let _ = check(&key_a, Some(&second), "switched");
+        let _ = check(&key_b, None, "other after switch");
+        assert!(store.set_acting_for(&key_a, None), "clear");
+        let _ = check(&key_a, None, "cleared");
+    }
+
+    #[test]
+    fn acting_for_updates_refuse_gone_removed_idle_and_expired_sessions() {
+        let choice = acting_for("urn:register:alpha", "11111111-1111-4111-8111-111111111111");
+        for (label, idle, remove, advance) in [
+            ("absent", None, false, 0),
+            ("removed", None, true, 0),
+            ("deadline", None, false, 3600),
+            ("idle", Some(600), false, 600),
+        ] {
+            let (clock, base) = store(4, 1);
+            let store = match idle {
+                Some(seconds) => base.with_idle_lifetime(Duration::from_secs(seconds)),
+                None => base,
+            };
+            let key = if label == "absent" {
+                SessionKey::of_cookie(label)
+            } else {
+                insert_session(&store, &clock, label)
+            };
+            if remove {
+                assert!(store.set_acting_for(&key, Some(choice.clone())), "set");
+                assert!(store.remove(&key).is_some(), "remove");
+            }
+            if advance > 0 {
+                clock.advance(Duration::from_secs(advance));
+            }
+            assert!(!store.set_acting_for(&key, Some(choice.clone())), "{label}");
+            assert!(!store.set_acting_for(&key, None), "{label} clear");
+            assert!(store.still_live(&key).is_none(), "{label} still_live");
+            assert!(store.live(&key).is_none(), "{label} live");
+            assert_eq!(store.session_count(), 0, "{label} not resurrected");
+        }
+    }
+
+    #[test]
+    fn acting_for_debug_omits_raw_party_and_register() {
+        let (clock, store) = store(4, 1);
+        let key = insert_session(&store, &clock, "debug");
+        let register = "urn:register:debug-canary";
+        let party = "33333333-3333-4333-8333-333333333333";
+        assert!(store.set_acting_for(&key, Some(acting_for(register, party))));
+        let live = store.live(&key).expect("live");
+        let session = store.remove(&key).expect("session");
+        let (live_dbg, session_dbg) = (format!("{live:?}"), format!("{session:?}"));
+        for (kind, text) in [("Live", live_dbg), ("Session", session_dbg)] {
+            for (field, raw) in [("party", party), ("register", register)] {
+                assert!(!text.contains(raw), "{kind} debug leaked raw {field}");
+            }
+        }
+    }
+
+    #[test]
+    fn acting_for_choice_lock_is_per_session_and_independent_from_renewal() {
+        let (clock, store) = store(4, 1);
+        let key_a = insert_session(&store, &clock, "choice-a");
+        let key_b = insert_session(&store, &clock, "choice-b");
+        let live_a = store.live(&key_a).expect("live a");
+        let still_a = store.still_live(&key_a).expect("still_live a");
+        let live_b = store.live(&key_b).expect("live b");
+
+        assert!(Arc::ptr_eq(&live_a.choice, &still_a.choice));
+        assert!(Arc::ptr_eq(
+            &live_a.choice,
+            &store.live(&key_a).expect("live a again").choice
+        ));
+        assert!(!Arc::ptr_eq(&live_a.choice, &live_b.choice));
+        assert!(!Arc::ptr_eq(&live_a.choice, &live_a.renewal));
+
+        let choice_guard = live_a.choice.try_lock().expect("lock choice a");
+        assert!(live_a.choice.try_lock().is_err());
+        assert!(live_a.renewal.try_lock().is_ok());
+        assert!(live_b.choice.try_lock().is_ok());
+        assert!(store.live(&key_a).is_some());
+        assert!(store.still_live(&key_a).is_some());
+        assert!(store.remove(&key_a).is_some());
+        drop(choice_guard);
+
+        let renewal_guard = live_b.renewal.try_lock().expect("lock renewal b");
+        assert!(live_b.choice.try_lock().is_ok());
+        drop(renewal_guard);
+
+        let _ = insert_session(&store, &clock, "choice-a");
+        let replaced_a = store.live(&key_a).expect("fresh session a");
+        assert!(!Arc::ptr_eq(&live_a.choice, &replaced_a.choice));
+    }
+
+    #[test]
+    fn clear_acting_for_atomically_returns_removed_pair_or_noop_and_preserves_snapshots() {
+        let (clock, store) = store(4, 1);
+        let key_a = insert_session(&store, &clock, "clear-a");
+        let key_b = insert_session(&store, &clock, "clear-b");
+        let first = acting_for("urn:register:alpha", "11111111-1111-4111-8111-111111111111");
+        let second = acting_for("urn:register:beta", "22222222-2222-4222-8222-222222222222");
+
+        assert_eq!(store.clear_acting_for(&key_a), Some(None));
+        assert!(store.set_acting_for(&key_a, Some(first.clone())));
+        assert!(store.set_acting_for(&key_b, Some(second.clone())));
+        let snap = store.live(&key_a).expect("snapshot");
+
+        assert_eq!(store.clear_acting_for(&key_a), Some(Some(first.clone())));
+        assert_eq!(store.clear_acting_for(&key_a), Some(None));
+        assert_eq!(snap.acting_for.as_ref(), Some(&first));
+        assert_eq!(store.live(&key_a).expect("live a").acting_for, None);
+        assert_eq!(
+            store.still_live(&key_a).expect("still_live a").acting_for,
+            None
+        );
+        assert_eq!(
+            store.live(&key_b).expect("live b").acting_for.as_ref(),
+            Some(&second)
+        );
+    }
+
+    #[test]
+    fn clear_acting_for_returns_none_for_gone_expired_or_idle_sessions_without_touching() {
+        let choice = acting_for("urn:register:alpha", "11111111-1111-4111-8111-111111111111");
+        for (label, idle, remove, advance) in [
+            ("absent", None, false, 0),
+            ("removed", None, true, 0),
+            ("deadline", None, false, 3600),
+            ("idle", Some(600), false, 600),
+        ] {
+            let (clock, base) = store(4, 1);
+            let store = match idle {
+                Some(seconds) => base.with_idle_lifetime(Duration::from_secs(seconds)),
+                None => base,
+            };
+            let key = if label == "absent" {
+                SessionKey::of_cookie(label)
+            } else {
+                let key = insert_session(&store, &clock, label);
+                assert!(store.set_acting_for(&key, Some(choice.clone())), "{label}");
+                key
+            };
+            if remove {
+                assert!(store.remove(&key).is_some(), "{label} remove");
+            }
+            if advance > 0 {
+                clock.advance(Duration::from_secs(advance));
+            }
+            assert_eq!(store.clear_acting_for(&key), None, "{label}");
+            assert!(store.still_live(&key).is_none(), "{label} still_live");
+            assert!(store.live(&key).is_none(), "{label} live");
+            assert_eq!(store.session_count(), 0, "{label} not resurrected");
+        }
+
+        let (clock, base) = store(4, 1);
+        let store = base.with_idle_lifetime(Duration::from_secs(600));
+        let key = insert_session(&store, &clock, "no-touch");
+        clock.advance(Duration::from_secs(300));
+        assert!(store.set_acting_for(&key, Some(choice.clone())));
+        assert_eq!(store.clear_acting_for(&key), Some(Some(choice)));
+        clock.advance(Duration::from_secs(300));
+        assert_eq!(store.clear_acting_for(&key), None);
+        assert_eq!(store.session_count(), 0);
     }
 }

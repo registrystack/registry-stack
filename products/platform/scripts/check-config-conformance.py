@@ -129,6 +129,7 @@ ROWS: tuple[Row, ...] = (
         runtime_schema="products/adapter/schemas/runtime.v1alpha1.schema.json",
         shared_blocks=(
             "AccessTokenType",
+            "CallContextVerifierConfig",
             "DatabaseConfig",
             "DatabaseTransport",
             "DeclaredActorKind",
@@ -189,6 +190,7 @@ ROWS: tuple[Row, ...] = (
         runtime_schema="products/render/schemas/runtime.schema.json",
         shared_blocks=(
             "AccessTokenType",
+            "CallContextVerifierConfig",
             "DeclaredActorKind",
             "Digest",
             "EnvironmentSecretProviderConfig",
@@ -322,6 +324,7 @@ ROWS: tuple[Row, ...] = (
         runtime_schema="products/breg/generated/runtime/runtime.schema.json",
         shared_blocks=(
             "AccessTokenType",
+            "CallContextVerifierConfig",
             "DeclaredActorKind",
             "EnvironmentSecretProviderConfig",
             "FileSecretProviderConfig",
@@ -388,6 +391,7 @@ ROWS: tuple[Row, ...] = (
         runtime_schema="products/casework/generated/runtime/runtime.schema.json",
         shared_blocks=(
             "AccessTokenType",
+            "CallContextVerifierConfig",
             "DatabaseConfig",
             "DeclaredActorKind",
             "EnvironmentSecretProviderConfig",
@@ -429,6 +433,7 @@ ROWS: tuple[Row, ...] = (
         runtime_schema="products/scheduling/generated/runtime/runtime.schema.json",
         shared_blocks=(
             "AccessTokenType",
+            "CallContextVerifierConfig",
             "DatabaseConfig",
             "DeclaredActorKind",
             "EnvironmentSecretProviderConfig",
@@ -473,6 +478,7 @@ ROWS: tuple[Row, ...] = (
         runtime_schema="products/documents/generated/runtime/runtime.schema.json",
         shared_blocks=(
             "AccessTokenType",
+            "CallContextVerifierConfig",
             "DatabaseConfig",
             "DeclaredActorKind",
             "Digest",
@@ -483,6 +489,7 @@ ROWS: tuple[Row, ...] = (
             "JwksSource",
             "ListenerBind",
             "ListenerNetworkExposure",
+            "MandateCheckConfig",
             "PackageConfig",
             "PrivateListenerConfig",
             "ScopeClaimName",
@@ -535,6 +542,7 @@ ROWS: tuple[Row, ...] = (
         runtime_schema="products/messaging/generated/runtime/runtime.schema.json",
         shared_blocks=(
             "AccessTokenType",
+            "CallContextVerifierConfig",
             "DatabaseConfig",
             "DeclaredActorKind",
             "EnvironmentSecretProviderConfig",

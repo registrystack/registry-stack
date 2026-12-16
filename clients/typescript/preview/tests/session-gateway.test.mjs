@@ -670,3 +670,243 @@ test('checkAs checks a representative page prefix while keeping the method and S
   assert.equal(peer.calls[0].headers.cookie, 'registry-session-' + runNamespace + '=reviewer')
   assert.equal(peer.calls[0].headers['x-private'], undefined)
 })
+
+const callContextMarkers = {
+  'registry-acting-for': 'caller-party-marker',
+  'registry-acting-for-actor': 'caller-actor-marker',
+  'txn-token': 'caller-txn-marker',
+}
+
+function admissionHeaders(pass, digit, extra = {}) {
+  return {
+    'registry-call-pass': pass,
+    'registry-call-id': digit.repeat(32),
+    'registry-call-timeout': '1000',
+    'registry-call-caller': 'eyJraW5kIjoicGVyc29uIn0',
+    traceparent: '00-' + digit.repeat(32) + '-' + digit.repeat(16) + '-01',
+    'x-envoy-auth-headers-to-remove': 'cookie',
+    ...extra,
+  }
+}
+
+function contextOf(headers) {
+  const read = name => headers instanceof Headers ? headers.get(name) : headers[name] ?? null
+  return [read('txn-token'), read('registry-acting-for'), read('registry-acting-for-actor')]
+}
+
+test('protected checks forward all caller context headers to check, pass, release and review doors and preserve refusals', async t => {
+  const pass = 'rsp1_abcdefgh_' + 'E'.repeat(43)
+  const cookie = 'registry-session-' + runNamespace + '=opaque'
+  const actingForUnsupportedType = 'https://id.registrystack.org/problems/registry-platform/acting-for/unsupported'
+  const problemHeaders = { 'cache-control': 'no-store', 'content-type': 'application/problem+json', 'registry-session-answer': '1' }
+  const { session, peer } = await gateway(t, (incoming, response) => {
+    if (incoming.url === '/session/me') {
+      response.writeHead(200, { 'content-type': 'application/json' }).end('{"claims":{}}')
+      return
+    }
+    const unsupported = incoming.url === '/check/registry/permits/v1/records' && incoming.headers['registry-acting-for'] === undefined
+    response.writeHead(403, problemHeaders).end(JSON.stringify(unsupported
+      ? { type: actingForUnsupportedType, title: 'Acting for is unsupported', status: 403, code: 'acting-for.unsupported' }
+      : { type: sessionProblemType + 'refused', title: 'Forbidden', status: 403, code: 'session.refused' }))
+  })
+
+  const full = ['caller-txn-marker', 'caller-party-marker', 'caller-actor-marker']
+  const cases = [
+    ['/check/registry/permits/v1/records', () => session.check(request('/registry/permits/v1/records', { headers: { cookie, ...callContextMarkers } })), full, false],
+    ['/check/api/functions/submit', () => session.check(request('/api/functions/submit', { method: 'POST', headers: { cookie, 'txn-token': '' } })), ['', null, null], false],
+    ['/check/review/', () => session.checkAs('/review/', request('/@vite/client', { method: 'HEAD', headers: { cookie, ...callContextMarkers } })), full, true],
+    ['/pass/products/permits/v1/records', () => session.passCheck(request('/products/permits/v1/records', { headers: { authorization: 'Bearer ' + pass, ...callContextMarkers } })), full, false],
+    ['/pass/registry-call-pass', () => session.passCheck(request('/registry-call-pass', { method: 'DELETE', headers: { authorization: 'Bearer ' + pass, 'registry-function-product-refused': 'true', ...callContextMarkers } })), full, false],
+    ['/review/source/v1/proposals/p-1/review-context?accessProfile=reviewer', () => session.reviewCheck(request('/source/v1/proposals/p-1/review-context?accessProfile=reviewer', { headers: { authorization: 'Bearer casework-marker', 'x-private': 'ignored-marker', ...callContextMarkers } })), full, false],
+  ]
+
+  for (const [index, [expectedUrl, run, expectedContext, isHead]] of cases.entries()) {
+    const decision = await run()
+    assert.equal(decision.kind, 'answer')
+    assert.equal(decision.response.status, 403)
+    assert.equal(decision.response.headers.get('registry-session-answer'), '1')
+    if (!isHead) assert.equal((await decision.response.json()).code, 'session.refused')
+    assert.equal(peer.calls[index].url, expectedUrl)
+    assert.deepEqual(contextOf(peer.calls[index].headers), expectedContext)
+  }
+  assert.equal(peer.calls[5].headers['x-private'], undefined)
+
+  const unsupported = await session.check(request('/registry/permits/v1/records', { headers: { cookie } }))
+  assert.equal(unsupported.kind, 'answer')
+  assert.equal(unsupported.response.status, 403)
+  assert.equal(unsupported.response.headers.get('registry-session-answer'), '1')
+  assert.deepEqual(await unsupported.response.json(), {
+    type: actingForUnsupportedType, title: 'Acting for is unsupported', status: 403, code: 'acting-for.unsupported',
+  })
+
+  const publicAnswer = await session.public(request('/session/me', { headers: { cookie, ...callContextMarkers } }))
+  assert.equal(publicAnswer.status, 200)
+  assert.equal(peer.calls.at(-1).url, '/session/me')
+  assert.deepEqual(contextOf(peer.calls.at(-1).headers), [null, null, null])
+})
+
+test('module and pass swap allows supply only Session txn-token and registry-acting-for, overwriting once and never actor', async t => {
+  const pass = 'rsp1_abcdefgh_' + 'F'.repeat(43)
+  const swapTrace = '00-' + '1'.repeat(32) + '-' + '4'.repeat(16) + '-01'
+  const swapRemoves = 'cookie,registry-function-authority,registry-declaration-digest,registry-bundle-digest'
+  const replies = {
+    '/check/registry/permits/v1/records': {
+      authorization: 'Bearer session-module-marker',
+      'txn-token': 'session-module-txn-marker',
+      'registry-acting-for': 'session-module-party-marker',
+      'registry-acting-for-actor': 'session-forged-actor-marker',
+      'x-envoy-auth-headers-to-remove': 'cookie,registry-source-authorization',
+    },
+    '/check/api/functions/submit': admissionHeaders(pass, '1', {
+      'x-envoy-auth-headers-to-remove': 'authorization,registry-acting-for,registry-acting-for-actor,txn-token',
+    }),
+    '/pass/products/permits/v1/records': {
+      authorization: 'Bearer session-swap-marker',
+      traceparent: swapTrace,
+      'txn-token': 'session-swap-txn-marker',
+      'registry-acting-for': 'session-swap-party-marker',
+      'registry-acting-for-actor': 'session-swap-actor-marker',
+      'x-envoy-auth-headers-to-remove': swapRemoves,
+    },
+    '/pass/products/coordinator/v1/runs': {
+      authorization: 'Bearer session-service-marker',
+      traceparent: swapTrace,
+      'txn-token': 'session-service-txn-marker',
+      'x-envoy-auth-headers-to-remove': swapRemoves + ',registry-acting-for,registry-acting-for-actor',
+    },
+    '/pass/products/public/v1/availability': {
+      authorization: 'Bearer session-public-marker',
+      'x-envoy-auth-headers-to-remove': swapRemoves + ',traceparent,registry-acting-for,registry-acting-for-actor,txn-token',
+    },
+  }
+  const { session } = await gateway(t, (incoming, response) => response.writeHead(200, replies[incoming.url]).end())
+
+  const moduleHeaders = new Headers()
+  moduleHeaders.append('txn-token', 'caller-txn-a')
+  moduleHeaders.append('txn-token', 'caller-txn-b')
+  moduleHeaders.append('registry-acting-for', 'caller-party-a')
+  moduleHeaders.append('registry-acting-for-actor', 'caller-actor-a')
+  const moduleAllow = await session.check({ method: 'GET', target: '/registry/permits/v1/records', headers: moduleHeaders })
+  assert.equal(moduleAllow.kind, 'allow')
+  assert.equal(moduleAllow.headers.get('authorization'), 'Bearer session-module-marker')
+  assert.deepEqual(contextOf(moduleAllow.headers), ['session-module-txn-marker', 'session-module-party-marker', null])
+
+  assert.equal((await session.check(request('/api/functions/submit'))).kind, 'allow')
+  const swaps = [
+    ['/products/permits/v1/records', 'GET', callContextMarkers, 'Bearer session-swap-marker', ['session-swap-txn-marker', 'session-swap-party-marker', null], swapTrace],
+    ['/products/coordinator/v1/runs', 'POST', { 'registry-acting-for': 'caller-party-marker' }, 'Bearer session-service-marker', ['session-service-txn-marker', null, null], swapTrace],
+    ['/products/public/v1/availability', 'GET', { 'txn-token': 'caller-txn-marker' }, 'Bearer session-public-marker', [null, null, null], null],
+  ]
+  for (const [target, method, extra, auth, expectedContext, expectedTrace] of swaps) {
+    const decision = await session.passCheck(request(target, { method, headers: { authorization: 'Bearer ' + pass, ...extra } }))
+    assert.equal(decision.kind, 'allow')
+    assert.equal(decision.headers.get('authorization'), auth)
+    assert.deepEqual(contextOf(decision.headers), expectedContext)
+    assert.equal(decision.headers.get('traceparent'), expectedTrace)
+    assert.equal(decision.headers.get('registry-call-id'), '1'.repeat(32))
+  }
+})
+
+test('original caller context headers never propagate upstream even when an allow omits them from removals', async t => {
+  const pass = 'rsp1_abcdefgh_' + 'G'.repeat(43)
+  const { session } = await gateway(t, (incoming, response) => {
+    const headers = incoming.url === '/check/api/functions/submit'
+      ? admissionHeaders(pass, '2')
+      : incoming.url === '/check/'
+        ? { 'x-envoy-auth-headers-to-remove': 'cookie' }
+        : { authorization: 'Bearer legacy-allow-marker', 'x-envoy-auth-headers-to-remove': 'cookie' }
+    response.writeHead(200, headers).end()
+  })
+
+  const decisions = [
+    await session.check(request('/registry/permits/v1/records', { headers: callContextMarkers })),
+    await session.check(request('/', { headers: callContextMarkers })),
+    await session.check(request('/api/functions/submit', { headers: callContextMarkers })),
+    await session.passCheck(request('/products/permits/v1/records', { headers: { authorization: 'Bearer ' + pass, ...callContextMarkers } })),
+    await session.reviewCheck(request('/source/v1/registry?accessProfile=reviewer', { headers: { authorization: 'Bearer casework-marker', ...callContextMarkers } })),
+  ]
+  for (const decision of decisions) {
+    assert.equal(decision.kind, 'allow')
+    assert.deepEqual(contextOf(decision.headers), [null, null, null])
+  }
+})
+
+test('explicit removal wins only for conflicting call context additions while preserving unrelated allow headers', async t => {
+  const pass = 'rsp1_abcdefgh_' + 'H'.repeat(43)
+  const swapTrace = '00-' + '3'.repeat(32) + '-' + '5'.repeat(16) + '-01'
+  const replies = {
+    '/check/registry/both': {
+      authorization: 'Bearer module-conflict-marker',
+      'txn-token': 'conflicting-txn-marker',
+      'registry-acting-for': 'conflicting-party-marker',
+      'x-envoy-auth-headers-to-remove': 'Cookie, Txn-Token, Registry-Acting-For, Registry-Acting-For-Actor',
+    },
+    '/check/registry/partial': {
+      authorization: 'Bearer module-partial-marker',
+      'txn-token': 'kept-txn-marker',
+      'registry-acting-for': 'removed-party-marker',
+      'x-envoy-auth-headers-to-remove': 'cookie,registry-acting-for,registry-acting-for-actor',
+    },
+    '/check/api/functions/submit': admissionHeaders(pass, '3', {
+      'x-envoy-auth-headers-to-remove': 'authorization,traceparent,registry-call-pass,registry-call-id,registry-call-timeout,registry-call-caller',
+    }),
+    '/pass/products/permits/v1/records': {
+      authorization: 'Bearer swap-conflict-marker',
+      traceparent: swapTrace,
+      'txn-token': 'conflicting-swap-txn-marker',
+      'registry-acting-for': 'conflicting-swap-party-marker',
+      'x-envoy-auth-headers-to-remove': 'cookie,txn-token,registry-acting-for,traceparent',
+    },
+  }
+  const { session } = await gateway(t, (incoming, response) => response.writeHead(200, replies[incoming.url]).end())
+
+  const bothRemoved = await session.check(request('/registry/both'))
+  assert.equal(bothRemoved.kind, 'allow')
+  assert.equal(bothRemoved.headers.get('authorization'), 'Bearer module-conflict-marker')
+  assert.deepEqual(contextOf(bothRemoved.headers), [null, null, null])
+
+  const partialRemoved = await session.check(request('/registry/partial'))
+  assert.equal(partialRemoved.kind, 'allow')
+  assert.deepEqual(contextOf(partialRemoved.headers), ['kept-txn-marker', null, null])
+
+  const admitted = await session.check(request('/api/functions/submit'))
+  assert.equal(admitted.kind, 'allow')
+  assert.equal(admitted.headers.get('registry-call-pass'), pass)
+  assert.equal(admitted.headers.get('registry-call-id'), '3'.repeat(32))
+  assert.equal(admitted.headers.get('registry-call-timeout'), '1000')
+  assert.equal(admitted.headers.get('registry-call-caller'), 'eyJraW5kIjoicGVyc29uIn0')
+  assert.equal(admitted.headers.get('traceparent'), '00-' + '3'.repeat(32) + '-' + '3'.repeat(16) + '-01')
+
+  const swapConflict = await session.passCheck(request('/products/permits/v1/records', { headers: { authorization: 'Bearer ' + pass } }))
+  assert.equal(swapConflict.kind, 'allow')
+  assert.equal(swapConflict.headers.get('authorization'), 'Bearer swap-conflict-marker')
+  assert.equal(swapConflict.headers.get('traceparent'), swapTrace)
+  assert.deepEqual(contextOf(swapConflict.headers), [null, null, null])
+})
+
+test('no call context header reaches a function host, page route or review upstream', async t => {
+  const pass = 'rsp1_abcdefgh_' + 'J'.repeat(43)
+  const replies = {
+    '/check/api/functions/plain': admissionHeaders(pass, '4', callContextMarkers),
+    '/check/api/functions/with-auth': admissionHeaders(pass, '4', { authorization: 'Bearer unexpected-function-auth-marker', ...callContextMarkers }),
+    '/check/': { ...callContextMarkers, 'x-envoy-auth-headers-to-remove': 'cookie' },
+    '/review/source/v1/proposals/p-1/review-context?accessProfile=reviewer': {
+      authorization: 'Bearer review-source-marker', ...callContextMarkers, 'x-envoy-auth-headers-to-remove': 'cookie',
+    },
+  }
+  const { session } = await gateway(t, (incoming, response) => response.writeHead(200, replies[incoming.url]).end())
+
+  const fnPlain = await session.check(request('/api/functions/plain', { headers: callContextMarkers }))
+  const fnWithAuth = await session.check(request('/api/functions/with-auth', { headers: callContextMarkers }))
+  const pageAllow = await session.check(request('/', { headers: callContextMarkers }))
+  const reviewAllow = await session.reviewCheck(request('/source/v1/proposals/p-1/review-context?accessProfile=reviewer', {
+    headers: { authorization: 'Bearer casework-marker', ...callContextMarkers },
+  }))
+
+  for (const decision of [fnPlain, fnWithAuth, pageAllow, reviewAllow]) {
+    assert.equal(decision.kind, 'allow')
+    assert.deepEqual(contextOf(decision.headers), [null, null, null])
+  }
+  assert.equal(fnPlain.headers.get('registry-call-pass'), pass)
+  assert.equal(reviewAllow.headers.get('authorization'), 'Bearer review-source-marker')
+})

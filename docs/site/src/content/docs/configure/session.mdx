@@ -227,6 +227,64 @@ That route returns no token and does not renew one.
     crates/registry-session/src/signin.rs allowed_claims;
     crates/registry-platform-config/src/secrets.rs. */}
 
+### Configure call context signing
+
+Set `functions.serviceId` whenever you declare `functions`.
+If any function admits a `page`, `machine`, or `coordinator` caller, Session requires a key to sign the call context.
+With public callers only or no functions, you can omit the key unless people need to [act for a party](#act-for-a-party).
+
+Add this top-level block to the runtime file when you need signing.
+
+```yaml
+callContext:
+  signingKeyRef: secret:file/call-context-key
+```
+
+Store one private JSON Web Key (JWK) in `call-context-key` under the file provider root.
+Restrict the file to the Session account.
+Use `kty: EC`, `crv: P-256`, and an explicit `alg: ES256`.
+Give the key a nonblank `kid` of at most 1024 bytes without control characters.
+
+Reserve this key for call contexts.
+Keep separate keys for sign-in, product token exchange, service identities, and development product signing.
+The offline `check` rejects a shared reference or an environment secret for the context key.
+Startup also refuses the same key in different files by comparing public key thumbprints.
+
+{/* Evidence: crates/registry-session/src/config/functions.rs signing_key_required_when_a_function_admits_a_non_public_caller, service_id_required_with_a_functions_block;
+    crates/registry-session/src/config.rs call_context_signing_key_requires_a_file_secret_provider, call_context_signing_key_refuses_reused_signer_references;
+    crates/registry-session/src/issuer.rs dedicated_key;
+    crates/registry-session/src/runtime.rs load_call_context_signer, context_key_sharing_another_signer_key_refuses_to_start;
+    crates/registry-platform-oidc/src/call_context/verification.rs is_valid_kid, MAX_CALL_CONTEXT_KID_BYTES. */}
+
+Run this command offline to obtain the public key for verifiers.
+
+```bash
+registry-session --runtime-config /etc/registry-session/runtime.yaml call-context public-jwks
+```
+
+Session validates the runtime file and reads only the context key.
+It makes no network call and opens no listener or audit journal.
+This export cannot detect a copy of the key in another file.
+On exit 0, share only standard output, a JSON Web Key Set (JWKS) containing the single public key.
+Keep the private file with Session.
+
+Production is the default.
+For a development runtime, add `--posture development` before `call-context`.
+Posture warnings go to standard error.
+If Session refuses the export, standard output stays empty.
+Read the diagnostic on standard error and retry after correcting the cause.
+
+- Exit 1 covers an unreadable or invalid runtime file, a missing `callContext` block, or an unusable key.
+  Check the file permissions and key fields. Production refuses a world-readable key file.
+- Exit 2 covers a missing `--runtime-config` or conflicting posture declarations.
+  Make sure `--posture` and `REGISTRY_STACK_POSTURE` agree if you set both.
+
+{/* Evidence: crates/registry-session/src/main.rs main;
+    crates/registry-session/src/runtime.rs call_context_public_jwks;
+    crates/registry-session/tests/binary.rs call_context_public_jwks_prints_only_verified_public_set_without_unrelated_secrets_or_side_effects,
+    call_context_public_jwks_refuses_missing_or_invalid_config_with_empty_stdout,
+    call_context_public_jwks_refuses_unusable_key_with_empty_stdout_and_value_free_diagnostics. */}
+
 ## 2. Declare the identity application
 
 In your identity deployment file, declare the same `personAudience` and a session application for each sign-in kind.
@@ -481,7 +539,7 @@ The operational log reports when both listeners are listening.
 Visit `https://app.example.org/apply/` through the gateway and complete sign-in.
 A request without the page's required session redirects to `/session/sign-in`.
 A successful sign-in returns to the allowed local page.
-`GET /session/me` returns the sign-in kind and selected claims.
+`GET /session/me` returns the sign-in kind, selected claims, and `actingFor` (`null` until a party is chosen).
 
 {/* Evidence: crates/registry-session/src/main.rs run_serve;
     crates/registry-session/src/check.rs decide_route;
@@ -514,7 +572,8 @@ An unavailable check answers 503 `session.unavailable`, including the gateway's 
 If the gateway cannot reach the service on a `/session/` route, its generated local reply answers the same marked 503 problem.
 The generated mappers leave a host route's 503 untouched.
 A page must recognise a session problem by both `registry-session-answer: 1` and its `type` URI.
-The URI starts with `https://id.registrystack.org/problems/registry-platform/session/` and ends with the problem suffix.
+Every `session.*` problem URI starts with `https://id.registrystack.org/problems/registry-platform/session/` and ends with the problem suffix.
+`acting-for.unsupported` (`403`) is the one Session problem outside the `session.` prefix, using `https://id.registrystack.org/problems/registry-platform/acting-for/unsupported` with the same marker.
 A product answer with the same status is still a product answer.
 
 {/* Evidence: crates/registry-session/src/check.rs Decision;
@@ -530,6 +589,7 @@ Treat it as a forged or misrouted request, rather than an expired session to res
     crates/registry-session/README.md. */}
 
 An invalid return path answers 400 `session.return-refused`.
+An invalid party choice answers 400 `session.acting-for-invalid`.
 Rate limiting answers 429 `session.rate-limited`.
 A full store answers 503 `session.busy` with `Retry-After: 1`.
 The public listener also has `session.not-found` (404), `session.method-not-allowed` (405) and `session.internal` (500).
@@ -555,6 +615,86 @@ A sign-out sent with `fetch` cannot perform the required top-level navigation.
 
 {/* Evidence: crates/registry-session/src/public.rs sign_out, end_session_location;
     crates/registry-session/README.md. */}
+
+## Act for a party
+
+To let a signed-in person act for a party on their live session, [configure call context signing](#configure-call-context-signing).
+Without that key, `PUT /session/acting-for` answers `403 acting-for.unsupported`, `DELETE /session/acting-for` answers `204`, and `GET /session/me` reports `actingFor: null`.
+
+From the signed-in page, send `Registry-Client: page` on every request, including `GET` and `DELETE`.
+
+1. Before choosing a party, read the list through your configured BReg module.
+   For the example prefix, use `GET /api/registry/v1/acting-for/parties`.
+   On `200`, read the JSON response as `list`.
+   Stop if the list is empty or its top-level `register` is missing or empty.
+   Let the person select an item (`selected`) from `list.parties`.
+2. Send `PUT /session/acting-for` with `Content-Type: application/json`.
+   In the JSON object, set `register` to `list.register` and `party` to `selected.party`.
+   The list supplies the register's audience so the page needs no environment-specific value.
+   Stop unless the response is `204`.
+   A refused choice can leave an earlier one in place.
+3. Read `GET /session/me` immediately.
+   Proceed only on `200` with `actingFor.register` and `actingFor.party` matching the submitted pair exactly.
+   If either differs or `actingFor` is `null`, ask the person to choose again.
+
+To switch, repeat steps 2 and 3 with another item from the same list.
+BReg refuses the list request while a party is chosen.
+To return to the person's own name, send `DELETE /session/acting-for` and wait for `204`.
+Then `GET /session/me` reports `actingFor: null` and you can fetch a fresh list.
+
+{/* Evidence: crates/registry-session/src/config.rs CallContextConfig;
+    crates/registry-session/src/public.rs me, set_acting_for, clear_acting_for, reaches_breg_register;
+    crates/registry-breg/src/api/acting_for.rs list_parties;
+    clients/typescript/preview/gateway.mjs readablePageRequest;
+    products/platform/scripts/service-preview-guardian.mjs checkGuardianReads;
+    crates/registry-session/tests/public.rs choosing_a_party_without_a_context_key_is_unsupported,
+    a_person_can_choose_switch_and_clear_a_party_without_re_signing_in,
+    invalid_acting_for_choice_returns_bad_request_and_preserves_prior_choice. */}
+
+`PUT /session/acting-for` evaluates these checks in order and stops at the first failure:
+
+- Failing the same-origin entry rule (matching sign-out: `Origin` equal to `publicOrigin`, or `Registry-Client: page` when `Origin` is absent, and `Sec-Fetch-Site: same-origin` when present) returns `403 session.refused`.
+- A missing or ended session returns `401 session.expired`.
+- An unconfigured `callContext.signingKeyRef` returns `403 acting-for.unsupported`.
+- A malformed, oversized (over 4 KiB), non-object, unknown-field, or duplicate-key JSON body, a non-canonical-lowercase UUID `party`, or a `register` that does not exactly match a configured `product: breg` module's resolved audience (including a BReg module with `signIns: []`, while a Session with no `breg` module refuses every `PUT`) returns `400 session.acting-for-invalid`.
+- An unavailable audit journal refuses a new party choice with `503 session.unavailable` because Session writes `acting-for-set` before storing the choice.
+- Other HTTP methods on `/session/acting-for` return `405 session.method-not-allowed`.
+
+A failed choice leaves the earlier choice as it was.
+A clear (`DELETE /session/acting-for`) and a sign-out always work without the audit journal, while still requiring their normal checks (the same-origin entry rule for both, and a live session for `DELETE`).
+Repeating `PUT /session/acting-for` with the pair already stored, or sending `DELETE /session/acting-for` when no party is stored, is a `204` no-op that writes nothing to the journal and succeeds even during a journal outage.
+Session makes no mandate decision and looks nothing up at the register.
+Each product enforces mandate and access rules on calls.
+
+While a party is chosen, Session decides by each destination module's declared `product` alone:
+
+- Direct page calls and `asCaller` function swaps carry the party (a signed `Txn-Token` and `Registry-Acting-For`) only to modules declaring `product: breg` or `product: documents`.
+- `asService` function swaps carry `tctx.actingFor` in `Txn-Token` only to `product: coordinator`, without `Registry-Acting-For`, and omit the party on other products.
+- Direct page calls or `asCaller` swaps to any other module, including `coordinator` or a module that omits `product`, and Casework review reads fail with `403 acting-for.unsupported` before forwarding.
+  Do not clear the party around a call to an unsupported module: the choice is session-wide, so a concurrent call to a register would go out in the person's own name.
+- Leave `Registry-Acting-For`, `Registry-Acting-For-Actor`, and `Txn-Token` to Session.
+  If a page or function host supplies any of them, Session answers `403 session.refused`.
+
+The chosen party stays on the session until replaced, cleared, or the session ends.
+Direct-call `Txn-Token` contexts expire 60 seconds after issue, while a function pass snapshots the choice at admission and keeps it until the pass ends (at most `timeoutSeconds`, up to 60 seconds, or session end), independent of any later `PUT` or `DELETE` on the session.
+See [Acting for a party and the choice journal](../../security/session/#acting-for-a-party-and-the-choice-journal) for the audit journal contract and security boundaries.
+
+{/* Evidence: crates/registry-session/src/public.rs parse_acting_for, apply_acting_for_set,
+    apply_acting_for_clear, run_under_choice_lock, MAXIMUM_ACTING_FOR_BODY_BYTES,
+    acting_for_put_preserves_check_precedence_before_body_errors,
+    acting_for_put_rejects_non_object_extra_field_duplicate_and_oversized_bodies;
+    crates/registry-session/src/wire.rs ProblemKind, CALL_CONTEXT_HEADERS;
+    crates/registry-session/src/check.rs direct_module_call, sign_direct_party_allow,
+    supports_direct_acting_for, has_forbidden_call_context_header, function_call,
+    page_sent_party_header_is_refused_not_forwarded;
+    crates/registry-session/src/check/pass_door.rs SwapParty, record_swap,
+    function_host_sent_party_header_or_txn_token_is_refused;
+    crates/registry-session/src/check/review_door.rs decide_review;
+    crates/registry-session/tests/public.rs acting_for_register_must_be_a_configured_breg_audience,
+    acting_for_set_is_journaled_before_it_is_stored,
+    acting_for_clear_is_honoured_when_the_journal_fails,
+    acting_for_noops_write_nothing,
+    invalid_acting_for_choice_returns_bad_request_and_preserves_prior_choice. */}
 
 ## Configure a separate sign-in provider
 
@@ -605,11 +745,9 @@ Each entry pairs one external sign-in kind's `productTokens.clientId` and `ident
 In `products`, list product names for single instances and
 [names from `audiences`](../../operate/advanced/generate-identity-configuration/#several-instances-of-one-product)
 for products with several instances.
-Use `roles: []` for a scope-free sign-in kind.
-When you run the [identity generator](../../operate/advanced/generate-identity-configuration/) with `--session-runtime-config FILE`, it checks exact agreement on pairing, provider, audiences, human claim-free roles, and per-audience scopes in one run, records `sessionExchangeClients` in `identity-receipt.json`, and prints a plain-language summary line for each entry.
-With the pinned ThunderID 1.0.3 issuer, the generator refuses any grant that resolves to non-empty scopes (`identity.session.exchange-grant-unenforced`), so keep `roles: []` and every requested scope list empty until a proven issuer enforces exchange grants.
-While that 1.0.3 hold is active, generated receipts keep `roles: []` for external sign-in kinds, so scoped page roles take effect once the issuer enforces exchange grants.
+When you run the [identity generator](../../operate/advanced/generate-identity-configuration/) with `--session-runtime-config FILE`, it checks exact agreement on pairing, provider, audiences, human claim-free roles, and per-audience scopes in one run and records `sessionExchangeClients` in `identity-receipt.json`.
 Register each product audience as a ThunderID resource server.
+See [Scope hold and product paths](#scope-hold-and-product-paths) for owner review, the ThunderID 1.0.3 hold, and per-product paths.
 
 {/* Evidence: crates/registry-session/src/config.rs product_token_scope_findings, audience_set;
     crates/registry-session/src/issuer.rs exchange_identity, exchange_token_accepted;
@@ -628,13 +766,76 @@ Keep this profile out of hosted role grants.
 When using several identity providers, limit each client-bound profile to its provider's own set of Records.
 The ownership predicate compares `sub` with the stored owner. If two providers issue the same `sub`, it can match the same Record wherever both profiles can reach it.
 
-Casework, Document Store, and Evidence OpenID4VP verifier (`evidence-oid4vp`) tokens require scopes. Keep those modules outside this scope-free 1.0.3 sign-in kind, and keep a shared service actor for verifier sessions under external kinds until external exchange grants enforce scopes.
-
 Set the exchange client's product token lifetime to at most 3600 seconds.
 The session ends at the earliest idle, absolute or product token deadline. The person signs in again when it ends.
 Who-am-I exposes only the configured claims present in the provider's ID token.
 The sign-out form ends the session and sends the browser directly to `/session/signed-out` for this kind.
 Keep the provider registration stable, since changing the client registration can change people's subject identifiers and affect access to existing Records.
+
+### Scope hold and product paths
+
+The registry owner approves each `sessionExchangeClients` grant in `identity-deployment.yaml`.
+That grant applies to every person who signs in through the named external identity provider and exchange client.
+No claim from the external provider selects or widens a grant.
+
+On the pinned ThunderID 1.0.3 issuer, the scope hold stays in force.
+The generator emits no role permissions and no client binding on the exchange connection.
+It refuses any grant that resolves to non-empty scopes with `identity.session.exchange-grant-unenforced`.
+External sign-in kinds stay scope-free until a proven issuer enforces exchange grants.
+With `roles: []` and only unscoped products, the generator's plain-language summary line names the sign-in kind and the products reachable without scopes, and does not list roles.
+The registry owner must check those listed products against the expected list and review `roles` in `identity-deployment.yaml` (and `identity-receipt.json`).
+Session refuses the whole sign-in if any exchange fails or returns any scope Session did not request for that audience.
+With empty scope requests, any returned scope refuses the sign-in.
+
+When the generator reports `identity.session.exchange-grant-unenforced`, take these steps:
+
+1. Set `roles: []` on the `sessionExchangeClients` entry in `identity-deployment.yaml`.
+2. Set every requested scope list under `signIns.<kind>.productTokens.scopes` to `[]` in the Session runtime file.
+3. Keep scope-requiring product modules out of the external sign-in kind's browser audiences, then rerun the generator.
+
+What works under the hold depends on the product:
+
+- Base Registry Engine (BReg): no function workaround is needed for a person's own Records.
+  An externally signed-in person reaches BReg directly without scopes through the client-bound people profile (`requiredScopes: unrestricted`, `requesterClients`, and a `sub` row boundary).
+  BReg enforces per-person row boundaries on the person's exchanged token.
+- Registry Coordinator: calling through a page function with an `asService` role is the normal path under every sign-in kind, both native and external.
+  Coordinator admits only a client's own service identity to start a run, never a person's token or a delegated `act` token.
+  Session charges `functions.serviceCallsPerPerson` once when a signed-in page call first uses a service role (on its first `asService` swap), not on page calls that make no service swap.
+- Registry Casework: every Casework access profile requires at least one scope, so an externally signed-in person cannot reach Casework directly under the hold.
+  When a page calls a function with an `asService` role, Casework sees only the function's service identity and does not enforce per-person ownership for the caller.
+  That service role can reach every person's records permitted by its Casework access profile.
+  The function's own code is the only check separating one person from another.
+  The registry owner cannot read that rule in a signed configuration file.
+- Registry Document Store: every Document Store access profile requires at least one scope, so an externally signed-in person cannot reach the Document Store directly under the hold.
+  Calling the Document Store through an `asService` function has the same boundary as Casework: the Document Store sees only the service identity, permits every document covered by that profile, and enforces no per-person ownership for the caller.
+  Per-person separation rests only in function code outside any signed configuration file.
+  Document Store party (acting-for) support is unavailable under external scope-free sign-in kinds.
+- Evidence OpenID4VP verifier (`evidence-oid4vp`): applicant tokens require `applicantTokens.requiredScope`, so an externally signed-in person cannot open a verifier session with a personal token under the hold.
+  The `service.yaml` compiler omits `evidence-oid4vp` from its nine callable product kinds.
+  Session refuses `evidence-oid4vp` in non-public `asCaller` or `asService.products` (`platform.session-runtime.function-product-not-callable`), refuses it in public `asService.products` (`platform.session-runtime.function-public-product`), and refuses `asCaller` on public functions (`platform.session-runtime.function-public-caller`).
+  Under external scope-free sign-in kinds, a standalone portal client outside Session functions uses a shared service actor (`actorKind: service` with a non-empty `sub`) to open verifier sessions.
+  The verifier sees only that shared service actor and binds no resident at the session level.
+  The calling application's own code is the only check separating one person's verification session from another's.
+
+Caller identity and service identity stay separate.
+A service role is never equivalent to a personal scope.
+When a page function uses an `asService` role to reach Casework or the Document Store, or a standalone portal client uses a shared service actor for `evidence-oid4vp`, those products authorise only the service identity and do not enforce per-person ownership for the caller.
+For signed-in page calls to functions, Session records the caller in its own function audit journal and charges `functions.serviceCallsPerPerson` once on first service-role use.
+Before approving an `asService` path to Casework or the Document Store, or a shared service actor for `evidence-oid4vp`, the registry owner must review the declared service access profiles.
+In each case, the owner accepts the retained limit that per-person separation lives in reviewed code rather than in a signed product policy.
+
+{/* Evidence: crates/registry-thunderid-tooling/src/identity_generate/session_exchange.rs PINNED_ISSUER_ENFORCES_EXCHANGE_GRANTS, apply, format_exchange_report_line;
+    crates/registry-session/src/issuer.rs exchange_identity, exchange_scopes_within_request, exchange_scope_claim_accepted;
+    crates/registry-session/src/config.rs ModuleProduct::callable_product_kind;
+    crates/registry-session/src/config/functions.rs session_refuses_function_reaching_evidence_oid4vp_module, service_compiler_and_session_agree_on_callable_products;
+    crates/registry-session/src/check/pass_door.rs swap_service, record_swap;
+    crates/registry-session/src/pass/service_rate.rs charge_service_call;
+    crates/registry-platform-config/src/service_compiler.rs ProductKind;
+    crates/registry-breg/src/api/mod.rs authorize_profile_claims, verified_row_boundaries_from_sources;
+    crates/registry-coordinator/src/access.rs authenticate;
+    crates/registry-casework-core/src/config.rs required_scopes;
+    crates/registry-documents-core/src/project.rs AccessProfile;
+    crates/registry-evidence-oid4vp/src/config.rs TokenIssuerConfig. */}
 
 ### Run the external sign-in locally
 
@@ -692,21 +893,36 @@ runtime file. In a `PlatformIdentityDeployment`, list `oid4vp-applicant` in
 `sessionApps[].products` (generated from `--oid4vp-applicant-runtime-config` via
 `evidence-oid4vp generate identity-facts --role applicant`), which
 `registry-session check --identity-receipt` matches against `product: evidence-oid4vp`.
-List `{product: <alias>, module: <id>}` under a service function's `asCaller` so
-the function swaps its call pass for the signed-in resident's own verifier-audience
-token (keeping `asService` for its Evidence call). For native sign-in kinds, the
-`person.subject` and `person.issuer` in `registry-call-caller` match the swapped
-verifier token's `sub` and `iss`, so the function can pass the resident's principal
-to Evidence without holding the token. External sign-in kinds keep a shared service
-actor until external product-token exchange grants enforce scopes.
+
+An `evidence-oid4vp` module is a page-only module route for admitted native
+sign-in kinds (unadmitted kinds omit its audience at sign-in). Do not list an
+`evidence-oid4vp` module under any function's `asCaller` or
+`asService.products`. The `service.yaml` compiler admits only the nine callable
+product kinds and refuses `evidence-oid4vp` in `service.yaml`.
+`registry-session check` mirrors those nine callable product kinds: it refuses
+`evidence-oid4vp` in non-public `asCaller` or `asService.products`
+(`platform.session-runtime.function-product-not-callable`), refuses it in public
+`asService.products` (`platform.session-runtime.function-public-product`), and
+refuses `asCaller` on public functions
+(`platform.session-runtime.function-public-caller`).
+Standalone portals outside Session open verifier sessions directly with a
+non-delegated per-person token whose `sub` is the resident. Under external
+scope-free sign-in kinds, keep a shared service actor in a standalone portal
+client outside Session functions as described in
+[Scope hold and product paths](#scope-hold-and-product-paths).
 
 {/* Evidence: crates/registry-session/src/config.rs ModuleProduct::EvidenceOid4vp,
+    ModuleProduct::callable_product_kind,
     receipt_product_name,
     evidence_oid4vp_product_serializes_with_hyphen_and_requires_dedicated_audience;
+    crates/registry-session/src/config/functions.rs
+    session_refuses_function_reaching_evidence_oid4vp_module,
+    service_compiler_and_session_agree_on_callable_products;
     crates/registry-session/src/offline.rs receipt_findings,
     evidence_oid4vp_module_matches_oid4vp_applicant_in_receipt;
     crates/registry-session/tests/functions.rs
-    evidence_oid4vp_as_caller_swap_delivers_resident_token_matching_caller_header_and_refuses_unadmitted_kind;
+    evidence_oid4vp_function_target_is_refused_before_starting_a_session;
+    crates/registry-platform-config/src/service_compiler.rs ProductKind;
     crates/registry-rstack/src/identity.rs;
     crates/registry-evidence-oid4vp/src/main.rs. */}
 

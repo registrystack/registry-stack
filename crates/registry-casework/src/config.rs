@@ -14,13 +14,13 @@ use registry_platform_audit::{
 pub(crate) use registry_platform_config::describe_secret_failure;
 use registry_platform_config::package::is_envelope_file;
 use registry_platform_config::{
-    sha256_uri, CallerIssuers, ConfigBlockError, ConfigBlockErrorKind, DatabaseTransportError,
-    DeclaredPosture, DestinationTransport, DevelopmentOnlyRefused, DevelopmentWitness,
-    FoundExplicitSetting, FoundSetting, LoadedRuntimeConfig, MetricsBindError, PackageConfig,
-    PackageDigestMismatch, PackageError, PackageErrorKind, PackageLimits, PostureReport,
-    RemovedKey, RuntimeConfigLoader, RuntimeEnvelope, RuntimeFileCheck, SecretReference,
-    SecretResolver, SettingOrigin, UrlHookDestinationConfig, VerifiedPackage, DEFAULT_STAND_IN,
-    MAX_HOOK_ATTEMPT_TIMEOUT_MILLISECONDS, MIN_HOOK_ATTEMPT_TIMEOUT_MILLISECONDS,
+    sha256_uri, CallContextVerifierConfig, CallerIssuers, ConfigBlockError, ConfigBlockErrorKind,
+    DatabaseTransportError, DeclaredPosture, DestinationTransport, DevelopmentOnlyRefused,
+    DevelopmentWitness, FoundExplicitSetting, FoundSetting, LoadedRuntimeConfig, MetricsBindError,
+    PackageConfig, PackageDigestMismatch, PackageError, PackageErrorKind, PackageLimits,
+    PostureReport, RemovedKey, RuntimeConfigLoader, RuntimeEnvelope, RuntimeFileCheck,
+    SecretReference, SecretResolver, SettingOrigin, UrlHookDestinationConfig, VerifiedPackage,
+    DEFAULT_STAND_IN, MAX_HOOK_ATTEMPT_TIMEOUT_MILLISECONDS, MIN_HOOK_ATTEMPT_TIMEOUT_MILLISECONDS,
 };
 pub use registry_platform_config::{
     AuditKeyConfig, DatabaseConfig, EnvironmentSecretProviderConfig, FileSecretProviderConfig,
@@ -36,6 +36,7 @@ use registry_platform_httputil::destination::{
 use registry_platform_httputil::select::{
     select_destination, DestinationSelectionError, TransportClass,
 };
+use registry_platform_oidc::call_context::{CallContextVerifier, CallContextVerifierConfigError};
 use registry_platform_oidc::{
     fetch_discovery_for_issuer, parse_static_jwks, AccessTokenAlgorithm, ClaimNames, DeclaredKinds,
     IssuerNetworkPolicy, JwksFetcher, JwksFetcherConfig, OidcDiscoveryConfig, OidcError,
@@ -59,6 +60,7 @@ pub const RETIRED_RUNTIME_CONFIG_API_VERSION: &str =
     "registry.registrystack.org/casework-runtime/v1alpha1";
 pub const RUNTIME_CONFIG_KIND: &str = "CaseworkRuntimeConfig";
 pub const POLICY_FILE: &str = "casework.yaml";
+const CALL_CONTEXT_DOCUMENT_REF: &str = "authentication.callContext.jwksSource.documentRef";
 
 /// The envelope every Casework runtime configuration carries.
 pub const CASEWORK_RUNTIME_ENVELOPE: RuntimeEnvelope = RuntimeEnvelope {
@@ -501,6 +503,9 @@ fn validate_metrics_listener(
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AuthenticationConfig {
     pub oidc: OidcConfig,
+    /// Session's signed call context verifier. Omit to ignore Txn-Token.
+    #[serde(default)]
+    call_context: Option<CallContextVerifierConfig>,
 }
 
 /// The access tokens this runtime accepts: the issuers it trusts, each with
@@ -1038,6 +1043,12 @@ impl RuntimeConfig {
             "audit.hashKeyRef".to_owned(),
             self.audit.key.hash_key_ref.as_str(),
         ));
+        if let Some(context) = &self.authentication.call_context {
+            references.push((
+                CALL_CONTEXT_DOCUMENT_REF.to_owned(),
+                context.document_ref().as_str(),
+            ));
+        }
         for (id, entry) in self.authentication.oidc.issuers.iter() {
             if let Some(document_ref) = entry.core.provider.jwks_source.document_ref() {
                 references.push((
@@ -1129,7 +1140,12 @@ impl RuntimeConfig {
                 ));
         let mut diagnostics = Vec::new();
         for (field, pointer, reference) in references {
-            if let Err(error) = resolver.resolve(reference) {
+            let resolved = if field == CALL_CONTEXT_DOCUMENT_REF {
+                resolver.resolve_public_document(reference)
+            } else {
+                resolver.resolve(reference)
+            };
+            if let Err(error) = resolved {
                 diagnostics.push(Diagnostic::error(
                     "casework.runtime.secret-unavailable",
                     pointer,
@@ -1766,6 +1782,31 @@ impl RuntimeConfig {
         {
             findings.push(RuntimeConfigError::UnconfiguredReviewCompletionDestination);
         }
+    }
+
+    pub(crate) fn call_context_verifier(
+        &self,
+        secrets: &SecretResolver,
+    ) -> Result<Option<CallContextVerifier>, Report> {
+        self.authentication
+            .call_context
+            .as_ref()
+            .map(|context| CallContextVerifier::from_config(context, secrets))
+            .transpose()
+            .map_err(|error| {
+                let message = match error {
+                    CallContextVerifierConfigError::DocumentUnavailable => {
+                        "Casework could not read the call context public JWKS"
+                    }
+                    _ => "the call context document must be a public ES256 JWKS",
+                };
+                Report::new(vec![Diagnostic::error(
+                    "casework.runtime.unreadable-jwks-secret",
+                    pointer_to(&CALL_CONTEXT_DOCUMENT_REF.split('.').collect::<Vec<_>>()),
+                    message,
+                    "Mount Session's public JWKS under secretProviders.file.root and make it readable by Casework.",
+                )])
+            })
     }
 
     /// One verifier per issuer entry, each with the key source, rules and
@@ -2552,7 +2593,9 @@ fn stand_in_for(pointer: &str) -> &'static str {
         ["package", "expectedDigest"] => {
             "sha256:0000000000000000000000000000000000000000000000000000000000000000"
         }
-        ["authentication", "oidc", "issuers", _, "issuer"]
+        ["authentication", "callContext", "jwksSource", "type"] => "static",
+        ["authentication", "callContext", "trustDomain"]
+        | ["authentication", "oidc", "issuers", _, "issuer"]
         | ["authentication", "oidc", "issuers", _, "jwksSource", "uri"]
         | ["taskAuthority", "issuer" | "exchangeAudience"]
         | ["taskAuthority", "statusClients", _]
@@ -3555,11 +3598,199 @@ mod tests {
         );
     }
 
+    fn call_context_value() -> serde_json::Value {
+        json!({
+            "trustDomain": "https://session.example.test",
+            "jwksSource": {"type": "static", "documentRef": "secret:file/context-jwks"}
+        })
+    }
+
+    fn mount_call_context_document(secrets: &Path) {
+        use registry_platform_testing::{access_token_test_key, jwks_from_private_jwk};
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let file = secrets.join("context-jwks");
+        let document = jwks_from_private_jwk(&access_token_test_key(Algorithm::ES256));
+        std::fs::write(&file, document.to_string()).unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o444)).unwrap();
+    }
+
+    #[test]
+    fn call_context_is_optional_and_needs_no_mounted_document_offline() {
+        let root = tempfile::tempdir().unwrap();
+        let mut value = operator_value(root.path(), root.path());
+        value["authentication"]["oidc"]["issuers"]["main"]["allowedClients"] =
+            json!(["test-client"]);
+        let check_offline = |value: &serde_json::Value| {
+            let path = write_operator(value, root.path());
+            let check = check_runtime(&path, None, false, TEST_POSTURE);
+            assert!(check.diagnostics.is_empty(), "{:?}", check.diagnostics);
+        };
+        check_offline(&value);
+        value["authentication"]["callContext"] = call_context_value();
+        check_offline(&value);
+    }
+
+    #[tokio::test]
+    async fn serving_refuses_an_unreadable_or_invalid_call_context_document_before_opening_audit() {
+        let root = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
+        let package = root.path().join("package");
+        write_package(
+            &package,
+            &BTreeMap::from([(POLICY_FILE.to_owned(), STANDALONE.as_bytes().to_vec())]),
+            None,
+            &package_limits(),
+            PACKAGE_COMMAND,
+        )
+        .unwrap();
+        let secrets = root.path().join("secrets");
+        std::fs::create_dir(&secrets).unwrap();
+        let mut value = operator_value(&package, root.path());
+        value["authentication"]["oidc"]["issuers"]["main"]["allowedClients"] =
+            json!(["test-client"]);
+        // The missing audit key stops startup before any database connection.
+        let path = write_operator(&value, root.path());
+        assert!(matches!(
+            crate::serve_from_path(&path, TEST_POSTURE).await,
+            Err(crate::RuntimeError::AuditSecret(_))
+        ));
+        value["authentication"]["callContext"] = call_context_value();
+        let path = write_operator(&value, root.path());
+        for (document, reason) in [
+            (None, "read"),
+            (
+                Some(json!({"keys": [public_rsa_key("canary-id")]})),
+                "ES256",
+            ),
+        ] {
+            if let Some(document) = document {
+                std::fs::write(secrets.join("context-jwks"), document.to_string()).unwrap();
+            }
+            let error = crate::serve_from_path(&path, TEST_POSTURE)
+                .await
+                .unwrap_err();
+            let report = error.configuration_report().expect("call context refusal");
+            let [diagnostic] = report.diagnostics() else {
+                panic!("expected one call context refusal");
+            };
+            assert_eq!(diagnostic.code, "casework.runtime.unreadable-jwks-secret");
+            assert_eq!(
+                diagnostic.path,
+                "/authentication/callContext/jwksSource/documentRef"
+            );
+            assert!(diagnostic.message.contains(reason));
+            assert!(diagnostic.suggested_action.contains("Session"));
+            assert!(diagnostic.suggested_action.contains("public JWKS"));
+            let rendered = report.render_human();
+            assert!(!rendered.contains("canary-id"));
+            assert!(!rendered.contains("context-jwks"));
+        }
+        mount_call_context_document(&secrets);
+        assert!(matches!(
+            crate::serve_from_path(&path, TEST_POSTURE).await,
+            Err(crate::RuntimeError::AuditSecret(_))
+        ));
+    }
+
+    #[test]
+    fn call_context_preflight_accepts_a_read_only_public_document() {
+        let root = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
+        let mut value = operator_value(root.path(), root.path());
+        value["authentication"]["callContext"] = call_context_value();
+        let config = read_operator(&value, root.path());
+        let secrets = root.path().join("secrets");
+        std::fs::create_dir(&secrets).unwrap();
+        mount_call_context_document(&secrets);
+        let resolver = crate::secret_resolver(&config, None).unwrap();
+        let report = config.check_runtime_secrets(&resolver).unwrap_err();
+        let paths: Vec<_> = report
+            .diagnostics()
+            .iter()
+            .map(|d| d.path.as_str())
+            .collect();
+        assert_eq!(paths, ["/database/runtimeUrlRef", "/audit/hashKeyRef"]);
+        let verifier = config.call_context_verifier(&resolver).unwrap().unwrap();
+        assert_eq!(verifier.trust_domain(), "https://session.example.test");
+        assert_eq!(verifier.key_set().len(), 1);
+    }
+
+    #[test]
+    fn call_context_refuses_invalid_values_at_the_authored_member() {
+        let root = tempfile::tempdir().unwrap();
+        let mut value = operator_value(root.path(), root.path());
+        for (member, invalid, code) in [
+            ("", json!(null), "config.null-value"),
+            (
+                "/trustDomain",
+                json!("https://session.example.test/path"),
+                "config.invalid-value",
+            ),
+            (
+                "/jwksSource/type",
+                json!("discovery"),
+                "config.unknown-variant",
+            ),
+            (
+                "/jwksSource/documentRef",
+                json!("secret:env/CONTEXT_JWKS"),
+                "config.invalid-value",
+            ),
+        ] {
+            let mut context = call_context_value();
+            *context.pointer_mut(member).unwrap() = invalid;
+            value["authentication"]["callContext"] = context;
+            let path = write_operator(&value, root.path());
+            let error = RuntimeConfig::load_file(&path, TEST_POSTURE).unwrap_err();
+            assert_eq!(
+                error.pointer(),
+                format!("/authentication/callContext{member}")
+            );
+            assert_eq!(error.code(), code, "{error}");
+        }
+    }
+
+    #[test]
+    fn call_context_defers_origin_and_source_type_but_checks_the_file_provider() {
+        let root = tempfile::tempdir().unwrap();
+        let mut value = operator_value(root.path(), root.path());
+        value["authentication"]["oidc"]["issuers"]["main"]["allowedClients"] =
+            json!(["test-client"]);
+        value["authentication"]["callContext"] = json!({
+            "trustDomain": "${SESSION_ORIGIN}",
+            "jwksSource": {"type": "${SOURCE_TYPE}", "documentRef": "secret:file/context-jwks"}
+        });
+        let path = write_operator(&value, root.path());
+        let check = check_runtime(&path, None, false, TEST_POSTURE);
+        assert!(check.diagnostics.is_empty(), "{:?}", check.diagnostics);
+
+        value["secretProviders"] = json!({"environment": {}});
+        value["database"]["runtimeUrlRef"] = json!("secret:env/RUNTIME_URL");
+        value["database"]["migrationUrlRef"] = json!("secret:env/MIGRATION_URL");
+        value["audit"]["hashKeyRef"] = json!("secret:env/AUDIT_KEY");
+        let path = write_operator(&value, root.path());
+        let check = check_runtime(&path, None, false, TEST_POSTURE);
+        let [diagnostic] = check.diagnostics.as_slice() else {
+            panic!(
+                "expected only the missing file provider, got {:?}",
+                check.diagnostics
+            );
+        };
+        assert_eq!(diagnostic.code, "casework.runtime.secret-provider-disabled");
+        assert_eq!(
+            diagnostic.path,
+            "/authentication/callContext/jwksSource/documentRef"
+        );
+        let action = &diagnostic.suggested_action;
+        assert!(action.contains("secretProviders.file.root"), "{action}");
+        assert!(action.contains("mounted public JWKS"), "{action}");
+    }
+
     #[test]
     fn serving_secret_preflight_covers_configured_optional_consumers_with_structural_paths() {
         let root = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
         let mut value = operator_value(root.path(), root.path());
         value["database"]["caBundleRef"] = json!("secret:file/db-ca");
+        value["authentication"]["callContext"] = call_context_value();
         value["authentication"]["oidc"]["issuers"]["main"]["jwksSource"] =
             json!({"type":"static", "documentRef":"secret:file/jwks"});
         value["authentication"]["oidc"]["issuers"]["main"]["allowedClients"] =
@@ -3603,6 +3834,7 @@ mod tests {
                 "/database/runtimeUrlRef",
                 "/database/caBundleRef",
                 "/audit/hashKeyRef",
+                "/authentication/callContext/jwksSource/documentRef",
                 "/authentication/oidc/issuers/main/jwksSource/documentRef",
                 "/taskAuthority/signingKeyRef",
                 "/contextProviders/facility/clientIdRef",
@@ -6013,7 +6245,11 @@ fn block_finding(error: &ConfigBlockError) -> (&'static str, &'static str) {
         ),
         ConfigBlockErrorKind::SecretProviderDisabled => (
             "casework.runtime.secret-provider-disabled",
-            "Enable the provider the reference names under secretProviders, or reference an enabled one.",
+            if error.field() == CALL_CONTEXT_DOCUMENT_REF {
+                "Set secretProviders.file.root to the absolute path of the directory containing Session's mounted public JWKS."
+            } else {
+                "Enable the provider the reference names under secretProviders, or reference an enabled one."
+            },
         ),
         ConfigBlockErrorKind::Empty => (
             "casework.runtime.empty-value",

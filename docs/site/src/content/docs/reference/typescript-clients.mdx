@@ -149,7 +149,11 @@ The command reports a missing compiler, a project that fails to compile, and an
 output inside the installed package. You can generate a single register with one
 `--register` flag and still use `registry.facility` in your application.
 
+The generated TypeScript client does not send a stated actor. A service that states an actor for a
+party uses the Rust client or sets the headers over HTTP.
+
 {/* Evidence: clients/typescript/README.md;
+    clients/typescript/generate.ts;
     clients/typescript/generate-project.ts; clients/typescript/generate-service.ts;
     clients/typescript/generate-all.ts; clients/typescript/tests/generator.test.ts;
     clients/typescript/tests/service.test.ts. */}

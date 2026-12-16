@@ -288,6 +288,30 @@ A signed source's verified `validUntil` remains an independent data-validity bou
     crates/registry-platform-audit/src/writer.rs, AuditEntry;
     products/evidence/OPERATOR-CONTRACT.md, "Audit and operational data". */}
 
+### Match a response to an access attempt
+
+Before upgrading Evidence, update readers that reject unknown fields.
+Both `/v3` schemas allow two optional fields on `access-attempt` records only.
+Retained `/v2` entries, authorisation refusals, and terminal records omit both.
+
+- Match `traceId` to the 32 hexadecimal digits of the trace ID in the response's `traceparent` header.
+  Evidence continues a valid incoming trace and generates one if the header is missing or invalid.
+- When Evidence verifies a Session call, `callContext` records `callerKind`, `via`, and `callId` with details specific to that call.
+  Principal and client pseudonyms use the same versioned prefix as requester handles.
+  Without verified context, Evidence omits the object.
+
+Several operations can share a trace.
+Use the entry's `correlation`, which equals the record's `operation`, to find the matching terminal entry.
+`POST /v1/evidence` records one access attempt even for a holder-bound issuance batch.
+`POST /v1/evidence/batch` records one per item that reaches source access.
+Each attempt identifies the item in `itemIndices` and repeats the same `traceId` and, when present, `callContext`.
+
+{/* Evidence: crates/registry-evidence/src/audit.rs, EvidenceAuditEvent and EvidenceRequestBatchAuditEvent;
+    crates/registry-evidence/src/runtime.rs, execute_request_batch_source_stage;
+    crates/registry-evidence/src/runtime_tests.rs;
+    products/evidence/contracts/audit-event.schema.yaml and
+    products/evidence/contracts/request-batch-audit-event.schema.yaml. */}
+
 ## Expose the public check route
 
 `POST /v1/public-check` is experimental (`v1alpha1`) and unauthenticated, and it reads registry data.
@@ -491,12 +515,17 @@ always `public-check.activated`. `subjects` holds the one presented selector bun
 and a keyed `selectorBundlePseudonym`. Repeated checks of one document number
 share that pseudonym, so you can see one number tried repeatedly without the log holding the number.
 
+For public checks, Evidence always starts a fresh trace.
+Only the HTTP access attempt records the `traceId` returned in the response's `traceparent`.
+Public check records never carry `callContext`.
+
 A record never carries the presented or stored check code, the document number or any selector
 value, request headers, a client address, an inbound trace context, a source value or fact, or a
 credential. An audit append failure answers `503 service.unavailable` and releases nothing.
 
 {/* Evidence: crates/registry-evidence/src/audit.rs, PUBLIC_CHECK_AUDIT_SCHEMA and the public-check
     record builders;
+    crates/registry-evidence/src/public_check_tests.rs;
     products/evidence/contracts/public-check-audit-event.schema.yaml, audit_rules. */}
 
 ## Rotate the audit master
@@ -560,6 +589,21 @@ issuer and one exact audience, and every inbound token matches the entry its `is
     ADMITTED_ALGORITHM_NAMES; crates/registry-evidence/src/auth.rs, principal extraction in
     extract_context and claim_paths_are_exact_and_do_not_fallback;
     products/evidence/contracts/bundle.schema.yaml, oidc-authentication. */}
+
+When Session calls Evidence, add `authentication.callContext` alongside `authentication.oidc`
+in the deployment target. Evidence verifies the signed call context separately from the access
+token. Set `trustDomain` to Session's public origin without a default port or trailing slash.
+Mount only Session's public JSON Web Key Set (JWKS) under `secretProviders.file.root`.
+For a file named `session-call-context-jwks`, set `jwksSource.type` to `static` and
+`jwksSource.documentRef` to `secret:file/session-call-context-jwks`.
+
+`evidencectl package` copies `authentication.callContext` unchanged into `runtime.yaml`.
+It stays out of the governed bundle and target authority. Omit it if Session never calls Evidence.
+
+{/* Evidence: crates/registry-evidence-authoring/src/target_binding.rs, TargetCallContext;
+    crates/registry-evidencectl/src/normalized.rs, a_target_call_context_is_projected_into_the_runtime_unchanged
+    and a_target_call_context_never_enters_the_governed_bundle;
+    products/evidence/contracts/runtime.schema.yaml. */}
 
 ### Subject authority
 

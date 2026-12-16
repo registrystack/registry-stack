@@ -2290,6 +2290,15 @@ class CommittedCorpusTest(unittest.TestCase):
         self.cases = runner.load_cases(self.corpus / "cases")
         self.registry = runner.load_registry(ROOT / runner.REGISTRY)
 
+    def test_documents_checks_take_the_project_positionally(self) -> None:
+        checks = {fmt.id: fmt.check for fmt in self.registry}
+        for identifier, command in (
+            ("documents/project", "documentsctl check {project}"),
+            ("documents/runtime", "documentsctl check {project} --runtime-config {file}"),
+        ):
+            with self.subTest(format=identifier):
+                self.assertEqual(checks[identifier], command)
+
     def test_passive_casework_report_has_a_positive_and_both_integer_controls(self) -> None:
         fmt = next(fmt for fmt in self.registry if fmt.id == "casework/report")
         plan = runner.plan(ROOT, [fmt], self.cases, runner.load_harness(self.corpus / "formats.yaml"))

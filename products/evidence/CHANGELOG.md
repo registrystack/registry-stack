@@ -53,6 +53,32 @@
   (and `evidencectl runtime -- authority history --runtime-config FILE`)
   unchanged for inspecting committed history after package removal.
 
+- BREAKING: Before upgrading, update closed audit readers to accept optional
+  `callContext` and `traceId` on `access-attempt` records in
+  `registry.evidence.audit/v3` and `registry.evidence.audit.request-batch/v3`.
+  For `registry.evidence.audit.public-check/v1` access attempts, accept
+  optional `traceId` only. Schema versions stay the same. Omit absent fields
+  instead of writing `null`.
+- BREAKING: Rust callers constructing `EvidenceAuditEvent` or
+  `EvidenceRequestBatchAuditEvent` must supply `call_context` (`Option<CallContextAudit>`).
+  Only `EvidenceAuditEvent` also gains `trace_id` (`Option<TraceId>`).
+  For existing struct literals without these values, add `call_context: None`
+  to both and `trace_id: None` to `EvidenceAuditEvent` alone.
+  The batch writer adds `traceId` separately.
+
+- Set `authentication.callContext` in the Evidence target to verify Session calls. `rstack dev` supplies the verifier automatically.
+- BREAKING: `evidence-oid4vp` does not support representation and now refuses
+  any protected request (`POST /v1/sessions`, `GET /v1/sessions/{reference}`,
+  and `POST /v1/presentations/read`) carrying either `Registry-Acting-For` or
+  `Registry-Acting-For-Actor` with HTTP 403 `acting-for.unsupported`
+  (`https://id.registrystack.org/problems/registry-evidence-oid4vp/acting-for/unsupported`).
+  The refusal runs after bearer authentication succeeds and before rate
+  limiting, body parsing, session lookup or creation, audit, or presentation
+  consumption. Wallet routes (`GET /v1/requests/{request_id}` and
+  `POST /v1/responses/{request_id}`) are unchanged. Migration: remove
+  `Registry-Acting-For` and `Registry-Acting-For-Actor` headers from personal
+  requests to `evidence-oid4vp`.
+
 ## 0.59.0
 
 - BREAKING (approved Version 1 SQLite extract contract): Evidence now refuses

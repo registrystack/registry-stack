@@ -218,6 +218,14 @@ pub fn command() -> Command {
                         ),
                 ),
         )
+        .subcommand(
+            Command::new("call-context")
+                .about("Inspect call-context signing material from the runtime file")
+                .subcommand_required(true)
+                .subcommand(Command::new("public-jwks").about(
+                    "Write the public JWKS for callContext.signingKeyRef to standard output",
+                )),
+        )
 }
 
 #[cfg(test)]
@@ -267,6 +275,40 @@ mod tests {
             "/d",
             "--verify-assembled",
             "/e.yaml"
+        ]));
+    }
+
+    #[test]
+    fn call_context_public_jwks_subcommand_parses_with_posture_and_requires_leaf() {
+        assert!(parses(&[
+            "--runtime-config",
+            "/r.yaml",
+            "call-context",
+            "public-jwks"
+        ]));
+        assert!(parses(&[
+            "--runtime-config",
+            "/r.yaml",
+            "--posture",
+            "development",
+            "call-context",
+            "public-jwks"
+        ]));
+        assert!(parses(&[
+            "--runtime-config",
+            "/r.yaml",
+            "call-context",
+            "public-jwks",
+            "--posture",
+            "development"
+        ]));
+        assert!(!parses(&["--runtime-config", "/r.yaml", "call-context"]));
+        assert!(!parses(&[
+            "--runtime-config",
+            "/r.yaml",
+            "call-context",
+            "public-jwks",
+            "--unexpected"
         ]));
     }
 }

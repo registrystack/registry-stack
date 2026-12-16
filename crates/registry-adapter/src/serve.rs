@@ -10,11 +10,18 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use deadpool_postgres::{Manager, ManagerConfig, Pool, RecyclingMethod, Runtime};
+use http::{header, HeaderMap};
 use registry_adapter_core::AdapterRuntimeConfig;
-use registry_platform_authcommon::{validate_compact_access_token, FailedCheck, RefusalNote};
+use registry_platform_authcommon::{
+    validate_compact_access_token, FailedCheck, RefusalNote, RefusalRecorder,
+};
 use registry_platform_config::{
     DatabaseConfig, JwksSource, OidcIssuerConfig, SecretReference as ConfigSecretReference,
     SecretResolver,
+};
+use registry_platform_oidc::call_context::{
+    refuse_unsupported_acting_for, ActingForUnsupported, CallContextVerificationError,
+    CallContextVerifier, VerifiedCallContext,
 };
 use registry_platform_oidc::{
     fetch_discovery_for_issuer, parse_static_jwks, AccessTokenAlgorithm, ClaimNames, DeclaredKinds,
@@ -106,23 +113,55 @@ impl CallerRefusal {
 /// The longest subject the journal's caller reference column holds.
 const MAXIMUM_SUBJECT_BYTES: usize = 256;
 
+#[derive(Debug)]
+pub(crate) enum RequestRefusal {
+    Bearer(CallerRefusal),
+    InvalidContext,
+    ActingForUnsupported(ActingForUnsupported),
+}
+
+/// The bearer credential of the `Authorization` header, or the check its
+/// header failed: absent or another scheme is a missing credential, an
+/// unreadable or empty one is a malformed credential.
+pub(crate) fn bearer_token(headers: &HeaderMap) -> Result<&str, FailedCheck> {
+    let mut values = headers.get_all(header::AUTHORIZATION).iter();
+    let value = values.next().ok_or(FailedCheck::CredentialMissing)?;
+    if values.next().is_some() {
+        return Err(FailedCheck::CredentialMalformed);
+    }
+    let value = value
+        .to_str()
+        .map_err(|_| FailedCheck::CredentialMalformed)?;
+    registry_platform_authcommon::parse_bearer_token(value)
+        .map_err(registry_platform_authcommon::BearerParseError::failed_check)
+}
+
+struct IssuerFacts {
+    scope_claim: Arc<str>,
+    audience: String,
+}
+
 pub struct Authenticator {
     issuers: IssuerSet,
-    scope_claims: HashMap<Arc<str>, Arc<str>>,
+    issuer_facts: HashMap<Arc<str>, IssuerFacts>,
+    call_context: Option<CallContextVerifier>,
 }
 
 impl Authenticator {
     /// Enforce `peer_policy` on development-marked tokens across every issuer
     /// entry.
     #[must_use]
-    pub fn with_peer_policy(mut self, peer_policy: PeerPolicy) -> Self {
-        self.issuers = self.issuers.with_peer_policy(peer_policy);
-        self
+    pub fn with_peer_policy(self, peer_policy: PeerPolicy) -> Self {
+        Self {
+            issuers: self.issuers.with_peer_policy(peer_policy),
+            issuer_facts: self.issuer_facts,
+            call_context: self.call_context,
+        }
     }
     /// The journal keeps the original subject for a single issuer. With
     /// multiple issuers the digest binds the verified issuer and subject.
     pub(crate) fn journal_reference(&self, caller: &Caller) -> String {
-        if self.scope_claims.len() > 1 {
+        if self.issuer_facts.len() > 1 {
             // Both verified members exclude NUL. The digest fits the
             // existing journal bound.
             let principal = format!(
@@ -136,6 +175,56 @@ impl Authenticator {
     }
 
     pub async fn authenticate(&self, token: &str) -> Result<Caller, CallerRefusal> {
+        self.verify_bearer(token).await.map(|(caller, _)| caller)
+    }
+
+    /// The bearer alone provides authority. Bind any signed context to that
+    /// exact token and its verifying entry before checking party headers.
+    pub(crate) async fn authenticate_request(
+        &self,
+        headers: &HeaderMap,
+        recorder: &RefusalRecorder,
+    ) -> Result<(Caller, Option<VerifiedCallContext>), RequestRefusal> {
+        let token = bearer_token(headers)
+            .map_err(|check| RequestRefusal::Bearer(CallerRefusal::unauthenticated(check)))?;
+        let (caller, audience) = self
+            .verify_bearer(token)
+            .await
+            .map_err(RequestRefusal::Bearer)?;
+        // A RefusalNote would expose the verifier check in development.
+        // Record it here instead, under the same per-check log budget.
+        let invalid = |error: CallContextVerificationError| {
+            if let Some(line) = recorder.record(error.failed_check()) {
+                tracing::info!(
+                    decision = "refused",
+                    failed_check = line.failed_check,
+                    suppressed = line.suppressed,
+                    code = error.code(),
+                    reason = error.reason(),
+                    "request refused"
+                );
+            }
+            RequestRefusal::InvalidContext
+        };
+        let context = match &self.call_context {
+            Some(verifier) => verifier
+                .verify_optional_header(headers, audience, token)
+                .map_err(invalid)?,
+            None => None,
+        };
+        refuse_unsupported_acting_for(headers).map_err(RequestRefusal::ActingForUnsupported)?;
+        if context
+            .as_ref()
+            .is_some_and(|context| context.acting_for.is_some())
+        {
+            return Err(invalid(
+                CallContextVerificationError::MissingActingForHeader,
+            ));
+        }
+        Ok((caller, context))
+    }
+
+    async fn verify_bearer(&self, token: &str) -> Result<(Caller, &str), CallerRefusal> {
         validate_compact_access_token(token)
             .map_err(|_| CallerRefusal::unauthenticated(FailedCheck::CredentialMalformed))?;
         let caller = self.issuers.verify(token).await.map_err(|refusal| {
@@ -192,18 +281,18 @@ impl Authenticator {
                     && !subject.contains('\0')
             })
             .ok_or(CallerRefusal::unauthenticated(FailedCheck::TokenClaims))?;
-        let scope_claim = self
-            .scope_claims
+        let facts = self
+            .issuer_facts
             .get(&caller.issuer_id)
-            .cloned()
             .ok_or(CallerRefusal::unauthenticated(FailedCheck::TokenClaims))?;
-        Ok(Caller {
+        let caller = Caller {
             reference,
             issuer,
             client_id,
             scopes: verified.scopes,
-            scope_claim,
-        })
+            scope_claim: Arc::clone(&facts.scope_claim),
+        };
+        Ok((caller, &facts.audience))
     }
 }
 
@@ -211,16 +300,30 @@ pub(crate) async fn authenticator(
     runtime: &AdapterRuntimeConfig,
     resolver: &SecretResolver,
 ) -> Result<Authenticator, ServeError> {
+    // Resolve Session's local keys before any issuer can start discovery.
+    let call_context = runtime
+        .authentication
+        .as_ref()
+        .map(|auth| CallContextVerifier::from_config(&auth.call_context, resolver))
+        .transpose()
+        .map_err(|_| {
+            ServeError::Configuration(
+                "authentication.callContext.jwksSource.documentRef could not be loaded. \
+                 Check the file and its permissions and supply a public ES256 key set."
+                    .to_owned(),
+            )
+        })?;
     let invalid = |what: &str| ServeError::Configuration(format!("oidc: {what}"));
     let mut entries = Vec::with_capacity(runtime.oidc.set.len());
-    let mut scope_claims = HashMap::with_capacity(runtime.oidc.set.len());
+    let mut issuer_facts = HashMap::with_capacity(runtime.oidc.set.len());
     for (id, entry) in runtime.oidc.set.iter() {
         let id: Arc<str> = Arc::from(id.as_str());
         let core = &entry.core;
-        if scope_claims
-            .insert(id.clone(), Arc::from(core.scope_claim.get().as_str()))
-            .is_some()
-        {
+        let facts = IssuerFacts {
+            scope_claim: Arc::from(core.scope_claim.get().as_str()),
+            audience: core.provider.audience.clone(),
+        };
+        if issuer_facts.insert(id.clone(), facts).is_some() {
             return Err(invalid(&format!("two issuer entries share the id {id}")));
         }
         let config = TokenVerifierConfig::for_caller_issuer(core, accepted_algorithms(), None)
@@ -239,7 +342,8 @@ pub(crate) async fn authenticator(
         .with_peer_policy(PeerPolicy::RefuseDevelopmentPeer);
     Ok(Authenticator {
         issuers,
-        scope_claims,
+        issuer_facts,
+        call_context,
     })
 }
 
@@ -1147,6 +1251,7 @@ pub(crate) fn load_serve_configuration(
             diagnostics.extend(
                 issuers.check_one_audience("/oidc/issuers", "published effective contract"),
             );
+            diagnostics.extend(loaded.config.check_call_context_provider(&runtime));
             diagnostics
         })
         .unwrap_or_default();
@@ -2123,6 +2228,51 @@ audit: {retentionDays: 90}
         }
     }
 
+    const STARTUP_CALL_CONTEXT: &str = "\
+oidc:
+  issuers:
+    staff: {issuer: 'https://staff.example.test', audience: api, allowedClients: [staff-client]}
+authentication:
+  callContext:
+    trustDomain: https://canary.example.invalid
+    jwksSource:
+      type: static
+      documentRef: secret:file/canary-jwks
+";
+
+    #[test]
+    fn call_context_startup_requires_the_file_provider() {
+        let line = STARTUP_PREFIX.lines().count() + STARTUP_CALL_CONTEXT.lines().count();
+        let location =
+            format!("runtime.yaml:{line}:20 /authentication/callContext/jwksSource/documentRef");
+        for providers in ["", "secretProviders: {environment: {}}\n"] {
+            let message = startup_refusal(&format!("{STARTUP_CALL_CONTEXT}{providers}"));
+            assert!(!message.contains("canary"));
+            assert!(
+                message.contains("config.secret-provider-disabled"),
+                "{message}"
+            );
+            assert!(message.contains(&location), "{message}");
+            assert!(message.contains("secretProviders.file.root"), "{message}");
+            assert!(message.contains("environment: {}"), "{message}");
+        }
+    }
+
+    #[test]
+    fn call_context_startup_validates_the_file_provider_without_mounted_keys() {
+        let root = tempfile::tempdir().expect("empty provider root");
+        let (_directory, file) = startup_runtime(&format!(
+            "{STARTUP_CALL_CONTEXT}secretProviders:\n  environment: {{}}\n  file:\n    root: '{}'\n",
+            root.path().display()
+        ));
+        let declared = registry_platform_config::DeclaredPosture {
+            posture: registry_platform_config::Posture::Production,
+            source: registry_platform_config::PostureSource::Flag,
+        };
+        load_serve_configuration(&file, None, declared)
+            .expect("only the authenticator needs the mounted key set");
+    }
+
     #[test]
     fn two_issuers_cannot_list_the_same_client_at_startup() {
         let message = startup_refusal(
@@ -2489,6 +2639,197 @@ audit: {retentionDays: 90}
             .expect("a public key set with ext loads");
     }
 
+    const PUBLIC_JWKS: &[u8] =
+        include_bytes!("../../../products/platform/examples/identity/keys/case-portal.jwks.json");
+
+    fn mount_public_jwks(directory: &tempfile::TempDir, name: &str, bytes: &[u8]) {
+        use std::os::unix::fs::PermissionsExt as _;
+        let file = directory.path().join(name);
+        std::fs::write(&file, bytes).expect("mount public keys");
+        std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o644))
+            .expect("public key file writable only by its owner");
+    }
+
+    // Both run_facade and PreparedPayments::prepare build this authenticator
+    // before opening a pool. Static issuer keys keep discovery offline.
+    fn call_context_startup_fixture() -> (tempfile::TempDir, AdapterRuntimeConfig, SecretResolver) {
+        let directory = tempfile::tempdir().expect("public key directory");
+        mount_public_jwks(&directory, "issuer-keys.json", PUBLIC_JWKS);
+        let root = directory.path().canonicalize().expect("physical directory");
+        let resolver = SecretResolver::new([registry_platform_config::SecretProvider::File], root)
+            .expect("file resolver");
+        let mut runtime = static_key_runtime();
+        runtime.authentication = Some(
+            serde_json::from_value(serde_json::json!({
+                "callContext": {
+                    "trustDomain": "https://canary.example.invalid",
+                    "jwksSource": {"type": "static", "documentRef": "secret:file/canary-jwks"}
+                }
+            }))
+            .expect("call context configuration"),
+        );
+        (directory, runtime, resolver)
+    }
+
+    #[tokio::test]
+    async fn call_context_binds_the_verifying_issuers_audience_and_exact_bearer() {
+        use registry_platform_oidc::call_context::{
+            CallContextCall, CallContextFunction, CallContextService, CallContextSigner,
+            CallContextSigningInput, TXN_TOKEN_HEADER,
+        };
+        use serde_json::json;
+
+        let (mut auth, staff, _) = issuer_fixture(json!({"audience": "records-api"}), false).await;
+        let signer = CallContextSigner::from_private_jwk(
+            "https://session.example.test",
+            registry_platform_testing::access_token_test_key(jsonwebtoken::Algorithm::ES256),
+        )
+        .unwrap();
+        auth.call_context = Some(
+            CallContextVerifier::from_jwks_bytes(
+                signer.trust_domain(),
+                json!({"keys": [signer.public_jwk()]})
+                    .to_string()
+                    .as_bytes(),
+            )
+            .unwrap(),
+        );
+        // A bearer can name other audiences before the one this issuer admits.
+        let bearer = |id| {
+            issuer_token(
+                &staff,
+                "at+jwt",
+                STAFF_ISSUER,
+                json!({"aud": ["staff-api", "records-api"], "jti": id}),
+            )
+        };
+        let token = bearer("one");
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            header::AUTHORIZATION,
+            format!("Bearer {token}").parse().unwrap(),
+        );
+        let mut input = CallContextSigningInput {
+            call_id: uuid::Uuid::new_v4().simple().to_string(),
+            audience: "records-api".to_owned(),
+            call: CallContextCall::ServiceFunction {
+                service: CallContextService::Machine {
+                    client: "synthetic-client".to_owned(),
+                    caller_role: None,
+                },
+                function: CallContextFunction {
+                    service: "portal".to_owned(),
+                    function: "lookup".to_owned(),
+                    declaration_digest: registry_platform_config::sha256_uri(b"synthetic"),
+                },
+                service_role: None,
+            },
+        };
+        let recorder = RefusalRecorder::new("adapter").unwrap();
+        let signed = signer.sign(&input, &token, 60).await.unwrap();
+        headers.insert(TXN_TOKEN_HEADER, signed.as_str().parse().unwrap());
+        let (caller, context) = auth
+            .authenticate_request(&headers, &recorder)
+            .await
+            .unwrap();
+        assert_eq!(caller.reference, "subject");
+        assert_eq!(context.unwrap().call_id, input.call_id);
+
+        let log = CapturedLog::default();
+        let subscriber = tracing_subscriber::fmt()
+            .json()
+            .with_writer(log.clone())
+            .finish();
+        let _guard = tracing::subscriber::set_default(subscriber);
+        for (audience, bound, check, reason) in [
+            (
+                "staff-api",
+                token.clone(),
+                "token-audience",
+                "target-audience-mismatch",
+            ),
+            ("records-api", bearer("two"), "token-claims", "ath-mismatch"),
+        ] {
+            input.audience = audience.to_owned();
+            let signed = signer.sign(&input, &bound, 60).await.unwrap();
+            headers.insert(TXN_TOKEN_HEADER, signed.as_str().parse().unwrap());
+            assert!(matches!(
+                auth.authenticate_request(&headers, &recorder).await,
+                Err(RequestRefusal::InvalidContext)
+            ));
+            assert_eq!(recorder.counter().get(&[check]), Some(1));
+            let line = log.take();
+            assert!(
+                !line.contains(&token) && !line.contains(&bound) && !line.contains(signed.as_str())
+            );
+            let event: serde_json::Value = serde_json::from_str(&line).unwrap();
+            assert_eq!(event["fields"]["code"], "call-context.invalid");
+            assert_eq!(event["fields"]["failed_check"], check);
+            assert_eq!(event["fields"]["reason"], reason);
+        }
+    }
+
+    #[tokio::test]
+    async fn call_context_startup_accepts_omission_and_valid_keys_but_still_requires_oidc() {
+        let (directory, mut runtime, resolver) = call_context_startup_fixture();
+        let authentication = runtime.authentication.take().expect("configured context");
+        let oidc_only = authenticator(&runtime, &resolver)
+            .await
+            .expect("OIDC alone");
+        assert!(oidc_only.call_context.is_none());
+
+        mount_public_jwks(&directory, "canary-jwks", PUBLIC_JWKS);
+        CallContextVerifier::from_config(&authentication.call_context, &resolver)
+            .expect("the mounted fixture is a valid context key set");
+        runtime.authentication = Some(authentication);
+        let both = authenticator(&runtime, &resolver)
+            .await
+            .expect("both key sets")
+            .with_peer_policy(PeerPolicy::RefuseDevelopmentPeer);
+        assert!(both.call_context.is_some());
+
+        mount_public_jwks(&directory, "issuer-keys.json", b"invalid");
+        let Err(ServeError::Configuration(message)) = authenticator(&runtime, &resolver).await
+        else {
+            panic!("context keys cannot replace OIDC issuer keys");
+        };
+        assert!(message.contains("oidc"));
+    }
+
+    async fn assert_call_context_startup_refused(document: Option<&[u8]>) {
+        let (directory, runtime, resolver) = call_context_startup_fixture();
+        if let Some(bytes) = document {
+            mount_public_jwks(&directory, "canary-jwks", bytes);
+        }
+        let Err(ServeError::Configuration(message)) = authenticator(&runtime, &resolver).await
+        else {
+            panic!("unusable call context keys must refuse startup");
+        };
+        assert!(message.contains("authentication.callContext.jwksSource.documentRef"));
+        assert!(message.contains("public ES256 key set"));
+        assert!(!message.contains("canary"));
+        assert!(!message.contains(directory.path().to_string_lossy().as_ref()));
+
+        // Issuer key loading can perform discovery. Make it fail locally to
+        // check that the context refusal comes first without a network call.
+        mount_public_jwks(&directory, "issuer-keys.json", b"invalid");
+        assert!(matches!(
+            authenticator(&runtime, &resolver).await,
+            Err(ServeError::Configuration(reason)) if reason == message
+        ));
+    }
+
+    #[tokio::test]
+    async fn call_context_startup_refuses_missing_public_jwks() {
+        assert_call_context_startup_refused(None).await;
+    }
+
+    #[tokio::test]
+    async fn call_context_startup_refuses_invalid_public_jwks_without_disclosing_contents() {
+        assert_call_context_startup_refused(Some(br#"{"keys":[{"kty":"EC","kid":"canary-key"}]}"#))
+            .await;
+    }
+
     #[test]
     fn runtime_requirements_follow_the_deployment_feature_set() {
         const JOURNAL: (&str, &[&str]) =
@@ -2672,7 +3013,13 @@ audit: {retentionDays: 90}
     }
 
     #[derive(Clone, Default)]
-    struct CapturedLog(Arc<Mutex<Vec<u8>>>);
+    pub(crate) struct CapturedLog(Arc<Mutex<Vec<u8>>>);
+
+    impl CapturedLog {
+        pub(crate) fn take(&self) -> String {
+            String::from_utf8(std::mem::take(&mut *self.0.lock().unwrap())).unwrap()
+        }
+    }
 
     impl std::io::Write for CapturedLog {
         fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {

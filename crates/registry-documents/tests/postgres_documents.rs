@@ -8,10 +8,12 @@
 
 mod support;
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use axum::body::{Body, Bytes};
+use axum::http::Method;
 use futures::StreamExt as _;
 use registry_documents::audit::DocumentsAudit;
 use registry_documents::config::RuntimeConfig;
@@ -22,17 +24,30 @@ use registry_documents::transfer::TransferBudget;
 use registry_documents::verification::{
     dispatcher, Graces, VerdictSource, VerificationStore, VerificationTransport, MAXIMUM_ATTEMPTS,
 };
-use registry_documents_core::ProblemCode;
+use registry_documents_core::{DocumentsProject, ProblemCode, DOCUMENT_POLICY_DIGEST_SCHEMA};
 use registry_platform_audit::{AuditProfile, AuditWriter};
 use registry_platform_dispatch::DispatchError;
 use registry_platform_objectstore::{Verdict, VerifierError};
+use registry_platform_oidc::call_context::{
+    ActingForContext, CallContextCall, CallContextFunction, CallContextPerson, CallContextService,
+    CallContextSigner, CallContextSigningInput, ACTING_FOR_HEADER, TXN_TOKEN_HEADER,
+};
+use registry_platform_oidc::mandate::{
+    Mandate, MandateBasis, MandateCheckAnswer, MandateCheckRequest, MandateOperation,
+    MANDATE_CHECK_PATH,
+};
+use registry_platform_testing::CapturedDiagnosticLogs;
+use registry_platform_yaml::LocalId;
 use serde_json::json;
 use support::{
     access_project, pdf, reservation, reservation_body, sha256, Api, Deployment, FakeVerifier, APP,
     APPROVE, CITIZEN, CITIZEN_AS_READER, DATABASE_STORAGE, DISABLED_VERIFIER, OTHER_APP,
     OTHER_CITIZEN, PARTNER_SERVICE, READER, REJECT, STAFF, STARTER_PROJECT, STRANGER, UNAVAILABLE,
 };
+use tracing::instrument::WithSubscriber as _;
 use uuid::Uuid;
+use wiremock::matchers::{method, path};
+use wiremock::{Mock, MockServer, ResponseTemplate};
 
 const PDF: &str = "application/pdf";
 
@@ -173,6 +188,291 @@ async fn an_uploaded_document_is_released_only_after_it_is_verified() {
         !journal.contains(CITIZEN.subject),
         "the journal names no caller"
     );
+}
+
+fn call_context(caller: support::Principal, operation: &str) -> CallContextSigningInput {
+    let function = CallContextFunction {
+        function: operation.to_owned(),
+        service: "portal".to_owned(),
+        declaration_digest: format!("sha256:{}", "a".repeat(64)),
+    };
+    let call = if caller.kind == "service" {
+        CallContextCall::ServiceFunction {
+            service: CallContextService::Machine {
+                client: caller.client.to_owned(),
+                caller_role: None,
+            },
+            function,
+            service_role: None,
+        }
+    } else {
+        CallContextCall::PersonFunction {
+            person: CallContextPerson {
+                sign_in_issuer: support::TEST_ISSUER.to_owned(),
+                subject: caller.subject.to_owned(),
+                sign_in: "main".to_owned(),
+            },
+            function,
+            service_role: None,
+            acting_for: None,
+        }
+    };
+    CallContextSigningInput {
+        call_id: Uuid::new_v4().simple().to_string(),
+        audience: support::TEST_AUDIENCE.to_owned(),
+        call,
+    }
+}
+
+#[tokio::test]
+async fn party_header_requires_context_on_document_reads_and_is_unsupported_on_grants() {
+    let mut deployment = deployment().await;
+    let signer = deployment.configure_call_context();
+    let (prepared, api) = start(&deployment, &FakeVerifier::new("binding-a", APPROVE)).await;
+    let (document, version) = ready(&prepared, &api, &pdf(600, 45)).await;
+    let grant = grant_id(
+        &api.grant(CITIZEN, &document, &version, READER.subject, None)
+            .await,
+    );
+    let path = format!("/v1/documents/{document}");
+    let download = format!("{path}/versions/{version}/content");
+    let grants = format!("{path}/grants");
+    let revoke = format!("/v1/document-grants/{grant}");
+    let party = Uuid::new_v4().to_string();
+    let request = |method, uri: &str| {
+        support::request(CITIZEN, method, uri).header(ACTING_FOR_HEADER, &party)
+    };
+    let assert_refused = |answer: support::Answer, code| {
+        answer.assert_problem(code);
+        let body = std::str::from_utf8(&answer.body).unwrap();
+        for value in [&document, &version, &grant, &party] {
+            assert!(!body.contains(value), "identifier in refusal");
+        }
+    };
+
+    let before = deployment.audit_entries().len();
+    for uri in ["/v1/documents", &path, &download] {
+        let answer = api
+            .call(request(Method::GET, uri).body(Body::empty()).unwrap())
+            .await;
+        assert_refused(answer, ProblemCode::CallContextRequired);
+    }
+    for (method, uri) in [(Method::GET, &grants), (Method::DELETE, &revoke)] {
+        let answer = api
+            .call(request(method, uri).body(Body::empty()).unwrap())
+            .await;
+        assert_refused(answer, ProblemCode::ActingForUnsupported);
+    }
+
+    // A signature bound to a different bearer fails before the party guard.
+    let signed = signer
+        .sign(
+            &call_context(CITIZEN, "grant-revoke"),
+            &support::token(OTHER_CITIZEN),
+            60,
+        )
+        .await
+        .unwrap();
+    let invalid = request(Method::DELETE, &revoke)
+        .header(TXN_TOKEN_HEADER, signed.as_str())
+        .body(Body::empty())
+        .unwrap();
+    assert_refused(api.call(invalid).await, ProblemCode::CallContextInvalid);
+    assert_eq!(deployment.audit_entries().len(), before);
+
+    let active: i64 = deployment
+        .scalar("SELECT count(*) FROM documents_grants WHERE revoked_at IS NULL")
+        .await;
+    assert_eq!(active, 1);
+}
+
+#[tokio::test]
+async fn call_context_on_request_phase_only() {
+    let mut deployment = deployment().await;
+    let signer = deployment.configure_call_context();
+    let (prepared, api) = start(&deployment, &FakeVerifier::new("binding-a", APPROVE)).await;
+    let (document, version) = ready(&prepared, &api, &pdf(600, 45)).await;
+    let path = format!("/v1/documents/{document}");
+    let download = format!("{path}/versions/{version}/content");
+    let bearer = support::token(CITIZEN);
+    let input = call_context(CITIZEN, "read-letter");
+    let signed = signer.sign(&input, &bearer, 60).await.unwrap();
+    let request = |uri: &str, token: &str| {
+        axum::http::Request::get(uri)
+            .header("authorization", format!("Bearer {token}"))
+            .header(TXN_TOKEN_HEADER, signed.as_str())
+            .body(Body::empty())
+            .unwrap()
+    };
+
+    let before = deployment.audit_entries().len();
+    assert_eq!(api.call(request(&download, &bearer)).await.status, 200);
+    assert_eq!(api.download(CITIZEN, &document, &version).await.status, 200);
+    let entries = deployment.audit_entries();
+    let downloads = &entries[before..];
+    assert_eq!(downloads.len(), 4);
+    for pair in downloads.chunks_exact(2) {
+        assert_eq!(pair[0]["record"]["event"], "documents.content-download");
+        assert_eq!(pair[0]["phase"], "request");
+        assert_eq!(pair[1]["phase"], "response");
+        assert_eq!(pair[1]["record"]["outcome"], "released");
+    }
+
+    // Neither metadata route audits a person reading their own documents.
+    for uri in [path.as_str(), "/v1/documents"] {
+        assert_eq!(api.call(request(uri, &bearer)).await.status, 200);
+    }
+    assert_eq!(deployment.audit_entries().len(), entries.len());
+
+    // A genuine signature bound to a different bearer supplies no audit facts.
+    let other = support::token(OTHER_CITIZEN);
+    api.call(request(&download, &other))
+        .await
+        .assert_problem(ProblemCode::CallContextInvalid);
+    let journal = std::fs::read_to_string(deployment.audit_path()).unwrap();
+    for raw in [
+        CITIZEN.subject,
+        CITIZEN.client,
+        OTHER_CITIZEN.subject,
+        support::TEST_ISSUER,
+        &bearer,
+        &other,
+        signed.as_str(),
+    ] {
+        assert!(
+            !journal.contains(raw),
+            "raw identity or credential in journal"
+        );
+    }
+    assert_eq!(journal.matches(&input.call_id).count(), 1);
+    assert_eq!(journal.matches("\"callContext\"").count(), 1);
+    let hasher = AuditProfile::production_from_secret_bytes(zeroize::Zeroizing::new(
+        support::TEST_AUDIT_KEY.as_bytes().to_vec(),
+    ))
+    .unwrap()
+    .key_hasher();
+    let pseudonym = registry_platform_audit::derive_principal_pseudonym(
+        &hasher,
+        support::TEST_ISSUER,
+        CITIZEN.subject,
+    )
+    .unwrap();
+    assert!(
+        downloads[0]["record"]["callContext"]
+            == json!({
+                "callerKind": "person",
+                "via": "page",
+                "callId": input.call_id,
+                "function": "read-letter",
+                "declarationDigest": format!("sha256:{}", "a".repeat(64)),
+                "signIn": "main",
+                "principalPseudonym": pseudonym,
+            }),
+        "download request context differs from the verified call"
+    );
+}
+
+#[tokio::test]
+async fn document_writes_record_call_context_on_request_phase_only() {
+    use axum::http::Request;
+    use support::operator::{dead_letter_verifications, OPERATOR, POLICY_A, VERIFICATION_JOBS};
+
+    let mut deployment = deployment().await;
+    let signer = deployment.configure_call_context();
+    let verifier = FakeVerifier::new("binding-a", UNAVAILABLE);
+    let (prepared, api) = start(&deployment, &verifier).await;
+    let post = |path: &str, body: serde_json::Value| {
+        Request::post(path)
+            .header("content-type", "application/json")
+            .header("idempotency-key", Uuid::new_v4().to_string())
+            .body(Body::from(body.to_string()))
+            .unwrap()
+    };
+    let send = async |caller: support::Principal, operation: &str, mut request: Request<Body>| {
+        let bearer = support::token(caller);
+        let input = call_context(caller, operation);
+        let signed = signer.sign(&input, &bearer, 60).await.unwrap();
+        request
+            .headers_mut()
+            .insert("authorization", format!("Bearer {bearer}").parse().unwrap());
+        request
+            .headers_mut()
+            .insert(TXN_TOKEN_HEADER, signed.as_str().parse().unwrap());
+        let before = deployment.audit_entries().len();
+        let answer = api.call(request).await;
+        let entries = deployment.audit_entries();
+        let event = format!("documents.{operation}");
+        let mut requests = entries[before..]
+            .iter()
+            .filter(|entry| entry["phase"] == "request" && entry["record"]["event"] == event);
+        let context = &requests.next().expect("missing request")["record"]["callContext"];
+        assert!(requests.next().is_none());
+        assert!(
+            context["callId"] == input.call_id && context["function"] == operation,
+            "wrong verified context for {operation}"
+        );
+        let journal = std::fs::read_to_string(deployment.audit_path()).unwrap();
+        for raw in [
+            caller.subject,
+            caller.client,
+            support::TEST_ISSUER,
+            &bearer,
+            signed.as_str(),
+        ] {
+            assert!(
+                !journal.contains(raw),
+                "raw identity or credential in journal"
+            );
+        }
+        answer
+    };
+
+    let content = pdf(600, 45);
+    let body = reservation_body(
+        POLICY_A,
+        CITIZEN.subject,
+        &sha256(&content),
+        content.len() as u64,
+        PDF,
+    );
+    // OTHER_APP has the custody profile, but its subject differs from the logged profile id.
+    let reserved = send(OTHER_APP, "upload-reservation", post("/v1/documents", body)).await;
+    assert_eq!(reserved.status, 201);
+    let (document, version, path) = reservation(&reserved);
+    let upload = Request::put(path)
+        .header("content-type", PDF)
+        .body(Body::from(content))
+        .unwrap();
+    assert_eq!(send(OTHER_APP, "upload-content", upload).await.status, 200);
+
+    dead_letter_verifications(&deployment, &prepared, &[&version]).await;
+    let replay = post(
+        &format!("{VERIFICATION_JOBS}/{version}/replay"),
+        json!({"expectedGeneration": 1, "reasonCode": "dependency-restored", "operatorReference": "OPS-1042"}),
+    );
+    assert_eq!(send(OPERATOR, "operator-action", replay).await.status, 200);
+    verifier.answer(APPROVE);
+    assert_eq!(prepared.verify_due().await, 1);
+
+    let issue = post(
+        &format!("/v1/documents/{document}/grants"),
+        json!({"versionId": version, "grantee": {"subject": READER.subject, "kind": READER.kind}}),
+    );
+    let issued = send(CITIZEN, "grant-issue", issue).await;
+    assert_eq!(issued.status, 201);
+    let grant = grant_id(&issued);
+    let revoke = Request::delete(format!("/v1/document-grants/{grant}"))
+        .body(Body::empty())
+        .unwrap();
+    assert_eq!(send(CITIZEN, "grant-revoke", revoke).await.status, 200);
+    let erase = Request::post(format!("/v1/documents/{document}/erasure"))
+        .body(Body::empty())
+        .unwrap();
+    assert_eq!(send(CITIZEN, "erasure-request", erase).await.status, 200);
+
+    // Neither response entries nor work triggered by the writes inherit a context.
+    let journal = std::fs::read_to_string(deployment.audit_path()).unwrap();
+    assert_eq!(journal.matches("\"callContext\"").count(), 6);
 }
 
 #[tokio::test]
@@ -1567,6 +1867,1362 @@ async fn custody_is_placed_only_by_a_custody_profile_and_a_human_only_into_its_o
     assert_eq!(reserved, 1);
 }
 
+async fn representation_deployment() -> (Deployment, CallContextSigner) {
+    representation_deployment_at(
+        "https://register.example.test",
+        "https://identity.example.test/oauth2/token",
+    )
+    .await
+}
+
+fn with_representation(project: &str, label: &str, source: &str) -> String {
+    let field = format!("    label: {label}");
+    project.replace(
+        &field,
+        &format!(
+            "{field}
+    representation:
+      register: civil-register
+      mandateSources: [{source}]
+      representativeProfiles: [citizen]"
+        ),
+    )
+}
+
+async fn representation_deployment_at(
+    base_url: &str,
+    token_endpoint: &str,
+) -> (Deployment, CallContextSigner) {
+    use registry_platform_crypto::{generate_private_jwk, GeneratedKeyAlgorithm};
+
+    // Both callers can reserve under named-share for the same citizen.
+    let project = with_representation(STARTER_PROJECT, "Named share", "guardianship");
+    let mut deployment =
+        Deployment::with_project(DATABASE_STORAGE, DISABLED_VERIFIER, &project).await;
+    let key = generate_private_jwk(GeneratedKeyAlgorithm::Es256).unwrap();
+    // PrivateJwk serializes only the public members.
+    let mut jwk = json!(key);
+    jwk["d"] = json!(key.d);
+    deployment.secret("mandate-key", &jwk.to_string());
+    deployment.configure(&format!(
+        "mandateChecks:
+  civil-register:
+    audience: https://register.example.test
+    baseUrl: {base_url}
+    tokenEndpoint: {token_endpoint}
+    clientAssertionAudience: https://identity.example.test
+    clientId: documents-mandate-check
+    privateKeyRef: secret:file/mandate-key
+",
+    ));
+    let signer = deployment.configure_call_context();
+    deployment.migrate().await;
+    (deployment, signer)
+}
+
+const PARTY: &str = "3f6c1a52-8b7e-4d0a-9c15-2e4b7a9d6f10";
+
+fn party_context(caller: support::Principal, register: &str) -> CallContextSigningInput {
+    let mut context = call_context(caller, "read-letter");
+    let CallContextCall::PersonFunction { acting_for, .. } = &mut context.call else {
+        panic!("a party requires a person");
+    };
+    *acting_for = Some(ActingForContext {
+        register: register.to_owned(),
+        party: PARTY.to_owned(),
+    });
+    context
+}
+
+fn party_read_paths(document: &str, version: &str) -> [(MandateOperation, String); 5] {
+    use MandateOperation::{Download, List, Read};
+
+    let existing = format!("/v1/documents/{document}");
+    let missing = format!("/v1/documents/{}", Uuid::new_v4());
+    [
+        (List, "/v1/documents".to_owned()),
+        (Read, existing.clone()),
+        (Download, format!("{existing}/versions/{version}/content")),
+        (Read, missing.clone()),
+        (
+            Download,
+            format!("{missing}/versions/{}/content", Uuid::new_v4()),
+        ),
+    ]
+}
+
+async fn assert_party_reads_refused(
+    caller: support::Principal,
+    context: Option<CallContextSigningInput>,
+    code: ProblemCode,
+    reason: Option<&str>,
+) {
+    let (deployment, signer) = representation_deployment().await;
+    let (prepared, api) = start(&deployment, &FakeVerifier::new("binding-a", APPROVE)).await;
+    let content = pdf(512, 42);
+    let (document, version) =
+        ready_under(&prepared, &api, "named-share", CITIZEN.subject, &content).await;
+    let bearer = support::token(caller);
+    let signed = match context {
+        Some(input) => Some(signer.sign(&input, &bearer, 60).await.unwrap()),
+        None => None,
+    };
+
+    // Admission must give the same answer before looking up either document.
+    for (_, path) in party_read_paths(&document, &version) {
+        let mut request = axum::http::Request::get(path)
+            .header("authorization", format!("Bearer {bearer}"))
+            .header(ACTING_FOR_HEADER, PARTY);
+        if let Some(token) = &signed {
+            request = request.header(TXN_TOKEN_HEADER, token.as_str());
+        }
+        let answer = api.call(request.body(Body::empty()).unwrap()).await;
+        answer.assert_problem(code);
+        if let Some(reason) = reason {
+            assert_eq!(answer.refusal.and_then(|note| note.remedy), Some(reason));
+        }
+    }
+}
+
+async fn mandate_deployment(
+    response: ResponseTemplate,
+) -> (Deployment, CallContextSigner, MockServer) {
+    let register = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/oauth2/token"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "access_token": "synthetic-service",
+            "token_type": "Bearer",
+            "expires_in": 300,
+            "scope": "registry:mandates:check"
+        })))
+        .mount(&register)
+        .await;
+    Mock::given(method("POST"))
+        .and(path(MANDATE_CHECK_PATH))
+        .respond_with(response)
+        .mount(&register)
+        .await;
+    let base = register.uri();
+    let (deployment, signer) =
+        representation_deployment_at(&base, &format!("{base}/oauth2/token")).await;
+    (deployment, signer, register)
+}
+
+async fn ready_for_party(
+    prepared: &Prepared,
+    api: &Api,
+    party: &str,
+    content: &[u8],
+) -> (String, String) {
+    ready_for_party_under(prepared, api, "named-share", party, content).await
+}
+
+async fn ready_for_party_under(
+    prepared: &Prepared,
+    api: &Api,
+    policy: &str,
+    party: &str,
+    content: &[u8],
+) -> (String, String) {
+    let mut body = reservation_body(
+        policy,
+        CITIZEN.subject,
+        &sha256(content),
+        content.len() as u64,
+        PDF,
+    );
+    body["party"] = json!(party);
+    let reserved = api
+        .reserve_body(APP, &Uuid::new_v4().to_string(), &body)
+        .await;
+    let (document, version, path) = reservation(&reserved);
+    let uploaded = api.put(APP, &path, PDF, Body::from(content.to_vec())).await;
+    assert_eq!(uploaded.status, 200);
+    assert_eq!(prepared.verify_due().await, 1);
+    (document, version)
+}
+
+fn assert_mandate_problem(
+    answer: &support::Answer,
+    expected: ProblemCode,
+    operation: MandateOperation,
+) {
+    assert_eq!(answer.status, expected.http_status(), "{operation:?}");
+    assert!(answer.headers["content-type"] == "application/problem+json");
+    // Development adds the refusal note's check to the wire problem.
+    let mut body = answer.json();
+    let check = answer.refusal.expect("a refusal note").check;
+    assert!(
+        body.as_object_mut().unwrap().remove("failedCheck") == Some(json!(check.as_str())),
+        "{operation:?} must name the failed check"
+    );
+    // Only the trace may vary between an existing and a missing document.
+    let problem: registry_documents_core::ProblemDocument =
+        serde_json::from_value(body).unwrap_or_else(|_| panic!("invalid problem body"));
+    assert_eq!(problem.problem(), Some(expected), "{operation:?}");
+    assert!(problem.current_generation.is_none());
+    assert!(registry_platform_httpsec::TraceId::parse(&problem.trace_id).is_ok());
+    if expected == ProblemCode::MandateUnavailable {
+        assert!(answer.headers["retry-after"] == "5");
+    } else {
+        assert!(!answer.headers.contains_key("retry-after"));
+    }
+}
+
+async fn exercise_mandate_failure(
+    response: ResponseTemplate,
+    list: ProblemCode,
+    item: ProblemCode,
+) {
+    let (deployment, signer, register) = mandate_deployment(response).await;
+    let (prepared, api) = start(&deployment, &FakeVerifier::new("binding-a", APPROVE)).await;
+    let (document, version) = ready_for_party(&prepared, &api, PARTY, &pdf(512, 43)).await;
+
+    // The bearer has personal custody. Only the signed context names the
+    // sign-in issuer and subject the register must check for this party.
+    let bearer = support::token(CITIZEN);
+    let mut context = party_context(OTHER_CITIZEN, "https://register.example.test");
+    let CallContextCall::PersonFunction { person, .. } = &mut context.call else {
+        panic!("a party requires a person");
+    };
+    person.sign_in_issuer = "https://sign-in.example.test".to_owned();
+    let signed = signer.sign(&context, &bearer, 60).await.unwrap();
+
+    for (index, (operation, uri)) in party_read_paths(&document, &version)
+        .into_iter()
+        .enumerate()
+    {
+        let request = axum::http::Request::get(uri)
+            .header("authorization", format!("Bearer {bearer}"))
+            .header(ACTING_FOR_HEADER, PARTY)
+            .header(TXN_TOKEN_HEADER, signed.as_str())
+            .body(Body::empty())
+            .unwrap();
+        let answer = api.call(request).await;
+        let expected = if operation == MandateOperation::List {
+            list
+        } else {
+            item
+        };
+        assert_mandate_problem(&answer, expected, operation);
+
+        // Even a missing document must reach the register before lookup.
+        let requests = register.received_requests().await.unwrap();
+        let checks: Vec<_> = requests
+            .iter()
+            .filter(|request| request.url.path() == MANDATE_CHECK_PATH)
+            .collect();
+        assert_eq!(checks.len(), index + 1, "{operation:?}");
+        let request = checks[index];
+        assert_eq!(request.method, Method::POST);
+        assert!(
+            request.headers["authorization"] == "Bearer synthetic-service",
+            "the register must receive the service credential"
+        );
+        assert!(!request.headers.contains_key(TXN_TOKEN_HEADER));
+        assert!(!request.headers.contains_key(ACTING_FOR_HEADER));
+        let check = MandateCheckRequest::parse(&request.body).unwrap();
+        assert_eq!(check.basis, MandateBasis::PersonContext);
+        assert!(check.context.as_deref() == Some(signed.as_str()));
+        assert!(check.actor.issuer == "https://sign-in.example.test");
+        assert!(check.actor.subject == OTHER_CITIZEN.subject);
+        assert!(check.party == Uuid::parse_str(PARTY).unwrap());
+        assert_eq!(check.operation, operation);
+        assert_eq!(check.mandate_source.as_str(), "guardianship");
+    }
+}
+
+const REGISTER: &str = "https://register.example.test";
+
+fn allowed_mandate(record_id: Uuid, copy_age_seconds: Option<u64>) -> ResponseTemplate {
+    ResponseTemplate::new(200)
+        .insert_header("cache-control", "no-store")
+        .set_body_json(MandateCheckAnswer::Allowed {
+            mandate: Mandate {
+                source: LocalId::new("guardianship").unwrap(),
+                record_id,
+                revision: 3,
+                valid_until: None,
+                copy_age_seconds,
+            },
+        })
+}
+
+async fn allowed_mandate_deployment() -> (Deployment, CallContextSigner, MockServer) {
+    mandate_deployment(allowed_mandate(Uuid::new_v4(), None)).await
+}
+
+async fn mandate_requests(register: &MockServer) -> Vec<MandateCheckRequest> {
+    register
+        .received_requests()
+        .await
+        .unwrap()
+        .iter()
+        .filter(|request| request.url.path() == MANDATE_CHECK_PATH)
+        .map(|request| MandateCheckRequest::parse(&request.body).unwrap())
+        .collect()
+}
+
+async fn party_requests(
+    signer: &CallContextSigner,
+    caller: support::Principal,
+    register: &str,
+) -> impl Fn(Method, &str) -> axum::http::request::Builder {
+    let bearer = support::token(caller);
+    let signed = signer
+        .sign(&party_context(caller, register), &bearer, 60)
+        .await
+        .unwrap();
+    move |method, uri| {
+        axum::http::Request::builder()
+            .method(method)
+            .uri(uri)
+            .header("authorization", format!("Bearer {bearer}"))
+            .header(ACTING_FOR_HEADER, PARTY)
+            .header(TXN_TOKEN_HEADER, signed.as_str())
+    }
+}
+
+async fn assert_party_hidden(
+    api: &Api,
+    signer: &CallContextSigner,
+    register: &str,
+    document: &str,
+    version: &str,
+) {
+    let request = party_requests(signer, CITIZEN, register).await;
+    let mut concealed = None;
+    for (operation, uri) in party_read_paths(document, version) {
+        let answer = api
+            .call(request(Method::GET, &uri).body(Body::empty()).unwrap())
+            .await;
+        if operation == MandateOperation::List {
+            assert_eq!(answer.status, 200);
+            assert_eq!(answer.json(), json!({"items": []}));
+        } else {
+            assert_mandate_problem(&answer, ProblemCode::ResourceNotFound, operation);
+            let check = answer.refusal.unwrap().check;
+            assert_eq!(check, *concealed.get_or_insert(check));
+        }
+    }
+}
+
+#[tokio::test]
+async fn representative_lists_reads_and_downloads_a_partys_documents() {
+    let (deployment, signer, register) = allowed_mandate_deployment().await;
+    let (prepared, api) = start(&deployment, &FakeVerifier::new("binding-a", APPROVE)).await;
+    // The other party's earlier document must not consume the first page.
+    let (other, other_version) =
+        ready_for_party(&prepared, &api, &Uuid::new_v4().to_string(), &pdf(512, 51)).await;
+    let content = pdf(640, 52);
+    let (document, version) = ready_for_party(&prepared, &api, PARTY, &content).await;
+    api.read(OTHER_CITIZEN, &document)
+        .await
+        .assert_problem(ProblemCode::ResourceNotFound);
+
+    let request = party_requests(&signer, OTHER_CITIZEN, REGISTER).await;
+    let get = async |uri: &str| {
+        api.call(request(Method::GET, uri).body(Body::empty()).unwrap())
+            .await
+    };
+    let path = format!("/v1/documents/{document}");
+    let list = get("/v1/documents?limit=1").await;
+    assert_eq!(list.status, 200);
+    let read = get(&path).await;
+    assert_eq!(read.status, 200);
+    let view = read.json();
+    assert_eq!(view["id"], document);
+    assert_eq!(view["version"]["id"], version);
+    assert_eq!(view["party"], PARTY);
+    assert_eq!(view["actions"], json!(["download"]));
+    assert_eq!(list.json(), json!({"items": [view]}));
+    let download = get(&format!("{path}/versions/{version}/content")).await;
+    assert_eq!(download.status, 200);
+    assert_eq!(download.body, content);
+
+    let checks = mandate_requests(&register).await;
+    use MandateOperation::{Download, List, Read};
+    assert_eq!(checks.len(), 3);
+    for (check, operation) in checks.iter().zip([List, Read, Download]) {
+        assert_eq!(check.operation, operation);
+        assert_eq!(check.basis, MandateBasis::PersonContext);
+        assert!(check.actor.subject == OTHER_CITIZEN.subject);
+        assert!(check.actor.issuer == support::TEST_ISSUER);
+        assert!(check.party == Uuid::parse_str(PARTY).unwrap());
+        assert_eq!(check.mandate_source.as_str(), "guardianship");
+    }
+
+    let hidden = format!("/v1/documents/{other}");
+    get(&hidden)
+        .await
+        .assert_problem(ProblemCode::ResourceNotFound);
+    get(&format!("{hidden}/versions/{other_version}/content"))
+        .await
+        .assert_problem(ProblemCode::ResourceNotFound);
+}
+
+#[tokio::test]
+async fn representative_cannot_reserve_upload_grant_revoke_or_erase() {
+    let (deployment, signer, register) = allowed_mandate_deployment().await;
+    let (prepared, api) = start(&deployment, &FakeVerifier::new("binding-a", APPROVE)).await;
+    let content = pdf(512, 53);
+    let (document, version) = ready_for_party(&prepared, &api, PARTY, &content).await;
+    // The same person has custody and a live upload in their personal capacity.
+    let grant = grant_id(
+        &api.grant(CITIZEN, &document, &version, READER.subject, None)
+            .await,
+    );
+    let body = reservation_body("named-share", CITIZEN.subject, &sha256(&content), 512, PDF);
+    let (_, _, upload) = reservation(&api.reserve_body(CITIZEN, "personal", &body).await);
+    let request = party_requests(&signer, CITIZEN, REGISTER).await;
+    let post = |uri: &str, body: serde_json::Value| {
+        request(Method::POST, uri)
+            .header("content-type", "application/json")
+            .header("idempotency-key", Uuid::new_v4().to_string())
+            .body(Body::from(body.to_string()))
+            .unwrap()
+    };
+    let path = format!("/v1/documents/{document}");
+    for write in [
+        post("/v1/documents", body),
+        request(Method::PUT, &upload)
+            .header("content-type", PDF)
+            .body(Body::from(content))
+            .unwrap(),
+        post(
+            &format!("{path}/grants"),
+            json!({
+                "versionId": version, "grantee": {"subject": STAFF.subject, "kind": "human"}
+            }),
+        ),
+        request(Method::DELETE, &format!("/v1/document-grants/{grant}"))
+            .body(Body::empty())
+            .unwrap(),
+        request(Method::POST, &format!("{path}/erasure"))
+            .body(Body::empty())
+            .unwrap(),
+    ] {
+        api.call(write)
+            .await
+            .assert_problem(ProblemCode::ActingForUnsupported);
+    }
+    assert!(register.received_requests().await.unwrap().is_empty());
+    for (rows, expected) in [
+        ("documents_documents", 2),
+        ("documents_versions WHERE upload_state = 'reserved'", 1),
+        ("documents_contents", 1),
+        ("documents_grants", 1),
+        ("documents_grants WHERE revoked_at IS NOT NULL", 0),
+        ("documents_versions WHERE erasure_state <> 'none'", 0),
+        ("documents_idempotency", 3),
+    ] {
+        let count: i64 = deployment
+            .scalar(&format!("SELECT count(*) FROM {rows}"))
+            .await;
+        assert_eq!(count, expected, "{rows}");
+    }
+
+    let read = api
+        .call(request(Method::GET, &path).body(Body::empty()).unwrap())
+        .await;
+    assert_eq!(read.status, 200);
+    assert_eq!(read.json()["actions"], json!(["download"]));
+}
+
+#[tokio::test]
+async fn party_request_never_serves_the_persons_own_documents() {
+    let (deployment, signer, _register) = allowed_mandate_deployment().await;
+    let (prepared, api) = start(&deployment, &FakeVerifier::new("binding-a", APPROVE)).await;
+    let content = pdf(512, 54);
+    let (document, version) =
+        ready_under(&prepared, &api, "named-share", CITIZEN.subject, &content).await;
+    let personal = api.get(CITIZEN, "/v1/documents").await;
+    assert_eq!(personal.status, 200);
+    assert_eq!(personal.json()["items"][0]["id"], document);
+    assert_eq!(api.read(CITIZEN, &document).await.status, 200);
+    assert_eq!(
+        api.download(CITIZEN, &document, &version).await.body,
+        content
+    );
+    assert_party_hidden(&api, &signer, REGISTER, &document, &version).await;
+
+    // A grant to the same subject is redeemable under its recipient profile only.
+    let (shared, shared_version) = ready_under(
+        &prepared,
+        &api,
+        "named-share",
+        OTHER_CITIZEN.subject,
+        &content,
+    )
+    .await;
+    grant_id(
+        &api.grant(
+            OTHER_CITIZEN,
+            &shared,
+            &shared_version,
+            CITIZEN.subject,
+            None,
+        )
+        .await,
+    );
+    assert_eq!(
+        api.download(CITIZEN_AS_READER, &shared, &shared_version)
+            .await
+            .body,
+        content
+    );
+    assert_party_hidden(&api, &signer, REGISTER, &shared, &shared_version).await;
+}
+
+async fn activate_two_source_project(
+    deployment: &Deployment,
+    register: &MockServer,
+    trusteeship: ResponseTemplate,
+) {
+    let project = with_representation(STARTER_PROJECT, "Citizen delivery", "guardianship");
+    let project = with_representation(&project, "Institutional custody", "trusteeship");
+    let successor = deployment.path().join("successor");
+    support::write_project_package(&successor, &project);
+    let runtime = std::fs::read_to_string(&deployment.runtime).unwrap();
+    std::fs::write(
+        &deployment.runtime,
+        runtime.replace(
+            deployment.path().join("package").to_str().unwrap(),
+            successor.join("package").to_str().unwrap(),
+        ),
+    )
+    .unwrap();
+    deployment.migrate().await;
+    Mock::given(method("POST"))
+        .and(path(MANDATE_CHECK_PATH))
+        .and(wiremock::matchers::body_partial_json(
+            json!({"mandateSource": "trusteeship"}),
+        ))
+        .respond_with(trusteeship)
+        .with_priority(1)
+        .mount(register)
+        .await;
+}
+
+#[tokio::test]
+async fn policy_without_representation_hides_its_documents_from_a_representative() {
+    let (deployment, signer, register) = allowed_mandate_deployment().await;
+    let verifier = FakeVerifier::new("binding-a", APPROVE);
+    let (prepared, api) = start(&deployment, &verifier).await;
+    let (document, version) = ready_for_party(&prepared, &api, PARTY, &pdf(512, 55)).await;
+    drop(api);
+    drop(prepared);
+
+    // Keep the stored party intact. The successor accepts guardianship only
+    // for citizen-delivery, and requires a different source for institutional custody.
+    let refused = ResponseTemplate::new(200)
+        .insert_header("cache-control", "no-store")
+        .set_body_json(MandateCheckAnswer::Refused {});
+    activate_two_source_project(&deployment, &register, refused).await;
+    let (prepared, api) = start(&deployment, &verifier).await;
+    let (other, other_version) = ready_for_party_under(
+        &prepared,
+        &api,
+        "institutional-custody",
+        PARTY,
+        &pdf(512, 56),
+    )
+    .await;
+    assert_eq!(api.read(APP, &document).await.json()["party"], PARTY);
+    assert_party_hidden(&api, &signer, REGISTER, &document, &version).await;
+    assert_party_hidden(&api, &signer, REGISTER, &other, &other_version).await;
+    let checks = mandate_requests(&register).await;
+    for operation in [
+        MandateOperation::List,
+        MandateOperation::Read,
+        MandateOperation::Download,
+    ] {
+        assert!(checks
+            .iter()
+            .any(|check| check.operation == operation
+                && check.mandate_source.as_str() == "trusteeship"));
+    }
+}
+
+#[tokio::test]
+async fn an_unavailable_source_overrides_an_allowed_mandate_on_all_party_reads() {
+    let (deployment, signer, register) = allowed_mandate_deployment().await;
+    activate_two_source_project(&deployment, &register, ResponseTemplate::new(502)).await;
+    let (prepared, api) = start(&deployment, &FakeVerifier::new("binding-a", APPROVE)).await;
+    // Guardianship alone would release this document.
+    let (document, version) =
+        ready_for_party_under(&prepared, &api, "citizen-delivery", PARTY, &pdf(512, 56)).await;
+    let request = party_requests(&signer, OTHER_CITIZEN, REGISTER).await;
+    for (operation, uri) in party_read_paths(&document, &version) {
+        let answer = api
+            .call(request(Method::GET, &uri).body(Body::empty()).unwrap())
+            .await;
+        assert_mandate_problem(&answer, ProblemCode::MandateUnavailable, operation);
+    }
+
+    // Only the allowance is cached per operation. The missing document
+    // still requires a fresh trusteeship check before lookup.
+    use MandateOperation::{Download, List, Read};
+    let checks = mandate_requests(&register).await;
+    let sources: Vec<_> = checks
+        .iter()
+        .map(|check| (check.operation, check.mandate_source.as_str()))
+        .collect();
+    assert_eq!(
+        sources,
+        [
+            (List, "guardianship"),
+            (List, "trusteeship"),
+            (Read, "guardianship"),
+            (Read, "trusteeship"),
+            (Download, "guardianship"),
+            (Download, "trusteeship"),
+            (Read, "trusteeship"),
+            (Download, "trusteeship"),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn document_reserved_under_another_register_stays_concealed() {
+    let (deployment, signer, _register) = allowed_mandate_deployment().await;
+    let verifier = FakeVerifier::new("binding-a", APPROVE);
+    let (prepared, api) = start(&deployment, &verifier).await;
+    let content = pdf(512, 57);
+    let (document, version) = ready_for_party(&prepared, &api, PARTY, &content).await;
+    drop(api);
+    drop(prepared);
+
+    // Rebind the same policy to a different audience. A matching party UUID
+    // and a valid mandate there do not transfer the earlier reservation.
+    let other = "https://other.example.test";
+    let runtime = std::fs::read_to_string(&deployment.runtime).unwrap();
+    std::fs::write(&deployment.runtime, runtime.replace(REGISTER, other)).unwrap();
+    let (_prepared, api) = start(&deployment, &verifier).await;
+    assert_eq!(
+        api.download(CITIZEN, &document, &version).await.body,
+        content
+    );
+    assert_party_hidden(&api, &signer, other, &document, &version).await;
+}
+
+async fn revoke_guardianship(register: &MockServer) {
+    Mock::given(method("POST"))
+        .and(path(MANDATE_CHECK_PATH))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("cache-control", "no-store")
+                .set_body_json(MandateCheckAnswer::Refused {}),
+        )
+        .with_priority(1)
+        .mount(register)
+        .await;
+}
+
+#[tokio::test]
+async fn access_stops_within_60_seconds_of_a_revocation() {
+    let (deployment, signer, register) = allowed_mandate_deployment().await;
+    let (prepared, api) = start(&deployment, &FakeVerifier::new("binding-a", APPROVE)).await;
+    let (document, _) = ready_for_party(&prepared, &api, PARTY, &pdf(512, 60)).await;
+    let uri = format!("/v1/documents/{document}");
+    let read = async || {
+        let request = party_requests(&signer, OTHER_CITIZEN, REGISTER).await;
+        api.call(request(Method::GET, &uri).body(Body::empty()).unwrap())
+            .await
+    };
+    let first = read().await;
+    assert_eq!(first.status, 200);
+    assert_eq!(first.json()["id"], document);
+    assert_eq!(mandate_requests(&register).await.len(), 1);
+    revoke_guardianship(&register).await;
+
+    // A cached mandate still requires a context bound to this request's bearer.
+    let request = party_requests(&signer, OTHER_CITIZEN, REGISTER).await;
+    let mut unbound = request(Method::GET, &uri).body(Body::empty()).unwrap();
+    unbound.headers_mut().insert(
+        "authorization",
+        format!("Bearer {}", support::token(CITIZEN))
+            .parse()
+            .unwrap(),
+    );
+    api.call(unbound)
+        .await
+        .assert_problem(ProblemCode::CallContextInvalid);
+
+    // Advance only between requests. Each read carries a freshly signed context.
+    tokio::time::pause();
+    tokio::time::advance(std::time::Duration::from_secs(30)).await;
+    tokio::time::resume();
+    let cached = read().await;
+    assert_eq!(cached.status, 200);
+    assert_eq!(cached.json()["id"], document);
+    assert_eq!(mandate_requests(&register).await.len(), 1);
+    tokio::time::pause();
+    tokio::time::advance(std::time::Duration::from_secs(30)).await;
+    tokio::time::resume();
+    assert_mandate_problem(
+        &read().await,
+        ProblemCode::ResourceNotFound,
+        MandateOperation::Read,
+    );
+    assert_eq!(mandate_requests(&register).await.len(), 2);
+}
+
+#[tokio::test]
+async fn refused_mandate_is_403_on_list_and_concealed_404_on_read_and_download() {
+    exercise_mandate_failure(
+        ResponseTemplate::new(200)
+            .insert_header("cache-control", "no-store")
+            .set_body_json(MandateCheckAnswer::Refused {}),
+        ProblemCode::MandateRefused,
+        ProblemCode::ResourceNotFound,
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn unavailable_register_answers_503_for_an_existing_and_a_missing_document_alike() {
+    exercise_mandate_failure(
+        ResponseTemplate::new(502),
+        ProblemCode::MandateUnavailable,
+        ProblemCode::MandateUnavailable,
+    )
+    .await;
+}
+
+async fn observed_party_get(
+    deployment: &Deployment,
+    api: &Api,
+    signer: &CallContextSigner,
+    input: &CallContextSigningInput,
+    uri: &str,
+) -> (support::Answer, String) {
+    let bearer = support::token(OTHER_CITIZEN);
+    let signed = signer.sign(input, &bearer, 60).await.unwrap();
+    let request = axum::http::Request::get(uri)
+        .header("authorization", format!("Bearer {bearer}"))
+        .header(ACTING_FOR_HEADER, PARTY)
+        .header(TXN_TOKEN_HEADER, signed.as_str())
+        .body(Body::empty())
+        .unwrap();
+    let logs = CapturedDiagnosticLogs::default();
+    let answer = api.call(request).with_subscriber(logs.subscriber()).await;
+    let text = logs.text();
+    let journal = std::fs::read_to_string(deployment.audit_path()).unwrap();
+    for raw in [
+        PARTY,
+        CITIZEN.subject,
+        OTHER_CITIZEN.subject,
+        OTHER_CITIZEN.client,
+        support::TEST_ISSUER,
+        &bearer,
+        signed.as_str(),
+        "synthetic-service",
+    ] {
+        assert!(
+            !text.contains(raw) && !journal.contains(raw),
+            "raw identity or credential in diagnostics or journal"
+        );
+    }
+    (answer, text)
+}
+
+fn assert_party_audit(
+    entries: &[serde_json::Value],
+    input: &CallContextSigningInput,
+    operation: MandateOperation,
+    document: &str,
+    outcome: &str,
+) {
+    let event = match operation {
+        MandateOperation::List => "documents.document-list",
+        MandateOperation::Read => "documents.document-read",
+        MandateOperation::Download => "documents.content-download",
+    };
+    assert_eq!(entries.len(), 2, "{event}");
+    for entry in entries {
+        assert_eq!(entry["schema"], "registry-documents-audit/v1");
+        assert_eq!(entry["record"]["event"], event);
+    }
+    assert_eq!(entries[0]["phase"], "request");
+    assert_eq!(entries[1]["phase"], "response");
+    assert!(entries[0]["correlation"].is_string());
+    assert_eq!(entries[0]["correlation"], entries[1]["correlation"]);
+    let request = &entries[0]["record"];
+    let response = &entries[1]["record"];
+    assert_eq!(response["outcome"], outcome);
+    assert!(response.get("callContext").is_none());
+    assert!(response.get("memberships").is_none());
+    if outcome != "allowed" {
+        assert!(request.get("memberships").is_none());
+    }
+    if operation == MandateOperation::List {
+        assert!(request.get("documentId").is_none());
+        assert_eq!(
+            response["itemCount"],
+            if outcome == "allowed" { 1 } else { 0 }
+        );
+    } else {
+        assert_eq!(request["documentId"], document);
+    }
+
+    // The actor comes from the bearer even when the function names another person.
+    let keys = AuditProfile::production_from_secret_bytes(zeroize::Zeroizing::new(
+        support::TEST_AUDIT_KEY.as_bytes().to_vec(),
+    ))
+    .unwrap()
+    .key_hasher();
+    let actor = json!([
+        support::TEST_ISSUER,
+        OTHER_CITIZEN.subject,
+        OTHER_CITIZEN.kind
+    ]);
+    let reference = keys
+        .audit_reference_hash("documents-actor-v1", "", &actor.to_string())
+        .unwrap();
+    assert!(request["actor"] == reference, "wrong bearer actor");
+    let (person, function) = match &input.call {
+        CallContextCall::DirectPageParty { person, .. } => (person, None),
+        CallContextCall::PersonFunction {
+            person, function, ..
+        } => (person, Some(function)),
+        _ => panic!("a party requires a person"),
+    };
+    let mut context = json!({
+        "callId": input.call_id,
+        "callerKind": "person",
+        "via": "page",
+        "signIn": person.sign_in,
+        "principalPseudonym": registry_platform_audit::derive_principal_pseudonym(
+            &keys, &person.sign_in_issuer, &person.subject
+        ).unwrap(),
+        "actingForRegister": REGISTER,
+        "actingForReference": registry_platform_audit::derive_acting_for_reference(
+            &keys, REGISTER, PARTY
+        ).unwrap(),
+    });
+    if let Some(function) = function {
+        context["function"] = json!(function.function);
+        context["declarationDigest"] = json!(function.declaration_digest);
+    }
+    assert!(
+        request["callContext"] == context,
+        "wrong verified party context"
+    );
+}
+
+#[tokio::test]
+async fn representative_list_read_and_download_audit_the_mandate_and_the_outcome() {
+    let record_id = Uuid::new_v4();
+    let (deployment, signer, register) = mandate_deployment(allowed_mandate(record_id, None)).await;
+    Mock::given(method("POST"))
+        .and(path(MANDATE_CHECK_PATH))
+        .and(wiremock::matchers::body_partial_json(
+            json!({"operation": "read"}),
+        ))
+        .respond_with(allowed_mandate(record_id, Some(17)))
+        .with_priority(1)
+        .mount(&register)
+        .await;
+    let (prepared, api) = start(&deployment, &FakeVerifier::new("binding-a", APPROVE)).await;
+    let content = pdf(512, 58);
+    let (document, version) = ready_for_party(&prepared, &api, PARTY, &content).await;
+    let mut page = party_context(OTHER_CITIZEN, REGISTER);
+    let CallContextCall::PersonFunction {
+        person,
+        acting_for: Some(acting_for),
+        ..
+    } = page.call
+    else {
+        panic!("a page needs a chosen party");
+    };
+    page.call = CallContextCall::DirectPageParty { person, acting_for };
+    let [list, read, download, ..] = party_read_paths(&document, &version);
+    let mut reference = None;
+    let raw_id = record_id.to_string();
+    for ((operation, uri), input) in [
+        (download.clone(), page),
+        (list, party_context(CITIZEN, REGISTER)),
+        (read, party_context(CITIZEN, REGISTER)),
+        (download, party_context(CITIZEN, REGISTER)),
+    ] {
+        let before = deployment.audit_entries().len();
+        let (answer, logs) = observed_party_get(&deployment, &api, &signer, &input, &uri).await;
+        assert_eq!(answer.status, 200, "{operation:?}");
+        if operation == MandateOperation::Download {
+            assert!(answer.body == content);
+        }
+        let entries = deployment.audit_entries();
+        let pair = &entries[before..];
+        assert_party_audit(pair, &input, operation, &document, "allowed");
+        let memberships = &pair[0]["record"]["memberships"];
+        let keyed = memberships[0]["recordReference"].as_str().unwrap();
+        assert!(keyed.strip_prefix("hmac-sha256:").is_some_and(
+            |digest| digest.len() == 64 && digest.bytes().all(|byte| byte.is_ascii_hexdigit())
+        ));
+        assert!(keyed == reference.get_or_insert_with(|| keyed.to_owned()).as_str());
+        let mut membership = json!({
+            "recordType": "guardianship",
+            "recordReference": keyed,
+            "recordRevision": 3,
+        });
+        if operation == MandateOperation::Read {
+            membership["copyAgeSeconds"] = json!(17);
+        }
+        assert!(
+            memberships == &json!([membership]),
+            "wrong membership evidence"
+        );
+        assert!(!logs.contains(&raw_id));
+        assert!(!serde_json::to_string(pair).unwrap().contains(&raw_id));
+    }
+}
+
+#[tokio::test]
+async fn guardian_reads_is_revoked_then_is_refused() {
+    use MandateOperation::{Download, Read};
+
+    let (deployment, signer, register) = allowed_mandate_deployment().await;
+    let (prepared, api) = start(&deployment, &FakeVerifier::new("binding-a", APPROVE)).await;
+    let content = pdf(512, 61);
+    let (document, version) = ready_for_party(&prepared, &api, PARTY, &content).await;
+    let read = format!("/v1/documents/{document}");
+    let download = format!("{read}/versions/{version}/content");
+    let get = async |operation, uri: &str, outcome: &str| {
+        let input = party_context(OTHER_CITIZEN, REGISTER);
+        let before = deployment.audit_entries().len();
+        let (answer, logs) = observed_party_get(&deployment, &api, &signer, &input, uri).await;
+        let entries = deployment.audit_entries();
+        let pair = &entries[before..];
+        assert_party_audit(pair, &input, operation, &document, outcome);
+        if outcome == "allowed" {
+            assert_eq!(answer.status, 200);
+            assert_eq!(
+                pair[0]["record"]["memberships"][0]["recordType"],
+                "guardianship"
+            );
+        } else {
+            assert_mandate_problem(&answer, ProblemCode::ResourceNotFound, operation);
+            assert_operator_note(&answer, &logs, "visibility", None);
+        }
+        answer
+    };
+
+    let view = get(Read, &read, "allowed").await.json();
+    assert_eq!(view["id"], document);
+    assert_eq!(view["version"]["id"], version);
+    assert_eq!(view["party"], PARTY);
+    assert_eq!(get(Download, &download, "allowed").await.body, content);
+
+    revoke_guardianship(&register).await;
+    // Let both cached permissions lapse before retrying the same document and version.
+    tokio::time::pause();
+    tokio::time::advance(std::time::Duration::from_secs(60)).await;
+    tokio::time::resume();
+    get(Read, &read, "refused").await;
+    get(Download, &download, "refused").await;
+
+    let checks = mandate_requests(&register).await;
+    assert_eq!(checks.len(), 4);
+    let mut contexts = BTreeSet::new();
+    for (check, operation) in checks.iter().zip([Read, Download, Read, Download]) {
+        assert_eq!(check.operation, operation);
+        assert_eq!(check.mandate_source.as_str(), "guardianship");
+        assert!(check.actor.issuer == support::TEST_ISSUER);
+        assert!(check.actor.subject == OTHER_CITIZEN.subject);
+        assert!(check.party == Uuid::parse_str(PARTY).unwrap());
+        assert!(contexts.insert(check.context.as_deref().expect("signed context")));
+    }
+}
+
+#[tokio::test]
+async fn representative_reads_withhold_the_answer_when_either_audit_write_fails() {
+    let (deployment, signer, _register) = allowed_mandate_deployment().await;
+    let (mut prepared, api) = start(&deployment, &FakeVerifier::new("binding-a", APPROVE)).await;
+    let (document, version) = ready_for_party(&prepared, &api, PARTY, &pdf(512, 60)).await;
+    let [list, read, download, ..] = party_read_paths(&document, &version);
+    for (operation, uri) in [list, read, download] {
+        let kept = Arc::new(std::sync::Mutex::new(Vec::new()));
+        for (stage, audit) in [
+            ("audit request", failing_audit(Box::new(FailingSink))),
+            (
+                "audit response",
+                failing_audit(Box::new(FirstLineSink { kept: kept.clone() })),
+            ),
+        ] {
+            prepared = prepared.with_audit(audit);
+            let input = party_context(OTHER_CITIZEN, REGISTER);
+            let (answer, logs) =
+                observed_party_get(&deployment, &Api::new(&prepared), &signer, &input, &uri).await;
+            answer.assert_problem(ProblemCode::ServiceUnavailable);
+            let problem: registry_documents_core::ProblemDocument =
+                serde_json::from_slice(&answer.body).expect("only a problem may be returned");
+            assert_eq!(problem.problem(), Some(ProblemCode::ServiceUnavailable));
+            assert!(
+                logs.lines().any(|line| {
+                    let entry: serde_json::Value = serde_json::from_str(line).unwrap();
+                    entry["level"] == "ERROR" && entry["fields"]["stage"] == stage
+                }),
+                "{operation:?}: missing {stage} failure"
+            );
+        }
+        let entry: serde_json::Value = serde_json::from_slice(&kept.lock().unwrap()).unwrap();
+        assert_eq!(entry["phase"], "request");
+        assert!(entry["record"]["memberships"].is_array(), "{operation:?}");
+    }
+}
+
+fn assert_operator_note(answer: &support::Answer, logs: &str, check: &str, reason: Option<&str>) {
+    let note = answer.refusal.expect("a refusal note");
+    assert_eq!(note.check.as_str(), check);
+    assert!(note.remedy == reason, "wrong operator reason for {check}");
+    let mut lines = logs.lines().filter(|line| line.contains("request refused"));
+    let line: serde_json::Value =
+        serde_json::from_str(lines.next().expect("a refusal line")).unwrap();
+    assert!(lines.next().is_none());
+    assert_eq!(line["fields"]["failed_check"], check);
+    assert!(
+        line["fields"]["remedy"].as_str() == reason,
+        "wrong logged reason for {check}"
+    );
+    if let Some(reason) = reason {
+        assert!(!std::str::from_utf8(&answer.body).unwrap().contains(reason));
+    }
+}
+
+#[tokio::test]
+async fn refused_and_unavailable_requests_audit_no_membership() {
+    let other_party = Uuid::new_v4().to_string();
+    for (response, outcome, party) in [
+        (
+            ResponseTemplate::new(200).set_body_json(MandateCheckAnswer::Refused {}),
+            "refused",
+            PARTY,
+        ),
+        (ResponseTemplate::new(502), "unavailable", PARTY),
+        // Even a positive mandate must disappear when the document is concealed.
+        (
+            allowed_mandate(Uuid::new_v4(), None),
+            "refused",
+            other_party.as_str(),
+        ),
+    ] {
+        let (deployment, signer, _register) = mandate_deployment(response).await;
+        let (prepared, api) = start(&deployment, &FakeVerifier::new("binding-a", APPROVE)).await;
+        let (document, version) = ready_for_party(&prepared, &api, party, &pdf(512, 59)).await;
+        let [list, read, download, ..] = party_read_paths(&document, &version);
+        // A list for a different party succeeds with no items.
+        let list = (party == PARTY).then_some(list);
+        for (operation, uri) in list.into_iter().chain([read, download]) {
+            let input = party_context(CITIZEN, REGISTER);
+            let before = deployment.audit_entries().len();
+            let (answer, logs) = observed_party_get(&deployment, &api, &signer, &input, &uri).await;
+            let (code, check, reason) = if outcome == "unavailable" {
+                (
+                    ProblemCode::MandateUnavailable,
+                    "mandate-check",
+                    Some("register-error"),
+                )
+            } else if operation == MandateOperation::List {
+                (ProblemCode::MandateRefused, "membership", None)
+            } else {
+                (ProblemCode::ResourceNotFound, "visibility", None)
+            };
+            assert_mandate_problem(&answer, code, operation);
+            assert_party_audit(
+                &deployment.audit_entries()[before..],
+                &input,
+                operation,
+                &document,
+                outcome,
+            );
+            assert_operator_note(&answer, &logs, check, reason);
+            assert!(!logs.contains(&document) && !logs.contains(&version));
+        }
+    }
+}
+
+#[tokio::test]
+async fn mandate_unavailable_note_names_the_reason_and_no_value() {
+    let response =
+        ResponseTemplate::new(400).set_body_json(json!({"error": "register-detail-canary"}));
+    let (deployment, signer, _register) = mandate_deployment(response).await;
+    let (_prepared, api) = start(&deployment, &FakeVerifier::new("binding-a", APPROVE)).await;
+    let input = party_context(CITIZEN, REGISTER);
+    let (answer, logs) =
+        observed_party_get(&deployment, &api, &signer, &input, "/v1/documents").await;
+    assert_mandate_problem(
+        &answer,
+        ProblemCode::MandateUnavailable,
+        MandateOperation::List,
+    );
+    assert_operator_note(
+        &answer,
+        &logs,
+        "mandate-check",
+        Some("register-rejected-request"),
+    );
+    for raw in [
+        "register-detail-canary",
+        REGISTER,
+        "guardianship",
+        &input.call_id,
+    ] {
+        assert!(
+            !logs.contains(raw),
+            "a mandate value reached the operator log"
+        );
+        assert!(!std::str::from_utf8(&answer.body).unwrap().contains(raw));
+    }
+}
+
+#[tokio::test]
+async fn txn_token_without_a_context_key_notes_the_missing_block() {
+    let deployment = deployment().await;
+    let (prepared, api) = start(&deployment, &FakeVerifier::new("binding-a", APPROVE)).await;
+    let (document, version) = ready(&prepared, &api, &pdf(512, 60)).await;
+    let download = format!("/v1/documents/{document}/versions/{version}/content");
+    let bearer = support::token(CITIZEN);
+    let token = "unverified-context-canary";
+    let request = || {
+        axum::http::Request::get(download.as_str())
+            .header("authorization", format!("Bearer {bearer}"))
+            .header(TXN_TOKEN_HEADER, token)
+    };
+    let before = deployment.audit_entries().len();
+    let logs = CapturedDiagnosticLogs::default();
+    let party = request()
+        .header(ACTING_FOR_HEADER, PARTY)
+        .body(Body::empty())
+        .unwrap();
+    let answer = api.call(party).with_subscriber(logs.subscriber()).await;
+    assert_mandate_problem(
+        &answer,
+        ProblemCode::CallContextRequired,
+        MandateOperation::Download,
+    );
+    let text = logs.text();
+    assert_operator_note(
+        &answer,
+        &text,
+        "credential-missing",
+        Some("call-context-key-not-configured"),
+    );
+    assert_eq!(deployment.audit_entries().len(), before);
+
+    // Without a party, stage one ignores an unverifiable context and keeps personal access.
+    let own = api
+        .call(request().body(Body::empty()).unwrap())
+        .with_subscriber(logs.subscriber())
+        .await;
+    assert_eq!(own.status, 200);
+    let entries = deployment.audit_entries();
+    assert_eq!(entries.len(), before + 2);
+    assert_eq!(entries[before + 1]["record"]["outcome"], "released");
+    let journal = std::fs::read_to_string(deployment.audit_path()).unwrap();
+    assert!(!journal.contains("\"callContext\""));
+    let text = logs.text();
+    for raw in [token, PARTY, &bearer, CITIZEN.subject, CITIZEN.client] {
+        assert!(
+            !text.contains(raw) && !journal.contains(raw),
+            "unverified data or identity recorded"
+        );
+    }
+}
+
+#[tokio::test]
+async fn party_request_with_no_policy_for_the_caller_is_acting_for_unsupported() {
+    // The same subject signed in as a reader has no representative profile.
+    let context = party_context(CITIZEN_AS_READER, "https://register.example.test");
+    assert_party_reads_refused(
+        CITIZEN_AS_READER,
+        Some(context),
+        ProblemCode::ActingForUnsupported,
+        None,
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn signed_register_the_store_does_not_bind_is_call_context_invalid() {
+    // Register mismatch takes precedence over the same caller's missing policy.
+    let context = party_context(CITIZEN_AS_READER, "https://other.example.test");
+    assert_party_reads_refused(
+        CITIZEN_AS_READER,
+        Some(context),
+        ProblemCode::CallContextInvalid,
+        Some("acting-for-register-mismatch"),
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn documents_context_without_party_but_header_present_is_invalid() {
+    assert_party_reads_refused(
+        CITIZEN,
+        Some(call_context(CITIZEN, "read-letter")),
+        ProblemCode::CallContextInvalid,
+        Some("unexpected-acting-for-header"),
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn documents_party_header_alone_requires_context_with_a_bound_register() {
+    assert_party_reads_refused(CITIZEN, None, ProblemCode::CallContextRequired, None).await;
+}
+
+#[tokio::test]
+async fn only_a_service_sets_a_party_at_reservation_and_only_under_a_policy_with_representation() {
+    let (deployment, _) = representation_deployment().await;
+    let (_prepared, api) = start(&deployment, &FakeVerifier::new("binding-a", APPROVE)).await;
+
+    let digest = sha256(&pdf(512, 40));
+    let mut body = reservation_body("named-share", CITIZEN.subject, &digest, 512, PDF);
+    for caller in [APP, CITIZEN] {
+        let plain = api.reserve_body(caller, "without-party", &body).await;
+        reservation(&plain);
+        assert!(plain.json()["document"].get("party").is_none());
+    }
+
+    for (key, value) in [
+        ("boolean", json!(false)),
+        ("number", json!(42)),
+        ("array", json!([])),
+        ("object", json!({})),
+        ("null", json!(null)),
+    ] {
+        body["party"] = value;
+        api.reserve_body(APP, key, &body)
+            .await
+            .assert_problem(ProblemCode::RequestUnprocessable);
+    }
+
+    let party = "3f6c1a52-8b7e-4d0a-9c15-2e4b7a9d6f10";
+    body["party"] = json!(party);
+    api.reserve_body(CITIZEN, "person", &body)
+        .await
+        .assert_problem(ProblemCode::RequestInvalid);
+    let mut disabled = body.clone();
+    disabled["policyId"] = json!("citizen-delivery");
+    api.reserve_body(APP, "without-representation", &disabled)
+        .await
+        .assert_problem(ProblemCode::RequestInvalid);
+    for (key, invalid) in [
+        ("malformed", "not-a-uuid".to_owned()),
+        ("uppercase", party.to_uppercase()),
+        ("unhyphenated", party.replace('-', "")),
+    ] {
+        let mut malformed = body.clone();
+        malformed["party"] = json!(invalid);
+        api.reserve_body(APP, key, &malformed)
+            .await
+            .assert_problem(ProblemCode::RequestInvalid);
+    }
+
+    let reserved = api.reserve_body(APP, "with-party", &body).await;
+    let (document, _, _) = reservation(&reserved);
+    assert_eq!(reserved.json()["document"]["party"], party);
+    let placed = api.read(APP, &document).await;
+    assert_eq!(placed.status, 200);
+    assert_eq!(placed.json()["party"], party);
+    let held = api.read(CITIZEN, &document).await;
+    assert_eq!(held.status, 200);
+    assert!(held.json().get("party").is_none());
+    api.read(OTHER_APP, &document)
+        .await
+        .assert_problem(ProblemCode::ResourceNotFound);
+}
+
+#[tokio::test]
+async fn a_party_stays_bound_to_its_register_and_private_to_the_reserving_service() {
+    let (deployment, _) = representation_deployment().await;
+    let (prepared, api) = start(&deployment, &FakeVerifier::new("binding-a", APPROVE)).await;
+    let content = pdf(512, 41);
+    let party = Uuid::new_v4();
+    let mut body = reservation_body("named-share", CITIZEN.subject, &sha256(&content), 512, PDF);
+    body["party"] = json!(party.to_string());
+    let reserved = api.reserve_body(APP, "assigned", &body).await;
+    let (document, version, path) = reservation(&reserved);
+    let replayed = api.reserve_body(APP, "assigned", &body).await;
+    assert_eq!(replayed.status, 201);
+    assert_eq!(replayed.json(), reserved.json());
+    body["party"] = json!(Uuid::new_v4().to_string());
+    api.reserve_body(APP, "assigned", &body)
+        .await
+        .assert_problem(ProblemCode::IdempotencyKeyReused);
+
+    let uploaded = api.put(APP, &path, PDF, Body::from(content)).await;
+    assert_eq!(uploaded.status, 200);
+    assert_eq!(uploaded.json()["party"], party.to_string());
+    assert_eq!(prepared.verify_due().await, 1);
+    let placed = api.get(APP, "/v1/documents").await;
+    assert_eq!(placed.json()["items"][0]["party"], party.to_string());
+    let held = api.get(CITIZEN, "/v1/documents").await;
+    assert_eq!(held.json()["items"][0]["id"], document);
+    assert!(held.json()["items"][0].get("party").is_none());
+    grant_id(
+        &api.grant(CITIZEN, &document, &version, READER.subject, None)
+            .await,
+    );
+    let shared = api.read(READER, &document).await;
+    assert_eq!(shared.status, 200);
+    assert!(shared.json().get("party").is_none());
+    let removed = api.erase(CITIZEN, &document).await;
+    assert_eq!(removed.status, 200);
+    assert!(removed.json().get("party").is_none());
+    assert_eq!(
+        api.read(APP, &document).await.json()["party"],
+        party.to_string()
+    );
+    let stored = deployment
+        .admin
+        .query_one(
+            &format!(
+                "SELECT party_register, party FROM {}.documents_documents",
+                deployment.schema
+            ),
+            &[],
+        )
+        .await
+        .unwrap();
+    assert_eq!(stored.get::<_, String>(0), "https://register.example.test");
+    assert_eq!(stored.get::<_, Uuid>(1), party);
+    let journal = std::fs::read_to_string(deployment.audit_path()).unwrap();
+    assert!(!journal.contains(&party.to_string()));
+}
+
+#[tokio::test]
+async fn the_party_migration_leaves_existing_custody_unassigned() {
+    let deployment = Deployment::new(DATABASE_STORAGE, DISABLED_VERIFIER).await;
+    deployment
+        .execute(include_str!("../migrations/0100_documents.sql"))
+        .await;
+    deployment
+        .execute(include_str!("../migrations/0101_activation_posture.sql"))
+        .await;
+    deployment
+        .execute(
+            "INSERT INTO documents_documents
+             (document_id, policy_id, policy_version, policy_digest, custodian_issuer,
+              custodian_subject, custodian_kind, represented_principal_subject, created_at)
+         VALUES (gen_random_uuid(), 'named-share', '1', 'sha256:' || repeat('a', 64),
+                 'issuer', 'service', 'service', gen_random_uuid()::text, now())",
+        )
+        .await;
+    deployment
+        .execute(include_str!("../migrations/0102_document_party.sql"))
+        .await;
+    assert!(
+        deployment
+            .scalar::<bool>(
+                "SELECT party_register IS NULL AND party IS NULL FROM documents_documents"
+            )
+            .await
+    );
+}
+
 /// A person that omits the custodian member holds the document itself,
 /// exactly as if it had named its own subject. A service must still say
 /// whom it places a document for, and a body that names a custodian is
@@ -2638,7 +4294,7 @@ async fn a_request_audit_failure_refuses_the_upload_and_the_download() {
         prepare_with_verifier(&deployment.runtime, verifier.clone(), support::TEST_POSTURE)
             .await
             .expect("the runtime prepares again")
-            .with_audit(failing_audit());
+            .with_audit(failing_audit(Box::new(FailingSink)));
     let refused = Api::new(&failing);
     refused
         .download(CITIZEN, &document, &version)
@@ -2654,9 +4310,9 @@ async fn a_request_audit_failure_refuses_the_upload_and_the_download() {
     assert_eq!(stored, 1);
 }
 
-fn failing_audit() -> DocumentsAudit {
+fn failing_audit(sink: Box<dyn std::io::Write + Send>) -> DocumentsAudit {
     DocumentsAudit::new(
-        AuditWriter::from_line_sink(Box::new(FailingSink), support::TEST_POSTURE.posture),
+        AuditWriter::from_line_sink(sink, support::TEST_POSTURE.posture),
         AuditProfile::production_from_secret_bytes(zeroize::Zeroizing::new(
             b"documents-test-audit-key-not-a-secret".to_vec(),
         ))
@@ -2871,17 +4527,9 @@ async fn a_response_audit_failure_after_commit_answers_unavailable_and_the_retry
         prepare_with_verifier(&deployment.runtime, verifier.clone(), support::TEST_POSTURE)
             .await
             .expect("the runtime prepares")
-            .with_audit(DocumentsAudit::new(
-                AuditWriter::from_line_sink(
-                    Box::new(FirstLineSink { kept: kept.clone() }),
-                    support::TEST_POSTURE.posture,
-                ),
-                AuditProfile::production_from_secret_bytes(zeroize::Zeroizing::new(
-                    b"documents-test-audit-key-not-a-secret".to_vec(),
-                ))
-                .unwrap()
-                .key_hasher(),
-            ));
+            .with_audit(failing_audit(Box::new(FirstLineSink {
+                kept: kept.clone(),
+            })));
     Api::new(&failing)
         .reserve_body(APP, "committed-before-the-journal-failed", &body)
         .await
@@ -4077,4 +5725,339 @@ async fn the_runtime_is_not_ready_while_its_audit_file_is_unwritable() {
     let body = String::from_utf8_lossy(&refused.body);
     assert!(!body.contains("audit.ndjson"), "{body}");
     assert_eq!(probe(&api, "/health").await.status, 200);
+}
+
+/// Pinned policy digest schema label kept unchanged across the v1alpha1 to
+/// v1alpha2 project rename.
+const PINNED_POLICY_DIGEST_SCHEMA: &str = "registry-documents-document-policy/v1";
+
+/// Tagged v0.59.0 (`v1alpha1`) and renamed (`v1alpha2`) RFC 8785 canonical
+/// policy envelopes for both `citizen-delivery` (person custody) and
+/// `institutional-custody` (institution custody), keeping the same policy id
+/// and version `"1"`. These four envelopes are the sole policy fixtures and
+/// pin every serialized top-level and nested member of `DocumentPolicy`.
+const STARTER_POLICY_CANONICAL_FIXTURES: [(&str, &str, &str, &str); 2] = [
+    (
+        "citizen-delivery",
+        "1",
+        r#"{"id":"citizen-delivery","policy":{"custodian":"represented-principal","custodyProfiles":["custodian-app"],"grantingProfiles":[],"label":"Citizen delivery","mandatoryRestrictions":{"allowedContentTypes":["application/pdf"],"cleanupGraceHours":24,"grantExpiryHours":24,"maximumCustodianBytes":1073741824,"maximumDocumentBytes":16777216,"maximumGrantExpiryHours":24},"operatorProfiles":["operations"],"recipientProfiles":["reader"],"recoveryProfiles":["operations"],"representedPrincipalGrants":"permitted","representedPrincipalProfile":"citizen","version":"1"},"schema":"registry-documents-document-policy/v1"}"#,
+        r#"{"id":"citizen-delivery","policy":{"custodian":"person","custodyProfiles":["custodian-app"],"grantingProfiles":[],"label":"Citizen delivery","mandatoryRestrictions":{"allowedContentTypes":["application/pdf"],"cleanupGraceHours":24,"grantExpiryHours":24,"maximumCustodianBytes":1073741824,"maximumDocumentBytes":16777216,"maximumGrantExpiryHours":24},"operatorProfiles":["operations"],"personGrants":"permitted","personProfile":"citizen","recipientProfiles":["reader"],"recoveryProfiles":["operations"],"version":"1"},"schema":"registry-documents-document-policy/v1"}"#,
+    ),
+    (
+        "institutional-custody",
+        "1",
+        r#"{"id":"institutional-custody","policy":{"custodian":"institution","custodyProfiles":["custodian-app"],"grantingProfiles":["custodian-app"],"label":"Institutional custody","mandatoryRestrictions":{"allowedContentTypes":["application/pdf","image/jpeg","image/png"],"cleanupGraceHours":24,"grantExpiryHours":24,"maximumCustodianBytes":107374182400,"maximumDocumentBytes":16777216,"maximumGrantExpiryHours":168},"operatorProfiles":["operations"],"recipientProfiles":["staff"],"recoveryProfiles":["operations"],"representedPrincipalGrants":"refused","representedPrincipalProfile":"citizen","version":"1"},"schema":"registry-documents-document-policy/v1"}"#,
+        r#"{"id":"institutional-custody","policy":{"custodian":"institution","custodyProfiles":["custodian-app"],"grantingProfiles":["custodian-app"],"label":"Institutional custody","mandatoryRestrictions":{"allowedContentTypes":["application/pdf","image/jpeg","image/png"],"cleanupGraceHours":24,"grantExpiryHours":24,"maximumCustodianBytes":107374182400,"maximumDocumentBytes":16777216,"maximumGrantExpiryHours":168},"operatorProfiles":["operations"],"personGrants":"refused","personProfile":"citizen","recipientProfiles":["staff"],"recoveryProfiles":["operations"],"version":"1"},"schema":"registry-documents-document-policy/v1"}"#,
+    ),
+];
+
+struct StarterPolicyDigestCase {
+    id: &'static str,
+    version: &'static str,
+    old_canonical: &'static str,
+    new_canonical: &'static str,
+    new_envelope: serde_json::Value,
+    old_digest: String,
+    new_digest: String,
+}
+
+impl StarterPolicyDigestCase {
+    fn binding_json(&self, digest: &str) -> serde_json::Value {
+        json!({
+            "id": self.id,
+            "version": self.version,
+            "digest": digest,
+        })
+    }
+}
+
+/// Parse a pinned canonical envelope, assert its schema, id, version, and
+/// exact RFC 8785 byte form, and compute its `sha256:` digest independently of
+/// `DocumentPolicy::binding`.
+fn validate_canonical_policy_envelope(
+    id: &str,
+    version: &str,
+    pinned_canonical: &str,
+) -> (serde_json::Value, String) {
+    let envelope: serde_json::Value =
+        serde_json::from_str(pinned_canonical).expect("pinned policy envelope parses as JSON");
+    assert_eq!(envelope["schema"], PINNED_POLICY_DIGEST_SCHEMA, "{id}");
+    assert_eq!(envelope["id"], id, "{id}");
+    assert_eq!(envelope["policy"]["version"], version, "{id}");
+    let canonical = registry_platform_canonical_json::canonicalize_json(&envelope)
+        .expect("policy envelope has RFC 8785 canonical JSON form");
+    assert_eq!(
+        canonical.as_slice(),
+        pinned_canonical.as_bytes(),
+        "pinned fixture for {id} must be exact RFC 8785 canonical JSON"
+    );
+    let digest = sha256(&canonical);
+    (envelope, digest)
+}
+
+fn starter_policy_digest_cases() -> [StarterPolicyDigestCase; 2] {
+    STARTER_POLICY_CANONICAL_FIXTURES.map(|(id, version, old_canonical, new_canonical)| {
+        let (_, old_digest) = validate_canonical_policy_envelope(id, version, old_canonical);
+        let (new_envelope, new_digest) =
+            validate_canonical_policy_envelope(id, version, new_canonical);
+        StarterPolicyDigestCase {
+            id,
+            version,
+            old_canonical,
+            new_canonical,
+            new_envelope,
+            old_digest,
+            new_digest,
+        }
+    })
+}
+
+/// Both `citizen-delivery` and `institutional-custody` change their policy
+/// digest under the v1alpha2 rename with the pinned `v1` digest label and the
+/// same id and version, all four digests differ, and the renamed canonical
+/// bodies match the starter's full serialized policy (pinning every top-level
+/// and nested member so unset future party fields cannot alter digests) and
+/// `DocumentPolicy::binding` today.
+#[test]
+fn v059_rename_changes_policy_digests_and_pins_serialized_members() {
+    assert_eq!(DOCUMENT_POLICY_DIGEST_SCHEMA, PINNED_POLICY_DIGEST_SCHEMA);
+
+    let project = DocumentsProject::decode("documents.yaml", STARTER_PROJECT.as_bytes())
+        .expect("starter project decodes")
+        .value;
+    let cases = starter_policy_digest_cases();
+    let mut all_digests = BTreeSet::new();
+
+    for case in &cases {
+        assert_ne!(case.old_canonical, case.new_canonical, "{}", case.id);
+        assert_ne!(case.old_digest, case.new_digest, "{}", case.id);
+        assert!(all_digests.insert(case.old_digest.as_str()), "{}", case.id);
+        assert!(all_digests.insert(case.new_digest.as_str()), "{}", case.id);
+
+        let id = LocalId::new(case.id).unwrap();
+        let policy = &project.document_policies[&id];
+        let serialized = serde_json::to_value(policy).expect("DocumentPolicy serializes");
+        assert_eq!(serialized, case.new_envelope["policy"], "{}", case.id);
+
+        let actual_canonical = registry_platform_canonical_json::canonicalize_json(&json!({
+            "schema": PINNED_POLICY_DIGEST_SCHEMA,
+            "id": case.id,
+            "policy": serialized,
+        }))
+        .expect("actual policy envelope canonicalizes");
+        assert_eq!(
+            actual_canonical.as_slice(),
+            case.new_canonical.as_bytes(),
+            "{}",
+            case.id
+        );
+
+        let binding = policy
+            .binding(&id)
+            .expect("DocumentPolicy::binding succeeds");
+        assert_eq!(binding.id, id);
+        assert_eq!(binding.version, case.version);
+        assert_eq!(binding.digest.as_str(), case.new_digest);
+        assert_ne!(binding.digest.as_str(), case.old_digest);
+    }
+
+    assert_eq!(all_digests.len(), 4);
+}
+
+/// Synthetic pre-migration documents whose frozen `policy_digest` was stored
+/// under v0.59.0 (`v1alpha1`) return that stored digest byte for byte after
+/// the project moves to `v1alpha2`, distinct from new reservations under the
+/// same policy id and version, while personal (`citizen-delivery`) and
+/// institutional (`institutional-custody`) custody and access rules stay intact.
+#[tokio::test]
+async fn pre_migration_frozen_policy_digests_survive_rename_on_read() {
+    let [citizen_case, institution_case] = starter_policy_digest_cases();
+    let deployment = deployment().await;
+    let verifier = FakeVerifier::new("binding-a", APPROVE);
+    let (prepared, api) = start(&deployment, &verifier).await;
+
+    let citizen_content = pdf(640, 81);
+    let (pre_citizen_doc, pre_citizen_ver) = ready_under(
+        &prepared,
+        &api,
+        citizen_case.id,
+        CITIZEN.subject,
+        &citizen_content,
+    )
+    .await;
+    let institution_content = pdf(768, 82);
+    let (pre_institution_doc, pre_institution_ver) = ready_under(
+        &prepared,
+        &api,
+        institution_case.id,
+        CITIZEN.subject,
+        &institution_content,
+    )
+    .await;
+
+    // Seed synthetic pre-migration frozen digests on those two rows only,
+    // inside the isolated test schema (not a production migration).
+    for (document_id, pre_migration_digest) in [
+        (&pre_citizen_doc, &citizen_case.old_digest),
+        (&pre_institution_doc, &institution_case.old_digest),
+    ] {
+        let updated = deployment
+            .admin
+            .execute(
+                &format!(
+                    "UPDATE {}.documents_documents SET policy_digest = $1 WHERE document_id = $2",
+                    deployment.schema
+                ),
+                &[
+                    &pre_migration_digest.as_str(),
+                    &Uuid::parse_str(document_id).unwrap(),
+                ],
+            )
+            .await
+            .expect("seed synthetic pre-migration policy_digest");
+        assert_eq!(updated, 1);
+    }
+
+    // Fresh reservations under the renamed starter freeze the new digests under
+    // the same policy id and version; reading pre-migration rows returns their
+    // stored v0.59.0 digests byte for byte, distinct from the new reservations.
+    let mut fresh_docs = Vec::with_capacity(2);
+    for (case, pre_doc, custodian, seed) in [
+        (&citizen_case, &pre_citizen_doc, CITIZEN, 83_u8),
+        (&institution_case, &pre_institution_doc, APP, 84_u8),
+    ] {
+        let fresh = api
+            .reserve(APP, case.id, CITIZEN.subject, &pdf(512, seed), PDF)
+            .await;
+        let (fresh_doc, _, _) = reservation(&fresh);
+        let new_binding = case.binding_json(&case.new_digest);
+        let old_binding = case.binding_json(&case.old_digest);
+        assert_eq!(fresh.json()["document"]["policy"], new_binding);
+
+        let pre_read = api.read(custodian, pre_doc).await;
+        assert_eq!(pre_read.status, 200);
+        assert_eq!(pre_read.json()["policy"], old_binding);
+
+        let fresh_read = api.read(custodian, &fresh_doc).await;
+        assert_eq!(fresh_read.status, 200);
+        assert_eq!(fresh_read.json()["policy"], new_binding);
+        assert_ne!(
+            pre_read.json()["policy"]["digest"],
+            fresh_read.json()["policy"]["digest"]
+        );
+        fresh_docs.push(fresh_doc);
+    }
+    let [fresh_citizen_doc, fresh_institution_doc]: [String; 2] = fresh_docs.try_into().unwrap();
+
+    // The reserving service still sees metadata and the frozen pre-migration
+    // digest on `citizen-delivery`, with no actions.
+    let app_citizen_read = api.read(APP, &pre_citizen_doc).await;
+    assert_eq!(app_citizen_read.status, 200);
+    assert_eq!(
+        app_citizen_read.json()["policy"],
+        citizen_case.binding_json(&citizen_case.old_digest)
+    );
+    assert_eq!(app_citizen_read.json()["actions"], json!([]));
+
+    // Document listings return both pre-migration and post-migration digests
+    // side by side without recomputing stored values.
+    let digests_by_id = |page: &serde_json::Value| -> BTreeMap<String, String> {
+        page["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|item| {
+                (
+                    item["id"].as_str().unwrap().to_owned(),
+                    item["policy"]["digest"].as_str().unwrap().to_owned(),
+                )
+            })
+            .collect()
+    };
+    let citizen_list = api.get(CITIZEN, "/v1/documents").await;
+    assert_eq!(citizen_list.status, 200);
+    assert_eq!(
+        digests_by_id(&citizen_list.json()),
+        BTreeMap::from([
+            (pre_citizen_doc.clone(), citizen_case.old_digest.clone()),
+            (fresh_citizen_doc.clone(), citizen_case.new_digest.clone()),
+        ])
+    );
+    let app_list = api.get(APP, "/v1/documents").await;
+    assert_eq!(app_list.status, 200);
+    assert_eq!(
+        digests_by_id(&app_list.json()),
+        BTreeMap::from([
+            (pre_citizen_doc.clone(), citizen_case.old_digest.clone()),
+            (fresh_citizen_doc, citizen_case.new_digest),
+            (
+                pre_institution_doc.clone(),
+                institution_case.old_digest.clone(),
+            ),
+            (fresh_institution_doc, institution_case.new_digest),
+        ])
+    );
+
+    // Personal and institutional custody and access rules stay unchanged on the
+    // pre-migration rows.
+    let citizen_download = api
+        .download(CITIZEN, &pre_citizen_doc, &pre_citizen_ver)
+        .await;
+    assert_eq!(citizen_download.status, 200);
+    assert_eq!(citizen_download.body, citizen_content);
+    api.download(APP, &pre_citizen_doc, &pre_citizen_ver)
+        .await
+        .assert_problem(ProblemCode::ProfileNotAuthorized);
+    grant_id(
+        &api.grant(
+            CITIZEN,
+            &pre_citizen_doc,
+            &pre_citizen_ver,
+            READER.subject,
+            None,
+        )
+        .await,
+    );
+    let reader_download = api
+        .download(READER, &pre_citizen_doc, &pre_citizen_ver)
+        .await;
+    assert_eq!(reader_download.status, 200);
+    assert_eq!(reader_download.body, citizen_content);
+
+    api.read(CITIZEN, &pre_institution_doc)
+        .await
+        .assert_problem(ProblemCode::ResourceNotFound);
+    api.download(CITIZEN, &pre_institution_doc, &pre_institution_ver)
+        .await
+        .assert_problem(ProblemCode::ResourceNotFound);
+    let app_download = api
+        .download(APP, &pre_institution_doc, &pre_institution_ver)
+        .await;
+    assert_eq!(app_download.status, 200);
+    assert_eq!(app_download.body, institution_content);
+    grant_id(
+        &api.grant(
+            APP,
+            &pre_institution_doc,
+            &pre_institution_ver,
+            STAFF.subject,
+            None,
+        )
+        .await,
+    );
+    let staff_download = api
+        .download(STAFF, &pre_institution_doc, &pre_institution_ver)
+        .await;
+    assert_eq!(staff_download.status, 200);
+    assert_eq!(staff_download.body, institution_content);
+
+    // Re-reading after grants and downloads still returns the frozen digests.
+    assert_eq!(
+        api.read(CITIZEN, &pre_citizen_doc).await.json()["policy"]["digest"],
+        citizen_case.old_digest
+    );
+    assert_eq!(
+        api.read(APP, &pre_institution_doc).await.json()["policy"]["digest"],
+        institution_case.old_digest
+    );
 }

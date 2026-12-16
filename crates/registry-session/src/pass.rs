@@ -20,6 +20,7 @@ use std::fmt;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Instant;
 
+use registry_platform_oidc::call_context::{ActingForContext, CallContextCallerKind};
 use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
 
@@ -128,7 +129,7 @@ fn digest(pass: &str) -> [u8; 32] {
 }
 
 /// Who a pass acts for.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Eq, PartialEq)]
 pub enum PassHolder {
     /// A person signed in through a page of the service: the pass reaches
     /// what their session reaches, while the session lives.
@@ -140,11 +141,18 @@ pub enum PassHolder {
         /// The person's pseudonym in the audit journal, so the pass's end
         /// names them after their session is gone.
         principal: String,
+        /// The acting-for party snapshotted from the live session at admission,
+        /// kept on the pass until it ends regardless of later session changes.
+        acting_for: Option<ActingForContext>,
     },
     /// A bearer verified for this function's machine door.
     Service {
-        /// The audit pseudonym of the admitted client.
+        /// The keyed audit pseudonym of the admitted client, for the audit
+        /// journal only.
         client: String,
+        /// The verified client identifier admitted at the machine door,
+        /// distinct from the keyed audit pseudonym in `client`.
+        client_id: String,
         /// The role named in the function's caller declaration.
         role: Option<String>,
         /// Coordinator's validated run fields.
@@ -155,9 +163,32 @@ pub enum PassHolder {
     Public { declaration: String },
 }
 
+impl fmt::Debug for PassHolder {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let variant = match self {
+            Self::Person { .. } => "Person",
+            Self::Service { .. } => "Service",
+            Self::Public { .. } => "Public",
+        };
+        formatter.debug_struct(variant).finish_non_exhaustive()
+    }
+}
+
 impl PassHolder {
     pub(crate) fn is_public(&self) -> bool {
         matches!(self, Self::Public { .. })
+    }
+
+    /// The verified caller kind of a non-public pass holder.
+    ///
+    /// Public passes stay outside the per-call context path and return `None`.
+    #[must_use]
+    pub const fn caller_kind(&self) -> Option<CallContextCallerKind> {
+        match self {
+            Self::Person { .. } => Some(CallContextCallerKind::Person),
+            Self::Service { .. } => Some(CallContextCallerKind::Service),
+            Self::Public { .. } => None,
+        }
     }
 }
 
@@ -856,7 +887,7 @@ impl PassTable {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::time::Duration;
 
     use registry_platform_yaml::BoundedU32;
@@ -887,6 +918,7 @@ mod tests {
                 session: SessionKey::of_cookie(session),
                 kind: "citizen".to_owned(),
                 principal: "person-pseudonym".to_owned(),
+                acting_for: None,
             },
             function: "renew".to_owned(),
             as_caller: vec![PassProduct {
@@ -929,6 +961,20 @@ mod tests {
         );
     }
 
+    pub(crate) fn service_holder(
+        client: &str,
+        client_id: &str,
+        role: Option<&str>,
+        run: Option<RunCorrelation>,
+    ) -> PassHolder {
+        PassHolder::Service {
+            client: client.to_owned(),
+            client_id: client_id.to_owned(),
+            role: role.map(str::to_owned),
+            run,
+        }
+    }
+
     #[test]
     fn a_pending_machine_pass_holds_capacity_and_can_end_only_after_admission() {
         let (clock, table) = table(16, 1);
@@ -936,11 +982,7 @@ mod tests {
         let captured = ends.clone();
         table.on_end(Box::new(move |ended| captured.lock().unwrap().push(ended)));
         let mut pending = grant(&clock, "a", 1);
-        pending.holder = PassHolder::Service {
-            client: "client-pseudonym".to_owned(),
-            role: None,
-            run: None,
-        };
+        pending.holder = service_holder("client-pseudonym", "scheduler-client", None, None);
         let pass = table.reserve_machine(pending).expect("reserved slot");
         assert_eq!(table.lookup(pass.expose()), Lookup::Ended);
         clock.advance(Duration::from_secs(1));
@@ -1194,6 +1236,167 @@ mod tests {
         // A module id is not a product, nor is a part of a product's name.
         for other in ["breg", "documents", "permit", "permits/", ""] {
             assert_eq!(grant.module_of(other), None, "{other}");
+        }
+    }
+
+    #[test]
+    fn pass_holder_caller_kind_derives_from_variant_and_excludes_public() {
+        let cases = [
+            (
+                PassHolder::Person {
+                    session: SessionKey::of_cookie("a"),
+                    kind: "citizen".to_owned(),
+                    principal: "service-looking-pseudonym".to_owned(),
+                    acting_for: None,
+                },
+                Some(CallContextCallerKind::Person),
+            ),
+            (
+                service_holder(
+                    "person-looking-pseudonym",
+                    "scheduler-client",
+                    Some("scheduler"),
+                    None,
+                ),
+                Some(CallContextCallerKind::Service),
+            ),
+            (
+                service_holder(
+                    "person-looking-pseudonym",
+                    "coordinator-client",
+                    None,
+                    Some(RunCorrelation {
+                        id: "00000000-0000-4000-8000-000000000001".to_owned(),
+                        step: "review".to_owned(),
+                        attempt: 1,
+                    }),
+                ),
+                Some(CallContextCallerKind::Service),
+            ),
+            (
+                PassHolder::Public {
+                    declaration: "d".repeat(64),
+                },
+                None,
+            ),
+        ];
+        for (holder, expected) in cases {
+            assert_eq!(holder.caller_kind(), expected);
+        }
+    }
+
+    #[test]
+    fn pass_holder_debug_retains_variant_and_omits_all_fields_transitively() {
+        const MARKER: &str = "synthetic-holder-canary";
+        const CLIENT_ID_MARKER: &str = "synthetic-client-id-canary";
+        const ATTEMPT: u32 = 3_987_654_321;
+
+        let attempt = ATTEMPT.to_string();
+        let (clock, table) = table(16, 4096);
+        let cases = [
+            (
+                "Person",
+                PassHolder::Person {
+                    session: SessionKey::of_cookie(MARKER),
+                    kind: format!("{MARKER}-kind"),
+                    principal: format!("{MARKER}-principal"),
+                    acting_for: Some(ActingForContext {
+                        register: format!("{MARKER}-register"),
+                        party: format!("{MARKER}-party"),
+                    }),
+                },
+            ),
+            (
+                "Service",
+                service_holder(
+                    &format!("{MARKER}-client"),
+                    CLIENT_ID_MARKER,
+                    Some(&format!("{MARKER}-role")),
+                    Some(RunCorrelation {
+                        id: format!("{MARKER}-run-id"),
+                        step: format!("{MARKER}-run-step"),
+                        attempt: ATTEMPT,
+                    }),
+                ),
+            ),
+            (
+                "Public",
+                PassHolder::Public {
+                    declaration: format!("{MARKER}-declaration"),
+                },
+            ),
+        ];
+
+        for (variant, holder) in cases {
+            let expected = format!("{variant} {{ .. }}");
+            let expected_field = format!("holder: {expected}");
+
+            let holder_compact = format!("{holder:?}");
+            let holder_pretty = format!("{holder:#?}");
+            assert!(
+                holder_compact == expected && holder_pretty == expected,
+                "PassHolder::{variant} debug did not match redacted shape"
+            );
+
+            let mut pass_grant = grant(&clock, "unrelated", 10);
+            pass_grant.holder = holder;
+            pass_grant.call_id = format!("call-{variant}");
+            let grant_compact = format!("{pass_grant:?}");
+            let grant_pretty = format!("{pass_grant:#?}");
+
+            let pass = table.mint(pass_grant).expect("minted");
+            let table_compact = format!("{table:?}");
+            let table_pretty = format!("{table:#?}");
+            let (held_compact, held_pretty) = {
+                let inner = table.inner();
+                (
+                    format!("{:?}", inner.grants),
+                    format!("{:#?}", inner.grants),
+                )
+            };
+
+            let ended = table.end_all();
+            assert_eq!(ended.len(), 1);
+            let ended_compact = format!("{:?}", ended[0]);
+            let ended_pretty = format!("{:#?}", ended[0]);
+
+            for (surface, rendered, carries_grant) in [
+                ("PassHolder compact", &holder_compact, false),
+                ("PassHolder pretty", &holder_pretty, false),
+                ("PassGrant compact", &grant_compact, true),
+                ("PassGrant pretty", &grant_pretty, true),
+                ("PassTable compact", &table_compact, false),
+                ("PassTable pretty", &table_pretty, false),
+                ("PassTable grants compact", &held_compact, true),
+                ("PassTable grants pretty", &held_pretty, true),
+                ("EndedPass compact", &ended_compact, true),
+                ("EndedPass pretty", &ended_pretty, true),
+            ] {
+                if carries_grant {
+                    assert!(
+                        rendered.contains(&expected_field),
+                        "{surface} debug for {variant} lost variant identity"
+                    );
+                    assert!(
+                        rendered.contains(&ended[0].function)
+                            && rendered.contains(&ended[0].call_id),
+                        "{surface} debug for {variant} lost grant metadata"
+                    );
+                }
+                assert!(
+                    !rendered.contains(MARKER)
+                        && !rendered.contains(CLIENT_ID_MARKER)
+                        && !rendered.contains(&attempt)
+                        && !rendered.contains("SessionKey")
+                        && !rendered.contains("RunCorrelation")
+                        && !rendered.contains("ActingForContext"),
+                    "{surface} debug for {variant} leaked holder field"
+                );
+                assert!(
+                    !rendered.contains(pass.expose()),
+                    "{surface} debug for {variant} leaked minted pass"
+                );
+            }
         }
     }
 }

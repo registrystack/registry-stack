@@ -1058,8 +1058,13 @@ pub struct ProposalSubjectSource {
 }
 /// The most identity guards one Proposal Action or grant can declare.
 pub const MAXIMUM_SUBMIT_IDENTITY_GUARDS: usize = 16;
-/// Maximum UTF-8 size of a frozen guard or attestation label.
+/// Maximum UTF-8 size of a frozen guard, attestation, or statement source label.
 pub const MAXIMUM_SUBMIT_ATTESTATION_LABEL_BYTES: usize = 256;
+
+/// Nonblank UTF-8 byte bound shared by attestation and statement source labels.
+pub(crate) fn valid_source_label(label: &str) -> bool {
+    !label.trim().is_empty() && label.len() <= MAXIMUM_SUBMIT_ATTESTATION_LABEL_BYTES
+}
 
 /// Submit-time conditions grouped by their kind.
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -1128,6 +1133,8 @@ fn default_proposal_message_count() -> u32 {
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct ProposalPermissionSource {
     pub action: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub acting_for: Option<ActingForSource>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub review_authority: Option<String>,
     #[serde(default, skip_serializing_if = "is_false")]
@@ -6039,6 +6046,8 @@ pub struct AccessProfileSource {
     #[serde(default, skip_serializing_if = "UniqueSet::is_empty")]
     pub requester_clients: UniqueSet<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub acting_for: Option<ActingForSource>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub task_grant: Option<CompiledTaskGrantSource>,
     /// The token claim that names the caller. Every profile serves
     /// authenticated callers, so every profile names one.
@@ -6771,6 +6780,9 @@ pub struct PermissionsSource {
     pub external_views: Vec<crate::external_views::ExternalViewPermissionSource>,
     #[serde(default, skip_serializing_if = "UniqueSet::is_empty")]
     pub refresh_external_projections: UniqueSet<LocalId>,
+    /// Membership Record types this service may check for mandates. Grants no Record access.
+    #[serde(default, skip_serializing_if = "UniqueSet::is_empty")]
+    pub mandate_checks: UniqueSet<LocalId>,
 }
 
 /// What a profile may do with one statistical dataset.
@@ -6842,6 +6854,19 @@ pub struct CompiledTaskGrantPermissionSource {
     pub operations: UniqueSet<Operation>,
 }
 
+/// A service statement of the actor whose membership bounds this grant.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct ActingForSource {
+    #[serde(deserialize_with = "registry_platform_yaml::display_text")]
+    #[cfg_attr(
+        feature = "schema",
+        schemars(with = "registry_platform_yaml::DisplayText")
+    )]
+    pub source_label: String,
+}
+
 /// What a profile may do with one entity.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(
@@ -6852,6 +6877,7 @@ pub struct CompiledTaskGrantPermissionSource {
 pub struct EntityPermissionSource {
     #[serde(rename = "recordType")]
     pub entity: String,
+    pub acting_for: Option<ActingForSource>,
     pub operations: UniqueSet<Operation>,
     pub readable_fields: UniqueSet<String>,
     #[serde(skip)]
@@ -6892,6 +6918,8 @@ pub struct EntityPermissionSource {
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct ActionPermissionSource {
     pub action: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub acting_for: Option<ActingForSource>,
     pub operations: UniqueSet<Operation>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[cfg_attr(feature = "schema", schemars(extend("default" = [])))]

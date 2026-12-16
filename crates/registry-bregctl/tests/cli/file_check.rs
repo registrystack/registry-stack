@@ -528,6 +528,117 @@ fn diagnostics_about(report: &Value, file: &Path) -> Vec<Value> {
         .collect()
 }
 
+#[test]
+fn mandate_check_refusals_name_the_settings_to_correct() {
+    let mut source: Value = serde_norway::from_str(include_str!(
+        "../../../../products/breg/fixtures/organization-membership-access/registry.yaml"
+    ))
+    .unwrap();
+    let member = &mut source["accessProfiles"]["member"];
+    member["actorKind"] = json!("human");
+    member["requireAccessReason"] = json!(true);
+    member["permissions"]["mandateChecks"] = json!(["missing", "organization", "membership"]);
+    let project =
+        TestProject::from_registry_source(serde_norway::to_string(&source).unwrap().as_bytes());
+    let output = bregctl(&["check", path(project.path()), "--format", "json"]);
+    let report = json_report(&output);
+    assert_eq!(output.status.code(), Some(1), "{report}");
+    let diagnostics = diagnostics_about(&report, &project.path().join("registry.yaml"));
+    let mut missing = Vec::new();
+    for (condition, setting) in [
+        ("mandate-check-actor-kind", "actorKind: service"),
+        ("permission-record-type-unknown", "recordTypes"),
+        ("mandate-check-not-membership", "membership"),
+        ("mandate-check-principal-claim", "membership.profiles"),
+        ("mandate-check-principal-claim", "principalClaim: sub"),
+        ("access-reason-operation-unsupported", "mandateChecks"),
+    ] {
+        let code = format!("breg.access-profile.{condition}");
+        let finding = diagnostics
+            .iter()
+            .find(|diagnostic| diagnostic["code"] == code)
+            .unwrap_or_else(|| panic!("missing {code}: {report}"));
+        let action = finding["suggestedAction"].as_str().unwrap();
+        if !action.contains(setting) {
+            missing.push((condition, setting, action));
+        }
+    }
+    assert!(missing.is_empty(), "{missing:#?}");
+}
+
+#[test]
+fn acting_for_refusals_name_the_settings_to_correct() {
+    let mut source: Value = serde_norway::from_str(include_str!(
+        "../../../../products/breg/fixtures/organization-membership-access/registry.yaml"
+    ))
+    .unwrap();
+    let member = &mut source["accessProfiles"]["member"];
+    member["actorKind"] = json!("human");
+    member["permissions"]["records"][0]["actingFor"] = json!({"sourceLabel": "   "});
+    member["permissions"]["records"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({
+            "recordType": "organization",
+            "operations": ["get"],
+            "readableFields": ["name"],
+            "rowBoundaries": "unrestricted",
+        }));
+    let project =
+        TestProject::from_registry_source(serde_norway::to_string(&source).unwrap().as_bytes());
+    let output = bregctl(&["check", path(project.path()), "--format", "json"]);
+    let report = json_report(&output);
+    assert_eq!(output.status.code(), Some(1), "{report}");
+    let diagnostics = diagnostics_about(&report, &project.path().join("registry.yaml"));
+    let mut missing = Vec::new();
+    for (code, setting) in [
+        (
+            "breg.access-profile.acting-for-not-service",
+            "actorKind: service",
+        ),
+        (
+            "breg.access-profile.acting-for-clients-required",
+            "requesterClients",
+        ),
+        (
+            "breg.access-profile.acting-for-principal-claim",
+            "membership.profiles",
+        ),
+        (
+            "breg.access-profile.acting-for-principal-claim",
+            "principalClaim: sub",
+        ),
+        ("breg.access-profile.acting-for-unbounded", "actingFor"),
+        ("breg.access-profile.acting-for-unbounded", "party: owner"),
+        ("breg.access-profile.acting-for-unbounded", "targets"),
+        ("breg.access-profile.acting-for-unbounded", "rowBoundaries"),
+        (
+            "breg.access-profile.acting-for-unbounded",
+            "one Record type",
+        ),
+        (
+            "breg.access-profile.acting-for-unbounded",
+            "separate profile",
+        ),
+        (
+            "breg.acting-for.source-label-invalid",
+            "actingFor.sourceLabel",
+        ),
+        ("breg.acting-for.source-label-invalid", "nonblank"),
+        ("breg.acting-for.source-label-invalid", "256 UTF-8 bytes"),
+    ] {
+        let finding = diagnostics
+            .iter()
+            .find(|diagnostic| diagnostic["code"] == code)
+            .unwrap_or_else(|| panic!("missing {code}: {report}"));
+        let action = finding["suggestedAction"].as_str().unwrap();
+        if !action.contains(setting) {
+            missing.push((code, setting, action));
+        }
+    }
+    assert!(missing.is_empty(), "{missing:#?}");
+}
+
 /// CFG-CHECK-2: project and file checks agree on a malformed journey.
 #[test]
 fn a_project_check_reads_the_journeys_it_holds() {

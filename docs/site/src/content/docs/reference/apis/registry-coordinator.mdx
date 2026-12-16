@@ -30,7 +30,7 @@ and reachable problem code.
 
 ## Contract boundary
 
-Every caller request presents `Authorization: Bearer <token>` holding an RFC 9068 access token,
+Every bearer request presents `Authorization: Bearer <token>` holding an RFC 9068 access token,
 `typ: at+jwt`, signed with RS256 or ES256 by a configured issuer for that entry's audience.
 The token names a client listed in an access profile's `requesterClients` and has a lifetime of at most one hour.
 Coordinator reads scopes from `scope` unless that issuer entry sets `scopeClaim`.
@@ -76,6 +76,35 @@ configured for that connection, and the receiving product decides it.
     crates/registry-coordinator/src/store/recovery.rs, owner;
     products/coordinator/README.md, Package and deploy. */}
 
+### Call context on bearer routes
+
+Coordinator checks the bearer first.
+With [call context verification](../../coordinator-configuration/#acting-for-a-party) configured,
+it then verifies any `Txn-Token` header from Registry Session, even on a status read.
+Without that configuration, Coordinator ignores `Txn-Token`.
+
+When verification is enabled, Coordinator checks Session's ES256 signature and the token's validity times.
+The signed lifetime is at most 60 seconds.
+The `aud` claim must match the configured `trustDomain`.
+The `tctx.audience` claim must match the audience of the issuer entry that verified the bearer.
+The `ath` claim must match the hash of that exact bearer token.
+A repeated `Txn-Token` header or failed verification gives `400 call-context.invalid`.
+
+After these checks, Coordinator refuses either `Registry-Acting-For` or
+`Registry-Acting-For-Actor` with `403 acting-for.unsupported` on every bearer route.
+This includes run starts, even when the party header matches the signed party.
+Only a [run start with `type: context`](#starting-for-a-party) uses the signed party.
+All other operations ignore the selection, so you can still read a run while a party is selected.
+
+{/* Evidence: crates/registry-coordinator/src/access.rs authenticate_request,
+    call_context_without_a_verifier_ignores_malformed_and_duplicate_headers,
+    start_refuses_a_party_header_for_every_source_even_when_it_equals_the_signed_party,
+    non_start_checks_the_bearer_then_context_before_refusing_a_party, status_read_with_a_signed_party_is_served;
+    crates/registry-platform-oidc/src/call_context/verification.rs verify_optional_header_at, verify_token_at, verify_signed_claims_at;
+    crates/registry-platform-oidc/src/call_context/validation.rs validate_at, validate_lifetime;
+    crates/registry-coordinator/src/http.rs openapi_answers_every_refusal_with_problems_of_its_own_status;
+    products/coordinator/generated/openapi/coordinator.openapi.json. */}
+
 ## Discover a workflow
 
 `GET /v1/workflows/{workflowId}` returns the active permitted contract, including `workflowRevision`,
@@ -97,17 +126,17 @@ workflow identity and declared outcome names and add no authority.
 `Idempotency-Key` header of 1 to 256 bytes. An admitted start answers `200` with the run's status,
 admitted under the named workflow's active definition only when its revision matches.
 
-Reusing the key with the same verified issuer, subject, client identifier, workflow revision and
-input returns the original run. A conflicting revision or input answers
-`409 idempotency.key-reused`. Retain the exact original revision during unknown-admission recovery,
-even if activation changes. A new workflow version
-cannot reinterpret a repeated key. A fresh key is a fresh run, so a client that does not know
-whether a start was admitted resends it under its original key.
+If you lost the response, repeat the start as the same owner with the original workflow and key.
+Keep the original `workflowRevision` even if another version is now active.
+Coordinator returns the original run if the revision, input and any [actor and party](#starting-for-a-party) match.
+A mismatch gives `409 idempotency.key-reused`.
+A fresh key can start a second run.
 
 {/* Evidence: crates/registry-coordinator/src/http.rs, start-key-invalid;
     crates/registry-coordinator/src/problem.rs, IDEMPOTENCY_KEY_REUSED_PROBLEM;
     products/coordinator/generated/openapi/coordinator.openapi.json;
-    products/coordinator/README.md, Package and deploy. */}
+    crates/registry-coordinator/src/store.rs admission_identity, changing_the_pair_changes_only_the_input_commitment;
+    crates/registry-coordinator/tests/deployment_postgres.rs retried_start_with_another_pair_is_an_idempotency_mismatch. */}
 
 A start is refused before admission when:
 
@@ -116,6 +145,43 @@ A start is refused before admission when:
 - the input does not satisfy the workflow's input schema and value bounds, with `400 input.invalid`.
 - the instance runs in recovery-only mode, with `409 admission.recovery-only`.
 - a restore left admissions held, with `409 admission.held`.
+
+### Starting for a party
+
+`workflow.actingFor` determines where Coordinator gets the actor and party for calls to
+Base Registry Engine (BReg) marked `as: party`.
+You cannot supply the actor in `input`.
+Without `workflow.actingFor`, the run has no party.
+
+- With `type: starter`, the bearer supplies the actor's `iss` and `sub`.
+  The JSON Pointer in `party.input` must select a canonical lowercase, non-nil UUID in `input`.
+  A missing or invalid value gives `400 request.acting-for-invalid`.
+  A signed party cannot override this value.
+- With `type: context`, the verified `Txn-Token` must identify a person on a page
+  (`rctx.callerKind: person` and `rctx.via: page`) and name a party in `tctx.actingFor.party`.
+  The actor's issuer and subject come from `rctx.signInIssuer` and `sub`.
+  An absent context or a verified context missing the person or party gives `400 call-context.required`.
+  The signed `tctx.actingFor.register` must equal `authorization.resource` on every BReg connection
+  used by a party step, including steps on other branches.
+  A register mismatch or a nil party UUID gives `400 call-context.invalid`.
+
+For either source, the actor's subject must contain 1 to 512 visible ASCII characters without spaces.
+Otherwise the start returns `400 request.acting-for-invalid`.
+
+The bearer caller still owns the run.
+On replay, Coordinator compares the actor's issuer and subject, party UUID and source alongside the input.
+Coordinator encrypts those four values with the run payload and erases them with it.
+The starter's client ID contributes to the keyed owner digest and stays out of the encrypted pair.
+Retry a `context` start with a valid context for the same actor and party bound to the bearer you send.
+
+{/* Evidence: crates/registry-coordinator/src/store/recovery.rs ActingForPair, for_start, from_context,
+    owner(), starter_start_ignores_a_signed_party_and_seals_the_input_party,
+    context_pair_checks_each_party_resource, a_nil_signed_party_is_refused_only_for_context_starts,
+    pair_is_sealed_and_erased_with_the_payload;
+    crates/registry-platform-oidc/src/call_context/validation.rs validate_structure, validate_person_page;
+    crates/registry-coordinator/src/store.rs RunSnapshot, admission_identity;
+    crates/registry-coordinator/tests/deployment_postgres.rs retried_start_with_another_pair_is_an_idempotency_mismatch;
+    products/coordinator/generated/openapi/coordinator.openapi.json startRun. */}
 
 ## Start a run from a product event
 
@@ -318,8 +384,10 @@ A `503` carries `Retry-After`.
 {/* Evidence: crates/registry-coordinator/src/problem.rs; products/coordinator/README.md, Observe
     and recover; products/coordinator/generated/openapi/coordinator.openapi.json, Problem. */}
 
-Every problem response carries one `code` from this closed catalogue, answered with the HTTP status
-listed beside it. `request.not-found` answers a path the contract does not declare, and
+The [OpenAPI document](../coordinator/) defines the full set of problem codes.
+See [call context on bearer routes](#call-context-on-bearer-routes) and
+[starting for a party](#starting-for-a-party) for the corresponding refusals.
+`request.not-found` answers a path the contract does not declare, and
 `request.unprocessable` a body the HTTP framework rejects before an operation reads it, so no
 operation lists either. `coordinatorctl` reports its own diagnostics with `coordinator.*` codes,
 which this catalogue does not hold.

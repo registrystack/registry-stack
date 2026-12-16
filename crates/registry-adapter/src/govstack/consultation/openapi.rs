@@ -547,6 +547,7 @@ fn capabilities_operation() -> Value {
     let headers = response_headers("200");
     json!({"get": {"operationId": "getCallerCapabilities", "responses": {
         "200": {"description": "Bounded caller-filtered capability document.", "headers": headers, "content": {"application/json": {"schema": capabilities_schema()}}},
+        "400": problem_response("400", "The request is not valid.", "Problem"),
         "401": problem_response("401", "The caller was not authenticated.", "Problem"),
         "403": problem_response("403", "The caller is not authorized.", "Problem"),
         "406": problem_response("406", "The response media type is not acceptable.", "Problem"),
@@ -887,6 +888,12 @@ mod tests {
     #[test]
     fn generated_problem_catalogue_matches_each_request_shape() {
         let contract = generated_contract();
+        let capabilities = operation(&contract, CAPABILITIES_PATH, "get");
+        let list = operation(&contract, "/v1/collections/people/records", "get");
+        assert_eq!(
+            &capabilities["responses"]["400"],
+            list["responses"].get("400").expect("List bad request")
+        );
         for path in [
             "/v1/collections/people/records/{recordId}",
             "/v1/collections/people/records",

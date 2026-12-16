@@ -1,6 +1,6 @@
 ---
 title: Registry Document Store API
-description: Authentication, exact document versions, uploads, grants, retries, pagination, erasure, and errors for the Document Store HTTP API.
+description: Authentication, exact document versions, uploads, grants, representative access, retries, pagination, erasure, and errors for the Document Store HTTP API.
 status: draft
 owner: registry-docs
 source_repos:
@@ -12,13 +12,11 @@ standards_referenced:
   - openapi
 ---
 
-Use the Document Store API to place document bytes in custody, release a verified version to a
-named recipient, and remove content from custody.
+Use the Document Store API to place documents in custody, share verified versions, read documents
+for a selected party, and remove content from custody.
 The API is in [Beta](../../api-stability/#experimental-surfaces) from v0.57.0 and pre-1.0, so it
-may change in any minor release without deprecation. Document
-routes use `/v1/`, and the probes use `/health` and `/ready`.
-The [generated API operations](../documents/) define every route, field, response, and reachable
-problem code for this development version.
+may change in any minor release without deprecation.
+Document routes use `/v1/`, and the probes use `/health` and `/ready`.
 
 {/* Manually maintained integration reference. The generated contract is
     products/documents/generated/registry-documents.openapi.json. */}
@@ -48,6 +46,35 @@ An unknown document and one you may not see both return `404 resource.not-found`
     crates/registry-documents/tests/postgres_documents.rs,
     the_owning_system_that_is_not_the_custodian_is_refused_the_content_as_unauthorized. */}
 
+### Read for a selected party
+
+When a signed-in person [selects a party in Session](../../../configure/session/#act-for-a-party),
+Session supplies `Registry-Acting-For` and a signed `Txn-Token`.
+Pages and functions must never set these headers or `Registry-Acting-For-Actor` themselves.
+The Document Store verifies the context against the bearer and matches the party header to the
+signed selection.
+The bearer must still match a profile in the policy's `representativeProfiles`.
+
+Only the document list, metadata read, and content download accept a party selection.
+Before looking up documents, the Document Store checks every distinct mandate source for the
+selected register and profile.
+It sends the register its own service credential and the signed context.
+The person's bearer stays with the Document Store.
+Only documents reserved for that register and party under policies with an allowed source qualify.
+A party request never falls back to the person's own documents or grants.
+The Document Store can reuse an [allowed answer](../../mandate-checks/#how-document-store-uses-the-answer)
+for up to 60 seconds, ending sooner if the mandate expires.
+
+{/* Evidence: crates/registry-session/src/check.rs, sign_direct_party_allow, has_forbidden_call_context_header;
+    crates/registry-session/src/check/pass_door.rs, header_party;
+    crates/registry-documents/src/auth.rs, authenticate_with_context;
+    crates/registry-documents/src/http.rs, representative_register, mandate_sources, check_mandates;
+    crates/registry-documents/src/service.rs, Representative, access, releasable;
+    crates/registry-platform-oidc/src/mandate.rs, observe, MandateCache, MAX_CACHE_AGE;
+    crates/registry-documents/tests/postgres_documents.rs,
+    representative_lists_reads_and_downloads_a_partys_documents,
+    party_request_never_serves_the_persons_own_documents, access_stops_within_60_seconds_of_a_revocation. */}
+
 ## Reserve, upload, and read a version
 
 Before reserving, read `GET /v1/document-policies` for the policies your profile may use and their
@@ -63,6 +90,22 @@ A retry is matched on the body as sent, so an omitted `custodian` and an explici
 different bodies under one `Idempotency-Key`.
 A successful `201` response carries the document, `uploadPath`, and `uploadExpiresAt`.
 Keep the document ID and version ID separately: a grant and a download name the exact version.
+
+An authorised service can add `party` to the reservation body under a policy with
+[`representation`](../../documents-configuration/#representative-access).
+Use the party's Record ID as a lowercase, hyphenated UUID.
+Supplying `party` as a person, under any other policy, or in the wrong UUID format returns
+`400 request.invalid`.
+Reservation fixes the party and register audience together.
+Only the reserving service and an authorised representative see `party` in the document view.
+Omitting `party` leaves the document outside representative access.
+
+{/* Evidence: crates/registry-documents-core/src/wire.rs, ReserveDocumentRequest, DocumentView;
+    crates/registry-documents/src/service.rs, reserve_inner, view;
+    crates/registry-documents/tests/postgres_documents.rs,
+    only_a_service_sets_a_party_at_reservation_and_only_under_a_policy_with_representation,
+    a_party_stays_bound_to_its_register_and_private_to_the_reserving_service,
+    representative_lists_reads_and_downloads_a_partys_documents. */}
 
 Send the complete raw bytes with `PUT` to the returned upload path,
 `/v1/uploads/{uploadId}/content`, using the reserving principal's token and the exact reserved
@@ -108,7 +151,9 @@ A storage URL is never the access grant.
 `POST /v1/documents/{documentId}/grants` takes a `versionId`, a grantee's `subject` and `kind`
 (`human` or `service`), and an `Idempotency-Key`.
 The recipient belongs to the configured issuer.
-Only a caller with grant authority under the policy may issue a grant (the custodian, under a profile the policy lists or as the represented principal when the policy permits it), and the version must be releasable.
+Only the custodian may issue a grant, and the version must be releasable.
+An institution custodian grants under a profile the policy lists.
+The person the document was placed for may grant only when the policy permits it.
 A successful response is `201` with the grant and its fixed `expiresAt`.
 
 Omit `expiryHours` to use the policy default, or choose an integer from one through the policy's
@@ -127,8 +172,8 @@ An authorised `DELETE /v1/document-grants/{grantId}` revokes a grant; repeating 
 current view without another change.
 Revocation and expiry stop new downloads, while a download already admitted can finish within
 its transfer deadline.
-Your application must revoke grants when its own entitlement changes; the Store does not consult
-live case assignments or organizational membership.
+Your application must revoke grants when entitlement changes.
+The Document Store does not check live case assignments or membership when redeeming a grant.
 
 {/* Evidence: crates/registry-documents-core/src/access.rs, grant_expiry_hours, is_recipient;
     crates/registry-documents-core/src/problem.rs, DocumentGrantExpiryOutOfRange;
@@ -165,8 +210,11 @@ For an uncertain upload, resend the same bytes to the same upload path.
 
 ## Lists and pagination
 
-`GET /v1/documents` lists documents you hold in custody or reserved.
+Without a party selection, `GET /v1/documents` lists documents you reserved or hold in custody.
 Use the received-grants route for documents shared with you.
+With a [selected party](#read-for-a-selected-party), the document list includes only that party's
+documents your mandate covers.
+
 Document and grant lists return `items` and, when more results remain, `nextCursor`.
 Pass that value unchanged as `cursor` to the same list route.
 Lists order documents by creation time and grants by issue time, with the ID breaking ties.
@@ -255,7 +303,37 @@ For `422`, correct the request according to the named problem, including the gra
 `503 service.unavailable` carries `Retry-After: 5`; creation retries must still retain their key.
 `409 operator.generation-mismatch` alone also carries `currentGeneration`, the generation the
 item has reached.
-The generated operations list the complete closed problem vocabulary for each route.
+
+On the three representative routes, a party header without a verified context returns
+`400 call-context.required`.
+An invalid context or conflicting selection returns `400 call-context.invalid`.
+If the deployment binds registers, a signed register that matches none of their audiences
+also returns `400 call-context.invalid`.
+With no register configured, no person in the context, or no eligible policy for the profile,
+the request returns `403 acting-for.unsupported`.
+Other document routes also refuse party headers with `403 acting-for.unsupported`.
+
+If every source refuses, the list returns `403 mandate.refused`.
+Check the person's mandate with the register owner.
+Metadata reads and downloads return the same `404 resource.not-found` as for a missing document
+or one outside the selection.
+
+If any check is unavailable, all three routes return `503 mandate.unavailable` before lookup,
+even if another source allowed access.
+Follow `Retry-After: 5` and wait five seconds before retrying through Session with the same selection.
+If the problem persists, give the operator the trace ID to
+[diagnose mandate checks](../../../operate/documents/#diagnose-mandate-checks).
+
+{/* Evidence: crates/registry-documents/src/http.rs, authenticate_request, representative_register,
+    check_mandates, problem_response_naming;
+    crates/registry-documents/tests/postgres_documents.rs,
+    documents_party_header_alone_requires_context_with_a_bound_register,
+    documents_context_without_party_but_header_present_is_invalid,
+    signed_register_the_store_does_not_bind_is_call_context_invalid,
+    party_request_with_no_policy_for_the_caller_is_acting_for_unsupported,
+    representative_cannot_reserve_upload_grant_revoke_or_erase,
+    refused_mandate_is_403_on_list_and_concealed_404_on_read_and_download,
+    unavailable_register_answers_503_for_an_existing_and_a_missing_document_alike. */}
 
 The runtime defaults to 16 MiB per document.
 PostgreSQL storage allows at most 16 MiB; S3 storage allows a configured ceiling up to 64 MiB.

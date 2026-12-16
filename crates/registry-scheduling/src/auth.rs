@@ -39,6 +39,9 @@ use chrono::{DateTime, Utc};
 use registry_platform_authcommon::{
     validate_compact_access_token, DeclaredScope, FailedCheck, RefusalRecorder,
 };
+use registry_platform_oidc::call_context::{
+    CallContextVerificationError, CallContextVerifier, VerifiedCallContext,
+};
 use registry_platform_oidc::{
     grant_claims, refuses_development_assertion, ClaimNames, DeclaredKinds, GrantContextError,
     IssuerEntry, IssuerSet, IssuerSetError, JwksFetcher, OidcError, TokenVerifier,
@@ -128,7 +131,7 @@ impl From<&OidcConfig> for AuthorizationProfiles {
 /// What the deployment declared about one issuer entry, which a token it
 /// verified is held to after verification.
 struct IssuerSettings {
-    /// The audience this entry's task grants are bound to.
+    /// The audience this entry's task grants and signed call contexts are bound to.
     audience: String,
     /// The claim the entry reads scopes from, as configured.
     scope_claim: String,
@@ -137,8 +140,9 @@ struct IssuerSettings {
 }
 
 /// A credential the issuer set verified, resolved to its caller.
-struct Authenticated {
-    caller: Caller,
+pub(crate) struct Authenticated<'a> {
+    pub(crate) caller: Caller,
+    pub(crate) audience: &'a str,
     scopes: Vec<String>,
     client: Option<String>,
     /// The scope claim of the entry that verified the credential.
@@ -147,6 +151,7 @@ struct Authenticated {
 
 pub struct SchedulingAuthenticator {
     peer_policy: registry_platform_httputil::PeerPolicy,
+    call_context: Option<CallContextVerifier>,
     issuers: IssuerSet,
     settings: BTreeMap<String, IssuerSettings>,
     claim_names: ClaimNames,
@@ -213,6 +218,7 @@ impl SchedulingAuthenticator {
         }
         Ok(Self {
             peer_policy: registry_platform_httputil::PeerPolicy::RefuseDevelopmentPeer,
+            call_context: None,
             issuers: IssuerSet::new(entries, ClaimNames::default())?
                 .with_peer_policy(registry_platform_httputil::PeerPolicy::RefuseDevelopmentPeer),
             settings,
@@ -235,6 +241,33 @@ impl SchedulingAuthenticator {
         self
     }
 
+    #[must_use]
+    pub fn with_call_context_verifier(mut self, verifier: Option<CallContextVerifier>) -> Self {
+        self.call_context = verifier;
+        self
+    }
+
+    /// The HTTP edge has already refused both party headers. A signed
+    /// party without its header must never fall back to personal booking.
+    pub(crate) fn verify_context(
+        &self,
+        headers: &http::HeaderMap,
+        audience: &str,
+        token: &str,
+    ) -> Result<Option<VerifiedCallContext>, CallContextVerificationError> {
+        let Some(verifier) = &self.call_context else {
+            return Ok(None);
+        };
+        let context = verifier.verify_optional_header(headers, audience, token)?;
+        if context
+            .as_ref()
+            .is_some_and(|context| context.acting_for.is_some())
+        {
+            return Err(CallContextVerificationError::MissingActingForHeader);
+        }
+        Ok(context)
+    }
+
     /// The issuer set's verdict on `token`: the entry that verified it with
     /// the caller kind settled, or the refusal with the check that failed.
     pub async fn verify(
@@ -247,17 +280,22 @@ impl SchedulingAuthenticator {
     /// The profile catalogue, availability preview, and owned-record reads
     /// demands: the caller holds the configured reads scope.
     pub async fn authenticate_read(&self, token: &str) -> Result<Caller, AuthenticationFailure> {
-        let authenticated = self.verified_caller(token).await?;
+        self.authorize_read(self.verified_caller(token).await?)
+    }
+
+    pub(crate) fn authorize_read(
+        &self,
+        authenticated: Authenticated<'_>,
+    ) -> Result<Caller, AuthenticationFailure> {
         self.require_scope(authenticated, &self.reads_scope)
     }
 
     /// Admit a standing reader or the dedicated availability scope. Return
     /// the caller to audit when the dedicated scope admitted this read.
-    pub(crate) async fn authenticate_availability(
+    pub(crate) fn authenticate_availability(
         &self,
-        token: &str,
+        authenticated: Authenticated<'_>,
     ) -> Result<Option<Caller>, AuthenticationFailure> {
-        let authenticated = self.verified_caller(token).await?;
         if self
             .availability_scope
             .as_ref()
@@ -285,7 +323,13 @@ impl SchedulingAuthenticator {
         &self,
         token: &str,
     ) -> Result<(Caller, DetailAdmission), AuthenticationFailure> {
-        let authenticated = self.verified_caller(token).await?;
+        self.authorize_appointment_detail(self.verified_caller(token).await?)
+    }
+
+    pub(crate) fn authorize_appointment_detail(
+        &self,
+        authenticated: Authenticated<'_>,
+    ) -> Result<(Caller, DetailAdmission), AuthenticationFailure> {
         if authenticated
             .scopes
             .iter()
@@ -321,7 +365,13 @@ impl SchedulingAuthenticator {
     /// The profile the separately authorized explain path demands: the caller
     /// holds the explain scope, which is never the reads scope.
     pub async fn authenticate_explain(&self, token: &str) -> Result<Caller, AuthenticationFailure> {
-        let authenticated = self.verified_caller(token).await?;
+        self.authorize_explain(self.verified_caller(token).await?)
+    }
+
+    pub(crate) fn authorize_explain(
+        &self,
+        authenticated: Authenticated<'_>,
+    ) -> Result<Caller, AuthenticationFailure> {
         self.require_scope(authenticated, &self.explain_scope)
     }
 
@@ -331,7 +381,7 @@ impl SchedulingAuthenticator {
     /// to the operator's log line.
     fn require_scope(
         &self,
-        authenticated: Authenticated,
+        authenticated: Authenticated<'_>,
         required: &str,
     ) -> Result<Caller, AuthenticationFailure> {
         if authenticated.scopes.iter().any(|scope| scope == required) {
@@ -361,7 +411,14 @@ impl SchedulingAuthenticator {
         token: &str,
         profile_selector: Option<&str>,
     ) -> Result<AuthorizedBusySource, AuthenticationFailure> {
-        let authenticated = self.verified_caller(token).await?;
+        self.authorize_busy_source(self.verified_caller(token).await?, profile_selector)
+    }
+
+    pub(crate) fn authorize_busy_source(
+        &self,
+        authenticated: Authenticated<'_>,
+        profile_selector: Option<&str>,
+    ) -> Result<AuthorizedBusySource, AuthenticationFailure> {
         let client = authenticated
             .client
             .ok_or(AuthenticationError::Claims(FailedCheck::TokenClient))?;
@@ -433,7 +490,21 @@ impl SchedulingAuthenticator {
         filter: OperationalReadFilter,
         now: DateTime<Utc>,
     ) -> Result<AuthorizedOperationalRead, AuthenticationFailure> {
-        let authenticated = self.verified_caller(token).await?;
+        self.authorize_operational_read(
+            self.verified_caller(token).await?,
+            profile_selector,
+            filter,
+            now,
+        )
+    }
+
+    pub(crate) fn authorize_operational_read(
+        &self,
+        authenticated: Authenticated<'_>,
+        profile_selector: Option<&str>,
+        filter: OperationalReadFilter,
+        now: DateTime<Utc>,
+    ) -> Result<AuthorizedOperationalRead, AuthenticationFailure> {
         let client = authenticated
             .client
             .ok_or(AuthenticationError::Claims(FailedCheck::TokenClient))?;
@@ -477,7 +548,10 @@ impl SchedulingAuthenticator {
     /// Verify one credential and resolve its caller. A present grant is bound
     /// to the verified client and the verifying entry's audience before the
     /// caller ever reaches the service.
-    async fn verified_caller(&self, token: &str) -> Result<Authenticated, AuthenticationFailure> {
+    pub(crate) async fn verified_caller(
+        &self,
+        token: &str,
+    ) -> Result<Authenticated<'_>, AuthenticationFailure> {
         validate_compact_access_token(token)
             .map_err(|_| AuthenticationError::Refused(FailedCheck::CredentialMalformed))?;
         let verified = self.verify(token).await.map_err(|refusal| {
@@ -556,6 +630,7 @@ impl SchedulingAuthenticator {
             .and_then(|value| u64::try_from(value).ok())
             .ok_or(AuthenticationError::Claims(FailedCheck::TokenClaims))?;
         Ok(Authenticated {
+            audience: &settings.audience,
             caller: Caller {
                 actor_kind: actor_kind.to_owned(),
                 issuer,
@@ -1676,6 +1751,78 @@ mod tests {
 
     fn partner_token(claims: serde_json::Value) -> String {
         signed_as(claims, "at+jwt", PARTNER_SECRET)
+    }
+
+    #[tokio::test]
+    async fn call_context_uses_the_verifying_issuers_audience_and_never_admits_a_party() {
+        use registry_platform_oidc::call_context::{
+            ActingForContext, CallContextCall, CallContextFunction, CallContextPerson,
+            CallContextSigner, CallContextSigningInput, TXN_TOKEN_HEADER,
+        };
+
+        let key = registry_platform_testing::access_token_test_key(Algorithm::ES256);
+        let keys = registry_platform_testing::jwks_from_private_jwk(&key).to_string();
+        let signer =
+            CallContextSigner::from_private_jwk("https://session.example.test", key).unwrap();
+        let verifier =
+            CallContextVerifier::from_jwks_bytes(signer.trust_domain(), keys.as_bytes()).unwrap();
+        let auth = two_issuers().with_call_context_verifier(Some(verifier));
+        let mut claims = partner_claims();
+        claims["aud"] = json!([AUDIENCE, PARTNER_AUDIENCE]);
+        let token = partner_token(claims);
+        let verified = auth.verified_caller(&token).await.unwrap();
+        let person = CallContextPerson {
+            sign_in_issuer: ISSUER.to_owned(),
+            subject: "portal-person".to_owned(),
+            sign_in: "main".to_owned(),
+        };
+        let mut input = CallContextSigningInput {
+            call_id: uuid::Uuid::new_v4().simple().to_string(),
+            audience: PARTNER_AUDIENCE.to_owned(),
+            call: CallContextCall::PersonFunction {
+                person: person.clone(),
+                function: CallContextFunction {
+                    function: "list-services".to_owned(),
+                    service: "portal".to_owned(),
+                    declaration_digest: format!("sha256:{}", "a".repeat(64)),
+                },
+                service_role: Some("reader".to_owned()),
+                acting_for: None,
+            },
+        };
+        let mut headers = http::HeaderMap::new();
+        let signed = signer.sign(&input, &token, 60).await.unwrap();
+        headers.insert(TXN_TOKEN_HEADER, signed.as_str().parse().unwrap());
+        let context = auth
+            .verify_context(&headers, verified.audience, &token)
+            .unwrap()
+            .unwrap();
+        assert_eq!(context.call_id, input.call_id);
+        assert_eq!(verified.caller.subject, "principal-1");
+        assert!(verified.caller.grant.is_none());
+
+        input.audience = AUDIENCE.to_owned();
+        let wrong = signer.sign(&input, &token, 60).await.unwrap();
+        headers.insert(TXN_TOKEN_HEADER, wrong.as_str().parse().unwrap());
+        assert_eq!(
+            auth.verify_context(&headers, verified.audience, &token),
+            Err(CallContextVerificationError::TargetAudienceMismatch)
+        );
+
+        input.audience = PARTNER_AUDIENCE.to_owned();
+        input.call = CallContextCall::DirectPageParty {
+            person,
+            acting_for: ActingForContext {
+                register: "urn:people".to_owned(),
+                party: uuid::Uuid::new_v4().to_string(),
+            },
+        };
+        let party = signer.sign(&input, &token, 60).await.unwrap();
+        headers.insert(TXN_TOKEN_HEADER, party.as_str().parse().unwrap());
+        assert_eq!(
+            auth.verify_context(&headers, verified.audience, &token),
+            Err(CallContextVerificationError::MissingActingForHeader)
+        );
     }
 
     async fn read_refusal(credential: &str) -> AuthenticationFailure {

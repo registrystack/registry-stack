@@ -12,6 +12,9 @@
 //!   references so audit records never carry raw identifiers.
 //! - [`redact`] minimizes query strings, email addresses, and phone numbers.
 //! - [`AuthorizationAuditEvent`] is one privacy-safe authorization event shape.
+//! - [`CallContextAudit`] is the optional `callContext` audit shape for
+//!   already-verified call-context facts, using keyed pseudonyms derived from
+//!   [`AuditKeyHasher`].
 //! - [`require_audit_under`] keeps an audit path under a persistent root.
 //! - [`operator_reason`] is the reason an operator gives for an action: a
 //!   product's reason code and an optional [`OperatorReference`], both
@@ -21,10 +24,16 @@
 //! the stream to append-only storage.
 
 mod authorization;
+mod call_context;
 pub mod operator_reason;
 mod persistent_root;
 
 pub use authorization::{AuthorizationAuditError, AuthorizationAuditEvent, AuthorizationOutcome};
+pub use call_context::{
+    derive_acting_for_reference, derive_client_pseudonym, derive_principal_pseudonym,
+    CallContextActingFor, CallContextAudit, CallContextAuditError, CallContextPerson,
+    CallContextRun, FunctionCallMeta, ServiceCallRoles,
+};
 pub use operator_reason::{
     InvalidOperatorReference, MissingOperatorReference, OperatorReason, OperatorReference,
     ReasonCode,

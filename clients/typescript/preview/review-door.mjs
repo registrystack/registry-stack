@@ -7,6 +7,7 @@ const sourcePrefix = '/source'
 const maximumResponseBytes = 4 * 1024 * 1024
 const upstreamTimeoutMilliseconds = 10_000
 const problemType = 'https://id.registrystack.org/problems/registry-platform/session/'
+const callContextHeaders = ['registry-acting-for', 'registry-acting-for-actor', 'txn-token']
 const hopHeaders = new Set([
   'connection', 'keep-alive', 'proxy-authenticate', 'proxy-authorization', 'proxy-connection',
   'te', 'trailer', 'transfer-encoding', 'upgrade',
@@ -15,10 +16,12 @@ const requestHeadersToRemove = new Set([
   'host', 'authorization', 'cookie', 'expect', 'content-length',
   'registry-source-authorization', 'registry-source-profile', 'registry-function-authority',
   'registry-declaration-digest', 'registry-bundle-digest', 'registry-function-status',
+  ...callContextHeaders,
 ])
 const responseHeadersToRemove = new Set([
   'authorization', 'set-cookie', 'registry-session-answer', 'registry-session-status',
   'registry-source-authorization', 'x-envoy-auth-headers-to-remove',
+  ...callContextHeaders,
 ])
 
 function loopbackOrigin(value) {
@@ -112,6 +115,7 @@ function requestSource(target, method, path, headers) {
 
 async function writeResponse(response, answer, method) {
   const headers = Object.fromEntries(answer.headers)
+  for (const name of callContextHeaders) delete headers[name]
   const body = method === 'HEAD' ? Buffer.alloc(0) : Buffer.from(await answer.arrayBuffer())
   response.writeHead(answer.status, headers).end(body)
 }

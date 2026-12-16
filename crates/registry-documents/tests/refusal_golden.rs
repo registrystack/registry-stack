@@ -26,8 +26,9 @@ use std::path::PathBuf;
 
 use axum::body::Body;
 use axum::http::{Method, Request};
+use registry_documents::metrics::{Metrics, Sampled};
 use registry_documents::runtime::{prepare_with_verifier, Prepared};
-use registry_platform_authcommon::FailedCheck;
+use registry_platform_authcommon::{FailedCheck, RefusalNote};
 use serde_json::{json, Value};
 use support::{
     pdf, request, reservation, token, token_with, Answer, Api, Deployment, FakeVerifier, Principal,
@@ -604,8 +605,7 @@ async fn with_declared_posture_updates_development_token_enforcement() {
     );
 }
 
-/// The count `documents_request_refusals_total` holds for `check`.
-async fn counted(prepared: &Prepared, check: FailedCheck) -> u64 {
+async fn metrics_text(prepared: &Prepared) -> String {
     let response = prepared
         .metrics_app()
         .expect("a metrics listener is configured")
@@ -618,13 +618,18 @@ async fn counted(prepared: &Prepared, check: FailedCheck) -> u64 {
         .await
         .unwrap();
     assert_eq!(response.status(), 200);
-    let text = String::from_utf8(
+    String::from_utf8(
         axum::body::to_bytes(response.into_body(), usize::MAX)
             .await
             .unwrap()
             .to_vec(),
     )
-    .unwrap();
+    .unwrap()
+}
+
+/// The count `documents_request_refusals_total` holds for `check`.
+async fn counted(prepared: &Prepared, check: FailedCheck) -> u64 {
+    let text = metrics_text(prepared).await;
     let prefix = format!(
         "documents_request_refusals_total{{check=\"{}\"}} ",
         check.as_str()
@@ -713,18 +718,26 @@ async fn every_refusal_is_counted_and_logged_under_the_check_it_failed() {
 }
 
 /// The sum of every series of `documents_request_refusals_total`.
-async fn counted_in_total(prepared: &Prepared) -> u64 {
-    let mut total = 0;
-    for check in FailedCheck::shared() {
-        total += counted(prepared, check).await;
+fn counted_in_total(text: &str) -> u64 {
+    text.lines()
+        .filter(|line| line.starts_with("documents_request_refusals_total{"))
+        .map(|line| line.rsplit_once(' ').unwrap().1.parse::<u64>().unwrap())
+        .sum()
+}
+
+#[test]
+fn refusal_total_includes_membership_and_mandate_check() {
+    let metrics = Metrics::default();
+    for check in [FailedCheck::Membership, FailedCheck::MandateCheck] {
+        metrics.record_refusal(RefusalNote::new(check));
     }
-    total
+    assert_eq!(counted_in_total(&metrics.render(&Sampled::default())), 2);
 }
 
 #[tokio::test]
 async fn a_request_that_is_not_refused_is_not_counted() {
     let world = world().await;
-    let before = counted_in_total(&world.prepared).await;
+    let before = counted_in_total(&metrics_text(&world.prepared).await);
     let read = world.api.read(CITIZEN, &world.document).await;
     assert_eq!(read.status, 200);
     let listed = world.api.get(CITIZEN, "/v1/documents").await;
@@ -740,21 +753,21 @@ async fn a_request_that_is_not_refused_is_not_counted() {
         )
         .await;
     assert!(unsupported.status >= 400);
-    assert_eq!(counted_in_total(&world.prepared).await, before);
+    assert_eq!(
+        counted_in_total(&metrics_text(&world.prepared).await),
+        before
+    );
     drop(world.deployment);
 }
 
 /// A custodian whose profile has no grant authority is refused under
 /// `operation`, not `ownership`, with the answer the reserving system gets.
-/// Under `citizen-delivery` with represented-principal grants refused, the
+/// Under `citizen-delivery` with person grants refused, the
 /// citizen holds the document and may not issue a grant on it.
 #[tokio::test]
 async fn a_custodian_without_grant_authority_is_counted_under_operation() {
-    let project = support::STARTER_PROJECT.replacen(
-        "representedPrincipalGrants: permitted",
-        "representedPrincipalGrants: refused",
-        1,
-    );
+    let project =
+        support::STARTER_PROJECT.replacen("personGrants: permitted", "personGrants: refused", 1);
     assert_ne!(
         project,
         support::STARTER_PROJECT,

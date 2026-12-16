@@ -24,14 +24,30 @@ test('Document Store reference carries the keys the operate page names', async (
   const expected = {
     project: ['accessProfiles.*.actsAs', 'documentPolicies.*.custodian',
       'documentPolicies.*.recipientProfiles',
+      'documentPolicies.*.representation.register',
+      'documentPolicies.*.representation.mandateSources',
+      'documentPolicies.*.representation.mandateSources[]',
+      'documentPolicies.*.representation.representativeProfiles',
+      'documentPolicies.*.representation.representativeProfiles[]',
       'documentPolicies.*.mandatoryRestrictions.cleanupGraceHours',
       'documentPolicies.*.mandatoryRestrictions.maximumGrantExpiryHours'],
     runtime: ['identity.databaseId', 'package.root', 'package.expectedDigest', 'listener.bind',
+      'authentication.callContext.trustDomain',
+      'authentication.callContext.jwksSource.type',
+      'authentication.callContext.jwksSource.documentRef',
+      'mandateChecks.*.audience', 'mandateChecks.*.baseUrl',
+      'mandateChecks.*.tokenEndpoint', 'mandateChecks.*.clientAssertionAudience',
+      'mandateChecks.*.clientId', 'mandateChecks.*.privateKeyRef',
+      'mandateChecks.*.scope', 'mandateChecks.*.caBundleRef',
       'storage.maximumDocumentBytes', 'contentVerification.policyId', 'cleanup.erasure',
       'transfers.minimumDeadlineSeconds', 'retention.receiptRetentionDays'],
   };
+  const missing = [];
   for (const [id, keys] of Object.entries(expected)) {
     const known = paths(id);
-    for (const key of keys) assert.ok(known.has(key), `${id}: ${key}`);
+    for (const key of keys) {
+      if (!known.has(key)) missing.push(`${id}: ${key}`);
+    }
   }
+  assert.deepEqual(missing, []);
 });

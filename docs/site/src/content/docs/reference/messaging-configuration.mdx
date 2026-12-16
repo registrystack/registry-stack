@@ -90,8 +90,8 @@ kind: MessagingRuntimeConfig
 The former `registry.registrystack.org/messaging-runtime/v1alpha1` is refused with this replacement named.
 A removed key is refused with the key that replaced it.
 Every mapping is closed: an unknown key is refused with its path, so a misspelled setting never falls back to a default silently.
-The JSON Schema for editors states the same grammar, and the
-[starter runtime example](https://github.com/registrystack/registry-stack/blob/main/products/messaging/examples/starter/runtime.example.yaml)
+Use the editor schema that matches your runtime.
+The [starter runtime example](https://github.com/registrystack/registry-stack/blob/main/products/messaging/examples/starter/runtime.example.yaml)
 is a complete, commented document.
 
 `messagingctl check --runtime-config FILE` checks the same document offline, with no built package, database, network, or secret.
@@ -202,6 +202,37 @@ A failed writer remains unhealthy until restart and makes `/ready` fail.
 {/* Evidence: crates/registry-messaging/src/config.rs, RuntimeConfig, retired_api_versions and the allowedClients refusal for unrestricted;
     products/messaging/generated/runtime/runtime.schema.json, assertionIssuers, hashKeyRef and transport. */}
 {/* TODO[evidence]: the 16-authority cap on assertionIssuers and the failed-writer /ready behaviour have no cited test. */}
+
+### Verify Session calls
+
+To record who initiated a function call through Session, set `authentication.callContext`
+beside `authentication.oidc` in `runtime.yaml`.
+Direct callers can still use their bearer alone.
+For managed development, `rstack dev` supplies the verifier settings and public keys.
+Use matching versions of `rstack` and Messaging because older runtimes reject the block.
+
+- Set `trustDomain` to Session's canonical public origin.
+  Use lower-case scheme and host without a default port, path, trailing slash, query or fragment.
+- Mount [Session's public ES256 key set](../../configure/session/#configure-call-context-signing)
+  under `secretProviders.file.root`.
+  Keep the private key with Session.
+- Set `jwksSource.type` to `static` and `jwksSource.documentRef` to the mounted file.
+  For a file named `session-call-context-jwks`, use `secret:file/session-call-context-jwks`.
+  Issuer discovery and environment references cannot supply this key set.
+
+The offline check validates the reference without opening the file.
+Messaging loads the keys at startup.
+For `messaging.runtime.unreadable-jwks-secret` at `/authentication/callContext/jwksSource/documentRef`,
+check that the runtime can read the mounted public key set.
+Restart Messaging after replacing it.
+
+{/* Evidence: crates/registry-messaging/src/config.rs AuthenticationConfig, check_runtime_file,
+    check_secret_references and RuntimeConfigError;
+    crates/registry-messaging/src/runtime.rs assemble;
+    crates/registry-platform-config/src/blocks.rs CallContextVerifierConfig;
+    crates/registry-platform-oidc/src/call_context/verification.rs CallContextVerifier::from_config;
+    crates/registry-rstack-dev/src/products.rs project_config and
+    every_product_that_reads_a_call_context_gets_the_run_trust_domain_and_key_set. */}
 
 ## Retention
 

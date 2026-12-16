@@ -195,6 +195,7 @@ database, and the administrator installs `btree_gist`.
 - [Proposal configuration](https://docs.registrystack.org/configure/breg-proposals/)
 - [Consent-gated reads](https://docs.registrystack.org/configure/breg-consent/)
 - [Membership access](https://docs.registrystack.org/configure/breg-access/)
+- [Delegate invitation codes](https://docs.registrystack.org/configure/breg-delegate-invitation/)
 - [Statistical datasets](https://docs.registrystack.org/configure/breg-statistics/)
 - [Task grants for governed writes](https://docs.registrystack.org/reference/breg-task-grants/)
 - [Citizen MCP gateway](https://docs.registrystack.org/configure/breg-mcp/)

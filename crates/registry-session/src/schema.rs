@@ -83,6 +83,8 @@ pub fn schema_documents() -> Result<BTreeMap<&'static str, String>, serde_json::
     }
     runtime["$defs"]["ProductTokensConfig"]["properties"]["signingKeyRef"]["pattern"] =
         json!("^secret:file/");
+    runtime["$defs"]["CallContextConfig"]["properties"]["signingKeyRef"]["pattern"] =
+        json!("^secret:file/");
     let modules = &mut runtime["$defs"]["ModuleConfig"];
     modules["allOf"] = json!([
         {
@@ -177,6 +179,40 @@ pub fn schema_documents() -> Result<BTreeMap<&'static str, String>, serde_json::
                     "service": {"not": {"required": ["reviewCheckPort"]}}
                 }}}
             }
+        },
+        // A functions block requires serviceId.
+        {
+            "if": {"required": ["functions"]},
+            "then": {"properties": {"functions": {"required": ["serviceId"]}}}
+        },
+        // Functions admitting any non-public caller require callContext.
+        {
+            "if": {
+                "required": ["functions"],
+                "properties": {
+                    "functions": {
+                        "required": ["entries"],
+                        "properties": {
+                            "entries": {
+                                "not": {
+                                    "additionalProperties": {
+                                        "properties": {
+                                            "callers": {
+                                                "not": {"required": ["page"]},
+                                                "properties": {
+                                                    "machine": {"maxItems": 0},
+                                                    "coordinator": {"maxItems": 0}
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            "then": {"required": ["callContext"]}
         },
         // A function needs the pass check listener; without one the listener
         // is refused.
@@ -806,8 +842,8 @@ mod tests {
                 "  passes:\n    perSession: 65\n  entries:\n",
                 false,
             ),
-            ("  entries:\n", "  serviceId: permits\n  entries:\n", true),
-            ("  entries:\n", "  serviceId: Permits\n  entries:\n", false),
+            ("  serviceId: permits\n", "", false),
+            ("  serviceId: permits\n", "  serviceId: Permits\n", false),
             (
                 "  entries:\n    renew:\n",
                 "  entries: {}\nunused:\n    renew:\n",
@@ -830,6 +866,185 @@ mod tests {
         );
         assert!(!reader_accepts(&lone));
         assert!(!validator.is_valid(&as_json(&lone)));
+    }
+
+    #[test]
+    fn call_context_and_service_id_are_judged_alike_by_schema_and_reader() {
+        use crate::config::{
+            functions_tests::{with_function, with_public_function},
+            tests::{with_call_context, without_call_context, CALL_CONTEXT_BLOCK},
+        };
+
+        let validator = validator();
+        let alike = |label: &str, text: &str, accepted: bool| {
+            assert_eq!(reader_accepts(text), accepted, "reader: {label}");
+            assert_eq!(
+                validator.is_valid(&as_json(text)),
+                accepted,
+                "schema: {label}"
+            );
+        };
+
+        let base = document();
+        for (label, text, accepted) in [
+            ("no-functions without callContext", base.clone(), true),
+            (
+                "no-functions with file callContext",
+                format!("{base}{CALL_CONTEXT_BLOCK}"),
+                true,
+            ),
+            (
+                "env callContext signingKeyRef",
+                with_call_context(&base, "  signingKeyRef: secret:env/CALL_CONTEXT_KEY\n"),
+                false,
+            ),
+            (
+                "inline callContext signingKeyRef",
+                with_call_context(&base, "  signingKeyRef: inline\n"),
+                false,
+            ),
+            (
+                "env substitution in callContext signingKeyRef",
+                with_call_context(&base, "  signingKeyRef: '${SECRET_REF}'\n"),
+                false,
+            ),
+            (
+                "empty callContext",
+                format!("{base}callContext: {{}}\n"),
+                false,
+            ),
+            (
+                "unknown callContext member",
+                with_call_context(
+                    &base,
+                    "  signingKeyRef: secret:file/call-context-key\n  extraMember: true\n",
+                ),
+                false,
+            ),
+            (
+                "null callContext",
+                format!("{base}callContext: null\n"),
+                false,
+            ),
+            (
+                "null signingKeyRef",
+                with_call_context(&base, "  signingKeyRef: null\n"),
+                false,
+            ),
+        ] {
+            alike(label, &text, accepted);
+        }
+
+        let public_only = with_public_function();
+        let page_with_key = with_function();
+        let machine_fixture = include_str!("../tests/gateway/runtime-machine.yaml");
+        let with_machine_entries = |entries_yaml: &str| {
+            let entries_start = machine_fixture.find("  entries:\n").expect("entries");
+            let pages_start = machine_fixture.find("pages:\n").expect("pages");
+            format!(
+                "{}  entries:\n{entries_yaml}{}",
+                &machine_fixture[..entries_start],
+                &machine_fixture[pages_start..]
+            )
+        };
+        let machine_with_key = with_machine_entries(
+            "    preview:\n      prefix: /api/functions/preview\n      callers:\n        machine:\n          - {clientId: permits-functions-caller}\n",
+        );
+        let coordinator_with_key = with_machine_entries(
+            "    step:\n      prefix: /api/functions/step\n      callers:\n        coordinator:\n          - {clientId: coordinator-client}\n",
+        );
+        let mixed_public_and_page_without_key = public_only.replace(
+            "pages:\n",
+            "    signed:\n      prefix: /api/functions/signed\n      callers: {page: {signIns: [citizen]}}\npages:\n",
+        );
+        let mixed_public_and_machine_with_key = with_machine_entries(
+            "    browse:\n      prefix: /api/functions/browse\n      asService:\n        role: lookup\n        products: [{product: permits, module: registry}]\n      callers: {public: {}}\n    preview:\n      prefix: /api/functions/preview\n      callers:\n        machine:\n          - {clientId: permits-functions-caller}\n",
+        )
+        .replace(
+            "  entries:\n",
+            "  serviceIdentities:\n    - role: lookup\n      clientId: permits-functions-lookup\n      signingKeyRef: secret:file/lookup-key\n  entries:\n",
+        );
+
+        for (label, text, accepted) in [
+            ("public-only without callContext", public_only.clone(), true),
+            (
+                "public-only with callContext",
+                format!("{public_only}{CALL_CONTEXT_BLOCK}"),
+                true,
+            ),
+            (
+                "public-only with empty machine and coordinator lists",
+                public_only.replace(
+                    "callers: {public: {}}",
+                    "callers: {public: {}, machine: [], coordinator: []}",
+                ),
+                true,
+            ),
+            (
+                "public-only without serviceId",
+                public_only.replace("  serviceId: permits\n", ""),
+                false,
+            ),
+            (
+                "page without serviceId",
+                page_with_key.replace("  serviceId: permits\n", ""),
+                false,
+            ),
+            ("page with callContext", page_with_key.clone(), true),
+            (
+                "page without callContext",
+                without_call_context(&page_with_key),
+                false,
+            ),
+            ("machine with callContext", machine_with_key.clone(), true),
+            (
+                "machine without callContext",
+                without_call_context(&machine_with_key),
+                false,
+            ),
+            (
+                "coordinator with callContext",
+                coordinator_with_key.clone(),
+                true,
+            ),
+            (
+                "coordinator without callContext",
+                without_call_context(&coordinator_with_key),
+                false,
+            ),
+            (
+                "mixed public and page without callContext",
+                mixed_public_and_page_without_key.clone(),
+                false,
+            ),
+            (
+                "mixed public and page with callContext",
+                format!("{mixed_public_and_page_without_key}{CALL_CONTEXT_BLOCK}"),
+                true,
+            ),
+            (
+                "mixed public and machine with callContext",
+                mixed_public_and_machine_with_key.clone(),
+                true,
+            ),
+            (
+                "mixed public and machine without callContext",
+                without_call_context(&mixed_public_and_machine_with_key),
+                false,
+            ),
+            (
+                "mixed service callers with callContext",
+                machine_fixture.to_owned(),
+                true,
+            ),
+            (
+                "mixed service callers without callContext",
+                without_call_context(machine_fixture),
+                false,
+            ),
+        ] {
+            alike(label, &text, accepted);
+        }
     }
 
     #[test]

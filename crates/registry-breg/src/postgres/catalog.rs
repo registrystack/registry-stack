@@ -1754,6 +1754,19 @@ async fn verify_closed_ambient_catalog(
                                     AND NOT p.proleakproof
                                     AND p.prolang = (SELECT oid FROM pg_catalog.pg_language WHERE lanname = 'plpgsql')
                                     AND p.proconfig = ARRAY['search_path=pg_catalog'])
+                                OR (p.proname ~ '^membership_mandate_[0-9a-f]{24}$'
+                                    AND ('registry_context.' || p.proname || '(text, uuid)') = ANY($6::text[])
+                                    AND pg_catalog.pg_get_function_identity_arguments(p.oid) = 'text, uuid'
+                                    AND p.pronargdefaults = 0
+                                    AND p.prorettype = 'record'::regtype
+                                    AND p.proretset
+                                    AND pg_catalog.pg_get_function_result(p.oid) = 'TABLE(record_id uuid, record_revision bigint, valid_until timestamp with time zone)'
+                                    AND NOT p.prosecdef
+                                    AND p.provolatile = 's'
+                                    AND p.prokind = 'f'
+                                    AND p.proisstrict AND NOT p.proleakproof
+                                    AND p.prolang = (SELECT oid FROM pg_catalog.pg_language WHERE lanname = 'plpgsql')
+                                    AND p.proconfig IS NOT DISTINCT FROM ARRAY['search_path=pg_catalog'])
                                 OR (p.proname ~ '^consent_[0-9a-f]{24}$'
                                     AND pg_catalog.pg_get_function_identity_arguments(p.oid) = ''
                                     AND p.prorettype = 'uuid'::regtype

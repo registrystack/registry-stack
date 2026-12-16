@@ -20,10 +20,11 @@ use base64::Engine as _;
 use client_http::ClientHttp;
 use postgres_harness::TestDatabase;
 use registry_breg::api::{
-    router, HttpService, ReadRuntimeIdentity, ReadinessProbe, ServiceFuture, VerifiedClaimValue,
-    VerifiedRequestClaims,
+    authenticated_router, router, HttpService, ReadRuntimeIdentity, ReadinessProbe, ServiceFuture,
+    VerifiedClaimValue, VerifiedRequestClaims,
 };
 use registry_breg::audit::RegistryAudit;
+use registry_breg::auth::{AuthorityClaimConfig, RegistryAuthenticator};
 use registry_breg::compiler::{compile_project, CompileProfile};
 use registry_breg::contract::{parse_module_json, parse_project_json};
 use registry_breg::cursor::CursorCodec;
@@ -43,8 +44,17 @@ use registry_breg_client::{
     BRegIngestionChunk, BRegIngestionRunRequest, BRegIngestionRunStatus, BaseRegistryClientError,
     BREG_INGESTION_CHUNK_ALGORITHM_VERSION,
 };
-use registry_platform_audit::AuditProfile;
+use registry_platform_audit::{derive_principal_pseudonym, AuditProfile};
 use registry_platform_config::{SecretProvider, SecretReference, SecretResolver};
+use registry_platform_oidc::call_context::{
+    CallContextCall, CallContextFunction, CallContextPerson, CallContextSigner,
+    CallContextSigningInput, CallContextVerifier, TXN_TOKEN_HEADER,
+};
+use registry_platform_oidc::{JwksFetcher, JwksFetcherConfig};
+use registry_platform_testing::{
+    access_token_test_key, assert_json_absent_strings, fixtures, jwks_from_private_jwk,
+    oidc_verifier_config, sign_ed25519_compact_jwt_with_key,
+};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use tower::Service as _;
@@ -1274,6 +1284,230 @@ async fn a_committed_transition_without_its_response_entry_is_answered_unfinishe
         "cancel",
     );
     harness.database.assert_every_audit_request_answered_once();
+}
+
+const INGESTION_ISSUER: &str = "https://issuer.example.test";
+const INGESTION_AUDIENCE: &str = "urn:ingestion";
+
+fn authenticated_ingestion(
+    harness: &IngestionHarness,
+) -> (axum::Router, String, CallContextSigner) {
+    let (key, _) = fixtures::ed25519_pair();
+    let keys = JwksFetcher::new_static(
+        serde_json::from_value(jwks_from_private_jwk(&key)).unwrap(),
+        JwksFetcherConfig::defaults(),
+    );
+    let signer = CallContextSigner::from_private_jwk(
+        "https://session.example.test",
+        access_token_test_key(jsonwebtoken::Algorithm::ES256),
+    )
+    .unwrap();
+    let jwks = serde_json::to_vec(&json!({"keys": [signer.public_jwk()]})).unwrap();
+    let verifier = CallContextVerifier::from_jwks_bytes(signer.trust_domain(), &jwks).unwrap();
+    let auth = RegistryAuthenticator::new(
+        &harness.registry,
+        oidc_verifier_config(
+            INGESTION_ISSUER.to_owned(),
+            vec![INGESTION_AUDIENCE.to_owned()],
+        ),
+        Arc::new(keys),
+        AuthorityClaimConfig::new("registry_principal", Some("purpose".to_owned())),
+    )
+    .unwrap()
+    .with_call_context_verifier(Some(verifier));
+    let app = authenticated_router(harness.service.clone(), Arc::new(auth));
+    let now = chrono::Utc::now().timestamp();
+    let bearer = sign_ed25519_compact_jwt_with_key(
+        &key,
+        "JWT",
+        key.kid.as_deref().unwrap(),
+        json!({
+            "iss": INGESTION_ISSUER, "aud": INGESTION_AUDIENCE, "sub": PRINCIPAL,
+            "registry_principal": PRINCIPAL, "registry_actor_kind": "service",
+            "scope": "records:write", "purpose": "case-management", "jurisdiction": "zone-a",
+            "iat": now, "exp": now + 300
+        }),
+    );
+    (app, bearer, signer)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn breg_ingestion_request_entry_carries_call_context() {
+    const RUNS: &str = "/v1/records/widgets/ingestion-runs";
+    const SUBJECT: &str = "signed-in-ingestion-operator";
+    const INGESTION: &str = "breg-ingestion-audit/v1";
+    const REGULAR: &str = "breg-audit/v3";
+
+    let harness = IngestionHarness::create().await;
+    let (app, bearer, signer) = authenticated_ingestion(&harness);
+    let authorization = format!("Bearer {bearer}");
+    let digest = format!("sha256:{}", "a".repeat(64));
+    let hasher = harness.audit_profile.key_hasher();
+    let pseudonym = derive_principal_pseudonym(&hasher, INGESTION_ISSUER, SUBJECT).unwrap();
+    let principal = hasher
+        .audit_reference_hash(
+            "breg-ingestion-principal-v1",
+            &harness.identity.database_id,
+            PRINCIPAL,
+        )
+        .unwrap();
+    let subject_digest = hex_digest(SUBJECT.as_bytes());
+    let exchange = async |method: Method,
+                          uri: &str,
+                          body: Option<Value>,
+                          call_id: Option<&str>,
+                          status: StatusCode| {
+        let mut headers = vec![("authorization", authorization.as_str())];
+        let mut forbidden = vec![
+            PRINCIPAL,
+            INGESTION_ISSUER,
+            SUBJECT,
+            &subject_digest,
+            &bearer,
+        ];
+        let signed;
+        if let Some(id) = call_id {
+            let input = CallContextSigningInput {
+                call_id: id.to_owned(),
+                audience: INGESTION_AUDIENCE.to_owned(),
+                call: CallContextCall::PersonFunction {
+                    person: CallContextPerson {
+                        sign_in_issuer: INGESTION_ISSUER.to_owned(),
+                        subject: SUBJECT.to_owned(),
+                        sign_in: "citizen".to_owned(),
+                    },
+                    function: CallContextFunction {
+                        function: "import-widgets".to_owned(),
+                        service: "portal".to_owned(),
+                        declaration_digest: digest.clone(),
+                    },
+                    service_role: Some("operator".to_owned()),
+                    acting_for: None,
+                },
+            };
+            signed = signer.sign(&input, &bearer, 60).await.unwrap();
+            headers.push((TXN_TOKEN_HEADER, signed.as_str()));
+            forbidden.push(signed.as_str());
+        }
+        let bytes = match body {
+            Some(body) => {
+                headers.push(("content-type", "application/json"));
+                serde_json::to_vec(&body).unwrap()
+            }
+            None => Vec::new(),
+        };
+        let before = harness.database.audit_entries().len();
+        let response = send(&app, method, uri, None, &headers, bytes).await;
+        assert_eq!(response.status(), status, "{uri}");
+        let entries = harness.database.audit_entries().split_off(before);
+        for entry in &entries {
+            assert!(
+                assert_json_absent_strings(entry, &forbidden).is_ok(),
+                "raw identity or token in audit"
+            );
+            assert!(entry["record"].get("actingForReference").is_none());
+            assert!(entry["record"].get("basis").is_none());
+        }
+        let request = entries.first().expect("audit request");
+        assert_eq!(request["phase"], "request");
+        if request["schema"] == INGESTION {
+            assert_eq!(entries.len(), 2);
+            assert_eq!(request["record"]["principalReference"], principal);
+        }
+        assert_eq!(entries[1]["schema"], request["schema"]);
+        let expected = call_id.map(|id| {
+            json!({
+                "callerKind": "person", "via": "page", "callId": id, "signIn": "citizen",
+                "principalPseudonym": pseudonym, "function": "import-widgets",
+                "declarationDigest": digest, "serviceRole": "operator",
+            })
+        });
+        assert!(
+            request["record"].get("callContext") == expected.as_ref(),
+            "unexpected request context for {uri}"
+        );
+        for entry in &entries[1..] {
+            assert_eq!(entry["phase"], "response");
+            assert_eq!(entry["correlation"], request["correlation"]);
+            assert!(entry["record"].get("callContext").is_none());
+        }
+        (response, entries)
+    };
+
+    let plan = plan_chunks(&announce_items("context", 4), 2);
+    let (created, entries) = exchange(
+        Method::POST,
+        RUNS,
+        Some(harness.run_body("create", &plan)),
+        Some("create"),
+        StatusCode::CREATED,
+    )
+    .await;
+    assert_eq!(entries[0]["schema"], INGESTION);
+    assert_eq!(entries[0]["record"]["transition"], "create");
+    assert_eq!(entries[1]["record"]["outcome"], "created");
+    let created = body_json(created).await;
+    let run_id = created["run"]["runId"].as_str().unwrap();
+    let chunks = format!("{RUNS}/{run_id}/chunks");
+
+    // A fresh chunk opens the batch request. The run adds only a terminal entry.
+    let (_, entries) = exchange(
+        Method::POST,
+        &chunks,
+        Some(chunk_body(&plan, 0)),
+        Some("submit"),
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(entries.len(), 3);
+    assert_eq!(entries[0]["schema"], REGULAR);
+    assert_eq!(entries[2]["schema"], INGESTION);
+    assert_eq!(entries[2]["record"]["outcome"], "committed");
+
+    // A replay discloses a receipt without opening a second batch.
+    let (_, entries) = exchange(
+        Method::POST,
+        &chunks,
+        Some(chunk_body(&plan, 0)),
+        Some("replay"),
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(entries[0]["schema"], INGESTION);
+    assert_eq!(entries[0]["record"]["transition"], "submitChunk");
+    assert_eq!(entries[1]["record"]["kind"], "ingestionReceipt");
+
+    let receipt = format!("{chunks}/0/receipt");
+    let (_, entries) = exchange(Method::GET, &receipt, None, Some("recover"), StatusCode::OK).await;
+    assert_eq!(entries[0]["schema"], INGESTION);
+    assert_eq!(entries[0]["record"]["transition"], "chunkReceipt");
+    assert_eq!(entries[1]["record"]["kind"], "ingestionReceipt");
+
+    let (_, unsigned) = exchange(Method::GET, &receipt, None, None, StatusCode::OK).await;
+    assert_eq!(unsigned[0]["schema"], INGESTION);
+    assert_eq!(
+        unsigned[0]["record"],
+        json!({
+            "kind": "ingestionRun", "phase": "attempt", "transition": "chunkReceipt",
+            "packageRevision": harness.identity.package_digest, "entityId": "widget",
+            "selectedAccessProfile": "operator", "principalReference": principal,
+            "correlation": unsigned[0]["correlation"], "runId": run_id, "chunkIndex": 0,
+        })
+    );
+    assert_eq!(unsigned[1]["record"]["kind"], "ingestionReceipt");
+
+    refuse_run_commits(&harness).await;
+    let (_, entries) = exchange(
+        Method::POST,
+        &format!("{RUNS}/{run_id}/cancel"),
+        None,
+        Some("cancel"),
+        StatusCode::SERVICE_UNAVAILABLE,
+    )
+    .await;
+    allow_run_commits(&harness).await;
+    assert_eq!(entries[0]["schema"], INGESTION);
+    assert_unfinished_in_the_ingestion_schema(&entries, "cancel");
 }
 
 fn assert_unfinished_in_the_ingestion_schema(entries: &[Value], transition: &str) {
@@ -5644,6 +5878,7 @@ struct IngestionHarness {
     /// the secret file must outlive every restart that shares the service.
     #[allow(dead_code)]
     secrets_root: Option<tempfile::TempDir>,
+    service: Arc<HttpService>,
     app: axum::Router,
 }
 
@@ -5746,7 +5981,7 @@ impl IngestionHarness {
             .runtime_config
             .build_pool()
             .expect("bounded runtime pool builds");
-        let app = build_router(
+        let service = build_service(
             pool,
             registry.clone(),
             identity.clone(),
@@ -5763,7 +5998,8 @@ impl IngestionHarness {
             audit_profile,
             field_encryption,
             secrets_root,
-            app,
+            app: router(service.clone()),
+            service,
         }
     }
 
@@ -5812,7 +6048,7 @@ impl IngestionHarness {
             .build_pool()
             .expect("bounded runtime pool builds");
         Surface {
-            app: build_router(
+            app: router(build_service(
                 pool,
                 self.registry.clone(),
                 self.identity.clone(),
@@ -5820,7 +6056,7 @@ impl IngestionHarness {
                 self.database.audit(audit_profile),
                 None,
                 self.field_encryption.clone(),
-            ),
+            )),
         }
     }
 
@@ -5844,7 +6080,7 @@ impl IngestionHarness {
             .build_pool()
             .expect("bounded runtime pool builds");
         Surface {
-            app: build_router(
+            app: router(build_service(
                 pool,
                 registry,
                 identity,
@@ -5852,7 +6088,7 @@ impl IngestionHarness {
                 self.database.audit(self.audit_profile.clone()),
                 fault,
                 field_encryption,
-            ),
+            )),
         }
     }
 
@@ -6008,7 +6244,7 @@ impl IngestionHarness {
     }
 }
 
-fn build_router(
+fn build_service(
     pool: registry_breg::postgres::RuntimePool,
     registry: Arc<registry_breg::CompiledRegistry>,
     identity: registry_breg::postgres::ExpectedRegistryIdentity,
@@ -6016,7 +6252,7 @@ fn build_router(
     profile: RegistryAudit,
     fault: Option<MutationFaultPoint>,
     field_encryption: Option<Arc<FieldEncryptionService>>,
-) -> axum::Router {
+) -> Arc<HttpService> {
     let cursors = Arc::new(
         CursorCodec::new(Zeroizing::new(vec![0x53; 32]), Duration::from_secs(300))
             .expect("cursor key is valid"),
@@ -6047,7 +6283,7 @@ fn build_router(
         Some(fault) => mutations.with_fault_for_test(fault),
         None => mutations,
     };
-    router(Arc::new(
+    Arc::new(
         HttpService::new(
             registry,
             ReadRuntimeIdentity {
@@ -6059,7 +6295,7 @@ fn build_router(
             cursors,
         )
         .with_postgres_mutations(Arc::new(mutations)),
-    ))
+    )
 }
 
 /// A restarted HTTP surface over the same database, so a test can drive the

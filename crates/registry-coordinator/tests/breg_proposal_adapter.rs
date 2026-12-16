@@ -12,7 +12,8 @@ use registry_coordinator::{
     breg_action::ActionContract,
     definition::{CompletionDefinition, CompletionKind},
     protocol::{
-        AdapterSet, CallOutcome, CallRequest, CompletionObservation, Operation, ProposalObservation,
+        AdapterSet, AttemptCaller, CallOutcome, CallRequest, CompletionObservation, Operation,
+        ProposalObservation,
     },
 };
 use serde_json::{json, Value};
@@ -131,14 +132,18 @@ fn response(status: u16, value: Value) -> ResponseTemplate {
 }
 
 fn problem(code: BRegProblemCode) -> ResponseTemplate {
-    ResponseTemplate::new(code.status())
+    problem_response(code.status(), code.code(), code.detail())
+}
+
+fn problem_response(status: u16, code: &str, detail: &str) -> ResponseTemplate {
+    ResponseTemplate::new(status)
         .insert_header("traceparent", TRACE)
         .insert_header("cache-control", "no-store")
         .set_body_raw(
             json!({"type":format!("https://id.registrystack.org/problems/registry-breg/{}",
-                code.code().replace('.', "/")),
-                "title":"Refused", "status":code.status(), "code":code.code(),
-                "detail":code.detail(), "traceId":"4bf92f3577b34da6a3ce929d0e0e4736"})
+                code.replace('.', "/")),
+                "title":"Refused", "status":status, "code":code,
+                "detail":detail, "traceId":"4bf92f3577b34da6a3ce929d0e0e4736"})
             .to_string(),
             "application/problem+json",
         )
@@ -149,7 +154,7 @@ fn problem(code: BRegProblemCode) -> ResponseTemplate {
 enum Current {
     Proposal(Value),
     Problem(BRegProblemCode),
-    Forbidden,
+    Status(u16),
 }
 
 struct Fixture {
@@ -180,7 +185,7 @@ impl Fixture {
                 move |_: &wiremock::Request| match answer.lock().unwrap().clone() {
                     Current::Proposal(value) => response(200, value),
                     Current::Problem(code) => problem(code),
-                    Current::Forbidden => ResponseTemplate::new(403)
+                    Current::Status(status) => ResponseTemplate::new(status)
                         .insert_header("traceparent", TRACE)
                         .insert_header("cache-control", "no-store"),
                 },
@@ -331,6 +336,402 @@ async fn submit_sends_start_then_submit_as_two_frozen_commands_with_stable_keys(
     fixture.issuer.stop().await;
 }
 
+fn party_lease(number: i16) -> AttemptCaller<'static> {
+    AttemptCaller::Party {
+        party: "feabcdef-1234-4567-89ab-cdef1234abcd".parse().unwrap(),
+        subject: "verified-subject",
+        run_id: "00000000-0000-4000-8000-0000000000b2".parse().unwrap(),
+        step: "file-change",
+        number,
+    }
+}
+
+fn assert_lease_headers(request: &wiremock::Request, caller: AttemptCaller<'_>) {
+    let expected = match caller {
+        AttemptCaller::Service => None,
+        AttemptCaller::Party {
+            party,
+            subject,
+            run_id,
+            step,
+            number,
+        } => Some([
+            party.to_string(),
+            subject.to_owned(),
+            run_id.to_string(),
+            step.to_owned(),
+            number.to_string(),
+        ]),
+    };
+    for (index, name) in [
+        "registry-acting-for",
+        "registry-acting-for-actor",
+        "registry-run-id",
+        "registry-run-step",
+        "registry-run-attempt",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let values = request
+            .headers
+            .get_all(name)
+            .iter()
+            .map(|value| value.as_bytes());
+        assert!(
+            values.eq(expected.as_ref().map(|headers| headers[index].as_bytes())),
+            "unexpected {name} on {}",
+            request.url.path()
+        );
+    }
+}
+
+async fn assert_proposal_retry(operation: Operation, callers: [AttemptCaller<'_>; 2]) {
+    let fixture = Fixture::start().await;
+    let submitting = operation == Operation::SubmitProposal;
+    let submit = format!("{GET}/submit");
+    // Lose the final receipt so the next lease must replay the frozen command.
+    let (last_path, status) = if submitting {
+        (submit.as_str(), 200)
+    } else {
+        (START, 201)
+    };
+    Mock::given(method("POST"))
+        .and(path(last_path))
+        .respond_with(response(status, json!({})))
+        .with_priority(1)
+        .up_to_n_times(1)
+        .mount(&fixture.server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path(START))
+        .respond_with(response(201, proposal("draft", 1, 1)))
+        .mount(&fixture.server)
+        .await;
+    if submitting {
+        Mock::given(method("POST"))
+            .and(path(submit.as_str()))
+            .respond_with(response(200, proposal("submitted", 1, 2)))
+            .mount(&fixture.server)
+            .await;
+    }
+
+    let command = command(operation, start_input(), Some(KEY));
+    let prepared = match fixture.adapters.prepare_as(&command, callers[0]).await {
+        Ok(Some(prepared)) => prepared,
+        Err(CallOutcome::Refused { code }) => {
+            panic!("{} preparation refused: {code}", operation.as_str())
+        }
+        _ => panic!("expected a prepared Proposal start"),
+    };
+    match fixture
+        .adapters
+        .call_attempt_as(&command, Some(&prepared), false, callers[0])
+        .await
+    {
+        CallOutcome::Uncertain { code } => assert_eq!(code, "transport-uncertain"),
+        CallOutcome::Refused { code } => panic!("Proposal dispatch refused: {code}"),
+        _ => panic!("expected uncertainty after the unreadable receipt"),
+    }
+    let retry = fixture
+        .adapters
+        .call_attempt_as(&command, Some(&prepared), true, callers[1])
+        .await;
+    assert_eq!(
+        success(retry),
+        receipt(if submitting { "submitted" } else { "draft" }, 1)
+    );
+
+    let requests = fixture.server.received_requests().await.unwrap();
+    fixture.issuer.stop().await;
+    // Proposal Actions have no target-conditions route. Preparation reads only metadata.
+    let per_attempt = if submitting { 3 } else { 2 };
+    assert_eq!(requests.len(), 1 + 2 * per_attempt);
+    let (first, replay) = requests[1..].split_at(per_attempt);
+    for metadata in [&requests[0], &first[0], &replay[0]] {
+        assert_eq!(metadata.url.path(), "/tenant/base/v1/registry");
+        assert_lease_headers(metadata, AttemptCaller::Service);
+    }
+    for (attempt, caller) in [first, replay].into_iter().zip(callers) {
+        let start = &attempt[1];
+        assert_eq!(start.url.path(), START);
+        assert_lease_headers(start, caller);
+        assert_eq!(start.headers["idempotency-key"], KEY);
+        if submitting {
+            let transition = &attempt[2];
+            assert_eq!(transition.url.path(), submit);
+            assert_lease_headers(transition, caller);
+            assert_eq!(
+                transition.headers["idempotency-key"],
+                format!("{KEY}:submit")
+            );
+            assert_eq!(transition.headers["if-match"], "\"proposal-revision-1\"");
+            assert_eq!(transition.body, b"{}");
+        }
+    }
+    assert_eq!(first[1].body, replay[1].body);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&first[1].body).unwrap(),
+        start_input()
+    );
+}
+
+#[tokio::test]
+async fn party_start_proposal_replays_the_frozen_start_with_the_current_lease() {
+    assert_proposal_retry(Operation::StartProposal, [party_lease(1), party_lease(2)]).await;
+}
+
+#[tokio::test]
+async fn party_submit_proposal_replays_start_and_submit_with_the_current_lease() {
+    assert_proposal_retry(Operation::SubmitProposal, [party_lease(1), party_lease(2)]).await;
+}
+
+#[tokio::test]
+async fn service_proposal_retries_carry_no_statement_or_run_headers() {
+    for operation in [Operation::StartProposal, Operation::SubmitProposal] {
+        assert_proposal_retry(operation, [AttemptCaller::Service; 2]).await;
+    }
+}
+
+fn assert_proposal_get(requests: &[wiremock::Request], caller: AttemptCaller<'_>) {
+    let [metadata, get] = requests else {
+        panic!("expected only metadata and Proposal GET")
+    };
+    assert_eq!(metadata.method, "GET");
+    assert_eq!(metadata.url.path(), "/tenant/base/v1/registry");
+    assert_lease_headers(metadata, AttemptCaller::Service);
+    assert_eq!(get.method, "GET");
+    assert_eq!(get.url.path(), GET);
+    assert_lease_headers(get, caller);
+}
+
+async fn assert_read_retry(callers: [AttemptCaller<'_>; 2]) {
+    let fixture = Fixture::start().await;
+    let read = command(Operation::ReadProposal, json!({"proposalId":ID}), None);
+    fixture.answer(Current::Problem(BRegProblemCode::ServiceUnavailable));
+    match fixture
+        .adapters
+        .call_attempt_as(&read, None, false, callers[0])
+        .await
+    {
+        CallOutcome::Retryable { code, .. } => assert_eq!(code, "transport-unavailable"),
+        CallOutcome::Refused { code } => panic!("Proposal read refused: {code}"),
+        _ => panic!("expected a retry after the unavailable Proposal read"),
+    }
+    fixture.answer(Current::Proposal(proposal("submitted", 1, 2)));
+    let retry = fixture
+        .adapters
+        .call_attempt_as(&read, None, true, callers[1])
+        .await;
+    assert_eq!(success(retry), receipt("submitted", 1));
+
+    let requests = fixture.server.received_requests().await.unwrap();
+    fixture.issuer.stop().await;
+    assert_proposal_get(&requests[..2], callers[0]);
+    assert_proposal_get(&requests[2..], callers[1]);
+}
+
+async fn assert_cancel_retry(callers: [AttemptCaller<'_>; 3]) {
+    let fixture = Fixture::start().await;
+    let cancel = format!("{GET}/cancel");
+    // Both transition receipts are unreadable. Only the last GET confirms cancellation.
+    Mock::given(method("POST"))
+        .and(path(cancel.as_str()))
+        .respond_with(response(200, json!({})))
+        .mount(&fixture.server)
+        .await;
+    fixture.answer(Current::Proposal(proposal("submitted", 1, 2)));
+    let command = command(
+        Operation::CancelProposal,
+        json!({"proposalId":ID}),
+        Some(KEY),
+    );
+    let prepared = match fixture.adapters.prepare_as(&command, callers[0]).await {
+        Ok(Some(prepared)) => prepared,
+        Err(CallOutcome::Refused { code }) => panic!("cancel preparation refused: {code}"),
+        _ => panic!("expected a prepared cancel transition"),
+    };
+    let preparation = fixture.server.received_requests().await.unwrap();
+    assert_proposal_get(&preparation, callers[0]);
+    let mut seen = preparation.len();
+    for &caller in &callers[..2] {
+        match fixture
+            .adapters
+            .call_attempt_as(&command, Some(&prepared), false, caller)
+            .await
+        {
+            CallOutcome::Uncertain { code } => assert_eq!(code, "transport-uncertain"),
+            CallOutcome::Refused { code } => panic!("cancel refused: {code}"),
+            _ => panic!("expected uncertainty after the unreadable cancel receipt"),
+        }
+        let requests = fixture.server.received_requests().await.unwrap();
+        let (transition, reads) = requests[seen..].split_last().expect("cancel transition");
+        assert_proposal_get(reads, caller);
+        assert_eq!(transition.method, "POST");
+        assert_eq!(transition.url.path(), cancel);
+        assert_lease_headers(transition, caller);
+        assert_eq!(transition.headers["idempotency-key"], KEY);
+        assert_eq!(transition.headers["if-match"], "\"proposal-revision-2\"");
+        assert_eq!(transition.body, b"{}");
+        seen = requests.len();
+    }
+    fixture.answer(Current::Proposal(proposal("cancelled", 1, 3)));
+    let settled = fixture
+        .adapters
+        .call_attempt_as(&command, Some(&prepared), true, callers[2])
+        .await;
+    assert_eq!(success(settled), receipt("cancelled", 1));
+    let requests = fixture.server.received_requests().await.unwrap();
+    fixture.issuer.stop().await;
+    assert_proposal_get(&requests[seen..], callers[2]);
+}
+
+#[tokio::test]
+async fn party_read_proposal_uses_the_current_lease_on_each_attempt() {
+    assert_read_retry([party_lease(1), party_lease(2)]).await;
+}
+
+#[tokio::test]
+async fn party_cancel_proposal_replays_with_the_current_lease_until_cancelled() {
+    assert_cancel_retry([party_lease(1), party_lease(2), party_lease(3)]).await;
+}
+
+#[tokio::test]
+async fn service_read_and_cancel_proposal_retries_carry_no_statement_or_run_headers() {
+    assert_read_retry([AttemptCaller::Service; 2]).await;
+    assert_cancel_retry([AttemptCaller::Service; 3]).await;
+}
+
+async fn assert_forbidden_proposal_metadata(answer: ResponseTemplate) {
+    for operation in [Operation::StartProposal, Operation::SubmitProposal] {
+        let fixture = Fixture::start().await;
+        let command = command(operation, start_input(), Some(KEY));
+        let adapters = &fixture.adapters;
+        let Ok(Some(prepared)) = adapters.prepare_as(&command, party_lease(1)).await else {
+            panic!("expected a prepared Proposal start")
+        };
+        Mock::given(method("GET"))
+            .and(path("/tenant/base/v1/registry"))
+            .respond_with(answer.clone())
+            .with_priority(1)
+            .mount(&fixture.server)
+            .await;
+        let preparation = adapters.prepare_as(&command, party_lease(2)).await;
+        let execution = adapters
+            .call_attempt_as(&command, Some(&prepared), true, party_lease(2))
+            .await;
+        let requests = fixture.server.received_requests().await.unwrap();
+        fixture.issuer.stop().await;
+        assert_eq!(requests.len(), 3);
+        for metadata in &requests {
+            assert_eq!(metadata.method, "GET");
+            assert_eq!(metadata.url.path(), "/tenant/base/v1/registry");
+            assert_lease_headers(metadata, AttemptCaller::Service);
+        }
+        let Err(CallOutcome::Refused { code }) = preparation else {
+            panic!("expected a refusal during Proposal preparation")
+        };
+        assert_eq!(code, "product-forbidden");
+        let CallOutcome::Refused { code } = execution else {
+            panic!("expected a refusal during Proposal execution")
+        };
+        assert_eq!(code, "product-forbidden");
+    }
+}
+
+#[tokio::test]
+async fn bare_metadata_403_on_party_start_and_submit_is_product_forbidden() {
+    assert_forbidden_proposal_metadata(ResponseTemplate::new(403)).await;
+}
+
+#[tokio::test]
+async fn unrecognized_metadata_problem_403_on_party_start_and_submit_is_product_forbidden() {
+    assert_forbidden_proposal_metadata(problem_response(403, "future.refused", "Future refusal"))
+        .await;
+}
+
+async fn assert_forbidden_read_and_cancel_metadata(answer: ResponseTemplate) {
+    let fixture = Fixture::start().await;
+    fixture.answer(Current::Proposal(proposal("submitted", 1, 2)));
+    let read = command(Operation::ReadProposal, json!({"proposalId":ID}), None);
+    let cancel = command(
+        Operation::CancelProposal,
+        json!({"proposalId":ID}),
+        Some(KEY),
+    );
+    let Ok(Some(prepared)) = fixture.adapters.prepare_as(&cancel, party_lease(1)).await else {
+        panic!("expected a prepared cancel transition")
+    };
+    let baseline = fixture.server.received_requests().await.unwrap().len();
+    Mock::given(method("GET"))
+        .and(path("/tenant/base/v1/registry"))
+        .respond_with(answer)
+        .with_priority(1)
+        .mount(&fixture.server)
+        .await;
+    let mut outcomes = Vec::new();
+    for (label, caller) in [
+        ("party", party_lease(2)),
+        ("service", AttemptCaller::Service),
+    ] {
+        let read_outcome = fixture
+            .adapters
+            .call_attempt_as(&read, None, true, caller)
+            .await;
+        let cancel_preparation = fixture.adapters.prepare_as(&cancel, caller).await;
+        let cancel_execution = fixture
+            .adapters
+            .call_attempt_as(&cancel, Some(&prepared), true, caller)
+            .await;
+        outcomes.push((label, read_outcome, cancel_preparation, cancel_execution));
+    }
+    let requests = fixture.server.received_requests().await.unwrap();
+    fixture.issuer.stop().await;
+    assert_eq!(baseline, 2);
+    let after = &requests[baseline..];
+    assert_eq!(after.len(), 6);
+    for metadata in after {
+        assert_eq!(metadata.method, "GET");
+        assert_eq!(metadata.url.path(), "/tenant/base/v1/registry");
+        assert_lease_headers(metadata, AttemptCaller::Service);
+    }
+    for (label, read_outcome, cancel_preparation, cancel_execution) in outcomes {
+        let Err(CallOutcome::Refused { code }) = cancel_preparation else {
+            panic!("expected a refusal during {label} cancel preparation")
+        };
+        assert_eq!(code, "product-forbidden", "{label} cancel preparation");
+        for (phase, outcome) in [
+            ("read", read_outcome),
+            ("cancel execution", cancel_execution),
+        ] {
+            let CallOutcome::Refused { code } = outcome else {
+                panic!("expected a refusal during {label} {phase}")
+            };
+            assert_eq!(code, "product-forbidden", "{label} {phase}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn bare_metadata_403_on_read_and_cancel_is_product_forbidden() {
+    assert_forbidden_read_and_cancel_metadata(ResponseTemplate::new(403)).await;
+}
+
+#[tokio::test]
+async fn unrecognized_metadata_problem_403_on_read_and_cancel_is_product_forbidden() {
+    assert_forbidden_read_and_cancel_metadata(problem_response(
+        403,
+        "future.refused",
+        "Future refusal",
+    ))
+    .await;
+}
+
+#[tokio::test]
+async fn acting_for_not_held_metadata_403_on_read_and_cancel_is_product_forbidden() {
+    assert_forbidden_read_and_cancel_metadata(problem(BRegProblemCode::ActingForNotHeld)).await;
+}
+
 #[tokio::test]
 async fn start_and_submit_refuse_an_immediate_action_pin_before_any_mutation() {
     let fixture = Fixture::start().await;
@@ -453,6 +854,122 @@ fn completion() -> CompletionDefinition {
     }
 }
 
+fn party_wait_lease() -> AttemptCaller<'static> {
+    let mut caller = party_lease(2);
+    let AttemptCaller::Party { step, .. } = &mut caller else {
+        unreachable!()
+    };
+    *step = "wait-for-decision";
+    caller
+}
+
+async fn observe_submission(fixture: &Fixture, caller: AttemptCaller<'_>) -> CompletionObservation {
+    fixture
+        .adapters
+        .observe_completion_as(
+            &command(Operation::SubmitProposal, start_input(), Some(KEY)),
+            &receipt("submitted", 1),
+            &completion(),
+            caller,
+        )
+        .await
+}
+
+async fn assert_observation(caller: AttemptCaller<'_>, answer: Current, expected: &str) {
+    let fixture = Fixture::start().await;
+    let answered = matches!(answer, Current::Proposal(_));
+    fixture.answer(answer);
+    let read = observe_submission(&fixture, caller).await;
+    let requests = fixture.server.received_requests().await.unwrap();
+    fixture.issuer.stop().await;
+    assert_eq!(describe(&read), expected);
+    assert_eq!(
+        matches!(read, CompletionObservation::Followed { .. }),
+        answered
+    );
+    assert_proposal_get(&requests, caller);
+}
+
+#[tokio::test]
+async fn observation_of_a_party_proposal_carries_all_five_headers_under_the_wait_lease() {
+    assert_observation(
+        party_wait_lease(),
+        Current::Proposal(proposal("submitted", 1, 2)),
+        "pending",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn observation_of_a_service_proposal_carries_no_statement() {
+    assert_observation(
+        AttemptCaller::Service,
+        Current::Proposal(proposal("submitted", 1, 2)),
+        "pending",
+    )
+    .await;
+    assert_observation(
+        AttemptCaller::Service,
+        Current::Problem(BRegProblemCode::ActingForNotHeld),
+        "hold proposal-unreadable",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn not_held_on_an_observation_holds_the_wait_with_mandate_not_held() {
+    assert_observation(
+        party_wait_lease(),
+        Current::Problem(BRegProblemCode::ActingForNotHeld),
+        "hold mandate-not-held",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn other_forbidden_answers_on_a_party_observation_stay_proposal_unreadable() {
+    for answer in [
+        Current::Problem(BRegProblemCode::ProposalSubjectNotCaller),
+        Current::Status(403),
+        Current::Problem(BRegProblemCode::AuthenticationRefused),
+        Current::Problem(BRegProblemCode::ResourceNotFound),
+    ] {
+        assert_observation(party_wait_lease(), answer, "hold proposal-unreadable").await;
+    }
+}
+
+#[tokio::test]
+async fn refused_metadata_on_a_party_observation_stays_proposal_unreadable() {
+    let fixture = Fixture::start().await;
+    Mock::given(method("GET"))
+        .and(path("/tenant/base/v1/registry"))
+        .respond_with(problem(BRegProblemCode::ActingForNotHeld))
+        .with_priority(1)
+        .mount(&fixture.server)
+        .await;
+    let read = observe_submission(&fixture, party_wait_lease()).await;
+    let requests = fixture.server.received_requests().await.unwrap();
+    fixture.issuer.stop().await;
+    assert_eq!(describe(&read), "hold proposal-unreadable");
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0].url.path(), "/tenant/base/v1/registry");
+    assert_lease_headers(&requests[0], AttemptCaller::Service);
+}
+
+#[tokio::test]
+async fn a_register_fault_on_a_party_observation_keeps_the_wait_pending() {
+    for (answer, expected) in [
+        (Current::Status(408), "retryable transport-unavailable"),
+        (Current::Status(429), "retryable rate-limited"),
+        (
+            Current::Problem(BRegProblemCode::ServiceUnavailable),
+            "retryable transport-unavailable",
+        ),
+    ] {
+        assert_observation(party_wait_lease(), answer, expected).await;
+    }
+}
+
 /// The observation table of the product contract, for each operation that
 /// follows a Proposal. The run's own submission is version 1.
 #[tokio::test]
@@ -525,7 +1042,7 @@ async fn each_follow_turns_the_current_proposal_into_the_contract_observation() 
             Current::Problem(BRegProblemCode::AuthenticationRefused),
             ["hold proposal-unreadable"; 3],
         ),
-        ("403", Current::Forbidden, ["hold proposal-unreadable"; 3]),
+        ("403", Current::Status(403), ["hold proposal-unreadable"; 3]),
         (
             "404",
             Current::Problem(BRegProblemCode::ResourceNotFound),
@@ -727,7 +1244,7 @@ async fn each_answered_follow_read_records_what_the_proposal_showed() {
             "settled \"cancelled\"",
         ),
         (
-            Current::Forbidden,
+            Current::Status(403),
             Operation::ReadProposal,
             None,
             "hold proposal-unreadable",

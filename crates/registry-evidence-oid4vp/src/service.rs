@@ -31,6 +31,7 @@ use registry_platform_httpsec::{
     normalize_framework_rejection, request_body_limit, security_headers, CspBuilder,
     FrameworkRejection, Problem, TraceContext,
 };
+use registry_platform_oidc::call_context::{refuse_unsupported_acting_for, ActingForUnsupported};
 use registry_platform_ratelimit::token_bucket::{
     TokenBucketConfig, TokenBucketError, TokenBucketLimiter,
 };
@@ -542,8 +543,8 @@ fn is_refusal(status: StatusCode) -> bool {
 }
 
 /// A problem answer that is not an authentication or authorization refusal.
-/// Those are built by [`unauthorized`] or [`forbidden`], which take the failed
-/// check.
+/// Those are built by [`unauthorized`], [`forbidden`], or
+/// [`acting_for_unsupported`], which attach the failed check.
 fn problem(code: ProblemCode, detail: &str) -> Response {
     let response = problem_answer(code, detail);
     if is_refusal(response.status()) {
@@ -553,7 +554,7 @@ fn problem(code: ProblemCode, detail: &str) -> Response {
         );
         debug_assert!(
             false,
-            "a refusal is built with `unauthorized` or `forbidden`, which names its check"
+            "a refusal is built with `unauthorized`, `forbidden`, or `acting_for_unsupported`, which names its check"
         );
     }
     response
@@ -562,9 +563,11 @@ fn problem(code: ProblemCode, detail: &str) -> Response {
 fn problem_answer(code: ProblemCode, detail: &str) -> Response {
     let status =
         StatusCode::from_u16(code.http_status()).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
-    Problem::new(&code.type_uri(), code.title(), status)
-        .detail(detail)
-        .into_response()
+    let mut problem = Problem::new(&code.type_uri(), code.title(), status).detail(detail);
+    if matches!(code, ProblemCode::ActingForUnsupported) {
+        problem = problem.with_extra("code", json!(code.code()));
+    }
+    problem.into_response()
 }
 
 fn retry_after(mut response: Response, seconds: u64) -> Response {
@@ -621,6 +624,26 @@ fn forbidden(check: FailedCheck) -> Response {
     )
 }
 
+/// The 403 an authenticated caller receives when sending an acting-for header
+/// to a route that does not handle a represented party.
+fn acting_for_unsupported(error: ActingForUnsupported) -> Response {
+    refused(
+        problem_answer(
+            ProblemCode::ActingForUnsupported,
+            ProblemCode::ActingForUnsupported.detail(),
+        ),
+        error.failed_check(),
+    )
+}
+
+/// Refuse `Registry-Acting-For` and `Registry-Acting-For-Actor` on protected
+/// routes after bearer authentication succeeds.
+fn check_acting_for(headers: &HeaderMap) -> Option<Response> {
+    refuse_unsupported_acting_for(headers)
+        .err()
+        .map(acting_for_unsupported)
+}
+
 /// The refusal answer for a caller the authenticator refused. A scope refusal
 /// also carries the gate's configured values for the operator's log line.
 ///
@@ -646,7 +669,8 @@ fn refused_by(error: AuthError) -> Response {
                 ),
                 check,
             ),
-            code @ (ProblemCode::AuditUnavailable
+            code @ (ProblemCode::ActingForUnsupported
+            | ProblemCode::AuditUnavailable
             | ProblemCode::BodyTooLarge
             | ProblemCode::Capacity
             | ProblemCode::InternalError
@@ -842,6 +866,9 @@ async fn create_session(
         service.metrics.record(Event::SessionRefusedAuthentication);
         return forbidden(FailedCheck::TokenSubject);
     }
+    if let Some(response) = check_acting_for(&headers) {
+        return response;
+    }
     if let Err(response) = admit(
         &service.session_limiter,
         &principal.rate_key(),
@@ -960,6 +987,9 @@ async fn session_status(
         Ok(principal) => principal,
         Err(response) => return response,
     };
+    if let Some(response) = check_acting_for(&headers) {
+        return response;
+    }
     // Unknown, expired, and not-yours read identically.
     let found = service
         .store
@@ -1388,6 +1418,9 @@ async fn read_presentation(
             return refused_by(error);
         }
     };
+    if let Some(response) = check_acting_for(&headers) {
+        return response;
+    }
     if let Err(response) = admit(
         &service.read_limiter,
         &reader.rate_key(),
@@ -1686,7 +1719,12 @@ mod tests {
             let status = problem_answer(code, "detail").status();
             assert_eq!(
                 is_refusal(status),
-                matches!(code, ProblemCode::Unauthorized | ProblemCode::Forbidden),
+                matches!(
+                    code,
+                    ProblemCode::ActingForUnsupported
+                        | ProblemCode::Forbidden
+                        | ProblemCode::Unauthorized
+                ),
                 "{code:?} answers {status}"
             );
         }
@@ -1751,7 +1789,9 @@ mod tests {
 
     #[test]
     #[cfg(debug_assertions)]
-    #[should_panic(expected = "a refusal is built with `unauthorized` or `forbidden`")]
+    #[should_panic(
+        expected = "a refusal is built with `unauthorized`, `forbidden`, or `acting_for_unsupported`"
+    )]
     fn a_refusal_built_without_a_failed_check_is_caught() {
         let _ = problem(
             ProblemCode::Unauthorized,

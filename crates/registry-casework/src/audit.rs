@@ -17,10 +17,14 @@
 //! Entries carry only event metadata and keyed references, never source
 //! selectors, free-text reasons, receipts, or issuer and subject identities.
 
-use registry_platform_audit::{AuditEntry, AuditKeyHasher, AuditRequest, AuditWriter};
+use registry_platform_audit::{
+    AuditEntry, AuditKeyHasher, AuditRequest, AuditWriter, CallContextAudit, CallContextAuditError,
+};
+use registry_platform_oidc::call_context::VerifiedCallContext;
 use serde_json::{json, Map, Value};
 use uuid::Uuid;
 
+use crate::http::{REQUEST_CALL_CONTEXT, REQUEST_TRACE};
 use crate::StoreError;
 
 /// The schema identifier every Casework audit entry carries.
@@ -79,7 +83,8 @@ impl CaseworkAudit {
         schema: &str,
         request: Value,
     ) -> Result<AuditOperation, StoreError> {
-        let record = self.minimized(request)?;
+        let record = published_audit_record(request, &self.identifiers, Some(schema))
+            .map_err(|()| StoreError::Corrupt)?;
         let event = record
             .get("event")
             .and_then(Value::as_str)
@@ -126,7 +131,7 @@ impl CaseworkAudit {
     }
 
     fn minimized(&self, record: Value) -> Result<Value, StoreError> {
-        published_audit_record(record, &self.identifiers).map_err(|()| StoreError::Corrupt)
+        published_audit_record(record, &self.identifiers, None).map_err(|()| StoreError::Corrupt)
     }
 
     /// Fail a commit that took effect, as a connection lost before its
@@ -613,9 +618,25 @@ impl AuditOperation {
     }
 }
 
+/// Casework refuses parties at admission, so every verified call here is a
+/// function call. Its signed subject is independent of the Casework actor.
+fn audit_call_context(
+    context: &VerifiedCallContext,
+    identifiers: &AuditKeyHasher,
+) -> Result<CallContextAudit, CallContextAuditError> {
+    if context.function.is_none() {
+        return Err(CallContextAuditError::InvalidField("function"));
+    }
+    context.to_audit(Some(identifiers))
+}
+
 /// The journal carries only event metadata and keyed references, never source
 /// selectors, free-text reasons, receipts, or issuer/subject identities.
-fn published_audit_record(record: Value, identifiers: &AuditKeyHasher) -> Result<Value, ()> {
+fn published_audit_record(
+    record: Value,
+    identifiers: &AuditKeyHasher,
+    request_schema: Option<&str>,
+) -> Result<Value, ()> {
     let raw = record.as_object().ok_or(())?;
     let mut published = Map::new();
     for field in [
@@ -640,6 +661,19 @@ fn published_audit_record(record: Value, identifiers: &AuditKeyHasher) -> Result
     ] {
         if let Some(value) = raw.get(field) {
             published.insert(field.to_owned(), value.clone());
+        }
+    }
+    // Only the HTTP scope can supply these fields. Never copy them from the
+    // event object, which is also used to build response records.
+    if request_schema == Some(CASEWORK_AUDIT_SCHEMA) {
+        if let Ok(trace) = REQUEST_TRACE.try_with(|trace| json!(trace.trace_id)) {
+            published.insert("traceId".to_owned(), trace);
+        }
+        if let Ok(Some(context)) = REQUEST_CALL_CONTEXT.try_with(|slot| {
+            slot.get()
+                .map(|context| audit_call_context(context, identifiers))
+        }) {
+            published.insert("callContext".to_owned(), json!(context.map_err(|_| ())?));
         }
     }
     for (field, output) in [
@@ -924,12 +958,22 @@ mod capture {
 pub use capture::AuditCapture;
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::time::Duration;
 
     use registry_casework_core::{ActorContext, CaseworkActsAs, IssuerPrincipal};
 
     use super::*;
+
+    pub(crate) fn keyed_capture() -> (CaseworkAudit, AuditCapture) {
+        let (mut audit, capture) = CaseworkAudit::capture();
+        audit.identifiers = registry_platform_audit::AuditProfile::production_from_secret_bytes(
+            zeroize::Zeroizing::new((0_u8..32).collect()),
+        )
+        .unwrap()
+        .key_hasher();
+        (audit, capture)
+    }
 
     fn actor() -> ActorContext {
         ActorContext {
@@ -942,10 +986,8 @@ mod tests {
         }
     }
 
-    #[test]
-    fn delegated_reader_audit_pseudonymizes_person_gateway_and_client() {
-        let hasher = registry_platform_audit::AuditKeyHasher::unkeyed_dev_only();
-        let record = delegated_read_request_record(
+    pub(crate) fn delegated_request() -> Value {
+        delegated_read_request_record(
             "delegated-review-task-context-read",
             &actor(),
             &IssuerPrincipal {
@@ -955,8 +997,15 @@ mod tests {
             "registry-mcp-client",
             "assistant-reader",
             json!({"reviewTaskId": Uuid::from_u128(7)}),
-        );
-        let published = published_audit_record(record, &hasher).unwrap();
+        )
+    }
+
+    #[test]
+    fn delegated_reader_audit_pseudonymizes_person_gateway_and_client() {
+        let hasher = registry_platform_audit::AuditKeyHasher::unkeyed_dev_only();
+        let published =
+            published_audit_record(delegated_request(), &hasher, Some(CASEWORK_AUDIT_SCHEMA))
+                .unwrap();
         assert_eq!(published["roleMode"], "delegated-staff-read");
         assert_eq!(published["readerPolicyId"], "assistant-reader");
         for field in [
@@ -1089,6 +1138,40 @@ mod tests {
         assert!(entries
             .iter()
             .all(|entry| entry["record"].get("outcome").is_none()));
+    }
+
+    #[tokio::test]
+    async fn a_direct_page_call_context_starts_no_operation() {
+        use crate::auth::tests::call_context::{input, session};
+        use registry_platform_oidc::call_context::{
+            ActingForContext, CallContextCall, CallContextPerson, CallContextSigningInput,
+        };
+
+        let (audit, capture) = keyed_capture();
+        let (signer, verifier) = session();
+        let call = CallContextSigningInput {
+            call: CallContextCall::DirectPageParty {
+                person: CallContextPerson {
+                    sign_in_issuer: "https://identity.example.test".into(),
+                    sign_in: "staff".into(),
+                    subject: "signed-in-person".into(),
+                },
+                acting_for: ActingForContext {
+                    register: "urn:example:register".into(),
+                    party: "01234567-89ab-4cde-89ab-0123456789ab".into(),
+                },
+            },
+            ..input("urn:casework:test")
+        };
+        let signed = signer.sign(&call, "test-bearer", 60).await.unwrap();
+        let verified = verifier
+            .verify_token(signed.as_str(), &call.audience, "test-bearer")
+            .unwrap();
+        let result = REQUEST_CALL_CONTEXT
+            .scope(verified.into(), audit.begin(delegated_request()))
+            .await;
+        assert!(matches!(result, Err(StoreError::Corrupt)));
+        assert!(capture.entries().is_empty());
     }
 
     #[tokio::test]
@@ -1286,10 +1369,11 @@ mod tests {
     #[test]
     fn a_record_that_cannot_be_minimized_is_refused_before_commit() {
         let hasher = AuditKeyHasher::unkeyed_dev_only();
-        assert!(published_audit_record(json!(["not", "an", "object"]), &hasher).is_err());
-        assert!(published_audit_record(json!({"reviewTaskId": 7}), &hasher).is_err());
+        assert!(published_audit_record(json!(["not", "an", "object"]), &hasher, None).is_err());
+        assert!(published_audit_record(json!({"reviewTaskId": 7}), &hasher, None).is_err());
         assert!(
-            published_audit_record(json!({"actor": {"subject": "officer-7"}}), &hasher).is_err()
+            published_audit_record(json!({"actor": {"subject": "officer-7"}}), &hasher, None)
+                .is_err()
         );
         let event = Uuid::new_v4();
         assert!(audit_record_with_event_id(event, json!({"eventId": Uuid::new_v4()})).is_err());
@@ -1301,6 +1385,7 @@ mod tests {
         let published = published_audit_record(
             json!({"event":"casework.review-discovery-retention-erased","eventId":"event","profileId":"system:review-retention","erasedCount":3,"cursorToken":"private-token","preview":{"private":"source-fields"}}),
             &hasher,
+            None,
         ).unwrap();
         assert_eq!(
             published,
@@ -1312,7 +1397,7 @@ mod tests {
     fn audit_publication_separates_protected_identity_and_source_data() {
         let hasher = AuditKeyHasher::unkeyed_dev_only();
         let raw = json!({"event":"casework.task-approved", "eventId":"event", "actor":{"issuer":"https://issuer.test","subject":"raw-human"}, "reviewTaskId":"raw-item", "grantId":"raw-grant", "detail":{"person_reference":"raw-person"}, "reason":"private reason", "sourceReceipt":{"body":"private body"}, "profileId":"staff"});
-        let published = published_audit_record(raw.clone(), &hasher).unwrap();
+        let published = published_audit_record(raw.clone(), &hasher, None).unwrap();
         let serialized = published.to_string();
         for secret in [
             "raw-human",
@@ -1332,9 +1417,15 @@ mod tests {
             published["reviewTaskPseudonym"],
             published["grantPseudonym"]
         );
-        assert_eq!(published, published_audit_record(raw, &hasher).unwrap());
-        assert!(
-            published_audit_record(json!({"actor":{"subject":"missing-issuer"}}), &hasher).is_err()
+        assert_eq!(
+            published,
+            published_audit_record(raw, &hasher, None).unwrap()
         );
+        assert!(published_audit_record(
+            json!({"actor":{"subject":"missing-issuer"}}),
+            &hasher,
+            None
+        )
+        .is_err());
     }
 }

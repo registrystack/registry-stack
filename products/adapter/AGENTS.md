@@ -29,6 +29,7 @@ product or any `registry-adapter*` crate.
 
 The platform reuse is fixed: the runtime reaches
 `registry-platform-script`, `-oidc`, `-httputil`, `-ratelimit`,
+`-audit` (host only, for the `CallContextAudit` type),
 `-config`, `-yaml`, `-authcommon`, `-crypto`, `-canonical-json`, `-metrics`
 (the operator-private metrics listeners), `-buildinfo`, `-httpsec`,
 `-resilience`, `-hooks`, and `-sqlite`, and never another

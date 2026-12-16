@@ -1,6 +1,6 @@
 # Local service previews
 
-These three synthetic services run independently. Each uses a real BReg and a
+These four synthetic services run independently. Each uses a real BReg and a
 managed development PostgreSQL database. The permit-review service also runs
 a real Casework and Coordinator.
 
@@ -16,6 +16,7 @@ starter's lockfile as `registry-preview-client.tgz`, then install:
 npm ci --prefix ./medical-renewal
 npm ci --prefix ./business-registration
 npm ci --prefix ./permit-review
+npm ci --prefix ./delegate-invitation
 ```
 
 The lock matches the tarball by version and SHA-512. The client package supplies
@@ -27,10 +28,11 @@ From a directory containing clean copies of the examples, start any preview.
 rstack dev start ./medical-renewal
 rstack dev start ./business-registration
 rstack dev start ./permit-review
+rstack dev start ./delegate-invitation
 ```
 
 Open the URL marked `Application` and choose a test person on the sign-in page.
-Use a private window or a separate browser profile to sign in as a second person at the same address.
+Use a private window or a separate browser profile to sign in as another person at the same address.
 Use the run ID to check or stop the preview.
 
 ```sh
@@ -92,3 +94,4 @@ those components are missing.
 - [Renew a medical licence](medical-renewal/README.md)
 - [Register a business](business-registration/README.md)
 - [Apply for a reviewed permit](permit-review/README.md)
+- [Invite a delegate](delegate-invitation/README.md)

@@ -18,9 +18,13 @@ use std::path::{Path, PathBuf};
 
 use registry_documents::package::{package_limits, PACKAGE_COMMAND, PROJECT_FILE};
 use registry_platform_config::write_package;
+use registry_platform_crypto::{generate_private_jwk, GeneratedKeyAlgorithm};
+use registry_platform_oidc::call_context::CallContextSigner;
 use uuid::Uuid;
 
 pub mod operator;
+
+pub const TEST_AUDIT_KEY: &str = "documents-test-audit-key-not-a-secret";
 
 pub const STARTER_PROJECT: &str =
     include_str!("../../../../products/documents/examples/starter/documents.yaml");
@@ -100,6 +104,24 @@ pub fn worker_audit() -> registry_documents::audit::DocumentsAudit {
     )
 }
 
+pub fn write_project_package(root: &Path, project: &str) {
+    let files = BTreeMap::from([(PROJECT_FILE.to_owned(), project.as_bytes().to_vec())]);
+    write_package(
+        &root.join("package"),
+        &files,
+        None,
+        &package_limits(),
+        PACKAGE_COMMAND,
+    )
+    .unwrap();
+}
+
+pub fn write_secret(root: &Path, name: &str, value: &str) {
+    let path = root.join(name);
+    std::fs::write(&path, value).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+}
+
 /// One deployment under test: its directory, runtime document, and the
 /// isolated schema its database URL resolves into.
 pub struct Deployment {
@@ -111,7 +133,6 @@ pub struct Deployment {
     scoped_url: String,
     storage: String,
     verifier: String,
-    project: String,
     erasure: &'static str,
     extra: String,
     hooks_url: String,
@@ -169,7 +190,6 @@ impl Deployment {
             scoped_url: scoped_url.clone(),
             storage: storage.to_owned(),
             verifier: verifier.to_owned(),
-            project: project.to_owned(),
             erasure: "active",
             extra: String::new(),
             hooks_url: UNREACHABLE_HOOKS_URL.to_owned(),
@@ -180,38 +200,49 @@ impl Deployment {
         };
         deployment.secret("runtime-database-url", runtime_url.unwrap_or(&scoped_url));
         deployment.secret("migration-database-url", &scoped_url);
-        deployment.secret(
-            "documents-audit-key",
-            "documents-test-audit-key-not-a-secret",
-        );
+        deployment.secret("documents-audit-key", TEST_AUDIT_KEY);
         deployment.secret("jwks.json", &issuer().jwks);
         deployment.secret("hook-key", HOOK_KEY);
-        deployment.write_package();
+        write_project_package(deployment.directory.path(), project);
         deployment.write_runtime();
         deployment
     }
 
     /// Write one owner-only secret file.
     pub fn secret(&mut self, name: &str, value: &str) {
-        let path = self.secrets.join(name);
-        std::fs::write(&path, value).unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        write_secret(&self.secrets, name, value);
+    }
+
+    /// Trust only the public key of a synthetic Session for this deployment.
+    pub fn configure_call_context(&mut self) -> CallContextSigner {
+        let mut key = generate_private_jwk(GeneratedKeyAlgorithm::Es256).unwrap();
+        key.kid = Some("session".to_owned());
+        let signer =
+            CallContextSigner::from_private_jwk("https://session.example.test", key).unwrap();
+        self.secret(
+            "context-jwks",
+            &serde_json::json!({"keys": [signer.public_jwk()]}).to_string(),
+        );
+        let runtime = std::fs::read_to_string(&self.runtime).unwrap();
+        let configured = runtime.replace(
+            "authentication:\n",
+            &format!(
+                "authentication:
+  callContext:
+    trustDomain: {}
+    jwksSource:
+      type: static
+      documentRef: secret:file/context-jwks
+",
+                signer.trust_domain()
+            ),
+        );
+        std::fs::write(&self.runtime, configured).unwrap();
+        signer
     }
 
     pub fn audit_path(&self) -> PathBuf {
         self.directory.path().join("audit.ndjson")
-    }
-
-    fn write_package(&self) {
-        let files = BTreeMap::from([(PROJECT_FILE.to_owned(), self.project.as_bytes().to_vec())]);
-        write_package(
-            &self.directory.path().join("package"),
-            &files,
-            None,
-            &package_limits(),
-            PACKAGE_COMMAND,
-        )
-        .unwrap();
     }
 
     /// Rewrite the runtime document with other storage and verifier
@@ -584,6 +615,7 @@ pub struct Answer {
     pub status: u16,
     pub headers: axum::http::HeaderMap,
     pub body: Vec<u8>,
+    pub refusal: Option<registry_platform_authcommon::RefusalNote>,
 }
 
 impl Answer {
@@ -642,6 +674,7 @@ impl Api {
         let response = self.respond(request).await;
         let status = response.status().as_u16();
         let headers = response.headers().clone();
+        let refusal = response.extensions().get().copied();
         let body = axum::body::to_bytes(response.into_body(), usize::MAX)
             .await
             .unwrap()
@@ -650,6 +683,7 @@ impl Api {
             status,
             headers,
             body,
+            refusal,
         }
     }
 

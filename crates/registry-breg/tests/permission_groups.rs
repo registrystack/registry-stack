@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! How an access profile writes its permissions: one mapping whose members
-//! `records`, `proposals`, `actions`, and `datasets` each list permissions of one kind
+//! An access profile groups permissions by the kind of resource they name
 //! (CFG-SCHEMA-8). A permission written under another group is refused where
 //! the member that does not belong is written.
 
@@ -208,6 +207,7 @@ fn a_group_that_is_omitted_or_empty_grants_nothing() {
         "    permissions:\n      records: []\n",
         "    permissions:\n      actions: []\n",
         "    permissions:\n      datasets: []\n",
+        "    permissions:\n      mandateChecks: []\n",
         "    permissions:\n      records: []\n      actions: []\n      datasets: []\n",
     ] {
         assert_eq!(read(written), none, "{written}");
@@ -619,7 +619,22 @@ fn a_permission_lists_each_operation_once() {
 }
 
 #[test]
-fn permissions_holds_only_the_four_groups() {
+fn mandate_checks_refuse_a_duplicate_source() {
+    let written = "    permissions:\n      mandateChecks: [membership, membership]\n";
+    let refusal = refusal(written);
+    assert_eq!(refusal.code, "config.duplicate-item", "{refusal:?}");
+    assert_eq!(
+        refusal.path,
+        "/accessProfiles/reader/permissions/mandateChecks/1"
+    );
+    assert_eq!(
+        (refusal.line, refusal.column),
+        position(written, "membership]")
+    );
+}
+
+#[test]
+fn permissions_refuses_an_unknown_group() {
     let written = "    permissions:
       entity:
         - recordType: entry

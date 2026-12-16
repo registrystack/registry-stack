@@ -1,7 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 use std::{fs, os::unix::fs::PermissionsExt, path::Path, process::Command};
 
-use registry_coordinator::{access::Action, runtime::RuntimeConfig};
+use registry_coordinator::{
+    access::{Action, Authenticator},
+    deployment,
+    runtime::RuntimeConfig,
+};
 use registry_platform_authcommon::FailedCheck;
 use registry_platform_oidc::CallerKind;
 use registry_platform_testing::{Binding, ClaimValue, TokenCorpus, TokenFixture, TokenSigner};
@@ -75,13 +79,26 @@ impl Runtime {
         signer
     }
 
-    async fn auth(&self) -> registry_coordinator::access::Authenticator {
+    fn with_call_context() -> Self {
+        let mut runtime = Self::new(json!("from-access-profiles"));
+        runtime.key("main");
+        runtime.document["deployment"]["authentication"]["callContext"] = json!({
+            "trustDomain": "https://session.example.test",
+            "jwksSource": {"type": "static", "documentRef": "secret:file/session-public.json"}
+        });
+        runtime
+    }
+
+    async fn try_auth(&self) -> registry_coordinator::Result<Authenticator> {
         let cfg = RuntimeConfig::load(&self.write()).unwrap();
         cfg.deployment
             .unwrap()
             .authenticator(&cfg.secret_providers, cfg.development.as_ref())
             .await
-            .unwrap()
+    }
+
+    async fn auth(&self) -> Authenticator {
+        self.try_auth().await.unwrap()
     }
 
     fn codes(&self) -> Vec<String> {
@@ -149,6 +166,82 @@ async fn refused(
     };
     assert_eq!(error.code, expected_code);
     error.check.unwrap()
+}
+
+#[tokio::test]
+async fn call_context_refuses_an_unavailable_public_set_at_startup() {
+    let r = Runtime::with_call_context();
+    let Err(error) = r.try_auth().await else {
+        panic!("a missing call context key set was accepted")
+    };
+    assert_eq!(error.code, "access.configuration");
+    let message = error.to_string();
+    assert!(message.contains("deployment.authentication.callContext.jwksSource.documentRef"));
+    assert!(message.contains("permissions"));
+    assert!(!message.contains("session-public.json"));
+}
+
+#[tokio::test]
+async fn call_context_refuses_an_invalid_public_set_without_disclosing_values() {
+    let r = Runtime::with_call_context();
+    let document = json!({"keys": [{"kty": "OKP", "kid": "canary-id", "crv": "canary-curve"}]});
+    fs::write(
+        r.root.path().join("session-public.json"),
+        document.to_string(),
+    )
+    .unwrap();
+    let Err(error) = r.try_auth().await else {
+        panic!("an invalid call context key set was accepted")
+    };
+    assert_eq!(error.code, "access.configuration");
+    let message = error.to_string();
+    assert!(message.contains("deployment.authentication.callContext.jwksSource.documentRef"));
+    assert!(message.contains("ES256"));
+    assert!(!message.contains("canary"));
+    assert!(!message.contains("session-public.json"));
+}
+
+#[tokio::test]
+async fn absent_call_context_keeps_bearer_authentication() {
+    let r = Runtime::new(json!("from-access-profiles"));
+    let main = r.key("main");
+    let caller = r
+        .auth()
+        .await
+        .authenticate(&signed(&main, &primary(), MAIN, "urn:main"))
+        .await
+        .unwrap();
+    assert_eq!(caller.actor.client_id, PRIMARY_CLIENT);
+}
+
+#[test]
+fn call_context_missing_public_set_stops_both_serving_modes() {
+    let mut r = Runtime::with_call_context();
+    let project = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../products/coordinator/examples/delayed-follow-up");
+    let package = r.root.path().join("package");
+    let digest = deployment::package(&project, &package).unwrap();
+    r.document["deployment"]["workflows"]["delayed-follow-up"]["package"] =
+        json!({"root": package, "expectedDigest": digest});
+    let path = r.write();
+    for recovery_only in [false, true] {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_coordinator"));
+        command
+            .arg("--runtime-config")
+            .arg(&path)
+            .env_remove("COORDINATOR_DATABASE_URL");
+        if recovery_only {
+            command.arg("--recovery-only");
+        }
+        let output = command.output().unwrap();
+        assert!(!output.status.success());
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        assert!(
+            stderr.contains("deployment.authentication.callContext.jwksSource.documentRef"),
+            "{stderr}"
+        );
+        assert!(!stderr.contains("session-public.json"));
+    }
 }
 
 #[tokio::test]

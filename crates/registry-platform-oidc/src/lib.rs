@@ -7,10 +7,12 @@
 
 mod access_token_algorithm;
 mod authorization_claims;
+pub mod call_context;
 mod caller_issuer;
 mod caller_kind;
 mod diagnostics;
 mod issuer_set;
+pub mod mandate;
 mod static_jwks;
 pub use static_jwks::{public_jwks_document, StaticJwksError};
 pub mod task_grant;
@@ -1819,6 +1821,9 @@ fn typ_in_allow_list(typ: &str, allowed: &HashSet<String>) -> bool {
 
 fn enforce_typ(typ: Option<&str>, allowed: &HashSet<String>) -> Result<(), OidcError> {
     let typ = typ.ok_or(OidcError::TokenTypeNotAllowed)?;
+    if call_context::is_call_context_token_type(typ) {
+        return Err(OidcError::TokenTypeNotAllowed);
+    }
     if typ_in_allow_list(typ, allowed) {
         Ok(())
     } else {
@@ -1837,6 +1842,9 @@ fn enforce_optional_typ(typ: Option<&str>, allowed: &HashSet<String>) -> Result<
     }
     match typ {
         None => Ok(()),
+        Some(typ) if call_context::is_call_context_token_type(typ) => {
+            Err(OidcError::TokenTypeNotAllowed)
+        }
         Some(typ) if typ_in_allow_list(typ, allowed) => Ok(()),
         Some(_) => Err(OidcError::TokenTypeNotAllowed),
     }
@@ -3562,6 +3570,162 @@ mod tests {
             verifier.verify(&token).await,
             Err(OidcError::TokenTypeNotAllowed)
         ));
+    }
+
+    #[tokio::test]
+    async fn access_token_verifier_refuses_a_txn_token() {
+        use crate::call_context::{
+            access_token_hash, CallContextVerifier, CALL_CONTEXT_TOKEN_TYPE,
+        };
+        use registry_platform_crypto::{generate_private_jwk, sign, GeneratedKeyAlgorithm};
+
+        let mut signing_key =
+            generate_private_jwk(GeneratedKeyAlgorithm::Es256).expect("generate ES256 key");
+        signing_key.kid = Some("ctx-sep-k1".to_owned());
+        let jwks_bytes =
+            serde_json::to_vec(&json!({ "keys": [signing_key.public()] })).expect("jwks bytes");
+        let parsed_jwks = parse_static_jwks(&jwks_bytes).expect("parse static JWKS");
+
+        let future_exp = chrono::Utc::now().timestamp() + 45;
+        let future_iat = future_exp - 45;
+        let synthetic_bearer = "synthetic.bearer.for.separation";
+        let trust_domain = "https://service.example";
+        let issuer = "https://issuer.example";
+        let audience = "https://breg.example/api";
+
+        let sign_jws = |typ: &str, payload: &Value| {
+            let header =
+                serde_json::to_vec(&json!({ "alg": "ES256", "typ": typ, "kid": "ctx-sep-k1" }))
+                    .expect("header bytes");
+            let signing_input = format!(
+                "{}.{}",
+                URL_SAFE_NO_PAD.encode(header),
+                URL_SAFE_NO_PAD.encode(serde_json::to_vec(payload).expect("payload bytes"))
+            );
+            let signature = sign(signing_input.as_bytes(), &signing_key).expect("sign txn token");
+            format!("{signing_input}.{}", URL_SAFE_NO_PAD.encode(signature))
+        };
+
+        let assert_token_type_refused = |label: &str, err: OidcError| {
+            assert!(
+                matches!(err, OidcError::TokenTypeNotAllowed),
+                "case `{label}` expected TokenTypeNotAllowed, got {err:?}"
+            );
+            assert_eq!(err.failed_check(), FailedCheck::TokenType, "case `{label}`");
+        };
+
+        let standard_payload = json!({
+            "txn": "call-sep-01",
+            "sub": "synthetic-person-01",
+            "aud": trust_domain,
+            "iat": future_iat,
+            "exp": future_exp,
+            "ath": access_token_hash(synthetic_bearer),
+            "scope": "submit-form",
+            "req_wl": "permits-portal",
+            "tctx": {
+                "audience": audience,
+                "declarationDigest": "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+            },
+            "rctx": {
+                "callerKind": "person",
+                "via": "page",
+                "signIn": "citizen",
+                "signInIssuer": issuer
+            }
+        });
+        let standard_txn = sign_jws(CALL_CONTEXT_TOKEN_TYPE, &standard_payload);
+
+        // Confirm the standard Txn-Token verifies through CallContextVerifier.
+        CallContextVerifier::from_jwks_bytes(trust_domain, &jwks_bytes)
+            .expect("call context verifier")
+            .verify_token_at(&standard_txn, audience, synthetic_bearer, future_iat + 10)
+            .expect("standard Txn-Token verifies as call context");
+
+        // Worst-case variants carrying a matching iss and aud signed by the same ES256 key.
+        let mut with_iss_payload = standard_payload;
+        with_iss_payload["iss"] = json!(issuer);
+        with_iss_payload["aud"] = json!(audience);
+        let with_iss_txn = sign_jws(CALL_CONTEXT_TOKEN_TYPE, &with_iss_payload);
+        let tokens = [
+            ("standard txntoken+jwt", standard_txn.as_str()),
+            ("txntoken+jwt with matching iss/aud", with_iss_txn.as_str()),
+            (
+                "uppercase TXNTOKEN+JWT",
+                &sign_jws("TXNTOKEN+JWT", &with_iss_payload),
+            ),
+            (
+                "application/txntoken+jwt",
+                &sign_jws("application/txntoken+jwt", &with_iss_payload),
+            ),
+        ];
+
+        for (profile, allowed_typ) in [
+            ("at+jwt", access_token_typ_set("at+jwt")),
+            ("JWT", vec!["JWT".to_owned()]),
+            (
+                "misconfigured txntoken+jwt",
+                vec![
+                    "txntoken+jwt".to_owned(),
+                    "application/txntoken+jwt".to_owned(),
+                ],
+            ),
+        ] {
+            let fetcher = Arc::new(JwksFetcher::new_static(
+                parsed_jwks.clone(),
+                JwksFetcherConfig::defaults(),
+            ));
+            let access_verifier = TokenVerifier::new(
+                TokenVerifierConfig::access_token_profile(
+                    issuer,
+                    vec![audience.to_owned(), trust_domain.to_owned()],
+                    vec![Algorithm::ES256],
+                    allowed_typ,
+                ),
+                fetcher,
+            );
+
+            for (case, token) in tokens {
+                let label = format!("{profile} / {case}");
+                assert_token_type_refused(
+                    &format!("access {label}"),
+                    access_verifier.verify(token).await.expect_err("refused"),
+                );
+                assert_token_type_refused(
+                    &format!("id_token {label}"),
+                    access_verifier
+                        .verify_related_token(token)
+                        .await
+                        .expect_err("refused"),
+                );
+            }
+
+            let issuer_set = IssuerSet::new(
+                vec![IssuerEntry::new(
+                    "primary",
+                    access_verifier,
+                    DeclaredKinds::None,
+                )],
+                ClaimNames::default(),
+            )
+            .expect("issuer set");
+            assert!(matches!(
+                issuer_set
+                    .verify(&standard_txn)
+                    .await
+                    .expect_err("refused")
+                    .error,
+                OidcError::IssuerNotConfigured
+            ));
+            assert_token_type_refused(
+                &format!("issuer_set {profile}"),
+                issuer_set
+                    .verify(&with_iss_txn)
+                    .await
+                    .expect_err("refused")
+                    .error,
+            );
+        }
     }
 
     #[tokio::test]

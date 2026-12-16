@@ -75,6 +75,9 @@ void recover
 const known: MessagingProblemCode = 'idempotency.key-reused'
 void known
 
+const refusals: ReadonlyArray<MessagingProblemCode> = ['acting-for.unsupported', 'call-context.invalid']
+void refusals
+
 const limits: ReadonlyArray<MessagingProblemCode> = ['rate-limit.exceeded', 'quota.exceeded']
 void limits
 

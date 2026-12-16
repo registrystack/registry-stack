@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Authenticated, bounded Coordinator service surface.
 use crate::{
-    access::{Action, Authenticator, Caller},
+    access::{Action, Authenticator, Caller, REQUEST_CALL_CONTEXT},
     deployment::{self, Workflows},
     metrics::AuthenticationRefusal,
     problem::{for_error, type_uri, ProblemCode},
@@ -211,7 +211,10 @@ async fn http_boundary(request: axum::http::Request<axum::body::Body>, next: Nex
     let trace = TraceContext::from_headers(request.headers());
     let mut response = REQUEST_TRACE
         .scope(trace.clone(), async move {
-            normalize_framework_rejection(next.run(request).await, framework_rejection_problem)
+            let response = REQUEST_CALL_CONTEXT
+                .scope(Default::default(), next.run(request))
+                .await;
+            normalize_framework_rejection(response, framework_rejection_problem)
         })
         .await;
     trace.apply(response.headers_mut());
@@ -229,7 +232,7 @@ async fn record_refusals(
     request: axum::http::Request<axum::body::Body>,
     next: Next,
 ) -> Response {
-    let response = next.run(request).await;
+    let mut response = next.run(request).await;
     if let Some(note) = response.extensions().get::<RefusalNote>() {
         let trace = current_trace();
         let declared = response.extensions().get::<DeclaredScope>();
@@ -239,6 +242,11 @@ async fn record_refusals(
             trace_id = trace.trace_id,
             declared = declared
         );
+        // A bad call context names the failed check only in the operator log,
+        // even when the development layer adds checks to bearer refusals.
+        if response.status() == StatusCode::BAD_REQUEST {
+            response.extensions_mut().remove::<RefusalNote>();
+        }
     }
     response
 }
@@ -286,12 +294,21 @@ fn refusal_problem(error: &CoordinatorError) -> ProblemCode {
 
 /// Map an access refusal error to its Prometheus `AuthenticationRefusal` label
 /// from the same [`refusal_problem`] mapping that decides the HTTP status.
-fn authentication_refusal_metric(error: &CoordinatorError) -> AuthenticationRefusal {
-    match refusal_problem(error) {
+fn authentication_refusal_metric(error: &CoordinatorError) -> Option<AuthenticationRefusal> {
+    // Context and party refusals follow successful bearer admission.
+    if matches!(
+        error.code.as_str(),
+        crate::problem::CALL_CONTEXT_INVALID_PROBLEM
+            | crate::problem::CALL_CONTEXT_REQUIRED_PROBLEM
+            | crate::problem::ACTING_FOR_UNSUPPORTED_PROBLEM
+    ) {
+        return None;
+    }
+    Some(match refusal_problem(error) {
         ProblemCode::OperationNotAuthorized => AuthenticationRefusal::Policy,
         ProblemCode::ServiceUnavailable => AuthenticationRefusal::Unavailable,
         _ => AuthenticationRefusal::Refused,
-    }
+    })
 }
 
 /// Answer an internal refusal as the public problem it maps to. A server-side
@@ -486,19 +503,17 @@ fn problem_response_detail(
     }
     response
 }
-/// The verified caller, counting every refusal by its closed reason.
+/// The verified caller, counting every bearer refusal by its closed reason.
 pub(crate) async fn caller(s: &HttpState, headers: &HeaderMap) -> Result<Caller> {
-    let result = authenticated_caller(s, headers).await;
-    if let Err(error) = &result {
-        s.store
-            .metrics()
-            .record_authentication_refusal(authentication_refusal_metric(error));
-    }
-    result
-}
-async fn authenticated_caller(s: &HttpState, headers: &HeaderMap) -> Result<Caller> {
-    let token = bearer_token(headers).map_err(crate::access::unauthenticated)?;
-    s.authenticator.authenticate(token).await
+    s.authenticator
+        .authenticate_request(headers)
+        .await
+        .inspect(Caller::prepare_request_audit)
+        .inspect_err(|error| {
+            if let Some(reason) = authentication_refusal_metric(error) {
+                s.store.metrics().record_authentication_refusal(reason);
+            }
+        })
 }
 /// The bearer credential an `Authorization` header carries, or the check that
 /// refuses it: no header, or not the Bearer scheme, is a missing credential. A
@@ -720,7 +735,9 @@ mod problem_tests {
                 Some("Bearer"),
             ),
             ("access.denied", StatusCode::FORBIDDEN, None),
+            ("acting-for.unsupported", StatusCode::FORBIDDEN, None),
             ("access.unavailable", StatusCode::SERVICE_UNAVAILABLE, None),
+            ("call-context.invalid", StatusCode::BAD_REQUEST, None),
             ("store-unavailable", StatusCode::SERVICE_UNAVAILABLE, None),
             ("request.invalid", StatusCode::BAD_REQUEST, None),
         ] {
@@ -826,10 +843,20 @@ mod problem_tests {
             ),
         ];
         for (error, expected_status, expected_metric) in cases {
-            assert_eq!(authentication_refusal_metric(&error), expected_metric);
+            assert_eq!(authentication_refusal_metric(&error), Some(expected_metric));
             let response = problem(error);
             assert_eq!(response.status(), expected_status);
         }
+        let context = CoordinatorError::new("call-context.invalid", "synthetic")
+            .failing(FailedCheck::TokenAudience);
+        assert_eq!(authentication_refusal_metric(&context), None);
+        let required =
+            CoordinatorError::new(crate::problem::CALL_CONTEXT_REQUIRED_PROBLEM, "synthetic")
+                .failing(FailedCheck::CredentialMissing);
+        assert_eq!(authentication_refusal_metric(&required), None);
+        let party = CoordinatorError::new("acting-for.unsupported", "synthetic")
+            .failing(FailedCheck::Operation);
+        assert_eq!(authentication_refusal_metric(&party), None);
     }
 
     #[tokio::test]
@@ -996,6 +1023,7 @@ mod problem_tests {
     async fn internal_refusal_codes_answer_their_public_problem() {
         for (internal, status, public) in [
             ("access.denied", 403, "operation.not-authorized"),
+            ("call-context.required", 400, "call-context.required"),
             ("run-absent", 404, "run.not-visible"),
             ("workflow-absent", 404, "workflow.not-served"),
             ("start-conflict", 409, "idempotency.key-reused"),
@@ -1027,6 +1055,7 @@ mod problem_tests {
             let body = document(response).await;
             assert_eq!(body["code"], public, "{internal}");
             assert_eq!(body["status"], status, "{internal}");
+            assert!(!body.to_string().contains("synthetic"), "{internal}");
         }
     }
 
@@ -1369,8 +1398,28 @@ mod problem_tests {
     #[test]
     fn openapi_answers_every_refusal_with_problems_of_its_own_status() {
         let document = openapi();
+        let mut acting_for_refusals = Vec::new();
+        let mut context_required = Vec::new();
         for (_, operation) in operations(&document) {
             let id = operation["operationId"].as_str().unwrap();
+            let bad_request = &operation["responses"]["400"]["content"]["application/problem+json"]
+                ["schema"]["allOf"][1]["properties"]["code"]["enum"];
+            assert_eq!(
+                bad_request
+                    .as_array()
+                    .is_some_and(|codes| codes.iter().any(|code| code == "call-context.invalid")),
+                operation["security"] == json!([{"bearer": []}]),
+                "{id}"
+            );
+            let forbidden = &operation["responses"]["403"]["content"]["application/problem+json"]
+                ["schema"]["allOf"][1]["properties"]["code"]["enum"];
+            assert_eq!(
+                forbidden
+                    .as_array()
+                    .is_some_and(|codes| codes.iter().any(|code| code == "acting-for.unsupported")),
+                operation["security"] == json!([{"bearer": []}]),
+                "{id}"
+            );
             for (status, response) in operation["responses"].as_object().unwrap() {
                 if status.starts_with('2') || ["live", "ready"].contains(&id) && status == "503" {
                     continue;
@@ -1385,6 +1434,12 @@ mod problem_tests {
                 for code in codes {
                     let problem = ProblemCode::from_code(code.as_str().unwrap()).unwrap();
                     assert_eq!(problem.http_status().to_string(), *status, "{id} {code}");
+                    if code == "request.acting-for-invalid" {
+                        acting_for_refusals.push((id, status.as_str()));
+                    }
+                    if code == "call-context.required" {
+                        context_required.push((id, status.as_str()));
+                    }
                 }
                 if status == "503" {
                     assert_eq!(
@@ -1394,6 +1449,12 @@ mod problem_tests {
                 }
             }
         }
+        assert_eq!(
+            document["paths"]["/v1/runs"]["post"]["operationId"],
+            "startRun"
+        );
+        assert_eq!(acting_for_refusals, [("startRun", "400")]);
+        assert_eq!(context_required, [("startRun", "400")]);
     }
 
     #[test]
@@ -1910,18 +1971,20 @@ async fn start(State(s): State<HttpState>, headers: HeaderMap, body: BoundedBody
             )
             .suggest("name a workflow whose package this deployment lists")
         })?;
-        deployment::check(&s.store, &s.runtime, s.workflows.digest()).await?;
         let key = idempotency_key(&headers)?;
-        let binding = s.runtime.binding_digest_for(&package.definition.workflow)?;
         let id = s
             .store
-            .admit_runtime_owned(
+            .admit_owned_with_binding(
                 &package.definition,
                 body.input,
                 &c.actor,
+                c.call_context.as_ref(),
                 key,
-                &binding,
-                &s.runtime,
+                async {
+                    deployment::check(&s.store, &s.runtime, s.workflows.digest()).await?;
+                    s.runtime.binding_digest_for(&package.definition.workflow)
+                },
+                Some(&s.runtime),
                 &body.workflow_revision,
             )
             .await?;
@@ -2314,8 +2377,10 @@ async fn review_completion(
 }
 /// Every problem an authenticated operation can answer: its caller is
 /// verified and authorized against durable, audited state.
-const AUTHENTICATED_PROBLEMS: [ProblemCode; 6] = [
+const AUTHENTICATED_PROBLEMS: [ProblemCode; 8] = [
+    ProblemCode::ActingForUnsupported,
     ProblemCode::AuthenticationRefused,
+    ProblemCode::CallContextInvalid,
     ProblemCode::OperationNotAuthorized,
     ProblemCode::RequestMethodNotAllowed,
     ProblemCode::AuditResponseUnavailable,
@@ -2462,6 +2527,8 @@ pub fn openapi() -> Value {
                     P::IdempotencyKeyInvalid,
                     P::IdempotencyKeyReused,
                     P::InputInvalid,
+                    P::CallContextRequired,
+                    P::RequestActingForInvalid,
                 ],
             ]
             .concat(),
@@ -2869,6 +2936,20 @@ pub(crate) mod refusal_recording_tests {
         let body = serde_json::from_slice(&bytes).unwrap();
         let log = captured.text();
         (status, body, exposition(&recorder), log)
+    }
+
+    #[tokio::test]
+    async fn call_context_failure_stays_in_the_operator_log_even_in_development() {
+        let error = CoordinatorError::new("call-context.invalid", CANARY)
+            .failing(FailedCheck::TokenClaims)
+            .with_remedy(Some("ath-mismatch"));
+        let (status, body, counters, log) =
+            refused_in(error, registry_platform_config::Posture::Development).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert!(body.get("failedCheck").is_none());
+        assert!(!body.to_string().contains("ath-mismatch"));
+        assert!(log.contains("ath-mismatch"));
+        assert!(counters.contains("coordinator_request_refusals_total{check=\"token-claims\"} 1"));
     }
 
     #[tokio::test]

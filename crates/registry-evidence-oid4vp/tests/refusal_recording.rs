@@ -143,6 +143,8 @@ async fn each_refusal_is_counted_and_logged_under_its_check() {
         "user-2".to_owned(),
         "portal".to_owned(),
         "canary-token-7f3a".to_owned(),
+        "canary-party-header-9b2c".to_owned(),
+        "canary-actor-header-4e1d".to_owned(),
     ]);
     let created: Value = server
         .post("/v1/sessions")
@@ -240,6 +242,50 @@ async fn each_refusal_is_counted_and_logged_under_its_check() {
         FailedCheck::TokenSubject,
         403,
         create(Some(bearer(&empty_subject))).into_future(),
+    )
+    .await;
+    expect(
+        s,
+        l,
+        c,
+        FailedCheck::Operation,
+        403,
+        server
+            .post("/v1/sessions")
+            .add_header("authorization", bearer(&creator))
+            .add_header("Registry-Acting-For", "canary-party-header-9b2c")
+            .json(&json!({"policy": "national-id"}))
+            .into_future(),
+    )
+    .await;
+    expect(
+        s,
+        l,
+        c,
+        FailedCheck::Operation,
+        403,
+        server
+            .get(&format!("/v1/sessions/{reference}"))
+            .add_header("authorization", bearer(&creator))
+            .add_header("Registry-Acting-For-Actor", "canary-actor-header-4e1d")
+            .into_future(),
+    )
+    .await;
+    expect(
+        s,
+        l,
+        c,
+        FailedCheck::Operation,
+        403,
+        server
+            .post("/v1/presentations/read")
+            .add_header("authorization", bearer(&reader))
+            .add_header("Registry-Acting-For", "canary-party-header-9b2c")
+            .json(&json!({
+                "reference": reference,
+                "principal": {"issuer": issuer, "subject": "user-1"},
+            }))
+            .into_future(),
     )
     .await;
     expect(

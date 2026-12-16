@@ -2,6 +2,56 @@
 
 ## Unreleased
 
+- BREAKING: Pages that send `Registry-Acting-For` must
+  [choose the party through Session](../../docs/site/src/content/docs/configure/session.mdx#act-for-a-party).
+  Remove caller-supplied `Registry-Acting-For`, `Registry-Acting-For-Actor`,
+  and `Txn-Token` headers. Send `Registry-Client: page` on every request
+  in this flow.
+  Before choosing, read the parties list through the configured BReg module.
+  Send the list's `register` and the selected `party`
+  to `PUT /session/acting-for`. Wait for `204` and confirm the exact pair
+  in `GET /session/me` before acting. Send `DELETE /session/acting-for`
+  to clear the choice.
+- BREAKING: Before upgrading `registry-session`, configure
+  [call context signing](../../docs/site/src/content/docs/configure/session.mdx#configure-call-context-signing)
+  for existing functions that admit any non-public caller (`page`, `machine`,
+  or `coordinator`), even if nobody acts for a party. Set
+  `callContext.signingKeyRef` to a dedicated `secret:file/` reference for
+  a private ES256 P-256 JWK. Without it, Session refuses the configuration
+  with `platform.session-runtime.call-context-key-missing`. Public-only
+  functions need no key, but choosing a party always requires one.
+
+- `registry-platform-oidc` adds the [`POST /v1/mandate-checks` contract](../../docs/site/src/content/docs/reference/mandate-checks.mdx)
+  and client. The register authenticates the service separately and matches
+  a `ForwardedCallContext` to the person, register and party. Direct
+  verification still checks the bearer hash and target audience. The client
+  makes one attempt per uncached source within a shared 10-second budget.
+  A missing route, invalid answer or timeout makes the check unavailable.
+  Accept `mandate-check` in readers of the shared refusal checks.
+- [`rstack dev` generates the mandate binding](../../docs/site/src/content/docs/configure/run-a-project-with-rstack-dev.mdx#document-store-mandate-checks)
+  without an authored runtime file. Use `issuer: run` and match
+  `representation.register` to the BReg project ID. For each register,
+  provide exactly one dedicated service identity in `people` with one scope
+  and one profile whose `permissions.mandateChecks` covers every source
+  named across its policies. Leave `clientCredentials` unset. A run can
+  start without a preview. In a preview, a page function reads the party's
+  documents through `ctx.asCaller.documents`.
+
+- BREAKING: `registry-session` refuses any non-public function whose `asCaller`
+  or `asService.products` names a module declaring `product: evidence-oid4vp`
+  with `platform.session-runtime.function-product-not-callable`, matching the
+  nine callable product kinds in the `service.yaml` compiler (public
+  `asService.products` continues to fail with
+  `platform.session-runtime.function-public-product`, and public `asCaller`
+  continues to fail with `platform.session-runtime.function-public-caller`).
+  Migration: remove `evidence-oid4vp` modules from `functions.entries.*.asCaller`
+  and `asService.products`. Keep `product: evidence-oid4vp` on a
+  dedicated-audience module only for page routes under admitted native sign-in
+  kinds, or call `evidence-oid4vp` from a standalone portal outside Session
+  functions (using a non-delegated per-person token, or a shared service actor
+  outside Session functions under external scope-free sign-in kinds while the
+  scope hold stays in force).
+
 - One identity deployment can include several instances of a product.
   Name each instance's audience under `audiences` in the deployment file and
   repeat `--facts FILE` on `rstack identity generate thunderid`.

@@ -264,6 +264,8 @@ filter_chains:
                       patterns:
                         - exact: "authorization"
                         - exact: "traceparent"
+                        - exact: "txn-token"
+                        - exact: "registry-acting-for"
                     allowed_client_headers:
                       patterns:
                         - exact: "content-type"
@@ -283,6 +285,9 @@ filter_chains:
                     - exact: "registry-function-status"
                     - exact: "cookie"
                     - exact: "registry-source-profile"
+                    - exact: "registry-acting-for"
+                    - exact: "registry-acting-for-actor"
+                    - exact: "txn-token"
             - name: "envoy.filters.http.router"
               typed_config:
                 "@type": type.googleapis.com/envoy.extensions.filters.http.router.v3.Router

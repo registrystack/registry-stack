@@ -1,0 +1,8 @@
+{
+  "name": "delegate-invitation",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@registrystack/client": "file:registry-preview-client.tgz"
+  }
+}

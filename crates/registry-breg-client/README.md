@@ -62,6 +62,37 @@ separate response-body budget for a particular exchange. It reuses the same
 credential provider, connection pool and source binding, and leaves the original
 client's response limit unchanged. The limit must be greater than zero.
 
+To state an actor for a party, derive a client from `service`, a
+`BaseRegistryClient` that uses the service's own credential.
+`BRegActorStatement` keeps its fields private so you always supply the party
+and actor together.
+
+```rust
+use registry_breg_client::BRegActorStatement;
+
+let client = service.with_actor_statement(
+    BRegActorStatement::new(party, actor)?.with_run(run_id, step, attempt)?,
+)?;
+```
+
+Omit `.with_run(run_id, step, attempt)?` if there is no run. The client
+validates the statement before fetching a token. Supply a non-nil `Uuid`
+for the party and 1 to 512 visible ASCII bytes for the actor. The run ID and
+step each take 1 to 128 ASCII letters, digits, hyphens or underscores.
+The attempt number is a `u32` starting at 1.
+
+The derived client sends `Registry-Acting-For` and `Registry-Acting-For-Actor`
+on every request with the bearer token except metadata reads. With a run,
+it also sends all three `Registry-Run-*` headers. Keyed retries repeat the
+same headers. Metadata reads (`/openapi.json`, `/v1/registry` and
+`/v1/schemas/{id}`) send only the bearer token. The client sends neither
+the token nor the statement on health and readiness probes.
+
+`with_maximum_response_bytes` keeps the statement. A second
+`with_actor_statement` replaces the whole statement. `with_bearer_token`
+drops the statement, and a client derived with `with_bearer_token` cannot
+state an actor. Each call leaves the original client unchanged.
+
 ## Read records
 
 ```rust,no_run

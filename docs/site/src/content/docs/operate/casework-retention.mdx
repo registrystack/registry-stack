@@ -134,26 +134,55 @@ interrupted attempt ends the delivery as `dead-lettered`.
 
 ## Keep the audit file
 
-The [audit journal](../../reference/glossary/#audit-journal) is the file Casework appends one line
-to before each admitted operation and one after it commits. On a deployment it is the file
-`audit.path` names; a development session keeps its own under `.casework/dev/audit/` in the
-project until the session is removed. Search it for the decisions reviewers made:
+With a file destination, Casework appends [audit journal](../../reference/glossary/#audit-journal) entries to `audit.path`.
+A development session keeps its own file under `.casework/dev/audit/` in the project until you remove the session.
+Search for decision attempts by event name.
 
 ```sh
 rg '"casework.review-decided"' /var/lib/registry-casework/audit/casework.ndjson
 ```
 
-The first matching line is the request entry; the next has `"phase":"response"` and adds the
-pseudonymous ReviewRequest and ReviewTask, the accountability event id, and whether a public
-reason was given. This is the request entry of the decision in
-[Decide your first ReviewRequest](../../tutorials/first-casework/):
+To find a particular HTTP request, match the trace ID in the response's `traceparent` to `record.traceId` on a `request` entry.
+Casework continues a single valid incoming trace.
+If the header is absent, invalid or repeated, Casework generates the trace it returns.
+Here is the request shape for a [staff decision](../../tutorials/first-casework/) without signed call context.
 
 ```text
-{"schema":"registry-casework-audit/v1","eventId":"<id>","time":"<time>","phase":"request","posture":"production","correlation":"<id>","record":{"event":"casework.review-decided","principalPseudonym":"<pseudonym>","profileId":"staff"}}
+{"schema":"registry-casework-audit/v1","eventId":"<id>","time":"<time>","phase":"request","posture":"production","correlation":"<id>","record":{"event":"casework.review-decided","principalPseudonym":"<pseudonym>","profileId":"staff","traceId":"<trace-id>"}}
 ```
 
-The journal names people and records only by keyed pseudonym and carries no context, reason or
-result. Its location, key, rotation and local retention are `audit.path`, `audit.hashKeyRef`,
+Use the entry's `correlation` to find all its `response` entries.
+Operations can interleave and one request can produce several responses.
+For a committed decision, the decision event adds the ReviewRequest and ReviewTask pseudonyms and the accountability event ID.
+It also records whether the reviewer gave a public reason.
+A request entry alone does not prove the decision committed.
+
+{/* Evidence: crates/registry-casework/src/http.rs http_boundary, decide_review_task;
+    crates/registry-platform-httpsec/src/server.rs TraceContext::from_headers;
+    crates/registry-casework/src/review.rs decide_review_task;
+    crates/registry-casework/src/audit.rs request_record, published_audit_record, AuditOperation::complete */}
+
+For a [verified function call](../../reference/casework-configuration/#signed-call-context), match `record.callContext.callId` on the request to `record.callId` in Session's journal.
+The context names the `function` and its `declarationDigest`.
+`callerKind` identifies a person or service and `via` shows how the call arrived.
+Depending on the call, you can also see `signIn`, `serviceRole`, `callerRole`, `runId`, `runStep`, `runAttempt` and `webhookEventId`.
+Casework uses its existing audit key for the caller's `principalPseudonym` or `clientPseudonym`.
+This attribution leaves the operation's actor, gateway and client fields intact.
+The journal excludes review and source content, reason text, results and tokens.
+Casework omits raw identities and party references from `record.callContext`.
+
+Verification creates no extra entries.
+Listing review policies checks the headers without writing an entry.
+Delegated reads of tasks and task context open audit requests.
+
+{/* Evidence: crates/registry-casework/src/audit.rs published_audit_record;
+    crates/registry-platform-oidc/src/call_context/verification.rs VerifiedCallContext::to_audit;
+    crates/registry-session/src/journal.rs callId;
+    crates/registry-casework/src/http.rs review_policy_descriptions;
+    crates/registry-casework/src/review.rs review_policy_descriptions;
+    crates/registry-casework/src/auth/delegated.rs delegated_review_tasks, delegated_review_task_context */}
+
+The journal's location, key, rotation and local retention are `audit.path`, `audit.hashKeyRef`,
 `audit.rotateBytes` and `audit.retentionDays` in the
 [runtime configuration](../../reference/casework-configuration/#casework-runtime-configuration). Entries are neither chained
 nor signed, so ship sealed files to an archive you control, and keep the key as long as you need

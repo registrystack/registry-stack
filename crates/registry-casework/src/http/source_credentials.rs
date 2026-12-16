@@ -261,15 +261,21 @@ async fn require_source_authorization(
     let Ok(super::SplitQuery { access_profile, .. }) = split_access_profile_query(query) else {
         return Ok(());
     };
-    let Ok((actor, _)) = authenticate(
+    let actor = match authenticate(
         state,
         headers,
         access_profile.as_deref(),
         route_roles(target),
     )
     .await
-    else {
-        return Ok(());
+    {
+        Ok((actor, _)) => actor,
+        // The handler owns ordinary authentication failures. A verified
+        // bearer's context refusal must precede any further admission work.
+        Err(error @ (HttpError::CallContextInvalid(_) | HttpError::ActingForUnsupported(_))) => {
+            return Err(error);
+        }
+        Err(_) => return Ok(()),
     };
     if !role_matches(target, actor.role)
         || !state.service.has_any_current_source_policy()

@@ -926,6 +926,7 @@ The reader refuses unknown keys in the same positions (CFG-SCHEMA-8).
 defines `ListenerConfig`, `PrivateListenerConfig`, `DatabaseConfig`,
 `OidcIssuerConfig`, `OidcClientsConfig`, `JwksSource`, `AuditKeyConfig`,
 `SecretProvidersConfig`, `SecretReference`, `TaskGrantStatusConfig`,
+`MandateCheckConfig`, `CallContextVerifierConfig`,
 `MetricsListenerConfig`, `ObjectStorageConfig`, `AttachmentVerifierConfig`,
 `UrlHookDestinationConfig`, `IdentityConfig`, `ProjectIdentity`, `Url`,
 `LocalId`, `ExternalId`, and `Digest`. A product

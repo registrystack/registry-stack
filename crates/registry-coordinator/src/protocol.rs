@@ -62,6 +62,21 @@ impl Operation {
         self.descriptor().effect == crate::operations::EffectKind::Mutation
     }
 
+    /// Only these operation versions accept a stated actor and party.
+    pub(crate) fn permits_party(self) -> bool {
+        matches!(
+            self,
+            Self::ReadRecord
+                | Self::LookupRecord
+                | Self::ReadInForce
+                | Self::InvokeBregAction
+                | Self::StartProposal
+                | Self::SubmitProposal
+                | Self::ReadProposal
+                | Self::CancelProposal
+        )
+    }
+
     /// Calls that create or change a record, or whose effect is unknown. The
     /// check refuses an unresolved lookup routed straight to one of these.
     pub fn writes_records(self) -> bool {
@@ -205,6 +220,20 @@ pub struct CallRequest {
     pub operation_contract: Option<crate::breg_action::ActionContract>,
 }
 
+/// The pinned caller for one lease. Only a party call receives the admitted
+/// subject and party. These facts never form part of the frozen request.
+#[derive(Clone, Copy)]
+pub enum AttemptCaller<'a> {
+    Service,
+    Party {
+        party: uuid::Uuid,
+        subject: &'a str,
+        run_id: uuid::Uuid,
+        step: &'a str,
+        number: i16,
+    },
+}
+
 /// Metadata of one dispatch of a frozen service function request.
 pub struct FunctionAttempt<'a> {
     pub run_id: uuid::Uuid,
@@ -257,6 +286,19 @@ impl std::fmt::Debug for DeclaredRefusal {
     }
 }
 
+/// A definite failure of the submit transition after BReg accepted the draft.
+/// An unknown transition keeps the ordinary uncertain outcome.
+pub enum SubmitFailure {
+    Refused {
+        code: String,
+    },
+    DeclaredRefusal(DeclaredRefusal),
+    Retryable {
+        code: String,
+        retry_after: Option<Duration>,
+    },
+}
+
 /// Bounded categories. Never carry a remote error body or credential here.
 pub enum CallOutcome {
     Success(Value),
@@ -285,6 +327,7 @@ pub enum CallOutcome {
     /// A validated business refusal explicitly declared by the called product.
     /// This distinct class is eligible for an authored branch at execution time.
     DeclaredRefusal(DeclaredRefusal),
+    SubmitFailed(SubmitFailure),
     Uncertain {
         code: String,
     },
@@ -413,6 +456,18 @@ pub trait AdapterSet: Send + Sync {
         Ok(None)
     }
 
+    /// The pinned step supplies the caller separately from the frozen command.
+    async fn prepare_as(
+        &self,
+        request: &CallRequest,
+        caller: AttemptCaller<'_>,
+    ) -> Result<Option<Vec<u8>>, CallOutcome> {
+        match caller {
+            AttemptCaller::Service => self.prepare(request).await,
+            AttemptCaller::Party { .. } => Err(crate::adapters::refused("operation-unbound")),
+        }
+    }
+
     /// Execute with the original protected preparation. Operations requiring
     /// prepared evidence override this method and validate it before sending.
     async fn call_prepared(&self, request: &CallRequest, _prepared: Option<&[u8]>) -> CallOutcome {
@@ -430,6 +485,20 @@ pub trait AdapterSet: Send + Sync {
         _final_attempt: bool,
     ) -> CallOutcome {
         self.call_prepared(request, prepared).await
+    }
+
+    /// Use the same pinned caller for first dispatch and same-command recovery.
+    async fn call_attempt_as(
+        &self,
+        request: &CallRequest,
+        prepared: Option<&[u8]>,
+        final_attempt: bool,
+        caller: AttemptCaller<'_>,
+    ) -> CallOutcome {
+        match caller {
+            AttemptCaller::Service => self.call_attempt(request, prepared, final_attempt).await,
+            AttemptCaller::Party { .. } => crate::adapters::refused("operation-unbound"),
+        }
     }
 
     /// Dispatch a function with the worker's current lease metadata.
@@ -466,6 +535,22 @@ pub trait AdapterSet: Send + Sync {
     ) -> CompletionObservation {
         CompletionObservation::Hold {
             code: "operation-unbound".into(),
+        }
+    }
+
+    /// Observe as the followed call's caller under the wait's own lease.
+    async fn observe_completion_as(
+        &self,
+        request: &CallRequest,
+        accepted: &Value,
+        completion: &crate::definition::CompletionDefinition,
+        caller: AttemptCaller<'_>,
+    ) -> CompletionObservation {
+        match caller {
+            AttemptCaller::Service => self.observe_completion(request, accepted, completion).await,
+            AttemptCaller::Party { .. } => CompletionObservation::Hold {
+                code: "operation-unbound".into(),
+            },
         }
     }
 
@@ -528,6 +613,29 @@ mod tests {
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
+    #[test]
+    fn party_calls_are_limited_to_the_reviewed_versions() {
+        let allowed = [
+            "breg.read-record/v1",
+            "breg.lookup-record/v1",
+            "breg.read-in-force/v1",
+            "breg.invoke-action/v1",
+            "breg.start-proposal/v1",
+            "breg.submit-proposal/v1",
+            "breg.read-proposal/v1",
+            "breg.cancel-proposal/v1",
+        ];
+        for descriptor in crate::operations::descriptors() {
+            let operation = Operation::parse(descriptor.id).unwrap();
+            assert_eq!(
+                operation.permits_party(),
+                allowed.contains(&descriptor.id),
+                "{}",
+                descriptor.id
+            );
+        }
+    }
+
     struct Calls(AtomicUsize);
 
     #[async_trait]
@@ -540,6 +648,55 @@ mod tests {
             self.0.fetch_add(1, Ordering::SeqCst);
             CallOutcome::Success(Value::Null)
         }
+
+        async fn observe_completion(
+            &self,
+            _: &CallRequest,
+            _: &Value,
+            _: &crate::definition::CompletionDefinition,
+        ) -> CompletionObservation {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            CompletionObservation::Pending { retry_after: None }
+        }
+    }
+
+    #[tokio::test]
+    async fn default_observation_delegates_only_for_the_service() {
+        let adapters = Calls(AtomicUsize::new(0));
+        let request = CallRequest {
+            connection: "registry".into(),
+            operation: Operation::StartProposal,
+            input: Value::Null,
+            idempotency_key: Some("fixture-key".into()),
+            operation_contract: None,
+        };
+        let completion = crate::definition::CompletionDefinition {
+            kind: crate::definition::CompletionKind::BregProposal {},
+            output: Value::Null,
+            revision: "fixture".into(),
+        };
+        let accepted = serde_json::json!({"proposalId": uuid::Uuid::from_u128(3)});
+        let party = AttemptCaller::Party {
+            party: uuid::Uuid::from_u128(1),
+            subject: "verified-subject",
+            run_id: uuid::Uuid::from_u128(2),
+            step: "wait-for-decision",
+            number: 2,
+        };
+        assert!(matches!(
+            adapters
+                .observe_completion_as(&request, &accepted, &completion, party)
+                .await,
+            CompletionObservation::Hold { code } if code == "operation-unbound"
+        ));
+        assert_eq!(adapters.0.load(Ordering::SeqCst), 0);
+        assert!(matches!(
+            adapters
+                .observe_completion_as(&request, &accepted, &completion, AttemptCaller::Service)
+                .await,
+            CompletionObservation::Pending { retry_after: None }
+        ));
+        assert_eq!(adapters.0.load(Ordering::SeqCst), 1);
     }
 
     #[tokio::test]
@@ -569,5 +726,31 @@ mod tests {
             ));
         }
         assert_eq!(adapters.0.load(Ordering::SeqCst), 3);
+        assert!(matches!(
+            adapters.prepare_as(&request, AttemptCaller::Service).await,
+            Ok(None)
+        ));
+        assert!(matches!(
+            adapters
+                .call_attempt_as(&request, None, false, AttemptCaller::Service)
+                .await,
+            CallOutcome::Success(Value::Null)
+        ));
+        let party = AttemptCaller::Party {
+            party: uuid::Uuid::from_u128(1),
+            subject: "verified-subject",
+            run_id: uuid::Uuid::from_u128(2),
+            step: "file-change",
+            number: 1,
+        };
+        assert!(matches!(
+            adapters.prepare_as(&request, party).await,
+            Err(CallOutcome::Refused { code }) if code == "operation-unbound"
+        ));
+        assert!(matches!(
+            adapters.call_attempt_as(&request, None, false, party).await,
+            CallOutcome::Refused { code } if code == "operation-unbound"
+        ));
+        assert_eq!(adapters.0.load(Ordering::SeqCst), 4);
     }
 }

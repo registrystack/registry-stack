@@ -9,7 +9,8 @@
 
 use registry_breg_client::{
     BRegActionBinding, BRegActionInvocationRequest, BRegIdempotencyKey, BRegPreparedProposal,
-    BRegProposal, BRegProposalState, BRegProposalTurn, BaseRegistryClient, BaseRegistryClientError,
+    BRegProblemCode, BRegProposal, BRegProposalState, BRegProposalTurn, BaseRegistryClient,
+    BaseRegistryClientError,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
@@ -18,7 +19,11 @@ use uuid::Uuid;
 use crate::{
     adapters::refused,
     breg_action::{failure, ActionContract},
-    protocol::{CallOutcome, CallRequest, CompletionObservation, Operation, ProposalObservation},
+    definition::{CallAs, MANDATE_NOT_HELD},
+    protocol::{
+        CallOutcome, CallRequest, CompletionObservation, Operation, ProposalObservation,
+        SubmitFailure,
+    },
 };
 
 /// The input of `breg.read-proposal/v1` and `breg.cancel-proposal/v1`.
@@ -157,7 +162,11 @@ async fn current(
         .map_err(Reading::Failed)?
         .registry_contract(Some(profile))
         .await
-        .map_err(Reading::Failed)?;
+        .map_err(|error| match error.status() {
+            // Metadata is always read under the service profile.
+            Some(403) => Reading::Ungranted,
+            _ => Reading::Failed(error),
+        })?;
     let binding = metadata
         .value
         .select_proposal_get(profile)
@@ -180,11 +189,29 @@ enum Reading {
 }
 
 impl Reading {
-    fn call_outcome(self) -> CallOutcome {
+    fn call_outcome(self, call_as: CallAs) -> CallOutcome {
         match self {
-            Self::Failed(error) => failure(error, false),
+            Self::Failed(error) => failure(error, false, call_as),
             Self::Ungranted => refused("product-forbidden"),
             Self::OtherAction => refused("invalid-command"),
+        }
+    }
+
+    fn wait_outcome(self, call_as: CallAs) -> CompletionObservation {
+        match self {
+            Self::Ungranted => unreadable(),
+            Self::OtherAction => CompletionObservation::Hold {
+                code: "completion-invalid-response".into(),
+            },
+            Self::Failed(error) => match (call_as, error.status(), error.problem_code()) {
+                (CallAs::Party, Some(403), Some(BRegProblemCode::ActingForNotHeld)) => {
+                    CompletionObservation::Hold {
+                        code: MANDATE_NOT_HELD.into(),
+                    }
+                }
+                (_, Some(401 | 403 | 404), _) => unreadable(),
+                _ => CompletionObservation::from_failure(failure(error, false, CallAs::Service)),
+            },
         }
     }
 }
@@ -208,6 +235,7 @@ pub(crate) async fn read(
     client: &BaseRegistryClient,
     profile: &str,
     request: &CallRequest,
+    call_as: CallAs,
 ) -> CallOutcome {
     let (id, expected) = match reference(request).and_then(|id| Ok((id, pinned(request)?))) {
         Ok(found) => found,
@@ -215,16 +243,30 @@ pub(crate) async fn read(
     };
     match current(client, profile, expected, id).await {
         Ok(proposal) => receipt(&proposal),
-        Err(reading) => reading.call_outcome(),
+        Err(reading) => reading.call_outcome(call_as),
     }
 }
 
 /// A Proposal operation's own refusal is not a declared business refusal.
-fn mutation_failure(error: BaseRegistryClientError) -> CallOutcome {
-    match failure(error, true) {
-        CallOutcome::DeclaredRefusal(_) => refused("product-refused"),
+fn mutation_failure(error: BaseRegistryClientError, call_as: CallAs) -> CallOutcome {
+    // The typed 403 is distinct from a 422 Action refusal with the same label.
+    let mandate = error.problem_code() == Some(BRegProblemCode::ActingForNotHeld);
+    match failure(error, true, call_as) {
+        CallOutcome::DeclaredRefusal(_) if !mandate => refused("product-refused"),
         outcome => outcome,
     }
+}
+
+fn submit_failure(error: BaseRegistryClientError, call_as: CallAs) -> CallOutcome {
+    let failure = match mutation_failure(error, call_as) {
+        CallOutcome::Refused { code } => SubmitFailure::Refused { code },
+        CallOutcome::DeclaredRefusal(refusal) => SubmitFailure::DeclaredRefusal(refusal),
+        CallOutcome::Retryable { code, retry_after } => {
+            SubmitFailure::Retryable { code, retry_after }
+        }
+        outcome => return outcome,
+    };
+    CallOutcome::SubmitFailed(failure)
 }
 
 /// `breg.start-proposal/v1` and `breg.submit-proposal/v1`, after the shared
@@ -237,24 +279,27 @@ pub(crate) async fn start(
     invocation: &BRegActionInvocationRequest,
     key: &BRegIdempotencyKey,
     operation: Operation,
+    call_as: CallAs,
 ) -> CallOutcome {
     let draft = match client.start_proposal(action, invocation, key).await {
         Ok(answer) => answer.value,
-        Err(error) => return mutation_failure(error),
+        Err(error) => return mutation_failure(error, call_as),
     };
     if operation != Operation::SubmitProposal {
         return receipt(&draft);
     }
     let Ok(submit_key) = BRegIdempotencyKey::parse(format!("{}:submit", key.as_str())) else {
-        return refused("invalid-command");
+        return CallOutcome::SubmitFailed(SubmitFailure::Refused {
+            code: "invalid-command".into(),
+        });
     };
     let prepared = match client.prepare_proposal(&draft, "submit", json!({}), &submit_key) {
         Ok(prepared) => prepared,
-        Err(error) => return mutation_failure(error),
+        Err(error) => return submit_failure(error, call_as),
     };
     match client.execute_proposal(&prepared).await {
         Ok(answer) => receipt(&answer.value),
-        Err(error) => mutation_failure(error),
+        Err(error) => submit_failure(error, call_as),
     }
 }
 
@@ -264,16 +309,17 @@ pub(crate) async fn prepare_cancel(
     client: &BaseRegistryClient,
     profile: &str,
     request: &CallRequest,
+    call_as: CallAs,
 ) -> Result<Vec<u8>, CallOutcome> {
     let id = reference(request)?;
     let key = key(request)?;
     let proposal = current(client, profile, pinned(request)?, id)
         .await
-        .map_err(Reading::call_outcome)?;
+        .map_err(|reading| reading.call_outcome(call_as))?;
     client
         .prepare_proposal(&proposal, "cancel", json!({}), &key)
         .map(|prepared| prepared.as_bytes().to_vec())
-        .map_err(|error| failure(error, false))
+        .map_err(|error| failure(error, false, call_as))
 }
 
 /// `breg.cancel-proposal/v1` execution: rebind the frozen transition to a
@@ -284,6 +330,7 @@ pub(crate) async fn cancel(
     profile: &str,
     request: &CallRequest,
     prepared: &[u8],
+    call_as: CallAs,
 ) -> CallOutcome {
     let (id, expected) = match reference(request).and_then(|id| Ok((id, pinned(request)?))) {
         Ok(found) => found,
@@ -294,7 +341,7 @@ pub(crate) async fn cancel(
     };
     let proposal = match current(client, profile, expected, id).await {
         Ok(proposal) => proposal,
-        Err(reading) => return reading.call_outcome(),
+        Err(reading) => return reading.call_outcome(call_as),
     };
     if proposal.state() == BRegProposalState::Cancelled {
         return receipt(&proposal);
@@ -305,7 +352,7 @@ pub(crate) async fn cancel(
     };
     match client.execute_proposal(&attempt).await {
         Ok(answer) => receipt(&answer.value),
-        Err(error) => mutation_failure(error),
+        Err(error) => mutation_failure(error, call_as),
     }
 }
 
@@ -315,6 +362,7 @@ pub(crate) async fn observe(
     profile: &str,
     request: &CallRequest,
     accepted: &Value,
+    call_as: CallAs,
 ) -> CompletionObservation {
     let (Ok(accepted), Some(expected)) = (
         serde_json::from_value::<Accepted>(accepted.clone()),
@@ -334,14 +382,7 @@ pub(crate) async fn observe(
                 code: "completion-invalid-response".into(),
             },
         },
-        Err(Reading::Ungranted) => unreadable(),
-        Err(Reading::OtherAction) => CompletionObservation::Hold {
-            code: "completion-invalid-response".into(),
-        },
-        Err(Reading::Failed(error)) => match error.status() {
-            Some(401 | 403 | 404) => unreadable(),
-            _ => CompletionObservation::from_failure(failure(error, false)),
-        },
+        Err(reading) => reading.wait_outcome(call_as),
     }
 }
 
@@ -423,4 +464,199 @@ fn classify(
 
 fn pending() -> CompletionObservation {
     CompletionObservation::Pending { retry_after: None }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{failure, mutation_failure, CallOutcome, CompletionObservation, Reading};
+    use crate::{breg_action::tests::problem, definition::CallAs, protocol::SubmitFailure};
+    use registry_breg_client::{
+        BRegProblemCode, BaseRegistryClient, BaseRegistryClientConfig, BaseRegistryClientError,
+        TransportKind,
+    };
+    use serde_json::json;
+    use wiremock::{matchers::method, Mock, MockServer, ResponseTemplate};
+
+    #[test]
+    fn not_held_on_an_observation_holds_the_wait_with_mandate_not_held() {
+        let reading = Reading::Failed(problem(403, BRegProblemCode::ActingForNotHeld));
+        let CompletionObservation::Hold { code } = reading.wait_outcome(CallAs::Party) else {
+            panic!("a refused Proposal read must hold the wait");
+        };
+        assert_eq!(code, "mandate-not-held");
+    }
+
+    #[test]
+    fn other_forbidden_answers_on_a_party_observation_stay_proposal_unreadable() {
+        use BRegProblemCode::{ActingForNotHeld, ProposalSubjectNotCaller, ResourceNotFound};
+        use BaseRegistryClientError::GatewayAnswer;
+        use CallAs::{Party, Service};
+        use Reading::{Failed, Ungranted};
+
+        for (caller, reading) in [
+            (Service, Failed(problem(403, ActingForNotHeld))),
+            (Party, Ungranted),
+            (Party, Failed(problem(401, ActingForNotHeld))),
+            (Party, Failed(problem(403, ProposalSubjectNotCaller))),
+            (Party, Failed(problem(404, ResourceNotFound))),
+            (Party, Failed(GatewayAnswer { status: 403 })),
+        ] {
+            assert!(matches!(
+                reading.wait_outcome(caller),
+                CompletionObservation::Hold { code } if code == "proposal-unreadable"
+            ));
+        }
+    }
+
+    #[test]
+    fn a_register_fault_on_a_party_observation_keeps_the_wait_pending() {
+        use BaseRegistryClientError::{GatewayAnswer, Transport};
+
+        for error in [
+            GatewayAnswer { status: 408 },
+            GatewayAnswer { status: 429 },
+            GatewayAnswer { status: 503 },
+            Transport {
+                kind: TransportKind::Timeout,
+            },
+        ] {
+            assert!(matches!(
+                Reading::Failed(error).wait_outcome(CallAs::Party),
+                CompletionObservation::Retryable { .. }
+            ));
+        }
+    }
+
+    #[test]
+    fn a_service_refusal_distinguishes_an_accepted_draft_from_a_refused_start() {
+        let error = problem(403, BRegProblemCode::ProfileNotAuthorized);
+        let start = mutation_failure(error.clone(), CallAs::Service);
+        let submit = super::submit_failure(error, CallAs::Service);
+        assert!(matches!(start, CallOutcome::Refused { code } if code == "product-forbidden"));
+        assert!(matches!(
+            submit,
+            CallOutcome::SubmitFailed(SubmitFailure::Refused { code }) if code == "product-forbidden"
+        ));
+    }
+
+    #[test]
+    fn a_mandate_refusal_distinguishes_an_accepted_draft_from_a_refused_start() {
+        let error = problem(403, BRegProblemCode::ActingForNotHeld);
+        let start = mutation_failure(error.clone(), CallAs::Party);
+        let submit = super::submit_failure(error, CallAs::Party);
+        assert!(matches!(
+            start,
+            CallOutcome::DeclaredRefusal(refusal) if refusal.refusal_code() == "mandate-not-held"
+        ));
+        assert!(matches!(
+            submit,
+            CallOutcome::SubmitFailed(SubmitFailure::DeclaredRefusal(refusal))
+                if refusal.refusal_code() == "mandate-not-held"
+        ));
+    }
+
+    #[test]
+    fn a_definite_retryable_submit_failure_keeps_the_draft_but_an_unknown_submit_stays_unknown() {
+        let transport = |kind| {
+            super::submit_failure(BaseRegistryClientError::Transport { kind }, CallAs::Service)
+        };
+        assert!(matches!(
+            transport(TransportKind::Connect),
+            CallOutcome::SubmitFailed(SubmitFailure::Retryable { code, retry_after: None })
+                if code == "transport-unavailable"
+        ));
+        assert!(matches!(
+            transport(TransportKind::Timeout),
+            CallOutcome::Uncertain { code } if code == "transport-uncertain"
+        ));
+        assert!(matches!(
+            super::submit_failure(
+                problem(410, BRegProblemCode::IdempotencyExpired),
+                CallAs::Service
+            ),
+            CallOutcome::ReceiptExpired
+        ));
+    }
+
+    #[test]
+    fn proposal_reads_and_mutations_pass_only_the_typed_party_mandate_refusal() {
+        use BRegProblemCode::{ActingForNotHeld, ProposalSubjectNotCaller};
+
+        let classify = |call_as, status, code| {
+            let error = problem(status, code);
+            [
+                Reading::Failed(error.clone()).call_outcome(call_as),
+                mutation_failure(error, call_as),
+            ]
+        };
+        for outcome in classify(CallAs::Party, 403, ActingForNotHeld) {
+            assert!(matches!(
+                outcome,
+                CallOutcome::DeclaredRefusal(refusal) if refusal.refusal_code() == "mandate-not-held"
+            ));
+        }
+        for (call_as, status, code) in [
+            (CallAs::Service, 403, ActingForNotHeld),
+            (CallAs::Service, 403, ProposalSubjectNotCaller),
+            (CallAs::Party, 403, ProposalSubjectNotCaller),
+            (CallAs::Party, 401, ActingForNotHeld),
+        ] {
+            for outcome in classify(call_as, status, code) {
+                assert!(matches!(
+                    outcome,
+                    CallOutcome::Refused { code } if code == "product-forbidden"
+                ));
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn proposal_flattens_native_action_refusals_even_when_named_mandate_not_held() {
+        // Only the client decoder can construct a BRegRefusalCode. Use a
+        // credential-free mock exchange to obtain the typed error.
+        for code in ["not-eligible", "mandate-not-held"] {
+            let server = MockServer::start().await;
+            let body = json!({
+                "type": "https://id.registrystack.org/problems/registry-breg/action/refused",
+                "title": "Unprocessable Entity",
+                "status": 422,
+                "code": "action.refused",
+                "detail": "A declared refusal label.",
+                "traceId": "4bf92f3577b34da6a3ce929d0e0e4736",
+                "refusalCode": code
+            });
+            Mock::given(method("GET"))
+                .respond_with(
+                    ResponseTemplate::new(422)
+                        .insert_header(
+                            "traceparent",
+                            "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01",
+                        )
+                        .insert_header("cache-control", "no-store")
+                        .set_body_raw(body.to_string(), "application/problem+json"),
+                )
+                .mount(&server)
+                .await;
+            let client = BaseRegistryClient::new(
+                BaseRegistryClientConfig::new_without_peer_policy(server.uri().parse().unwrap()),
+            )
+            .unwrap();
+            let error = client.health().await.unwrap_err();
+            assert_eq!(error.problem_code(), Some(BRegProblemCode::ActionRefused));
+            for call_as in [CallAs::Service, CallAs::Party] {
+                assert!(matches!(
+                    failure(error.clone(), true, call_as),
+                    CallOutcome::DeclaredRefusal(refusal) if refusal.refusal_code() == code
+                ));
+                assert!(matches!(
+                    Reading::Failed(error.clone()).call_outcome(call_as),
+                    CallOutcome::Refused { code } if code == "product-refused"
+                ));
+                assert!(matches!(
+                    mutation_failure(error.clone(), call_as),
+                    CallOutcome::Refused { code } if code == "product-refused"
+                ));
+            }
+        }
+    }
 }

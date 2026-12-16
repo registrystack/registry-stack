@@ -10,7 +10,8 @@ use std::path::Path;
 use registry_platform_config::identity_facts::{valid_resource_uri, valid_scope};
 use registry_platform_config::service_authoring::{ReviewToolFailure, ReviewToolOutput};
 use registry_platform_config::service_compiler::{
-    self, CompiledFunction, CompiledServiceIdentity, PageCallers, ProductRef, ServicePlan,
+    self, CompiledCallers, CompiledFunction, CompiledServiceIdentity, PageCallers, ProductRef,
+    ServicePlan,
 };
 use registry_platform_config::service_roles::{roles_from_document, ServiceRoles};
 use registry_platform_config::session_functions::{
@@ -20,7 +21,7 @@ use registry_platform_config::session_functions::{
     SessionFunctionsBlock, SessionModule, SessionView, FUNCTIONS_PREFIX, MACHINE_FUNCTIONS_PREFIX,
     RELEASE_PATH, SESSION_PREFIX, SESSION_RUNTIME_FORMAT,
 };
-use registry_platform_config::{AuthoredExpressions, SecretProvider};
+use registry_platform_config::{AuthoredExpressions, SecretProvider, SecretReference};
 use registry_platform_yaml::{
     escape_pointer_segment, BoundedU32, Diagnostic, Digest, Document, Expect, ExternalId,
     FormatSpec, LocalId, Reader, Related, RemovedKey, Report, Severity, UniqueList,
@@ -292,6 +293,17 @@ pub(crate) fn session_functions_block(
         ));
     }
     machine_wiring(session_doc, has_machine)?;
+    let requires_call_context = compiled.compiled_functions.iter().any(|function| {
+        let CompiledCallers {
+            page,
+            public: _,
+            public_browse: _,
+            machine,
+            coordinator,
+        } = &function.callers;
+        page.is_some() || machine.is_some() || *coordinator
+    });
+    let call_context_key = call_context_wiring(session_doc, requires_call_context)?;
     let preview_root = session_doc
         .to_json_value()
         .get("cookieNamespace")
@@ -334,7 +346,7 @@ pub(crate) fn session_functions_block(
         .map(|function| generation.entry(function, service_id, caps))
         .collect::<Result<_, _>>()?;
     generation.check_service_binding_coverage()?;
-    let service_identities = generation
+    let service_identities: Vec<_> = generation
         .identities
         .into_values()
         .map(|mut identity| {
@@ -344,6 +356,9 @@ pub(crate) fn session_functions_block(
             identity
         })
         .collect();
+    if let Some(call_context_key) = call_context_key {
+        check_call_context_key(session, session_doc, &call_context_key, &service_identities)?;
+    }
     Ok((
         SessionFunctionsBlock {
             service_id: Some(service_id.clone()),
@@ -418,6 +433,74 @@ fn machine_wiring(document: &Document, enabled: bool) -> Result<(), Report> {
             document, "function-machine-check-port", PORT,
             "machineCheckPort must match the distinct machineCheckListener port",
             "Configure the same separate port under gateway.service, or omit it when the listener is absent.",
+        ));
+    }
+    Ok(())
+}
+
+#[derive(Debug, serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct CallContextConfig {
+    signing_key_ref: SecretReference,
+}
+
+fn call_context_wiring(
+    document: &Document,
+    required: bool,
+) -> Result<Option<SecretReference>, Report> {
+    const BLOCK: &str = "/callContext";
+    const KEY: &str = "/callContext/signingKeyRef";
+    if document.root().pointer(BLOCK).is_none() {
+        if required {
+            return Err(problem(
+                document,
+                "function-call-context-key-missing",
+                KEY,
+                "functions admitting non-public callers require callContext.signingKeyRef",
+                "Configure callContext.signingKeyRef with a secret:file/ reference to a dedicated private signing JWK.",
+            ));
+        }
+        return Ok(None);
+    }
+    let config = document.decode_at::<CallContextConfig>(BLOCK)?;
+    if config.signing_key_ref.provider() != SecretProvider::File {
+        return Err(problem(
+            document,
+            "function-call-context-key-file-required",
+            KEY,
+            "the call context signing key must be a file secret",
+            "Use a secret:file/ reference to a dedicated private signing JWK.",
+        ));
+    }
+    Ok(Some(config.signing_key_ref))
+}
+
+fn check_call_context_key(
+    session: &SessionView,
+    document: &Document,
+    call_context_key: &SecretReference,
+    service_identities: &[ServiceIdentity],
+) -> Result<(), Report> {
+    const KEY: &str = "/callContext/signingKeyRef";
+    if session.secret_providers.file.is_none() {
+        return Err(problem(
+            document,
+            "function-call-context-key-provider",
+            KEY,
+            "callContext.signingKeyRef requires Session's file secret provider",
+            "Declare secretProviders.file in the Session runtime file.",
+        ));
+    }
+    if service_identities
+        .iter()
+        .any(|identity| &identity.signing_key_ref == call_context_key)
+    {
+        return Err(problem(
+            document,
+            "function-call-context-key-reused",
+            KEY,
+            "another signer uses this signing key reference",
+            "Use a dedicated private signing JWK for call context signing.",
         ));
     }
     Ok(())
