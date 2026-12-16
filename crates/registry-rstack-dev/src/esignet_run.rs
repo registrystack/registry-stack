@@ -1543,6 +1543,7 @@ audit: {hashKeyRef: secret:file/authored-audit, path: /var/log/session.jsonl}
             public: listener,
             check: base["checkListener"].as_str().unwrap().parse().unwrap(),
             pass: Some(listener),
+            webhook: None,
             person_audience: "urn:registry:people",
             modules: &[],
             scopes: &[],

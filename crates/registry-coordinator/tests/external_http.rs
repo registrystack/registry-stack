@@ -155,6 +155,28 @@ async fn generic_commands_ignore_the_function_outcome_header() {
         matches!(result, CallOutcome::Success(reply) if reply == json!({"status":409,"body":null}))
     );
     server.verify().await;
+    server.reset().await;
+
+    // An unreadable external reply keeps the generic invalid-response code.
+    Mock::given(method("POST"))
+        .and(path("/orders"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("content-encoding", "gzip")
+                .set_body_bytes(vec![0x1f, 0x8b]),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+    let result = connection(&cfg)
+        .command(&json!({}), "synthetic-request-key", false)
+        .await;
+    assert!(matches!(
+        result, CallOutcome::Uncertain { code } if code == "external-invalid-response"
+    ));
+    server.verify().await;
+    let requests = server.received_requests().await.unwrap();
+    assert!(!requests[0].headers.contains_key("accept-encoding"));
 }
 
 #[tokio::test]

@@ -59,6 +59,21 @@ fn session() -> Value {
     })
 }
 
+/// The Session fixture with the dedicated check listener a webhook caller needs.
+fn webhook_session() -> Value {
+    let mut session = session();
+    session["webhookCheckListener"] = json!("127.0.0.1:8126");
+    session["gateway"]["service"]["webhookCheckPort"] = json!(8126);
+    session
+}
+
+fn webhook_service() -> String {
+    SERVICE.replace(
+        "  visit: {}",
+        "  visit:\n    callers:\n      webhook: {scheme: standard-webhooks, secret: payment-events, delivery: inline}",
+    )
+}
+
 fn receipt(service: &str) -> Value {
     json!({
         "apiVersion": "id.registrystack.org/formats/platform/identity-receipt/v1",
@@ -191,6 +206,7 @@ fn projects_a_public_function_without_signed_caller_authority() {
     identity.pointer_mut(PRODUCT_BINDING).unwrap()["scopes"] = json!(["permits:read"]);
     let functions = generated_functions(&service, &session(), &identity);
     let function = &functions["entries"]["renewal"];
+    assert!(function.get("stream").is_none());
     assert_eq!(function["callers"], json!({"public": {}}));
     assert_eq!(function["asCaller"], json!([]));
     assert_eq!(
@@ -307,7 +323,10 @@ fn projects_a_public_function_without_signed_caller_authority() {
     // Two public functions sharing one role deduplicate receipt scope diagnostics.
     let shared_role_service = service.replace(
         "  visit: {}",
-        "  visit:\n    callers: {public: {}}\n    asService: {role: reader, products: [permits]}",
+        "  visit:
+    callers: {public: {}}
+    asService: {role: reader, products: [permits]}
+    limits: {stream: {maximumSeconds: 45}}",
     );
     let mut shared_identity = receipt(&shared_role_service);
     shared_identity.pointer_mut(PRODUCT_BINDING).unwrap()["accessProfiles"] = json!(["read"]);
@@ -315,6 +334,10 @@ fn projects_a_public_function_without_signed_caller_authority() {
     let mut shared_runtime = session();
     shared_runtime["functions"] =
         generated_functions(&shared_role_service, &session(), &shared_identity);
+    assert_eq!(
+        shared_runtime["functions"]["entries"]["visit"]["stream"],
+        json!({"idleSeconds": 30, "maximumSeconds": 45, "productCalls": false})
+    );
     shared_identity.pointer_mut(PRODUCT_BINDING).unwrap()["scopes"] =
         json!(["permits:read", "permits:write"]);
     let shared_out = run_with_inputs(
@@ -623,8 +646,8 @@ fn pins_the_deployment_declaration_but_checks_the_receipt_against_the_authored_f
 #[test]
 fn prints_and_checks_the_complete_k3_block() {
     let mut session = session();
-    let receipt = receipt(SERVICE);
-    let output = run(SERVICE, &session, &receipt, false);
+    let identity = receipt(SERVICE);
+    let output = run(SERVICE, &session, &identity, false);
     assert!(
         output.status.success(),
         "{}",
@@ -650,7 +673,7 @@ fn prints_and_checks_the_complete_k3_block() {
     let mut unknown = block["functions"].clone();
     unknown["entries"]["daily"]["callers"]["webhook"] = json!({});
     assert!(serde_json::from_value::<SessionFunctionsBlock>(unknown).is_err());
-    let output = run(SERVICE, &session, &receipt, true);
+    let output = run(SERVICE, &session, &identity, true);
     assert!(
         output.status.success(),
         "{}",
@@ -660,16 +683,153 @@ fn prints_and_checks_the_complete_k3_block() {
     session["functions"]["serviceIdentities"][0]["requiredScopes"]["permits"] =
         json!(["permits:read"]);
     assert_refusal(
-        run(SERVICE, &session, &receipt, true),
+        run(SERVICE, &session, &identity, true),
         "function-block-differs",
         "/functions/serviceIdentities/0/requiredScopes/permits/1",
     );
     session["functions"] = block["functions"].clone();
     session["functions"]["entries"]["renewal"]["timeoutSeconds"] = json!(11);
-    let output = run(SERVICE, &session, &receipt, true);
+    let output = run(SERVICE, &session, &identity, true);
     assert_eq!(output.status.code(), Some(1));
     assert!(String::from_utf8_lossy(&output.stderr)
         .contains("/functions/entries/renewal/timeoutSeconds"));
+
+    let service = SERVICE
+        .replace(
+            "  daily:",
+            "  daily:\n    limits: {stream: {idleSeconds: 12, maximumSeconds: 300, productCalls: false}}",
+        )
+        .replace("  visit: {}", "  visit:\n    limits: {stream: {}}");
+    let identity = receipt(&service);
+    session["functions"] = generated_functions(&service, &session, &identity);
+    let entries = &session["functions"]["entries"];
+    assert_eq!(
+        entries["visit"]["stream"],
+        json!({"idleSeconds": 30, "maximumSeconds": 60, "productCalls": false})
+    );
+    assert_eq!(
+        entries["daily"]["stream"],
+        json!({"idleSeconds": 12, "maximumSeconds": 300, "productCalls": false})
+    );
+    assert_eq!(
+        entries["renewal"],
+        golden["functions"]["entries"]["renewal"]
+    );
+    let checked = run(&service, &session, &identity, true);
+    assert!(checked.status.success(), "{checked:?}");
+    session["functions"]["entries"]["daily"]["stream"]["maximumSeconds"] = json!(301);
+    assert_refusal(
+        run(&service, &session, &identity, true),
+        "function-block-differs",
+        "/functions/entries/daily/stream/maximumSeconds",
+    );
+}
+
+#[test]
+fn projects_stream_product_calls_and_detects_drift() {
+    let service = SERVICE.replace(
+        "  visit: {}",
+        "  visit:
+    asCaller: [permits]
+    limits: {timeoutSeconds: 7, stream: {maximumSeconds: 900, productCalls: true}}",
+    );
+    let identity = receipt(&service);
+    let mut runtime = session();
+    runtime["functions"] = generated_functions(&service, &runtime, &identity);
+    let visit = &runtime["functions"]["entries"]["visit"];
+    assert_eq!(visit["timeoutSeconds"], 7);
+    assert_eq!(
+        visit["stream"],
+        json!({"idleSeconds": 30, "maximumSeconds": 900, "productCalls": true})
+    );
+    let checked = run(&service, &runtime, &identity, true);
+    assert!(checked.status.success(), "{checked:?}");
+
+    runtime["functions"]["entries"]["visit"]["stream"]["productCalls"] = json!(false);
+    assert_refusal(
+        run(&service, &runtime, &identity, true),
+        "function-block-differs",
+        "/functions/entries/visit/stream/productCalls",
+    );
+}
+
+#[test]
+fn projects_an_inline_webhook_caller_with_its_session_secret_and_detects_drift() {
+    let golden: Value =
+        serde_json::from_str(include_str!("session-functions.golden.json")).unwrap();
+    for (scheme, secret) in [
+        ("standard-webhooks", "payment-events"),
+        ("path-token", "relay-token"),
+    ] {
+        let service = SERVICE.replace(
+            "  visit: {}",
+            &format!(
+                "  visit:\n    callers:\n      webhook: {{scheme: {scheme}, secret: {secret}, delivery: inline}}"
+            ),
+        );
+        let identity = receipt(&service);
+        let mut runtime = webhook_session();
+        runtime["functions"] = generated_functions(&service, &runtime, &identity);
+        let entries = &runtime["functions"]["entries"];
+        assert_eq!(
+            entries["visit"]["callers"],
+            json!({"webhook": {
+                "scheme": scheme,
+                "secretRef": format!("secret:file/webhook-{secret}"),
+                "delivery": "inline"
+            }})
+        );
+        assert!(entries["visit"]
+            .get("asCaller")
+            .is_none_or(|value| value == &json!([])));
+        for unchanged in ["daily", "renewal"] {
+            assert_eq!(
+                entries[unchanged],
+                golden["functions"]["entries"][unchanged]
+            );
+        }
+        assert_eq!(
+            runtime["functions"]["serviceIdentities"],
+            golden["functions"]["serviceIdentities"]
+        );
+        let checked = run(&service, &runtime, &identity, true);
+        assert!(checked.status.success(), "{checked:?}");
+
+        let mut drifted = runtime.clone();
+        drifted["functions"]["entries"]["visit"]["callers"]["webhook"]["secretRef"] =
+            json!(format!("secret:file/{secret}"));
+        assert_refusal(
+            run(&service, &drifted, &identity, true),
+            "function-block-differs",
+            "/functions/entries/visit/callers/webhook/secretRef",
+        );
+        let mut removed = runtime.clone();
+        removed["functions"]["entries"]["visit"]["callers"]
+            .as_object_mut()
+            .unwrap()
+            .remove("webhook");
+        assert_refusal(
+            run(&service, &removed, &identity, true),
+            "function-block-differs",
+            "/functions/entries/visit/callers/webhook",
+        );
+
+        let service = service.replace("    asService: {role: reader, products: [permits]}\n", "");
+        let identity = receipt(&service);
+        let mut no_file_provider = webhook_session();
+        no_file_provider
+            .as_object_mut()
+            .unwrap()
+            .remove("secretProviders");
+        let output = run(&service, &no_file_provider, &identity, false);
+        let error = String::from_utf8_lossy(&output.stderr).into_owned();
+        assert_refusal(
+            output,
+            "rstack.service.function-webhook-secret",
+            "/secretProviders",
+        );
+        assert!(error.contains(&format!("webhook-{secret}")), "{error}");
+    }
 }
 
 type Refusal = (fn(&mut Value, &mut Value), &'static str, &'static str);
@@ -1749,5 +1909,292 @@ functions:
     assert!(
         !error.contains("PUBLIC_OPT_CANARY"),
         "leaked secret reference: {error}"
+    );
+}
+
+type WiringChange = (fn(&mut Value), &'static str, &'static str);
+
+#[test]
+fn webhook_callers_require_exactly_the_distinct_webhook_check_listener_and_port() {
+    let service = webhook_service();
+    let identity = receipt(&service);
+    let mut wired = webhook_session();
+    wired["functions"] = generated_functions(&service, &wired, &identity);
+    let checked = run(&service, &wired, &identity, true);
+    assert!(checked.status.success(), "{checked:?}");
+
+    const LISTENER: &str = "/webhookCheckListener";
+    const PORT: &str = "/gateway/service/webhookCheckPort";
+    let listener = "function-webhook-check-listener";
+    let port = "function-webhook-check-port";
+    let cases: &[WiringChange] = &[
+        (
+            |session| {
+                session
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("webhookCheckListener");
+                session["gateway"]["service"]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("webhookCheckPort");
+            },
+            listener,
+            LISTENER,
+        ),
+        (
+            |session| {
+                session
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("webhookCheckListener");
+            },
+            listener,
+            LISTENER,
+        ),
+        (
+            |session| {
+                session["gateway"]["service"]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("webhookCheckPort");
+            },
+            port,
+            PORT,
+        ),
+        (
+            |session| session["webhookCheckListener"] = json!("not a socket"),
+            listener,
+            LISTENER,
+        ),
+        (
+            |session| session["webhookCheckListener"] = json!("192.0.2.1:8126"),
+            listener,
+            LISTENER,
+        ),
+        (
+            |session| session["webhookCheckListener"] = json!("127.0.0.1:0"),
+            listener,
+            LISTENER,
+        ),
+        (
+            |session| session["webhookCheckListener"] = json!("127.0.0.1:8121"),
+            listener,
+            LISTENER,
+        ),
+        (
+            |session| session["webhookCheckListener"] = json!("127.0.0.1:8125"),
+            listener,
+            LISTENER,
+        ),
+        (
+            |session| session["gateway"]["service"]["webhookCheckPort"] = json!(8127),
+            port,
+            PORT,
+        ),
+        (
+            |session| {
+                session["webhookCheckListener"] = json!("127.0.0.2:8125");
+                session["gateway"]["service"]["webhookCheckPort"] = json!(8125);
+            },
+            port,
+            PORT,
+        ),
+        (
+            |session| {
+                session["webhookCheckListener"] = json!("127.0.0.2:8121");
+                session["gateway"]["service"]["webhookCheckPort"] = json!(8121);
+            },
+            port,
+            PORT,
+        ),
+        (
+            |session| {
+                session["machineCheckListener"] = json!("127.0.0.1:8126");
+                session["gateway"]["service"]["machineCheckPort"] = json!(8126);
+            },
+            listener,
+            LISTENER,
+        ),
+        (
+            |session| {
+                session["machineCheckListener"] = json!("127.0.0.2:8126");
+                session["gateway"]["service"]["machineCheckPort"] = json!(8126);
+            },
+            port,
+            PORT,
+        ),
+    ];
+    for (change, code, pointer) in cases {
+        for check in [false, true] {
+            let mut session = wired.clone();
+            change(&mut session);
+            if !check {
+                session.as_object_mut().unwrap().remove("functions");
+            }
+            assert_refusal(run(&service, &session, &identity, check), code, pointer);
+        }
+    }
+
+    // A service without webhook callers refuses the listener and the port.
+    let identity = receipt(SERVICE);
+    let mut spurious = webhook_session();
+    assert_refusal(
+        run(SERVICE, &spurious, &identity, false),
+        listener,
+        LISTENER,
+    );
+    spurious
+        .as_object_mut()
+        .unwrap()
+        .remove("webhookCheckListener");
+    assert_refusal(run(SERVICE, &spurious, &identity, false), port, PORT);
+}
+
+#[test]
+fn webhook_callers_reserve_the_webhook_function_paths() {
+    let service = webhook_service();
+    let identity = receipt(&service);
+    let mut runtime = webhook_session();
+    runtime["functions"] = generated_functions(&service, &runtime, &identity);
+    for (prefix, page) in [
+        ("/api/webhooks/functions/visit", true),
+        ("/api/webhooks/", true),
+        ("/api/webhooks", false),
+    ] {
+        let mut conflicting = runtime.clone();
+        let pointer = if page {
+            conflicting["pages"] = json!([{"prefix": prefix, "signIn": "staff"}]);
+            "/pages/0/prefix"
+        } else {
+            conflicting["modules"][0]["prefix"] = json!(prefix);
+            "/modules/0/prefix"
+        };
+        assert_refusal(
+            run(&service, &conflicting, &identity, true),
+            "function-prefix-overlap",
+            pointer,
+        );
+    }
+    for prefix in [
+        "/api/webhooks-archive/",
+        "/api/webhook/",
+        "/api/webhooks/other",
+    ] {
+        let mut neighbour = runtime.clone();
+        neighbour["pages"] = json!([{"prefix": prefix, "signIn": "staff"}]);
+        let checked = run(&service, &neighbour, &identity, true);
+        assert!(checked.status.success(), "{prefix}: {checked:?}");
+    }
+
+    // Without webhook callers the path stays free, except under the preview root.
+    let identity = receipt(SERVICE);
+    let mut runtime = session();
+    runtime["functions"] = generated_functions(SERVICE, &runtime, &identity);
+    runtime["pages"] = json!([{"prefix": "/api/webhooks/functions/", "signIn": "staff"}]);
+    let checked = run(SERVICE, &runtime, &identity, true);
+    assert!(checked.status.success(), "{checked:?}");
+    runtime["cookieNamespace"] = json!("0123456789abcdef0123456789abcdef");
+    runtime.as_object_mut().unwrap().remove("functions");
+    assert_refusal(
+        run(SERVICE, &runtime, &identity, false),
+        "function-prefix-overlap",
+        "/pages/0/prefix",
+    );
+}
+
+const CHECKED_SERVICE: &str = "apiVersion: id.registrystack.org/formats/rstack/service/v1alpha1
+kind: RStackService
+service: {manifest: manifest.yaml, publicService: permits}
+products:
+  breg:
+    projects:
+      permits: {path: register}
+functions:
+  visit:
+    callers:
+      webhook: {scheme: standard-webhooks, secret: payment-events, delivery: inline}
+session: session.yaml
+";
+
+fn service_check(service: &str, session: &str) -> Output {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    for file in [
+        "manifest.yaml",
+        "register/registry.yaml",
+        "functions/visit/index.ts",
+    ] {
+        let path = root.join(file);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, "").unwrap();
+    }
+    fs::write(root.join("service.yaml"), service).unwrap();
+    fs::write(
+        root.join("session.yaml"),
+        format!(
+            "apiVersion: id.registrystack.org/formats/platform/session-runtime/v1alpha1\nkind: PlatformSessionRuntimeConfig\n{session}"
+        ),
+    )
+    .unwrap();
+    Command::new(env!("CARGO_BIN_EXE_rstack"))
+        .current_dir(root)
+        .args(["service", "check", "service.yaml", "--format", "json"])
+        .output()
+        .unwrap()
+}
+
+fn assert_check_refusal(output: Output, code: &str, pointer: &str) {
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert!(
+        report["diagnostics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|diagnostic| {
+                diagnostic["code"] == format!("rstack.service.{code}")
+                    && diagnostic["path"] == pointer
+            }),
+        "{report}"
+    );
+}
+
+#[test]
+fn service_check_reserves_the_webhook_function_paths() {
+    let page = |prefix: &str| format!("pages:\n  - prefix: {prefix}\n    public: true\n");
+    for prefix in ["/api/webhooks/", "/api/webhooks/functions/visit"] {
+        assert_check_refusal(
+            service_check(CHECKED_SERVICE, &page(prefix)),
+            "function-prefix-overlap",
+            "/pages/0/prefix",
+        );
+    }
+    let neighbour = service_check(CHECKED_SERVICE, &page("/api/webhooks-archive/"));
+    assert!(neighbour.status.success(), "{neighbour:?}");
+
+    let without = CHECKED_SERVICE.replace(
+        "functions:\n  visit:\n    callers:\n      webhook: {scheme: standard-webhooks, secret: payment-events, delivery: inline}\n",
+        "",
+    );
+    let free = service_check(&without, &page("/api/webhooks/"));
+    assert!(free.status.success(), "{free:?}");
+    let stale = format!(
+        "{}functions:\n  entries:\n    visit:\n      prefix: /api/functions/visit\n      callers:\n        webhook: {{scheme: standard-webhooks, secretRef: secret:file/webhook-payment-events, delivery: inline}}\n",
+        page("/api/webhooks/")
+    );
+    assert_check_refusal(
+        service_check(&without, &stale),
+        "function-prefix-overlap",
+        "/pages/0/prefix",
+    );
+    let preview = format!(
+        "cookieNamespace: \"0123456789abcdef0123456789abcdef\"\nlistener:\n  bind: 127.0.0.1:8120\n  tlsTermination: development-loopback\n{}",
+        page("/api/webhooks/functions/")
+    );
+    assert_check_refusal(
+        service_check(&without, &preview),
+        "function-prefix-overlap",
+        "/pages/0/prefix",
     );
 }

@@ -521,6 +521,9 @@ fn failed_first_function_attempts_skip_their_staged_directory_without_a_pointer(
         inputs: BTreeSet::new(),
         secrets: BTreeSet::new(),
         session_file: None,
+        migration_directories: BTreeSet::new(),
+        migration_baseline: BTreeMap::new(),
+        migration_snapshot: BTreeMap::new(),
         snapshot: BTreeMap::new(),
         pending: None,
         session_plan: None,
@@ -554,10 +557,49 @@ fn failed_first_function_attempts_skip_their_staged_directory_without_a_pointer(
     assert_eq!(watcher.state.attempted, 3);
 }
 
-#[test]
-fn a_forwarded_sessions_first_function_retries_after_a_post_build_scan_error() {
+struct ForwardedSessionFixture {
+    _scratch: tempfile::TempDir,
+    base: PathBuf,
+    project: PathBuf,
+    root: PathBuf,
+    service_file: PathBuf,
+    service: Value,
+    input: Arc<RunInput>,
+    stop: std::sync::atomic::AtomicBool,
+}
+
+impl ForwardedSessionFixture {
+    fn start(&self) -> (ProductRunner<'_>, Watcher) {
+        let mut products =
+            ProductRunner::new(Arc::clone(&self.input), &self.root, &self.stop).unwrap();
+        products.capture_preview_project().unwrap();
+        let watcher = Watcher::start(&self.root, &self.input).unwrap().unwrap();
+        (products, watcher)
+    }
+
+    fn poll(&self, watcher: &mut Watcher, products: &mut ProductRunner<'_>) -> Result<()> {
+        watcher.next_poll = Instant::now();
+        watcher.poll(
+            &self.input,
+            products,
+            None,
+            Instant::now() + Duration::from_secs(30),
+        )
+    }
+
+    fn status(&self) -> Value {
+        let mut report = json!({"status": "ready"});
+        add_status(&self.root, &mut report).unwrap();
+        report
+    }
+
+    fn pointer(&self) -> Value {
+        read_json(&self.root.join(POINTER), 1024).unwrap()
+    }
+}
+
+fn forwarded_session_fixture(configure: impl FnOnce(&Path, &mut Value)) -> ForwardedSessionFixture {
     use crate::preview::{self, Build};
-    use std::os::unix::fs::symlink;
     use std::sync::atomic::AtomicBool;
 
     let scratch = tempfile::tempdir().unwrap();
@@ -583,14 +625,11 @@ fn a_forwarded_sessions_first_function_retries_after_a_post_build_scan_error() {
                "dev": {"command": ["node", "--version"], "url": "http://127.0.0.1:5173/"}},
         "roles": {"reader": {"actorKind": "human", "accessProfiles": {"breg": ["reader"]}}},
     });
+    configure(&project, &mut service);
     fs::write(project.join("dev.yaml"), dev.to_string()).unwrap();
     fs::write(&service_file, service.to_string()).unwrap();
     let helper = project.join("build-fixture.sh");
-    fs::write(
-        &helper,
-        "#!/usr/bin/env bash\nset -euo pipefail\n/bin/mkdir \"$3\"\nprintf '%s' '[\"imports/input.ts\"]' > \"$3/function-inputs.json\"\n",
-    )
-    .unwrap();
+    fs::write(&helper, DEFAULT_BUILD_HELPER).unwrap();
     let mut input: RunInput = serde_json::from_value(json!({
         "run_id": "0123456789abcdef0123456789abcdef", "project": project,
         "ttl_seconds": 300, "application_node": "/bin/bash", "session_binary": "/bin/true",
@@ -622,46 +661,95 @@ fn a_forwarded_sessions_first_function_retries_after_a_post_build_scan_error() {
         helper,
         plan: checked,
     });
-    let input = Arc::new(input);
-    let stop = AtomicBool::new(false);
-    let mut products = ProductRunner::new(Arc::clone(&input), &root, &stop).unwrap();
-    products.capture_preview_project().unwrap();
-    let mut watcher = Watcher::start(&root, &input).unwrap().unwrap();
+    ForwardedSessionFixture {
+        _scratch: scratch,
+        base,
+        project,
+        root,
+        service_file,
+        service,
+        input: Arc::new(input),
+        stop: AtomicBool::new(false),
+    }
+}
+
+#[test]
+fn a_forwarded_sessions_first_function_retries_after_a_post_build_scan_error() {
+    use std::os::unix::fs::symlink;
+
+    let fixture = forwarded_session_fixture(|_, _| {});
+    let (mut products, mut watcher) = fixture.start();
     assert!(!watcher.host && watcher.page.is_none());
 
+    let mut service = fixture.service.clone();
     service["functions"] = json!({"draft": {"callers": {"page": {"roles": ["reader"]}}}});
-    fs::write(&service_file, service.to_string()).unwrap();
-    let code = project.join("functions/draft/index.ts");
+    fs::write(&fixture.service_file, service.to_string()).unwrap();
+    let code = fixture.project.join("functions/draft/index.ts");
     fs::create_dir_all(code.parent().unwrap()).unwrap();
     fs::write(code, "export {}\n").unwrap();
-    let imports = project.join("imports");
+    let imports = fixture.project.join("imports");
     symlink("imports", &imports).unwrap();
-    let deadline = Instant::now() + Duration::from_secs(30);
-    let mut poll = |watcher: &mut Watcher| {
-        watcher.next_poll = Instant::now();
-        watcher.poll(&input, &mut products, None, deadline)
-    };
 
-    poll(&mut watcher).unwrap();
+    fixture.poll(&mut watcher, &mut products).unwrap();
     assert_eq!(
         watcher.state.build_error,
         Some(BuildDiagnostic::input_scan())
     );
     assert_eq!(watcher.state.attempted, 2);
-    assert!(!root.join("generation-2").exists());
-    assert!(!root.join(POINTER).exists());
+    assert!(!fixture.root.join("generation-2").exists());
+    assert!(!fixture.root.join(POINTER).exists());
 
-    fs::rename(&imports, base.join("transient-loop")).unwrap();
+    fs::rename(&imports, fixture.base.join("transient-loop")).unwrap();
     fs::create_dir(&imports).unwrap();
     fs::write(imports.join("input.ts"), "export {}\n").unwrap();
     // The test stops at Session activation after successfully staging the retry.
-    let activation = poll(&mut watcher).unwrap_err();
+    let activation = fixture.poll(&mut watcher, &mut products).unwrap_err();
     assert_eq!(
         activation.to_string(),
         "missing preview issuer for Session replacement"
     );
-    assert!(root.join("generation-3/function-inputs.json").is_file());
-    assert!(!root.join(POINTER).exists());
+    assert!(fixture
+        .root
+        .join("generation-3/function-inputs.json")
+        .is_file());
+    assert!(!fixture.root.join(POINTER).exists());
+}
+
+#[test]
+fn adding_a_webhook_function_names_webhook_secrets_in_the_restart_refusal() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let fixture = forwarded_session_fixture(|_, _| {});
+    let (mut products, mut watcher) = fixture.start();
+
+    let dev_file = fixture.project.join("dev.yaml");
+    let mut dev: Value = serde_json::from_str(&fs::read_to_string(&dev_file).unwrap()).unwrap();
+    dev["preview"]["secrets"] = json!({"hookkey": "secret:file/hookkey"});
+    fs::write(&dev_file, dev.to_string()).unwrap();
+    let secret = fixture.project.join("fixture/hookkey");
+    fs::create_dir_all(secret.parent().unwrap()).unwrap();
+    fs::write(&secret, "synthetic-hook\n").unwrap();
+    fs::set_permissions(&secret, fs::Permissions::from_mode(0o600)).unwrap();
+    let mut service = fixture.service.clone();
+    service["functions"] = json!({"receive": {"callers": {"webhook": {
+        "scheme": "standard-webhooks", "secret": "hookkey", "delivery": "inline"
+    }}}});
+    fs::write(&fixture.service_file, service.to_string()).unwrap();
+    let code = fixture.project.join("functions/receive/index.ts");
+    fs::create_dir_all(code.parent().unwrap()).unwrap();
+    fs::write(code, "export {}\n").unwrap();
+
+    fixture.poll(&mut watcher, &mut products).unwrap();
+    let message = &watcher.state.build_error.as_ref().unwrap().message;
+    assert!(message.contains("webhook secrets"), "{message}");
+    assert!(
+        message.contains("Stop the run and start it again"),
+        "{message}"
+    );
+    // The running preview keeps its first start.
+    assert!(watcher.state.session.is_none());
+    assert!(!fixture.root.join("generation-2").exists());
+    assert!(!fixture.root.join(POINTER).exists());
 }
 
 #[test]
@@ -703,4 +791,521 @@ fn page_snapshot_ignores_build_output_dependencies_and_editor_files() {
     assert!(scan() == initial);
     fs::write(project.join("web/app.ts"), "replacement").unwrap();
     assert!(scan() != initial);
+}
+
+const ALL_MIGRATION_EDITS: [MigrationEdit; 3] = [
+    MigrationEdit::Modify,
+    MigrationEdit::Add,
+    MigrationEdit::Remove,
+];
+
+#[derive(Clone, Copy)]
+enum ConnectionUsage {
+    Listed,
+    Unlisted,
+    NoFunctions,
+}
+
+#[derive(Clone, Copy)]
+enum MigrationEdit {
+    Modify,
+    Add,
+    Remove,
+}
+
+fn migration_fixture(usage: ConnectionUsage) -> ForwardedSessionFixture {
+    let fixture = forwarded_session_fixture(|project, service| {
+        for (relative, contents) in [
+            (
+                "migrations/ledger/0001_init.sql",
+                "CREATE TABLE items (id integer);\n",
+            ),
+            (
+                "migrations/other/0001_other.sql",
+                "CREATE TABLE other_items (id integer);\n",
+            ),
+            (
+                "migrations/ledger-other/0001_extra.sql",
+                "CREATE TABLE extra_items (id integer);\n",
+            ),
+            // Provide the import named by the shared build helper's function-inputs.json.
+            ("imports/input.ts", "export {}\n"),
+        ] {
+            let path = project.join(relative);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, contents).unwrap();
+        }
+
+        service["connections"] = json!({
+            "ledger": {"kind": "postgres", "migrations": "migrations/ledger"}
+        });
+        if !matches!(usage, ConnectionUsage::NoFunctions) {
+            let code = project.join("functions/draft/index.ts");
+            fs::create_dir_all(code.parent().unwrap()).unwrap();
+            fs::write(code, "export const version = 1;\n").unwrap();
+            let mut draft = json!({
+                "callers": {"page": {"roles": ["reader"]}},
+                "limits": {"timeoutSeconds": 5}
+            });
+            if matches!(usage, ConnectionUsage::Listed) {
+                draft["connections"] = json!(["ledger"]);
+            }
+            service["functions"] = json!({"draft": draft});
+        }
+    });
+    let checked = &fixture.input.preview.as_ref().unwrap().plan;
+    assert!(checked
+        .connections
+        .get(&LocalId::new("ledger").unwrap())
+        .and_then(|connection| connection.migrations.as_ref())
+        .is_some());
+    assert_eq!(
+        checked.function_connection_names().is_empty(),
+        !matches!(usage, ConnectionUsage::Listed)
+    );
+    fixture
+}
+
+fn apply_migration_edit(fixture: &ForwardedSessionFixture, edit: MigrationEdit) {
+    let dir = fixture.project.join("migrations/ledger");
+    match edit {
+        MigrationEdit::Modify => {
+            // Change byte length so ChangeStamp differs without sleeping.
+            fs::write(
+                dir.join("0001_init.sql"),
+                "CREATE TABLE items (id integer, label text);\n",
+            )
+            .unwrap();
+        }
+        MigrationEdit::Add => {
+            fs::write(
+                dir.join("0002_audit.sql"),
+                "CREATE TABLE audit (id integer);\n",
+            )
+            .unwrap();
+        }
+        MigrationEdit::Remove => fs::remove_file(dir.join("0001_init.sql")).unwrap(),
+    }
+}
+
+fn assert_migration_restart(
+    fixture: &ForwardedSessionFixture,
+    watcher: &Watcher,
+    expected_generation: u64,
+    expected_pointer: Option<u64>,
+) {
+    let report = fixture.status();
+    assert_eq!(report["functionReload"]["watching"], true);
+    assert_eq!(report["functionReload"]["generation"], expected_generation);
+    assert_eq!(
+        report["functionReload"]["restartNeeded"],
+        MIGRATIONS_RESTART_NEEDED
+    );
+    assert!(report["functionReload"]["pendingGeneration"].is_null());
+    assert!(report["functionReload"]["buildError"].is_null());
+    assert!(watcher.pending.is_none());
+    assert_eq!(watcher.state.attempted, expected_generation);
+    assert!(watcher.state.session.is_none());
+    assert!(!fixture
+        .root
+        .join(format!("generation-{}", expected_generation + 1))
+        .exists());
+    match expected_pointer {
+        Some(pointer_generation) => {
+            assert_eq!(fixture.pointer(), json!({"generation": pointer_generation}));
+        }
+        None => assert!(!fixture.root.join(POINTER).exists()),
+    }
+}
+
+fn assert_reload_clean(fixture: &ForwardedSessionFixture, expected_pending: Option<u64>) {
+    let report = fixture.status();
+    assert!(report["functionReload"]["restartNeeded"].is_null());
+    assert_eq!(report["functionReload"]["generation"], 1);
+    assert_eq!(
+        report["functionReload"]["pendingGeneration"],
+        json!(expected_pending)
+    );
+    assert!(report["functionReload"]["buildError"].is_null());
+}
+
+fn assert_migration_edits_require_restart(usage: ConnectionUsage) {
+    for edit in ALL_MIGRATION_EDITS {
+        let fixture = migration_fixture(usage);
+        let (mut products, mut watcher) = fixture.start();
+        apply_migration_edit(&fixture, edit);
+        fixture.poll(&mut watcher, &mut products).unwrap();
+        assert_migration_restart(&fixture, &watcher, 1, None);
+    }
+}
+
+#[test]
+fn declared_migration_file_changes_require_restart_without_publishing_a_generation() {
+    assert_migration_edits_require_restart(ConnectionUsage::Listed);
+}
+
+#[test]
+fn unlisted_connection_migrations_also_require_restart_when_files_change() {
+    for usage in [ConnectionUsage::Unlisted, ConnectionUsage::NoFunctions] {
+        assert_migration_edits_require_restart(usage);
+    }
+}
+
+#[test]
+fn migration_change_with_simultaneous_code_or_limit_edit_keeps_active_generation() {
+    let fixture = migration_fixture(ConnectionUsage::Listed);
+    let (mut products, mut watcher) = fixture.start();
+    let code = fixture.project.join("functions/draft/index.ts");
+
+    fs::write(&code, "export const version = 20;\n").unwrap();
+    fixture.poll(&mut watcher, &mut products).unwrap();
+    assert_eq!(fixture.pointer(), json!({"generation": 2}));
+    write_private(
+        &fixture.root.join(RECEIPT),
+        br#"{"generation":2,"attempted":2,"lastReload":123,"startupFailed":false}"#,
+    )
+    .unwrap();
+    fixture.poll(&mut watcher, &mut products).unwrap();
+    assert_eq!(fixture.status()["functionReload"]["generation"], 2);
+
+    // Simultaneous migration addition and function code edit must keep
+    // generation 2 active and publish no candidate.
+    apply_migration_edit(&fixture, MigrationEdit::Add);
+    fs::write(&code, "export const version = 300;\n").unwrap();
+    fixture.poll(&mut watcher, &mut products).unwrap();
+    assert_migration_restart(&fixture, &watcher, 2, Some(2));
+    assert_eq!(fixture.status()["functionReload"]["lastReload"], 123);
+
+    // A later code edit while the migration folder remains changed must not
+    // clear restartNeeded or publish generation 3.
+    fs::write(&code, "export const version = 4000;\n").unwrap();
+    fixture.poll(&mut watcher, &mut products).unwrap();
+    assert_migration_restart(&fixture, &watcher, 2, Some(2));
+
+    let assert_simultaneous_modify_restarts = |usage, edit: fn(&ForwardedSessionFixture)| {
+        let fixture = migration_fixture(usage);
+        let (mut products, mut watcher) = fixture.start();
+        apply_migration_edit(&fixture, MigrationEdit::Modify);
+        edit(&fixture);
+        fixture.poll(&mut watcher, &mut products).unwrap();
+        assert_migration_restart(&fixture, &watcher, 1, None);
+    };
+
+    // Simultaneous migration edit and a Session-replaceable limits edit must
+    // set restartNeeded instead of starting a Session replacement.
+    assert_simultaneous_modify_restarts(ConnectionUsage::Listed, |fixture| {
+        let mut updated = fixture.service.clone();
+        updated["functions"]["draft"]["limits"]["timeoutSeconds"] = json!(20);
+        fs::write(&fixture.service_file, updated.to_string()).unwrap();
+    });
+
+    // Simultaneous migration edit and code edit when no function lists the
+    // connection must also keep generation 1 active.
+    assert_simultaneous_modify_restarts(ConnectionUsage::Unlisted, |fixture| {
+        fs::write(
+            fixture.project.join("functions/draft/index.ts"),
+            "export const version = 20;\n",
+        )
+        .unwrap();
+    });
+}
+
+#[test]
+fn undeclared_sibling_directory_changes_do_not_trigger_migration_restart() {
+    let fixture = migration_fixture(ConnectionUsage::Listed);
+    let (mut products, mut watcher) = fixture.start();
+    let sibling_dir = fixture.project.join("migrations/other");
+    let prefix_sibling_dir = fixture.project.join("migrations/ledger-other");
+
+    for (path, sql) in [
+        (
+            sibling_dir.join("0001_other.sql"),
+            Some("CREATE TABLE other_items (id integer, note text);\n"),
+        ),
+        (
+            sibling_dir.join("0002_other.sql"),
+            Some("CREATE TABLE second_other (id integer);\n"),
+        ),
+        (sibling_dir.join("0001_other.sql"), None),
+        (
+            prefix_sibling_dir.join("0002_extra.sql"),
+            Some("CREATE TABLE extra_two (id integer);\n"),
+        ),
+    ] {
+        match sql {
+            Some(sql) => fs::write(path, sql).unwrap(),
+            None => fs::remove_file(path).unwrap(),
+        }
+        fixture.poll(&mut watcher, &mut products).unwrap();
+    }
+
+    assert_reload_clean(&fixture, None);
+    assert!(!fixture.root.join(POINTER).exists());
+    assert!(!fixture.root.join("generation-2").exists());
+
+    // A normal code edit alongside another undeclared sibling change still
+    // builds and publishes generation 2.
+    fs::write(
+        sibling_dir.join("0003_other.sql"),
+        "CREATE TABLE third_other (id integer);\n",
+    )
+    .unwrap();
+    fs::write(
+        fixture.project.join("functions/draft/index.ts"),
+        "export const version = 20;\n",
+    )
+    .unwrap();
+    fixture.poll(&mut watcher, &mut products).unwrap();
+    assert!(fixture
+        .root
+        .join("generation-2/function-inputs.json")
+        .is_file());
+    assert_eq!(fixture.pointer(), json!({"generation": 2}));
+    assert_reload_clean(&fixture, Some(2));
+}
+
+#[test]
+fn later_code_and_limit_edits_after_a_migration_edit_cannot_bypass_restart_needed() {
+    let fixture = migration_fixture(ConnectionUsage::Listed);
+    let (mut products, mut watcher) = fixture.start();
+    let code = fixture.project.join("functions/draft/index.ts");
+
+    // First, edit only the declared migration file.
+    apply_migration_edit(&fixture, MigrationEdit::Modify);
+    fixture.poll(&mut watcher, &mut products).unwrap();
+    assert_migration_restart(&fixture, &watcher, 1, None);
+
+    // A later code edit while the migration folder remains changed from the
+    // startup baseline must keep restartNeeded and publish no generation.
+    fs::write(&code, "export const version = 20;\n").unwrap();
+    fixture.poll(&mut watcher, &mut products).unwrap();
+    assert_migration_restart(&fixture, &watcher, 1, None);
+
+    // A later Session-replaceable limits edit must also keep restartNeeded
+    // instead of attempting Session replacement.
+    let mut updated = fixture.service.clone();
+    updated["functions"]["draft"]["limits"]["timeoutSeconds"] = json!(20);
+    fs::write(&fixture.service_file, updated.to_string()).unwrap();
+    fixture.poll(&mut watcher, &mut products).unwrap();
+    assert_migration_restart(&fixture, &watcher, 1, None);
+}
+
+#[test]
+fn empty_declared_migration_directory_and_symlink_changes_require_restart_safely() {
+    use std::os::unix::fs::symlink;
+
+    // Adding a file to an initially empty declared migration directory must
+    // trigger restartNeeded.
+    let empty_fixture = forwarded_session_fixture(|project, service| {
+        fs::create_dir_all(project.join("migrations/empty")).unwrap();
+        service["connections"] = json!({
+            "ledger": {"kind": "postgres", "migrations": "migrations/empty"}
+        });
+    });
+    let (mut products, mut watcher) = empty_fixture.start();
+    fs::write(
+        empty_fixture.project.join("migrations/empty/0001_init.sql"),
+        "CREATE TABLE items (id integer);\n",
+    )
+    .unwrap();
+    empty_fixture.poll(&mut watcher, &mut products).unwrap();
+    assert_migration_restart(&empty_fixture, &watcher, 1, None);
+
+    // Adding a symlink loop inside a declared migration directory must not be
+    // followed and must trigger restartNeeded without a scan error.
+    let symlink_entry = migration_fixture(ConnectionUsage::Listed);
+    let (mut products, mut watcher) = symlink_entry.start();
+    symlink(
+        "0002_loop.sql",
+        symlink_entry
+            .project
+            .join("migrations/ledger/0002_loop.sql"),
+    )
+    .unwrap();
+    symlink_entry.poll(&mut watcher, &mut products).unwrap();
+    assert_migration_restart(&symlink_entry, &watcher, 1, None);
+
+    // Replacing an ancestor of the migration directory with a symlink must not
+    // traverse through the symlink and must trigger restartNeeded.
+    let symlink_ancestor = migration_fixture(ConnectionUsage::Listed);
+    let (mut products, mut watcher) = symlink_ancestor.start();
+    let relocated = symlink_ancestor.base.join("outside-migrations");
+    fs::rename(symlink_ancestor.project.join("migrations"), &relocated).unwrap();
+    symlink(&relocated, symlink_ancestor.project.join("migrations")).unwrap();
+    symlink_ancestor.poll(&mut watcher, &mut products).unwrap();
+    assert_migration_restart(&symlink_ancestor, &watcher, 1, None);
+}
+
+#[test]
+fn migration_directory_scan_limits_and_read_errors_stay_visible() {
+    use std::os::unix::fs::PermissionsExt;
+
+    struct RestorePermissions(PathBuf);
+    impl Drop for RestorePermissions {
+        fn drop(&mut self) {
+            let _ = fs::set_permissions(&self.0, fs::Permissions::from_mode(0o700));
+        }
+    }
+
+    // Nesting beyond the watcher's depth limit inside a migration directory
+    // surfaces a visible input scan error instead of recursing unboundedly.
+    let deep = migration_fixture(ConnectionUsage::Listed);
+    let (mut products, mut watcher) = deep.start();
+    let mut nested = deep.project.join("migrations/ledger");
+    for _ in 0..66 {
+        nested.push("d");
+    }
+    fs::create_dir_all(&nested).unwrap();
+    deep.poll(&mut watcher, &mut products).unwrap();
+    assert_eq!(
+        watcher.state.build_error,
+        Some(BuildDiagnostic::input_scan())
+    );
+    assert_eq!(
+        deep.status()["functionReload"]["buildError"]["message"],
+        INPUT_SCAN_ERROR
+    );
+
+    // An unreadable declared migration directory surfaces a visible input scan
+    // error, and restoring permissions recovers cleanly.
+    let unreadable = migration_fixture(ConnectionUsage::NoFunctions);
+    let (mut products, mut watcher) = unreadable.start();
+    let dir = unreadable.project.join("migrations/ledger");
+    let _guard = RestorePermissions(dir.clone());
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o000)).unwrap();
+    unreadable.poll(&mut watcher, &mut products).unwrap();
+    assert_eq!(
+        watcher.state.build_error,
+        Some(BuildDiagnostic::input_scan())
+    );
+    assert_eq!(
+        unreadable.status()["functionReload"]["buildError"]["message"],
+        INPUT_SCAN_ERROR
+    );
+
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
+    apply_migration_edit(&unreadable, MigrationEdit::Add);
+    unreadable.poll(&mut watcher, &mut products).unwrap();
+    assert_migration_restart(&unreadable, &watcher, 1, None);
+}
+
+const DEFAULT_BUILD_HELPER: &str = "#!/usr/bin/env bash\nset -euo pipefail\n/bin/mkdir \"$3\"\nprintf '%s' '[\"imports/input.ts\"]' > \"$3/function-inputs.json\"\n";
+
+fn write_build_helper(fixture: &ForwardedSessionFixture, extra_command: Option<&str>) {
+    let mut script = DEFAULT_BUILD_HELPER.to_owned();
+    if let Some(command) = extra_command {
+        script.push_str(command);
+        script.push('\n');
+    }
+    fs::write(fixture.project.join("build-fixture.sh"), script).unwrap();
+}
+
+#[test]
+fn migration_edit_during_build_blocks_candidate_publication() {
+    let fixture = migration_fixture(ConnectionUsage::Listed);
+    let (mut products, mut watcher) = fixture.start();
+    let code = fixture.project.join("functions/draft/index.ts");
+
+    // Advance cleanly to generation 2 so the prior pointer and receipt exist.
+    fs::write(&code, "export const version = 20;\n").unwrap();
+    fixture.poll(&mut watcher, &mut products).unwrap();
+    assert_eq!(fixture.pointer(), json!({"generation": 2}));
+    write_private(
+        &fixture.root.join(RECEIPT),
+        br#"{"generation":2,"attempted":2,"lastReload":123,"startupFailed":false}"#,
+    )
+    .unwrap();
+    fixture.poll(&mut watcher, &mut products).unwrap();
+    assert_eq!(fixture.status()["functionReload"]["generation"], 2);
+
+    // Modify a declared migration inside the build helper while rebuilding code.
+    write_build_helper(
+        &fixture,
+        Some(
+            "printf '%s\\n' 'CREATE TABLE items (id integer, edited_during_build text);' > migrations/ledger/0001_init.sql",
+        ),
+    );
+    fs::write(&code, "export const version = 300;\n").unwrap();
+    fixture.poll(&mut watcher, &mut products).unwrap();
+    assert!(
+        fs::read_to_string(fixture.project.join("migrations/ledger/0001_init.sql"))
+            .unwrap()
+            .contains("edited_during_build")
+    );
+    assert_migration_restart(&fixture, &watcher, 2, Some(2));
+    assert_eq!(fixture.status()["functionReload"]["lastReload"], 123);
+
+    // A later code edit must keep restartNeeded and never publish generation 3.
+    write_build_helper(&fixture, None);
+    fs::write(&code, "export const version = 4000;\n").unwrap();
+    fixture.poll(&mut watcher, &mut products).unwrap();
+    assert_migration_restart(&fixture, &watcher, 2, Some(2));
+    assert_eq!(fixture.status()["functionReload"]["lastReload"], 123);
+}
+
+#[test]
+fn migration_edit_during_build_blocks_session_replacement() {
+    let fixture = migration_fixture(ConnectionUsage::Listed);
+    let (mut products, mut watcher) = fixture.start();
+    let code = fixture.project.join("functions/draft/index.ts");
+
+    // Add a declared migration file inside the build helper while building a
+    // Session-replaceable limits edit.
+    write_build_helper(
+        &fixture,
+        Some(
+            "printf '%s\\n' 'CREATE TABLE audit (id integer);' > migrations/ledger/0002_during_build.sql",
+        ),
+    );
+    let mut updated = fixture.service.clone();
+    updated["functions"]["draft"]["limits"]["timeoutSeconds"] = json!(20);
+    fs::write(&fixture.service_file, updated.to_string()).unwrap();
+
+    fixture.poll(&mut watcher, &mut products).unwrap();
+    assert!(fixture
+        .project
+        .join("migrations/ledger/0002_during_build.sql")
+        .is_file());
+    assert_migration_restart(&fixture, &watcher, 1, None);
+
+    // Later code and limits edits must retain restartNeeded without publishing
+    // or attempting Session replacement.
+    write_build_helper(&fixture, None);
+    fs::write(&code, "export const version = 20;\n").unwrap();
+    fixture.poll(&mut watcher, &mut products).unwrap();
+    assert_migration_restart(&fixture, &watcher, 1, None);
+
+    updated["functions"]["draft"]["limits"]["timeoutSeconds"] = json!(25);
+    fs::write(&fixture.service_file, updated.to_string()).unwrap();
+    fixture.poll(&mut watcher, &mut products).unwrap();
+    assert_migration_restart(&fixture, &watcher, 1, None);
+}
+
+#[test]
+fn dev_wiring_restart_keeps_precedence_over_migration_changes() {
+    let fixture = migration_fixture(ConnectionUsage::Listed);
+    let (mut products, mut watcher) = fixture.start();
+
+    let dev_file = fixture.project.join("dev.yaml");
+    let mut dev: Value = serde_json::from_str(&fs::read_to_string(&dev_file).unwrap()).unwrap();
+    dev["preview"]["page"] = json!("/updated");
+    fs::write(&dev_file, dev.to_string()).unwrap();
+    apply_migration_edit(&fixture, MigrationEdit::Modify);
+
+    fixture.poll(&mut watcher, &mut products).unwrap();
+    let report = fixture.status();
+    assert_eq!(report["functionReload"]["generation"], 1);
+    assert_eq!(
+        report["functionReload"]["restartNeeded"],
+        DEV_WIRING_RESTART_NEEDED
+    );
+    assert!(!fixture.root.join(POINTER).exists());
+    assert!(!fixture.root.join("generation-2").exists());
+
+    apply_migration_edit(&fixture, MigrationEdit::Add);
+    fixture.poll(&mut watcher, &mut products).unwrap();
+    assert_eq!(
+        fixture.status()["functionReload"]["restartNeeded"],
+        DEV_WIRING_RESTART_NEEDED
+    );
 }

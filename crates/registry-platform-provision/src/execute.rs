@@ -5,9 +5,16 @@
 //! error carries statement text, a URL, a password, a verifier or a driver
 //! message: errors name the step, the object and the SQLSTATE.
 
+mod functions;
+
 use std::fmt;
 
 use tokio_postgres::Client;
+
+pub use functions::{
+    execute_functions, ConnectionOutcome, FunctionDiagnostic, FunctionFailure, FunctionOutcome,
+    RetainedDatabase,
+};
 
 use crate::{
     admin::{bounded_call, AdminConfig, CallFailure, ConnectFailure, Session},
@@ -33,6 +40,11 @@ pub enum Mode {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(
+    feature = "cli",
+    derive(serde::Serialize),
+    serde(rename_all = "lowercase")
+)]
 pub enum StatementOutcome {
     /// The statement ran and its object did not exist before.
     Created,
@@ -44,6 +56,11 @@ pub enum StatementOutcome {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(
+    feature = "cli",
+    derive(serde::Serialize),
+    serde(rename_all = "camelCase")
+)]
 pub struct Outcome {
     /// One entry per planned statement, in plan order.
     pub statements: Vec<(&'static str, StatementOutcome)>,
@@ -53,6 +70,12 @@ pub struct Outcome {
 /// Why provisioning stopped. `code` is the diagnostic code of the report.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ProvisionError {
+    /// No function statement ran. The first refusal supplies the primary
+    /// code and step, and `function_refusals` exposes the full ordered list.
+    FunctionPreflight {
+        first: Box<FunctionDiagnostic>,
+        others: Vec<FunctionDiagnostic>,
+    },
     AdminConnectFailed {
         sqlstate: Option<String>,
     },
@@ -123,8 +146,18 @@ pub enum ProvisionError {
 }
 
 impl ProvisionError {
+    /// All preflight diagnostics, including refusals before a failed catalog read.
+    pub fn function_refusals(&self) -> impl Iterator<Item = &FunctionDiagnostic> {
+        let (first, others) = match self {
+            Self::FunctionPreflight { first, others } => (Some(first.as_ref()), others.as_slice()),
+            _ => (None, &[][..]),
+        };
+        first.into_iter().chain(others)
+    }
+
     pub fn code(&self) -> &'static str {
         match self {
+            Self::FunctionPreflight { first, .. } => first.code,
             Self::AdminConnectFailed { .. } => "platform.provision.admin-connect-failed",
             Self::DatabaseConnectFailed { .. } => "platform.provision.database-connect-failed",
             Self::UnsupportedPostgres => "platform.provision.unsupported-postgres",
@@ -147,13 +180,16 @@ impl ProvisionError {
     pub fn may_have_run_statements(&self) -> bool {
         !matches!(
             self,
-            Self::AdminConnectFailed { .. } | Self::UnsupportedPostgres
+            Self::AdminConnectFailed { .. }
+                | Self::UnsupportedPostgres
+                | Self::FunctionPreflight { .. }
         )
     }
 
     /// The step of the plan the error belongs to, the report's `path`.
     pub fn step(&self) -> Option<&'static str> {
         match self {
+            Self::FunctionPreflight { first, .. } => first.step,
             Self::StatementNeedsPrivilege { step, .. }
             | Self::RoleAttributesDiffer { step, .. }
             | Self::RoleSettingsDiffer { step, .. }
@@ -176,7 +212,9 @@ impl ProvisionError {
 
 fn statement_kind(step: &str) -> &str {
     match step {
-        "role.migration" | "role.runtime" | "role.spatial-bbox" => "CREATE ROLE",
+        "role.migration" | "role.runtime" | "role.spatial-bbox" | "role.function" => "CREATE ROLE",
+        "role.password" => "ALTER ROLE",
+        "database.mark" => "COMMENT ON DATABASE",
         "database.create" => "CREATE DATABASE",
         "database.revoke-public" => "REVOKE on the database",
         "database.grant-connect" => "GRANT CONNECT on the database",
@@ -204,6 +242,7 @@ fn needed(needs: Needs) -> &'static str {
 impl fmt::Display for ProvisionError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::FunctionPreflight { first, .. } => f.write_str(&first.message),
             Self::AdminConnectFailed { sqlstate: None } => {
                 f.write_str("cannot open a session with the administrator URL")
             }
@@ -424,27 +463,31 @@ async fn run_plan(
     }
     let mut database: Option<Session> = None;
     for statement in plan.statements() {
-        let session =
-            match statement.scope {
-                Scope::Server => server,
-                Scope::Database => match &mut database {
-                    Some(session) => &session.client,
-                    empty => {
-                        &empty
-                            .insert(admin.connect(Some(plan.database())).await.map_err(
-                                |failure| ProvisionError::DatabaseConnectFailed {
-                                    database: plan.database().to_owned(),
-                                    sqlstate: failure.sqlstate,
-                                },
-                            )?)
-                            .client
-                    }
-                },
-            };
+        let session = match statement.scope {
+            Scope::Server => server,
+            Scope::Database => match &mut database {
+                Some(session) => &session.client,
+                empty => {
+                    &empty
+                        .insert(connect_database(admin, plan.database()).await?)
+                        .client
+                }
+            },
+        };
         let outcome = run_statement(session, plan, statement, mode).await?;
         statements.push((statement.step, outcome));
     }
     Ok(())
+}
+
+async fn connect_database(admin: &AdminConfig, database: &str) -> Result<Session, ProvisionError> {
+    admin
+        .connect(Some(database))
+        .await
+        .map_err(|failure| ProvisionError::DatabaseConnectFailed {
+            database: database.to_owned(),
+            sqlstate: failure.sqlstate,
+        })
 }
 
 async fn verify_floor(server: &Client) -> Result<(), ProvisionError> {
@@ -473,13 +516,13 @@ async fn run_statement(
     };
     if present {
         if let (Mode::ReconcileAccess, Some((step, sql))) = (mode, &statement.present_access) {
-            apply(session, plan, statement, step, sql).await?;
+            apply(session, plan.database(), statement, step, sql).await?;
         }
         return Ok(StatementOutcome::Present);
     }
     apply(
         session,
-        plan,
+        plan.database(),
         statement,
         statement.step,
         statement.executable(),
@@ -494,7 +537,7 @@ async fn run_statement(
 
 async fn apply(
     session: &Client,
-    plan: &Plan,
+    database: &str,
     statement: &Statement,
     step: &'static str,
     sql: &str,
@@ -507,12 +550,158 @@ async fn apply(
                     step,
                     needs: statement.needs,
                     scope: statement.scope,
-                    database: plan.database().to_owned(),
+                    database: database.to_owned(),
                 }
             } else {
                 call_error(step, failure)
             }
         })
+}
+
+struct RoleInspection {
+    login: bool,
+    privileged: bool,
+    inherits: bool,
+    redirected: bool,
+    other_membership: bool,
+    marked: bool,
+}
+
+impl RoleInspection {
+    fn check(
+        &self,
+        step: &'static str,
+        name: &str,
+        login: bool,
+        allow_inherit: bool,
+    ) -> Result<(), ProvisionError> {
+        if self.login != login || self.privileged || (self.inherits && !allow_inherit) {
+            return Err(ProvisionError::RoleAttributesDiffer {
+                step,
+                role: name.to_owned(),
+            });
+        }
+        if self.redirected {
+            return Err(ProvisionError::RoleSettingsDiffer {
+                step,
+                role: name.to_owned(),
+            });
+        }
+        if self.other_membership {
+            return Err(ProvisionError::RoleMembershipDiffers {
+                step,
+                role: name.to_owned(),
+            });
+        }
+        Ok(())
+    }
+}
+
+async fn inspect_role(
+    session: &Client,
+    step: &'static str,
+    name: &str,
+    member_of: Option<&str>,
+    database: &str,
+    marker: Option<&str>,
+) -> Result<Option<RoleInspection>, ProvisionError> {
+    // The first EXISTS finds defaults for `role`, `search_path` or
+    // `session_authorization` in every database or in the provisioned one.
+    // The second finds any membership other than `member_of` granted as
+    // the plan grants it. Only a function role may keep INHERIT.
+    let row = bounded_call(session.query_opt(
+        "SELECT r.rolcanlogin, r.rolsuper OR r.rolcreatedb OR r.rolcreaterole \
+                OR r.rolbypassrls OR r.rolreplication, r.rolinherit, \
+                EXISTS (SELECT 1 FROM pg_catalog.pg_db_role_setting s, \
+                               unnest(s.setconfig) AS c \
+                         WHERE s.setrole = r.oid \
+                           AND (s.setdatabase = 0 \
+                                OR s.setdatabase = (SELECT d.oid \
+                                                      FROM pg_catalog.pg_database d \
+                                                     WHERE d.datname = $3)) \
+                           AND lower(split_part(c, '=', 1)) \
+                               IN ('role', 'search_path', 'session_authorization')), \
+                EXISTS (SELECT 1 FROM pg_catalog.pg_auth_members m \
+                          JOIN pg_catalog.pg_roles g ON g.oid = m.roleid \
+                         WHERE m.member = r.oid \
+                           AND NOT (coalesce(g.rolname = $2::text, false) \
+                                    AND NOT m.inherit_option \
+                                    AND m.set_option \
+                                    AND NOT m.admin_option)), \
+                pg_catalog.shobj_description(r.oid, 'pg_authid') IS NOT DISTINCT FROM $4::text \
+           FROM pg_catalog.pg_roles r WHERE r.rolname = $1",
+        &[&name, &member_of, &database, &marker],
+    ))
+    .await
+    .map_err(|failure| call_error(step, failure))?;
+    row.map(|row| {
+        let flag = |index: usize| row.try_get(index).map_err(|_| unreadable(step));
+        Ok(RoleInspection {
+            login: flag(0)?,
+            privileged: flag(1)?,
+            inherits: flag(2)?,
+            redirected: flag(3)?,
+            other_membership: flag(4)?,
+            marked: flag(5)?,
+        })
+    })
+    .transpose()
+}
+
+struct DatabaseInspection {
+    can_act: bool,
+    template: bool,
+    marked: bool,
+    uncommented: bool,
+    open: bool,
+}
+
+impl DatabaseInspection {
+    fn check(&self, database: &str) -> Result<(), ProvisionError> {
+        if self.template {
+            Err(ProvisionError::DatabaseIsTemplate {
+                database: database.to_owned(),
+            })
+        } else if self.can_act {
+            Ok(())
+        } else {
+            Err(ProvisionError::DatabaseOwnerDiffers {
+                database: database.to_owned(),
+            })
+        }
+    }
+}
+
+async fn inspect_database(
+    session: &Client,
+    name: &str,
+    marker: Option<&str>,
+) -> Result<Option<DatabaseInspection>, ProvisionError> {
+    const STEP: &str = "database.create";
+    // Ownership privileges follow membership with INHERIT, which is
+    // what `pg_has_role(..., 'USAGE')` tests, and are held by every
+    // superuser. Compare shared comments on the server so catalog text
+    // cannot reach a refusal.
+    let row = bounded_call(session.query_opt(
+        "SELECT pg_catalog.pg_has_role(current_user, datdba, 'USAGE'), datistemplate, \
+                pg_catalog.shobj_description(oid, 'pg_database') IS NOT DISTINCT FROM $2::text, \
+                pg_catalog.shobj_description(oid, 'pg_database') IS NULL, datallowconn \
+           FROM pg_catalog.pg_database WHERE datname = $1",
+        &[&name, &marker],
+    ))
+    .await
+    .map_err(|failure| call_error(STEP, failure))?;
+    row.map(|row| {
+        let flag = |index: usize| row.try_get(index).map_err(|_| unreadable(STEP));
+        Ok(DatabaseInspection {
+            can_act: flag(0)?,
+            template: flag(1)?,
+            marked: flag(2)?,
+            uncommented: flag(3)?,
+            open: flag(4)?,
+        })
+    })
+    .transpose()
 }
 
 /// Whether the probed object already exists in the shape the plan creates.
@@ -531,95 +720,27 @@ async fn probe_is_satisfied(
             login,
             member_of,
         } => {
-            // Columns 1 to 6 are attributes that must be false: the six
-            // flags. Column 7 is a default for `role`, `search_path` or
-            // `session_authorization` set for the role in every database or
-            // in the provisioned one. Column 8 is membership of any role
-            // other than `member_of` granted as the plan grants it.
-            let row = bounded_call(session.query_opt(
-                "SELECT r.rolcanlogin, r.rolsuper, r.rolcreatedb, r.rolcreaterole, \
-                        r.rolinherit, r.rolbypassrls, r.rolreplication, \
-                        EXISTS (SELECT 1 FROM pg_catalog.pg_db_role_setting s, \
-                                       unnest(s.setconfig) AS c \
-                                 WHERE s.setrole = r.oid \
-                                   AND (s.setdatabase = 0 \
-                                        OR s.setdatabase = (SELECT d.oid \
-                                                              FROM pg_catalog.pg_database d \
-                                                             WHERE d.datname = $3)) \
-                                   AND lower(split_part(c, '=', 1)) \
-                                       IN ('role', 'search_path', 'session_authorization')), \
-                        EXISTS (SELECT 1 FROM pg_catalog.pg_auth_members m \
-                                  JOIN pg_catalog.pg_roles g ON g.oid = m.roleid \
-                                 WHERE m.member = r.oid \
-                                   AND NOT (coalesce(g.rolname = $2::text, false) \
-                                            AND NOT m.inherit_option \
-                                            AND m.set_option \
-                                            AND NOT m.admin_option)) \
-                   FROM pg_catalog.pg_roles r WHERE r.rolname = $1",
-                &[name, member_of, &plan.database()],
-            ))
-            .await
-            .map_err(|failure| call_error(step, failure))?;
-            let Some(row) = row else {
+            let Some(role) = inspect_role(
+                session,
+                step,
+                name,
+                member_of.as_deref(),
+                plan.database(),
+                None,
+            )
+            .await?
+            else {
                 return Ok(false);
             };
-            let can_login: bool = row.try_get(0).map_err(|_| unreadable(step))?;
-            let mut others = false;
-            for column in 1..7 {
-                let flag: bool = row.try_get(column).map_err(|_| unreadable(step))?;
-                others |= flag;
-            }
-            if can_login != *login || others {
-                return Err(ProvisionError::RoleAttributesDiffer {
-                    step,
-                    role: name.clone(),
-                });
-            }
-            let redirected: bool = row.try_get(7).map_err(|_| unreadable(step))?;
-            if redirected {
-                return Err(ProvisionError::RoleSettingsDiffer {
-                    step,
-                    role: name.clone(),
-                });
-            }
-            let other_membership: bool = row.try_get(8).map_err(|_| unreadable(step))?;
-            if other_membership {
-                return Err(ProvisionError::RoleMembershipDiffers {
-                    step,
-                    role: name.clone(),
-                });
-            }
+            role.check(step, name, *login, false)?;
             Ok(true)
         }
         Probe::Database { name } => {
-            // Ownership privileges follow membership with INHERIT, which is
-            // what `pg_has_role(..., 'USAGE')` tests, and are held by every
-            // superuser.
-            let row = bounded_call(session.query_opt(
-                "SELECT pg_catalog.pg_has_role(current_user, datdba, 'USAGE'), datistemplate \
-                   FROM pg_catalog.pg_database WHERE datname = $1",
-                &[name],
-            ))
-            .await
-            .map_err(|failure| call_error(step, failure))?;
-            match row {
-                None => Ok(false),
-                Some(row) => {
-                    let can_act: bool = row.try_get(0).map_err(|_| unreadable(step))?;
-                    let template: bool = row.try_get(1).map_err(|_| unreadable(step))?;
-                    if template {
-                        Err(ProvisionError::DatabaseIsTemplate {
-                            database: name.clone(),
-                        })
-                    } else if can_act {
-                        Ok(true)
-                    } else {
-                        Err(ProvisionError::DatabaseOwnerDiffers {
-                            database: name.clone(),
-                        })
-                    }
-                }
-            }
+            let Some(database) = inspect_database(session, name, None).await? else {
+                return Ok(false);
+            };
+            database.check(name)?;
+            Ok(true)
         }
         Probe::Extension {
             name,
@@ -723,26 +844,35 @@ pub async fn verify_logins(
         roles.push(&target.runtime);
     }
     for role in roles {
-        let failed = |sqlstate: Option<String>| ProvisionError::RoleLoginFailed {
-            role: role.name.clone(),
-            sqlstate,
-        };
-        let session = admin
-            .connect_as(&target.database, &role.name, role.password())
-            .await
-            .map_err(|failure| failed(failure.sqlstate))?;
-        let row = bounded_call(session.client.query_one("SELECT current_user::text", &[]))
-            .await
-            .map_err(|failure| {
-                failed(match failure {
-                    CallFailure::Server { sqlstate } => Some(sqlstate),
-                    CallFailure::Unconfirmed => None,
-                })
-            })?;
-        let current: String = row.try_get(0).map_err(|_| failed(None))?;
-        if current != role.name {
-            return Err(failed(None));
-        }
+        verify_login(admin, &target.database, role).await?;
+    }
+    Ok(())
+}
+
+async fn verify_login(
+    admin: &AdminConfig,
+    database: &str,
+    role: &crate::RoleCredential,
+) -> Result<(), ProvisionError> {
+    let failed = |sqlstate: Option<String>| ProvisionError::RoleLoginFailed {
+        role: role.name.clone(),
+        sqlstate,
+    };
+    let session = admin
+        .connect_as(database, &role.name, role.password())
+        .await
+        .map_err(|failure| failed(failure.sqlstate))?;
+    let row = bounded_call(session.client.query_one("SELECT current_user::text", &[]))
+        .await
+        .map_err(|failure| {
+            failed(match failure {
+                CallFailure::Server { sqlstate } => Some(sqlstate),
+                CallFailure::Unconfirmed => None,
+            })
+        })?;
+    let current: String = row.try_get(0).map_err(|_| failed(None))?;
+    if current != role.name {
+        return Err(failed(None));
     }
     Ok(())
 }
@@ -750,6 +880,31 @@ pub async fn verify_logins(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_function_role_can_keep_inherit_and_neither_can_keep_a_membership() {
+        let mut role = RoleInspection {
+            login: true,
+            privileged: false,
+            inherits: true,
+            redirected: false,
+            other_membership: false,
+            marked: true,
+        };
+        assert!(role.check("role.function", "role", true, true).is_ok());
+        assert!(matches!(
+            role.check("role.runtime", "role", true, false),
+            Err(ProvisionError::RoleAttributesDiffer { .. })
+        ));
+        role.inherits = false;
+        role.other_membership = true;
+        for (step, allow_inherit) in [("role.function", true), ("role.runtime", false)] {
+            assert!(matches!(
+                role.check(step, "role", true, allow_inherit),
+                Err(ProvisionError::RoleMembershipDiffers { .. })
+            ));
+        }
+    }
 
     #[test]
     fn extension_versions_compare_by_major_and_minor() {

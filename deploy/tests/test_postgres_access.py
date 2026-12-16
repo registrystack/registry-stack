@@ -12,6 +12,14 @@ ADDRESSES = ("10.42.0.7", "fd00::7")
 CONNECTION_TYPES = {"local", "host", "hostssl", "hostnossl"}
 
 
+def modelled_names(field, prefix):
+    if field == prefix:
+        return True
+    return all(name[:1] not in {"@", "/", "+", '"'}
+               and name not in {"sameuser", "samerole", "samegroup", "replication"}
+               for name in field.split(","))
+
+
 def hba_rules():
     """Return the reference pg_hba.conf rules in order, refusing forms this model does not evaluate."""
     lines = (POSTGRES / "postgres.yaml").read_text().splitlines()
@@ -23,15 +31,20 @@ def hba_rules():
         if not fields:
             continue
         kind = fields[0]
-        names = fields[1].split(",") + fields[2].split(",")
         if (
             kind not in CONNECTION_TYPES or len(fields) != (4 if kind == "local" else 5)
-            or any(name[:1] in {"@", "/", "+", '"'} or name in {"sameuser", "samerole", "samegroup", "replication"}
-                   for name in names)
+            or not modelled_names(fields[1], "/^db_")
+            or not modelled_names(fields[2], "/^rw_")
         ):
             raise ValueError(f"Unmodelled pg_hba rule: {line.strip()}")
         rules.append(fields)
     return rules
+
+
+def matches_name(field, name):
+    if field.startswith("/^"):
+        return name.startswith(field[2:])
+    return bool({"all", name} & set(field.split(",")))
 
 
 def hba_method(connection, database, role, address=None):
@@ -47,7 +60,7 @@ def hba_method(connection, database, role, address=None):
             continue
         elif ipaddress.ip_address(address) not in ipaddress.ip_network(rest[0]):
             continue
-        if {"all", database} & set(databases.split(",")) and {"all", role} & set(roles.split(",")):
+        if matches_name(databases, database) and matches_name(roles, role):
             return rest[-1]
     return None
 
@@ -61,6 +74,19 @@ def database_names(listing):
 
 
 class NetworkRulesTest(unittest.TestCase):
+    def test_function_roles_may_authenticate_only_to_function_databases(self):
+        role = "rw_service_ledger"
+        database = "db_service_ledger"
+        for address in ADDRESSES:
+            with self.subTest(address=address):
+                self.assertEqual(hba_method("hostssl", database, role, address), "scram-sha-256")
+                self.assertEqual(hba_method("hostnossl", database, role, address), "reject")
+                self.assertEqual(hba_method("hostssl", database, "postgres", address), "reject")
+            for other in (*PRODUCT_DATABASES, *SHARED_DATABASES, "mapped_ledger"):
+                with self.subTest(address=address, database=other):
+                    self.assertEqual(hba_method("hostssl", other, role, address), "reject")
+                    self.assertEqual(hba_method("hostnossl", other, role, address), "reject")
+
     def test_no_role_opens_a_network_session_on_a_shared_database(self):
         for database in SHARED_DATABASES:
             for role in (*PRODUCT_ROLES, "postgres"):

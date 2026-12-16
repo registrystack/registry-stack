@@ -141,6 +141,8 @@ formats:
         whenOmitted: refused
       - pointer: /connections/*/credentialRef
         whenOmitted: closed
+      - pointer: /connections/*/caBundleRef
+        whenOmitted: open
     restrictingMembers: []
 
   - id: platform/connections-check-report
@@ -3988,6 +3990,37 @@ formats:
       symbol: run_provision
     check: none
     example: crates/registry-platform-provision/example/provision-report.json
+    conformance: none
+    securityMembers: []
+    restrictingMembers: []
+  - id: platform/cli-function-database-provision-report
+    product: platform
+    title: CLI function database provision report
+    files: []
+    syntax: json
+    audience: generated
+    stability: unpromised
+    current:
+      apiVersion: id.registrystack.org/formats/platform/cli-function-database-provision-report/v1alpha1
+      kind: PlatformCliFunctionDatabaseProvisionReport
+      checkedBy:
+        file: crates/registry-platform-provision/src/cli/functions.rs
+        symbol: FUNCTION_REPORT_API_VERSION
+    target:
+      apiVersion: id.registrystack.org/formats/platform/cli-function-database-provision-report/v1alpha1
+      kind: PlatformCliFunctionDatabaseProvisionReport
+    schema:
+      path: crates/registry-platform-provision/schema/function-provision-report.schema.json
+      id: https://id.registrystack.org/schemas/platform/cli-function-database-provision-report/cli-function-database-provision-report.v1alpha1.schema.json
+      origin: generated
+      generator: cargo run -p registry-platform-provision --features schema --example function-provision-report-schema -- --output crates/registry-platform-provision/schema/function-provision-report.schema.json
+      driftCheck: crates/registry-platform-provision/src/cli/functions.rs
+    reader: none
+    emittedBy:
+      file: crates/registry-platform-provision/src/cli/functions.rs
+      symbol: run_function_provision
+    check: none
+    example: crates/registry-platform-provision/example/function-provision-report.json
     conformance: none
     securityMembers: []
     restrictingMembers: []

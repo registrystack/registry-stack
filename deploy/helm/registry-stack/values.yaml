@@ -720,7 +720,8 @@ session:
       podSelector:
         matchLabels:
           k8s-app: kube-dns
-    # The issuer's endpoints. The chart adds the paths to its own upstreams.
+    # The issuer's and PostgreSQL's endpoints. The chart adds the paths to
+    # its own upstreams.
     dependencyEgress: []
   hostAliases: []
   nodeSelector: {}
@@ -731,7 +732,26 @@ session:
 # --set-file functions.manifest=... or as a string in the operator values.
 functions:
   manifest: ""
+  # One mapping per connection declared in functions.manifest. For Postgres,
+  # use { provided: true } alone or map host, port, database and secretName
+  # with an optional caBundleKey naming PEM roots in that Secret.
   connections: {}
+  # One PostgreSQL server per release holds all provided databases, including
+  # the service store when functions.manifest declares one.
+  provided:
+    host: ""
+    port: 5432
+    # One Secret with a connection-<name> key per provided connection and a
+    # service-store key for a declared store, each holding a JSON object with
+    # user and password.
+    secretName: ""
+    # Optional key in that Secret holding PEM roots for the server certificate.
+    # Not connection-<name>, and not service-store when a store is declared.
+    caBundleKey: ""
+    operation:
+      # Set both for one render of templates/functions-operation-job.yaml.
+      name: ""
+      adminSecretName: ""
 
 # The reference host's Node page and function host, built from
 # deploy/examples/business-registration/Dockerfile by the adopter and pinned by

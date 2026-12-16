@@ -415,6 +415,7 @@ fn limits(timeout_seconds: u32) -> CompiledLimits {
         body_bytes: DEFAULT_FUNCTION_BODY_BYTES,
         per_caller: DEFAULT_FUNCTION_CONCURRENCY_PER_CALLER,
         total: DEFAULT_FUNCTION_CONCURRENCY_TOTAL,
+        stream: None,
     }
 }
 
@@ -549,19 +550,24 @@ fn fd11_connections_are_resolved_and_reserved_fields_refused() {
             "/functions/review-inbox/connections/0",
         ),
         (
-            "store: {}\n",
-            "rstack.service.function-not-available",
-            "/store",
-        ),
-        (
-            "functions: {review-inbox: {store: {}}}\n",
-            "rstack.service.function-not-available",
-            "/functions/review-inbox/store",
-        ),
-        (
             "connections: {ledger: {kind: postgres, migrations: {}}}\n",
-            "rstack.service.function-not-available",
+            "config.expected-string",
             "/connections/ledger/migrations",
+        ),
+        (
+            "connections: {ledger: {kind: postgres, migrations: []}}\n",
+            "config.expected-string",
+            "/connections/ledger/migrations",
+        ),
+        (
+            "connections: {ledger: {kind: postgres, migrations: null}}\n",
+            "config.null-value",
+            "/connections/ledger/migrations",
+        ),
+        (
+            "connections: {_store: {kind: postgres}}\n",
+            "config.invalid-value",
+            "/connections/_store",
         ),
     ] {
         let report = function_plan(input).err().expect("refused");
@@ -609,6 +615,649 @@ fn fd11_connections_are_projected_and_unused_names_warn() {
         "rstack.service.connection-unused".to_owned(),
         "/connections/mainframe".to_owned()
     )));
+}
+
+#[test]
+fn store_collections_are_shared_by_the_functions_that_list_them() {
+    let plan = function_plan(
+        "store:\n  collections: [cursors, leases]\nfunctions:\n  review-inbox:\n    store: [cursors, leases]\n  fee-paid:\n    callers: {page: {roles: [officer]}}\n    store: [cursors]\n",
+    )
+    .expect("a store shared by two functions compiles");
+    assert_eq!(plan.store, [id("cursors"), id("leases")]);
+    assert_eq!(
+        compiled(&plan, "review-inbox").store,
+        [id("cursors"), id("leases")]
+    );
+    assert_eq!(compiled(&plan, "fee-paid").store, [id("cursors")]);
+    assert!(
+        !warnings(&plan)
+            .iter()
+            .any(|(code, _)| code == "rstack.service.collection-unused"),
+        "{:?}",
+        plan.warnings
+    );
+    let serialized = serde_json::to_value(&plan).unwrap();
+    assert_eq!(serialized["store"], json!(["cursors", "leases"]));
+    assert_eq!(
+        serialized["functionAccess"]["review-inbox"]["store"],
+        json!(["cursors", "leases"])
+    );
+    assert_eq!(
+        serialized["functionAccess"]["fee-paid"]["store"],
+        json!(["cursors"])
+    );
+}
+
+#[test]
+fn an_omitted_store_leaves_the_plan_unchanged() {
+    let plan = function_plan("functions:\n  review-inbox: {}\n")
+        .expect("a service without a store compiles");
+    assert!(plan.store.is_empty());
+    assert!(compiled(&plan, "review-inbox").store.is_empty());
+    let serialized = serde_json::to_value(&plan).unwrap();
+    assert!(serialized.get("store").is_none(), "{serialized}");
+    assert_eq!(
+        serialized["functionAccess"]["review-inbox"],
+        json!({"asCaller": [], "secrets": [], "connections": []})
+    );
+}
+
+#[test]
+fn a_function_store_names_a_declared_collection() {
+    let report = function_plan(
+        "store:\n  collections: [cursors]\nfunctions:\n  review-inbox:\n    store: [cursors, leases]\n",
+    )
+    .err()
+    .expect("an undeclared collection is refused");
+    let diagnostic = refusal(report);
+    assert_eq!(
+        diagnostic.code,
+        "rstack.service.function-unknown-collection"
+    );
+    assert_eq!(diagnostic.path, "/functions/review-inbox/store/1");
+    assert_eq!(
+        diagnostic.message,
+        "leases is not a store collection of this service."
+    );
+    assert_eq!(
+        diagnostic.suggested_action,
+        "Use a name declared under store.collections in service.yaml."
+    );
+    assert!(diagnostic.source.as_ref().unwrap().line.is_some());
+
+    // Without a store, every listed name is unknown.
+    let report = function_plan("functions:\n  review-inbox:\n    store: [cursors]\n")
+        .err()
+        .expect("a function store needs the service store");
+    assert_eq!(
+        codes_and_paths(&report),
+        found(&[(
+            "rstack.service.function-unknown-collection",
+            "/functions/review-inbox/store/0"
+        )])
+    );
+
+    // The declaration-only access report refuses it too.
+    let bytes = format!(
+        "{SERVICE_HEADER}{FUNCTION_SERVICE}store:\n  collections: [cursors]\nfunctions:\n  review-inbox:\n    store: [leases]\n"
+    );
+    let diagnostic = refusal(
+        access_report::AccessReport::from_declaration("service.yaml", bytes.as_bytes())
+            .expect_err("the access report refuses an undeclared collection"),
+    );
+    assert_eq!(
+        diagnostic.code,
+        "rstack.service.function-unknown-collection"
+    );
+    assert_eq!(diagnostic.path, "/functions/review-inbox/store/0");
+}
+
+#[test]
+fn a_store_collection_no_function_lists_warns() {
+    let plan = function_plan(
+        "store:\n  collections: [cursors, leases]\nfunctions:\n  review-inbox:\n    store: [cursors]\n",
+    )
+    .expect("an unused collection only warns");
+    let unused = plan
+        .warnings
+        .iter()
+        .filter(|diagnostic| diagnostic.code == "rstack.service.collection-unused")
+        .collect::<Vec<_>>();
+    let [unused] = unused.as_slice() else {
+        panic!("expected one unused collection: {:?}", plan.warnings);
+    };
+    assert_eq!(unused.severity, Severity::Warning);
+    assert_eq!(unused.path, "/store/collections/1");
+    assert_eq!(unused.message, "No function lists the collection leases.");
+    assert_eq!(
+        unused.suggested_action,
+        "Remove the unused collection or list it in a function that uses it."
+    );
+    assert_eq!(plan.store, [id("cursors"), id("leases")]);
+}
+
+#[test]
+fn a_store_collection_name_follows_the_connection_name_rule() {
+    let maximum = "a".repeat(30);
+    let plan = function_plan(&format!(
+        "store:\n  collections: [{maximum}]\nfunctions:\n  review-inbox:\n    store: [{maximum}]\n"
+    ))
+    .expect("a 30-character DNS label is a collection name");
+    assert_eq!(plan.store, [id(&maximum)]);
+
+    for name in ["seen_events".to_owned(), "a".repeat(31), "seen-".to_owned()] {
+        let report = function_plan(&format!("store:\n  collections: [cursors, {name}]\n"))
+            .err()
+            .expect("an invalid collection name is refused");
+        let diagnostic = refusal(report);
+        assert_eq!(diagnostic.code, "rstack.service.collection-name", "{name}");
+        assert_eq!(diagnostic.path, "/store/collections/1", "{name}");
+        assert_eq!(diagnostic.message, "A collection name must be a DNS label.");
+        assert_eq!(
+            diagnostic.suggested_action,
+            "Use 1 to 30 lower-case letters, digits and hyphens, starting with a letter and ending with a letter or digit."
+        );
+    }
+    for name in ["_store", "Cursors", "1-cursors"] {
+        let report = function_plan(&format!("store:\n  collections: [{name}]\n"))
+            .err()
+            .expect("a collection name is a local ID");
+        assert_eq!(
+            codes_and_paths(&report),
+            found(&[("config.invalid-value", "/store/collections/0")]),
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn a_store_collection_is_declared_and_listed_once() {
+    for (input, path) in [
+        ("store:\n  collections: [cursors, cursors]\n", "/store/collections/1"),
+        (
+            "store:\n  collections: [cursors]\nfunctions:\n  review-inbox:\n    store: [cursors, cursors]\n",
+            "/functions/review-inbox/store/1",
+        ),
+    ] {
+        let report = function_plan(input).err().expect("a repeated name is refused");
+        assert_eq!(
+            codes_and_paths(&report),
+            found(&[("config.duplicate-item", path)]),
+            "{input}"
+        );
+    }
+}
+
+#[test]
+fn a_malformed_store_is_refused_where_it_is_written() {
+    for (input, code, path) in [
+        ("store: {}\n", "config.missing-key", "/store"),
+        ("store: []\n", "config.invalid-type", "/store"),
+        ("store: [cursors]\n", "config.invalid-type", "/store"),
+        (
+            "store: {collections: cursors}\n",
+            "config.invalid-type",
+            "/store/collections",
+        ),
+        (
+            "store: {collections: [cursors], expiry: 60}\n",
+            "config.unknown-key",
+            "/store/expiry",
+        ),
+        (
+            "store: {collections: []}\n",
+            "rstack.service.function-empty-list",
+            "/store/collections",
+        ),
+        ("store: null\n", "config.null-value", "/store"),
+        (
+            "store: {collections: [cursors]}\nfunctions: {review-inbox: {store: []}}\n",
+            "rstack.service.function-empty-list",
+            "/functions/review-inbox/store",
+        ),
+        (
+            "store: {collections: [cursors]}\nfunctions: {review-inbox: {store: {}}}\n",
+            "config.invalid-type",
+            "/functions/review-inbox/store",
+        ),
+        (
+            "store: {collections: [cursors]}\nfunctions: {review-inbox: {store: cursors}}\n",
+            "config.invalid-type",
+            "/functions/review-inbox/store",
+        ),
+        (
+            "store: {collections: [cursors]}\nfunctions: {review-inbox: {store: {collections: [cursors]}}}\n",
+            "config.invalid-type",
+            "/functions/review-inbox/store",
+        ),
+    ] {
+        let report = function_plan(input).err().expect("refused");
+        assert!(
+            codes_and_paths(&report).contains(&(code.to_owned(), path.to_owned())),
+            "{input}: {report:?}"
+        );
+    }
+}
+
+#[test]
+fn postgres_connection_accepts_relative_migrations_folder_and_orders_sql_files() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path().canonicalize().unwrap();
+    for (project, manifest) in [("registry", "registry.yaml"), ("casework", "casework.yaml")] {
+        fs::create_dir(root.join(project)).unwrap();
+        fs::write(root.join(project).join(manifest), "").unwrap();
+    }
+    fs::write(root.join("manifest.yaml"), "").unwrap();
+    fs::create_dir_all(root.join("functions/review-inbox")).unwrap();
+    fs::write(root.join("functions/review-inbox/index.ts"), "").unwrap();
+    let migrations_dir = root.join("migrations/ledger");
+    fs::create_dir_all(&migrations_dir).unwrap();
+    for name in [
+        "0010_add_index.sql",
+        "0002_seed_roles.sql",
+        "0000_bootstrap.sql",
+        "0100_audit-view_1.sql",
+    ] {
+        fs::write(migrations_dir.join(name), "SELECT 1;\n").unwrap();
+    }
+    fs::write(
+        root.join("service.yaml"),
+        format!(
+            "{SERVICE_HEADER}{FUNCTION_SERVICE}connections:\n  ledger:\n    kind: postgres\n    migrations: migrations/ledger\nfunctions:\n  review-inbox:\n    asCaller: [permits]\n    connections: [ledger]\n"
+        ),
+    )
+    .unwrap();
+
+    let compiled_plan = plan(&root.join("service.yaml"), Options::default())
+        .expect("postgres connection with valid migrations folder compiles");
+    let expected_files = vec![
+        "0000_bootstrap.sql".to_owned(),
+        "0002_seed_roles.sql".to_owned(),
+        "0010_add_index.sql".to_owned(),
+        "0100_audit-view_1.sql".to_owned(),
+    ];
+    assert_eq!(
+        compiled_plan.connections[&id("ledger")],
+        CompiledConnection {
+            kind: ConnectionKind::Postgres,
+            migrations: Some(CompiledMigrations {
+                directory: migrations_dir.clone(),
+                files: expected_files.clone(),
+            }),
+        }
+    );
+    let serialized = serde_json::to_value(&compiled_plan).unwrap();
+    assert_eq!(
+        serialized["connections"]["ledger"],
+        json!({
+            "kind": "postgres",
+            "migrations": {
+                "directory": migrations_dir,
+                "files": expected_files,
+            }
+        })
+    );
+    let round_trip: CompiledConnection =
+        serde_json::from_value(serialized["connections"]["ledger"].clone()).unwrap();
+    assert_eq!(round_trip, compiled_plan.connections[&id("ledger")]);
+    let function = compiled(&compiled_plan, "review-inbox");
+    assert_eq!(
+        serde_json::to_value(compiled_plan.manifest_connections(function)).unwrap(),
+        json!([{"name": "ledger", "kind": "postgres"}])
+    );
+
+    // An empty migrations directory is valid and projects an empty ordered list.
+    let empty_dir = root.join("migrations/empty");
+    fs::create_dir_all(&empty_dir).unwrap();
+    fs::write(
+        root.join("service.yaml"),
+        format!(
+            "{SERVICE_HEADER}{FUNCTION_SERVICE}connections:\n  ledger:\n    kind: postgres\n    migrations: migrations/empty\n  plain:\n    kind: postgres\nfunctions:\n  review-inbox:\n    asCaller: [permits]\n    connections: [ledger, plain]\n"
+        ),
+    )
+    .unwrap();
+    let compiled_empty = plan(&root.join("service.yaml"), Options::default())
+        .expect("empty migrations folder compiles");
+    assert_eq!(
+        compiled_empty.connections[&id("ledger")],
+        CompiledConnection {
+            kind: ConnectionKind::Postgres,
+            migrations: Some(CompiledMigrations {
+                directory: empty_dir,
+                files: Vec::new(),
+            }),
+        }
+    );
+    // Absence stays byte-compatible with the prior connection representation.
+    assert_eq!(
+        serde_json::to_string(&compiled_empty.connections[&id("plain")]).unwrap(),
+        r#"{"kind":"postgres"}"#
+    );
+    assert_eq!(
+        serde_json::from_str::<CompiledConnection>(r#"{"kind":"postgres"}"#).unwrap(),
+        CompiledConnection {
+            kind: ConnectionKind::Postgres,
+            migrations: None,
+        }
+    );
+}
+
+#[test]
+fn postgres_migrations_respect_workspace_root_and_refuse_invalid_paths() {
+    let outside = tempfile::tempdir().unwrap();
+    let outside_root = outside.path().canonicalize().unwrap();
+    let outside_dir = outside_root.join("outside-migrations");
+    fs::create_dir_all(&outside_dir).unwrap();
+    fs::write(outside_dir.join("0001_init.sql"), "SELECT 1;\n").unwrap();
+
+    let workspace = tempfile::tempdir().unwrap();
+    let workspace_root = workspace.path().canonicalize().unwrap();
+    let shared_migrations = workspace_root.join("shared/migrations");
+    fs::create_dir_all(&shared_migrations).unwrap();
+    fs::write(shared_migrations.join("0001_init.sql"), "SELECT 1;\n").unwrap();
+
+    let service_dir = workspace_root.join("service");
+    fs::create_dir_all(&service_dir).unwrap();
+    for (project, manifest) in [("registry", "registry.yaml"), ("casework", "casework.yaml")] {
+        fs::create_dir(service_dir.join(project)).unwrap();
+        fs::write(service_dir.join(project).join(manifest), "").unwrap();
+    }
+    fs::write(service_dir.join("manifest.yaml"), "").unwrap();
+    fs::write(service_dir.join("not-a-dir.sql"), "SELECT 1;\n").unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&outside_dir, service_dir.join("escape-link")).unwrap();
+
+    let write_service = |migrations: &str| {
+        fs::write(
+            service_dir.join("service.yaml"),
+            format!(
+                "{SERVICE_HEADER}{FUNCTION_SERVICE}connections:\n  ledger:\n    kind: postgres\n    migrations: {migrations}\n"
+            ),
+        )
+        .unwrap();
+    };
+
+    // Parent traversal stays valid when an explicit workspace_root contains it.
+    write_service("../shared/migrations");
+    let shared = plan(
+        &service_dir.join("service.yaml"),
+        Options {
+            workspace_root: Some(&workspace_root),
+            ..Default::default()
+        },
+    )
+    .expect("relative path inside explicit workspace_root succeeds");
+    assert_eq!(
+        shared.connections[&id("ledger")].migrations,
+        Some(CompiledMigrations {
+            directory: shared_migrations,
+            files: vec!["0001_init.sql".to_owned()],
+        })
+    );
+
+    // Without an enclosing workspace_root, the same parent traversal escapes.
+    let escaped = refusal(
+        plan(&service_dir.join("service.yaml"), Options::default())
+            .err()
+            .expect("parent traversal outside default workspace fails"),
+    );
+    assert_eq!(escaped.code, "rstack.service.path");
+    assert_eq!(escaped.path, "/connections/ledger/migrations");
+    assert!(escaped.source.as_ref().and_then(|s| s.line).is_some());
+
+    let mut invalid_paths = vec![
+        "\"\"".to_owned(),
+        format!("\"{}\"", outside_dir.display()),
+        "migrations/missing".to_owned(),
+        "not-a-dir.sql".to_owned(),
+        "../../outside-migrations".to_owned(),
+    ];
+    #[cfg(unix)]
+    invalid_paths.push("escape-link".to_owned());
+
+    for authored in invalid_paths {
+        write_service(&authored);
+        let diagnostic = refusal(
+            plan(
+                &service_dir.join("service.yaml"),
+                Options {
+                    workspace_root: Some(&workspace_root),
+                    ..Default::default()
+                },
+            )
+            .err()
+            .unwrap_or_else(|| panic!("invalid migrations path {authored} was accepted")),
+        );
+        assert_eq!(diagnostic.code, "rstack.service.path", "{authored}");
+        assert_eq!(
+            diagnostic.path, "/connections/ledger/migrations",
+            "{authored}"
+        );
+        assert!(
+            diagnostic
+                .message
+                .contains("directory inside the workspace"),
+            "{diagnostic:?}"
+        );
+        assert!(
+            !diagnostic.message.contains("outside-migrations"),
+            "diagnostic must not echo authored path values: {diagnostic:?}"
+        );
+        let source = diagnostic.source.as_ref().expect("a located diagnostic");
+        assert_eq!(source_file(&diagnostic), "service.yaml");
+        assert!(source.line.is_some() && source.column.is_some());
+    }
+}
+
+#[test]
+fn tcp_connection_refuses_migrations_even_when_folder_exists() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path().canonicalize().unwrap();
+    for (project, manifest) in [("registry", "registry.yaml"), ("casework", "casework.yaml")] {
+        fs::create_dir(root.join(project)).unwrap();
+        fs::write(root.join(project).join(manifest), "").unwrap();
+    }
+    fs::write(root.join("manifest.yaml"), "").unwrap();
+    fs::create_dir_all(root.join("migrations/mainframe")).unwrap();
+    fs::write(
+        root.join("migrations/mainframe/0001_init.sql"),
+        "SELECT 1;\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("service.yaml"),
+        format!(
+            "{SERVICE_HEADER}{FUNCTION_SERVICE}connections:\n  mainframe:\n    kind: tcp\n    migrations: migrations/mainframe\n"
+        ),
+    )
+    .unwrap();
+
+    let diagnostic = refusal(
+        plan(&root.join("service.yaml"), Options::default())
+            .err()
+            .expect("tcp connections refuse migrations"),
+    );
+    assert_eq!(diagnostic.code, "rstack.service.connection-migrations-kind");
+    assert_eq!(diagnostic.path, "/connections/mainframe/migrations");
+    assert!(diagnostic.message.contains("postgres"), "{diagnostic:?}");
+    assert!(
+        diagnostic.suggested_action.contains("Remove migrations")
+            && diagnostic.suggested_action.contains("postgres"),
+        "{diagnostic:?}"
+    );
+    let source = diagnostic.source.as_ref().expect("a located diagnostic");
+    assert_eq!(source_file(&diagnostic), "service.yaml");
+    assert!(source.line.is_some() && source.column.is_some());
+}
+
+#[test]
+fn postgres_migrations_reject_invalid_entries_and_repeated_numbers_with_locations() {
+    let build = |populate: &dyn Fn(&Path)| {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().canonicalize().unwrap();
+        for (project, manifest) in [("registry", "registry.yaml"), ("casework", "casework.yaml")] {
+            fs::create_dir(root.join(project)).unwrap();
+            fs::write(root.join(project).join(manifest), "").unwrap();
+        }
+        fs::write(root.join("manifest.yaml"), "").unwrap();
+        let migrations_dir = root.join("migrations/ledger");
+        fs::create_dir_all(&migrations_dir).unwrap();
+        populate(&migrations_dir);
+        fs::write(
+            root.join("service.yaml"),
+            format!(
+                "{SERVICE_HEADER}{FUNCTION_SERVICE}connections:\n  ledger:\n    kind: postgres\n    migrations: migrations/ledger\n"
+            ),
+        )
+        .unwrap();
+        (
+            directory,
+            plan(&root.join("service.yaml"), Options::default()),
+        )
+    };
+
+    for invalid_name in [
+        "README.md",
+        ".gitkeep",
+        "001_short.sql",
+        "00001_long.sql",
+        "0001_Upper.sql",
+        "0001_.sql",
+        "0001-dash.sql",
+        "0001_init.down.sql",
+        "0001_init.SQL",
+        "0001_init.sql.bak",
+    ] {
+        let (_guard, result) = build(&|dir| {
+            fs::write(dir.join("0001_valid.sql"), "SELECT 1;\n").unwrap();
+            fs::write(dir.join(invalid_name), "SELECT 1;\n").unwrap();
+        });
+        let diagnostic = refusal(
+            result
+                .err()
+                .unwrap_or_else(|| panic!("invalid migration file {invalid_name} was accepted")),
+        );
+        assert_eq!(
+            diagnostic.code, "rstack.service.connection-migration-file",
+            "{invalid_name}"
+        );
+        assert_eq!(diagnostic.path, "/connections/ledger/migrations");
+        assert!(
+            diagnostic
+                .suggested_action
+                .contains("^[0-9]{4}_[a-z0-9_-]+\\.sql$"),
+            "{diagnostic:?}"
+        );
+        let source = diagnostic.source.as_ref().expect("a located diagnostic");
+        assert!(source.line.is_some() && source.column.is_some());
+        assert_eq!(diagnostic.related.len(), 1, "{diagnostic:?}");
+        assert!(
+            diagnostic.related[0].file.ends_with(invalid_name),
+            "{:?}",
+            diagnostic.related
+        );
+    }
+
+    // Subdirectories (even with a migration-shaped name) and symlinks are refused.
+    let (_guard, result) = build(&|dir| {
+        fs::create_dir(dir.join("0001_nested.sql")).unwrap();
+    });
+    let subdir_diag = refusal(result.err().expect("subdirectory in migrations refused"));
+    assert_eq!(subdir_diag.code, "rstack.service.connection-migration-file");
+    assert_eq!(subdir_diag.path, "/connections/ledger/migrations");
+    assert!(subdir_diag.message.contains("regular SQL files"));
+    assert!(subdir_diag.related[0].file.ends_with("0001_nested.sql"));
+
+    #[cfg(unix)]
+    {
+        let (_guard, result) = build(&|dir| {
+            let target = dir.parent().unwrap().join("outside.sql");
+            fs::write(&target, "SELECT 1;\n").unwrap();
+            std::os::unix::fs::symlink(&target, dir.join("0001_link.sql")).unwrap();
+        });
+        let link_diag = refusal(result.err().expect("symlink in migrations refused"));
+        assert_eq!(link_diag.code, "rstack.service.connection-migration-file");
+        assert_eq!(link_diag.path, "/connections/ledger/migrations");
+        assert!(link_diag.message.contains("regular SQL files"));
+        assert!(link_diag.related[0].file.ends_with("0001_link.sql"));
+    }
+
+    // Repeated 4-digit numbers are refused, naming both files and locations.
+    let (_guard, result) = build(&|dir| {
+        fs::write(dir.join("0001_alpha.sql"), "SELECT 1;\n").unwrap();
+        fs::write(dir.join("0001_beta.sql"), "SELECT 2;\n").unwrap();
+    });
+    let dup_diag = refusal(result.err().expect("repeated migration number refused"));
+    assert_eq!(
+        dup_diag.code,
+        "rstack.service.connection-migration-duplicate"
+    );
+    assert_eq!(dup_diag.path, "/connections/ledger/migrations");
+    assert!(
+        dup_diag.message.contains("0001")
+            && dup_diag.message.contains("0001_alpha.sql")
+            && dup_diag.message.contains("0001_beta.sql"),
+        "{dup_diag:?}"
+    );
+    assert!(
+        dup_diag
+            .suggested_action
+            .contains("distinct four-digit prefix"),
+        "{dup_diag:?}"
+    );
+    assert_eq!(dup_diag.related.len(), 2, "{dup_diag:?}");
+    assert!(dup_diag.related[0].file.ends_with("0001_alpha.sql"));
+    assert!(dup_diag.related[1].file.ends_with("0001_beta.sql"));
+}
+
+#[test]
+fn access_report_from_declaration_keeps_connection_migrations_consistent() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path().canonicalize().unwrap();
+    for (project, manifest) in [("registry", "registry.yaml"), ("casework", "casework.yaml")] {
+        fs::create_dir(root.join(project)).unwrap();
+        fs::write(root.join(project).join(manifest), "").unwrap();
+    }
+    fs::write(root.join("manifest.yaml"), "").unwrap();
+    fs::create_dir_all(root.join("functions/review-inbox")).unwrap();
+    fs::write(root.join("functions/review-inbox/index.ts"), "").unwrap();
+    let migrations_dir = root.join("migrations/ledger");
+    fs::create_dir_all(&migrations_dir).unwrap();
+    fs::write(migrations_dir.join("0001_init.sql"), "SELECT 1;\n").unwrap();
+
+    let service_bytes = format!(
+        "{SERVICE_HEADER}{FUNCTION_SERVICE}connections:\n  ledger:\n    kind: postgres\n    migrations: migrations/ledger\nfunctions:\n  review-inbox:\n    asCaller: [permits]\n    connections: [ledger]\n"
+    );
+    fs::write(root.join("service.yaml"), &service_bytes).unwrap();
+
+    let compiled_plan = plan(&root.join("service.yaml"), Options::default()).unwrap();
+    let from_plan = access_report::AccessReport::from(&compiled_plan);
+    let from_bytes =
+        access_report::AccessReport::from_declaration("service.yaml", service_bytes.as_bytes())
+            .expect("declaration-only access report accepts postgres migrations without disk scan");
+    assert_eq!(from_plan, from_bytes);
+    assert_eq!(from_plan.to_string(), from_bytes.to_string());
+
+    // Declaration-only path still refuses tcp migrations and absolute/empty paths.
+    let tcp_bytes = format!(
+        "{SERVICE_HEADER}{FUNCTION_SERVICE}connections:\n  mainframe:\n    kind: tcp\n    migrations: migrations/mainframe\n"
+    );
+    let tcp_diag = refusal(
+        access_report::AccessReport::from_declaration("service.yaml", tcp_bytes.as_bytes())
+            .expect_err("declaration-only path refuses tcp migrations"),
+    );
+    assert_eq!(tcp_diag.code, "rstack.service.connection-migrations-kind");
+    assert_eq!(tcp_diag.path, "/connections/mainframe/migrations");
+
+    let abs_bytes = format!(
+        "{SERVICE_HEADER}{FUNCTION_SERVICE}connections:\n  ledger:\n    kind: postgres\n    migrations: /abs/migrations\n"
+    );
+    let abs_diag = refusal(
+        access_report::AccessReport::from_declaration("service.yaml", abs_bytes.as_bytes())
+            .expect_err("declaration-only path refuses absolute migration paths"),
+    );
+    assert_eq!(abs_diag.code, "rstack.service.path");
+    assert_eq!(abs_diag.path, "/connections/ledger/migrations");
 }
 
 #[test]
@@ -676,6 +1325,7 @@ fn a_function_map_compiles_its_products_callers_identity_secrets_and_limits() {
             as_service: None,
             secrets: Vec::new(),
             connections: Vec::new(),
+            store: Vec::new(),
             outbound: Vec::new(),
             callers: CompiledCallers {
                 page: Some(PageCallers {
@@ -685,6 +1335,7 @@ fn a_function_map_compiles_its_products_callers_identity_secrets_and_limits() {
                 coordinator: false,
                 public: false,
                 public_browse: false,
+                webhook: None,
             },
             limits: limits(10),
         }
@@ -701,6 +1352,7 @@ fn a_function_map_compiles_its_products_callers_identity_secrets_and_limits() {
             }),
             secrets: vec![id("sms-api-key")],
             connections: Vec::new(),
+            store: Vec::new(),
             outbound: Vec::new(),
             callers: CompiledCallers {
                 page: Some(PageCallers { roles: Vec::new() }),
@@ -708,6 +1360,7 @@ fn a_function_map_compiles_its_products_callers_identity_secrets_and_limits() {
                 coordinator: false,
                 public: false,
                 public_browse: false,
+                webhook: None,
             },
             limits: limits(10),
         }
@@ -724,6 +1377,7 @@ fn a_function_map_compiles_its_products_callers_identity_secrets_and_limits() {
             }),
             secrets: Vec::new(),
             connections: Vec::new(),
+            store: Vec::new(),
             outbound: Vec::new(),
             callers: CompiledCallers {
                 page: None,
@@ -733,6 +1387,7 @@ fn a_function_map_compiles_its_products_callers_identity_secrets_and_limits() {
                 coordinator: false,
                 public: false,
                 public_browse: false,
+                webhook: None,
             },
             limits: limits(20),
         }
@@ -747,6 +1402,7 @@ fn a_function_map_compiles_its_products_callers_identity_secrets_and_limits() {
             as_service: None,
             secrets: Vec::new(),
             connections: Vec::new(),
+            store: Vec::new(),
             outbound: Vec::new(),
             callers: CompiledCallers {
                 page: None,
@@ -754,6 +1410,7 @@ fn a_function_map_compiles_its_products_callers_identity_secrets_and_limits() {
                 coordinator: false,
                 public: false,
                 public_browse: false,
+                webhook: None,
             },
             limits: limits(900),
         }
@@ -778,6 +1435,7 @@ fn an_empty_declaration_is_a_page_function_of_any_person_that_reaches_no_product
             as_service: None,
             secrets: Vec::new(),
             connections: Vec::new(),
+            store: Vec::new(),
             outbound: Vec::new(),
             callers: CompiledCallers {
                 page: Some(PageCallers { roles: Vec::new() }),
@@ -785,6 +1443,7 @@ fn an_empty_declaration_is_a_page_function_of_any_person_that_reaches_no_product
                 coordinator: false,
                 public: false,
                 public_browse: false,
+                webhook: None,
             },
             limits: limits(DEFAULT_FUNCTION_TIMEOUT_SECONDS),
         }
@@ -1120,6 +1779,54 @@ fn function_secret_names_cannot_use_the_connection_credential_prefix() {
 }
 
 #[test]
+fn a_declared_store_reserves_the_service_store_secret_name_for_every_function() {
+    let report = function_plan(
+        "store:\n  collections: [cursors]\nfunctions:\n  review-inbox:\n    store: [cursors]\n    secrets: [service-store]\n  fee-paid:\n    callers: {page: {roles: [officer]}}\n    secrets: [sms-api-key, service-store]\n",
+    )
+    .err()
+    .expect("the store credential name is reserved");
+    assert_eq!(
+        codes_and_paths(&report),
+        found(&[
+            (
+                "rstack.service.function-secret-reserved",
+                "/functions/fee-paid/secrets/1"
+            ),
+            (
+                "rstack.service.function-secret-reserved",
+                "/functions/review-inbox/secrets/0"
+            ),
+        ])
+    );
+    for diagnostic in report
+        .diagnostics()
+        .iter()
+        .filter(|diagnostic| diagnostic.severity == Severity::Error)
+    {
+        assert_eq!(
+            diagnostic.message,
+            "The name service-store is reserved for the service store's credential in the function secrets directory."
+        );
+        assert_eq!(diagnostic.suggested_action, "Use another secret name.");
+    }
+
+    let plan = function_plan(
+        "connections:\n  service-store: {kind: postgres}\nstore:\n  collections: [cursors]\nfunctions:\n  review-inbox:\n    store: [cursors]\n    connections: [service-store]\n    secrets: [service-stores, store]\n",
+    )
+    .expect("a connection named service-store and unrelated secret names stay valid");
+    let function = compiled(&plan, "review-inbox");
+    assert_eq!(function.connections, [id("service-store")]);
+    assert_eq!(function.secrets, [id("service-stores"), id("store")]);
+
+    let plan = function_plan("functions:\n  review-inbox:\n    secrets: [service-store]\n")
+        .expect("without a store the name is an ordinary secret");
+    assert_eq!(
+        compiled(&plan, "review-inbox").secrets,
+        [id("service-store")]
+    );
+}
+
+#[test]
 fn a_service_with_functions_names_its_public_service() {
     let service = FUNCTION_SERVICE.replace(
         "service:\n  manifest: manifest.yaml\n  publicService: permits\n",
@@ -1247,6 +1954,7 @@ fn body_size_and_concurrency_are_bounded_and_per_caller_stays_within_total() {
             body_bytes: 2048,
             per_caller: 2,
             total: 4,
+            stream: None,
         }
     );
     assert_eq!(
@@ -1610,6 +2318,15 @@ fn empty_function_lists_and_an_empty_callers_mapping_are_refused() {
         message("/functions/review-inbox/callers"),
         "callers names no caller."
     );
+    let callers = report
+        .diagnostics()
+        .iter()
+        .find(|diagnostic| diagnostic.path == "/functions/review-inbox/callers")
+        .unwrap();
+    assert_eq!(
+        callers.suggested_action,
+        "Declare public, page, machine, coordinator or webhook under callers, or remove callers to let any signed-in person call it from a page."
+    );
 }
 
 #[test]
@@ -1618,11 +2335,10 @@ fn keys_reserved_for_a_later_release_are_refused_by_name() {
         "functions:
   review-inbox:
     schedule: {cron: '0 * * * *'}
-    store: {}
-    limits: {stream: true, rounds: 3, serviceCallsPerMinute: 10}
+    limits: {rounds: 3, serviceCallsPerMinute: 10}
   fee-paid:
     callers:
-      webhook: {scheme: standard-webhooks}
+      webhook: {scheme: standard-webhooks, secret: fee-webhook, delivery: queued}
 ",
     )
     .err()
@@ -1636,14 +2352,6 @@ fn keys_reserved_for_a_later_release_are_refused_by_name() {
             ),
             (
                 "rstack.service.function-not-available",
-                "/functions/review-inbox/store"
-            ),
-            (
-                "rstack.service.function-not-available",
-                "/functions/review-inbox/limits/stream"
-            ),
-            (
-                "rstack.service.function-not-available",
                 "/functions/review-inbox/limits/rounds"
             ),
             (
@@ -1652,21 +2360,632 @@ fn keys_reserved_for_a_later_release_are_refused_by_name() {
             ),
             (
                 "rstack.service.function-not-available",
-                "/functions/fee-paid/callers/webhook"
+                "/functions/fee-paid/callers/webhook/delivery"
             ),
         ])
     );
     let webhook = report
         .diagnostics()
         .iter()
-        .find(|diagnostic| diagnostic.path == "/functions/fee-paid/callers/webhook")
+        .find(|diagnostic| diagnostic.path == "/functions/fee-paid/callers/webhook/delivery")
         .unwrap();
     assert_eq!(
         webhook.message,
-        "callers.webhook is not available in this release."
+        "delivery: queued is not available in this release."
     );
+    assert_eq!(webhook.suggested_action, "Write delivery: inline.");
     for diagnostic in report.diagnostics() {
         assert!(diagnostic.source.as_ref().unwrap().line.is_some());
+    }
+}
+
+#[test]
+fn an_inline_webhook_caller_compiles_without_handing_its_secret_to_the_function() {
+    let plan = function_plan(
+        "functions:
+  fee-paid:
+    callers:
+      webhook: {scheme: standard-webhooks, secret: payment-webhook, delivery: inline}
+    secrets: [sms-api-key]
+    limits: {bodyBytes: 1048576}
+  nightly-reminders:
+    callers:
+      webhook: {scheme: path-token, secret: ledger-token, delivery: inline}
+",
+    )
+    .expect("an inline webhook caller is accepted");
+    let fee_paid = compiled(&plan, "fee-paid");
+    assert_eq!(
+        fee_paid.callers,
+        CompiledCallers {
+            page: None,
+            machine: None,
+            coordinator: false,
+            public: false,
+            public_browse: false,
+            webhook: Some(WebhookCaller {
+                scheme: WebhookScheme::StandardWebhooks,
+                secret: id("payment-webhook"),
+            }),
+        }
+    );
+    assert_eq!(fee_paid.secrets, [id("sms-api-key")]);
+    assert_eq!(fee_paid.limits.body_bytes, 1_048_576);
+    assert_eq!(
+        compiled(&plan, "nightly-reminders").callers.webhook,
+        Some(WebhookCaller {
+            scheme: WebhookScheme::PathToken,
+            secret: id("ledger-token"),
+        })
+    );
+    // The function host receives only the secrets the function lists.
+    assert_eq!(
+        plan.function_access[&id("fee-paid")]["secrets"],
+        json!(["sms-api-key"])
+    );
+    let serialized = serde_json::to_string(&plan).unwrap();
+    assert!(
+        !serialized.contains("payment-webhook") && !serialized.contains("ledger-token"),
+        "{serialized}"
+    );
+}
+
+#[test]
+fn a_webhook_caller_must_write_its_delivery() {
+    let diagnostic = refusal(
+        function_plan(
+            "functions:
+  fee-paid:
+    callers:
+      webhook: {scheme: standard-webhooks, secret: payment-webhook}
+",
+        )
+        .err()
+        .expect("delivery has no default in this release"),
+    );
+    assert_eq!(diagnostic.code, "config.missing-key");
+    assert_eq!(diagnostic.path, "/functions/fee-paid/callers/webhook");
+    assert_eq!(diagnostic.message, "callers.webhook.delivery is missing.");
+    assert_eq!(diagnostic.suggested_action, "Write delivery: inline.");
+    assert!(diagnostic.source.as_ref().unwrap().line.is_some());
+}
+
+#[test]
+fn a_webhook_secret_uses_the_secret_grammar_and_reaches_no_function() {
+    let report = function_plan(
+        "functions:
+  fee-paid:
+    callers:
+      webhook: {scheme: standard-webhooks, secret: Payment_Hook, delivery: inline}
+  apply-for-permit:
+    callers:
+      webhook: {scheme: standard-webhooks, secret: permit-webhook, delivery: inline}
+    secrets: [permit-webhook]
+  review-inbox:
+    secrets: [sms-api-key, permit-webhook]
+",
+    )
+    .err()
+    .expect("invalid webhook secrets are refused");
+    assert_eq!(
+        codes_and_paths(&report),
+        found(&[
+            (
+                "rstack.service.function-secret-name",
+                "/functions/fee-paid/callers/webhook/secret"
+            ),
+            (
+                "rstack.service.function-secret-reserved",
+                "/functions/apply-for-permit/secrets/0"
+            ),
+            (
+                "rstack.service.function-secret-reserved",
+                "/functions/review-inbox/secrets/1"
+            ),
+        ])
+    );
+    let message = |path: &str| {
+        report
+            .diagnostics()
+            .iter()
+            .find(|diagnostic| diagnostic.path == path)
+            .map(|diagnostic| {
+                (
+                    diagnostic.message.clone(),
+                    diagnostic.suggested_action.clone(),
+                )
+            })
+            .unwrap()
+    };
+    // A refused name may be a value pasted by mistake, so no message repeats it.
+    assert_eq!(
+        message("/functions/fee-paid/callers/webhook/secret").0,
+        "This is not a valid secret name."
+    );
+    for path in [
+        "/functions/apply-for-permit/secrets/0",
+        "/functions/review-inbox/secrets/1",
+    ] {
+        assert_eq!(
+            message(path),
+            (
+                "This name is a webhook secret, which only Session receives.".to_owned(),
+                "Use another secret name.".to_owned()
+            )
+        );
+    }
+}
+
+#[test]
+fn a_webhook_caller_keeps_the_person_public_and_stream_rules() {
+    for (text, code, path, message, fix) in [
+        (
+            "    asCaller: [permits]\n    callers:\n      webhook: {scheme: standard-webhooks, secret: payment-webhook, delivery: inline}\n",
+            "rstack.service.function-as-caller-without-person",
+            "/functions/fee-paid/asCaller",
+            "No caller of this function is a person, so asCaller has nobody to act as.",
+            "Remove asCaller, or reach those products as the service with asService.",
+        ),
+        (
+            "    asService: {role: intake, products: [permits]}\n    callers:\n      public: {}\n      webhook: {scheme: standard-webhooks, secret: payment-webhook, delivery: inline}\n",
+            "rstack.service.function-public-caller",
+            "/functions/fee-paid/callers/public",
+            "A public function cannot declare another caller kind.",
+            "Keep only public under callers.",
+        ),
+        (
+            "    callers:\n      webhook: {scheme: standard-webhooks, secret: payment-webhook, delivery: inline}\n    limits: {stream: {}}\n",
+            "rstack.service.function-stream-caller",
+            "/functions/fee-paid/limits/stream",
+            "A streaming function cannot have a webhook caller.",
+            "Remove callers.webhook, or remove limits.stream. A webhook sender reads one whole answer.",
+        ),
+        (
+            "    callers:\n      webhook: {scheme: path-token, secret: payment-webhook, delivery: inline}\n    limits: {bodyBytes: 1048577}\n",
+            "rstack.service.function-limit-range",
+            "/functions/fee-paid/limits/bodyBytes",
+            "bodyBytes must be between 1 and 1048576 for a webhook caller.",
+            "Lower bodyBytes to 1048576 or less. Session holds the whole webhook body to check its signature.",
+        ),
+    ] {
+        let diagnostic = refusal(
+            function_plan(&format!("functions:\n  fee-paid:\n{text}"))
+                .err()
+                .expect("the webhook declaration is refused"),
+        );
+        assert_eq!(
+            (
+                diagnostic.code.as_str(),
+                diagnostic.path.as_str(),
+                diagnostic.message.as_str(),
+                diagnostic.suggested_action.as_str()
+            ),
+            (code, path, message, fix)
+        );
+    }
+    let plan = function_plan(
+        "functions:
+  fee-paid:
+    asCaller: [permits]
+    callers:
+      page: {roles: [officer]}
+      webhook: {scheme: standard-webhooks, secret: payment-webhook, delivery: inline}
+",
+    )
+    .expect("a page caller beside the webhook is a person to act as");
+    assert!(compiled(&plan, "fee-paid").callers.webhook.is_some());
+}
+
+#[test]
+fn a_webhook_caller_is_refused_where_its_members_are_mistyped() {
+    let webhook_refusal = |webhook: &str| {
+        refusal(
+            function_plan(&format!(
+                "functions:\n  fee-paid:\n    callers:\n      webhook: {webhook}\n"
+            ))
+            .err()
+            .expect("the webhook declaration is refused"),
+        )
+    };
+    for (webhook, member, code) in [
+        (
+            "{scheme: hmac, secret: payment-webhook, delivery: inline}",
+            "/scheme",
+            "config.unknown-variant",
+        ),
+        (
+            "{scheme: standard-webhooks, secret: payment-webhook, delivery: later}",
+            "/delivery",
+            "config.unknown-variant",
+        ),
+        (
+            "{scheme: standard-webhooks, delivery: inline}",
+            "",
+            "config.missing-key",
+        ),
+        (
+            "{scheme: standard-webhooks, secret: payment-webhook, delivery: inline, path: /hook}",
+            "/path",
+            "config.unknown-key",
+        ),
+    ] {
+        let diagnostic = webhook_refusal(webhook);
+        assert_eq!(
+            (diagnostic.code.as_str(), diagnostic.path.as_str()),
+            (
+                code,
+                format!("/functions/fee-paid/callers/webhook{member}").as_str()
+            ),
+            "{webhook}"
+        );
+    }
+}
+
+#[test]
+fn the_access_report_names_a_webhook_caller_without_its_secret() {
+    const REVIEW_INBOX: &str = "  review-inbox:
+    callers:
+      machine: {}
+";
+    let report = |functions: &str| {
+        access_report::AccessReport::from(
+            &function_plan(&format!("functions:\n{functions}")).expect("the functions compile"),
+        )
+    };
+    let without = report(&format!(
+        "  fee-paid:\n    callers:\n      machine: {{}}\n{REVIEW_INBOX}"
+    ));
+    let with = report(&format!(
+        "  fee-paid:
+    callers:
+      machine: {{}}
+      webhook: {{scheme: standard-webhooks, secret: payment-webhook, delivery: inline}}
+{REVIEW_INBOX}"
+    ));
+
+    let json: serde_json::Value =
+        serde_json::from_str(&report("  fee-paid:\n    callers:\n      webhook: {scheme: path-token, secret: payment-webhook, delivery: inline}\n").into_json(None).unwrap())
+            .unwrap();
+    assert_eq!(
+        json["functions"][0]["callers"],
+        json!({"coordinator": false, "webhook": true})
+    );
+    let encoded = with.into_json(None).unwrap();
+    assert!(!encoded.contains("payment-webhook"), "{encoded}");
+    // The saved report reads back as a comparison baseline.
+    let with: access_report::AccessReport = serde_json::from_str(&encoded).unwrap();
+
+    let text = with.to_string();
+    assert!(
+        text.contains("\n  Machine callers: default service caller client\n  Coordinator callers: none\n  Webhook callers: a sender Session verifies\n"),
+        "{text}"
+    );
+    assert!(!text.contains("payment-webhook"), "{text}");
+    // A function without a webhook caller keeps its report bytes.
+    assert_eq!(
+        with.functions()[1].summary(),
+        without.functions()[1].summary()
+    );
+    assert!(!without.to_string().contains("Webhook"));
+    let unchanged = serde_json::to_value(&without).unwrap();
+    assert!(unchanged["functions"][1]["callers"]
+        .get("webhook")
+        .is_none());
+
+    assert_eq!(
+        with.changes_from(&without)
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>(),
+        ["widened: fee-paid admits webhook callers"]
+    );
+    assert_eq!(
+        without
+            .changes_from(&with)
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>(),
+        ["narrowed: fee-paid no longer admits webhook callers"]
+    );
+}
+
+#[cfg(feature = "schema")]
+#[test]
+fn service_schema_offers_only_inline_webhook_delivery() {
+    let schema = serde_json::to_value(service_schema()).unwrap();
+    let reference = schema["$defs"]["CallersDeclaration"]["properties"]["webhook"]["anyOf"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find_map(|branch| branch["$ref"].as_str())
+        .expect("the optional webhook block references its schema");
+    let block = schema
+        .pointer(reference.strip_prefix('#').unwrap())
+        .unwrap();
+    assert_eq!(block["additionalProperties"], false);
+    let mut required = block["required"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|key| key.as_str().unwrap())
+        .collect::<Vec<_>>();
+    required.sort_unstable();
+    assert_eq!(required, ["delivery", "scheme", "secret"]);
+    let text = serde_json::to_string(block).unwrap();
+    assert!(
+        text.contains("standard-webhooks") && text.contains("path-token"),
+        "{text}"
+    );
+    assert!(
+        text.contains("inline") && !text.contains("queued"),
+        "{text}"
+    );
+    assert_eq!(
+        block["properties"]["secret"]["pattern"],
+        "^[a-z][a-z0-9-]{0,62}$"
+    );
+}
+
+#[test]
+fn limits_stream_defaults_are_30_and_60() {
+    let plan = function_plan(
+        "functions:
+  review-inbox:
+    callers: {page: {roles: [officer]}}
+    limits: {stream: {}}
+  apply-for-permit:
+    callers: {page: {roles: [officer]}}
+    limits: {stream: {idleSeconds: 1, maximumSeconds: 900, productCalls: false}}
+  assess-permit:
+    callers: {page: {roles: [officer]}}
+    limits: {timeoutSeconds: 1, stream: {maximumSeconds: 1}}
+  nightly-reminders:
+    callers: {machine: {}}
+    limits: {timeoutSeconds: 900, stream: {maximumSeconds: 900}}
+  fee-paid:
+    callers: {machine: {}}
+",
+    )
+    .expect("page and machine streams may last up to 900 seconds");
+    let limits = |name| serde_json::to_value(&compiled(&plan, name).limits).unwrap();
+    assert_eq!(limits("review-inbox")["timeoutSeconds"], 10);
+    assert_eq!(
+        limits("review-inbox")["stream"],
+        json!({"idleSeconds": 30, "maximumSeconds": 60, "productCalls": false})
+    );
+    assert_eq!(
+        limits("apply-for-permit")["stream"],
+        json!({"idleSeconds": 1, "maximumSeconds": 900, "productCalls": false})
+    );
+    assert_eq!(limits("assess-permit")["stream"]["maximumSeconds"], 1);
+    assert_eq!(limits("nightly-reminders")["timeoutSeconds"], 900);
+    assert_eq!(limits("nightly-reminders")["stream"]["maximumSeconds"], 900);
+    assert!(limits("fee-paid").get("stream").is_none());
+
+    #[cfg(feature = "schema")]
+    {
+        let schema = serde_json::to_value(service_schema()).unwrap();
+        let stream = &schema["$defs"]["LimitsDeclaration"]["properties"]["stream"];
+        let reference = stream["anyOf"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find_map(|branch| branch["$ref"].as_str())
+            .expect("the optional stream block references its schema");
+        let block = schema
+            .pointer(reference.strip_prefix('#').unwrap())
+            .unwrap();
+        assert_eq!(block["type"], "object");
+        assert_eq!(block["additionalProperties"], false);
+        assert!(block.get("required").is_none());
+        let members = &block["properties"];
+        for (key, default) in [("idleSeconds", 30), ("maximumSeconds", 60)] {
+            assert_eq!(members[key]["minimum"], 1);
+            assert_eq!(members[key]["maximum"], 900);
+            assert_eq!(members[key]["default"], default);
+        }
+        assert_eq!(members["productCalls"]["default"], false);
+    }
+
+    let refused = |stream: &str, member: &str, code: &str, fix: &str| {
+        let diagnostic = stream_refusal(stream);
+        assert_eq!(
+            diagnostic.path,
+            format!("/functions/review-inbox/limits/stream{member}")
+        );
+        assert_eq!(diagnostic.code, code);
+        assert_eq!(diagnostic.suggested_action, fix);
+    };
+    refused(
+        "true",
+        "",
+        "config.invalid-type",
+        "Write the members as a mapping.",
+    );
+    refused(
+        "{idleSecond: 1}",
+        "/idleSecond",
+        "config.unknown-key",
+        "Rename `idleSecond` to `idleSeconds`, or remove it.",
+    );
+    refused(
+        "{idleSeconds: '1'}",
+        "/idleSeconds",
+        "config.expected-integer",
+        "Remove the quotes.",
+    );
+    refused(
+        "{maximumSeconds: 1.5}",
+        "/maximumSeconds",
+        "config.expected-integer",
+        "Write digits only.",
+    );
+    refused(
+        "{productCalls: 1}",
+        "/productCalls",
+        "config.expected-boolean",
+        "Write true or false.",
+    );
+    refused(
+        "{productCalls: null}",
+        "/productCalls",
+        "config.null-value",
+        "Give a value, or remove the key if the member is optional.",
+    );
+    for member in ["idleSeconds", "maximumSeconds"] {
+        for seconds in [0, 901] {
+            refused(
+                &format!("{{{member}: {seconds}}}"),
+                &format!("/{member}"),
+                "config.out-of-range",
+                "Write a whole number of seconds from 1 to 900.",
+            );
+        }
+    }
+}
+
+fn stream_refusal(stream: &str) -> Diagnostic {
+    refusal(
+        function_plan(&format!(
+            "functions:\n  review-inbox:\n    limits: {{stream: {stream}}}\n"
+        ))
+        .err()
+        .expect("the stream declaration is refused"),
+    )
+}
+
+#[test]
+fn stream_duration_accepts_only_the_full_bound_name() {
+    let diagnostic = stream_refusal("{maxSeconds: 30}");
+    assert_eq!(diagnostic.code, "config.unknown-key");
+    assert_eq!(
+        diagnostic.path,
+        "/functions/review-inbox/limits/stream/maxSeconds"
+    );
+    assert!(diagnostic.suggested_action.contains("maximumSeconds"));
+}
+
+#[test]
+fn compiled_stream_limits_round_trip_and_keep_both_clocks_bounded() {
+    let mut encoded = serde_json::to_value(limits(10)).unwrap();
+    encoded["stream"] = json!({"idleSeconds": 900, "maximumSeconds": 60, "productCalls": false});
+    let compiled: CompiledLimits = serde_json::from_value(encoded.clone()).unwrap();
+    assert_eq!(serde_json::to_value(compiled).unwrap(), encoded);
+    for member in ["idleSeconds", "maximumSeconds"] {
+        for seconds in [0, 901] {
+            let mut invalid = encoded.clone();
+            invalid["stream"][member] = json!(seconds);
+            assert!(serde_json::from_value::<CompiledLimits>(invalid).is_err());
+        }
+    }
+}
+
+#[test]
+fn stream_with_coordinator_caller_is_refused() {
+    let diagnostic = refusal(
+        function_plan_with(
+            &coordinator_service(),
+            "functions:
+  assess-permit:
+    callers: {coordinator: {}}
+    limits: {stream: {}}
+",
+        )
+        .err()
+        .expect("a Coordinator step needs a whole answer"),
+    );
+    assert_eq!(diagnostic.path, "/functions/assess-permit/limits/stream");
+    assert_eq!(diagnostic.code, "rstack.service.function-stream-caller");
+    assert_eq!(
+        diagnostic.message,
+        "A streaming function cannot have a Coordinator caller."
+    );
+    assert_eq!(
+        diagnostic.suggested_action,
+        "Remove callers.coordinator, or remove limits.stream. A flow step reads one whole answer."
+    );
+}
+
+#[test]
+fn stream_max_below_timeout_is_refused() {
+    for limits in [
+        "{timeoutSeconds: 20, stream: {maximumSeconds: 19}}",
+        "{stream: {maximumSeconds: 9}}",
+        "{timeoutSeconds: 61, stream: {}}",
+    ] {
+        let diagnostic = refusal(
+            function_plan(&format!(
+                "functions:\n  nightly-reminders:\n    callers: {{machine: {{}}}}\n    limits: {limits}\n"
+            ))
+            .err()
+            .expect("the stream must allow time for the first byte"),
+        );
+        assert_eq!(
+            diagnostic.path,
+            "/functions/nightly-reminders/limits/stream/maximumSeconds"
+        );
+        assert_eq!(diagnostic.code, "rstack.service.function-limit-range");
+        assert_eq!(
+            diagnostic.message,
+            "stream.maximumSeconds must not be below timeoutSeconds."
+        );
+        assert_eq!(
+            diagnostic.suggested_action,
+            "Raise stream.maximumSeconds, or lower timeoutSeconds. They default to 60 and 10."
+        );
+    }
+}
+
+#[test]
+fn public_stream_above_60_seconds_is_refused() {
+    let public = |max_seconds| {
+        function_plan(&format!(
+            "functions:
+  review-inbox:
+    callers: {{public: {{}}}}
+    asService: {{role: intake, products: [permits]}}
+    limits: {{stream: {{idleSeconds: 900, maximumSeconds: {max_seconds}}}}}
+"
+        ))
+    };
+    let diagnostic = refusal(public(61).err().expect("public streams stop at 60 seconds"));
+    assert_eq!(
+        diagnostic.path,
+        "/functions/review-inbox/limits/stream/maximumSeconds"
+    );
+    assert_eq!(diagnostic.code, "rstack.service.function-limit-range");
+    assert_eq!(
+        diagnostic.message,
+        "stream.maximumSeconds must be between 1 and 60 for a public function."
+    );
+    assert_eq!(
+        diagnostic.suggested_action,
+        "Lower stream.maximumSeconds to 60 or less, or use a page or machine caller."
+    );
+    public(60).expect("a public stream may last 60 seconds even with a longer idle limit");
+}
+
+#[test]
+fn stream_product_calls_can_cover_the_whole_answer() {
+    let plan = function_plan(
+        "functions:
+  review-inbox:
+    callers: {page: {roles: [officer]}}
+    asCaller: [permits]
+    limits: {stream: {maximumSeconds: 900, productCalls: true}}
+  apply-for-permit:
+    callers: {public: {}}
+    asService: {role: intake, products: [permits]}
+    limits: {stream: {productCalls: true}}
+",
+    )
+    .expect("page and public streams may declare product calls for the whole answer");
+    for (name, maximum) in [("review-inbox", 900), ("apply-for-permit", 60)] {
+        let limits = &compiled(&plan, name).limits;
+        assert_eq!(limits.timeout_seconds, 10);
+        let stream = limits.stream.as_ref().unwrap();
+        assert_eq!(stream.maximum_seconds, maximum);
+        assert!(stream.product_calls);
     }
 }
 
@@ -1691,6 +3010,7 @@ fn coordinator_and_machine_callers_need_no_roles() {
             coordinator: true,
             public: false,
             public_browse: false,
+            webhook: None,
         }
     );
     assert_eq!(
@@ -1889,8 +3209,8 @@ fn deployment_declaration_preserves_the_authored_bytes_around_ui_dev() {
         ),
         (
             "other dev key",
-            format!("store: {{dev: 'keep'}}\n{ordinary}{block_dev}"),
-            "store: {dev: 'keep'}\nui:\n  project: web\n  output: dist\n",
+            format!("functions: {{renew: {{schedule: {{dev: 'keep'}}}}}}\n{ordinary}{block_dev}"),
+            "functions: {renew: {schedule: {dev: 'keep'}}}\nui:\n  project: web\n  output: dist\n",
         ),
     ];
     let compile = |source: &str| {
@@ -2009,4 +3329,79 @@ fn application_ui_requires_a_dedicated_canonical_page_prefix() {
             "{path}"
         );
     }
+}
+
+#[test]
+fn postgres_names_match_design_vectors_and_bounds() {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    struct NameVector {
+        service_id: String,
+        connection: String,
+        database: String,
+        role: String,
+    }
+
+    let vectors: Vec<NameVector> = serde_json::from_str(include_str!(
+        "../../../../deploy/examples/business-registration/tests/connection-names.json"
+    ))
+    .unwrap();
+    assert_eq!(vectors.len(), 11);
+
+    let mut seen_pairs = BTreeSet::new();
+    let mut seen_stems = BTreeSet::new();
+    let mut saw_maximum = false;
+    let mut saw_store = false;
+    for vector in &vectors {
+        let pair = (vector.service_id.as_str(), vector.connection.as_str());
+        assert!(
+            seen_pairs.insert(pair),
+            "duplicate vector pair: {}/{}",
+            vector.service_id,
+            vector.connection
+        );
+        let (database, role) = postgres_names(&vector.service_id, &vector.connection);
+        assert_eq!(
+            database, vector.database,
+            "{}/{}",
+            vector.service_id, vector.connection
+        );
+        assert_eq!(
+            role, vector.role,
+            "{}/{}",
+            vector.service_id, vector.connection
+        );
+        let db_stem = database
+            .strip_prefix("db_")
+            .expect("database name starts with db_");
+        let role_stem = role.strip_prefix("rw_").expect("role name starts with rw_");
+        assert_eq!(
+            db_stem, role_stem,
+            "{}/{}",
+            vector.service_id, vector.connection
+        );
+        assert!(database.len() <= 63 && role.len() <= 63);
+        assert!(database
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_'));
+        assert!(role
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_'));
+        assert!(
+            seen_stems.insert(db_stem.to_owned()),
+            "distinct pairs must produce distinct stems: {}/{}",
+            vector.service_id,
+            vector.connection
+        );
+        if vector.service_id.len() == 64 && vector.connection.len() == 30 {
+            assert_eq!(database.len(), 63);
+            assert_eq!(role.len(), 63);
+            saw_maximum = true;
+        }
+        if vector.connection == "_store" {
+            saw_store = true;
+        }
+    }
+    assert!(saw_maximum);
+    assert!(saw_store);
 }

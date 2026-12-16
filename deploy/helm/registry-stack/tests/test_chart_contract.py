@@ -6,11 +6,13 @@ chart-contract.sh, which passes HELM_BIN and checks that both tools exist.
 """
 
 import hashlib
+import ipaddress
 import json
 import os
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -35,6 +37,7 @@ NO_SERVE = [
 BREG_JOB = "templates/breg-operation-job.yaml"
 CASEWORK_JOB = "templates/casework-operation-job.yaml"
 EVIDENCE_JOB = "templates/evidence-operation-job.yaml"
+FUNCTIONS_JOB = "templates/functions-operation-job.yaml"
 
 HELM = ""
 YQ = ""
@@ -198,6 +201,9 @@ class Invariants:
             self.writes(test, workload, name)
         for policy in of_kind(docs, "NetworkPolicy"):
             self.policy(test, policy, docs, f"{label}: {policy['metadata']['name']}")
+        self.resources(test, docs, label)
+
+    def resources(self, test, docs, label):
         for kind in ("Secret", "PersistentVolumeClaim", "ServiceAccount"):
             test.assertEqual(of_kind(docs, kind), [], f"{label}: chart must not render {kind}")
         test.assertEqual([], list(find_keys(docs, "fsGroup")), f"{label}: fsGroup is set")
@@ -821,6 +827,22 @@ class OperationRetryTest(ChartTest):
                     ["--set", f"{product}.operation.backoffLimit=0"],
                     f"at '/{product}/operation'", "backoffLimit",
                 )
+        self.assert_refused(
+            ["--set", "functions.provided.operation.backoffLimit=0"],
+            "at '/functions/provided/operation'", "backoffLimit",
+        )
+
+    def test_provisioning_runs_once_and_cleanup_selects_all_three_resources(self):
+        docs = render_one_host(provision_args(), FUNCTIONS_JOB)
+        self.assert_invariants(docs, "provision")
+        job, = of_kind(docs, "Job")
+        self.assertEqual(job["spec"]["backoffLimit"], 0)
+        self.assertEqual(pod_spec(job)["restartPolicy"], "Never")
+        for kind in ("Job", "NetworkPolicy", "ConfigMap"):
+            resource, = of_kind(docs, kind)
+            labels = resource["metadata"]["labels"]
+            self.assertEqual(labels["registrystack.org/operation-id"], "provision-001")
+            self.assertEqual(labels["app.kubernetes.io/component"], "functions-operation")
 
     def test_cleanup_selector_matches_job_and_policy(self):
         """The README deletes by these two labels. Keep both resources carrying them."""
@@ -1090,6 +1112,51 @@ def relay_routes(config):
     return routes
 
 
+PROVISION_KEYS = [
+    "--set-string", "functions.provided.operation.name=provision-001",
+    "--set-string", "functions.provided.operation.adminSecretName=functions-admin",
+]
+
+
+def provision_values(report_only=False):
+    manifest = json.loads(FunctionsConnectionsTest.MANIFEST.read_text())
+    mappings = dict(FunctionsConnectionsTest.MAPPINGS)
+    server = {"host": "database.example.test", "port": 5544}
+    if not report_only:
+        server.update(secretName="functions-provided", caBundleKey="roots.pem")
+        for name in ("sales", "accounts"):
+            manifest["connections"][name] = {"kind": "postgres"}
+            mappings[name] = {"provided": True}
+    return {"manifest": json.dumps(manifest), "connections": mappings, "provided": server}
+
+
+def provision_args():
+    return ["--set-json", f"functions={json.dumps(provision_values())}", *PROVISION_KEYS]
+
+
+def with_store(functions):
+    """The same values with a service store declared in the manifest."""
+    manifest = json.loads(functions["manifest"])
+    manifest["store"] = {"collections": ["leases"]}
+    manifest["functions"][0]["store"] = ["leases"]
+    return dict(functions, manifest=json.dumps(manifest))
+
+
+def run_staging(script, sources):
+    """Run a staging init script on local directories and list the files it wrote."""
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        (root / "staging").mkdir()
+        for name in sources:
+            (root / "staging" / name).write_text("synthetic")
+        local = re.sub(r"/(staging|work)\b", lambda match: str(root / match.group(1)), script)
+        result = run(["sh", "-ec", local])
+        if result.returncode != 0:
+            raise AssertionError(f"staging failed:\n{result.stderr}")
+        work = root / "work"
+        return sorted(str(path.relative_to(work)) for path in work.rglob("*") if path.is_file())
+
+
 class FunctionsConnectionsTest(ChartTest):
     MANIFEST = CHART.parents[1] / "examples/business-registration/tests/connections-manifest.json"
     MAPPINGS = {
@@ -1163,18 +1230,22 @@ class FunctionsConnectionsTest(ChartTest):
         new = render_one_host(self.arguments(dict(self.MAPPINGS, ledger=dict(
             self.MAPPINGS["ledger"], host="10.205.14.22",
         ))))
+        self.assert_retargeted(old, new)
+        self.assertEqual(self.addresses(new)[1]["unused-tcp.json"], self.addresses(old)[1]["unused-tcp.json"])
+
+    def assert_retargeted(self, old, new):
         old_config, old_addresses = self.addresses(old)
         new_config, new_addresses = self.addresses(new)
         old_name = old_addresses["ledger.json"]["host"]
         new_name = new_addresses["ledger.json"]["host"]
         self.assertNotEqual(new_name, old_name)
         self.assertNotEqual(new_config, old_config)
-        self.assertEqual(new_addresses["unused-tcp.json"], old_addresses["unused-tcp.json"])
         old_labels = pod_labels(named(old, "Deployment", old_name))
-        new_labels = pod_labels(named(new, "Deployment", new_name))
+        new_relay = named(new, "Deployment", new_name)
+        new_labels = pod_labels(new_relay)
         service = named(new, "Service", new_name)
         selector = service["spec"]["selector"]
-        self.assertEqual(selector, new_labels)
+        self.assertEqual(selector, self.relay_selector(new_relay))
         self.assertFalse(all(old_labels.get(key) == value for key, value in selector.items()))
         app_policy = named(new, "NetworkPolicy", "pilot-registry-stack-application")["spec"]
         self.assertFalse(any(rule_may_admit(rule, old_labels, direction="egress")
@@ -1203,13 +1274,7 @@ class FunctionsConnectionsTest(ChartTest):
         self.assertEqual(cluster["type"], "STRICT_DNS")
         self.assertEqual(relay_routes(config), {("0.0.0.0", 15432): ("mainframe.example.test", 3270)})
 
-    def test_relay_per_mapping_and_no_direct_application_egress(self):
-        docs = render_one_host(self.arguments(self.MAPPINGS))
-        host = "pilot-registry-stack-application"
-        app_policy = named(docs, "NetworkPolicy", host)["spec"]
-        _, config = self.addresses(docs)
-        app = named(docs, "Deployment", host)
-        self.assertEqual(set(config), {"ledger.json", "unused-tcp.json"})
+    def assert_credential_staging(self, app):
         self.assertEqual(mounts(container(app, "application"))["connections"]["mountPath"],
                          "/run/connections/functions")
         credentials = mounts(container(app, "application"))["connection-credentials"]
@@ -1223,9 +1288,17 @@ class FunctionsConnectionsTest(ChartTest):
         self.assertEqual(staging["securityContext"]["runAsUser"], pod_spec(app)["securityContext"]["runAsUser"])
         self.assertTrue(mounts(staging)["connection-credential-source"]["readOnly"])
         self.assertIn('chmod 0400 "$target"', staging["args"][0])
-        volumes = {volume["name"]: volume for volume in pod_spec(app)["volumes"]}
-        self.assertEqual(volumes["connection-credentials"]["emptyDir"], {"medium": "Memory"})
-        projection = volumes["connection-credential-source"]["projected"]
+        self.assertEqual(volumes(app)["connection-credentials"]["emptyDir"], {"medium": "Memory"})
+
+    def test_relay_per_mapping_and_no_direct_application_egress(self):
+        docs = render_one_host(self.arguments(self.MAPPINGS))
+        host = "pilot-registry-stack-application"
+        app_policy = named(docs, "NetworkPolicy", host)["spec"]
+        _, config = self.addresses(docs)
+        app = named(docs, "Deployment", host)
+        self.assertEqual(set(config), {"ledger.json", "unused-tcp.json"})
+        self.assert_credential_staging(app)
+        projection = volumes(app)["connection-credential-source"]["projected"]
         self.assertEqual(projection["sources"], [{"secret": {"name": "ledger-credentials",
                          "items": [{"key": "credentials.json", "path": "connection-ledger"}]}}])
         for name, mapping in self.MAPPINGS.items():
@@ -1237,9 +1310,10 @@ class FunctionsConnectionsTest(ChartTest):
                 address = config[f"{name}.json"]
                 self.assertEqual(address["host"], relay_name)
                 self.assertEqual(service["spec"]["ports"][0]["port"], address["port"])
-                self.assertEqual(service["spec"]["selector"], pod_labels(relay))
+                selector = self.relay_selector(relay)
+                self.assertEqual(service["spec"]["selector"], selector)
                 self.assertEqual(service["spec"]["clusterIP"], "None")
-                self.assertEqual(policy["podSelector"]["matchLabels"], pod_labels(relay))
+                self.assertEqual(policy["podSelector"]["matchLabels"], selector)
                 self.assertEqual(relay_routes(relay_config(container(relay, "relay"))), {
                     ("0.0.0.0", address["port"]): (mapping["host"], mapping["port"]),
                 })
@@ -1248,10 +1322,906 @@ class FunctionsConnectionsTest(ChartTest):
                     "ports": [{"protocol": "TCP", "port": mapping["port"]}],
                 }])
                 self.assertIn({
-                    "to": [{"podSelector": {"matchLabels": pod_labels(relay)}}],
+                    "to": [{"podSelector": {"matchLabels": selector}}],
                     "ports": [{"protocol": "TCP", "port": address["port"]}],
                 }, app_policy["egress"])
         self.assertFalse(any("ipBlock" in peer for rule in app_policy["egress"] for peer in rule["to"]))
+
+    COMPOSE_RENDERER = CHART.parents[1] / "examples/business-registration/render-connections.py"
+
+    def migration_cases(self):
+        return json.loads(self.MANIFEST.with_name("connection-migrations.json").read_text())
+
+    def manifest_with(self, connections, *, keep_function_refs=False):
+        manifest = json.loads(self.MANIFEST.read_text())
+        if not keep_function_refs:
+            for function in manifest["functions"]:
+                function["connections"] = []
+        manifest["connections"] = connections
+        return manifest
+
+    def mappings_for(self, connections):
+        mappings = dict(self.MAPPINGS)
+        if "plain" in connections:
+            mappings["plain"] = dict(self.MAPPINGS["ledger"], database="plain", secretName="plain-credentials")
+        return mappings
+
+    def helm_with_manifest(self, manifest, mappings):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "manifest.json"
+            path.write_text(json.dumps(manifest))
+            return helm_template([
+                "--set-file", f"functions.manifest={path}",
+                "--set-json", f"functions.connections={json.dumps(mappings)}",
+            ], values=(ONE_HOST,))
+
+    def compose_with_manifest(self, manifest, mappings):
+        compose_mappings = {}
+        for name, mapping in mappings.items():
+            entry = {"host": mapping["host"], "port": mapping["port"]}
+            if "database" in mapping:
+                entry["database"] = mapping["database"]
+            if "secretName" in mapping:
+                entry["credentialRef"] = f"secret:file/{mapping['secretName']}"
+            if "caBundleKey" in mapping:
+                entry["caBundleRef"] = f"secret:file/{mapping['caBundleKey']}"
+            compose_mappings[name] = entry
+        env = dict(os.environ)
+        yq_dir = str(Path(YQ).parent)
+        env["PATH"] = yq_dir + os.pathsep + env.get("PATH", "")
+        with tempfile.TemporaryDirectory() as tmp:
+            manifest_path = Path(tmp) / "manifest.json"
+            manifest_path.write_text(json.dumps(manifest))
+            mapping_path = Path(tmp) / "connections.yaml"
+            mapping_path.write_text(json.dumps({
+                "apiVersion": "id.registrystack.org/formats/platform/connections/v1alpha1",
+                "kind": "PlatformConnectionsConfig",
+                "connections": compose_mappings,
+            }))
+            return run([
+                sys.executable, "-B", str(self.COMPOSE_RENDERER),
+                "--manifest", str(manifest_path), "--mapping", str(mapping_path),
+                "--credential-directory", tmp,
+            ], env=env)
+
+    def test_accepts_postgres_migrations_descriptor_without_emitting_metadata(self):
+        baseline_docs = render_one_host(self.arguments(self.MAPPINGS))
+        _, baseline_config = self.addresses(baseline_docs)
+        for case in self.migration_cases()["valid"]:
+            label = case["label"]
+            connections = case["connections"]
+            mappings = self.mappings_for(connections)
+            with self.subTest(label=label):
+                manifest = self.manifest_with(connections, keep_function_refs=True)
+                helm_result = self.helm_with_manifest(manifest, mappings)
+                compose_result = self.compose_with_manifest(manifest, mappings)
+                self.assertEqual(helm_result.returncode, 0, helm_result.stderr)
+                self.assertEqual(compose_result.returncode, 0, compose_result.stderr)
+                parsed = subprocess.run(
+                    [YQ, "eval-all", "-o=json", "[.]", "-"],
+                    input=helm_result.stdout, capture_output=True, text=True, check=True,
+                )
+                docs = [doc for doc in json.loads(parsed.stdout) if doc]
+                _, helm_config = self.addresses(docs)
+                compose_configs = json.loads(compose_result.stdout)["configs"]
+                self.assertEqual(helm_config["ledger.json"], baseline_config["ledger.json"])
+                self.assertEqual(helm_config["unused-tcp.json"], baseline_config["unused-tcp.json"])
+                for name in mappings:
+                    helm_entry = helm_config[f"{name}.json"]
+                    compose_entry = json.loads(compose_configs[f"connection-{name}"]["content"])
+                    expected_keys = {"kind", "host", "port", "database", "serverName"} if connections[name]["kind"] == "postgres" else {"kind", "host", "port"}
+                    self.assertEqual(set(helm_entry), expected_keys)
+                    self.assertEqual(set(compose_entry), expected_keys)
+                    self.assertEqual(helm_entry["kind"], compose_entry["kind"])
+                    self.assertEqual(helm_entry["port"], compose_entry["port"])
+                    self.assertEqual(helm_entry.get("database"), compose_entry.get("database"))
+                    self.assertEqual(helm_entry.get("serverName"), compose_entry.get("serverName"))
+                self.assertNotIn("migrations", helm_result.stdout)
+                self.assertNotIn("0000_bootstrap.sql", helm_result.stdout)
+                self.assertNotIn("migrations", compose_result.stdout)
+                self.assertNotIn("0000_bootstrap.sql", compose_result.stdout)
+
+    def test_requires_deployment_mapping_when_postgres_declares_migrations(self):
+        for files in self.migration_cases()["missingMappingFiles"]:
+            with self.subTest(files=files):
+                manifest = self.manifest_with({
+                    "ledger": {
+                        "kind": "postgres",
+                        "migrations": {"directory": "migrations/ledger", "files": files},
+                    },
+                    "unused-tcp": {"kind": "tcp"},
+                }, keep_function_refs=True)
+                partial = {"unused-tcp": self.MAPPINGS["unused-tcp"]}
+                helm_result = self.helm_with_manifest(manifest, partial)
+                compose_result = self.compose_with_manifest(manifest, partial)
+                self.assertNotEqual(helm_result.returncode, 0)
+                self.assertIn("functions.connections.ledger", helm_result.stderr)
+                self.assertIn("missing", helm_result.stderr)
+                self.assertNotEqual(compose_result.returncode, 0)
+                self.assertIn("connections.ledger", compose_result.stderr)
+                self.assertIn("missing", compose_result.stderr)
+
+    def test_refuses_invalid_manifest_connection_and_migration_descriptors_and_agrees_with_compose(self):
+        for case in self.migration_cases()["refused"]:
+            label = case["label"]
+            expected = case["expected"]
+            with self.subTest(label=label):
+                manifest = self.manifest_with(case["connections"])
+                helm_result = self.helm_with_manifest(manifest, self.MAPPINGS)
+                compose_result = self.compose_with_manifest(manifest, self.MAPPINGS)
+                self.assertNotEqual(helm_result.returncode, 0, f"Helm accepted {label}")
+                self.assertNotEqual(compose_result.returncode, 0, f"Compose accepted {label}")
+                self.assertIn(expected, helm_result.stderr)
+                self.assertIn(expected, compose_result.stderr)
+                self.assertEqual(compose_result.stdout, "")
+
+    def test_connections_configmap_name_rotates_past_legacy_format_and_stays_deterministic(self):
+        first_docs = render_one_host(self.arguments(self.MAPPINGS))
+        second_docs = render_one_host(self.arguments(self.MAPPINGS))
+        first_name, _ = self.addresses(first_docs)
+        second_name, _ = self.addresses(second_docs)
+        self.assertEqual(first_name, second_name)
+
+        app_name = "pilot-registry-stack-application"
+        legacy_payload = json.dumps(
+            {"application": app_name, "mappings": self.MAPPINGS},
+            sort_keys=True, separators=(",", ":"),
+        )
+        legacy_revision = hashlib.sha256(legacy_payload.encode()).hexdigest()[:16]
+        legacy_name = f"{app_name[:34].rstrip('-')}-connections-{legacy_revision}"
+        self.assertNotEqual(first_name, legacy_name)
+
+        configmap = named(first_docs, "ConfigMap", first_name)
+        self.assertIs(configmap.get("immutable"), True)
+        expected_payload = json.dumps(
+            {"application": app_name, "data": configmap["data"], "mappings": self.MAPPINGS},
+            sort_keys=True, separators=(",", ":"),
+        )
+        expected_revision = hashlib.sha256(expected_payload.encode()).hexdigest()[:16]
+        expected_name = f"{app_name[:34].rstrip('-')}-connections-{expected_revision}"
+        self.assertEqual(first_name, expected_name)
+
+        app = named(first_docs, "Deployment", app_name)
+        self.assertEqual(volumes(app)["connections"]["configMap"]["name"], expected_name)
+
+        with_ca = dict(self.MAPPINGS, ledger=dict(self.MAPPINGS["ledger"], caBundleKey="ledger-ca.pem"))
+        rotated_docs = render_one_host(self.arguments(with_ca))
+        rotated_name, _ = self.addresses(rotated_docs)
+        self.assertNotEqual(rotated_name, first_name)
+        self.assertEqual(
+            volumes(named(rotated_docs, "Deployment", app_name))["connections"]["configMap"]["name"],
+            rotated_name,
+        )
+
+    def parse_manifests(self, output):
+        parsed = run([YQ, "eval-all", "-o=json", "[.]", "-"], input=output, check=True)
+        return [doc for doc in json.loads(parsed.stdout) if doc]
+
+    def relay_service_name(self, docs, name):
+        matches = [
+            doc["metadata"]["name"]
+            for doc in of_kind(docs, "Service")
+            if doc["spec"]["selector"].get("registrystack.org/connection") == name
+        ]
+        self.assertEqual(len(matches), 1, f"expected one relay Service for {name}")
+        return matches[0]
+
+    def relay_selector(self, relay):
+        labels = pod_labels(relay).copy()
+        labels.pop("registrystack.org/database-client", None)
+        self.assertEqual(relay["spec"]["selector"], {"matchLabels": labels})
+        return labels
+
+    PROVIDED = {"host": MAPPINGS["ledger"]["host"], "secretName": "functions-provided"}
+
+    def render_provided(self, *names, service_id=None, **server):
+        manifest = self.manifest_with({name: {"kind": "postgres"} for name in names})
+        if service_id is not None:
+            manifest["serviceId"] = service_id
+        mappings = {name: {"provided": True} for name in names}
+        provided = {**self.PROVIDED, **server}
+        functions = {"manifest": json.dumps(manifest), "connections": mappings, "provided": provided}
+        docs = render_one_host(["--set-json", f"functions={json.dumps(functions)}"])
+        INVARIANTS.resources(self, docs, "provided connections")
+        self.assert_credential_staging(named(docs, "Deployment", "pilot-registry-stack-application"))
+        return docs
+
+    def test_provided_mapping_renders_the_relay_policy_and_host_input_of_the_provided_server(self):
+        host = self.MAPPINGS["ledger"]["host"]
+        docs = self.render_provided("ledger", port=5544)
+        name = self.relay_service_name(docs, "ledger")
+        self.assertEqual(self.addresses(docs)[1]["ledger.json"], {
+            "kind": "postgres", "host": name, "port": 15432,
+            "database": "db_register_business_ledger_4f7fb122dfd15006", "serverName": host,
+        })
+        relay = named(docs, "Deployment", name)
+        selector = self.relay_selector(relay)
+        service = named(docs, "Service", name)["spec"]
+        self.assertEqual(service["clusterIP"], "None")
+        self.assertEqual(service["selector"], selector)
+        self.assertEqual(service["ports"][0]["port"], 15432)
+        self.assertEqual(relay_routes(relay_config(container(relay, "relay"))), {
+            (str(ipaddress.IPv4Address(0)), 15432): (host, 5544),
+        })
+        policy = named(docs, "NetworkPolicy", name)["spec"]
+        app = named(docs, "Deployment", "pilot-registry-stack-application")
+        self.assertEqual(policy["podSelector"], relay["spec"]["selector"])
+        self.assertEqual(policy["ingress"], [{
+            "from": [{"podSelector": app["spec"]["selector"]}],
+            "ports": [{"protocol": "TCP", "port": 15432}],
+        }])
+        self.assertEqual(policy["egress"], [{
+            "to": [{"ipBlock": {"cidr": host + "/32"}}],
+            "ports": [{"protocol": "TCP", "port": 5544}],
+        }])
+
+    def test_provided_database_names_match_the_shared_vectors(self):
+        vectors = json.loads(self.MANIFEST.with_name("connection-names.json").read_text())
+        compared_long_id = False
+        for vector in vectors:
+            name, service_id = vector["connection"], vector["serviceId"]
+            if name == "_store":
+                continue
+            with self.subTest(service_id=service_id, connection=name):
+                docs = self.render_provided(name, service_id=service_id)
+                self.assertEqual(self.addresses(docs)[1][f"{name}.json"]["database"], vector["database"])
+                compared_long_id |= len(service_id.encode()) == 64
+        self.assertTrue(compared_long_id, "expected a vector with a 64-byte service id")
+
+    def test_provided_credential_is_projected_by_connection_key_from_the_one_secret(self):
+        docs = self.render_provided("ledger", "plain")
+        app = named(docs, "Deployment", "pilot-registry-stack-application")
+        projection = volumes(app)["connection-credential-source"]["projected"]
+        self.assertCountEqual([
+            (source["secret"]["name"], item["key"], item["path"])
+            for source in projection["sources"] for item in source["secret"]["items"]
+        ], [
+            ("functions-provided", "connection-ledger", "connection-ledger"),
+            ("functions-provided", "connection-plain", "connection-plain"),
+        ])
+        for name in ("ledger", "plain"):
+            relay = named(docs, "Deployment", self.relay_service_name(docs, name))
+            self.assertNotIn("volumes", pod_spec(relay))
+
+    def test_provided_ca_key_reaches_the_host_as_caBundleFile(self):
+        docs = self.render_provided("ledger", caBundleKey="db-ca.pem")
+        app = named(docs, "Deployment", "pilot-registry-stack-application")
+        projection = volumes(app)["connection-credential-source"]["projected"]
+        self.assertEqual(projection["sources"], [{"secret": {"name": "functions-provided", "items": [
+            {"key": "connection-ledger", "path": "connection-ledger"},
+            {"key": "db-ca.pem", "path": "connection-ledger-ca.pem"},
+        ]}}])
+        self.assertEqual(self.addresses(docs)[1]["ledger.json"]["caBundleFile"],
+                         "/run/secrets/functions/connection-ledger-ca.pem")
+
+    def test_provided_mapping_refusals(self):
+        cases = [
+            ("unused-tcp", {"provided": True}, "for postgres connections only."),
+            ("ledger", {"provided": False}, "write boolean true, or omit provided for a mapped connection."),
+            ("ledger", {"provided": True, **self.MAPPINGS["ledger"]}, "cannot be combined with other fields."),
+        ]
+        for name, mapping, message in cases:
+            with self.subTest(name=name, message=message):
+                args = self.arguments({**self.MAPPINGS, name: mapping})
+                args += ["--set-json", f"functions.provided={json.dumps(self.PROVIDED)}"]
+                self.assert_refused(args, f"functions.connections.{name}.provided: {message}", values=(ONE_HOST,))
+
+    def test_provided_block_refusals(self):
+        manifest = self.manifest_with({"ledger": {"kind": "postgres"}})
+        missing_id = manifest.copy()
+        del missing_id["serviceId"]
+        id_message = ("functions.manifest: serviceId is missing or is not a service id. "
+                      "A provided connection takes its database name from it.")
+        cases = [
+            (missing_id, {}, id_message),
+            (dict(manifest, serviceId="a" * 65), {}, id_message),
+            (manifest, {"host": ""},
+             "functions.provided.host: name the PostgreSQL server that holds provided databases."),
+            (manifest, {"host": "localhost"},
+             "functions.provided.host: use a destination outside loopback, link-local and metadata ranges."),
+            (manifest, {"secretName": ""},
+             "functions.provided.secretName: name the Kubernetes Secret that holds connection-<name> "
+             "for each provided connection."),
+            (manifest, {"caBundleKey": "connection-ledger"},
+             "functions.provided.caBundleKey: use a key that does not start with connection-."),
+        ]
+        for bundle, overrides, message in cases:
+            with self.subTest(service_id=bundle.get("serviceId"), overrides=overrides):
+                functions = {"manifest": json.dumps(bundle), "connections": {"ledger": {"provided": True}},
+                             "provided": {**self.PROVIDED, **overrides}}
+                self.assert_refused(["--set-json", f"functions={json.dumps(functions)}"], message, values=(ONE_HOST,))
+
+        # Stage a CA without a provided mapping to isolate the Secret requirement for the CA.
+        args = self.arguments(self.MAPPINGS)
+        with self.subTest(staged="missing Secret"):
+            self.assert_refused(args + ["--set-string", "functions.provided.caBundleKey=db-ca.pem"],
+                                "functions.provided.secretName: name the Kubernetes Secret that holds "
+                                "functions.provided.caBundleKey.", values=(ONE_HOST,))
+        with self.subTest(staged="valid"):
+            staged = dict(self.PROVIDED, caBundleKey="db-ca.pem", port=5544)
+            docs = render_one_host(args + ["--set-json", f"functions.provided={json.dumps(staged)}"])
+            INVARIANTS.resources(self, docs, "staged provided server")
+            self.assert_credential_staging(named(docs, "Deployment", "pilot-registry-stack-application"))
+            self.assertEqual(docs, render_one_host(args))
+
+    def test_changing_the_provided_server_never_selects_the_old_relay(self):
+        old = self.render_provided("ledger")
+        app = "pilot-registry-stack-application"
+        digest = "registrystack.org/functions-connections-digest"
+        old_annotations = named(old, "Deployment", app)["spec"]["template"]["metadata"]["annotations"]
+        for change in ({"host": self.MAPPINGS["unused-tcp"]["host"]}, {"port": 5544}):
+            with self.subTest(change=change):
+                new = self.render_provided("ledger", **change)
+                self.assert_retargeted(old, new)
+                annotations = named(new, "Deployment", app)["spec"]["template"]["metadata"]["annotations"]
+                self.assertNotEqual(annotations[digest], old_annotations[digest])
+
+    def store_functions(self, *names, service_id=None, **server):
+        manifest = self.manifest_with({name: {"kind": "postgres"} for name in names})
+        if service_id is not None:
+            manifest["serviceId"] = service_id
+        functions = {"manifest": json.dumps(manifest), "connections": {name: {"provided": True} for name in names},
+                     "provided": {**self.PROVIDED, **server}}
+        return with_store(functions)
+
+    def render_store(self, *names, service_id=None, **server):
+        functions = self.store_functions(*names, service_id=service_id, **server)
+        docs = render_one_host(["--set-json", f"functions={json.dumps(functions)}"])
+        INVARIANTS.resources(self, docs, "service store")
+        self.assert_credential_staging(named(docs, "Deployment", "pilot-registry-stack-application"))
+        return docs
+
+    def store_service_name(self, docs):
+        matches = [doc["metadata"]["name"] for doc in of_kind(docs, "Service")
+                   if doc["spec"]["selector"].get("registrystack.org/store") == "true"]
+        self.assertEqual(len(matches), 1, "expected one relay Service for the service store")
+        return matches[0]
+
+    def test_declared_store_renders_its_relay_policy_host_input_and_credential(self):
+        host = self.MAPPINGS["ledger"]["host"]
+        docs = self.render_store(port=5544, caBundleKey="db-ca.pem")
+        name = self.store_service_name(docs)
+        self.assertRegex(name, r"^pilot-registry-stack-service-store-[0-9a-f]{16}$")
+        self.assertEqual(self.addresses(docs)[1], {"service-store": {
+            "kind": "postgres", "host": name, "port": 15432,
+            "database": "db_register_business__store_afca41e4b3cbbdad", "serverName": host,
+            "caBundleFile": "/run/secrets/functions/service-store-ca.pem",
+        }})
+        relay = named(docs, "Deployment", name)
+        selector = self.relay_selector(relay)
+        self.assertEqual(selector, {
+            "app.kubernetes.io/name": "registry-stack", "app.kubernetes.io/instance": "pilot",
+            "app.kubernetes.io/component": "connection", "registrystack.org/store": "true",
+            "registrystack.org/connection-revision": name.rsplit("-", 1)[1],
+        })
+        self.assertEqual(pod_labels(relay)["registrystack.org/database-client"], "true")
+        self.assertNotIn("volumes", pod_spec(relay))
+        service = named(docs, "Service", name)["spec"]
+        self.assertEqual((service["clusterIP"], service["selector"]), ("None", selector))
+        self.assertEqual(relay_routes(relay_config(container(relay, "relay"))), {("0.0.0.0", 15432): (host, 5544)})
+        app = named(docs, "Deployment", "pilot-registry-stack-application")
+        policy = named(docs, "NetworkPolicy", name)["spec"]
+        self.assertEqual(policy["podSelector"]["matchLabels"], selector)
+        self.assertEqual(policy["ingress"], [{
+            "from": [{"podSelector": app["spec"]["selector"]}],
+            "ports": [{"protocol": "TCP", "port": 15432}],
+        }])
+        self.assertEqual(policy["egress"], [{
+            "to": [{"ipBlock": {"cidr": host + "/32"}}],
+            "ports": [{"protocol": "TCP", "port": 5544}],
+        }])
+        app_policy = named(docs, "NetworkPolicy", "pilot-registry-stack-application")["spec"]
+        self.assertIn({"to": [{"podSelector": {"matchLabels": selector}}],
+                       "ports": [{"protocol": "TCP", "port": 15432}]}, app_policy["egress"])
+        projection = volumes(app)["connection-credential-source"]["projected"]
+        self.assertEqual(projection["sources"], [{"secret": {"name": "functions-provided", "items": [
+            {"key": "service-store", "path": "service-store"},
+            {"key": "db-ca.pem", "path": "service-store-ca.pem"},
+        ]}}])
+        staging, = init_containers(app)
+        self.assertEqual(run_staging(staging["args"][0], ["service-store", "service-store-ca.pem"]),
+                         ["private/service-store", "private/service-store-ca.pem"])
+
+    def test_store_and_connections_named_store_and_service_store_coexist(self):
+        docs = self.render_store("store", "service-store")
+        _, config = self.addresses(docs)
+        self.assertEqual(set(config), {"store.json", "service-store.json", "service-store"})
+        store = self.store_service_name(docs)
+        relays = {store, self.relay_service_name(docs, "store"), self.relay_service_name(docs, "service-store")}
+        self.assertEqual(len(relays), 3)
+        self.assertEqual({config[key]["host"] for key in config}, relays)
+        self.assertNotIn("registrystack.org/connection", named(docs, "Service", store)["spec"]["selector"])
+        self.assertEqual(len({config[key]["database"] for key in config}), 3)
+        app = named(docs, "Deployment", "pilot-registry-stack-application")
+        projection = volumes(app)["connection-credential-source"]["projected"]
+        self.assertCountEqual([(item["key"], item["path"]) for source in projection["sources"]
+                               for item in source["secret"]["items"]], [
+            ("connection-store", "connection-store"),
+            ("connection-service-store", "connection-service-store"),
+            ("service-store", "service-store"),
+        ])
+        staging, = init_containers(app)
+        self.assertEqual(run_staging(staging["args"][0], ["connection-store", "connection-service-store", "service-store"]),
+                         ["private/connection-service-store", "private/connection-store", "private/service-store"])
+
+    def test_store_database_names_match_the_shared_vectors(self):
+        vectors = [vector for vector in json.loads(self.MANIFEST.with_name("connection-names.json").read_text())
+                   if vector["connection"] == "_store"]
+        self.assertTrue(vectors)
+        for vector in vectors:
+            with self.subTest(service_id=vector["serviceId"]):
+                docs = self.render_store(service_id=vector["serviceId"])
+                self.assertEqual(self.addresses(docs)[1]["service-store"]["database"], vector["database"])
+
+    def test_absent_store_renders_no_store_resource(self):
+        _, release = self.release(PROVISION_KEYS)
+        self.assertNotIn("service-store", release)
+        self.assertNotIn("registrystack.org/store", release)
+        self.assertNotIn("--store", release)
+
+    def test_changing_the_provided_server_never_selects_the_old_store_relay(self):
+        old = self.render_store()
+        old_labels = pod_labels(named(old, "Deployment", self.store_service_name(old)))
+        new = self.render_store(port=5544)
+        new_labels = pod_labels(named(new, "Deployment", self.store_service_name(new)))
+        selector = named(new, "Service", self.store_service_name(new))["spec"]["selector"]
+        self.assertFalse(all(old_labels.get(key) == value for key, value in selector.items()))
+        app_policy = named(new, "NetworkPolicy", "pilot-registry-stack-application")["spec"]
+        self.assertFalse(any(rule_may_admit(rule, old_labels, direction="egress") for rule in app_policy["egress"]))
+        self.assertTrue(any(rule_may_admit(rule, new_labels, direction="egress") for rule in app_policy["egress"]))
+        digest = "registrystack.org/functions-connections-digest"
+        app = "pilot-registry-stack-application"
+        self.assertNotEqual(named(new, "Deployment", app)["spec"]["template"]["metadata"]["annotations"][digest],
+                            named(old, "Deployment", app)["spec"]["template"]["metadata"]["annotations"][digest])
+
+    def test_store_refusals_name_the_store_and_the_setting(self):
+        cases = [
+            ({"host": ""}, "store: the service store needs functions.provided.host. "
+                           "Name the PostgreSQL server that holds provided databases."),
+            ({"secretName": ""}, "store: the service store needs functions.provided.secretName. "
+                                 "Name the Kubernetes Secret that holds the service-store key."),
+            ({"caBundleKey": "service-store"}, "functions.provided.caBundleKey: use a separate Secret key "
+                                               "for the CA bundle, not service-store."),
+        ]
+        for overrides, message in cases:
+            with self.subTest(overrides=overrides):
+                functions = self.store_functions(**overrides)
+                self.assert_refused(["--set-json", f"functions={json.dumps(functions)}"], message, values=(ONE_HOST,))
+                with self.subTest(operation=True):
+                    self.assert_refused(["--set-json", f"functions={json.dumps(functions)}", *PROVISION_KEYS],
+                                        message, values=(ONE_HOST,))
+        # Without a declared store, service-store is an ordinary CA key.
+        self.render_provided("ledger", caBundleKey="service-store")
+        manifest = json.loads(self.store_functions()["manifest"])
+        for store in ({"collections": "leases"}, {"collections": [], "extra": True}, ["leases"]):
+            with self.subTest(store=store):
+                functions = dict(self.store_functions(), manifest=json.dumps(dict(manifest, store=store)))
+                self.assert_refused(["--set-json", f"functions={json.dumps(functions)}"],
+                                    "functions.manifest store must be an object with a collections array.",
+                                    values=(ONE_HOST,))
+        del manifest["serviceId"]
+        functions = dict(self.store_functions(), manifest=json.dumps(manifest))
+        self.assert_refused(["--set-json", f"functions={json.dumps(functions)}"],
+                            "functions.manifest: serviceId is missing or is not a service id. "
+                            "The service store takes its database name from it.", values=(ONE_HOST,))
+
+    def test_postgres_relays_are_database_clients_and_tcp_relays_are_not(self):
+        label = "registrystack.org/database-client"
+        docs = render_one_host(self.arguments(self.MAPPINGS))
+        mapped = named(docs, "Deployment", self.relay_service_name(docs, "ledger"))
+        tcp = named(docs, "Deployment", self.relay_service_name(docs, "unused-tcp"))
+        # Upgrades must preserve the immutable Deployment selector, including its revision.
+        self.assertEqual(json.dumps(mapped["spec"]["selector"], separators=(",", ":")).encode(), (
+            b'{"matchLabels":{"app.kubernetes.io/name":"registry-stack","app.kubernetes.io/instance":"pilot",'
+            b'"app.kubernetes.io/component":"connection","registrystack.org/connection":"ledger",'
+            b'"registrystack.org/connection-revision":"0a15d45a01560467"}}'
+        ))
+        self.assertNotIn(label, pod_labels(tcp))
+        with self.subTest(mapping="mapped"):
+            self.assertEqual(pod_labels(mapped).get(label), "true")
+        with self.subTest(mapping="provided"):
+            docs = self.render_provided("ledger")
+            relay = named(docs, "Deployment", self.relay_service_name(docs, "ledger"))
+            self.assertEqual(pod_labels(relay).get(label), "true")
+
+    def test_postgres_server_name_and_optional_ca_bundle_staging(self):
+        ledger_host = self.MAPPINGS["ledger"]["host"]
+        baseline_docs = render_one_host(self.arguments(self.MAPPINGS))
+        baseline_config_name, baseline_config = self.addresses(baseline_docs)
+        baseline_app = named(baseline_docs, "Deployment", "pilot-registry-stack-application")
+        self.assertEqual(baseline_config["ledger.json"], {
+            "kind": "postgres", "host": self.relay_service_name(baseline_docs, "ledger"),
+            "port": 15432, "database": "ledger", "serverName": ledger_host,
+        })
+        self.assertNotIn("caBundleFile", baseline_config["ledger.json"])
+        self.assertEqual(baseline_config["unused-tcp.json"], {
+            "kind": "tcp", "host": self.relay_service_name(baseline_docs, "unused-tcp"), "port": 15432,
+        })
+        self.assertFalse({"SSL_CERT_FILE", "NODE_EXTRA_CA_CERTS"} & set(env(container(baseline_app, "application"))))
+
+        migrated = self.migration_cases()["valid"][0]["connections"]
+        kind_only = {name: {"kind": spec["kind"]} for name, spec in migrated.items()}
+        for label, connections in (("without-migrations", kind_only), ("with-migrations", migrated)):
+            with self.subTest(label=label):
+                manifest = self.manifest_with(connections, keep_function_refs=True)
+                mappings = self.mappings_for(connections)
+                mappings["ledger"] = dict(mappings["ledger"], caBundleKey="ledger-ca.pem")
+                helm_result = self.helm_with_manifest(manifest, mappings)
+                compose_result = self.compose_with_manifest(manifest, mappings)
+                self.assertEqual(helm_result.returncode, 0, helm_result.stderr)
+                self.assertEqual(compose_result.returncode, 0, compose_result.stderr)
+                docs = self.parse_manifests(helm_result.stdout)
+                config_name, config = self.addresses(docs)
+                self.assertNotEqual(config_name, baseline_config_name)
+                compose_configs = json.loads(compose_result.stdout)["configs"]
+                ledger_relay = self.relay_service_name(docs, "ledger")
+                self.assertEqual(config["ledger.json"], {
+                    "kind": "postgres", "host": ledger_relay, "port": 15432,
+                    "database": "ledger", "serverName": ledger_host,
+                    "caBundleFile": "/run/secrets/functions/connection-ledger-ca.pem",
+                })
+                self.assertEqual(config["plain.json"], {
+                    "kind": "postgres", "host": self.relay_service_name(docs, "plain"), "port": 15432,
+                    "database": "plain", "serverName": ledger_host,
+                })
+                self.assertEqual(config["unused-tcp.json"], {
+                    "kind": "tcp", "host": self.relay_service_name(docs, "unused-tcp"), "port": 15432,
+                })
+                for name in mappings:
+                    compose_entry = json.loads(compose_configs[f"connection-{name}"]["content"])
+                    self.assertEqual(set(config[f"{name}.json"]), set(compose_entry))
+                    for field in ("kind", "port", "database", "serverName", "caBundleFile"):
+                        self.assertEqual(config[f"{name}.json"].get(field), compose_entry.get(field))
+                app = named(docs, "Deployment", "pilot-registry-stack-application")
+                self.assertNotEqual(
+                    app["spec"]["template"]["metadata"]["annotations"]["registrystack.org/functions-connections-digest"],
+                    baseline_app["spec"]["template"]["metadata"]["annotations"]["registrystack.org/functions-connections-digest"],
+                )
+                self.assertFalse({"SSL_CERT_FILE", "NODE_EXTRA_CA_CERTS"} & set(env(container(app, "application"))))
+                self.assertEqual(mounts(container(app, "application"))["connection-credentials"], {
+                    "name": "connection-credentials", "mountPath": "/run/secrets/functions",
+                    "subPath": "private", "readOnly": True,
+                })
+                self.assertNotIn("connection-credential-source", mounts(container(app, "application")))
+                self.assertFalse({"connection-credentials", "connection-credential-source"}
+                                 & set(mounts(container(app, "relay"))))
+                staging, = init_containers(app)
+                self.assertEqual(staging["name"], "stage-connection-credentials")
+                self.assertTrue(mounts(staging)["connection-credential-source"]["readOnly"])
+                projection = volumes(app)["connection-credential-source"]["projected"]
+                self.assertEqual(projection["sources"], [
+                    {"secret": {"name": "ledger-credentials", "items": [
+                        {"key": "credentials.json", "path": "connection-ledger"},
+                        {"key": "ledger-ca.pem", "path": "connection-ledger-ca.pem"},
+                    ]}},
+                    {"secret": {"name": "plain-credentials", "items": [
+                        {"key": "credentials.json", "path": "connection-plain"},
+                    ]}},
+                ])
+                relay_deployment = named(docs, "Deployment", ledger_relay)
+                self.assertNotIn("volumes", pod_spec(relay_deployment))
+
+    def test_postgres_dns_and_ipv6_preserve_original_server_name_and_relay_policy(self):
+        pg_dns_host, tcp_dns_host = json.loads(
+            run([YQ, "-o=json", ".breg.hostAliases[0].hostnames", str(FIXTURE)], check=True).stdout
+        )
+        dns_mappings = {
+            "ledger": dict(self.MAPPINGS["ledger"], host=pg_dns_host, caBundleKey="db-ca.pem"),
+            "unused-tcp": dict(self.MAPPINGS["unused-tcp"], host=tcp_dns_host),
+        }
+        docs = render_one_host(self.arguments(dns_mappings))
+        _, config = self.addresses(docs)
+        ledger_relay = self.relay_service_name(docs, "ledger")
+        self.assertEqual(config["ledger.json"], {
+            "kind": "postgres", "host": ledger_relay, "port": 15432,
+            "database": "ledger", "serverName": pg_dns_host,
+            "caBundleFile": "/run/secrets/functions/connection-ledger-ca.pem",
+        })
+        self.assertEqual(config["unused-tcp.json"], {
+            "kind": "tcp", "host": self.relay_service_name(docs, "unused-tcp"), "port": 15432,
+        })
+        cluster, = relay_config(container(named(docs, "Deployment", ledger_relay), "relay"))["static_resources"]["clusters"]
+        self.assertEqual(cluster["type"], "STRICT_DNS")
+        self.assertEqual(relay_routes(relay_config(container(named(docs, "Deployment", ledger_relay), "relay"))), {
+            (str(ipaddress.IPv4Address(0)), 15432): (pg_dns_host, self.MAPPINGS["ledger"]["port"]),
+        })
+
+        literals = json.loads(self.MANIFEST.with_name("connection-literals.json").read_text())
+        ipv6_host = next(host for host in literals["allowed"] if ":" in host)
+        ipv6_mappings = dict(self.MAPPINGS, ledger=dict(self.MAPPINGS["ledger"], host=ipv6_host))
+        docs = render_one_host(self.arguments(ipv6_mappings))
+        _, config = self.addresses(docs)
+        ipv6_relay = self.relay_service_name(docs, "ledger")
+        self.assertEqual(config["ledger.json"], {
+            "kind": "postgres", "host": ipv6_relay, "port": 15432,
+            "database": "ledger", "serverName": ipv6_host,
+        })
+        policy = named(docs, "NetworkPolicy", ipv6_relay)["spec"]
+        self.assertEqual(policy["egress"], [{
+            "to": [{"ipBlock": {"cidr": f"{ipv6_host}/128"}}],
+            "ports": [{"protocol": "TCP", "port": self.MAPPINGS["ledger"]["port"]}],
+        }])
+
+    def test_ca_bundle_key_refusals_and_no_verification_bypass(self):
+        migrated_manifest = self.manifest_with(self.migration_cases()["valid"][1]["connections"], keep_function_refs=True)
+        for label, manifest in (("without-migrations", None), ("with-migrations", migrated_manifest)):
+            with self.subTest(label=label, kind="tcp"):
+                mappings = dict(self.MAPPINGS, **{"unused-tcp": dict(self.MAPPINGS["unused-tcp"], caBundleKey="canary-ca.pem")})
+                result = (
+                    self.helm_with_manifest(manifest, mappings)
+                    if manifest is not None
+                    else helm_template(self.arguments(mappings), values=(ONE_HOST,))
+                )
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("functions.connections.unused-tcp.caBundleKey: for postgres connections only.", result.stderr)
+                self.assertNotIn("canary-ca.pem", result.stderr)
+
+        malformed = [
+            "", ".", "..", "../ca.pem", "sub/ca.pem", "secret:file/ca.pem",
+            "ca pem", "a" * 254, 123, True,
+        ]
+        for value in malformed:
+            with self.subTest(malformed=value):
+                mappings = dict(self.MAPPINGS, ledger=dict(self.MAPPINGS["ledger"], caBundleKey=value))
+                result = helm_template(self.arguments(mappings), values=(ONE_HOST,))
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("caBundleKey", result.stderr)
+
+        result = helm_template(
+            self.arguments(dict(self.MAPPINGS, ledger=dict(self.MAPPINGS["ledger"], caBundleKey="credentials.json"))),
+            values=(ONE_HOST,),
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("functions.connections.ledger.caBundleKey", result.stderr)
+        self.assertIn("credentials.json", result.stderr)
+
+        no_secret = dict(self.MAPPINGS["ledger"], caBundleKey="ledger-ca.pem")
+        no_secret.pop("secretName")
+        result = helm_template(self.arguments(dict(self.MAPPINGS, ledger=no_secret)), values=(ONE_HOST,))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("functions.connections.ledger.secretName", result.stderr)
+
+        for key in ("caBundleRef", "caBundleFile", "serverName", "insecure", "tlsVerify", "skipTlsVerify", "sslmode"):
+            with self.subTest(unknown_key=key):
+                mappings = dict(self.MAPPINGS, ledger=dict(self.MAPPINGS["ledger"], **{key: "synthetic-canary"}))
+                result = helm_template(self.arguments(mappings), values=(ONE_HOST,))
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(key, result.stderr)
+
+    PROVISION_NAME = "pilot-registry-stack-functions-provision-001"
+    PRODUCTS = (FIXTURE, WORKFLOW, DOCUMENTS)
+    INACTIVE = NO_SERVE + ["--set", "coordinator.serve=false,messaging.serve=false,documents.serve=false"]
+
+    def operation_docs(self, args=None, values=(ONE_HOST,)):
+        docs = render(provision_args() if args is None else args, FUNCTIONS_JOB, values=values)
+        self.assert_invariants(docs, "provision")
+        return docs
+
+    def release(self, keys=(), extra=()):
+        args = ["--set-json", f"functions={json.dumps(provision_values())}", *keys, *extra]
+        result = helm_template(args, values=(ONE_HOST,))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        docs = self.parse_manifests(result.stdout)
+        INVARIANTS.resources(self, docs, "provided release")
+        app = named(docs, "Deployment", "pilot-registry-stack-application")
+        self.assert_credential_staging(app)
+        if keys:
+            operation_docs = [d for d in docs if d["metadata"]["name"] == self.PROVISION_NAME]
+            self.assert_invariants(operation_docs, "provision alongside serving resources")
+            self.assertCountEqual([d["kind"] for d in operation_docs], ["ConfigMap", "NetworkPolicy", "Job"])
+        return docs, result.stdout
+
+    def test_release_with_provided_connections_renders_no_job(self):
+        docs, _ = self.release()
+        self.assertEqual(of_kind(docs, "Job"), [])
+
+    def test_release_references_no_administrator_secret(self):
+        _, release = self.release()
+        self.assertNotIn("functions-admin", release)
+        self.assertNotIn("admin-database-url", release)
+
+    def test_operation_keys_change_no_serving_resource(self):
+        _, release = self.release()
+        _, combined = self.release(PROVISION_KEYS)
+        # Compare Helm's original bytes, preserving comments, order and whitespace.
+        parts = combined.split("---\n")
+        source = f"# Source: registry-stack/{FUNCTIONS_JOB}\n"
+        self.assertEqual(sum(part.startswith(source) for part in parts), 3)
+        self.assertEqual("---\n".join(part for part in parts if not part.startswith(source)), release)
+
+    def test_provisioning_operation_renders_job_policy_and_manifest_only(self):
+        docs = self.operation_docs()
+        self.assertCountEqual([(d["kind"], d["metadata"]["name"]) for d in docs],
+                              [(kind, self.PROVISION_NAME) for kind in ("Job", "NetworkPolicy", "ConfigMap")])
+        config = named(docs, "ConfigMap", self.PROVISION_NAME)
+        self.assertEqual(config["data"], {"manifest.json": provision_values()["manifest"]})
+        job = named(docs, "Job", self.PROVISION_NAME)
+        self.assertEqual(job["metadata"]["labels"]["registry.stack/operation"], "provision")
+        self.assertEqual(pod_labels(job)["registrystack.org/database-client"], "true")
+        self.assertEqual(job["spec"]["activeDeadlineSeconds"], 600)
+        self.assertEqual(job["spec"]["ttlSecondsAfterFinished"], 86400)
+        long_name = "p" * 53
+        docs = self.operation_docs(provision_args() + ["--set-string", f"fullnameOverride={long_name}"])
+        for doc in docs:
+            name = doc["metadata"]["name"]
+            self.assertLessEqual(len(name), 63)
+            self.assertTrue(name.endswith("-functions-provision-001"))
+
+    def test_provisioning_job_runs_the_hosted_entry_with_provided_names_in_order(self):
+        tool, = containers(named(self.operation_docs(), "Job", self.PROVISION_NAME))
+        self.assertEqual(tool["command"], ["/usr/local/bin/bregctl"])
+        self.assertEqual(tool["args"], [
+            "rstack-dev", "hosted-service-provision", "--manifest", "/run/provision/manifest.json",
+            "--provided", "accounts", "--provided", "sales",
+            "--admin-url-file", "/run/provision/secrets/admin-database-url",
+            "--ca-file", "/run/provision/secrets/ca.pem",
+            "--credential-directory", "/run/provision/secrets/credentials", "--format", "json",
+        ])
+
+    def assert_inputs(self, job, expected):
+        stage, = init_containers(job)
+        tool, = containers(job)
+        for c in (stage, tool):
+            self.assertFalse(c.get("env"))
+            self.assertFalse(c.get("envFrom"))
+        self.assertTrue(stage["image"].startswith("docker.io/library/busybox@sha256:"))
+        self.assertIn("chmod 0400", stage["args"][0])
+        self.assertFalse(writable(tool))
+        self.assertEqual(set(mounts(tool)), writable(stage))
+        paths = {mount["mountPath"] for mount in mounts(tool).values()}
+        self.assertIn(paths, ({"/run/provision"}, {"/run/provision/manifest.json", "/run/provision/secrets"}))
+        self.assertEqual(set(mounts(stage)), set(volumes(job)))
+        inputs = []
+        for name, volume in volumes(job).items():
+            if name in writable(stage):
+                self.assertEqual(volume["emptyDir"]["medium"], "Memory")
+                continue
+            self.assertTrue(mounts(stage)[name]["readOnly"])
+            for source in volume.get("projected", {}).get("sources", [volume]):
+                if "configMap" in source:
+                    config = source["configMap"]
+                    self.assertEqual(config["name"], self.PROVISION_NAME)
+                    if "items" in config:
+                        self.assertEqual([item["key"] for item in config["items"]], ["manifest.json"])
+                    inputs.append((self.PROVISION_NAME, "manifest.json"))
+                else:
+                    secret = source["secret"]
+                    self.assertTrue(secret["items"])
+                    for item in secret["items"]:
+                        inputs.append((secret.get("secretName", secret.get("name")), item["key"]))
+        self.assertCountEqual(inputs, [(self.PROVISION_NAME, "manifest.json"), ("functions-admin", "admin-database-url"),
+                                       *expected])
+
+    def test_provisioning_job_mounts_only_the_admin_url_the_ca_and_provided_credentials(self):
+        job = named(self.operation_docs(), "Job", self.PROVISION_NAME)
+        self.assert_inputs(job, [("functions-provided", key)
+                                 for key in ("connection-accounts", "connection-sales", "roots.pem")])
+
+    def test_provisioning_job_policy_admits_only_dns_and_the_provided_server(self):
+        literals = json.loads(self.MANIFEST.with_name("connection-literals.json").read_text())
+        ipv6 = next(host for host in literals["allowed"] if ":" in host)
+        ipv4 = self.MAPPINGS["ledger"]["host"]
+        resolver = ["--set-string", "application.networkPolicy.dns.namespaceSelector.matchLabels.dns=namespace",
+                    "--set-string", "application.networkPolicy.dns.podSelector.matchLabels.dns=resolver"]
+        for host in ("database.example.test", ipv4, ipv6):
+            with self.subTest(host=host):
+                args = provision_args() + resolver + ["--set-string", f"functions.provided.host={host}"]
+                policy = named(self.operation_docs(args), "NetworkPolicy", self.PROVISION_NAME)["spec"]
+                selector = policy["podSelector"]["matchLabels"]
+                self.assertEqual(selector["app.kubernetes.io/component"], "functions-operation")
+                self.assertEqual(selector["registrystack.org/operation-id"], "provision-001")
+                self.assertEqual(policy["ingress"], [])
+                if host in (ipv4, ipv6):
+                    self.assertEqual(policy["egress"], [{
+                        "to": [{"ipBlock": {"cidr": host + ("/32" if host == ipv4 else "/128")}}],
+                        "ports": [{"protocol": "TCP", "port": 5544}],
+                    }])
+                else:
+                    docs, _ = self.release(extra=resolver)
+                    relay = named(docs, "NetworkPolicy", self.relay_service_name(docs, "accounts"))
+                    self.assertEqual(policy["egress"], relay["spec"]["egress"])
+                    dns, server = policy["egress"]
+                    self.assertEqual(rule_port_numbers(dns), {53})
+                    self.assertEqual(server["ports"], [{"protocol": "TCP", "port": 5544}])
+
+    def test_provisioning_job_without_provided_connections_only_reports(self):
+        functions = provision_values(report_only=True)
+        docs = self.operation_docs(["--set-json", f"functions={json.dumps(functions)}", *PROVISION_KEYS])
+        job = named(docs, "Job", self.PROVISION_NAME)
+        self.assert_inputs(job, [])
+        tool, = containers(job)
+        self.assertEqual(tool["args"], [
+            "rstack-dev", "hosted-service-provision", "--manifest", "/run/provision/manifest.json",
+            "--admin-url-file", "/run/provision/secrets/admin-database-url", "--format", "json",
+        ])
+
+    def test_provisioning_job_passes_store_and_stages_its_credential(self):
+        args = ["--set-json", f"functions={json.dumps(with_store(provision_values()))}", *PROVISION_KEYS]
+        job = named(self.operation_docs(args), "Job", self.PROVISION_NAME)
+        tool, = containers(job)
+        self.assertEqual(tool["args"], [
+            "rstack-dev", "hosted-service-provision", "--manifest", "/run/provision/manifest.json",
+            "--provided", "accounts", "--provided", "sales", "--store",
+            "--admin-url-file", "/run/provision/secrets/admin-database-url",
+            "--ca-file", "/run/provision/secrets/ca.pem",
+            "--credential-directory", "/run/provision/secrets/credentials", "--format", "json",
+        ])
+        self.assert_inputs(job, [("functions-provided", key) for key in
+                                 ("connection-accounts", "connection-sales", "service-store", "roots.pem")])
+        stage, = init_containers(job)
+        self.assertEqual(run_staging(stage["args"][0], [
+            "manifest.json", "admin-database-url", "ca.pem", "connection-accounts", "connection-sales", "service-store",
+        ]), ["private/manifest.json", "private/secrets/admin-database-url", "private/secrets/ca.pem",
+             "private/secrets/credentials/connection-accounts", "private/secrets/credentials/connection-sales",
+             "private/secrets/credentials/service-store"])
+
+    def test_provisioning_job_with_a_store_and_no_provided_connection(self):
+        functions = provision_values(report_only=True)
+        functions["provided"] = dict(functions["provided"], secretName="functions-provided")
+        args = ["--set-json", f"functions={json.dumps(with_store(functions))}", *PROVISION_KEYS]
+        job = named(self.operation_docs(args), "Job", self.PROVISION_NAME)
+        tool, = containers(job)
+        self.assertEqual(tool["args"], [
+            "rstack-dev", "hosted-service-provision", "--manifest", "/run/provision/manifest.json", "--store",
+            "--admin-url-file", "/run/provision/secrets/admin-database-url",
+            "--credential-directory", "/run/provision/secrets/credentials", "--format", "json",
+        ])
+        self.assert_inputs(job, [("functions-provided", "service-store")])
+        stage, = init_containers(job)
+        self.assertEqual(run_staging(stage["args"][0], ["manifest.json", "admin-database-url", "service-store"]),
+                         ["private/manifest.json", "private/secrets/admin-database-url",
+                          "private/secrets/credentials/service-store"])
+
+    def test_provisioning_job_uses_the_first_enabled_product_image_and_tool(self):
+        args = self.INACTIVE + provision_args()
+        for product, digit in (("breg", "a"), ("casework", "e"), ("coordinator", "8"),
+                               ("messaging", "4"), ("documents", "6")):
+            with self.subTest(product=product):
+                settings = {
+                    "nodeSelector": {"pool": product}, "tolerations": [{"key": product}],
+                    "affinity": {"podAffinity": {}},
+                }
+                if product in ("breg", "casework"):
+                    settings["hostAliases"] = [{"ip": self.MAPPINGS["ledger"]["host"], "hostnames": [product]}]
+                overrides = ["--set", f"{product}.image.pullPolicy=Always",
+                             "--set-string", f"{product}.resources.requests.cpu=42m"]
+                for key, value in settings.items():
+                    overrides += ["--set-json", f"{product}.{key}={json.dumps(value)}"]
+                docs = self.operation_docs(args + overrides, self.PRODUCTS)
+                job = named(docs, "Job", self.PROVISION_NAME)
+                for key, value in settings.items():
+                    self.assertEqual(pod_spec(job)[key], value)
+                tool, = containers(job)
+                self.assertEqual(tool["imagePullPolicy"], "Always")
+                self.assertEqual(tool["resources"]["requests"]["cpu"], "42m")
+                self.assertEqual(tool["image"], f"ghcr.io/registrystack/{product}@sha256:{digit * 64}")
+                self.assertEqual(tool["command"], [f"/usr/local/bin/{product}ctl"])
+            args += ["--set", f"{product}.enabled=false"]
+
+    def test_provisioning_operation_refusals(self):
+        args = ["--set-json", f"functions={json.dumps(provision_values())}"]
+        together = "functions.provided.operation: set name and adminSecretName together."
+        for keys in (PROVISION_KEYS[:2], PROVISION_KEYS[2:]):
+            with self.subTest(keys=keys):
+                self.assert_refused(args + keys, together, values=(ONE_HOST,))
+        with self.subTest(secret="provided"):
+            self.assert_refused(
+                provision_args() + ["--set-string", "functions.provided.secretName=functions-admin"],
+                "functions.provided.operation.adminSecretName: use a Secret other than functions.provided.secretName. "
+                "The function host mounts keys of that one.", values=(ONE_HOST,),
+            )
+        with self.subTest(secret="mapped"):
+            self.assert_refused(
+                provision_args() + ["--set-string", "functions.connections.ledger.secretName=functions-admin"],
+                "functions.connections.ledger.secretName: this is the administrator Secret of the provisioning "
+                "operation. Use another Secret.", values=(ONE_HOST,),
+            )
+        with self.subTest(product="none"):
+            self.assert_refused(
+                provision_args() + NO_SERVE + ["--set", "breg.enabled=false,casework.enabled=false"],
+                "functions.provided.operation: the provisioning Job runs in a product image and no product "
+                "is enabled. Apply the printed script instead.",
+            )
 
 
 class OneHostInputsTest(unittest.TestCase):
@@ -1475,6 +2445,28 @@ class OneHostTest(ChartTest):
         self.assertNotIn("ports", gateway)
         self.assertEqual(claims(session), {"audit": "session-audit"})
         self.assertEqual(secret_names(session), {"session-runtime-inputs", "session-gateway-tls"})
+
+    def test_database_client_label_marks_exactly_the_postgresql_workloads(self):
+        label = "registrystack.org/database-client"
+        clients = {self.BREG, self.SESSION}
+        for deployment in of_kind(self.docs, "Deployment"):
+            name = deployment["metadata"]["name"]
+            self.assertEqual(pod_labels(deployment).get(label), "true" if name in clients else None, name)
+
+    def test_session_database_egress_is_only_the_configured_dependency_egress(self):
+        fixture = json.loads(run([YQ, "-o=json", ".", str(ONE_HOST)], check=True).stdout)
+        [issuer] = fixture["session"]["networkPolicy"]["dependencyEgress"]
+        [database] = fixture["breg"]["networkPolicy"]["dependencyEgress"]
+        docs = render_one_host(["--set-json", f"session.networkPolicy.dependencyEgress={json.dumps([issuer, database])}"])
+        session = named(docs, "Deployment", self.SESSION)
+        self.assertEqual(session["spec"]["replicas"], 1)
+        self.assertEqual(session["spec"]["strategy"], {"type": "Recreate"})
+        self.assertFalse(of_kind(docs, "StatefulSet") or of_kind(docs, "PodDisruptionBudget"))
+        before = named(self.docs, "NetworkPolicy", self.SESSION)["spec"]["egress"]
+        after = named(docs, "NetworkPolicy", self.SESSION)["spec"]["egress"]
+        self.assertEqual(before[-1], {**issuer, "to": [issuer["to"]]})
+        self.assertNotIn(database["ports"][0]["port"], {port["port"] for rule in before for port in rule["ports"]})
+        self.assertEqual(after, before + [{**database, "to": [database["to"]]}])
 
     def test_generated_files_are_checked_before_serving(self):
         session = named(self.docs, "Deployment", self.SESSION)
@@ -1824,6 +2816,335 @@ class OneHostTest(ChartTest):
         for result in ('postgresTls', 'wrongIdentityRefused', 'tcpTls'):
             self.assertIn(result + ': true', browser)
 
+    def test_cluster_run_provisions_journal_before_install(self):
+        script = (CHART / "tests" / "cluster" / "run-one-host.sh").read_text()
+        setup, install = script.split("phase 'install with the operator'", 1)
+        functions = setup.split("functions: {", 1)[1].split("application: {", 1)[0]
+        self.assertIn("journal: {provided: true}", functions)
+        self.assertIn(
+            'provided: {host: $postgres, secretName: "functions-provided", caBundleKey: "postgres-ca.pem"}',
+            functions,
+        )
+        provision = setup[setup.index('"$artifacts/rstack" service provision'):]
+        self.assertIn('--manifest "$helm_bundle/application/manifest.json"', provision)
+        self.assertIn('--provided journal --print-sql --credential-directory "$scratch/credentials"', provision)
+        self.assertIn('create secret generic functions-provided', provision)
+        self.assertIn('--from-file="$scratch/credentials/"', provision)
+        self.assertIn('--from-file=postgres-ca.pem="$REFERENCE_CONFIG/trust/postgres-ca.pem"', provision)
+        self.assertIn('create secret generic functions-database-admin', provision)
+        self.assertIn('--from-file="$secrets/admin-database-url"', provision)
+        self.assertNotIn("--from-literal", provision)
+        self.assertIn('provision_journal provision-001 created "$helm_bundle/values.json"', provision)
+        self.assertIn('--values "$values"', provision)
+        self.assertIn('functions.provided.operation.name="$operation"', provision)
+        self.assertIn("functions.provided.operation.adminSecretName=functions-database-admin", provision)
+        self.assertIn("--show-only " + FUNCTIONS_JOB, provision)
+        self.assertLess(provision.index("apply -f"), provision.index("wait --for=condition=complete"))
+        self.assertIn('logs "$job"', provision)
+        self.assertIn('.status == "complete"', provision)
+        for step in ("role.function", "database.create"):
+            self.assertIn(f'.step == "{step}" and .outcome == $expected', provision)
+        self.assertNotIn("functions.provided.operation.", install.split("phase ", 1)[0])
+
+    def test_cluster_run_reads_back_the_migrated_journal_row(self):
+        script = (CHART / "tests" / "cluster" / "run-one-host.sh").read_text()
+        before, after = script.split('node "$here/browser.mjs"', 1)
+        provision = before.split("phase 'provision the journal", 1)[1].split("phase ", 1)[0]
+        suffix = hashlib.sha256(b"register-business/journal").hexdigest()[:16]
+        self.assertIn(f"journal_database=db_register_business_journal_{suffix}", provision)
+        self.assertIn(f"journal_role=rw_register_business_journal_{suffix}", provision)
+        self.assertIn('--dbname "$journal_database"', after)
+        self.assertIn("SELECT role_name, database_name, id FROM public.connection_proof", after)
+        self.assertIn('[[ "$journal_row" == "$journal_role|$journal_database|"*', after)
+
+    def test_cluster_run_retries_without_replacing_the_journal_row(self):
+        script = (CHART / "tests" / "cluster" / "run-one-host.sh").read_text()
+        journey = script.split('node "$here/browser.mjs"', 1)[1]
+        self.assertIn('provision_journal provision-002 present "$helm_bundle/values.json"', journey)
+        read, retry = journey.split('provision_journal provision-002', 1)
+        self.assertIn('journal_row=$(read_journal_row)', read)
+        self.assertIn('check_journal_row', retry.split("phase ", 1)[0])
+        self.assertIn('read_journal_row | grep -Fx "$journal_row"', read)
+
+    def test_cluster_run_requires_the_expected_journal_login_refusals(self):
+        script = (CHART / "tests" / "cluster" / "run-one-host.sh").read_text()
+        journey = script.split('provision_journal provision-002', 1)[1].split('provision_journal provision-004', 1)[0]
+        self.assertIn("expect_journal_refusal() {", journey)
+        helper = journey.split("expect_journal_refusal() {", 1)[1].split("\n}", 1)[0]
+        self.assertIn('$scratch/credentials/connection-journal:/run/connection-journal:ro', helper)
+        self.assertIn('readFileSync("/run/connection-journal"', helper)
+        self.assertIn('readFileSync("/run/postgres-ca.pem"', helper)
+        self.assertIn("rejectUnauthorized: true", helper)
+        self.assertIn("await assert.rejects(client.connect(), { code })", helper)
+        self.assertIn('>/dev/null 2>&1', helper)
+        before, after = journey.split("provision_journal provision-003", 1)
+        for database in ("business", "postgres", "chart_connection"):
+            self.assertIn(f"expect_journal_refusal {database} 28000", before)
+        self.assertIn('expect_journal_refusal "$journal_database" 28P01', after)
+
+    def test_cluster_run_rotates_only_the_journal_then_proves_a_second_write(self):
+        script = (CHART / "tests" / "cluster" / "run-one-host.sh").read_text()
+        journey = script.split('provision_journal provision-002', 1)[1].split('provision_journal provision-004', 1)[0]
+        steps = (
+            '--provided journal --print-sql --credential-directory "$scratch/rotated"',
+            'rotated_journal="$scratch/rotated/connection-journal"',
+            'patch secret functions-provided --type=merge --patch-file=/dev/stdin',
+            'check_serving_logs',
+            'provision_journal provision-003 present "$helm_bundle/values.json"',
+            'rollout restart "$application_deployment"',
+            'rollout status "$application_deployment"',
+            'expect_journal_refusal "$journal_database" 28P01',
+            'registrar.app("/api/functions/register-business?connections-proof=1"',
+            'assert.equal(response.status, 200)',
+            'check_journal_row',
+            'read_journal_row | grep -Fxv "$journal_row"',
+            'check_serving_logs',
+        )
+        remaining = journey
+        for step in steps:
+            self.assertIn(step, remaining)
+            remaining = remaining.split(step, 1)[1]
+        self.assertIn('application_deployment="deployment/$release-registry-stack-application"', journey)
+        self.assertIn('method: "POST"', journey)
+        self.assertIn('"Idempotency-Key": randomUUID()', journey)
+        self.assertIn('postgresTls: true, wrongIdentityRefused: true, tcpTls: true', journey)
+        patch = journey.split("""jq -n --rawfile journal "$rotated_journal" '""", 1)[1].split("'", 1)[0]
+        result = run(["jq", "-n", "--rawfile", "journal", "/dev/stdin", patch], input="fixture", check=True)
+        self.assertEqual(json.loads(result.stdout), {"data": {"connection-journal": "Zml4dHVyZQ=="}})
+
+    def test_cluster_run_maps_the_journal_back_to_its_own_database(self):
+        script = (CHART / "tests" / "cluster" / "run-one-host.sh").read_text()
+        self.assertIn('provision_journal provision-004 retained -', script)
+        mapping, after = script.split('provision_journal provision-004 retained -', 1)
+        self.assertIn('provision_journal provision-002', mapping)
+        self.assertIn('check_journal_row', after.split("phase ", 1)[0])
+        transform = mapping.split("""jq --arg database "$journal_database" '""", 1)[1].split("'", 1)[0]
+        functions = provision_values(report_only=True)
+        manifest = json.loads(functions["manifest"])
+        manifest["connections"]["journal"] = {"kind": "postgres"}
+        functions["manifest"] = json.dumps(manifest)
+        functions["connections"]["journal"] = {"provided": True}
+        functions["provided"].update(secretName="functions-provided", caBundleKey="roots.pem")
+        mapped = run(["jq", "--arg", "database", "db_example", transform],
+                     input=json.dumps({"functions": functions}), check=True)
+        journal = json.loads(mapped.stdout)["functions"]["connections"]["journal"]
+        self.assertEqual(journal["database"], "db_example")
+        for key in ("host", "port", "caBundleKey"):
+            self.assertEqual(journal[key], functions["provided"][key])
+        self.assertNotIn("provided", journal)
+        job = run([HELM, "template", "operation", str(CHART), "--values", str(ONE_HOST),
+                   "--values", "-", *PROVISION_KEYS, "--show-only", FUNCTIONS_JOB],
+                  input=mapped.stdout, check=True)
+        self.assertNotIn("--provided", job.stdout)
+        self.assertNotIn("--credential-directory", job.stdout)
+
+    def test_cluster_journal_report_requires_present_objects_or_named_retention(self):
+        script = (CHART / "tests" / "cluster" / "run-one-host.sh").read_text()
+        self.assertIn("check_journal_report() {", script)
+        helper = script.split("check_journal_report() {", 1)[1].split("\n}", 1)[0]
+        identity = dict(connection="journal", database="db_example", role="rw_example")
+        statements = [dict(step=step, outcome="present") for step in ("role.function", "database.create")]
+        retry = dict(status="complete", databases=[dict(identity, statements=statements)])
+        code = "platform.provision.database-retained"
+        retained = dict(status="complete", databases=[], retained=[identity],
+                        diagnostics=[dict(code=code, severity="warning")])
+        warning = f'warning: connection journal is no longer provided. Its database "db_example" is kept. ({code})\n'
+
+        def check(outcome, report, expected, prefix=""):
+            result = run(["bash", "-euo", "pipefail", "-c",
+                          'journal_database=db_example\njournal_role=rw_example\n' + helper,
+                          "check", outcome, "/dev/stdin"], input=prefix + json.dumps(report, indent=2))
+            self.assertEqual(result.returncode == 0, expected)
+            self.assertFalse(bool(result.stdout or result.stderr))
+
+        check("present", retry, True)
+        for statement in statements:
+            statement["outcome"] = "created"
+            check("present", retry, False)
+            statement["outcome"] = "present"
+        check("retained", retained, True, warning)
+        check("retained", retained, False)
+        check("retained", dict(retained, retained=[]), False, warning)
+        check("retained", dict(retained, diagnostics=[]), False, warning)
+
+    def test_cluster_connection_logs_are_checked_without_disclosing_values(self):
+        script = (CHART / "tests" / "cluster" / "run-one-host.sh").read_text()
+        self.assertIn("check_connection_log() {", script)
+        helper = script.split("check_connection_log() {", 1)[1].split("\n}", 1)[0]
+        self.assertIn('logs "$job" --all-containers', script)
+        self.assertIn('app.kubernetes.io/component in (application,connection)', script)
+        self.assertIn('--tail=-1', script)
+        cleanup = script.split('cleanup() {', 1)[1].split('\n}', 1)[0]
+        self.assertNotIn('kubectl -n "$namespace" logs', cleanup)
+        self.assertNotIn('describe pods', cleanup)
+        with tempfile.TemporaryDirectory() as directory:
+            scratch = Path(directory)
+            (scratch / "credentials").mkdir()
+            admin = "postgresql://test:admin-marker@example.invalid/test"
+            (scratch / "admin-database-url").write_text(admin)
+            (scratch / "connection-credentials.json").write_text(json.dumps({"password": "mapped-marker@:/%"}))
+            (scratch / "credentials/connection-journal").write_text(json.dumps({"password": "journal-marker"}))
+            setup = 'scratch=$2\nsecrets=$2\n'
+
+            def check_logs(values):
+                for index, value in enumerate(values):
+                    with self.subTest(case=index):
+                        result = run(["bash", "-euo", "pipefail", "-c", setup + helper, "check", "/dev/null", directory],
+                                     input="first line\n" + value + "\nlast line\n")
+                        self.assertEqual(result.returncode == 0, index == 0)
+                        self.assertFalse(bool(result.stdout or result.stderr))
+
+            markers = ("", admin, "admin-marker", "mapped-marker@:/%", "mapped-marker%40%3A%2F%25", "journal-marker")
+            check_logs(markers)
+            (scratch / "rotated").mkdir()
+            (scratch / "rotated/connection-journal").write_text(json.dumps({"password": "rotated-marker"}))
+            setup += 'rotated_journal=$2/rotated/connection-journal\n'
+            check_logs((*markers, "rotated-marker"))
+
+    def test_cluster_run_checks_the_application_pod_connection_files(self):
+        script = (CHART / "tests" / "cluster" / "run-one-host.sh").read_text()
+        serving = script.split("phase 'status, stop and reopen with the operator'", 1)[1]
+        self.assertIn('app.kubernetes.io/component=application', serving)
+        self.assertIn('.spec | tostring | contains("functions-database-admin") | not', serving)
+        self.assertIn('exec "$application_pod" -c application', serving)
+        self.assertIn('readdirSync("/run/secrets/functions").sort()', serving)
+        for name in ("journal", "ledger"):
+            self.assertIn(f'"connection-{name}", "connection-{name}-ca.pem"', serving)
+
+    def test_cluster_connection_proof_uses_one_argument_postgres_and_tcp_only_ca(self):
+        cluster = CHART / "tests" / "cluster"
+        proof = (cluster / "connection-proof.ts").read_text()
+        prepare = (cluster / "prepare-connections.mjs").read_text()
+        browser = (cluster / "browser.mjs").read_text()
+        proof_code = "\n".join(line for line in proof.splitlines() if not line.lstrip().startswith("//"))
+        prepare_code = "\n".join(line for line in prepare.splitlines() if not line.lstrip().startswith("//"))
+
+        for result in ("postgresTls", "wrongIdentityRefused", "tcpTls"):
+            self.assertTrue(
+                f"{result}: true" in browser,
+                f"browser.mjs must assert {result}: true.",
+            )
+            self.assertTrue(
+                result in proof_code,
+                f"connection-proof.ts must report {result}.",
+            )
+
+        self.assertTrue(
+            bool(re.search(
+                r"import\s+type\s*\{[^}]*\bPostgresConnection\b[^}]*\}\s*from\s*['\"]@registrystack/client/functions['\"]",
+                proof_code,
+            )) and bool(re.search(
+                r"import\s+type\s*\{[^}]*\bTcpConnection\b[^}]*\}\s*from\s*['\"]@registrystack/client/functions['\"]",
+                proof_code,
+            )),
+            "connection-proof.ts must import PostgresConnection and TcpConnection from @registrystack/client/functions.",
+        )
+        self.assertTrue(
+            bool(re.search(r"\bpostgres\(\s*ledger\s*\)", proof_code)),
+            "connection-proof.ts must call one-argument postgres(ledger) with the supplied connection.",
+        )
+        self.assertFalse(
+            bool(re.search(r"\bpostgres\([^)]*,", proof_code)),
+            "connection-proof.ts must not pass a second options argument to postgres().",
+        )
+        self.assertFalse(
+            "new URL(ledger)" in proof_code,
+            "connection-proof.ts must not parse ledger as a URL string.",
+        )
+        self.assertTrue(
+            "ledger.host === issuer.host" in proof_code or "issuer.host === ledger.host" in proof_code,
+            "connection-proof.ts must verify ledger and issuer use separate endpoints.",
+        )
+        self.assertTrue(
+            all(token in proof_code for token in ("pg_stat_ssl", "current_user", "current_database()", ".end(")),
+            "connection-proof.ts must verify encrypted session identity and tear down the client.",
+        )
+        self.assertTrue(
+            bool(re.search(
+                r"import\s*\{[^}]*\bcheckServerIdentity\b[^}]*\}\s*from\s*['\"]node:tls['\"]",
+                proof_code,
+            )),
+            "connection-proof.ts must import checkServerIdentity from node:tls for the wrong-name probe.",
+        )
+        self.assertTrue(
+            bool(re.search(r"\bcheckServerIdentity\(\s*['\"][^'\"]+\.example\.test['\"]", proof_code)),
+            "connection-proof.ts must probe a nonmatching reserved example hostname via checkServerIdentity.",
+        )
+        self.assertTrue(
+            "...ledger.ssl" in proof_code and "ERR_TLS_CERT_ALTNAME_INVALID" in proof_code,
+            "connection-proof.ts must keep ledger.ssl verification on the wrong-name probe and check ERR_TLS_CERT_ALTNAME_INVALID.",
+        )
+        self.assertFalse(
+            bool(re.search(r"rejectUnauthorized\s*:\s*false", proof_code)),
+            "connection-proof.ts must not disable TLS certificate verification.",
+        )
+        self.assertFalse(
+            "upstreamCa" in prepare_code or "upstreamCa" in proof_code,
+            "Cluster connection proof must not embed a shared upstreamCa.",
+        )
+        self.assertTrue(
+            "const tcpIssuerCa = " in prepare_code,
+            "prepare-connections.mjs must name the staged CA explicitly for the TCP issuer probe.",
+        )
+        self.assertEqual(
+            proof_code.count("tcpIssuerCa"),
+            1,
+            "connection-proof.ts must reference tcpIssuerCa only in the TCP issuer probe.",
+        )
+        tcp_connect = re.search(r"\bconnect\(\{[^}]*\}\)", proof_code, re.S)
+        self.assertIsNotNone(tcp_connect, "connection-proof.ts must open the issuer TLS socket with connect().")
+        tcp_block = tcp_connect.group(0)
+        self.assertTrue(
+            bool(re.search(r"\bca\s*:\s*tcpIssuerCa\b", tcp_block))
+            and bool(re.search(r"\brejectUnauthorized\s*:\s*true\b", tcp_block))
+            and "issuer.host" in tcp_block,
+            "connection-proof.ts must pass tcpIssuerCa only to the TCP issuer connect() call with rejectUnauthorized: true.",
+        )
+
+    def test_cluster_run_wires_postgres_connection_ca_san_and_driver(self):
+        script = (CHART / "tests" / "cluster" / "run-one-host.sh").read_text()
+        script_code = "\n".join(line for line in script.splitlines() if not line.lstrip().startswith("#"))
+
+        with self.subTest("ledger caBundleKey and matching secret key"):
+            ledger_match = re.search(
+                r'\bledger:\s*\{[^}]*\bcaBundleKey:\s*"([^"]+)"',
+                script_code,
+            )
+            self.assertIsNotNone(
+                ledger_match,
+                "run-one-host.sh must set functions.connections.ledger.caBundleKey.",
+            )
+            ca_key = ledger_match.group(1)
+            self.assertNotEqual(
+                ca_key,
+                "credentials.json",
+                "functions.connections.ledger.caBundleKey must not reuse credentials.json.",
+            )
+            secret_match = re.search(
+                r"create secret generic chart-connection(?:[^\n]*\\\n)*[^\n]*",
+                script_code,
+            )
+            self.assertIsNotNone(
+                secret_match,
+                "run-one-host.sh must create secret chart-connection.",
+            )
+            self.assertTrue(
+                f"--from-file={ca_key}=" in secret_match.group(0),
+                f"chart-connection secret must provide --from-file={ca_key}= matching ledger.caBundleKey.",
+            )
+
+        with self.subTest("postgres cert IP SAN alongside DNS:postgres"):
+            self.assertTrue(
+                bool(re.search(r"(?:DNS:postgres[^\n]*IP:|IP:[^\n]*DNS:postgres)", script_code)),
+                "run-one-host.sh must include the mapped IP SAN alongside DNS:postgres on the PostgreSQL certificate.",
+            )
+
+        with self.subTest("postgres@3.4.9 driver pin"):
+            self.assertTrue(
+                "postgres@3.4.9" in script_code and "postgres@3.4.8" not in script_code,
+                "run-one-host.sh must pin postgres@3.4.9 rather than postgres@3.4.8.",
+            )
+
     def test_cluster_run_drives_current_source_context_through_the_review_service(self):
         cluster = CHART / "tests" / "cluster"
         script = (cluster / "run-one-host.sh").read_text()
@@ -1848,6 +3169,18 @@ class OneHostTest(ChartTest):
                       '  "$generated/deployment.yaml" "$REFERENCE_CONFIG/thunderid/deployment.yaml"\n',
                       script)
         self.assertNotIn("...base.server", script)
+
+    def test_cluster_run_reaches_the_session_store_through_existing_inputs(self):
+        """Session reaches the Compose database as Casework does, from its one runtime secret."""
+        script = (CHART / "tests" / "cluster" / "run-one-host.sh").read_text()
+        session = script.split("    session: {\n", 1)[1].split("    functions: {\n", 1)[0]
+        self.assertIn('hostAliases: [issuer, {ip: $postgres, hostnames: ["postgres"]}],', session)
+        self.assertIn("networkPolicy: {dependencyEgress: [egress($postgres; 5432), egress($edge; 9443)]}", session)
+        self.assertNotIn("migrationSecrets", session)
+        secret = script.split("create secret generic session-runtime-inputs \\\n", 1)[1].split("\nkubectl ", 1)[0]
+        for name in ("migration-database-url", "runtime-database-url", "database-ca", "sealing-key"):
+            self.assertIn(f'--from-file="$REFERENCE_CONFIG/session/secrets/{name}"', secret)
+        self.assertEqual(script.count("create secret generic session-"), 2)
 
 
 # Session's check listeners: cookie, machine, pass and review. Each binds

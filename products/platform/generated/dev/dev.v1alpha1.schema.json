@@ -605,7 +605,7 @@
           "additionalProperties": {
             "$ref": "#/$defs/SecretReference"
           },
-          "description": "Development values of the secrets the served functions declare in service.yaml, keyed by secret name. Each value is a `secret:file/<file>` reference to an owner-only file in `fixture/` beside dev.yaml. Omit when no served function declares a secret.",
+          "description": "Development values of the secrets the served functions declare in service.yaml and of the secret each served function's webhook caller names, keyed by secret name. Each value is a `secret:file/<file>` reference to an owner-only file in `fixture/` beside dev.yaml. Only Session receives a webhook secret. Omit when no served function declares a secret or names a webhook secret.",
           "minProperties": 1,
           "propertyNames": {
             "$ref": "#/$defs/LocalId"

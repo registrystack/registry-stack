@@ -16,14 +16,23 @@ const passRequestHeaders = new Set([
   'authorization', 'registry-function-authority', 'registry-declaration-digest', 'registry-bundle-digest',
   'registry-function-status', 'cookie', 'registry-source-profile', ...callContextHeaders,
 ])
-const releaseRequestHeaders = new Set([...passRequestHeaders, 'registry-function-product-refused'])
+const releaseRequestHeaders = new Set([
+  ...passRequestHeaders, 'registry-function-product-refused', 'registry-function-answer-ended',
+])
 const reviewRequestHeaders = new Set(['authorization', ...callContextHeaders])
+// The provider's Standard Webhooks headers, the only request headers the
+// webhook check sends beside the provider's exact bytes.
+const webhookRequestHeaders = new Set(['webhook-id', 'webhook-timestamp', 'webhook-signature'])
 const publicRequestHeaders = new Set([
   'accept', 'content-type', 'cookie', 'origin', 'sec-fetch-site', 'registry-client',
 ])
 const checkAllowHeaders = new Set([
   'authorization', 'registry-call-pass', 'registry-call-id', 'registry-call-timeout', 'registry-call-caller', 'traceparent',
   ...callContextAllowHeaders,
+])
+// Only the webhook check sets the delivery's call key and webhook context.
+const webhookAllowHeaders = new Set([
+  ...checkAllowHeaders, 'registry-call-key', 'registry-call-webhook-event', 'registry-call-webhook-received-at',
 ])
 const passAllowHeaders = new Set(['authorization', 'traceparent', ...callContextAllowHeaders])
 const reviewAllowHeaders = new Set(['authorization'])
@@ -42,7 +51,9 @@ const browserIssuerCookie = /^(?:__secure-)?rstack_dev_session_[0-9a-f]{32}$/u
 const callPass = /^rsp1_[a-z2-7]{8}_[A-Za-z0-9_-]{43}$/u
 const callPassHeader = 'registry-call-pass'
 const callTimeoutHeader = 'registry-call-timeout'
-const maximumPassLifetimeMilliseconds = 60_000
+const maximumFirstByteMilliseconds = 60_000
+// A function no page calls may run up to 900 seconds for its webhook caller.
+const maximumWebhookMilliseconds = 900_000
 const headerName = /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/u
 const localId = /^[a-z][a-z0-9_-]{0,63}$/u
 
@@ -280,6 +291,7 @@ function checkedBearerClaims(headers) {
 export function createSessionGateway({
   checkOrigin,
   passCheckOrigin,
+  webhookCheckOrigin,
   reviewCheckOrigin,
   publicOrigin,
   actorProfiles = {},
@@ -292,6 +304,7 @@ export function createSessionGateway({
 }) {
   const checkEndpoint = loopbackOrigin(checkOrigin, 'checkOrigin')
   const passEndpoint = passCheckOrigin === undefined ? undefined : loopbackOrigin(passCheckOrigin, 'passCheckOrigin')
+  const webhookEndpoint = webhookCheckOrigin === undefined ? undefined : loopbackOrigin(webhookCheckOrigin, 'webhookCheckOrigin')
   const reviewEndpoint = reviewCheckOrigin === undefined ? undefined : loopbackOrigin(reviewCheckOrigin, 'reviewCheckOrigin')
   const publicEndpoint = loopbackOrigin(publicOrigin, 'publicOrigin')
   boundedInteger(timeoutMilliseconds, 1, 15_000, 'timeoutMilliseconds')
@@ -333,20 +346,23 @@ export function createSessionGateway({
     clearTimeout(entry.timer)
   }
 
-  function rememberPass(headers, deadline = Infinity) {
+  function rememberPass(headers, deadline = Infinity, maximum = maximumFirstByteMilliseconds) {
     const pass = headers.get(callPassHeader)
     const callId = headers.get('registry-call-id')
     const rawTimeout = headers.get(callTimeoutHeader)
     const traceparent = headers.get('traceparent')
-    const remaining = /^[1-9][0-9]{0,4}$/u.test(rawTimeout ?? '') ? Number(rawTimeout) : NaN
+    const remaining = /^[1-9][0-9]{0,5}$/u.test(rawTimeout ?? '') ? Number(rawTimeout) : NaN
     if (!callPass.test(pass ?? '') || !Number.isSafeInteger(remaining)
-      || remaining < 1 || remaining > maximumPassLifetimeMilliseconds
+      || remaining < 1 || remaining > maximum
       || !/^[0-9a-f]{32}$/u.test(callId ?? '')
       || !/^00-(?!0{32}-)[0-9a-f]{32}-(?!0{16}-)[0-9a-f]{16}-[0-9a-f]{2}$/u.test(traceparent ?? '')) return
+    setPassDeadline(pass, callId, Math.min(performance.now() + remaining, deadline))
+  }
+
+  function setPassDeadline(pass, callId, deadline) {
     forgetPass(pass)
-    const now = performance.now()
-    const entry = { deadline: Math.min(now + remaining, deadline), callId }
-    entry.timer = setTimeout(() => forgetPass(pass, entry), Math.max(0, Math.ceil(entry.deadline - now)))
+    const entry = { deadline, callId }
+    entry.timer = setTimeout(() => forgetPass(pass, entry), Math.max(0, Math.ceil(deadline - performance.now())))
     entry.timer.unref()
     passDeadlines.set(pass, entry)
   }
@@ -371,7 +387,7 @@ export function createSessionGateway({
     return { milliseconds: Math.min(timeoutMilliseconds, left), bound: left <= timeoutMilliseconds }
   }
 
-  async function door(request, endpoint, prefix, sent, additions, deadline) {
+  async function door(request, endpoint, prefix, sent, additions, deadline, body) {
     let method
     let target
     let original
@@ -387,6 +403,7 @@ export function createSessionGateway({
         method,
         target: prefix + target,
         headers: selectedHeaders(original, sent),
+        body,
       }, budget.milliseconds, maximumResponseBytes)
       if (upstream.status === 200) return allowed(original, upstream, additions)
       return denial(method, upstream)
@@ -440,11 +457,20 @@ export function createSessionGateway({
     return publicAnswer(request)
   }
 
-  // A page function call passes its deadline: Session admission waits no
-  // longer than it, and the admitted pass lives no longer than it.
+  // The page deadline bounds Session admission and the checked first-byte budget.
   async function check(request, { deadline } = {}) {
     const result = await door(request, checkEndpoint, '/check', checkRequestHeaders, checkAllowHeaders, deadline)
     if (result.kind === 'allow') rememberPass(result.headers, deadline)
+    return result
+  }
+
+  // Session alone verifies a webhook delivery, from the provider's exact
+  // buffered bytes. The ordinary check stays bodyless.
+  async function webhookCheck(request, { deadline } = {}) {
+    if (!(request?.body instanceof Uint8Array)) return unavailable()
+    const result = await door(request, webhookEndpoint, '/webhook', webhookRequestHeaders, webhookAllowHeaders, deadline,
+      request.body)
+    if (result.kind === 'allow') rememberPass(result.headers, deadline, maximumWebhookMilliseconds)
     return result
   }
 
@@ -473,6 +499,13 @@ export function createSessionGateway({
       return check({ ...request, target: prefix }, options)
     },
     passCheck,
+    webhookCheck,
+    extendStreamPass(pass, firstByteDeadline, extraMilliseconds) {
+      const entry = passDeadlines.get(pass)
+      if (entry !== undefined) {
+        setPassDeadline(pass, entry.callId, Math.min(entry.deadline, firstByteDeadline) + extraMilliseconds)
+      }
+    },
     reviewCheck(request) {
       let headers
       try {

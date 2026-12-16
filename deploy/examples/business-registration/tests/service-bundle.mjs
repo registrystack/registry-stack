@@ -11,6 +11,9 @@ import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
+import { deterministicBytes, rawHttpRequest } from './raw-http.mjs'
+
+export { deterministicBytes }
 
 export const clientPackage = process.env.REFERENCE_CLIENT_PACKAGE
 
@@ -65,8 +68,10 @@ export default defineFunction('fail-always', async () => {
 })
 `
 
+export const defaultBodyBytes = 1_048_576
+
 // A test-only page function that answers with as many bytes as the page asks for, so a call
-// can reach the rstack dev gateway's answer limit.
+// can exercise large downloads with and without a declared Content-Length on both hosts.
 const sizedAnswer = `import { defineFunction } from '../../generated/server.js'
 
 export default defineFunction('sized-answer', async request => {
@@ -74,6 +79,40 @@ export default defineFunction('sized-answer', async request => {
   const headers = new Headers({ 'content-type': 'text/plain' })
   if (declareLength) headers.set('content-length', String(size))
   return new Response('x'.repeat(size), { headers })
+})
+`
+
+const fillSeededBytes = `function fillSeededBytes(bytes: Uint8Array, seed: number) {
+  let state = seed >>> 0
+  for (let index = 0; index < bytes.length; index++) {
+    state = (Math.imul(state, 1664525) + 1013904223) >>> 0
+    bytes[index] = state >>> 24
+  }
+}`
+
+// Repeat a 64 KiB block (one complete member for gzip) to state the wire length
+// without buffering 64 MiB. Seeded bytes keep the gzip download large too.
+const largeDownload = `import { defineFunction } from '../../generated/server.js'
+
+${fillSeededBytes}
+
+export default defineFunction('large-download', async request => {
+  const headers = new Headers({ 'content-type': 'application/octet-stream' })
+  let block = new Uint8Array(65_536)
+  fillSeededBytes(block, 0x3002)
+  if (request.headers.get('accept-encoding') === 'gzip') {
+    headers.set('content-encoding', 'gzip')
+    const encoded = new Response(block).body!.pipeThrough(new CompressionStream('gzip'))
+    block = new Uint8Array(await new Response(encoded).arrayBuffer())
+  }
+  let remaining = 1024
+  headers.set('content-length', String(remaining * block.length))
+  return new Response(new ReadableStream<Uint8Array>({
+    pull(controller) {
+      controller.enqueue(block)
+      if (--remaining === 0) controller.close()
+    },
+  }), { headers })
 })
 `
 
@@ -88,25 +127,49 @@ export default defineFunction('redirect-answer', async request => {
 })
 `
 
-// A test-only page function that answers with as many bytes as the page asks for, encoded with
-// the content codings the page names, so a call reaches the rstack dev gateway's decoding. A
-// deflate answer comes without its zlib wrapper when the page asks, random bytes stay about as
-// long once encoded, and a corrupt answer is not encoded at all.
+// The exact wire bytes encoded-answer produces for a deterministic request.
+export async function deterministicEncodedPayload({ size = 0, codings, raw = false, seed, corrupt = false }) {
+  if (corrupt) return Buffer.from('not an encoded answer')
+  const formats = new Map([['gzip', 'gzip'], ['x-gzip', 'gzip'], ['deflate', raw ? 'deflate-raw' : 'deflate']])
+  let body = new Response(deterministicBytes(size, seed)).body
+  for (const coding of String(codings).split(',').map(name => name.trim())) {
+    const format = formats.get(coding.toLowerCase())
+    if (format) body = body.pipeThrough(new CompressionStream(format))
+  }
+  return Buffer.from(await new Response(body).arrayBuffer())
+}
+
+// A test-only page function that answers with bytes encoded under the content codings the page
+// names. A deflate answer comes without its zlib wrapper when requested, a seed produces
+// deterministic incompressible bytes, random bytes stay about as long once encoded, a corrupt
+// answer is not encoded at all, unknownOutcome registers post-response work so the binding marks
+// status >= 400 answers with registry-function-outcome: unknown, and authorOutcome attempts to
+// set registry-function-outcome from handler code.
 const encodedAnswer = `import { defineFunction } from '../../generated/server.js'
 
-export default defineFunction('encoded-answer', async request => {
-  const { size, codings, raw, random, corrupt } = await request.json()
+${fillSeededBytes}
+
+export default defineFunction('encoded-answer', async (request, ctx) => {
+  const { size = 0, codings, raw, random, seed, corrupt, status = 200, unknownOutcome, authorOutcome, contentType } = await request.json()
+  if (unknownOutcome) ctx.afterResponse(Promise.resolve())
+  const headers: Record<string, string> = { 'content-type': contentType ?? 'text/plain', 'content-encoding': codings }
+  if (authorOutcome !== undefined) headers['registry-function-outcome'] = authorOutcome
+  if (corrupt) return new Response('not an encoded answer', { status, headers })
   const formats = new Map<string, CompressionFormat>([['gzip', 'gzip'], ['x-gzip', 'gzip'], ['deflate', raw ? 'deflate-raw' : 'deflate']])
   const bytes = new Uint8Array(size)
-  if (random) for (let start = 0; start < size; start += 65_536) crypto.getRandomValues(bytes.subarray(start, start + 65_536))
-  else bytes.fill(120)
+  if (seed !== undefined) {
+    fillSeededBytes(bytes, seed)
+  } else if (random) {
+    for (let start = 0; start < size; start += 65_536) crypto.getRandomValues(bytes.subarray(start, start + 65_536))
+  } else {
+    bytes.fill(120)
+  }
   let body = new Response(bytes).body!
   for (const coding of String(codings).split(',').map(name => name.trim())) {
     const format = formats.get(coding.toLowerCase())
     if (format) body = body.pipeThrough(new CompressionStream(format))
   }
-  return new Response(corrupt ? 'not an encoded answer' : body,
-    { headers: { 'content-type': 'text/plain', 'content-encoding': codings } })
+  return new Response(body, { status, headers })
 })
 `
 
@@ -124,8 +187,8 @@ export default defineFunction('transport-headers', async request => Response.jso
 
 // Test-only page functions whose plan gives them a 1-second timeout. slow-answer returns its
 // Response only after the deadline. endless-answer returns at once with a body that sends one
-// chunk and never ends by itself: the test ends it through referenceEndAnswer once it has
-// seen what the host does, unless the body was cancelled first.
+// chunk and never ends by itself. After seeing the bytes, the test can write more through
+// referenceWriteAnswer and close or fail through referenceEndAnswer unless cancelled first.
 export const deadlineFunctions = ['slow-answer', 'endless-answer']
 
 const slowAnswer = `import { defineFunction } from '../../generated/server.js'
@@ -136,20 +199,165 @@ export default defineFunction('slow-answer', async () => {
 })
 `
 
-const endlessAnswer = `import { defineFunction } from '../../generated/server.js'
+// Each stream has one second to start. The idle and total streams write one
+// chunk then stay silent, with the shorter limit deciding which clock cuts the body.
+const clockStreams = {
+  'silent-stream': { idleSeconds: 2, maximumSeconds: 4, productCalls: false },
+  'idle-stream': { idleSeconds: 2, maximumSeconds: 4, productCalls: false },
+  'total-stream': { idleSeconds: 4, maximumSeconds: 2, productCalls: false },
+  'late-product-stream': { idleSeconds: 4, maximumSeconds: 5, productCalls: false },
+  'late-product-stream-opt-in': { idleSeconds: 4, maximumSeconds: 5, productCalls: true },
+}
 
-const hooks = globalThis as { referenceEndAnswer?: () => void }
+// Return the Response immediately but never supply its first byte.
+const silentStream = `import { defineFunction } from '../../generated/server.js'
 
-export default defineFunction('endless-answer', async () => new Response(new ReadableStream<Uint8Array>({
-  start(controller) {
+export default defineFunction('silent-stream', async () => new Response(new ReadableStream<Uint8Array>()))
+`
+
+// Start the answer while the pass is live, then report the client's result
+// through the same stream after the one-second first-byte deadline.
+const lateProductStream = (name, { member, recordType, profile }) => `import { defineFunction } from '../../generated/server.js'
+
+export default defineFunction('${name}', async (_request, ctx) => {
+  const encoder = new TextEncoder()
+  return new Response(new ReadableStream<Uint8Array>({
+    start(controller) {
+      controller.enqueue(encoder.encode('started'))
+    },
+    async pull(controller) {
+      await new Promise(resolve => setTimeout(resolve, 1_100))
+      try {
+        const page = await ctx.asCaller.${member}.list('${recordType}', { accessProfile: '${profile}' })
+        controller.enqueue(encoder.encode('count: ' + page.items.length))
+      } catch (error) {
+        if (!(error instanceof Error && 'status' in error && 'code' in error)) throw error
+        controller.enqueue(encoder.encode(error.status + ' ' + error.code))
+      }
+      controller.close()
+    },
+  }))
+})
+`
+
+// Put the write time on the wire so a caller can measure delivery across processes.
+const sseAnswer = `import { defineFunction } from '../../generated/server.js'
+
+export default defineFunction('sse-answer', async () => {
+  const encoder = new TextEncoder()
+  let timer: ReturnType<typeof setInterval>
+  const body = new ReadableStream<Uint8Array>({
+    start(controller) {
+      let count = 0
+      timer = setInterval(() => {
+        count++
+        controller.enqueue(encoder.encode('data: ' + count + ' ' + Date.now() + '\\n\\n'))
+        if (count === 20) {
+          clearInterval(timer)
+          controller.close()
+        }
+      }, 1_000)
+    },
+    cancel() {
+      clearInterval(timer)
+    },
+  })
+  return new Response(body, { headers: { 'content-type': 'text/event-stream' } })
+})
+`
+
+// Both disconnect fixtures use one slot and a ten-second timeout. Only disconnect-stream
+// declares streaming, so its body can outlive that timeout.
+const endlessAnswer = name => `import { defineFunction } from '../../generated/server.js'
+
+const hooks = globalThis as {
+  referenceWriteAnswer?: (bytes: Uint8Array) => void
+  referenceEndAnswer?: (error?: Error) => void
+  referenceAnswerStarted?: (signal: AbortSignal) => void
+  referenceAnswerCancelled?: () => void
+}
+
+function clearAnswer() {
+  delete hooks.referenceWriteAnswer
+  delete hooks.referenceEndAnswer
+}
+
+export default defineFunction('${name}', async (_request, ctx) => new Response(new ReadableStream<Uint8Array>({
+  start(controller) {${name === 'disconnect-stream' ? `
+    ctx.log.info('stream started')
+    ctx.signal.addEventListener('abort', () => {
+      if (ctx.signal.reason?.name !== 'TimeoutError') ctx.log.info('signal aborted')
+    }, { once: true })` : ''}
     controller.enqueue(new TextEncoder().encode('started'))
-    hooks.referenceEndAnswer = () => controller.close()
+    hooks.referenceWriteAnswer = bytes => controller.enqueue(bytes)
+    hooks.referenceEndAnswer = error => {
+      clearAnswer()
+      if (error) controller.error(error)
+      else controller.close()
+    }
+    hooks.referenceAnswerStarted?.(ctx.signal)
   },
-  cancel() {
-    delete hooks.referenceEndAnswer
+  cancel() {${name === 'disconnect-stream' ? `
+    ctx.log.info('stream cancelled')` : ''}
+    clearAnswer()
+    hooks.referenceAnswerCancelled?.()
   },
 }), { headers: { 'content-type': 'text/plain' } }))
 `
+
+function functionLimits(id) {
+  return {
+    timeoutSeconds: id === 'sse-answer' ? 2 : (deadlineFunctions.includes(id) || clockStreams[id]) ? 1 : 10,
+    ...(clockStreams[id] && { stream: clockStreams[id] }),
+    ...(['sse-answer', 'disconnect-stream'].includes(id)
+      ? { stream: { idleSeconds: 30, maximumSeconds: 60, productCalls: false } }
+      : {}),
+    bodyBytes: id === 'list-records' ? 32_768 : defaultBodyBytes,
+    concurrency: ['disconnect-answer', 'disconnect-stream'].includes(id) ? { perCaller: 1, total: 1 } : { perCaller: 8, total: 32 },
+  }
+}
+
+async function writeFunction(project, name, source) {
+  const directory = join(project, 'functions', name)
+  await mkdir(directory, { recursive: true })
+  await writeFile(join(directory, 'index.ts'), source)
+}
+
+function streamFixtures(product) {
+  return [
+    ['large-download', largeDownload],
+    ['disconnect-stream', endlessAnswer('disconnect-stream')],
+    ['sse-answer', sseAnswer],
+    ['silent-stream', silentStream],
+    ['idle-stream', endlessAnswer('idle-stream')],
+    ['total-stream', endlessAnswer('total-stream')],
+    ['late-product-stream', lateProductStream('late-product-stream', product), [product.id]],
+    ['late-product-stream-opt-in', lateProductStream('late-product-stream-opt-in', product), [product.id]],
+    ['endless-answer', endlessAnswer('endless-answer')],
+  ]
+}
+
+async function writeStreamFunctions(project, fixtures) {
+  const functions = {}
+  for (const [name, source, asCaller] of fixtures) {
+    await writeFunction(project, name, source)
+    functions[name] = { limits: functionLimits(name), ...(asCaller && { asCaller }) }
+  }
+  return functions
+}
+
+const businessStreams = streamFixtures({
+  id: 'businesses', member: 'businesses', recordType: 'business', profile: 'business-registrar',
+})
+export const businessStreamNames = businessStreams.map(([name]) => name)
+
+// Add the parity cases to a disposable business preview before its caller writes service.yaml.
+export async function stageStreamFunctions(preview, service) {
+  const streams = await writeStreamFunctions(preview, businessStreams)
+  for (const [name, declaration] of Object.entries(streams)) {
+    service.functions[name] = { ...declaration, callers: { page: { roles: ['registrar'] } } }
+  }
+}
 
 const bregctl = `#!/usr/bin/env bash
 set -euo pipefail
@@ -160,11 +368,12 @@ cp "$REFERENCE_FIXTURE_OPENAPI" "$5/generated/openapi.json"
 `
 
 // permit-review's assess-permit for pages and digest-application for the Coordinator only, plus
-// list-records, echo-request, module-file, fail-always, sized-answer, encoded-answer,
-// redirect-answer, transport-headers, slow-answer and endless-answer for pages, as one
-// exported bundle. list-records declares permits, the one product a function acts on as its
-// caller, and a Coordinator may call it too. The plan's product profile is the one
-// list-records names, so the functions door that pins it admits the call.
+// list-records, echo-request, module-file, fail-always, sized-answer, large-download, encoded-answer,
+// redirect-answer, transport-headers, slow-answer, sse-answer, endless-answer, disconnect-answer, disconnect-stream,
+// silent-stream, idle-stream, total-stream and both late product streams for pages, as one exported bundle.
+// list-records and the late product streams declare permits, the one product a function acts on as its
+// caller. A Coordinator may call list-records too. These functions name the plan's product profile
+// so the functions door that pins it admits a call with a live pass.
 export async function permitReviewBundle(scratch) {
   if (!clientPackage) throw new Error('Set REFERENCE_CLIENT_PACKAGE to the installed and built client package.')
   // The permit-review example beside the client package in the same checkout.
@@ -177,11 +386,13 @@ export async function permitReviewBundle(scratch) {
   for (const [name, source] of [
     ['list-records', listRecords], ['echo-request', echoRequest], ['module-file', moduleFile], ['fail-always', failAlways],
     ['sized-answer', sizedAnswer], ['encoded-answer', encodedAnswer], ['redirect-answer', redirectAnswer],
-    ['transport-headers', transportHeadersFunction], ['slow-answer', slowAnswer], ['endless-answer', endlessAnswer],
+    ['transport-headers', transportHeadersFunction], ['slow-answer', slowAnswer],
+    ['disconnect-answer', endlessAnswer('disconnect-answer')],
   ]) {
-    await mkdir(join(project, 'functions', name), { recursive: true })
-    await writeFile(join(project, 'functions', name, 'index.ts'), source)
+    await writeFunction(project, name, source)
   }
+  const product = { id: 'permits', member: 'permits', project: join(project, 'project'), audience: 'urn:example:permits', profile: 'licence-officer' }
+  const streams = await writeStreamFunctions(project, streamFixtures({ ...product, recordType: 'licence' }))
   await mkdir(join(project, 'project'))
   await mkdir(join(project, 'web', 'src'), { recursive: true })
   await mkdir(join(project, 'web', 'public'))
@@ -202,23 +413,24 @@ export async function permitReviewBundle(scratch) {
   const { buildPreview } = await import(pathToFileURL(join(clientPackage, 'preview', 'build.mjs')).href)
   const built = join(root, 'built')
   const pageFunctions = ['assess-permit', 'list-records', 'echo-request', 'module-file', 'fail-always', 'sized-answer',
-    'encoded-answer', 'redirect-answer', 'transport-headers', ...deadlineFunctions]
+    'encoded-answer', 'redirect-answer', 'transport-headers', 'disconnect-answer', 'slow-answer', ...Object.keys(streams)]
   const functions = [...pageFunctions, 'digest-application']
   await buildPreview({
     file: join(project, 'service.yaml'),
     workspaceRoot: root,
     declarationDigest: createHash('sha256').update(service).digest('hex'),
-    product: { id: 'permits', member: 'permits', project: join(project, 'project'), audience: 'urn:example:permits', profile: 'licence-officer' },
+    product,
     ui: { project: join(project, 'web'), output: join(project, 'web', 'dist') },
     functions: Object.fromEntries(functions.map(name => [name, join(project, 'functions', name, 'index.ts')])),
     preview: { page: '/', breg: {}, functions: pageFunctions, coordinatorFunctions: ['digest-application'] },
-    functionProducts: Object.fromEntries(functions.map(name => [name, name === 'list-records' ? ['permits'] : []])),
+    functionProducts: Object.fromEntries(functions.map(name => [name,
+      name === 'list-records' ? [product.id] : streams[name]?.asCaller ?? []])),
     machineFunctions: ['digest-application', 'list-records'],
     // The service and each function's manifest item, as rstack dev's plan names them.
     serviceId: 'review-a-permit',
     manifestFunctions: functions.map(id => ({
-      id, entry: `functions/${id}.mjs`, secrets: [], timeoutSeconds: deadlineFunctions.includes(id) ? 1 : 10,
-      bodyBytes: id === 'list-records' ? 32_768 : 1_048_576, concurrency: { perCaller: 8, total: 32 },
+      id, entry: `functions/${id}.mjs`, secrets: [],
+      ...(streams[id]?.limits ?? functionLimits(id)),
     })),
   }, built)
 
@@ -260,19 +472,19 @@ export async function stubBreg() {
 // as rstack dev's gateway does, so BReg never sees the pass or anything the page sent.
 // Session bounds the live passes one person holds; this stand-in makes many calls in a row,
 // some of which no binding releases, so it holds more. It also stays open until each pass it
-// minted, or a gateway minted on its passes, is released or past its deadline, so no binding's
+// minted, or a gateway minted on its passes, is released or past its call bound, so no binding's
 // release finds the door closed.
 export async function startSession({ manifest, breg, credential, person, passes }) {
   const wire = await import(pathToFileURL(join(clientPackage, 'preview', 'call-pass.mjs')).href)
   const base = passes ?? wire.createCallPasses({ limit: 256 })
-  // Each live pass and its deadline. A binding receives its pass within moments of the mint, so
-  // its own deadline timer, and the release it then sends, end within a second of the pass's.
+  // Wait for a stream's release through its call bound, even after its pass expires.
+  // For a plain call allow a second for the binding's deadline timer and release.
   const minted = new Map()
   const store = {
     bootId: base.bootId,
     mint(entry) {
       const pass = base.mint(entry)
-      if (pass !== undefined) minted.set(pass, entry.deadline + 1_000)
+      if (pass !== undefined) minted.set(pass, entry.callBound ?? entry.deadline + 1_000)
       return pass
     },
     find: pass => base.find(pass),
@@ -298,14 +510,18 @@ export async function startSession({ manifest, breg, credential, person, passes 
     response.writeHead(upstream.status, { 'content-type': upstream.headers.get('content-type') }).end(body)
   }
 
-  // One page call to a function host at url, as Session's check sends it. A body goes as bytes,
-  // so the call carries a content type only when the page sent one.
-  function call(url, name, { method = 'POST', headers = {}, body, signal, caller = pageCaller } = {}) {
+  function prepareCall(name, headers, caller = pageCaller) {
     const callId = wire.newCallId()
     const timeout = timeoutFor(name)
+    const stream = manifest.functions.find(item => item.id === name)?.stream
+    const admittedAt = performance.now()
+    const deadline = admittedAt + timeout
+    const streamDeadline = stream ? admittedAt + stream.maximumSeconds * 1_000 : deadline
     const pass = caller === pageCaller ? store.mint({
       owner, functionName: name, callId, products: manifest.functionProducts[name] ?? [],
-      declarationDigest: manifest.declarationDigest, deadline: performance.now() + timeout, forward,
+      declarationDigest: manifest.declarationDigest, forward,
+      deadline: stream?.productCalls === true ? streamDeadline : deadline,
+      ...(stream && { callBound: streamDeadline + 2_000 }),
     }) : null
     if (pass === undefined) throw new Error('The stand-in Session holds its limit of live passes.')
     const sent = new Headers(headers)
@@ -316,14 +532,28 @@ export async function startSession({ manifest, breg, credential, person, passes 
     sent.set(wire.functionCallHeaders.timeout, String(timeout))
     sent.set(wire.functionCallHeaders.caller, wire.callerHeader(caller))
     sent.set('traceparent', wire.callTraceparent(callId))
+    return sent
+  }
+
+  // One page call to a function host at url, as Session's check sends it. A body goes as bytes,
+  // so the call carries a content type only when the page sent one.
+  function call(url, name, { method = 'POST', headers = {}, body, signal, caller = pageCaller } = {}) {
+    const sent = prepareCall(name, headers, caller)
     return fetch(url, {
       method, headers: sent, body: typeof body === 'string' ? Buffer.from(body) : body, signal, redirect: 'manual',
       ...(body instanceof ReadableStream && { duplex: 'half' }),
     })
   }
 
+  // One page call sent over node:http so neither Accept-Encoding nor response Content-Encoding
+  // is altered by fetch.
+  function rawCall(url, name, { method = 'POST', headers = {}, body = '', caller = pageCaller } = {}) {
+    const sent = prepareCall(name, headers, caller)
+    return rawHttpRequest(url, { method, headers: Object.fromEntries(sent), body })
+  }
+
   return {
-    productsUrl: new URL(door.origin).host, passes: store, refusals, call,
+    productsUrl: new URL(door.origin).host, passes: store, refusals, prepareCall, call, rawCall,
     close: async () => {
       await settled()
       await door.close()

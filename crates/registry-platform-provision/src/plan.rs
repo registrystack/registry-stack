@@ -277,7 +277,7 @@ fn check_plain_identifier(what: &'static str, name: &str) -> Result<(), PlanErro
     Ok(())
 }
 
-fn statement(
+pub(crate) fn statement(
     step: &'static str,
     scope: Scope,
     needs: Needs,
@@ -372,40 +372,18 @@ pub fn plan(product: &ProductDatabase, target: &ProvisionTarget) -> Result<Plan,
             }),
         ));
     }
-    let owner =
-        |step, printable| statement(step, Scope::Server, Needs::DatabaseOwner, printable, None);
-    statements.push(statement(
-        "database.create",
-        Scope::Server,
-        Needs::CreateDb,
-        sql::create_database_sql(database),
-        Some(Probe::Database {
-            name: database.to_owned(),
-        }),
-    ));
-    statements.push(owner(
-        "database.revoke-public",
-        sql::revoke_public_sql(database),
-    ));
     let grantees: Vec<&str> = if single_role {
         vec![migration]
     } else {
         vec![migration, runtime]
     };
-    statements.push(owner(
-        "database.grant-connect",
-        sql::grant_connect_sql(database, &grantees),
-    ));
-    if product.layout == SchemaLayout::CreatedByApply {
-        statements.push(owner(
-            "database.grant-create",
-            sql::grant_create_sql(database, migration),
-        ));
-    }
-    statements.push(owner(
-        "database.allow-connections",
-        sql::allow_connections_sql(database),
-    ));
+    append_database_statements(
+        &mut statements,
+        database,
+        &grantees,
+        (product.layout == SchemaLayout::CreatedByApply).then_some(migration),
+        None,
+    );
 
     let in_database = |step, printable, probe| {
         statement(
@@ -488,26 +466,79 @@ pub fn plan(product: &ProductDatabase, target: &ProvisionTarget) -> Result<Plan,
     })
 }
 
+/// Keep the database closed until the administrator has set its access list.
+pub(crate) fn append_database_statements(
+    statements: &mut Vec<Statement>,
+    database: &str,
+    grantees: &[&str],
+    create_for: Option<&str>,
+    marker: Option<&str>,
+) {
+    let owner =
+        |step, printable| statement(step, Scope::Server, Needs::DatabaseOwner, printable, None);
+    statements.push(statement(
+        "database.create",
+        Scope::Server,
+        Needs::CreateDb,
+        sql::create_database_sql(database),
+        Some(Probe::Database {
+            name: database.to_owned(),
+        }),
+    ));
+    if let Some(marker) = marker {
+        statements.push(owner(
+            "database.mark",
+            sql::mark_database_sql(database, marker),
+        ));
+    }
+    statements.push(owner(
+        "database.revoke-public",
+        sql::revoke_public_sql(database),
+    ));
+    statements.push(owner(
+        "database.grant-connect",
+        sql::grant_connect_sql(database, grantees),
+    ));
+    if let Some(migration) = create_for {
+        statements.push(owner(
+            "database.grant-create",
+            sql::grant_create_sql(database, migration),
+        ));
+    }
+    statements.push(owner(
+        "database.allow-connections",
+        sql::allow_connections_sql(database),
+    ));
+}
+
 /// The script an administrator reviews and runs with `psql`. It holds no
 /// password and no verifier: each login role is followed by a `\password`
 /// line so `psql` prompts for it.
 pub fn render_script(plan: &Plan) -> String {
-    let mut script = format!(
-        "-- provision script, product {}. Nothing was run.\n\
+    let mut script = script_header(plan.product);
+    append_script(&mut script, &plan.database, &plan.statements);
+    script
+}
+
+pub(crate) fn script_header(product: &str) -> String {
+    format!(
+        "-- provision script, product {product}. Nothing was run.\n\
          -- For a server where these objects do not exist yet. Review, then run with psql as an\n\
          -- administrator that has CREATEROLE and CREATEDB. It stops at the first error.\n\
-         \\set ON_ERROR_STOP on\n\
-         SET createrole_self_grant = {};\n",
-        plan.product,
+         \\set ON_ERROR_STOP on\n"
+    )
+}
+
+pub(crate) fn append_script(script: &mut String, database: &str, statements: &[Statement]) {
+    // Each \connect starts a fresh session without the previous SET.
+    script.push_str(&format!(
+        "SET createrole_self_grant = {};\n",
         sql::quote_literal(sql::CREATEROLE_SELF_GRANT),
-    );
+    ));
     let mut connected = false;
-    for statement in &plan.statements {
+    for statement in statements {
         if statement.scope == Scope::Database && !connected {
-            script.push_str(&format!(
-                "\\connect {}\n",
-                sql::quote_identifier(&plan.database)
-            ));
+            script.push_str(&format!("\\connect {}\n", sql::quote_identifier(database)));
             connected = true;
         }
         if statement.needs == Needs::Superuser {
@@ -522,7 +553,6 @@ pub fn render_script(plan: &Plan) -> String {
             script.push_str(&format!("\\password {}\n", sql::quote_identifier(role)));
         }
     }
-    script
 }
 
 #[cfg(test)]

@@ -22,7 +22,7 @@ COPY --from=runtime-files /runtime/lib/ /lib/
 COPY --from=runtime-files /runtime/usr/lib/ /usr/lib/
 COPY --from=dependencies /usr/local/bin/node /usr/local/bin/node
 COPY --from=dependencies /app/node_modules ./node_modules
-COPY package.json host.mjs static-types.json egress-fetch.mjs ./
+COPY package.json host.mjs migrations.mjs store.mjs static-types.json egress-fetch.mjs ./
 COPY --from=dependencies /app/VERSION ./VERSION
 ENV REGISTRY_FUNCTIONS_BUNDLE=/run/bundle \
     REGISTRY_FUNCTIONS_LISTEN=127.0.0.1:8300

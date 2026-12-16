@@ -108,6 +108,9 @@ struct Callers {
     /// Whether the registry owner approved full-list browsing for this public function.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     public_browse: bool,
+    /// Whether a webhook sender may call this function after Session verifies the delivery.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    webhook: bool,
 }
 
 #[derive(Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -177,11 +180,7 @@ impl AccessReport {
             .map(|products| compile_products(products, document, |path, _, _| Ok(path.into())))
             .transpose()?
             .unwrap_or_default();
-        let connections = resolve_connections(
-            document,
-            declaration.connections,
-            declaration.store.is_some(),
-        )?;
+        let connections = resolve_connections(document, declaration.connections, None)?;
         let (functions, _) = resolve_functions(
             document,
             declaration.functions,
@@ -189,6 +188,7 @@ impl AccessReport {
             &products,
             &roles,
             &connections,
+            declaration.store.as_ref(),
         )?;
         let digest = deployment_digest(bytes, document, &declaration_digest(bytes))?;
         Ok(Self::from_functions(
@@ -511,6 +511,7 @@ impl FunctionAccess {
                 coordinator: function.callers.coordinator,
                 public: function.callers.public,
                 public_browse: function.callers.public_browse,
+                webhook: function.callers.webhook.is_some(),
             },
             as_caller: product_names(&function.as_caller),
             as_service: function
@@ -581,7 +582,7 @@ impl FunctionAccess {
             },
         );
         let connections = self.connections.iter().map(connection_name);
-        let mut facts = Vec::with_capacity(14);
+        let mut facts = Vec::with_capacity(16);
         facts.push(page_callers);
         if self.callers.public {
             facts.push(if self.callers.public_browse {
@@ -593,12 +594,27 @@ impl FunctionAccess {
         facts.extend([
             format!("Machine callers: {machine}"),
             format!("Coordinator callers: {coordinator}"),
+        ]);
+        if self.callers.webhook {
+            facts.push("Webhook callers: a sender Session verifies".into());
+        }
+        facts.extend([
             format!("As the person: {}", list(&self.as_caller)),
             format!("As the service: {service}"),
             service_initiation,
             format!("Secrets: {}", list(&self.secrets)),
             format!("Connections: {}", list(connections)),
             format!("Timeout: {} s", self.limits.timeout_seconds),
+        ]);
+        if let Some(stream) = &self.limits.stream {
+            facts.push(format!(
+                "Stream: idle {} s, at most {} s",
+                stream.idle_seconds, stream.maximum_seconds
+            ));
+            let calls = if stream.product_calls { "yes" } else { "no" };
+            facts.push(format!("Product calls for the whole stream: {calls}"));
+        }
+        facts.extend([
             format!("Body limit: {} bytes", self.limits.body_bytes),
             per_caller_limit,
             format!("Concurrent calls in all: {}", self.limits.total),
@@ -648,6 +664,13 @@ impl FunctionAccess {
             "public browse lists",
             earlier.callers.public_browse,
             self.callers.public_browse,
+            changes,
+        );
+        compare_flag(
+            &self.id,
+            "webhook callers",
+            earlier.callers.webhook,
+            self.callers.webhook,
             changes,
         );
 
@@ -717,24 +740,7 @@ impl FunctionAccess {
             &connections,
             changes,
         );
-        for (name, old, current) in [
-            (
-                "timeoutSeconds",
-                earlier.limits.timeout_seconds,
-                self.limits.timeout_seconds,
-            ),
-            (
-                "bodyBytes",
-                earlier.limits.body_bytes,
-                self.limits.body_bytes,
-            ),
-            (
-                "concurrency.perCaller",
-                earlier.limits.per_caller,
-                self.limits.per_caller,
-            ),
-            ("concurrency.total", earlier.limits.total, self.limits.total),
-        ] {
+        let mut compare_limit = |name: &str, old: u32, current: u32| {
             if old != current {
                 let detail = format!("{} changes {name} from {old} to {current}", self.id);
                 changes.push(if old < current {
@@ -743,6 +749,45 @@ impl FunctionAccess {
                     Change::narrowed(detail)
                 });
             }
+        };
+        let old = &earlier.limits;
+        let current = &self.limits;
+        compare_limit(
+            "timeoutSeconds",
+            old.timeout_seconds,
+            current.timeout_seconds,
+        );
+        compare_limit("bodyBytes", old.body_bytes, current.body_bytes);
+        compare_limit("concurrency.perCaller", old.per_caller, current.per_caller);
+        compare_limit("concurrency.total", old.total, current.total);
+        match (&old.stream, &current.stream) {
+            (None, Some(_)) => {
+                changes.push(Change::widened(format!("{} adds limits.stream", self.id)))
+            }
+            (Some(_), None) => changes.push(Change::narrowed(format!(
+                "{} removes limits.stream",
+                self.id
+            ))),
+            (Some(before), Some(after)) => {
+                compare_limit(
+                    "stream.idleSeconds",
+                    before.idle_seconds,
+                    after.idle_seconds,
+                );
+                compare_limit(
+                    "stream.maximumSeconds",
+                    before.maximum_seconds,
+                    after.maximum_seconds,
+                );
+                compare_flag(
+                    &self.id,
+                    "product calls for the whole stream",
+                    before.product_calls,
+                    after.product_calls,
+                    changes,
+                );
+            }
+            (None, None) => {}
         }
     }
 }

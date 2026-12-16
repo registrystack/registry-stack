@@ -38,7 +38,7 @@ done
 sudo -n true || refuse 'Run with passwordless sudo for disposable input ownership.'
 
 here=$(realpath -- "$(dirname -- "${BASH_SOURCE[0]}")")
-node --test "$here/browser-request.test.mjs"
+timeout 120s node --test --test-timeout=30000 "$here/browser-request.test.mjs"
 chart=$(realpath -- "$here/../..")
 repo=$(realpath -- "$chart/../../..")
 recipe="$repo/deploy/examples/business-registration"
@@ -95,11 +95,8 @@ cleanup() {
   trap - EXIT
   if [[ -n "$forward_pid" ]]; then kill "$forward_pid" 2>/dev/null || true; fi
   if ((status != 0)) && [[ -s "$KUBECONFIG" ]]; then
+    # Keep logs from the connection journey and Pod termination messages out of failure output.
     kubectl -n "$namespace" get pods -o wide || true
-    kubectl -n "$namespace" describe pods | tail -n 120 || true
-    for pod in $(kubectl -n "$namespace" get pods -o name 2>/dev/null); do
-      kubectl -n "$namespace" logs --all-containers --prefix --tail 60 "$pod" | head -c 20000 || true
-    done
   fi
   phase 'tear down cluster, registry and Compose project'
   if [[ -x "$k3d" ]]; then
@@ -145,7 +142,7 @@ await stagePreviewClient(preview, await previewClientArchive(path), { pin: true 
 JS
 npm ci --prefix "$preview" --ignore-scripts --no-audit --no-fund
 # Postgres.js is an ESM driver bundled into the test handler only.
-npm install --prefix "$preview" --save-exact --ignore-scripts --no-audit --no-fund postgres@3.4.8
+npm install --prefix "$preview" --save-exact --ignore-scripts --no-audit --no-fund postgres@3.4.9
 npm install --prefix "$preview" --save-dev --save-exact --ignore-scripts --no-audit --no-fund @types/node@24.10.1
 
 phase 'prepare synthetic inputs as the Compose recipe does'
@@ -156,13 +153,17 @@ ca="$scratch/reference-ca"
 openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 2 -subj '/CN=Chart cluster smoke CA' \
   -addext basicConstraints=critical,CA:TRUE -addext keyUsage=critical,keyCertSign,cRLSign \
   -keyout "$ca.key" -out "$ca.pem" 2>"$scratch/tls.log"
+sign_leaf() {
+  local csr=$1 output=$2 san=$3
+  openssl x509 -req -in "$csr" -CA "$ca.pem" -CAkey "$ca.key" -days 2 \
+    -extfile <(printf 'subjectAltName=%s\nextendedKeyUsage=serverAuth\nbasicConstraints=critical,CA:FALSE\n' "$san") \
+    -out "$output" 2>>"$scratch/tls.log"
+}
 issue() {
   local directory=$1 name=$2 san=$3
   openssl req -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -subj "/CN=$name" \
     -keyout "$directory/$name.key" -out "$scratch/$name.csr" 2>>"$scratch/tls.log"
-  openssl x509 -req -in "$scratch/$name.csr" -CA "$ca.pem" -CAkey "$ca.key" -days 2 \
-    -extfile <(printf 'subjectAltName=%s\nextendedKeyUsage=serverAuth\nbasicConstraints=critical,CA:FALSE\n' "$san") \
-    -out "$directory/$name.crt" 2>>"$scratch/tls.log"
+  sign_leaf "$scratch/$name.csr" "$directory/$name.crt" "$san"
 }
 issue "$REFERENCE_CONFIG/app-tls" app IP:127.0.0.1
 issue "$REFERENCE_CONFIG/issuer-tls" issuer DNS:identity.reference.test
@@ -245,6 +246,23 @@ JS
 "$artifacts/caseworkctl" package "$preview/casework" --posture production \
   --output "$REFERENCE_CONFIG/casework/admin/package" --format json >"$scratch/casework-package.json"
 casework_digest=$(jq -er '.packageDigest | select(test("^sha256:[a-f0-9]{64}$"))' "$scratch/casework-package.json")
+# Add only the stream fixtures so --check still catches drift in the original Session entries.
+"$artifacts/rstack" service session-functions --service "$preview/service.yaml" --session "$REFERENCE_CONFIG/session.yaml" \
+  --identity "$generated/identity-receipt.json" |
+  node --input-type=module -e '
+    import { readFileSync, writeFileSync } from "node:fs"
+    import { pathToFileURL } from "node:url"
+    const [yaml, bundle, session] = process.argv.slice(1)
+    const { parse, stringify } = await import(pathToFileURL(yaml))
+    const { businessStreamNames } = await import(pathToFileURL(bundle))
+    const runtime = parse(readFileSync(session, "utf8"))
+    const generated = parse(readFileSync(0, "utf8")).functions.entries
+    const { entries } = runtime.functions
+    for (const name of businessStreamNames) {
+      if (!Object.hasOwn(entries, name)) entries[name] = generated[name]
+    }
+    writeFileSync(session, stringify(runtime))
+  ' "$yaml" "$recipe/tests/service-bundle.mjs" "$REFERENCE_CONFIG/session.yaml"
 "$artifacts/rstack" service session-functions --service "$preview/service.yaml" --session "$REFERENCE_CONFIG/session.yaml" \
   --identity "$generated/identity-receipt.json" --check
 
@@ -386,6 +404,12 @@ container_ip() {
 edge_ip=$(container_ip edge "${project}_ingress")
 postgres_ip=$(container_ip postgres "${project}_database")
 [[ "$edge_ip" =~ ^[0-9.]+$ && "$postgres_ip" =~ ^[0-9.]+$ ]] || refuse 'Could not read the issuer and database addresses.'
+# Add the discovered database IP SAN to the PostgreSQL server certificate and reload TLS in place.
+sign_leaf "$scratch/server.csr" "$scratch/postgres-server.crt" "DNS:postgres,IP:$postgres_ip"
+sudo -n install -o 999 -g 999 -m 0600 "$scratch/postgres-server.crt" "$REFERENCE_CONFIG/postgres/server.crt"
+reloaded=$("${compose[@]}" exec -T --user postgres postgres psql --no-psqlrc --quiet --tuples-only --no-align \
+  --set ON_ERROR_STOP=1 --username postgres --dbname postgres --command 'SELECT pg_reload_conf();')
+[[ "$reloaded" == t ]] || refuse 'Could not reload the PostgreSQL TLS configuration.'
 
 phase 'generate the Helm service bundle'
 bundle_values="$scratch/bundle-values.json"
@@ -450,12 +474,14 @@ jq -n \
         {cluster: "review-admin", listenPort: 8503, target: "casework"},
         {cluster: "functions", listenPort: 8300, target: "functions"}
       ],
-      hostAliases: [issuer],
-      networkPolicy: {dependencyEgress: [egress($edge; 9443)]}
+      hostAliases: [issuer, {ip: $postgres, hostnames: ["postgres"]}],
+      networkPolicy: {dependencyEgress: [egress($postgres; 5432), egress($edge; 9443)]}
     },
     functions: {
+      provided: {host: $postgres, secretName: "functions-provided", caBundleKey: "postgres-ca.pem"},
       connections: {
-        ledger: {host: $postgres, port: 5432, database: "chart_connection", secretName: "chart-connection"},
+        ledger: {host: $postgres, port: 5432, database: "chart_connection", secretName: "chart-connection", caBundleKey: "postgres-ca.pem"},
+        journal: {provided: true},
         issuer: {host: $edge, port: 9443}
       }
     },
@@ -574,12 +600,17 @@ kubectl -n "$namespace" create secret generic session-runtime-inputs \
   --from-file="$REFERENCE_CONFIG/session/secrets/audit-key" \
   --from-file="$REFERENCE_CONFIG/session/secrets/call-context.jwk" \
   --from-file="$REFERENCE_CONFIG/session/secrets/admin-client" \
+  --from-file="$REFERENCE_CONFIG/session/secrets/migration-database-url" \
+  --from-file="$REFERENCE_CONFIG/session/secrets/runtime-database-url" \
+  --from-file="$REFERENCE_CONFIG/session/secrets/database-ca" \
+  --from-file="$REFERENCE_CONFIG/session/secrets/sealing-key" \
   --from-file=https-ca.pem="$REFERENCE_CONFIG/trust/https-ca.pem"
 kubectl -n "$namespace" create secret generic session-gateway-tls \
   --from-file=app.crt="$REFERENCE_CONFIG/app-tls/app.crt" --from-file=app.key="$REFERENCE_CONFIG/app-tls/app.key"
 
 kubectl -n "$namespace" create secret generic chart-connection \
-  --from-file=credentials.json="$scratch/connection-credentials.json"
+  --from-file=credentials.json="$scratch/connection-credentials.json" \
+  --from-file=postgres-ca.pem="$REFERENCE_CONFIG/trust/postgres-ca.pem"
 
 operator_cli=(python3 -B "$repo/deploy/stack_operator.py" --helm-bin "$helm" --kube-context "k3d-$cluster")
 
@@ -601,16 +632,96 @@ installed_release=$("$helm" --kube-context "k3d-$cluster" --namespace "$namespac
 activation_jobs=$(kubectl -n "$namespace" get jobs -l registry.stack/operation=apply-initial -o name)
 [[ -z "$activation_jobs" ]] || refuse 'The refused install started an activation Job.'
 
+phase 'provision the journal before installing the release'
+"$artifacts/rstack" service provision --manifest "$helm_bundle/application/manifest.json" \
+  --provided journal --print-sql --credential-directory "$scratch/credentials" >"$scratch/provision-functions.sql"
+kubectl -n "$namespace" create secret generic functions-provided \
+  --from-file="$scratch/credentials/" --from-file=postgres-ca.pem="$REFERENCE_CONFIG/trust/postgres-ca.pem"
+# The Job inherits BReg's host alias for the Compose server named in this file.
+kubectl -n "$namespace" create secret generic functions-database-admin --from-file="$secrets/admin-database-url"
+journal_database=db_register_business_journal_bf01c949850a2372
+journal_role=rw_register_business_journal_bf01c949850a2372
+
+# Only save a Job report after checking the whole stream, including warnings.
+check_connection_log() {
+  jq -Rejs --rawfile admin "$secrets/admin-database-url" \
+    --slurpfile ledger "$scratch/connection-credentials.json" \
+    --slurpfile journal "$scratch/credentials/connection-journal" \
+    --slurpfile rotated "${rotated_journal:-/dev/null}" '
+      . as $log |
+      ($admin | capture("^postgresql://[^:]+:(?<password>[^@]+)@").password) as $password |
+      select(all($admin, $password, $ledger[0].password, $journal[0].password, $rotated[].password;
+        . as $value | ($log | contains($value) or contains($value | @uri)) | not))
+    ' >"$1" 2>/dev/null
+}
+
+check_serving_logs() {
+  kubectl -n "$namespace" logs -l "app.kubernetes.io/instance=$release,app.kubernetes.io/component in (application,connection)" \
+    --all-containers --tail=-1 2>/dev/null | check_connection_log /dev/null ||
+    refuse 'Could not verify the application and relay logs are free of connection credentials.'
+}
+
+check_journal_report() {
+  # kubectl combines the warning on stderr with the multi-line JSON report.
+  jq -Rse --arg expected "$1" --arg database "$journal_database" --arg role "$journal_role" '
+    split("\n") as $lines |
+    ($lines | map(select(startswith("warning: ") | not)) | join("\n") | fromjson) |
+    def journal: .connection == "journal" and .database == $database and .role == $role;
+    .status == "complete" and
+    if $expected == "retained" then
+      .databases == [] and any(.retained[]; journal) and
+      any(.diagnostics[]; .code == "platform.provision.database-retained" and .severity == "warning") and
+      any($lines[]; startswith("warning: ") and contains($database) and contains("platform.provision.database-retained"))
+    else
+      (.databases | length == 1) and (.databases[0] | journal and
+        any(.statements[]; .step == "role.function" and .outcome == $expected) and
+        any(.statements[]; .step == "database.create" and .outcome == $expected) and
+        ($expected == "created" or all(.statements[]; .outcome != "created")))
+    end
+  ' "$2" >/dev/null 2>&1
+}
+
+provision_journal() {
+  local operation=$1 expected=$2 values=$3 wait_status=0
+  local job="job/operation-registry-stack-functions-$operation"
+  "$helm" template operation "$helm_bundle/chart" --namespace "$namespace" --values "$values" \
+    --set-string functions.provided.operation.name="$operation" \
+    --set-string functions.provided.operation.adminSecretName=functions-database-admin \
+    --show-only templates/functions-operation-job.yaml |
+    kubectl -n "$namespace" apply -f -
+  kubectl -n "$namespace" wait --for=condition=complete --timeout=600s "$job" || wait_status=$?
+  kubectl -n "$namespace" logs "$job" --all-containers --tail=-1 2>/dev/null |
+    check_connection_log "$scratch/$operation.log" ||
+    refuse "Could not verify the $operation log is free of connection credentials."
+  ((wait_status == 0)) || refuse "The $operation Job did not complete."
+  check_journal_report "$expected" "$scratch/$operation.log" ||
+    refuse "Expected $operation to report the journal role and database as $expected."
+}
+provision_journal provision-001 created "$helm_bundle/values.json"
+
 phase 'install with the operator'
 operator=("${operator_cli[@]}" --bundle "$helm_bundle" --bundle-manifest-sha256 "$helm_bundle_sha256")
 "${operator[@]}" install --operator-reference chart-cluster-run
 
 phase 'status, stop and reopen with the operator'
 "${operator[@]}" status
+check_serving_logs
 "${operator[@]}" stop
 "${operator[@]}" install
 kubectl -n "$namespace" rollout status deployment \
   -l "app.kubernetes.io/instance=$release,app.kubernetes.io/component=connection" --timeout=90s
+
+phase 'check the application Pod has only its connection files'
+application_selector="app.kubernetes.io/instance=$release,app.kubernetes.io/component=application"
+application_pod=$(kubectl -n "$namespace" get pods -l "$application_selector" -o json |
+  jq -er '[.items[] | select(.metadata.deletionTimestamp == null)] | select(length == 1) | .[0]
+    | select(.spec | tostring | contains("functions-database-admin") | not) | .metadata.name') ||
+  refuse 'Expected an application Pod without the administrator Secret.'
+kubectl -n "$namespace" exec "$application_pod" -c application -- node -e '
+  const files = require("node:fs").readdirSync("/run/secrets/functions").sort()
+  const expected = ["connection-journal", "connection-journal-ca.pem", "connection-ledger", "connection-ledger-ca.pem"]
+  if (!require("node:util").isDeepStrictEqual(files, expected)) process.exit(1)
+' || refuse 'The application Pod has unexpected connection files.'
 
 phase 'connect the review fixture to the chart Services'
 # The application clients permit HTTP on loopback. These test relays proxy
@@ -660,7 +771,112 @@ done
 # The Compose recipe's own probe: issuer routes, signed-out refusals (401
 # session.expired), the sign-in redirect and the undeclared function.
 bash "$recipe/tests/smoke.sh" "$REFERENCE_CONFIG/trust/https-ca.pem"
-node "$here/browser.mjs" "$playwright" "$REFERENCE_CONFIG" "$REGISTRY_FUNCTIONS_BUNDLE" >"$scratch/browser.json"
+node "$here/browser.mjs" "$playwright" "$REFERENCE_CONFIG" "$REGISTRY_FUNCTIONS_BUNDLE" \
+  "$namespace" "$application_selector" >"$scratch/browser.json"
+phase 'check the row the function wrote to the migrated journal over TLS'
+read_journal_row() {
+  "${compose[@]}" exec -T --user postgres postgres psql --no-psqlrc --quiet --tuples-only --no-align \
+    --set ON_ERROR_STOP=1 --username postgres --dbname "$journal_database" \
+    --command 'SELECT role_name, database_name, id FROM public.connection_proof;' 2>/dev/null ||
+    refuse 'Could not read the journal proof.'
+}
+check_journal_row() {
+  # A later function call can add a row. Match the original UUID and identity together.
+  read_journal_row | grep -Fx "$journal_row" >/dev/null ||
+    refuse 'The original journal row did not survive provisioning.'
+}
+journal_row=$(read_journal_row)
+[[ "$journal_row" == "$journal_role|$journal_database|"* && "$journal_row" != *$'\n'* ]] ||
+  refuse 'Expected one journal row with the provided identity.'
+
+phase 'retry journal provisioning without creating anything'
+provision_journal provision-002 present "$helm_bundle/values.json"
+check_journal_row
+
+phase 'check cross-database refusals while journal is still provided'
+# Use the host image on the disposable database network. The application Pod
+# cannot reach PostgreSQL directly. Only the expected server SQLSTATE counts.
+expect_journal_refusal() {
+  docker run --rm --network "${project}_database" --user "$REFERENCE_UID:$REFERENCE_GID" \
+    --read-only --cap-drop ALL --security-opt no-new-privileges \
+    --volume "$scratch/credentials/connection-journal:/run/connection-journal:ro" \
+    --volume "$REFERENCE_CONFIG/trust/postgres-ca.pem:/run/postgres-ca.pem:ro" \
+    --entrypoint /usr/local/bin/node "one-host-host-$suffix" --input-type=module -e '
+      import assert from "node:assert/strict"
+      import { readFileSync } from "node:fs"
+      import { Client } from "pg"
+      const [database, code] = process.argv.slice(1)
+      const { user, password } = JSON.parse(readFileSync("/run/connection-journal", "utf8"))
+      const client = new Client({
+        host: "postgres", database, user, password, connectionTimeoutMillis: 5000,
+        ssl: { ca: readFileSync("/run/postgres-ca.pem"), rejectUnauthorized: true },
+      })
+      try {
+        await assert.rejects(client.connect(), { code })
+      } catch {
+        // Keep driver errors out of container logs as well as the test output.
+        process.exitCode = 1
+      } finally {
+        client.connection.stream.destroy()
+      }
+    ' "$1" "$2" >/dev/null 2>&1 ||
+    refuse "Expected PostgreSQL to refuse the journal login to $1 with SQLSTATE $2."
+}
+expect_journal_refusal business 28000
+expect_journal_refusal postgres 28000
+expect_journal_refusal chart_connection 28000
+
+phase 'rotate the journal credential and restart the application'
+"$artifacts/rstack" service provision --manifest "$helm_bundle/application/manifest.json" \
+  --provided journal --print-sql --credential-directory "$scratch/rotated" >/dev/null
+rotated_journal="$scratch/rotated/connection-journal"
+jq -n --rawfile journal "$rotated_journal" '{data: {"connection-journal": ($journal | @base64)}}' |
+  kubectl -n "$namespace" patch secret functions-provided --type=merge --patch-file=/dev/stdin >/dev/null 2>&1 ||
+  refuse 'Could not replace the journal key in the provided Secret.'
+check_serving_logs
+provision_journal provision-003 present "$helm_bundle/values.json"
+application_deployment="deployment/$release-registry-stack-application"
+kubectl -n "$namespace" rollout restart "$application_deployment"
+kubectl -n "$namespace" rollout status "$application_deployment" --timeout=90s
+expect_journal_refusal "$journal_database" 28P01
+
+phase 'write through the restarted application and verify both journal rows'
+# Repeat just the signed-in connection proof, without bootstrapping the review queue again.
+node --input-type=module -e '
+  import assert from "node:assert/strict"
+  import { randomUUID } from "node:crypto"
+  import { readFileSync } from "node:fs"
+  import { join } from "node:path"
+  import { pathToFileURL } from "node:url"
+  const [fixture, config, ...composeArgs] = process.argv.slice(1)
+  const { referenceHost, json } = await import(pathToFileURL(fixture))
+  const { Browser } = referenceHost({ config, appPort: 8443, issuerPort: 9443, composeArgs })
+  const registrar = new Browser()
+  await registrar.signIn("/apply/", "reference-registrar",
+    readFileSync(join(config, "browser-passwords", "REGISTRAR_PASSWORD"), "utf8").trim())
+  const response = await registrar.app("/api/functions/register-business?connections-proof=1", {
+    method: "POST", headers: { "Idempotency-Key": randomUUID() },
+  })
+  assert.equal(response.status, 200)
+  assert.deepEqual(json(response), { postgresTls: true, wrongIdentityRefused: true, tcpTls: true })
+' "$recipe/tests/reference-browser.mjs" "$REFERENCE_CONFIG" "${compose[@]:1}" >/dev/null 2>&1 ||
+  refuse 'The signed-in function connection proof failed after rotation.'
+check_journal_row
+rotated_row=$(read_journal_row | grep -Fxv "$journal_row") ||
+  refuse 'The function did not write another journal row after rotation.'
+[[ "$rotated_row" == "$journal_role|$journal_database|"* && "$rotated_row" != *$'\n'* ]] ||
+  refuse 'Expected one more journal row with the provided identity after rotation.'
+check_serving_logs
+
+phase 'check retention when journal is mapped by hand'
+# Replace the entire mapping for this operation only. The Job never mounts the mapped credential.
+jq --arg database "$journal_database" '
+  .functions.connections.journal = (.functions.provided |
+    {host, port: (.port // 5432), database: $database, secretName: "chart-journal", caBundleKey})
+' "$helm_bundle/values.json" | provision_journal provision-004 retained -
+check_journal_row
+
+phase 'check the review door'
 review_proposal=$(jq -er '.review.proposalId | select(test("^[a-f0-9-]{36}$"))' "$scratch/browser.json")
 # shellcheck disable=SC2016 # Bash in Casework expands the validated proposal ID.
 kubectl -n "$namespace" exec "deployment/$release-registry-stack-casework" -c casework -- \
@@ -779,6 +995,9 @@ for action in install stop; do
 done
 remaining_revision=$("${cluster_helm[@]}" status "$release" -o json | jq -er '.version')
 [[ "$remaining_revision" == "$changed_revision" ]] || refuse 'The refusal changed the Helm release revision.'
+
+phase 'check application and relay logs for connection credentials'
+check_serving_logs
 
 phase 'write the receipt'
 gateway_sha256=$(sha256sum "$scratch/generated-envoy.json" | cut -d' ' -f1)

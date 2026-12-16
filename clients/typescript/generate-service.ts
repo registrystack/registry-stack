@@ -1,6 +1,7 @@
 import { readFileSync, writeFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import type { HostConnection } from './functions/index.ts'
+import { collectionName } from './functions/store.ts'
 import { checkOutput } from './generate.ts'
 import { generatedVersionComment, packageName, packageVersion } from './generator-package.ts'
 
@@ -420,6 +421,8 @@ export interface PreviewFunction {
   secrets?: readonly string[]
   /** The function's connections, as named and typed in the functions manifest. */
   connections?: readonly { readonly name: string; readonly kind: HostConnection['kind'] }[]
+  /** The store collections the function lists, by name. */
+  store?: readonly string[]
 }
 
 export interface PreviewBindingSettings {
@@ -449,7 +452,7 @@ type FutureCallerVia = string & Record<never, never>
 /** Who called the function. */
 export type Caller =
   | { readonly kind: "person"; readonly via: "page" | FutureCallerVia; readonly person: FunctionPerson }
-  | { readonly kind: "service"; readonly via: "machine" | "coordinator" | FutureCallerVia;
+  | { readonly kind: "service"; readonly via: "machine" | "coordinator" | "webhook" | FutureCallerVia;
       readonly role: string | null; readonly clientId: string }
   | { readonly kind: "public"; readonly via: "public" }
 export type FunctionLog = (message: string) => void
@@ -459,10 +462,12 @@ type CallContext = {
   /** This function's own secrets, and no other function's. */
   readonly secrets: Readonly<Record<string, string>>
   /** Connection values supplied by the host for the names this function declares. */
-  readonly connections: Readonly<Record<string, string | TcpConnection>>
+  readonly connections: Readonly<Record<string, PostgresConnection | TcpConnection>>
+  /** The service's store collections this function lists. A function lists a collection to share it. */
+  readonly store: Readonly<Record<string, StoreCollection>>
   /** Aborts shortly before the deadline. Every product call the clients make stops then too. */
   readonly signal: AbortSignal
-  /** When the call ends. */
+  /** The next deadline. For a declared stream this changes from first byte to total. */
   readonly deadline: Date
   /** The milliseconds left before the deadline, never negative. */
   timeLeft(): number
@@ -480,20 +485,23 @@ type CallContext = {
   readonly version: string
   /** The attempt that made an admitted Coordinator call. */
   readonly run?: { readonly id: string; readonly step: string; readonly attempt: number }
+  /** The verified delivery of a webhook call. Its event, not the provider's own headers, keys the call. */
+  readonly webhook?: { readonly eventId: string; readonly receivedAt: Date; readonly delivery: "inline" }
 }
 /**
  * What a handler gets beside the request. A function a person's page calls also gets
  * asCaller: one client per product it declares, acting as the person who called.
  */
-export type FunctionContext<N extends FunctionName> = Omit<CallContext, "secrets" | "connections" | "caller">
+export type FunctionContext<N extends FunctionName> = Omit<CallContext, "secrets" | "connections" | "store" | "caller">
   & { readonly caller: Declared<N>["public"] extends true
     ? Extract<Caller, { kind: "public" }> : Exclude<Caller, { kind: "public" }> }
   & (Declared<N>["page"] extends true ? { readonly asCaller: CallerClients<N> } : Record<never, never>)
   & (keyof Declared<N>["serviceProducts"] extends never ? Record<never, never> : { readonly asService: ServiceClients<N> })
   & { readonly secrets: Readonly<Record<Declared<N>["secrets"][number], string>> }
   & { readonly connections: {
-    readonly [C in Declared<N>["connections"][number] as C["name"]]: C["kind"] extends "postgres" ? string : TcpConnection
+    readonly [C in Declared<N>["connections"][number] as C["name"]]: C["kind"] extends "postgres" ? PostgresConnection : TcpConnection
   } }
+  & { readonly store: { readonly [C in Declared<N>["store"][number]]: StoreCollection } }
 
 type ServiceFunctionContexts = { [N in FunctionName]: FunctionContext<N> }
 declare module "@registrystack/client/functions" {
@@ -511,6 +519,7 @@ const sessionProblemType = "https://id.registrystack.org/problems/registry-platf
 // The connection's own headers, which never pass a hop.
 const hopByHop: readonly string[] = ["connection", "keep-alive", "proxy-authenticate", "proxy-authorization",
   "proxy-connection", "te", "trailer", "transfer-encoding", "upgrade"]
+const node = (globalThis as { process?: { getBuiltinModule?: (id: string) => unknown } }).process
 const utf8 = new TextDecoder("utf-8", { fatal: true })
 const isFact = (value: unknown): value is string => typeof value === "string" && value.length >= 1 && value.length <= 1024
   && !/[\u0000-\u001f\u007f-\u009f]/u.test(value)
@@ -535,13 +544,17 @@ function diagnosticScrubber(host: HostCall, patterns = true): (text: string) => 
     try { values.add(encodeURIComponent(value)) } catch { /* Keep the original value. */ }
   }
   for (const secret of Object.values(host.secrets)) add(secret)
-  for (const connection of Object.values(host.connections ?? {})) {
-    if (connection.kind !== "postgres") continue
-    add(connection.url)
-    if (!URL.canParse(connection.url)) continue
-    const { password } = new URL(connection.url)
-    add(password)
-    try { add(decodeURIComponent(password)) } catch { /* Keep the encoded value. */ }
+  for (const entry of Object.values(host.connections ?? {})) {
+    const connection: unknown = entry
+    if (!plainObject(connection) || connection.kind !== "postgres") continue
+    if (typeof connection.password !== "string" || connection.password === "") continue
+    add(connection.password)
+    try { add(encodeURIComponent(connection.password)) } catch { /* Keep the original value. */ }
+    try {
+      const url = new URL("postgresql://host")
+      url.password = connection.password
+      add(url.password)
+    } catch { /* Keep the original value. */ }
   }
   const literals = [...values].sort((a, b) => b.length - a.length)
     .map(value => value.replace(/[\\^$.*+?()[\]{}|]/gu, "\\$&"))
@@ -579,19 +592,75 @@ function exceptionMessage(host: HostCall, summary: string, error: unknown): stri
   return detail ? summary + ": " + detail : summary + "."
 }
 
+type NodeTls = {
+  checkServerIdentity(hostname: string, cert: unknown): Error | undefined
+}
+type NodeNet = {
+  isIP(input: string): number
+}
+const dnsServerNamePattern = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$/u
+
+function buildPostgresConnection(connection: unknown): PostgresConnection | undefined {
+  if (!plainObject(connection) || connection.kind !== "postgres"
+    || !exactly(connection, ["kind", "host", "port", "database", "user", "password", "tls"])
+    || typeof connection.host !== "string" || connection.host === ""
+    || typeof connection.port !== "number" || !Number.isInteger(connection.port) || connection.port <= 0 || connection.port > 65_535
+    || typeof connection.database !== "string" || connection.database === ""
+    || typeof connection.user !== "string" || connection.user === ""
+    || typeof connection.password !== "string" || connection.password === ""
+    || !plainObject(connection.tls)
+    || !Object.hasOwn(connection.tls, "serverName")
+    || !Object.keys(connection.tls).every(key => key === "serverName" || key === "ca")) {
+    return undefined
+  }
+  const serverName = connection.tls.serverName
+  const ca = Object.hasOwn(connection.tls, "ca") ? connection.tls.ca : undefined
+  if (typeof serverName !== "string" || (ca !== undefined && (typeof ca !== "string" || ca === ""))) {
+    return undefined
+  }
+  const tls = node?.getBuiltinModule?.("node:tls") as NodeTls | undefined
+  const net = node?.getBuiltinModule?.("node:net") as NodeNet | undefined
+  if (typeof tls?.checkServerIdentity !== "function" || typeof net?.isIP !== "function") {
+    throw new Error("PostgreSQL connections require Node TLS certificate verification.")
+  }
+  const ipVersion = net.isIP(serverName)
+  if (ipVersion === 0 && (serverName.length === 0 || serverName.length > 253 || !dnsServerNamePattern.test(serverName))) {
+    return undefined
+  }
+  const checkServerIdentity = Object.freeze((_host: string, certificate: unknown): Error | undefined =>
+    tls.checkServerIdentity(serverName, certificate))
+  const ssl: PostgresConnection["ssl"] = Object.freeze({
+    rejectUnauthorized: true as const,
+    ...(ca !== undefined ? { ca } : {}),
+    ...(ipVersion === 0 ? { servername: serverName } : {}),
+    checkServerIdentity,
+  })
+  return Object.freeze({
+    host: connection.host,
+    port: connection.port,
+    database: connection.database,
+    user: connection.user,
+    password: connection.password,
+    ssl,
+  })
+}
+
 function configuredConnections(declared: DeclaredFunction["connections"], host: HostCall,
   onRead: () => void): CallContext["connections"] {
   const available = host.connections ?? {}
-  const connections: Record<string, string | TcpConnection> = {}
+  const connections: Record<string, PostgresConnection | TcpConnection> = {}
   for (const { name, kind } of declared) {
-    const connection = Object.hasOwn(available, name) ? available[name] : undefined
-    let value: string | TcpConnection
-    if (kind === "postgres" && connection?.kind === "postgres" && typeof connection.url === "string" && connection.url !== "") {
-      value = connection.url
-    } else if (kind === "tcp" && connection?.kind === "tcp" && typeof connection.host === "string" && connection.host !== ""
-      && Number.isInteger(connection.port) && connection.port > 0 && connection.port <= 65_535) {
+    const connection: unknown = Object.hasOwn(available, name) ? available[name] : undefined
+    let value: PostgresConnection | TcpConnection | undefined
+    if (kind === "postgres") {
+      value = buildPostgresConnection(connection)
+    } else if (kind === "tcp" && plainObject(connection) && connection.kind === "tcp"
+      && typeof connection.host === "string" && connection.host !== ""
+      && typeof connection.port === "number" && Number.isInteger(connection.port)
+      && connection.port > 0 && connection.port <= 65_535) {
       value = Object.freeze({ host: connection.host, port: connection.port })
-    } else {
+    }
+    if (value === undefined) {
       throw new Error("The host must supply the " + kind + " connection " + name + ".")
     }
     Object.defineProperty(connections, name, { enumerable: true, get() { onRead(); return value } })
@@ -627,6 +696,17 @@ function readCaller(value: string | null): Caller | undefined {
     return Object.freeze({ kind: "public", via: "public" })
   }
   return undefined
+}
+
+// Session names a verified delivery's event and its receipt time, and keys the call on the event.
+function readWebhook(read: (header: string) => string | null): CallContext["webhook"] {
+  const eventId = read("registry-call-webhook-event")
+  const receivedAt = read("registry-call-webhook-received-at")
+  if (eventId === null || !/^[\x20-\x7e]{1,256}$/u.test(eventId) || read("registry-call-key") !== "webhook:" + eventId
+    || receivedAt === null || !/^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{3}Z$/u.test(receivedAt)) return undefined
+  const at = new Date(receivedAt)
+  if (Number.isNaN(at.getTime()) || at.toISOString() !== receivedAt) return undefined
+  return Object.freeze({ eventId, receivedAt: at, delivery: "inline" })
 }
 
 // The names a Connection header lists, which are the connection's own too.
@@ -750,7 +830,6 @@ type DispatchContext = {
   exit<T>(invoke: () => T): T
 }
 
-const node = (globalThis as { process?: { getBuiltinModule?: (id: string) => unknown } }).process
 const yieldToHost = (node?.getBuiltinModule?.("node:timers") as
   { setImmediate(callback: () => void): unknown } | undefined)?.setImmediate ?? ((callback: () => void) => setTimeout(callback, 0))
 const AsyncLocalStorage = (node?.getBuiltinModule?.("node:async_hooks") as
@@ -1013,8 +1092,10 @@ function notStarted(request: Request): Response {
   return publicCall ? protectPublicAnswer(answer) : answer
 }
 
+type AnswerEnd = "completed" | "timeout" | "idle" | "max" | "caller-gone" | "failed"
+
 async function releasePass(name: string, callId: string, pass: string, host: HostCall, status: number,
-    publicCall: boolean, productRefused = false): Promise<void> {
+    answerEnded: AnswerEnd, publicCall: boolean, productRefused = false): Promise<void> {
   const log = hostLog(host, name, callId, publicCall)
   try {
     const door = doorAt(host.productsUrl)
@@ -1023,6 +1104,7 @@ async function releasePass(name: string, callId: string, pass: string, host: Hos
       headers: {
         authorization: "Bearer " + pass, [functionDoorHeaders.bundleDigest]: host.bundleDigest,
         [functionDoorHeaders.status]: String(status),
+        "registry-function-answer-ended": answerEnded,
         ...(productRefused && { [functionDoorHeaders.productRefused]: "true" }),
       },
       signal: AbortSignal.timeout(2_000), redirect: "error",
@@ -1034,42 +1116,116 @@ async function releasePass(name: string, callId: string, pass: string, host: Hos
   }
 }
 
-// Forward the answer until the hard deadline and signal every way its body can end.
-function trackAnswerBody(body: ReadableStream<Uint8Array>, ended: Promise<unknown> | undefined, log: CallContext["log"],
-    host: HostCall, sent: () => void): ReadableStream<Uint8Array> {
+// Wait for actual bytes or EOF before committing a declared stream's status.
+async function firstAnswerChunk(body: ReadableStream<Uint8Array> | null, expiresAt: number, ended: Promise<"ended">,
+    signal: AbortSignal, log: CallContext["log"], host: HostCall): Promise<Uint8Array | undefined | "ended"> {
+  if (body === null) return performance.now() >= expiresAt ? "ended" : undefined
   const reader = body.getReader()
+  const cancel = (reason: unknown) => {
+    void reader.cancel(reason).catch(error => log.warn(exceptionMessage(host, "The answer's body did not stop", error)))
+  }
+  const abort = () => cancel(signal.reason)
+  const read = async () => {
+    let reads = 0
+    while (performance.now() < expiresAt) {
+      const next = await reader.read()
+      if (next.done) return
+      if (next.value.byteLength > 0) return next.value
+      if (++reads % 64 === 0) await new Promise<void>(resolve => { yieldToHost(resolve) })
+    }
+  }
+  signal.addEventListener("abort", abort, { once: true })
+  try {
+    if (signal.aborted) abort()
+    const first = await Promise.race([read(), ended])
+    if (first === "ended" || performance.now() >= expiresAt) {
+      cancel(new DOMException("The function did not answer in time.", "TimeoutError"))
+      return "ended"
+    }
+    return first
+  } finally {
+    signal.removeEventListener("abort", abort)
+    reader.releaseLock()
+  }
+}
+
+// Forward the answer until the hard deadline and signal every way its body can end.
+function trackAnswerBody(body: ReadableStream<Uint8Array>, host: HostCall, log: CallContext["log"], options: {
+  caller: AbortSignal
+  early: AbortController
+  sent: (cause: AnswerEnd) => void
+  ended: Promise<unknown> | undefined
+  expiresAt: number
+  first: Uint8Array | undefined
+}): ReadableStream<Uint8Array> {
+  const { caller, early, sent, ended, expiresAt, first } = options
+  const reader = body.getReader()
+  const stream = first === undefined ? undefined : host.limits.stream
+  const hardEnd = stream ? "max" : "timeout"
+  let controller: ReadableStreamDefaultController<Uint8Array>
+  let idleTimer: ReturnType<typeof setTimeout> | undefined
+  let idleAt = Infinity
   let open = true
-  const finish = () => {
+  const finish = (cause: AnswerEnd) => {
     open = false
-    sent()
+    clearTimeout(idleTimer)
+    caller.removeEventListener("abort", disconnect)
+    sent(cause)
+  }
+  const stop = (cause: "idle" | "max" | "timeout" | "caller-gone", reason: unknown) => {
+    if (!open) return
+    finish(cause)
+    controller.error(reason)
+    early.abort(reason)
+    void reader.cancel(reason).catch(error => log.warn(exceptionMessage(host, "The answer's body did not stop", error)))
+  }
+  const disconnect = () => stop("caller-gone", caller.reason)
+  const cut = (cause: "idle" | "max" | "timeout") => {
+    if (!open) return
+    const message = cause === "idle" ? "The function's answer was idle for too long."
+      : "The function's answer did not end by the call's deadline."
+    log.error(message)
+    stop(cause, new DOMException(message, "TimeoutError"))
+  }
+  const forward = (chunk: Uint8Array, now: number) => {
+    controller.enqueue(chunk)
+    // Only bytes handed to the host count as progress. A blocked reader can be idle too.
+    if (stream && chunk.byteLength > 0) {
+      clearTimeout(idleTimer)
+      const idle = stream.idleSeconds * 1_000
+      idleAt = now + idle
+      if (idleAt < expiresAt) idleTimer = setTimeout(() => cut("idle"), idle)
+    }
   }
   return new ReadableStream<Uint8Array>({
-    start(controller) {
+    start(output) {
+      controller = output
+      caller.addEventListener("abort", disconnect, { once: true })
+      if (first !== undefined) forward(first, performance.now())
       void reader.closed.catch(error => {
         if (!open) return
-        finish()
+        finish("failed")
         controller.error(error)
       })
-      void ended?.then(() => {
-        if (!open) return
-        finish()
-        log.error("The function's answer did not end by the call's deadline.")
-        controller.error(new DOMException("The answer did not end by the call's deadline.", "TimeoutError"))
-        reader.cancel().catch(error => log.warn(exceptionMessage(host, "The answer's body did not stop", error)))
-      })
+      void ended?.then(() => cut(hardEnd))
     },
-    async pull(controller) {
+    async pull() {
       const next = await reader.read()
       if (!open) return
-      if (next.done) {
-        finish()
+      // Ready reads can keep the timer callbacks from running.
+      const now = performance.now()
+      if (ended && now >= Math.min(idleAt, expiresAt)) {
+        cut(idleAt < expiresAt ? "idle" : hardEnd)
+      } else if (next.done) {
+        finish("completed")
         controller.close()
       } else {
-        controller.enqueue(next.value)
+        forward(next.value, now)
       }
     },
     cancel(reason) {
-      finish()
+      finish("caller-gone")
+      early.abort(reason)
       return reader.cancel(reason)
     },
   }, { highWaterMark: 0 })
@@ -1147,6 +1303,22 @@ async function serveCall(name: string, declared: DeclaredFunction, handler: Hand
     log.error(exceptionMessage(host, "The host's productsUrl is invalid", error))
     return unavailable()
   }
+  if (declared.store.length > 0 && host.store === undefined) {
+    log.error("The host provides no store, so a function that lists store collections did not run.")
+    if (callId !== undefined && pass !== null && passPattern.test(pass)) {
+      await releasePass(name, callId, pass, host, 500, request.signal.aborted ? "caller-gone" : "completed", publicCall)
+    }
+    return unavailable()
+  }
+  const webhookCall = caller?.kind === "service" && caller.via === "webhook"
+  const webhook = webhookCall ? readWebhook(read) : undefined
+  if (webhookCall && webhook === undefined) {
+    log.error("The call came without the platform's call headers, so the function did not run.")
+    if (callId !== undefined && pass !== null && passPattern.test(pass)) {
+      await releasePass(name, callId, pass, host, 500, request.signal.aborted ? "caller-gone" : "completed", publicCall)
+    }
+    return unavailable()
+  }
   // A person or visitor needs a pass. A service caller may have no products.
   if (callId === undefined || timeout === null || !timeLeftPattern.test(timeout) || caller === undefined
     || declared.public !== (caller.kind === "public")
@@ -1154,15 +1326,23 @@ async function serveCall(name: string, declared: DeclaredFunction, handler: Hand
     log.error("The call came without the platform's call headers, so the function did not run.")
     return unavailable()
   }
-  const expiresAt = arrivedAt + Number(timeout)
+  const firstByteExpiresAt = arrivedAt + Number(timeout)
+  let expiresAt = firstByteExpiresAt
   const remaining = () => Math.max(0, expiresAt - performance.now())
-  const deadline = new Date(Date.now() + remaining())
-  // The signal aborts a margin before the deadline, so the answer still reaches the caller in time.
-  const margin = Math.min(250, Math.floor(host.limits.timeoutSeconds * 100))
+  let deadline = new Date(Date.now() + remaining())
   const early = new AbortController()
-  const timers = [setTimeout(() => early.abort(new DOMException("The call's deadline is near.", "TimeoutError")),
-    Math.ceil(Math.max(0, remaining() - margin)))]
-  const ended = new Promise<"ended">(resolve => { timers.push(setTimeout(resolve, Math.ceil(remaining()), "ended")) })
+  let end!: () => void
+  const ended = new Promise<"ended">(resolve => { end = () => resolve("ended") })
+  const schedule = (seconds: number) => {
+    // The signal aborts a margin before the deadline, so the answer still reaches the caller in time.
+    const margin = Math.min(250, Math.floor(seconds * 100))
+    return [
+      setTimeout(() => early.abort(new DOMException("The call's deadline is near.", "TimeoutError")),
+        Math.ceil(Math.max(0, remaining() - margin))),
+      setTimeout(end, Math.ceil(remaining())),
+    ]
+  }
+  let timers = schedule(host.limits.timeoutSeconds)
   const signal = AbortSignal.any([request.signal, early.signal])
   const dispatch: Dispatch = { writes: 0, writeStarts: 0, pending: 0, unconfirmedWrites: 0, outboundMarked: false }
   const work: Promise<unknown>[] = []
@@ -1171,8 +1351,8 @@ async function serveCall(name: string, declared: DeclaredFunction, handler: Hand
   const outcomeUnknown = () => connectionReads > 0 || dispatch.writes > 0 || dispatch.pending > 0 ||
     dispatch.outboundMarked || work.length > 0
   const writeActivity = () => connectionReads + dispatch.writeStarts + work.length
-  const suppliedKey = publicCall ? null : read("idempotency-key")
-  const callKey = suppliedKey || (caller.kind !== "service" ? callId : undefined)
+  const suppliedKey = publicCall || webhookCall ? null : read("idempotency-key")
+  const callKey = webhook ? "webhook:" + webhook.eventId : suppliedKey || (caller.kind !== "service" ? callId : undefined)
   const callerKey = functionCallerKey(caller)
   const idempotencyKey: CallContext["idempotencyKey"] = (label, ...parts) => {
     if (callKey === undefined) throw new TypeError("Deriving an idempotency key for this call requires an Idempotency-Key header.")
@@ -1191,6 +1371,7 @@ async function serveCall(name: string, declared: DeclaredFunction, handler: Hand
     return supplied ?? idempotencyKey("auto", operationId, index)
   }
   let failedSwap: FailedSwap | undefined
+  let loggedPassEnd = false
   let productRefused = false
   const failedProducts = new WeakMap<RegistryError, string>()
   const callerDoorAnswers = new WeakSet<Response>()
@@ -1199,12 +1380,13 @@ async function serveCall(name: string, declared: DeclaredFunction, handler: Hand
   let mutationOutcomeUnknown = false
   const unresolvedEffect = () => pendingMutations > 0 || mutationOutcomeUnknown || dispatch.unconfirmedWrites > 0 ||
     dispatch.outboundMarked || dispatch.pending > 0 || pendingWork > 0
-  const observeMutation = (requestSignal: AbortSignal) => {
+  // A store write has no request signal: the platform never refuses it at the door.
+  const observeMutation = (requestSignal?: AbortSignal) => {
     pendingMutations++
     countWrite(dispatch)
     return (outcome: "unknown" | "written" | "not-written") => {
       pendingMutations--
-      if (outcome === "not-written" || refusedMutations.has(requestSignal)) dispatch.writes--
+      if (outcome === "not-written" || requestSignal !== undefined && refusedMutations.has(requestSignal)) dispatch.writes--
       else mutationOutcomeUnknown ||= outcome === "unknown"
     }
   }
@@ -1216,7 +1398,16 @@ async function serveCall(name: string, declared: DeclaredFunction, handler: Hand
     return problem(serviceRetry ? 503 : status, suffix, scrub(title), scrub(detail), visitorId, outcomeUnknown(),
       retry === undefined ? {} : { "retry-after": retry }, scrubProblemFields(extra, scrub))
   }
-  const timeoutAnswer = () => failureAnswer(504, "timeout", "Function timed out", "The function did not answer in time.")
+  let answerEnded: AnswerEnd | undefined
+  const timeoutAnswer = () => {
+    answerEnded = request.signal.aborted ? "caller-gone" : "timeout"
+    return failureAnswer(504, "timeout", "Function timed out", "The function did not answer in time.")
+  }
+  const unknownErrorAnswer = (headers?: Headers) => {
+    log.warn("The function's error answer could not be sent with a known outcome. The answer status was changed to 503.")
+    return problem(503, "busy", "Function busy", "The function may have made a change.", visitorId, true,
+      { "retry-after": headers?.get("retry-after") ?? "1" })
+  }
   const swapAnswer = ({ kind, retryAfter }: FailedSwap) => {
     const { status, suffix, title, detail } = doorProblems[kind]
     if (kind === "declaration-mismatch" && !outcomeUnknown()) return notStarted(request)
@@ -1268,6 +1459,13 @@ async function serveCall(name: string, declared: DeclaredFunction, handler: Hand
           && plainObject(refusal) && refusal.type === sessionProblemType + kind && refusal.status === response.status) {
           if (write && init?.signal) refusedMutations.add(init.signal)
           if (kind === "refused") log.error("The platform refused a call to " + product + ".")
+          if (kind === "call-ended") markFunctionCallEnded(response)
+          if (kind === "call-ended" && !loggedPassEnd && host.limits.stream?.productCalls === false
+            && performance.now() >= firstByteExpiresAt) {
+            loggedPassEnd = true
+            log.error("The call pass ended after limits.timeoutSeconds (" + host.limits.timeoutSeconds +
+              " s), so this product call was refused. Declare limits.stream.productCalls: true to call a product for the whole stream.")
+          }
           failedSwap ??= { kind, retryAfter: response.headers.get("retry-after") ?? "1" }
         }
       }
@@ -1311,12 +1509,16 @@ async function serveCall(name: string, declared: DeclaredFunction, handler: Hand
     ...(declared.page ? { asCaller } : {}),
     ...(Object.keys(asService).length ? { asService } : {}),
     ...(run ? { run } : {}),
+    ...(webhook ? { webhook } : {}),
     caller,
     secrets: Object.freeze(Object.fromEntries(declared.secrets.flatMap(secret =>
       Object.hasOwn(host.secrets, secret) ? [[secret, host.secrets[secret]]] : []))),
     connections: configuredConnections(declared.connections, host, () => { connectionReads++ }),
+    // Reaching the store does not mark the call. Each write reports its own outcome.
+    store: Object.freeze(Object.fromEntries(declared.store.map(collection =>
+      [collection, storeCollection(host.store!, collection, () => observeMutation())]))),
     signal,
-    deadline,
+    get deadline() { return deadline },
     timeLeft: () => Math.floor(remaining()),
     idempotencyKey,
     afterResponse: (pending: Promise<unknown>) => {
@@ -1334,6 +1536,7 @@ async function serveCall(name: string, declared: DeclaredFunction, handler: Hand
   // and none of a host's own request object.
   let answer: Response
   let answerDeadline: Promise<unknown> | undefined
+  let firstChunk: Uint8Array | undefined
   let started = false
   try {
     const invoke = async () => {
@@ -1370,11 +1573,11 @@ async function serveCall(name: string, declared: DeclaredFunction, handler: Hand
     } else {
       const { response: result, activityAtResponse, outcomeAtResponse } = handled
       if (!(result instanceof Response)) throw new TypeError("The handler did not return a Response.")
-      const length = result.headers.get("content-length")
-      const oversized = length !== null && /^[0-9]+$/u.test(length) && Number(length) > host.limits.bodyBytes
-      const rateLimited = result.status === 429
-      if (rateLimited || result.status >= 400 && result.body !== null) {
+      if (result.status >= 400) {
         // An error stream can start more work before its body ends.
+        const length = result.headers.get("content-length")
+        const oversized = length !== null && /^[0-9]+$/u.test(length) && Number(length) > host.limits.bodyBytes
+        const rateLimited = result.status === 429
         const stream = result.body
         let body: Blob | null | undefined
         if (oversized || rateLimited && outcomeAtResponse) {
@@ -1382,29 +1585,44 @@ async function serveCall(name: string, declared: DeclaredFunction, handler: Hand
         } else if (stream === null) {
           body = null
         } else {
-          const buffered = await runHandler(dispatch, () => readBody(stream, host.limits.bodyBytes, expiresAt, ended, signal))
+          // The handler gets advance notice, but its error body has the full first-byte budget.
+          const buffered = await runHandler(dispatch, () => readBody(stream, host.limits.bodyBytes, expiresAt, ended, request.signal))
             .catch(() => undefined)
-          if (buffered instanceof Blob && !signal.aborted && remaining() > 0) body = buffered
+          if (buffered === "ended" || remaining() === 0) answerEnded = request.signal.aborted ? "caller-gone" : "timeout"
+          else if (buffered instanceof Blob && !request.signal.aborted) body = buffered
         }
         const unknown = outcomeAtResponse || outcomeUnknown()
         if (body === undefined || writeActivity() !== activityAtResponse || rateLimited && unknown) {
-          log.warn("The function's error answer could not be sent with a known outcome. The answer status was changed to 503.")
-          answer = problem(503, "busy", "Function busy", "The function may have made a change.", visitorId, true,
-            { "retry-after": result.headers.get("retry-after") ?? "1" })
+          answer = unknownErrorAnswer(result.headers)
         } else {
           answerDeadline = ended
           answer = new Response(body,
             { status: result.status, statusText: result.statusText,
               headers: answerHeaders(result.headers, visitorId, unknown) })
         }
-      } else if (oversized) {
-        void result.body?.cancel().catch(() => undefined)
-        answer = failureAnswer(500, "answer-too-large", "Function answer too large", "The declared answer length exceeds the function limit.")
       } else {
-        answerDeadline = ended
         answer = new Response(result.body,
-          { status: result.status, statusText: result.statusText,
-            headers: answerHeaders(result.headers, visitorId, result.status >= 400 && (outcomeAtResponse || outcomeUnknown())) })
+          { status: result.status, statusText: result.statusText, headers: answerHeaders(result.headers, visitorId) })
+        const { stream, timeoutSeconds } = host.limits
+        if (stream !== undefined) {
+          const first = await runHandler(dispatch, () => firstAnswerChunk(answer.body, expiresAt, ended, request.signal, log, host))
+          if (first === "ended") {
+            log.error("The function did not answer by the call's deadline.")
+            answer = timeoutAnswer()
+          } else if (request.signal.aborted) {
+            // No host read will follow a disconnect while waiting for the first chunk.
+            answer = new Response(null, answer)
+          } else {
+            firstChunk = first
+            if (!answer.headers.has("x-accel-buffering")) answer.headers.set("x-accel-buffering", "no")
+            // Both deadlines run from admission. Keep the time already spent reaching the host and uploading.
+            for (const timer of timers) clearTimeout(timer)
+            expiresAt += (stream.maximumSeconds - timeoutSeconds) * 1_000
+            deadline = new Date(Date.now() + remaining())
+            timers = schedule(stream.maximumSeconds)
+          }
+        }
+        if (answer.status < 400) answerDeadline = ended
       }
     }
   } catch (error) {
@@ -1439,11 +1657,15 @@ async function serveCall(name: string, declared: DeclaredFunction, handler: Hand
           : declaredOutcome === true || outcomeUnknown()
         const status = requestedStatus === 429 && unknown ? 503 : requestedStatus
         // Append the binding's fields without running the author's JSON hooks again.
-        const finalBody = body.slice(0, -1) + ',"status":' + status + ',"outcomeUnknown":' + unknown + "}"
-        const headers = answerHeaders(new Headers({ "content-type": "application/problem+json" }), visitorId, unknown)
-        if (status >= 400 && declaredOutcome === false && !unknown) headers.set(functionOutcomeHeader, "not-written")
-        answer = new Response(finalBody, { status, headers })
-        if (status !== requestedStatus) log.warn("The function returned 429 with an unknown outcome. The answer status was changed to 503.")
+        const finalBody = new Blob([body.slice(0, -1) + ',"status":' + status + ',"outcomeUnknown":' + unknown + "}"])
+        if (finalBody.size > host.limits.bodyBytes) {
+          answer = unknownErrorAnswer()
+        } else {
+          const headers = answerHeaders(new Headers({ "content-type": "application/problem+json" }), visitorId, unknown)
+          if (status >= 400 && declaredOutcome === false && !unknown) headers.set(functionOutcomeHeader, "not-written")
+          answer = new Response(finalBody, { status, headers })
+          if (status !== requestedStatus) log.warn("The function returned 429 with an unknown outcome. The answer status was changed to 503.")
+        }
       } catch {
         log.error("The function problem could not be encoded as JSON.")
         answer = failureAnswer(500, "failed", "Function failed", "The function failed.")
@@ -1467,10 +1689,18 @@ async function serveCall(name: string, declared: DeclaredFunction, handler: Hand
     outboundTracking?.active.delete(dispatch)
   }
   // The call ends after the answer body and afterResponse work settle, or at the deadline.
-  let sent!: () => void
-  const answerSent = new Promise<void>(resolve => { sent = resolve })
-  const body = answer.body === null ? null : trackAnswerBody(answer.body, answerDeadline, log, host, sent)
-  if (body === null) sent()
+  if (request.signal.aborted) answerEnded ??= "caller-gone"
+  let sent!: (cause: AnswerEnd) => void
+  const answerSent = new Promise<void>(resolve => {
+    sent = cause => {
+      answerEnded ??= cause
+      resolve()
+    }
+  })
+  const body = answer.body === null ? null : trackAnswerBody(answer.body, host, log, {
+    caller: request.signal, early, sent, ended: answerDeadline, expiresAt, first: firstChunk,
+  })
+  if (body === null) sent("completed")
   const final = new Response(body, { status: answer.status, statusText: answer.statusText, headers: answer.headers })
   const settled = (async () => {
     await answerSent
@@ -1483,11 +1713,11 @@ async function serveCall(name: string, declared: DeclaredFunction, handler: Hand
   })()
   void Promise.race([settled, ended]).then(async () => {
     const status = publicCall && host.publicResponseStatus !== undefined
-      ? await Promise.race([host.publicResponseStatus, ended.then(() => 504)]).catch(() => 500)
+      ? await Promise.race([host.publicResponseStatus, ended.then(() => final.status)]).catch(() => 500)
       : final.status
     for (const timer of timers) clearTimeout(timer)
     early.abort(new DOMException("The call has ended.", "AbortError"))
-    if (pass !== null) await releasePass(name, callId, pass, host, status, publicCall, productRefused)
+    if (pass !== null) await releasePass(name, callId, pass, host, status, answerEnded ?? "timeout", publicCall, productRefused)
   })
   return publicCall ? protectPublicAnswer(final) : final
 }
@@ -1513,7 +1743,7 @@ export function defineFunction<N extends FunctionName>(
       const callId = request.headers.get(functionCallHeaders.id)
       const pass = request.headers.get(functionCallHeaders.pass)
       if (callId !== null && callIdPattern.test(callId) && pass !== null && passPattern.test(pass)) {
-        await releasePass(name, callId, pass, host, status, declared.public)
+        await releasePass(name, callId, pass, host, status, request.signal.aborted ? "caller-gone" : "completed", declared.public)
       }
     },
   })
@@ -1529,7 +1759,7 @@ export function generatePreviewFunctionBinding(settings: PreviewBindingSettings)
   }
   const functions = Object.entries(settings.functions ?? {})
   const fixedReferences = new Map<string, string>()
-  const table = functions.map(([name, { page, public: publicCall = false, products: declared, serviceProducts = {}, secrets = [], connections = [] }]) => {
+  const table = functions.map(([name, { page, public: publicCall = false, products: declared, serviceProducts = {}, secrets = [], connections = [], store = [] }]) => {
     if (!functionIdPattern.test(name)) throw new Error('Invalid preview function ID.')
     const connectionNames = new Set<string>()
     const declaredConnections = connections.map(({ name: connection, kind }) => {
@@ -1543,6 +1773,14 @@ export function generatePreviewFunctionBinding(settings: PreviewBindingSettings)
       connectionNames.add(connection)
       return { name: connection, kind }
     })
+    // Collection names follow the rule the binding's storeCollection applies.
+    const declaredStore = [...store]
+    for (const [index, collection] of declaredStore.entries()) {
+      if (typeof collection !== 'string' || !collectionName.test(collection)) {
+        throw new Error('Function ' + name + ' has an invalid store collection name.')
+      }
+      if (declaredStore.indexOf(collection) !== index) throw new Error('Function ' + name + ' lists store collection ' + collection + ' twice.')
+    }
     const entries = Object.entries(declared)
     if (!page && entries.length > 0) {
       throw new Error('Function ' + name + ' has no person caller, so it declares no products to act on as its caller.')
@@ -1585,12 +1823,12 @@ export function generatePreviewFunctionBinding(settings: PreviewBindingSettings)
     }
     return '  ' + JSON.stringify(name) + ': ' + JSON.stringify({
       page, public: publicCall, products: clientsFor(entries), serviceProducts: clientsFor(Object.entries(serviceProducts)), secrets,
-      connections: declaredConnections,
+      connections: declaredConnections, store: declaredStore,
     }) + ','
   })
   return [
-    'import { RegistryError, functionCallHeaders, functionDoorHeaders, functionOutcomeHeader, hasUnknownFunctionOutcome } from ' + JSON.stringify(packageName + '/core'),
-    'import { deriveFunctionKey, functionCallerKey, FunctionProblem, registerFunctionBinding, type FunctionModule, type HostCall, type HostConnection, type TcpConnection } from ' + JSON.stringify(packageName + '/functions'),
+    'import { RegistryError, functionCallHeaders, functionDoorHeaders, functionOutcomeHeader, hasUnknownFunctionOutcome, markFunctionCallEnded } from ' + JSON.stringify(packageName + '/core'),
+    'import { deriveFunctionKey, functionCallerKey, FunctionProblem, registerFunctionBinding, storeCollection, type FunctionModule, type HostCall, type HostConnection, type PostgresConnection, type StoreCollection, type TcpConnection } from ' + JSON.stringify(packageName + '/functions'),
     'export { FunctionProblem }',
     'export type { FunctionModule, HostCall, HostConnection }',
     '',
@@ -1600,7 +1838,7 @@ export function generatePreviewFunctionBinding(settings: PreviewBindingSettings)
     '} as const',
     'type Product = { readonly kind: string; readonly member: string; readonly client: keyof RegistryServerClient }',
     'type DeclaredFunction = { readonly page: boolean; readonly public: boolean; readonly products: Readonly<Record<string, Product>>; readonly serviceProducts: Readonly<Record<string, Product>>; readonly secrets: readonly string[];',
-    '  readonly connections: readonly { readonly name: string; readonly kind: HostConnection["kind"] }[] }',
+    '  readonly connections: readonly { readonly name: string; readonly kind: HostConnection["kind"] }[]; readonly store: readonly string[] }',
     'export type FunctionName = keyof typeof declaredFunctions',
     'type Declared<N extends FunctionName> = (typeof declaredFunctions)[N]',
     'type ClientOf<P> = P extends Product ? RegistryServerClient[P["client"]] : never',

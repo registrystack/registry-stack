@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { fork } from 'node:child_process'
 import { once } from 'node:events'
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { access, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { request } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -97,3 +97,39 @@ for (const fault of ['throw', 'reject']) {
     assert.ok(errors.every(line => !line.includes('private fault text')))
   })
 }
+
+test('a declared store with no mapping stops the host before it listens and exits nonzero', { timeout: 10_000 }, async t => {
+  const root = await mkdtemp(join(tmpdir(), 'life-store-'))
+  const mounts = await mkdtemp(join(tmpdir(), 'life-store-mounts-'))
+  const socketPath = root + '.sock'
+  t.after(() => Promise.all([rm(root, { recursive: true }), rm(mounts, { recursive: true }), rm(socketPath, { force: true })]))
+  await mkdir(join(root, 'functions'))
+  await mkdir(join(root, 'web'))
+  await writeFile(join(root, 'web/index.html'), 'page')
+  await writeFile(join(root, 'manifest.json'), JSON.stringify({
+    declarationDigest: 'a'.repeat(64), serviceId: 'lifecycle-proof', preview: { page: '/' }, staticOutput: 'web',
+    store: { collections: ['leases'] },
+    functions: [{
+      id: 'check', entry, secrets: [], store: ['leases'], timeoutSeconds: 5, bodyBytes: 1024,
+      concurrency: { perCaller: 2, total: 2 },
+    }],
+  }))
+  await writeFile(join(root, entry), "export default { name: 'check', handle: () => new Response(null), notStarted: () => new Response(null) }")
+  const child = fork(executable, [], {
+    silent: true, execArgv: [],
+    env: {
+      TMPDIR: tmpdir(), REGISTRY_FUNCTIONS_BUNDLE: root, REGISTRY_FUNCTIONS_BUNDLE_SHA256: await bundleDigest(root),
+      REGISTRY_FUNCTIONS_PUBLIC_ORIGIN: 'https://apply.example.test',
+      REGISTRY_FUNCTIONS_PRODUCTS_URL: '127.0.0.1:8130', REGISTRY_FUNCTIONS_LISTEN: 'unix:' + socketPath,
+      REGISTRY_FUNCTIONS_CONNECTIONS_DIR: mounts, REGISTRY_FUNCTIONS_SECRETS_DIR: mounts,
+    },
+  })
+  t.after(() => { if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL') })
+  // The close event follows the end of the child's output.
+  const closed = once(child, 'close')
+  const errors = []
+  createInterface({ input: child.stderr }).on('line', line => errors.push(line))
+  assert.deepEqual(await closed, [1, null])
+  assert.deepEqual(errors, ['The service store is missing a valid mapping file.'])
+  await assert.rejects(access(socketPath), { code: 'ENOENT' })
+})

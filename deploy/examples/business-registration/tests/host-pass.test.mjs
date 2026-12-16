@@ -9,9 +9,11 @@ import { request as httpRequest } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
+import { gzipSync } from 'node:zlib'
 import problemMarkers from '../../../../crates/registry-session/tests/fixtures/function-problem-markers.json' with { type: 'json' }
 import { bundleDigest, startHost } from '../host.mjs'
 import { sessionFunctionOutcome } from '../../../../clients/typescript/preview/tests/route-parity-fixtures.mjs'
+import { assertRawBytesEqual, deterministicBytes, rawHttpRequest } from './raw-http.mjs'
 
 const publicOrigin = 'https://apply.example.test'
 // The gateway's internal door for functions, as an address: <host>:<port> or unix:<path>.
@@ -39,7 +41,21 @@ const limit = 4 * 1024 * 1024
 const functionModule = name => `
   import { gzipSync } from 'node:zlib'
   const route = '/api/functions/${name}'
-  const gzip = bytes => new Response(gzipSync(bytes), { headers: { 'content-encoding': 'gzip', 'content-type': 'application/octet-stream' } })
+  const sizedAnswer = (body, init) => {
+    const response = new Response(body, init)
+    response.headers.set('content-length', String(Buffer.byteLength(body)))
+    return response
+  }
+  const gzip = bytes => sizedAnswer(gzipSync(bytes), { headers: { 'content-encoding': 'gzip', 'content-type': 'application/octet-stream' } })
+  const deterministicBytes = (size, seed) => {
+    const bytes = Buffer.allocUnsafe(size)
+    let state = seed >>> 0
+    for (let index = 0; index < size; index++) {
+      state = (Math.imul(state, 1664525) + 1013904223) >>> 0
+      bytes[index] = state >>> 24
+    }
+    return bytes
+  }
   const answers = {
     echo: () => Response.json({ served: true }, { status: 201 }),
     ...Object.fromEntries(Object.entries(${JSON.stringify(sessionFunctionOutcome.answers)}).map(([name, { status, value }]) =>
@@ -63,9 +79,62 @@ const functionModule = name => `
     ] }),
     redirect: () => new Response(null, { status: 303, headers: { location: route + '/done' } }),
     exact: () => new Response(new Uint8Array(${limit})),
-    past: () => new Response(new Uint8Array(${limit} + 1)),
+    past: () => sizedAnswer(deterministicBytes(${limit} + 1, 0x3030_0020), { headers: { 'registry-call-id': '${callId}' } }),
     'gzip-exact': () => gzip(new Uint8Array(${limit})),
     'gzip-past': () => gzip(new Uint8Array(${limit} + 1)),
+    'gzip-wire-exact': () => sizedAnswer(deterministicBytes(${limit}, 0x3030_0021), {
+      headers: { 'content-encoding': 'gzip', 'content-type': 'application/octet-stream' },
+    }),
+    'gzip-wire-past': () => gzip(deterministicBytes(${limit} - 64, 0x3030_0022)),
+    'unknown-coding': () => sizedAnswer('opaque encoded bytes', {
+      headers: { 'content-encoding': 'x-custom-coding', 'content-type': 'text/plain' },
+    }),
+    'corrupt-gzip': () => sizedAnswer('not a gzip stream', {
+      headers: { 'content-encoding': 'gzip', 'content-type': 'text/plain' },
+    }),
+    'encoded-problem-500': () => sizedAnswer(gzipSync(Buffer.from(JSON.stringify({
+      code: 'function.failed', detail: 'encoded problem payload',
+    }))), {
+      status: 500,
+      headers: {
+        'content-encoding': 'gzip',
+        'content-type': 'application/problem+json',
+        'registry-call-id': '${callId}',
+        'registry-function-outcome': 'unknown',
+      },
+    }),
+    'hop-by-hop-gzip': () => sizedAnswer(gzipSync(Buffer.from('hop-by-hop body')), {
+      headers: [
+        ['content-type', 'text/plain'],
+        ['content-encoding', 'gzip'],
+        ['connection', 'keep-alive, x-function-note'],
+        ['keep-alive', 'timeout=5'],
+        ['proxy-connection', 'keep-alive'],
+        ['te', 'trailers'],
+        ['trailer', 'x-checksum'],
+        ['transfer-encoding', 'chunked'],
+        ['upgrade', 'h2c'],
+        ['x-function-note', 'kept'],
+        ['registry-call-id', '${callId}'],
+      ],
+    }),
+    'public-gzip': () => sizedAnswer(gzipSync(Buffer.from('public gzip body')), {
+      headers: [
+        ['content-type', 'text/plain'],
+        ['content-encoding', 'gzip'],
+        ['cache-control', 'public, max-age=60'],
+        ['set-cookie', 'forged=test'],
+        ['registry-call-id', '${callId}'],
+        ['registry-function-outcome', 'unknown'],
+        ['keep-alive', 'timeout=5'],
+        ['proxy-connection', 'keep-alive'],
+        ['te', 'trailers'],
+        ['trailer', 'x-checksum'],
+        ['transfer-encoding', 'chunked'],
+        ['upgrade', 'h2c'],
+        ['x-function-note', 'kept'],
+      ],
+    }),
     hold: () => new Promise(resolve => { globalThis.referenceRelease = () => resolve(Response.json({ held: true }, { status: 201 })) }),
     throw: () => { throw new Error('synthetic failure with rsp1_abcdefgh_leaked') },
     'not-a-response': () => ({ status: 200 }),
@@ -132,6 +201,11 @@ async function start(t, root, options = {}) {
 
 const call = (host, path, { method = 'POST', headers = {}, body } = {}) =>
   fetch(host.functionsOrigin + path, { method, headers: { ...platform, ...headers }, body, redirect: 'manual' })
+
+// One call over plain node:http so neither request Accept-Encoding nor response Content-Encoding
+// is altered or decoded by fetch.
+const rawCall = (host, path, { method = 'POST', headers = {}, body } = {}) =>
+  rawHttpRequest(host.functionsOrigin + path, { method, headers: { ...platform, ...headers }, body })
 
 test('a function gets the request as the gateway sent it, with any method, its public path and query', async t => {
   const root = await fixture(t)
@@ -211,9 +285,14 @@ test('public responses are no-store and the host emits no request logs', async t
   const failed = await call(host, route, { headers: { ...headers, 'x-test-answer': 'throw' } })
   assert.equal(failed.headers.get('cache-control'), 'no-store')
   assert.equal((await failed.json()).traceId, undefined)
-  const tooLarge = await call(host, route, { headers: { ...headers, 'x-test-answer': 'past' } })
-  assert.equal(tooLarge.status, 500)
-  assert.equal(await globalThis.referenceHandled[2].host.publicResponseStatus, 500)
+  const past = await rawCall(host, route, { headers: { ...headers, 'x-test-answer': 'past' } })
+  assert.equal(past.status, 200)
+  assert.equal(past.headers['content-length'], String(limit + 1))
+  assert.equal(past.headers['cache-control'], 'no-store')
+  assert.equal(past.headers['registry-call-id'], undefined)
+  assert.equal(past.headers[problemMarkers.header], undefined)
+  assertRawBytesEqual(past.body, deterministicBytes(limit + 1, 0x3030_0020), 'public past')
+  assert.equal(await globalThis.referenceHandled[2].host.publicResponseStatus, 200)
   const log = await call(host, route, { headers: { ...headers, 'x-test-answer': 'log' } })
   assert.equal(log.status, 204)
   const received = new Map(globalThis.referenceHandled[0].headers)
@@ -235,30 +314,139 @@ test('the reference host relays the function outcome header only on answers', as
   assert.deepEqual(globalThis.referenceHandled.map(call => new Map(call.headers).get(header)), [undefined, undefined, undefined])
 })
 
-test('an answer past 4 MiB is 500 function.answer-too-large, with the call id', async t => {
+test('answer_above_4_mib_arrives_whole', async t => {
   const host = await start(t, await fixture(t))
-  const exact = await call(host, '/api/functions/register-business', { headers: { 'x-test-answer': 'exact' } })
+  const exact = await rawCall(host, '/api/functions/register-business', { headers: { 'x-test-answer': 'exact' } })
   assert.equal(exact.status, 200)
-  assert.equal((await exact.arrayBuffer()).byteLength, limit)
-  const past = await call(host, '/api/functions/register-business', { headers: { 'x-test-answer': 'past' } })
-  assert.equal(past.status, 500)
-  assert.equal(past.headers.get('content-type'), 'application/problem+json')
-  assert.equal(past.headers.get('registry-call-id'), callId)
-  const problem = await past.json()
-  assert.deepEqual([problem.status, problem.code, problem.traceId], [500, 'function.answer-too-large', callId])
-  assert.equal(problem.type, 'https://id.registrystack.org/problems/registry-platform/function/answer-too-large')
+  assertRawBytesEqual(exact.body, Buffer.alloc(limit), 'exact')
+  const past = await rawCall(host, '/api/functions/register-business', { headers: { 'x-test-answer': 'past' } })
+  assert.equal(past.status, 200)
+  assert.equal(past.headers['content-length'], String(limit + 1))
+  assert.equal(past.headers['registry-call-id'], callId)
+  assert.equal(past.headers[problemMarkers.header], undefined)
+  assertRawBytesEqual(past.body, deterministicBytes(limit + 1, 0x3030_0020), 'past')
 })
 
-test('an answer is decoded from its content coding, and the 4 MiB limit counts the decoded bytes', async t => {
+test('an encoded answer passes through with Content-Encoding intact', async t => {
   const host = await start(t, await fixture(t))
-  const exact = await call(host, '/api/functions/register-business', { headers: { 'x-test-answer': 'gzip-exact' } })
+  const route = '/api/functions/register-business'
+
+  const exactExpected = gzipSync(new Uint8Array(limit))
+  const exact = await rawCall(host, route, { headers: { 'x-test-answer': 'gzip-exact' } })
   assert.equal(exact.status, 200)
-  assert.equal(exact.headers.get('content-encoding'), null)
-  assert.equal(exact.headers.get('content-type'), 'application/octet-stream')
-  assert.equal((await exact.arrayBuffer()).byteLength, limit)
-  const past = await call(host, '/api/functions/register-business', { headers: { 'x-test-answer': 'gzip-past' } })
-  assert.equal(past.status, 500)
-  assert.equal((await past.json()).code, 'function.answer-too-large')
+  assert.equal(exact.headers['content-encoding'], 'gzip')
+  assert.equal(exact.headers['content-type'], 'application/octet-stream')
+  assert.equal(exact.headers['content-length'], String(exactExpected.length))
+  assertRawBytesEqual(exact.body, exactExpected, 'gzip-exact')
+
+  // Decoded size exceeds 4 MiB, but received wire bytes are well below 4 MiB so the answer passes.
+  const pastDecodedExpected = gzipSync(new Uint8Array(limit + 1))
+  assert.ok(pastDecodedExpected.length < limit)
+  const pastDecoded = await rawCall(host, route, { headers: { 'x-test-answer': 'gzip-past' } })
+  assert.equal(pastDecoded.status, 200)
+  assert.equal(pastDecoded.headers['content-encoding'], 'gzip')
+  assert.equal(pastDecoded.headers['content-type'], 'application/octet-stream')
+  assert.equal(pastDecoded.headers['content-length'], String(pastDecodedExpected.length))
+  assertRawBytesEqual(pastDecoded.body, pastDecodedExpected, 'gzip-past')
+
+  // Exactly 4 MiB on the wire, labelled as gzip even though the bytes are opaque.
+  const wireExactExpected = deterministicBytes(limit, 0x3030_0021)
+  const wireExact = await rawCall(host, route, { headers: { 'x-test-answer': 'gzip-wire-exact' } })
+  assert.equal(wireExact.status, 200)
+  assert.equal(wireExact.headers['content-encoding'], 'gzip')
+  assert.equal(wireExact.headers['content-length'], String(limit))
+  assertRawBytesEqual(wireExact.body, wireExactExpected, 'gzip-wire-exact')
+
+  // Unknown and corrupt codings pass through with their Content-Encoding and original bytes.
+  for (const [answerName, coding, expected] of [
+    ['unknown-coding', 'x-custom-coding', Buffer.from('opaque encoded bytes')],
+    ['corrupt-gzip', 'gzip', Buffer.from('not a gzip stream')],
+  ]) {
+    const answer = await rawCall(host, route, { headers: { 'x-test-answer': answerName } })
+    assert.equal(answer.status, 200, answerName)
+    assert.equal(answer.headers['content-encoding'], coding, answerName)
+    assert.equal(answer.headers['content-length'], String(expected.length), answerName)
+    assertRawBytesEqual(answer.body, expected, answerName)
+  }
+
+  // Encoded 500 application/problem+json passes through with Content-Encoding and outcome header.
+  const encodedProblemExpected = gzipSync(Buffer.from(JSON.stringify({
+    code: 'function.failed', detail: 'encoded problem payload',
+  })))
+  const encodedProblem = await rawCall(host, route, { headers: { 'x-test-answer': 'encoded-problem-500' } })
+  assert.equal(encodedProblem.status, 500)
+  assert.equal(encodedProblem.headers['content-type'], 'application/problem+json')
+  assert.equal(encodedProblem.headers['content-encoding'], 'gzip')
+  assert.equal(encodedProblem.headers['registry-call-id'], callId)
+  assert.equal(encodedProblem.headers[problemMarkers.header], 'unknown')
+  assert.equal(encodedProblem.headers['content-length'], String(encodedProblemExpected.length))
+  assertRawBytesEqual(encodedProblem.body, encodedProblemExpected, 'encoded-problem-500')
+})
+
+test('gzip_answer_above_4_mib_arrives_byte_identical', async t => {
+  const host = await start(t, await fixture(t))
+  const expected = gzipSync(deterministicBytes(limit - 64, 0x3030_0022))
+  assert.ok(expected.length > limit)
+  const answer = await rawCall(host, '/api/functions/register-business', { headers: { 'x-test-answer': 'gzip-wire-past' } })
+  assert.equal(answer.status, 200)
+  assert.equal(answer.headers['content-encoding'], 'gzip')
+  assert.equal(answer.headers['content-type'], 'application/octet-stream')
+  assert.equal(answer.headers['content-length'], String(expected.length))
+  assert.equal(answer.headers[problemMarkers.header], undefined)
+  assertRawBytesEqual(answer.body, expected, 'gzip-wire-past')
+})
+
+test('the call pass forwards Accept-Encoding unchanged, drops ruled hop-by-hop headers, and keeps public isolation on encoded answers', async t => {
+  const host = await start(t, await fixture(t), { report: undefined })
+  const route = '/api/functions/register-business'
+
+  // Forward Accept-Encoding unchanged when present, and leave it absent when omitted.
+  for (const acceptEncoding of ['br, gzip;q=0.8', 'identity', 'x-custom']) {
+    globalThis.referenceHandled = []
+    const answer = await rawCall(host, route, { headers: { 'accept-encoding': acceptEncoding }, body: '{}' })
+    assert.equal(answer.status, 201, acceptEncoding)
+    assert.equal(new Map(globalThis.referenceHandled[0].headers).get('accept-encoding'), acceptEncoding, acceptEncoding)
+  }
+  globalThis.referenceHandled = []
+  const omitted = await rawCall(host, route, { body: '{}' })
+  assert.equal(omitted.status, 201)
+  assert.equal(new Map(globalThis.referenceHandled[0].headers).has('accept-encoding'), false)
+
+  // Drop ruled hop-by-hop headers while keeping Content-Encoding, ordinary headers, and exact length framing.
+  const hopExpected = gzipSync(Buffer.from('hop-by-hop body'))
+  const hop = await rawCall(host, route, { headers: { 'x-test-answer': 'hop-by-hop-gzip' } })
+  assert.equal(hop.status, 200)
+  assert.equal(hop.headers['content-encoding'], 'gzip')
+  assert.equal(hop.headers['content-length'], String(hopExpected.length))
+  assert.equal(hop.headers['x-function-note'], 'kept')
+  assert.equal(hop.headers['registry-call-id'], callId)
+  for (const dropped of ['keep-alive', 'proxy-connection', 'te', 'trailer', 'transfer-encoding', 'upgrade']) {
+    assert.equal(hop.headers[dropped], undefined, `hop-by-hop ${dropped} must be dropped`)
+  }
+  assert.equal(String(hop.headers.connection ?? '').toLowerCase().includes('x-function-note'), false)
+  assertRawBytesEqual(hop.body, hopExpected, 'hop-by-hop-gzip')
+
+  // Public encoded answer keeps Content-Encoding and raw bytes, drops forbidden and hop-by-hop headers, and stays silent.
+  const stdout = t.mock.method(console, 'log', () => {})
+  const stderr = t.mock.method(console, 'error', () => {})
+  const pubExpected = gzipSync(Buffer.from('public gzip body'))
+  const pubHeaders = {
+    'registry-call-caller': Buffer.from(JSON.stringify({ kind: 'public', via: 'public' })).toString('base64url'),
+    'x-test-answer': 'public-gzip',
+  }
+  const pub = await rawCall(host, route, { headers: pubHeaders })
+  assert.equal(pub.status, 200)
+  assert.equal(pub.headers['content-encoding'], 'gzip')
+  assert.equal(pub.headers['content-length'], String(pubExpected.length))
+  assert.equal(pub.headers['cache-control'], 'no-store')
+  assert.equal(pub.headers['x-function-note'], 'kept')
+  for (const stripped of ['set-cookie', 'registry-call-id', 'registry-function-outcome',
+    'keep-alive', 'proxy-connection', 'te', 'trailer', 'transfer-encoding', 'upgrade']) {
+    assert.equal(pub.headers[stripped], undefined, `public encoded answer must strip ${stripped}`)
+  }
+  assertRawBytesEqual(pub.body, pubExpected, 'public-gzip')
+  assert.equal(stdout.mock.calls.length, 0)
+  assert.equal(stderr.mock.calls.length, 0)
 })
 
 test('a module that throws or answers with no Response is 500 function.failed, with the call id and no error text', async t => {

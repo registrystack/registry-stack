@@ -4,7 +4,8 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import {
-  existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync,
+  chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync,
+  statSync, symlinkSync, writeFileSync,
 } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -45,6 +46,145 @@ test('the ThunderID merge keeps the supplied blocks and adds the generated store
   assert.notEqual(refused.status, 0, 'The merge refuses to overwrite a deployment file.')
 })
 
+function namedConnections() {
+  const readme = readFileSync(join(recipe, 'README.md'), 'utf8')
+  return readme.slice(readme.indexOf('### Named connections'), readme.indexOf('#### Startup migrations'))
+}
+
+test('Named connections shows a provided database alongside external mappings', { skip: !yamlModule }, async () => {
+  const { parse } = await import(pathToFileURL(yamlModule))
+  const section = namedConnections()
+  const example = /```yaml\n([\s\S]*?)\n```/u.exec(section)
+  assert.ok(example, 'The guide gives a connections.yaml example.')
+  const mapping = parse(example[1])
+  const template = parse(readFileSync(join(recipe, 'connections.yaml'), 'utf8'))
+  assert.deepEqual(mapping.connections.receipts, { provided: true })
+  assert.equal(mapping.connections.ledger.credentialRef, 'secret:file/ledger-db')
+  assert.equal(mapping.connections.mainframe.port, 3270)
+  assert.deepEqual({ ...mapping, connections: {} }, template)
+})
+
+const ledgerDatabase = 'db_register_business_ledger_4f7fb122dfd15006'
+const ledgerRole = 'rw_register_business_ledger_4f7fb122dfd15006'
+
+test('Named connections explains the renderer warning even after the last provided mapping is gone', () => {
+  const section = namedConnections()
+  const warning = 'render-connections: warning: connection ledger is no longer provided. '
+    + `Its database ${ledgerDatabase} and role ${ledgerRole} are kept in PostgreSQL. Nothing was dropped. `
+    + 'Back up or drop the database yourself, then delete connection-ledger from the credential directory to stop this warning.'
+  assert.ok(section.split('\n').includes(warning), 'Show the exact renderer warning.')
+  const text = section.replaceAll(/\s+/gu, ' ')
+  assert.match(text, /`register-business`.*previously.*`ledger: \{ provided: true \}`/u)
+  assert.match(text, /`ledger`.*existing external database.*`receipts` is provided/u)
+  assert.match(text, /every render.*last provided mapping.*no provisioner/u)
+  assert.match(text, /back up the old database.*remove only the unused `connection-ledger`/iu)
+  assert.match(text, /keep `ledger-db` and `connection-receipts`/iu)
+})
+
+test('Named connections explains the repeated provisioner warning and how to preserve the data', () => {
+  const section = namedConnections()
+  const warning = 'warning: connection ledger is no longer provided. '
+    + `Its database "${ledgerDatabase}" and role "${ledgerRole}" are kept. Nothing was dropped. `
+    + 'Back up or drop the database yourself when you no longer need it. (platform.provision.database-retained)'
+  assert.ok(section.split('\n').includes(warning), 'Show the exact provisioner warning.')
+  const text = section.replaceAll(/\s+/gu, ' ')
+  assert.match(text, /remove its declaration.*function references.*mapping from `connections.yaml`/iu)
+  assert.match(text, /renaming.*empty database.*does not move data/iu)
+  assert.match(text, /every run.*marked database.*no longer provided/u)
+  assert.match(text, /deleting the file does not stop this warning/iu)
+  assert.match(text, /restore the original.*provided mapping/iu)
+  assert.match(text, /verify the backup.*retire the old database/iu)
+})
+
+test('the guide stages the mapping before generating the private provisioner input', () => {
+  const readme = readFileSync(join(recipe, 'README.md'), 'utf8')
+  const setup = readme.slice(readme.indexOf('## Prepare the BReg deployment inputs manually'))
+  const copy = setup.indexOf('cp "$RECIPE/connections.yaml" "$REFERENCE_CONFIG/connections.yaml"')
+  const check = setup.indexOf('rstack service check-connections "$REFERENCE_CONFIG/connections.yaml"')
+  const generate = setup.indexOf('node "$RECIPE/tests/prepare-inputs.mjs" breg "$REFERENCE_CONFIG"')
+  const render = setup.indexOf('python3 "$RECIPE/render-connections.py"')
+  assert.ok(copy >= 0 && copy < check && check < generate && generate < render,
+    'prepare-inputs.mjs needs the checked mapping to stage the administrator file.')
+  assert.ok(setup.includes('| `connections-admin/admin-database-url` |'))
+})
+
+test('the guide restores a missing provisioner input privately without rerunning setup', t => {
+  const root = scratch(t)
+  const readme = readFileSync(join(recipe, 'README.md'), 'utf8')
+  const step = /```bash\n(install -d .*connections-admin"\ninstall -m [^\n]*admin-database-url")\n```/u.exec(readme)
+  assert.ok(step, 'The guide stages a separate administrator file when the mapping was added late.')
+  mkdirSync(join(root, 'breg/admin/secrets'), { recursive: true })
+  writeFileSync(join(root, 'breg/admin/secrets/admin-database-url'), 'fixture')
+  const staged = spawnSync('bash', ['-c', 'set -euo pipefail\n' + step[1]], {
+    env: { ...process.env, REFERENCE_CONFIG: root }, encoding: 'utf8',
+  })
+  assert.equal(staged.status, 0, staged.stderr)
+  assert.equal(staged.stdout, '')
+  const dir = join(root, 'connections-admin')
+  const file = join(dir, 'admin-database-url')
+  assert.equal(lstatSync(dir).mode & 0o777, 0o700)
+  assert.equal(lstatSync(file).mode & 0o777, 0o600)
+  assert.equal(lstatSync(file).uid, process.getuid())
+  assert.equal(readFileSync(file, 'utf8'), 'fixture')
+})
+
+test('the guide rotates only the provided receipts credential before recreating application', t => {
+  const root = scratch(t)
+  const readme = readFileSync(join(recipe, 'README.md'), 'utf8')
+  const section = readme.slice(readme.indexOf('#### Rotate '), readme.indexOf('#### Connection relays and TLS'))
+  const rotation = /```bash\n([\s\S]*?)\n```/u.exec(section)
+  assert.ok(rotation, 'Named connections gives the commands to rotate a provided password.')
+  const compose = /^compose=\(docker compose [^)]+\)$/mu.exec(readme)
+  assert.ok(compose, 'Use the Compose array from manual setup.')
+
+  // Only the stand-ins can run. Keep the argument trace separate from the rendered overlay.
+  const mocks = `PATH=
+exec 3>&1
+record() { printf '%s\\n' "$@" >&3; [[ "$1" != "$fail" ]]; }
+rm() { record rm "$@"; }
+python3() { record python3 "$@" && printf 'overlay\\n'; }
+docker() { record docker "$@"; }`
+  const env = {
+    REFERENCE_CONFIG: root, RECIPE: join(root, 'recipe'), REFERENCE_ENV: join(root, 'reference.env'),
+    REGISTRY_FUNCTIONS_BUNDLE: join(root, 'export bundle'),
+  }
+  const directory = join(root, 'connection-credentials')
+  const overlay = join(root, 'connections.compose.json')
+  const up = ['docker', 'compose', '--project-name', 'business-reference', '--env-file', env.REFERENCE_ENV,
+    '--file', join(env.RECIPE, 'compose.yaml'), '--file', overlay, 'up', '-d']
+  const steps = [
+    ['rm', '--', join(directory, 'connection-receipts')],
+    ['python3', join(env.RECIPE, 'render-connections.py'), '--manifest', join(env.REGISTRY_FUNCTIONS_BUNDLE, 'manifest.json'),
+      '--mapping', join(root, 'connections.yaml'), '--credential-directory', directory],
+    up,
+    [...up, '--force-recreate', 'application'],
+  ]
+  for (const [fail, count] of [['rm', 1], ['python3', 2], ['docker', 3], ['', 4]]) {
+    const result = spawnSync('bash', ['-c', [mocks, compose[0], rotation[1]].join('\n')], {
+      cwd: root, env: { ...env, fail }, encoding: 'utf8',
+    })
+    assert.equal(result.status, fail ? 1 : 0, result.stderr)
+    assert.equal(result.stderr, '')
+    assert.deepEqual(result.stdout.trimEnd().split('\n'), steps.slice(0, count).flat())
+  }
+  assert.equal(readFileSync(overlay, 'utf8'), 'overlay\n')
+})
+
+test('the guide lists provided database names offline without a credential directory', t => {
+  const root = scratch(t)
+  const readme = readFileSync(join(recipe, 'README.md'), 'utf8')
+  const listing = /```bash\n(rstack service provision [\s\S]*?)\n```/u.exec(readme)
+  assert.ok(listing, 'The guide gives the offline command for logical backups.')
+  const result = spawnSync('bash', ['-c', 'PATH=\nrstack() { printf "%s\\n" "$@"; }\n' + listing[1]], {
+    cwd: root, env: { REGISTRY_FUNCTIONS_BUNDLE: root }, encoding: 'utf8',
+  })
+  assert.equal(result.status, 0, result.stderr)
+  assert.equal(result.stderr, '')
+  assert.deepEqual(result.stdout.trimEnd().split('\n'), [
+    'service', 'provision', '--manifest', join(root, 'manifest.json'), '--provided', 'receipts', '--print-sql', '--format', 'json',
+  ])
+})
+
 test('staging a serving copy takes the runtime, the package and only the serving secrets', t => {
   const root = scratch(t)
   const admin = join(root, 'breg/admin')
@@ -71,6 +211,66 @@ test('staging a serving copy takes the runtime, the package and only the serving
   assert.notEqual(again.status, 0, 'Staging refuses an existing serving copy.')
 })
 
+const socketDirs = ['relay', 'products-relay', 'functions', 'doors/functions']
+const configBackup = 'tar -C "$REFERENCE_CONFIG" --exclude "./relay/*" --exclude "./products-relay/*" --exclude "./functions/*" --exclude "./doors/*/*" --dereference --numeric-owner -cpzf "$backup/reference-config.tgz" .'
+const configRestore = 'tar -C "$REFERENCE_CONFIG" --numeric-owner -xpzf "$backup/reference-config.tgz"'
+
+function assertPrivateDirectories(root, paths) {
+  assert.deepEqual(paths.filter(path => !existsSync(join(root, path))), [], 'Missing private directories')
+  for (const path of paths) {
+    const dir = join(root, path)
+    const info = lstatSync(dir)
+    assert.equal(info.uid, process.getuid(), path)
+    assert.equal(info.gid, process.getgid(), path)
+    assert.equal(info.mode & 0o777, 0o700, path)
+    assert.deepEqual(readdirSync(dir), [], path)
+  }
+}
+
+for (const [source, paths] of [
+  ['README.md', socketDirs],
+  ['reviewed-notice/README.md', socketDirs],
+  ['tests/run-reference.sh', socketDirs],
+  ['tests/run-reviewed-notice.sh', socketDirs],
+  ['tests/run-reviewed-source.sh', [...socketDirs, 'doors/review']],
+]) {
+  test(source + ' creates the private socket directories before first start', t => {
+    const root = scratch(t)
+    const commands = readFileSync(join(recipe, source), 'utf8').replaceAll('\\\n', '')
+    const step = /^(?:mkdir -p|install -d) "\$REFERENCE_CONFIG"\/\{.*products-relay.*$/mu.exec(commands)
+    assert.ok(step && commands.slice(0, step.index).includes('\numask 077\n'))
+    const made = spawnSync('bash', ['-c', 'set -euo pipefail\numask 077\n' + step[0]], {
+      env: { ...process.env, REFERENCE_CONFIG: root }, encoding: 'utf8',
+    })
+    assert.equal(made.status, 0, made.stderr)
+    assertPrivateDirectories(root, paths)
+  })
+}
+
+test('the configuration archive restores private socket directories without runtime contents', t => {
+  const root = scratch(t)
+  const config = join(root, 'config')
+  // The reviewed-source overlay also mounts a separate review door.
+  const paths = [...socketDirs, 'doors/review']
+  for (const path of paths) {
+    mkdirSync(join(config, path), { recursive: true, mode: 0o700 })
+    writeFileSync(join(config, path, 'runtime'), 'transient')
+  }
+  const readme = readFileSync(join(recipe, 'README.md'), 'utf8')
+  const [backup, restore] = [...readme.matchAll(/^sudo (tar -C "\$REFERENCE_CONFIG" .*)$/gmu)].map(match => match[1])
+  const run = command => {
+    const result = spawnSync('bash', ['-c', 'set -euo pipefail\n' + command], {
+      env: { ...process.env, REFERENCE_CONFIG: config, backup: root }, encoding: 'utf8',
+    })
+    assert.equal(result.status, 0, result.stderr)
+  }
+  run(backup)
+  renameSync(config, join(root, 'old-config'))
+  mkdirSync(config, { mode: 0o700 })
+  run(restore)
+  assertPrivateDirectories(config, paths)
+})
+
 test('the reviewed-notice runner proves backup and restore after the token check and before the receipt', () => {
   const runner = readFileSync(join(recipe, 'tests/run-reviewed-notice.sh'), 'utf8')
   const call = runner.indexOf('bash "$recipe/tests/backup-restore.sh" "$project" "$REFERENCE_CONFIG" "$scratch" ' +
@@ -85,10 +285,10 @@ test('the restore check reads and writes the private inputs as root on Linux, as
   const script = readFileSync(join(recipe, 'tests/backup-restore.sh'), 'utf8')
   assert.match(script, /if \[\[ "\$\(uname -s\)" == Linux \]\]; then sudo -n tar "\$@"; else tar "\$@"; fi/)
   const readme = readFileSync(join(recipe, 'README.md'), 'utf8')
-  const backup = 'tar -C "$REFERENCE_CONFIG" --exclude "./relay/*" --exclude "./products-relay/*" --exclude "./functions/*" --exclude "./doors/*" --dereference --numeric-owner -cpzf "$backup/reference-config.tgz" .'
-  assert.ok(readme.includes('\nsudo ' + backup + '\n'), 'The README stores a linked input as its contents.')
-  assert.ok(script.includes('\nas_root_' + backup + '\n'), 'The restore check archives the inputs as the README does.')
-  assert.match(script, /\nas_root_tar -C "\$REFERENCE_CONFIG" --numeric-owner -xpzf "\$backup\/reference-config\.tgz"\n/)
+  for (const command of [configBackup, configRestore]) {
+    assert.ok(readme.includes('\nsudo ' + command + '\n'), 'The README runs ' + command)
+    assert.ok(script.includes('\nas_root_' + command + '\n'), 'The restore check runs ' + command)
+  }
   assert.doesNotMatch(script, /\ntar -C "\$REFERENCE_CONFIG"/)
 })
 
@@ -140,7 +340,9 @@ for (const [readmePath, names] of Object.entries(outsideInputs)) {
     const live = join(root, 'live')
     const release = join(live, 'releases/v1')
     mkdirSync(release, { recursive: true })
-    writeFileSync(join(release, 'bregctl'), 'bregctl executable\n', { mode: 0o755 })
+    const bregctl = join(release, 'bregctl')
+    writeFileSync(bregctl, 'bregctl executable\n')
+    chmodSync(bregctl, 0o755)
     const inputs = Object.fromEntries(names.map(name => [name, join(live, name)]))
     for (const name of names) {
       if (name == 'REFERENCE_ARTIFACTS') {
@@ -207,7 +409,8 @@ for (const [readmePath, names] of Object.entries(outsideInputs)) {
 
     const root = scratch(t)
     const existing = join(root, 'existing')
-    mkdirSync(existing, { mode: 0o755 })
+    mkdirSync(existing)
+    chmodSync(existing, 0o755)
     const inputs = Object.fromEntries(names.map((name, index) =>
       [name, join(index % 2 ? existing : join(root, 'new-' + index), name)]))
     const env = { ...process.env, ...inputs, REFERENCE_UID: String(process.getuid()), REFERENCE_GID: String(process.getgid()) }
@@ -248,9 +451,7 @@ test('reviewed-notice backs up and restores with its own commands, and the resto
   assert.doesNotMatch(section, /REGISTRY_FUNCTIONS_BUNDLE|--build/,
     'The overlay has no bundle and no application image to build.')
   const { backup, restore } = outsideInputCommands(section)
-  for (const command of [backup, restore,
-    'tar -C "$REFERENCE_CONFIG" --exclude "./relay/*" --exclude "./products-relay/*" --exclude "./functions/*" --exclude "./doors/*" --dereference --numeric-owner -cpzf "$backup/reference-config.tgz" .',
-    'tar -C "$REFERENCE_CONFIG" --numeric-owner -xpzf "$backup/reference-config.tgz"']) {
+  for (const command of [backup, restore, configBackup, configRestore]) {
     assert.ok(section.includes('\nsudo ' + command + '\n'), 'The section runs ' + command)
     assert.ok(script.includes('\nas_root_' + command + '\n'), 'The restore check runs ' + command)
   }

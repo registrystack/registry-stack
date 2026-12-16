@@ -1,5 +1,6 @@
 """Run the Node reference host's own tests from the deployment suite."""
 
+import json
 import os
 from pathlib import Path
 import shutil
@@ -44,7 +45,7 @@ class ReferenceHost(unittest.TestCase):
             ):
                 (root / shared_fixture).parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(source_root / shared_fixture, root / shared_fixture)
-            for name in ("package.json", "package-lock.json", "host.mjs", "static-types.json", "egress-fetch.mjs"):
+            for name in ("package.json", "package-lock.json", "host.mjs", "migrations.mjs", "static-types.json", "egress-fetch.mjs"):
                 shutil.copy2(EXAMPLE / name, work / name)
             shutil.copytree(EXAMPLE / "tests", work / "tests")
             for command in (
@@ -77,6 +78,40 @@ class RequiredRun(unittest.TestCase):
         self.assertIn("Node.js and npm are needed to test the reference host, and REFERENCE_CLIENT_PACKAGE is set",
                       result.stderr)
         self.assertNotIn("skipped", result.stderr)
+
+
+class HostProductionDependencies(unittest.TestCase):
+    def test_production_dependency_graph_includes_pg_without_dev_dependencies(self):
+        manifest = json.loads((EXAMPLE / "package.json").read_text(encoding="utf-8"))
+        lockfile = json.loads((EXAMPLE / "package-lock.json").read_text(encoding="utf-8"))
+        packages = lockfile["packages"]
+        root = packages[""]
+
+        self.assertIn("pg", manifest.get("dependencies", {}))
+        self.assertNotIn("pg", manifest.get("devDependencies", {}))
+        self.assertIn("pg", root.get("dependencies", {}))
+        self.assertNotIn("pg", root.get("devDependencies", {}))
+        self.assertEqual(root["dependencies"]["pg"], manifest["dependencies"]["pg"])
+
+        visited = set()
+        pending = ["pg"]
+        missing = []
+        dev_only = []
+        while pending:
+            name = pending.pop()
+            if name in visited:
+                continue
+            visited.add(name)
+            entry = packages.get(f"node_modules/{name}")
+            if entry is None:
+                missing.append(name)
+                continue
+            if entry.get("dev"):
+                dev_only.append(name)
+            pending.extend(entry.get("dependencies", ()))
+
+        self.assertEqual(sorted(missing), [], "locked manifest is missing required pg runtime dependencies")
+        self.assertEqual(sorted(dev_only), [], "pg and its required runtime dependencies must not be marked dev")
 
 
 if __name__ == "__main__":

@@ -3,13 +3,14 @@
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::Path;
 use std::process::{Command, ExitCode};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use clap::Parser;
+use registry_platform_config::service_compiler::postgres_names;
 use serde_json::{json, Value};
 
 #[derive(Parser)]
@@ -19,6 +20,471 @@ struct Host {
 }
 
 const BEARER: &str = "synthetic-function-token-canary";
+const ADMIN_URL: &str = "postgresql://fixture:synthetic-admin@localhost:1/postgres";
+
+fn provision_output(root: &Path, args: &[&str], expected: ExitCode) -> (String, String) {
+    provision_service(root, "register-business", args, expected)
+}
+
+fn provision_service(
+    root: &Path,
+    service: &str,
+    args: &[&str],
+    expected: ExitCode,
+) -> (String, String) {
+    let manifest = root.join("manifest.json");
+    let mut bundle: Value = serde_json::from_str(include_str!(
+        "../../../deploy/examples/business-registration/tests/connections-manifest.json"
+    ))
+    .unwrap();
+    bundle["serviceId"] = json!(service);
+    bundle["connections"]["audit"] = json!({"kind": "postgres"});
+    bundle["connections"]["mapped"] = json!({"kind": "postgres"});
+    fs::write(&manifest, serde_json::to_vec(&bundle).unwrap()).unwrap();
+
+    let host = Host::try_parse_from(
+        [
+            "host",
+            "hosted-service-provision",
+            "--manifest",
+            manifest.to_str().unwrap(),
+        ]
+        .into_iter()
+        .chain(args.iter().copied()),
+    )
+    .unwrap_or_else(|_| panic!("hosted-service-provision rejected valid arguments"));
+    let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
+    let exit = registry_rstack_dev::run(host.hosted, &mut stdout, &mut stderr);
+    assert_eq!(exit, expected);
+    let text = |bytes| String::from_utf8(bytes).unwrap_or_else(|_| panic!("expected UTF-8 output"));
+    (text(stdout), text(stderr))
+}
+
+fn service_provision(root: &Path, args: &[&str], expected: ExitCode) -> Value {
+    let args = [&["--format", "json"][..], args].concat();
+    let (stdout, stderr) = provision_output(root, &args, expected);
+    assert!(stderr.is_empty());
+    let report: Value = serde_json::from_str(&stdout)
+        .unwrap_or_else(|_| panic!("expected one JSON provision report"));
+    assert!(report["command"] == "service-provision");
+    assert!(report["executed"].as_bool() == Some(false));
+    report
+}
+
+fn assert_provision_usage_error(report: &Value, code: &str) {
+    assert!(report["status"] == "usage-error");
+    let diagnostics = report["diagnostics"].as_array().unwrap();
+    assert_eq!(diagnostics.len(), 1);
+    assert!(diagnostics[0]["code"] == code);
+}
+
+#[test]
+fn provided_name_the_manifest_does_not_declare_is_a_usage_error() {
+    let scratch = tempfile::tempdir().unwrap();
+    let report = service_provision(
+        scratch.path(),
+        &["--provided", "missing", "--print-sql"],
+        ExitCode::from(2),
+    );
+    assert_provision_usage_error(&report, "platform.provision.connection-unknown");
+}
+
+#[test]
+fn provided_name_of_a_tcp_connection_is_a_usage_error() {
+    let scratch = tempfile::tempdir().unwrap();
+    let report = service_provision(
+        scratch.path(),
+        &["--provided", "unused-tcp", "--print-sql"],
+        ExitCode::from(2),
+    );
+    assert_provision_usage_error(&report, "platform.provision.connection-unknown");
+}
+
+fn write_test_ca(root: &Path) -> std::path::PathBuf {
+    let mut params = rcgen::CertificateParams::new(Vec::<String>::new()).unwrap();
+    params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+    let ca = params
+        .self_signed(&rcgen::KeyPair::generate().unwrap())
+        .unwrap();
+    let encoded = base64::engine::general_purpose::STANDARD.encode(ca.der().as_ref());
+    let path = root.join("ca.pem");
+    fs::write(
+        &path,
+        format!("-----BEGIN CERTIFICATE-----\n{encoded}\n-----END CERTIFICATE-----\n"),
+    )
+    .unwrap();
+    path
+}
+
+#[test]
+fn credential_for_another_role_is_refused_before_connecting() {
+    let scratch = tempfile::tempdir().unwrap();
+    let root = scratch.path();
+    let admin = root.join("admin-database-url");
+    let ca = write_test_ca(root);
+    let (_, other_role) = postgres_names("register-business", "audit");
+    let password = URL_SAFE_NO_PAD.encode([42_u8; 32]);
+    let credential = json!({"user": other_role, "password": password});
+    for (path, contents) in [
+        (admin.clone(), ADMIN_URL.to_owned()),
+        (root.join("connection-ledger"), credential.to_string()),
+    ] {
+        File::options()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(path)
+            .unwrap()
+            .write_all(contents.as_bytes())
+            .unwrap();
+    }
+    let report = service_provision(
+        root,
+        &[
+            "--provided",
+            "ledger",
+            "--admin-url-file",
+            admin.to_str().unwrap(),
+            "--ca-file",
+            ca.to_str().unwrap(),
+            "--credential-directory",
+            root.to_str().unwrap(),
+        ],
+        ExitCode::from(2),
+    );
+    assert_provision_usage_error(&report, "platform.provision.credential-invalid");
+    let output = report.to_string();
+    assert!(!output.contains(&password));
+    assert!(!output.contains("synthetic-admin"));
+}
+
+#[test]
+fn print_sql_with_format_json_lists_databases_without_connecting() {
+    let scratch = tempfile::tempdir().unwrap();
+    let report = service_provision(
+        scratch.path(),
+        &["--provided", "ledger", "--provided", "audit", "--print-sql"],
+        ExitCode::SUCCESS,
+    );
+    assert!(report["kind"] == "PlatformCliFunctionDatabaseProvisionReport");
+    assert!(
+        report["apiVersion"]
+            == "id.registrystack.org/formats/platform/cli-function-database-provision-report/v1alpha1"
+    );
+    assert!(report["status"] == "complete");
+    assert!(report["serviceId"] == "register-business");
+    assert!(report["retained"] == json!([]));
+    assert!(report["diagnostics"] == json!([]));
+    let databases = report["databases"].as_array().unwrap();
+    assert_eq!(databases.len(), 2);
+    for (entry, name) in databases.iter().zip(["audit", "ledger"]) {
+        let (database, role) = postgres_names("register-business", name);
+        assert!(entry["connection"] == name);
+        assert!(entry["database"] == database);
+        assert!(entry["role"] == role);
+        let statements = entry["statements"].as_array().unwrap();
+        assert!(statements
+            .iter()
+            .any(|statement| statement["step"] == "database.create"));
+        for statement in statements {
+            assert!(statement["outcome"] == "not-run");
+            let sql = statement["sql"].as_str().unwrap();
+            assert!(!sql.is_empty());
+            assert!(!sql.contains("SCRAM-SHA-256$"));
+            assert!(!sql.contains("PASSWORD '"));
+        }
+    }
+}
+
+#[test]
+fn print_sql_with_a_credential_directory_creates_absent_files_owner_only() {
+    let scratch = tempfile::tempdir().unwrap();
+    let root = scratch.path();
+    let directory = root.join("credentials");
+    let args = ["--provided", "ledger", "--provided", "audit", "--print-sql"];
+    let (script, errors) = provision_output(root, &args, ExitCode::SUCCESS);
+    assert!(errors.is_empty());
+    assert!(script.contains("\\set ON_ERROR_STOP on"));
+    let (stdout, stderr) = provision_output(
+        root,
+        &[
+            &args[..],
+            &["--credential-directory", directory.to_str().unwrap()],
+        ]
+        .concat(),
+        ExitCode::SUCCESS,
+    );
+    assert!(stdout == script);
+    assert_eq!(
+        directory.metadata().unwrap().permissions().mode() & 0o7777,
+        0o700
+    );
+    assert_eq!(fs::read_dir(&directory).unwrap().count(), 2);
+    let mut passwords = Vec::new();
+    let mut notices = Vec::new();
+    for name in ["audit", "ledger"] {
+        let path = directory.join(format!("connection-{name}"));
+        let metadata = path.symlink_metadata().unwrap();
+        assert!(metadata.is_file());
+        assert_eq!(metadata.permissions().mode() & 0o7777, 0o600);
+        let credential: Value = serde_json::from_slice(&fs::read(&path).unwrap())
+            .unwrap_or_else(|_| panic!("expected credential JSON"));
+        let (_, role) = postgres_names("register-business", name);
+        assert!(credential["user"] == role);
+        assert_eq!(credential.as_object().unwrap().len(), 2);
+        let password = credential["password"].as_str().unwrap();
+        assert!(URL_SAFE_NO_PAD
+            .decode(password)
+            .is_ok_and(|bytes| bytes.len() == 32));
+        assert!(!stdout.contains(password) && !stderr.contains(password));
+        passwords.push(password.to_owned());
+        notices.push(format!("created {}", path.display()));
+    }
+    assert!(passwords[0] != passwords[1]);
+    let mut lines: Vec<_> = stderr.lines().collect();
+    lines.sort_unstable();
+    assert!(lines == notices);
+}
+
+#[cfg(feature = "postgres-test")]
+#[test]
+fn hosted_provision_creates_then_reuses_the_database_and_generated_login() {
+    use registry_platform_provision::{
+        admin_config, verify_logins, ProvisionTarget, RoleCredential,
+    };
+
+    let url = std::env::var("RSTACK_DEV_TEST_DATABASE_URL")
+        .unwrap_or_else(|_| panic!("postgres-test needs RSTACK_DEV_TEST_DATABASE_URL"));
+    let ca = std::env::var("RSTACK_DEV_TEST_DATABASE_CA")
+        .unwrap_or_else(|_| panic!("postgres-test needs RSTACK_DEV_TEST_DATABASE_CA"));
+    let scratch = tempfile::tempdir().unwrap();
+    let root = scratch.path();
+    let directory = root.join("credentials");
+    let file = directory.join("connection-ledger");
+    // Provision keeps the database and role until the disposable cluster is discarded.
+    let service = format!("test-{}", uuid::Uuid::new_v4().simple());
+    let (database, role) = postgres_names(&service, "ledger");
+    let run = |mode: &[&str]| {
+        let common = [
+            "--provided",
+            "ledger",
+            "--credential-directory",
+            directory.to_str().unwrap(),
+        ];
+        provision_service(
+            root,
+            &service,
+            &[&common[..], mode].concat(),
+            ExitCode::SUCCESS,
+        )
+    };
+    let (script, notices) = run(&["--print-sql"]);
+    assert!(notices == format!("created {}\n", file.display()));
+    assert!(script.contains(&format!("\\password \"{role}\"")));
+    let credential: Value = serde_json::from_slice(&fs::read(&file).unwrap())
+        .unwrap_or_else(|_| panic!("expected credential JSON"));
+    assert!(credential["user"] == role);
+    let password = credential["password"].as_str().unwrap();
+    assert!(!script.contains(password));
+
+    let admin_file = root.join("admin-database-url");
+    File::options()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&admin_file)
+        .unwrap()
+        .write_all(url.as_bytes())
+        .unwrap();
+    let apply = [
+        "--admin-url-file",
+        admin_file.to_str().unwrap(),
+        "--ca-file",
+        &ca,
+    ];
+    for (outcome, rotation) in [("created", ""), ("present", "applied  role.password\n")] {
+        let (report, errors) = run(&apply);
+        assert!(errors.is_empty());
+        let expected = format!(
+            "connection ledger\n{outcome}  role.function\n{rotation}{outcome}  database.create\n\
+             applied  database.mark\napplied  database.revoke-public\n\
+             applied  database.grant-connect\napplied  database.allow-connections\n\
+             applied  schema.public\ndatabase: {database}\nrole: {role}\n"
+        );
+        assert!(report == expected, "unexpected {outcome} report");
+    }
+
+    let admin = admin_config(&url, Some(&fs::read(ca).unwrap())).unwrap();
+    let target = ProvisionTarget {
+        database,
+        migration: RoleCredential::new(&role, password),
+        runtime: RoleCredential::new(&role, password),
+    };
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    assert!(runtime.block_on(verify_logins(&admin, &target)).is_ok());
+}
+
+#[test]
+fn print_sql_never_rewrites_or_prints_a_credential() {
+    let scratch = tempfile::tempdir().unwrap();
+    let root = scratch.path();
+    let directory = root.join("credentials");
+    fs::create_dir(&directory).unwrap();
+    let path = directory.join("connection-ledger");
+    let password = URL_SAFE_NO_PAD.encode([37_u8; 32]);
+    let (_, role) = postgres_names("register-business", "ledger");
+    let bytes = serde_json::to_vec_pretty(&json!({"user": role, "password": password})).unwrap();
+    File::options()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&path)
+        .unwrap()
+        .write_all(&bytes)
+        .unwrap();
+    let args = ["--provided", "ledger", "--provided", "audit", "--print-sql"];
+    let baseline = service_provision(root, &args, ExitCode::SUCCESS);
+    let args = [
+        &args[..],
+        &["--credential-directory", directory.to_str().unwrap()],
+    ]
+    .concat();
+    let audit = directory.join("connection-audit");
+    let (stdout, stderr) = provision_output(
+        root,
+        &[&args[..], &["--format", "json"]].concat(),
+        ExitCode::SUCCESS,
+    );
+    assert!(stderr == format!("created {}\n", audit.display()));
+    let report: Value = serde_json::from_str(&stdout)
+        .unwrap_or_else(|_| panic!("expected one JSON provision report"));
+    assert!(report == baseline);
+    let generated = fs::read(&audit).unwrap();
+    let credential: Value =
+        serde_json::from_slice(&generated).unwrap_or_else(|_| panic!("expected credential JSON"));
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o000)).unwrap();
+    let (script, errors) = provision_output(root, &args, ExitCode::SUCCESS);
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+    assert!(errors.is_empty());
+    for secret in [password.as_str(), credential["password"].as_str().unwrap()] {
+        assert!(!stdout.contains(secret) && !script.contains(secret));
+    }
+    assert!(fs::read(path).unwrap() == bytes);
+    assert!(fs::read(audit).unwrap() == generated);
+}
+
+#[test]
+fn print_sql_refuses_a_dangling_credential_link_without_creating_its_target() {
+    let scratch = tempfile::tempdir().unwrap();
+    let root = scratch.path();
+    let directory = root.join("credentials");
+    fs::create_dir(&directory).unwrap();
+    let link = directory.join("connection-ledger");
+    let target = root.join("destination");
+    std::os::unix::fs::symlink(&target, &link).unwrap();
+
+    let report = service_provision(
+        root,
+        &[
+            "--provided",
+            "ledger",
+            "--print-sql",
+            "--credential-directory",
+            directory.to_str().unwrap(),
+        ],
+        ExitCode::from(2),
+    );
+    assert_provision_usage_error(&report, "platform.provision.credential-invalid");
+    assert_eq!(fs::read_link(link).unwrap(), target);
+    assert_eq!(
+        fs::symlink_metadata(target).unwrap_err().kind(),
+        std::io::ErrorKind::NotFound
+    );
+}
+
+const ADMIN_ENV: &str = "RSTACK_TEST_PROVISION_ADMIN_URL";
+
+// Isolate the working directory and administrator environment from parallel tests.
+fn isolated_provision_test(check: impl FnOnce(&Path)) {
+    const CHILD: &str = "RSTACK_TEST_PROVISION_ROOT";
+    if let Some(root) = std::env::var_os(CHILD) {
+        let root = Path::new(&root);
+        assert!(root.canonicalize().unwrap() == std::env::current_dir().unwrap());
+        assert!(std::env::var(ADMIN_ENV).is_ok_and(|value| value == ADMIN_URL));
+        check(root);
+        return;
+    }
+    let scratch = tempfile::tempdir().unwrap();
+    let output = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", std::thread::current().name().unwrap()])
+        .current_dir(scratch.path())
+        .env(CHILD, scratch.path())
+        .env(ADMIN_ENV, ADMIN_URL)
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    assert!(scratch.path().join("manifest.json").is_file());
+}
+
+#[test]
+fn print_sql_without_a_credential_directory_writes_no_file() {
+    isolated_provision_test(|root| {
+        let args = ["--provided", "ledger", "--print-sql"];
+        let (script, errors) = provision_output(root, &args, ExitCode::SUCCESS);
+        assert!(script.contains("\\set ON_ERROR_STOP on"));
+        assert!(errors.is_empty());
+        let report = service_provision(root, &args, ExitCode::SUCCESS);
+        assert!(report["status"] == "complete");
+        assert_eq!(fs::read_dir(root).unwrap().count(), 1);
+    });
+}
+
+#[test]
+fn a_connecting_run_never_creates_a_credential_file() {
+    isolated_provision_test(|root| {
+        let admin = root.join("admin-database-url");
+        let ca = write_test_ca(root);
+        File::options()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&admin)
+            .unwrap()
+            .write_all(ADMIN_URL.as_bytes())
+            .unwrap();
+        let directory = root.join("credentials");
+        fs::create_dir(&directory).unwrap();
+        for (flag, source) in [
+            ("--admin-url-file", admin.to_str().unwrap()),
+            ("--admin-url-env", ADMIN_ENV),
+        ] {
+            let report = service_provision(
+                root,
+                &[
+                    "--provided",
+                    "ledger",
+                    flag,
+                    source,
+                    "--ca-file",
+                    ca.to_str().unwrap(),
+                    "--credential-directory",
+                    directory.to_str().unwrap(),
+                ],
+                ExitCode::from(2),
+            );
+            assert_provision_usage_error(&report, "platform.provision.credential-invalid");
+            assert!(!report.to_string().contains("synthetic-admin"));
+            assert!(report["diagnostics"][0]["suggestedAction"] ==
+                "Render the connections again to create connection-ledger, or delete it and render again. \
+                 On Kubernetes, create it with rstack service provision --print-sql --credential-directory <DIR> \
+                 and put it in the Secret. The user that runs provision must be able to read it.");
+            assert_eq!(fs::read_dir(&directory).unwrap().count(), 0);
+        }
+    });
+}
 
 #[test]
 fn public_breg_identity_requires_the_selected_project_and_revision() {
@@ -195,7 +661,20 @@ functions:
 }
 
 fn next_request(listener: &TcpListener) -> (std::net::TcpStream, String, Vec<u8>) {
-    let (socket, _) = listener.accept().unwrap();
+    // A caller that fails before connecting must not leave the server waiting.
+    listener.set_nonblocking(true).unwrap();
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    let socket = loop {
+        match listener.accept() {
+            Ok((socket, _)) => break socket,
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                assert!(std::time::Instant::now() < deadline, "no caller connection");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            Err(error) => panic!("cannot accept caller connection: {error}"),
+        }
+    };
+    socket.set_nonblocking(false).unwrap();
     socket
         .set_read_timeout(Some(Duration::from_secs(5)))
         .unwrap();
@@ -267,6 +746,23 @@ fn deployed_call_recovers_an_oversized_success_with_the_sent_key() {
 #[test]
 fn preview_call_recovers_an_oversized_success_with_the_sent_key() {
     check_answer(true, AnswerFixture::OversizedSuccess, true);
+}
+
+#[test]
+fn answer_over_4_mib_reports_unknown_outcome() {
+    for preview in [false, true] {
+        check_answer(preview, AnswerFixture::StreamedOversizedSuccess, false);
+    }
+}
+
+#[test]
+fn encoded_answer_exits_3_and_prints_nothing() {
+    for preview in [false, true] {
+        check_answer(preview, AnswerFixture::Encoded, false);
+        check_answer(preview, AnswerFixture::EncodedError, false);
+        check_answer(preview, AnswerFixture::EncodedUnknown, false);
+        check_answer(preview, AnswerFixture::Identity, false);
+    }
 }
 
 #[test]
@@ -384,6 +880,11 @@ enum AnswerFixture {
     TruncatedRedirect,
     TruncatedSuccess,
     OversizedSuccess,
+    StreamedOversizedSuccess,
+    Encoded,
+    EncodedError,
+    EncodedUnknown,
+    Identity,
     ReflectedCredential,
     Marked {
         status: &'static str,
@@ -410,6 +911,7 @@ fn check_answer(preview: bool, failure: AnswerFixture, generated_key: bool) {
             );
         }
         let (mut socket, headers, _) = next_request(&listener);
+        drop(listener);
         assert!(headers.starts_with("POST /api/machine/functions/draft-notice HTTP/1.1\r\n"));
         let credential = headers
             .lines()
@@ -430,6 +932,40 @@ fn check_answer(preview: bool, failure: AnswerFixture, generated_key: bool) {
             AnswerFixture::OversizedSuccess => socket
                 .write_all(b"HTTP/1.1 201 Created\r\nContent-Length: 4194305\r\nConnection: close\r\n\r\n")
                 .unwrap(),
+            AnswerFixture::StreamedOversizedSuccess => {
+                // With no declared length the caller must count the bytes it reads.
+                socket.write_all(b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n").unwrap();
+                socket.write_all(&vec![b'x'; 4 * 1024 * 1024 + 1]).unwrap();
+            }
+            AnswerFixture::Encoded => {
+                reply(socket, "200 OK", "Content-Encoding: gzip\r\n", "encoded");
+            }
+            // The encoding refusal must win even when the body cannot be read whole.
+            AnswerFixture::EncodedError => socket
+                .write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Encoding: identity\r\n\
+                    Content-Encoding: , identity, gzip ,\r\nContent-Length: 100\r\n\
+                    Connection: close\r\n\r\nshort")
+                .unwrap(),
+            AnswerFixture::EncodedUnknown => reply(
+                socket,
+                "200 OK",
+                "Content-Encoding: gzip\r\nRegistry-Function-Outcome: unknown\r\n",
+                "encoded",
+            ),
+            AnswerFixture::Identity => {
+                assert!(headers
+                    .lines()
+                    .filter_map(|line| line.split_once(':'))
+                    .filter(|(name, _)| name.eq_ignore_ascii_case("accept-encoding"))
+                    .map(|(_, value)| value.trim())
+                    .eq(["identity"]));
+                reply(
+                    socket,
+                    "200 OK",
+                    "Content-Encoding: , IdEnTiTy , , identity\r\n",
+                    "plain",
+                );
+            }
             AnswerFixture::ReflectedCredential => reply(socket, "200 OK", "", credential),
             AnswerFixture::Marked { status, headers, .. } => write!(
                 socket,
@@ -472,6 +1008,10 @@ fn check_answer(preview: bool, failure: AnswerFixture, generated_key: bool) {
             registry_rstack_dev::run(Host::parse_from(args).hosted, &mut stdout, &mut stderr);
         (exit_code(result), stdout, stderr)
     };
+    let sent_key = recorded_key
+        .recv_timeout(Duration::from_secs(5))
+        .expect("the function request reached the server");
+    server.join().unwrap();
     let stderr = String::from_utf8(stderr).unwrap();
     let redirect = matches!(failure, AnswerFixture::TruncatedRedirect);
     if let AnswerFixture::Marked {
@@ -488,14 +1028,13 @@ fn check_answer(preview: bool, failure: AnswerFixture, generated_key: bool) {
             "{stderr}"
         );
         assert_eq!(stdout, CUSTOM_PROBLEM.as_bytes());
+    } else if matches!(failure, AnswerFixture::Identity) {
+        assert_eq!(actual, 0);
+        assert!(stdout == b"plain");
     } else {
-        assert_eq!(actual, if redirect { 0 } else { 3 }, "{stderr}");
+        assert_eq!(actual, if redirect { 0 } else { 3 });
         assert!(stdout.is_empty());
     }
-    let sent_key = recorded_key
-        .recv_timeout(Duration::from_secs(5))
-        .expect("the function request reached the server");
-    server.join().unwrap();
     if generated_key {
         assert!(sent_key
             .strip_prefix("draft-notice-")
@@ -508,6 +1047,19 @@ fn check_answer(preview: bool, failure: AnswerFixture, generated_key: bool) {
     const UNAVAILABLE: &str =
         "the function answer could not be read within the 4 MiB response bound";
     match failure {
+        AnswerFixture::Identity => assert!(stderr.is_empty()),
+        AnswerFixture::Encoded | AnswerFixture::EncodedError => {
+            let status = if matches!(failure, AnswerFixture::Encoded) {
+                200
+            } else {
+                403
+            };
+            let diagnostic = format!(
+                "rstack: function-answer-encoded: the function answered HTTP {status} with \
+                 Content-Encoding gzip. rstack function call prints only an unencoded answer.\n"
+            );
+            assert!(stderr == diagnostic);
+        }
         AnswerFixture::TruncatedRedirect => assert_eq!(
             stderr,
             format!("HTTP 303\nLocation: {origin}\nrstack: redirect response body unavailable. {UNAVAILABLE}\n")
@@ -525,10 +1077,13 @@ fn check_answer(preview: bool, failure: AnswerFixture, generated_key: bool) {
         }
         _ => {
             let mut diagnostic = format!("Idempotency-Key: {sent_key}\nrstack: function outcome unknown. The write may have happened. Retry the same command with --key set to the Idempotency-Key shown above.\n");
-            if !matches!(failure, AnswerFixture::Missing | AnswerFixture::Marked { .. }) {
+            if !matches!(
+                failure,
+                AnswerFixture::Missing | AnswerFixture::Marked { .. } | AnswerFixture::EncodedUnknown
+            ) {
                 diagnostic.push_str(&format!("rstack: {UNAVAILABLE}\n"));
             }
-            assert_eq!(stderr, diagnostic);
+            assert!(stderr == diagnostic);
         }
     }
 }

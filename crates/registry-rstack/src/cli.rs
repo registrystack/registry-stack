@@ -30,6 +30,8 @@ mod access_report;
 mod function_call;
 #[path = "public_functions.rs"]
 mod public_functions;
+#[path = "service_provision.rs"]
+mod service_provision;
 #[path = "session_functions.rs"]
 mod session_functions;
 
@@ -243,6 +245,16 @@ enum ServiceCommand {
         #[arg(long)]
         deny_warnings: bool,
     },
+    /// Provision PostgreSQL databases for an exported service's functions.
+    ///
+    /// Connect with --admin-url-file or --admin-url-env to apply the SQL.
+    /// Use --print-sql to print SQL without connecting.
+    ///
+    /// The Kubernetes provisioning Job runs the same provisioner with --admin-url-file.
+    ///
+    /// Exit codes are 0 for success, including warnings, 1 for refusal,
+    /// 2 for usage errors and 3 for operational failures.
+    Provision(service_provision::Args),
     /// Generate or check the functions block of a Session runtime file.
     SessionFunctions {
         /// Checked service declaration and its local projects.
@@ -1249,6 +1261,9 @@ fn execute(cli: Cli, format_supplied: bool, evidence_junit: bool) -> Result<(), 
         Some(Command::Service {
             command: ServiceCommand::AccessReport(args),
         }) => access_report::run(args, format)?,
+        Some(Command::Service {
+            command: ServiceCommand::Provision(args),
+        }) => args.run(&cli, format_supplied.then_some(format))?,
         Some(Command::Service {
             command:
                 ServiceCommand::SessionFunctions {

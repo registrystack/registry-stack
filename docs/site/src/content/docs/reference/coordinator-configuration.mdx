@@ -141,6 +141,10 @@ An `external-http` connection serves `external.get/v1` (`paths`, optional `query
 
 A `service-function` connection binds one function (`function`) on `baseUrl` for `service.invoke-function/v1`, posting to `functions/<function>` with the same timeout and body limits as `external.command/v1` and required `responseSchema`. Authenticate with either `authorization` (OAuth client, `taskAuthority` refused) or `hostKeyRef` (bearer key accepted only by the function host).
 
+Coordinator needs a whole JSON answer. If `rstack service check` reports `rstack.service.function-stream-caller`, remove `limits.stream` to keep the workflow step or remove `callers.coordinator` to keep the stream.
+If [Coordinator holds the step as uncertain](../../configure/coordinator/#call-an-external-provider), the function may already have applied the command.
+There is no receipt lookup, so `reconcile` reports `reconciliation-unavailable`. Use `retry-same` before the run deadline only if the function still deduplicates the original `Idempotency-Key`.
+
 Credential isolation is enforced at load and startup (use `service-function`, never `external-http`, for function hosts):
 
 - `resource` cannot equal any product or external connection resource, task-authority `bootstrapResource` or `exchangeAudience`, or Coordinator's own issuer audience (normalised across scheme/host case, default ports, and trailing `/`).
@@ -148,6 +152,9 @@ Credential isolation is enforced at load and startup (use `service-function`, ne
 - Generated product clients derive per-operation keys from `Idempotency-Key`. Handle deduplication explicitly for direct DB writes or custom HTTP calls. Record changes stay separate BReg steps.
 
 {/* Evidence: crates/registry-coordinator/src/external_http.rs ServiceFunctionConfig;
+    crates/registry-platform-config/src/service_compiler/tests.rs stream_with_coordinator_caller_is_refused;
+    crates/registry-coordinator/src/store/recovery.rs reconciliation-unavailable;
+    crates/registry-coordinator/tests/service_function_postgres.rs an_encoded_function_answer_holds_immediately_for_same_command_recovery;
     clients/typescript/generate-service.ts writeIdempotencyKey;
     crates/registry-coordinator/src/runtime.rs function_credential_collisions, other_key_references;
     crates/registry-coordinator/tests/service_function.rs. */}

@@ -9,6 +9,7 @@ import {
   artifactDirectory, functionProducts, functionServiceProducts, manifestFunctionLimits, localId, machineFunctions, productKinds, versionLine,
 } from './config.mjs'
 import { collectStaticFiles, isApiPath, previewPolicy } from './gateway.mjs'
+import { collectConnectionMigrations, projectManifestConnections, writeConnectionMigrations } from './migrations.mjs'
 import { staticContentType, staticPathSegment } from './static-files.mjs'
 
 const runFile = promisify(execFile)
@@ -62,7 +63,13 @@ export function generatorArguments(plan, staged) {
   const used = new Set([...Object.values(declared).flat(), ...Object.values(service).flatMap(entry => entry.products)]
     .map(product => kinds.get(product)))
   const products = [...used].filter(kind => kind !== 'breg' && kind !== 'adapter').sort()
-  for (const name of plan.preview.coordinatorFunctions ?? []) {
+  // A function only a webhook calls is generated as a non-person function,
+  // like one only machines call. The policy, not the generator, decides who
+  // may call it.
+  const webhookOnly = (plan.preview.webhookFunctions ?? []).filter(name =>
+    !plan.preview.functions.includes(name) && !(plan.preview.coordinatorFunctions ?? []).includes(name))
+  const nonPerson = [...(plan.preview.coordinatorFunctions ?? []), ...webhookOnly]
+  for (const name of nonPerson) {
     if (declared[name].length > 0) {
       throw new Error('Function ' + name + ' has no person caller, so it declares no products to act on as its caller.')
     }
@@ -81,13 +88,15 @@ export function generatorArguments(plan, staged) {
     ...(products.length ? ['--products', products.join(',')] : []),
     '--preview', ...plan.preview.functions.flatMap(name => publicFunctions.has(name)
       ? ['--preview-public-function', name] : ['--preview-function', pageFunction(name)]),
-    ...(plan.preview.coordinatorFunctions ?? []).flatMap(name => ['--preview-machine-function', name]),
+    ...nonPerson.flatMap(name => ['--preview-machine-function', name]),
     ...Object.entries(service).flatMap(([name, entry]) => ['--preview-service-function',
       name + '=' + entry.products.map(product => product + ':' + kinds.get(product)).join(',')]),
     ...(plan.manifestFunctions ?? []).flatMap(({ id: name, secrets }) => secrets?.length
       ? ['--preview-function-secret', name + '=' + secrets.join(',')] : []),
     ...(plan.manifestFunctions ?? []).flatMap(({ id: name, connections }) => connections?.length
       ? ['--preview-function-connections', name + '=' + JSON.stringify(connections)] : []),
+    ...(plan.manifestFunctions ?? []).flatMap(({ id: name, store }) => store?.length
+      ? ['--preview-function-store', name + '=' + JSON.stringify(store)] : []),
     '--output', join(staged, 'generated', 'service.ts'),
   ]
 }
@@ -173,7 +182,7 @@ async function stagePreview(plan, directory, buildPage, generation) {
     throw new Error('Declare each preview function in the service inventory.')
   }
   const inventory = Object.entries(plan.functions)
-  const selected = new Set([...policy.functions, ...policy.coordinatorFunctions])
+  const selected = new Set([...policy.functions, ...policy.coordinatorFunctions, ...policy.webhookFunctions])
   if ((!selected.size && inventory.length) || inventory.some(([name]) => !localId.test(name)) ||
     [...selected].some(name => !Object.hasOwn(plan.functions, name))) {
     throw new Error('Declare each preview function in the service inventory.')
@@ -213,9 +222,11 @@ async function stagePreview(plan, directory, buildPage, generation) {
   functionProducts(plan)
   manifestFunctionLimits(plan.preview, plan.manifestFunctions ?? [])
   machineFunctions(plan)
+  const migrations = await collectConnectionMigrations(plan.connections, workspace)
 
   await mkdir(directory, { mode: 0o700 })
   await writeFile(join(directory, 'service.yaml'), declaration, { flag: 'wx', mode: 0o600 })
+  await writeConnectionMigrations(migrations, directory)
   const staged = join(directory, 'project')
   const staticOutput = join(staged, relative(project, output))
   const stagedUi = join(staged, relative(project, ui))
@@ -246,7 +257,8 @@ async function stagePreview(plan, directory, buildPage, generation) {
   }
 }
 
-// The bundle manifest. It leaves out the BReg project's absolute path, so the
+// The bundle manifest. It leaves out the BReg project's absolute path and
+// replaces workspace migration directories with packaged bundle paths, so the
 // bytes do not depend on where the project was built. Each built function is
 // the item the plan lists for it: its module, secrets and limits.
 export function previewManifest(plan, functions, staticOutput) {
@@ -256,11 +268,13 @@ export function previewManifest(plan, functions, staticOutput) {
   if (items.length !== functions.length || items.some((item, index) => item?.id !== functions[index])) {
     throw new Error('The plan lists other manifest functions than the preview builds.')
   }
+  const connections = projectManifestConnections(plan.connections)
   return JSON.stringify({
     version: versionLine,
     declarationDigest: plan.exportDeclarationDigest ?? plan.declarationDigest,
     serviceId: plan.serviceId,
-    ...(plan.connections && { connections: plan.connections }),
+    ...(connections !== undefined && { connections }),
+    ...(plan.store !== undefined && { store: { collections: plan.store.collections } }),
     product,
     routeProducts: plan.routeProducts ?? [],
     preview: plan.preview,

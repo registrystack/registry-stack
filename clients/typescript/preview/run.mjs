@@ -1,6 +1,7 @@
 import { realpath, rename, writeFile } from 'node:fs/promises'
 import { dirname, join, sep } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
+import { memoryStore } from '../dist/functions/store.js'
 import { createCallPasses, startCallListener } from './call-pass.mjs'
 import {
   artifactDirectory, basePreviewGeneration, checkRuntimeConfig, configEnvironment, functionPerson, functionProducts, functionServiceProducts, generationSecrets, localId, manifestFunctionLimits,
@@ -139,6 +140,9 @@ async function run() {
     const generations = createFunctionGenerations({
       childEntry: join(artifactDirectory, 'function-child.mjs'),
       pointer,
+      // One memory store for the service, for this run only: it survives a
+      // function reload and is empty at the next run.
+      store: memoryStore(),
       initial: bootGeneration,
       async onSandbox(availability) {
         await marker('function-sandbox.json', JSON.stringify({ availability }))
@@ -185,18 +189,19 @@ async function run() {
         const configuration = base ? config.preview
           : { ...config.preview, functionSecrets: await generationSecrets(candidate, directory) }
         const functions = await Promise.all(candidate.functions.map(async item => {
-          const { id: name, timeoutSeconds, bodyBytes } = item
+          const { id: name } = item
+          const { timeoutSeconds, bodyBytes, stream } = functionLimits[name]
+          const limits = { timeoutSeconds, bodyBytes }
+          if (stream !== undefined) limits.stream = { ...stream }
           const secrets = Object.freeze(await readFunctionSecrets(configuration, name))
           const connections = await readFunctionConnections(configuration, item)
           const scrub = functionDiagnosticScrubber(secrets, connections)
-          const caFiles = (item.connections ?? []).filter(({ kind }) => kind === 'postgres')
-            .map(({ name }) => configuration.functionConnections[name].caFile)
           return {
-            name, module: join(directory, 'functions', name + '.mjs'), caFiles, scrub,
+            name, module: join(directory, 'functions', name + '.mjs'), scrub, store: item.store,
             host: {
               productsUrl: new URL(internal.origin).host, secrets, connections,
               bundleDigest: config.preview.bundleDigest ?? '', declarationDigest: candidate.declarationDigest,
-              serviceId: candidate.serviceId, limits: { timeoutSeconds, bodyBytes }, dev: { showErrors: true },
+              serviceId: candidate.serviceId, limits, dev: { showErrors: true },
             },
             log: line => console.error(functionLogLine(line, scrub)),
           }

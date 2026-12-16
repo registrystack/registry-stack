@@ -118,6 +118,24 @@
       "additionalProperties": false,
       "properties": {
         "manifest": {"type": "string", "maxLength": 1048576},
+        "provided": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "host": {"anyOf": [{"const": ""}, {"$ref": "#/definitions/connectionHost"}]},
+            "port": {"type": "integer", "minimum": 1, "maximum": 65535},
+            "secretName": {"$ref": "#/definitions/dnsName"},
+            "caBundleKey": {"allOf": [{"$ref": "#/definitions/optionalSecretKey"}, {"not": {"enum": [".", ".."]}}]},
+            "operation": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "name": {"type": "string", "pattern": "^$|^[a-z0-9]([-a-z0-9]*[a-z0-9])?$", "maxLength": 30},
+                "adminSecretName": {"$ref": "#/definitions/dnsName"}
+              }
+            }
+          }
+        },
         "connections": {
           "type": "object",
           "additionalProperties": false,
@@ -125,20 +143,15 @@
             "^[a-z]([a-z0-9-]{0,28}[a-z0-9])?$": {
               "type": "object",
               "additionalProperties": false,
-              "required": ["host", "port"],
+              "if": {"not": {"required": ["provided"]}},
+              "then": {"required": ["host", "port"]},
               "properties": {
-                "host": {
-                  "type": "string",
-                  "maxLength": 253,
-                  "anyOf": [
-                    {"format": "ipv4"},
-                    {"format": "ipv6", "pattern": "^[0-9a-f:]+$"},
-                    {"pattern": "^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?[.])*[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?$"}
-                  ]
-                },
+                "provided": {"type": "boolean"},
+                "host": {"$ref": "#/definitions/connectionHost"},
                 "port": {"type": "integer", "minimum": 1, "maximum": 65535},
                 "database": {"type": "string", "minLength": 1, "maxLength": 63},
-                "secretName": {"allOf": [{"$ref": "#/definitions/dnsName"}, {"minLength": 1}]}
+                "secretName": {"allOf": [{"$ref": "#/definitions/dnsName"}, {"minLength": 1}]},
+                "caBundleKey": {"allOf": [{"$ref": "#/definitions/optionalSecretKey"}, {"minLength": 1}, {"not": {"enum": [".", ".."]}}]}
               }
             }
           }
@@ -819,6 +832,15 @@
     }
   ],
   "definitions": {
+    "connectionHost": {
+      "type": "string",
+      "maxLength": 253,
+      "anyOf": [
+        {"format": "ipv4"},
+        {"format": "ipv6", "pattern": "^[0-9a-f:]+$"},
+        {"pattern": "^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?[.])*[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?$"}
+      ]
+    },
     "packageSubPath": {
       "type": "string",
       "pattern": "^[A-Za-z0-9_-][A-Za-z0-9._-]*(/[A-Za-z0-9_-][A-Za-z0-9._-]*)*$",

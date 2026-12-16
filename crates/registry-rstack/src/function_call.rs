@@ -19,8 +19,15 @@ const CALLER_USAGE: &str = "give a caller file with --caller or RSTACK_FUNCTION_
 #[derive(Subcommand)]
 pub(super) enum FunctionCommand {
     /// Send one request and print the function's response body.
+    ///
+    /// rstack prints only unencoded answers up to 4 MiB.
+    /// For encoded answers, it exits with code 3 and writes nothing to stdout.
+    ///
+    /// To read larger, encoded or streamed answers,
+    /// call the machine route directly with an HTTP client.
     #[command(
-        after_help = "Redirect locations show only the HTTP(S) origin (scheme, host, and port).\nInvalid or unsafe locations are omitted."
+        after_help = "Redirect locations show only the HTTP(S) origin (scheme, host, and port).\n\
+                      Invalid or unsafe locations are omitted."
     )]
     Call {
         /// Function ID declared in service.yaml.

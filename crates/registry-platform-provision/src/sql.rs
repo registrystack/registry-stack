@@ -41,6 +41,30 @@ pub(crate) fn create_role_printable_sql(role: &str) -> String {
     )
 }
 
+/// Send creation and marking in one batch. Only the printable form omits
+/// the SCRAM verifier and leaves the password to the administrator.
+pub fn create_function_role_sql(role: &str, marker: &str, verifier: Option<&str>) -> String {
+    let mut sql = format!("{} CONNECTION LIMIT 20", create_role_printable_sql(role));
+    if let Some(verifier) = verifier {
+        sql.push_str(&format!(" PASSWORD {}", quote_literal(verifier)));
+    }
+    sql.push_str(&format!(
+        ";\nCOMMENT ON ROLE {} IS {}",
+        quote_identifier(role),
+        quote_literal(marker)
+    ));
+    sql
+}
+
+/// For an existing, verified function role. Never print the returned SQL.
+pub fn alter_role_password_sql(role: &str, verifier: &str) -> String {
+    format!(
+        "ALTER ROLE {} PASSWORD {}",
+        quote_identifier(role),
+        quote_literal(verifier)
+    )
+}
+
 pub fn create_nologin_role_sql(role: &str) -> String {
     format!(
         "CREATE ROLE {} NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOBYPASSRLS",
@@ -52,6 +76,14 @@ pub fn create_database_sql(database: &str) -> String {
     format!(
         "CREATE DATABASE {} WITH ALLOW_CONNECTIONS false",
         quote_identifier(database)
+    )
+}
+
+pub fn mark_database_sql(database: &str, marker: &str) -> String {
+    format!(
+        "COMMENT ON DATABASE {} IS {}",
+        quote_identifier(database),
+        quote_literal(marker)
     )
 }
 

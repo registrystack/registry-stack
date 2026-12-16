@@ -1,19 +1,25 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! The bundle `rstack dev export-preview` writes from a built service preview:
-//! the manifest, the function access report, each compiled function and every
-//! file of the manifest's static output, with one digest a deployment can pin.
+//! the manifest, the function access report, each compiled function, every
+//! declared connection migration file, and every file of the manifest's static
+//! output, with one digest a deployment can pin.
 
 use anyhow::{bail, ensure, Context, Result};
-use registry_platform_config::service_compiler::access_report::{AccessReport, BUNDLE_FILE};
+use registry_platform_config::service_compiler::{
+    access_report::{AccessReport, BUNDLE_FILE},
+    migration_version, valid_connection_name,
+};
 use registry_platform_yaml::LocalId;
 use sha2::{Digest, Sha256};
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::{Read, Write};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Component, Path, PathBuf};
 
 const MANIFEST: &str = "manifest.json";
+const MIGRATIONS_DIR: &str = "migrations";
 const MAXIMUM_MANIFEST_BYTES: u64 = 1024 * 1024;
 
 pub(super) fn write_access_report(built: &Path, report: AccessReport) -> Result<()> {
@@ -44,7 +50,7 @@ pub(super) struct Exported {
 /// existing `output` and leaves it untouched.
 pub(super) fn export_bundle(built: &Path, output: &Path) -> Result<Exported> {
     require_new_output(output)?;
-    let manifest = read_file(&built.join(MANIFEST), MAXIMUM_MANIFEST_BYTES)?;
+    let manifest = read_file(built, MANIFEST, MAXIMUM_MANIFEST_BYTES)?;
     let (declaration_digest, mut paths) = bundle_paths(built, &manifest)?;
     paths.sort_by(|left, right| left.as_bytes().cmp(right.as_bytes()));
     // Created at its final mode, so no umask leaves it writable by others
@@ -75,7 +81,7 @@ pub(super) fn export_bundle(built: &Path, output: &Path) -> Result<Exported> {
 
 /// Digest the same files the export writes.
 pub(super) fn bundle_digest(built: &Path) -> Result<String> {
-    let manifest = read_file(&built.join(MANIFEST), MAXIMUM_MANIFEST_BYTES)?;
+    let manifest = read_file(built, MANIFEST, MAXIMUM_MANIFEST_BYTES)?;
     let (_, mut paths) = bundle_paths(built, &manifest)?;
     paths.sort();
     let pairs = paths
@@ -85,7 +91,7 @@ pub(super) fn bundle_digest(built: &Path) -> Result<String> {
             if path == MANIFEST {
                 digest.update(&manifest);
             } else {
-                let mut file = open_file(&built.join(&path))?;
+                let mut file = open_bundle_file(built, &path)?;
                 let mut buffer = [0; 64 * 1024];
                 loop {
                     let count = file.read(&mut buffer)?;
@@ -99,6 +105,40 @@ pub(super) fn bundle_digest(built: &Path) -> Result<String> {
         })
         .collect::<Result<Vec<_>>>()?;
     Ok(hex(&Sha256::digest(serde_json::to_vec(&pairs)?)))
+}
+
+/// Staged raw migration files keyed by declared PostgreSQL connection name,
+/// with each connection's files in ascending version order.
+pub(super) type StagedMigrations = BTreeMap<LocalId, Vec<(String, Vec<u8>)>>;
+
+/// Reads the declared PostgreSQL connection migration files staged inside a
+/// built preview or exported bundle, returning each file's exact raw bytes in
+/// ascending version order without consulting source files or `service.yaml`.
+pub(super) fn staged_migrations(built: &Path) -> Result<StagedMigrations> {
+    let manifest = read_file(built, MANIFEST, MAXIMUM_MANIFEST_BYTES)?;
+    let manifest: serde_json::Value =
+        serde_json::from_slice(&manifest).context("the preview manifest is not JSON")?;
+    ensure!(
+        manifest.is_object(),
+        "the preview manifest must be a JSON object"
+    );
+    let static_output = manifest_static_output(&manifest)?;
+    let declared = connection_migrations(built, &manifest, static_output)?;
+    let mut staged = BTreeMap::new();
+    for (connection, files) in declared {
+        let mut entries = Vec::with_capacity(files.len());
+        for file in files {
+            let relative = format!("{MIGRATIONS_DIR}/{}/{file}", connection.as_str());
+            let mut bytes = Vec::new();
+            open_bundle_file(built, &relative)
+                .with_context(|| format!("cannot read {relative}"))?
+                .read_to_end(&mut bytes)
+                .with_context(|| format!("cannot read {relative}"))?;
+            entries.push((file.to_owned(), bytes));
+        }
+        staged.insert(connection, entries);
+    }
+    Ok(staged)
 }
 
 /// Refuses an output path that already exists, as a file, a directory or a
@@ -132,7 +172,8 @@ fn already_exists(output: &Path) -> String {
 
 /// The manifest's declaration digest and the relative path of every file the
 /// bundle holds: the manifest, access report when present, each compiled
-/// function and every file below the manifest's `staticOutput`.
+/// function, every declared connection migration file, and every file below
+/// the manifest's `staticOutput`.
 /// Each function is an item whose `entry` is
 /// its module, `functions/<id>.mjs`, and the manifest names the service.
 fn bundle_paths(built: &Path, manifest: &[u8]) -> Result<(String, Vec<String>)> {
@@ -151,10 +192,7 @@ fn bundle_paths(built: &Path, manifest: &[u8]) -> Result<(String, Vec<String>)> 
     let functions = manifest["functions"]
         .as_array()
         .context("the preview manifest must declare functions as an array")?;
-    let static_output = manifest["staticOutput"]
-        .as_str()
-        .filter(|path| inside(Path::new(path)))
-        .context("the preview manifest's staticOutput must be a relative path inside the build")?;
+    let static_output = manifest_static_output(&manifest)?;
     let mut paths = vec![MANIFEST.to_owned()];
     match fs::symlink_metadata(built.join(BUNDLE_FILE)) {
         Ok(metadata) if metadata.is_file() => paths.push(BUNDLE_FILE.to_owned()),
@@ -173,8 +211,168 @@ fn bundle_paths(built: &Path, manifest: &[u8]) -> Result<(String, Vec<String>)> 
             )?;
         paths.push(entry);
     }
-    static_files(built, Path::new(static_output), &mut paths)?;
+    for (connection, files) in connection_migrations(built, &manifest, static_output)? {
+        for file in files {
+            paths.push(format!("{MIGRATIONS_DIR}/{}/{file}", connection.as_str()));
+        }
+    }
+    static_files(built, static_output, &mut paths)?;
     Ok((declaration_digest, paths))
+}
+
+fn manifest_static_output(manifest: &serde_json::Value) -> Result<&Path> {
+    manifest["staticOutput"]
+        .as_str()
+        .map(Path::new)
+        .filter(|path| inside(path))
+        .context("the preview manifest's staticOutput must be a relative path inside the build")
+}
+
+fn connection_migrations<'a>(
+    built: &Path,
+    manifest: &'a serde_json::Value,
+    static_output: &Path,
+) -> Result<BTreeMap<LocalId, Vec<&'a str>>> {
+    let mut staged = BTreeMap::new();
+    let Some(connections) = manifest.get("connections") else {
+        return Ok(staged);
+    };
+    let connections = connections
+        .as_object()
+        .context("the preview manifest connections must be an object")?;
+    let mut migrations_root_checked: Option<bool> = None;
+    for (name, entry) in connections {
+        let connection_id = LocalId::new(name)
+            .ok()
+            .filter(valid_connection_name)
+            .context("the preview manifest declares an invalid connection name")?;
+        let entry = entry
+            .as_object()
+            .with_context(|| format!("the preview manifest connection {name} must be an object"))?;
+        let kind = entry
+            .get("kind")
+            .and_then(serde_json::Value::as_str)
+            .filter(|kind| matches!(*kind, "postgres" | "tcp"))
+            .with_context(|| {
+                format!("the preview manifest connection {name} must declare kind postgres or tcp")
+            })?;
+        let Some(migrations) = entry.get("migrations") else {
+            ensure!(
+                entry.len() == 1,
+                "the preview manifest connection {name} carries an unexpected field"
+            );
+            continue;
+        };
+        ensure!(
+            entry.len() == 2,
+            "the preview manifest connection {name} carries an unexpected field"
+        );
+        ensure!(
+            kind == "postgres",
+            "only postgres connections support migrations (connection {name})"
+        );
+        ensure!(
+            !static_output.starts_with(MIGRATIONS_DIR),
+            "the preview manifest's staticOutput must stay separate from {MIGRATIONS_DIR}"
+        );
+        let migrations = migrations.as_object().with_context(|| {
+            format!("the preview manifest migrations for connection {name} must be an object")
+        })?;
+        let (Some(directory), Some(files)) = (migrations.get("directory"), migrations.get("files"))
+        else {
+            bail!(
+                "the preview manifest migrations for connection {name} must declare directory and files"
+            );
+        };
+        ensure!(
+            migrations.len() == 2,
+            "the preview manifest migrations for connection {name} carries an unexpected field"
+        );
+        let expected_directory = format!("{MIGRATIONS_DIR}/{name}");
+        ensure!(
+            directory.as_str() == Some(expected_directory.as_str()),
+            "the preview manifest migrations directory for connection {name} must be {expected_directory}"
+        );
+        let files = files.as_array().with_context(|| {
+            format!("the preview manifest migrations files for connection {name} must be an array")
+        })?;
+        let mut seen_versions = BTreeSet::new();
+        let mut previous_version: Option<u16> = None;
+        let mut validated_files = Vec::with_capacity(files.len());
+        for file in files {
+            let file = file.as_str().with_context(|| {
+                format!(
+                    "the preview manifest lists a non-string migration file for connection {name}"
+                )
+            })?;
+            let version = migration_version(file).with_context(|| {
+                format!(
+                    "the preview manifest lists an invalid migration file name for connection {name}"
+                )
+            })?;
+            ensure!(
+                seen_versions.insert(version),
+                "the preview manifest lists duplicate migration version {version:04} for connection {name}"
+            );
+            ensure!(
+                previous_version.is_none_or(|previous| version > previous),
+                "the preview manifest migration files for connection {name} must be in ascending version order"
+            );
+            previous_version = Some(version);
+            validated_files.push(file);
+        }
+        let root_present = match migrations_root_checked {
+            Some(present) => present,
+            None => {
+                let present = optional_real_directory(built, Path::new(MIGRATIONS_DIR))?;
+                migrations_root_checked = Some(present);
+                present
+            }
+        };
+        if validated_files.is_empty() {
+            if root_present {
+                optional_real_directory(built, Path::new(&expected_directory))?;
+            }
+            staged.insert(connection_id, validated_files);
+            continue;
+        }
+        ensure!(
+            root_present,
+            "the preview has no migrations directory at {MIGRATIONS_DIR}"
+        );
+        ensure!(
+            optional_real_directory(built, Path::new(&expected_directory))?,
+            "the preview has no migrations directory at {expected_directory}"
+        );
+        for file in &validated_files {
+            let relative = format!("{expected_directory}/{file}");
+            let metadata = fs::symlink_metadata(built.join(&relative)).map_err(|error| {
+                if error.kind() == std::io::ErrorKind::NotFound {
+                    anyhow::anyhow!("missing migration file {relative}")
+                } else {
+                    anyhow::Error::new(error).context(format!("cannot inspect {relative}"))
+                }
+            })?;
+            ensure!(
+                metadata.is_file(),
+                "a preview bundle holds only regular files; {relative} is not one"
+            );
+        }
+        staged.insert(connection_id, validated_files);
+    }
+    Ok(staged)
+}
+
+fn optional_real_directory(built: &Path, relative: &Path) -> Result<bool> {
+    match fs::symlink_metadata(built.join(relative)) {
+        Ok(metadata) if metadata.is_dir() => Ok(true),
+        Ok(_) => bail!(
+            "a preview bundle holds only regular files and directories; {} must be a directory",
+            relative.display()
+        ),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error).with_context(|| format!("cannot inspect {}", relative.display())),
+    }
 }
 
 fn inside(path: &Path) -> bool {
@@ -218,29 +416,63 @@ fn static_files(built: &Path, directory: &Path, paths: &mut Vec<String>) -> Resu
     Ok(())
 }
 
-/// Opens a regular file without following a link.
-fn open_file(path: &Path) -> Result<fs::File> {
-    let file = fs::OpenOptions::new()
-        .read(true)
-        .custom_flags((rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK).bits() as i32)
-        .open(path)
-        .with_context(|| format!("cannot open {}", path.display()))?;
-    ensure!(
-        file.metadata()?.is_file(),
-        "a preview bundle holds only regular files"
-    );
-    Ok(file)
+/// Opens a regular file inside `built` without following a symbolic link at
+/// any component below `built`.
+fn open_bundle_file(built: &Path, relative: &str) -> Result<fs::File> {
+    let full = built.join(relative);
+    let mut components = Path::new(relative).components().peekable();
+    let mut directory = rustix::fs::open(
+        built,
+        rustix::fs::OFlags::RDONLY | rustix::fs::OFlags::DIRECTORY | rustix::fs::OFlags::CLOEXEC,
+        rustix::fs::Mode::empty(),
+    )
+    .with_context(|| format!("cannot open {}", built.display()))?;
+    while let Some(component) = components.next() {
+        let Component::Normal(segment) = component else {
+            bail!("bundle path {relative} must be relative to the bundle root");
+        };
+        if components.peek().is_some() {
+            directory = rustix::fs::openat(
+                &directory,
+                segment,
+                rustix::fs::OFlags::RDONLY
+                    | rustix::fs::OFlags::DIRECTORY
+                    | rustix::fs::OFlags::NOFOLLOW
+                    | rustix::fs::OFlags::CLOEXEC,
+                rustix::fs::Mode::empty(),
+            )
+            .with_context(|| format!("cannot open {}", full.display()))?;
+        } else {
+            let fd = rustix::fs::openat(
+                &directory,
+                segment,
+                rustix::fs::OFlags::RDONLY
+                    | rustix::fs::OFlags::NOFOLLOW
+                    | rustix::fs::OFlags::NONBLOCK
+                    | rustix::fs::OFlags::CLOEXEC,
+                rustix::fs::Mode::empty(),
+            )
+            .with_context(|| format!("cannot open {}", full.display()))?;
+            let file = fs::File::from(fd);
+            ensure!(
+                file.metadata()?.is_file(),
+                "a preview bundle holds only regular files"
+            );
+            return Ok(file);
+        }
+    }
+    bail!("bundle path must not be empty");
 }
 
-fn read_file(path: &Path, limit: u64) -> Result<Vec<u8>> {
+fn read_file(built: &Path, relative: &str, limit: u64) -> Result<Vec<u8>> {
     let mut bytes = Vec::new();
-    open_file(path)?
+    open_bundle_file(built, relative)?
         .take(limit.saturating_add(1))
         .read_to_end(&mut bytes)?;
     ensure!(
         bytes.len() as u64 <= limit,
         "{} exceeds {limit} bytes",
-        path.display()
+        built.join(relative).display()
     );
     Ok(bytes)
 }
@@ -284,7 +516,8 @@ fn write_bundle<'a>(
         let reader: &mut dyn Read = if path == MANIFEST {
             &mut manifest_bytes
         } else {
-            source = open_file(&built.join(path)).with_context(|| format!("cannot read {path}"))?;
+            source =
+                open_bundle_file(built, path).with_context(|| format!("cannot read {path}"))?;
             &mut source
         };
         let mut hash = Sha256::new();
@@ -313,6 +546,7 @@ fn hex(bytes: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::BTreeMap;
     use std::fs;
     use std::os::unix::fs::PermissionsExt;
     use std::path::PathBuf;
@@ -667,6 +901,10 @@ mod tests {
                 "staticOutput",
             ),
             (
+                json_edit("staticOutput", serde_json::Value::Null),
+                "staticOutput",
+            ),
+            (
                 json_edit("functions", serde_json::json!(["../escape"])),
                 "function",
             ),
@@ -694,6 +932,10 @@ mod tests {
             let message = refusal(&built, &output);
             assert!(message.contains(expected), "{message}");
             assert!(!output.exists(), "{message}");
+            if expected == "staticOutput" {
+                let staged_error = format!("{:#}", staged_migrations(&built).unwrap_err());
+                assert!(staged_error.contains(expected), "{staged_error}");
+            }
         }
     }
 
@@ -732,6 +974,10 @@ mod tests {
             let message = refusal(&built, &output);
             assert!(message.contains(linked), "{linked}: {message}");
             assert!(!output.exists(), "{linked}");
+            if linked == MANIFEST {
+                let staged_error = format!("{:#}", staged_migrations(&built).unwrap_err());
+                assert!(staged_error.contains(MANIFEST), "{staged_error}");
+            }
         }
     }
 
@@ -764,5 +1010,951 @@ mod tests {
         let output = scratch.path().join("missing");
         assert!(refusal(&built, &output).contains("register-business"));
         assert!(!output.exists());
+    }
+
+    #[test]
+    fn exports_declared_connection_migrations_and_includes_their_bytes_in_digest() {
+        let scratch = tempfile::tempdir().unwrap();
+        let built = built_preview(scratch.path());
+        // A manifest without a connections key yields an empty staged inventory.
+        assert!(staged_migrations(&built).unwrap().is_empty());
+
+        let sql_empty = b"";
+        let sql_first =
+            b"\xef\xbb\xbf-- caf\xc3\xa9\r\nCREATE TABLE ledger (id int primary key);\r\n";
+        let sql_large = vec![b'a'; 128 * 1024 + 17];
+        let sql_audit = b"CREATE TABLE audit (id int primary key);\n";
+        let long_name = "a".repeat(30);
+        let ledger_dir = built.join("migrations/ledger");
+        let audit_dir = built.join("migrations/audit");
+        fs::create_dir_all(&ledger_dir).unwrap();
+        fs::create_dir_all(&audit_dir).unwrap();
+        fs::write(ledger_dir.join("0000_bootstrap.sql"), sql_empty).unwrap();
+        fs::write(ledger_dir.join("0002_init.sql"), sql_first).unwrap();
+        fs::write(ledger_dir.join("0010_large-chunk_1.sql"), &sql_large).unwrap();
+        fs::write(audit_dir.join("0001_audit.sql"), sql_audit).unwrap();
+        manifest(&built, |value| {
+            // Only ledger is referenced by the function; audit and empty are unused.
+            value["functions"][0]["connections"] = serde_json::json!([
+                {"name": "ledger", "kind": "postgres"},
+            ]);
+            value["connections"] = serde_json::json!({
+                "ledger": {
+                    "kind": "postgres",
+                    "migrations": {
+                        "directory": "migrations/ledger",
+                        "files": [
+                            "0000_bootstrap.sql",
+                            "0002_init.sql",
+                            "0010_large-chunk_1.sql",
+                        ],
+                    },
+                },
+                "audit": {
+                    "kind": "postgres",
+                    "migrations": {
+                        "directory": "migrations/audit",
+                        "files": ["0001_audit.sql"],
+                    },
+                },
+                "empty": {
+                    "kind": "postgres",
+                    "migrations": {
+                        "directory": "migrations/empty",
+                        "files": [],
+                    },
+                },
+                "a": {"kind": "postgres"},
+                long_name.as_str(): {"kind": "tcp"},
+            });
+        });
+
+        let output = scratch.path().join("bundle");
+        let exported = export_bundle(&built, &output).unwrap();
+
+        let expected_files = [
+            "functions/register-business.mjs",
+            "manifest.json",
+            "migrations/audit/0001_audit.sql",
+            "migrations/ledger/0000_bootstrap.sql",
+            "migrations/ledger/0002_init.sql",
+            "migrations/ledger/0010_large-chunk_1.sql",
+            "project/web/dist/app.js",
+            "project/web/dist/assets.json",
+            "project/web/dist/assets/note.txt",
+            "project/web/dist/caf\u{e9}.txt",
+            "project/web/dist/index.html",
+            "project/web/dist/service.css",
+        ];
+        assert_eq!(exported.files, expected_files);
+        assert_eq!(
+            fs::read(output.join("migrations/ledger/0000_bootstrap.sql")).unwrap(),
+            sql_empty
+        );
+        assert_eq!(
+            fs::read(output.join("migrations/ledger/0002_init.sql")).unwrap(),
+            sql_first
+        );
+        assert_eq!(
+            fs::read(output.join("migrations/ledger/0010_large-chunk_1.sql")).unwrap(),
+            sql_large
+        );
+        assert_eq!(
+            fs::read(output.join("migrations/audit/0001_audit.sql")).unwrap(),
+            sql_audit
+        );
+        assert!(!output.join("migrations/empty").exists());
+        assert!(!output.join("migrations/a").exists());
+        assert!(!output.join(format!("migrations/{long_name}")).exists());
+        assert!(!output.join("project/web/dist/migrations").exists());
+        assert_eq!(
+            fs::metadata(output.join("migrations"))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o7777,
+            0o755
+        );
+        assert_eq!(
+            fs::metadata(output.join("migrations/ledger"))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o7777,
+            0o755
+        );
+        assert_eq!(
+            fs::metadata(output.join("migrations/ledger/0002_init.sql"))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o7777,
+            0o644
+        );
+
+        let pairs: Vec<_> = exported
+            .files
+            .iter()
+            .map(|path| {
+                (
+                    path,
+                    hex(&Sha256::digest(fs::read(output.join(path)).unwrap())),
+                )
+            })
+            .collect();
+        assert_eq!(
+            exported.digest,
+            hex(&Sha256::digest(serde_json::to_vec(&pairs).unwrap()))
+        );
+        assert_eq!(bundle_digest(&built).unwrap(), exported.digest);
+        assert_eq!(bundle_digest(&output).unwrap(), exported.digest);
+        let expected_staged = BTreeMap::from([
+            (
+                LocalId::new("audit").unwrap(),
+                vec![("0001_audit.sql".to_owned(), sql_audit.to_vec())],
+            ),
+            (LocalId::new("empty").unwrap(), Vec::new()),
+            (
+                LocalId::new("ledger").unwrap(),
+                vec![
+                    ("0000_bootstrap.sql".to_owned(), sql_empty.to_vec()),
+                    ("0002_init.sql".to_owned(), sql_first.to_vec()),
+                    ("0010_large-chunk_1.sql".to_owned(), sql_large.clone()),
+                ],
+            ),
+        ]);
+        let initial_staged = staged_migrations(&built).unwrap();
+        assert_eq!(initial_staged, expected_staged);
+        assert!(!built.join("migrations/empty").exists());
+        assert!(!output.join("service.yaml").exists());
+        assert_eq!(staged_migrations(&output).unwrap(), expected_staged);
+
+        fs::write(
+            output.join("migrations/audit/0001_audit.sql"),
+            b"CREATE TABLE audit (id bigint primary key);\n",
+        )
+        .unwrap();
+        let mutated_output_digest = bundle_digest(&output).unwrap();
+        assert_ne!(mutated_output_digest, exported.digest);
+
+        fs::write(
+            built.join("migrations/audit/0001_audit.sql"),
+            b"CREATE TABLE audit (id bigint primary key);\n",
+        )
+        .unwrap();
+        let reexported = export_bundle(&built, &scratch.path().join("bundle-updated")).unwrap();
+        assert_eq!(reexported.digest, mutated_output_digest);
+        assert_eq!(bundle_digest(&built).unwrap(), reexported.digest);
+
+        // Read only the staged manifest and migration files, not service.yaml,
+        // and observe exact raw byte edits (including BOM/CRLF changes) on re-read.
+        fs::remove_file(built.join("service.yaml")).unwrap();
+        let rewritten_first = b"-- caf\xc3\xa9\nCREATE TABLE ledger (id int primary key);\n";
+        fs::write(ledger_dir.join("0002_init.sql"), rewritten_first).unwrap();
+        let reloaded = staged_migrations(&built).unwrap();
+        assert_ne!(reloaded, initial_staged);
+        let mut updated_staged = expected_staged;
+        updated_staged.insert(
+            LocalId::new("audit").unwrap(),
+            vec![(
+                "0001_audit.sql".to_owned(),
+                b"CREATE TABLE audit (id bigint primary key);\n".to_vec(),
+            )],
+        );
+        updated_staged.insert(
+            LocalId::new("ledger").unwrap(),
+            vec![
+                ("0000_bootstrap.sql".to_owned(), sql_empty.to_vec()),
+                ("0002_init.sql".to_owned(), rewritten_first.to_vec()),
+                ("0010_large-chunk_1.sql".to_owned(), sql_large),
+            ],
+        );
+        assert_eq!(reloaded, updated_staged);
+    }
+
+    #[test]
+    fn migration_export_and_digest_are_workspace_independent() {
+        let scratch = tempfile::tempdir().unwrap();
+        let root_a = scratch.path().join("workspace-alpha");
+        let root_b = scratch
+            .path()
+            .join("deep/nested/workspace-beta-longer-name");
+        fs::create_dir_all(&root_a).unwrap();
+        fs::create_dir_all(&root_b).unwrap();
+
+        let sql_first = b"CREATE TABLE ledger (id int primary key);\n";
+        let sql_second = b"-- caf\xc3\xa9\r\nCREATE INDEX ledger_idx ON ledger (id);\r\n";
+        let setup = |root: &Path| {
+            let built = built_preview(root);
+            let dir = built.join("migrations/ledger");
+            fs::create_dir_all(&dir).unwrap();
+            fs::write(dir.join("0001_init.sql"), sql_first).unwrap();
+            fs::write(dir.join("0002_index.sql"), sql_second).unwrap();
+            manifest(&built, |value| {
+                value["connections"] = serde_json::json!({
+                    "ledger": {
+                        "kind": "postgres",
+                        "migrations": {
+                            "directory": "migrations/ledger",
+                            "files": ["0001_init.sql", "0002_index.sql"],
+                        },
+                    },
+                });
+            });
+            built
+        };
+
+        let built_a = setup(&root_a);
+        let built_b = setup(&root_b);
+        let out_a = scratch.path().join("out-a");
+        let out_b = scratch.path().join("out-b");
+        let exported_a = export_bundle(&built_a, &out_a).unwrap();
+        let exported_b = export_bundle(&built_b, &out_b).unwrap();
+
+        assert_eq!(exported_a.digest, exported_b.digest);
+        assert_eq!(exported_a.files, exported_b.files);
+        assert_eq!(bundle_digest(&built_a).unwrap(), exported_a.digest);
+        assert_eq!(bundle_digest(&built_b).unwrap(), exported_b.digest);
+        assert_eq!(tree(&out_a), tree(&out_b));
+        let manifest_text = fs::read_to_string(out_a.join(MANIFEST)).unwrap();
+        assert!(!manifest_text.contains(root_a.to_str().unwrap()));
+        assert!(!manifest_text.contains(root_b.to_str().unwrap()));
+    }
+
+    #[test]
+    fn accepts_no_migration_and_empty_migration_connection_inventories_without_migrations_dir() {
+        let empty_inventory = BTreeMap::from([(LocalId::new("empty").unwrap(), Vec::new())]);
+        for (label, connections, create_empty_dir, expected_staged) in [
+            (
+                "empty connections map",
+                serde_json::json!({}),
+                false,
+                BTreeMap::new(),
+            ),
+            (
+                "plain postgres and tcp",
+                serde_json::json!({
+                    "plain": {"kind": "postgres"},
+                    "mainframe": {"kind": "tcp"},
+                }),
+                false,
+                BTreeMap::new(),
+            ),
+            (
+                "empty migration files without dir on disk",
+                serde_json::json!({
+                    "empty": {
+                        "kind": "postgres",
+                        "migrations": {
+                            "directory": "migrations/empty",
+                            "files": [],
+                        },
+                    },
+                }),
+                false,
+                empty_inventory.clone(),
+            ),
+            (
+                "empty migration files with empty dir on disk",
+                serde_json::json!({
+                    "empty": {
+                        "kind": "postgres",
+                        "migrations": {
+                            "directory": "migrations/empty",
+                            "files": [],
+                        },
+                    },
+                }),
+                true,
+                empty_inventory,
+            ),
+        ] {
+            let scratch = tempfile::tempdir().unwrap();
+            let built = built_preview(scratch.path());
+            if create_empty_dir {
+                fs::create_dir_all(built.join("migrations/empty")).unwrap();
+            }
+            manifest(&built, |value| {
+                value["connections"] = connections.clone();
+            });
+            let output = scratch.path().join("bundle");
+            let exported = export_bundle(&built, &output).unwrap();
+            assert!(!output.join("migrations").exists(), "{label}");
+            assert!(
+                exported
+                    .files
+                    .iter()
+                    .all(|path| !path.starts_with("migrations/")),
+                "{label}: {:?}",
+                exported.files
+            );
+            assert_eq!(bundle_digest(&built).unwrap(), exported.digest, "{label}");
+            assert_eq!(bundle_digest(&output).unwrap(), exported.digest, "{label}");
+            assert_eq!(
+                staged_migrations(&built).unwrap(),
+                expected_staged,
+                "{label}"
+            );
+            assert_eq!(
+                staged_migrations(&output).unwrap(),
+                expected_staged,
+                "{label}"
+            );
+        }
+    }
+
+    #[test]
+    fn refuses_invalid_connection_and_migration_manifest_descriptors() {
+        let too_long = "a".repeat(31);
+        for (label, connections, expected) in [
+            ("null connections", serde_json::Value::Null, "connections"),
+            ("array connections", serde_json::json!([]), "connections"),
+            (
+                "string connections",
+                serde_json::json!("ledger"),
+                "connections",
+            ),
+            (
+                "empty connection name",
+                serde_json::json!({"": {"kind": "postgres"}}),
+                "connection name",
+            ),
+            (
+                "digit-leading connection name",
+                serde_json::json!({"1ledger": {"kind": "postgres"}}),
+                "connection name",
+            ),
+            (
+                "underscore connection name",
+                serde_json::json!({"_store": {"kind": "postgres"}}),
+                "connection name",
+            ),
+            (
+                "internal underscore connection name",
+                serde_json::json!({"a_b": {"kind": "postgres"}}),
+                "connection name",
+            ),
+            (
+                "trailing hyphen connection name",
+                serde_json::json!({"ledger-": {"kind": "postgres"}}),
+                "connection name",
+            ),
+            (
+                "uppercase connection name",
+                serde_json::json!({"Ledger": {"kind": "postgres"}}),
+                "connection name",
+            ),
+            (
+                "too long connection name",
+                serde_json::json!({too_long.as_str(): {"kind": "postgres"}}),
+                "connection name",
+            ),
+            (
+                "traversal connection name",
+                serde_json::json!({"../escape": {"kind": "postgres"}}),
+                "connection name",
+            ),
+            (
+                "non-object connection entry",
+                serde_json::json!({"ledger": "postgres"}),
+                "connection ledger",
+            ),
+            (
+                "unknown connection kind",
+                serde_json::json!({"ledger": {"kind": "udp"}}),
+                "postgres or tcp",
+            ),
+            (
+                "extra field on postgres connection",
+                serde_json::json!({"ledger": {"kind": "postgres", "extra": true}}),
+                "unexpected field",
+            ),
+            (
+                "extra field on tcp connection",
+                serde_json::json!({"mainframe": {"kind": "tcp", "extra": true}}),
+                "unexpected field",
+            ),
+            (
+                "extra field beside migrations",
+                serde_json::json!({
+                    "ledger": {
+                        "kind": "postgres",
+                        "migrations": {"directory": "migrations/ledger", "files": []},
+                        "extra": true,
+                    }
+                }),
+                "unexpected field",
+            ),
+            (
+                "migrations on tcp connection",
+                serde_json::json!({
+                    "mainframe": {
+                        "kind": "tcp",
+                        "migrations": {"directory": "migrations/mainframe", "files": []},
+                    }
+                }),
+                "only postgres",
+            ),
+            (
+                "null migrations",
+                serde_json::json!({"ledger": {"kind": "postgres", "migrations": null}}),
+                "migrations for connection ledger",
+            ),
+            (
+                "array migrations",
+                serde_json::json!({"ledger": {"kind": "postgres", "migrations": []}}),
+                "migrations for connection ledger",
+            ),
+            (
+                "missing directory in migrations",
+                serde_json::json!({"ledger": {"kind": "postgres", "migrations": {"files": []}}}),
+                "directory and files",
+            ),
+            (
+                "missing files in migrations",
+                serde_json::json!({
+                    "ledger": {"kind": "postgres", "migrations": {"directory": "migrations/ledger"}}
+                }),
+                "directory and files",
+            ),
+            (
+                "extra field in migrations",
+                serde_json::json!({
+                    "ledger": {
+                        "kind": "postgres",
+                        "migrations": {
+                            "directory": "migrations/ledger",
+                            "files": [],
+                            "extra": 1,
+                        },
+                    }
+                }),
+                "unexpected field",
+            ),
+            (
+                "non-array files",
+                serde_json::json!({
+                    "ledger": {
+                        "kind": "postgres",
+                        "migrations": {
+                            "directory": "migrations/ledger",
+                            "files": "0001_init.sql",
+                        },
+                    }
+                }),
+                "array",
+            ),
+            (
+                "wrong connection directory",
+                serde_json::json!({
+                    "ledger": {
+                        "kind": "postgres",
+                        "migrations": {"directory": "migrations/other", "files": ["0001_init.sql"]},
+                    }
+                }),
+                "migrations/ledger",
+            ),
+            (
+                "absolute directory",
+                serde_json::json!({
+                    "ledger": {
+                        "kind": "postgres",
+                        "migrations": {"directory": "/workspace/migrations/ledger", "files": []},
+                    }
+                }),
+                "migrations/ledger",
+            ),
+            (
+                "traversal directory",
+                serde_json::json!({
+                    "ledger": {
+                        "kind": "postgres",
+                        "migrations": {"directory": "../migrations/ledger", "files": []},
+                    }
+                }),
+                "migrations/ledger",
+            ),
+            (
+                "dotdot inside directory",
+                serde_json::json!({
+                    "ledger": {
+                        "kind": "postgres",
+                        "migrations": {"directory": "migrations/../ledger", "files": []},
+                    }
+                }),
+                "migrations/ledger",
+            ),
+            (
+                "dot prefix directory",
+                serde_json::json!({
+                    "ledger": {
+                        "kind": "postgres",
+                        "migrations": {"directory": "./migrations/ledger", "files": []},
+                    }
+                }),
+                "migrations/ledger",
+            ),
+            (
+                "trailing slash directory",
+                serde_json::json!({
+                    "ledger": {
+                        "kind": "postgres",
+                        "migrations": {"directory": "migrations/ledger/", "files": []},
+                    }
+                }),
+                "migrations/ledger",
+            ),
+            (
+                "static path as migrations directory",
+                serde_json::json!({
+                    "ledger": {
+                        "kind": "postgres",
+                        "migrations": {"directory": "project/web/dist", "files": []},
+                    }
+                }),
+                "migrations/ledger",
+            ),
+            (
+                "non-string migration entry",
+                serde_json::json!({
+                    "ledger": {
+                        "kind": "postgres",
+                        "migrations": {"directory": "migrations/ledger", "files": [7]},
+                    }
+                }),
+                "non-string migration file",
+            ),
+            (
+                "invalid filename README",
+                serde_json::json!({
+                    "ledger": {
+                        "kind": "postgres",
+                        "migrations": {"directory": "migrations/ledger", "files": ["README.md"]},
+                    }
+                }),
+                "invalid migration file name",
+            ),
+            (
+                "invalid filename uppercase",
+                serde_json::json!({
+                    "ledger": {
+                        "kind": "postgres",
+                        "migrations": {"directory": "migrations/ledger", "files": ["0001_Upper.sql"]},
+                    }
+                }),
+                "invalid migration file name",
+            ),
+            (
+                "invalid filename 3 digits",
+                serde_json::json!({
+                    "ledger": {
+                        "kind": "postgres",
+                        "migrations": {"directory": "migrations/ledger", "files": ["001_short.sql"]},
+                    }
+                }),
+                "invalid migration file name",
+            ),
+            (
+                "invalid filename 5 digits",
+                serde_json::json!({
+                    "ledger": {
+                        "kind": "postgres",
+                        "migrations": {"directory": "migrations/ledger", "files": ["00001_long.sql"]},
+                    }
+                }),
+                "invalid migration file name",
+            ),
+            (
+                "invalid filename empty slug",
+                serde_json::json!({
+                    "ledger": {
+                        "kind": "postgres",
+                        "migrations": {"directory": "migrations/ledger", "files": ["0001_.sql"]},
+                    }
+                }),
+                "invalid migration file name",
+            ),
+            (
+                "invalid filename traversal",
+                serde_json::json!({
+                    "ledger": {
+                        "kind": "postgres",
+                        "migrations": {"directory": "migrations/ledger", "files": ["../0001_init.sql"]},
+                    }
+                }),
+                "invalid migration file name",
+            ),
+            (
+                "invalid filename nested subpath",
+                serde_json::json!({
+                    "ledger": {
+                        "kind": "postgres",
+                        "migrations": {"directory": "migrations/ledger", "files": ["sub/0001_init.sql"]},
+                    }
+                }),
+                "invalid migration file name",
+            ),
+            (
+                "duplicate exact filename",
+                serde_json::json!({
+                    "ledger": {
+                        "kind": "postgres",
+                        "migrations": {
+                            "directory": "migrations/ledger",
+                            "files": ["0001_init.sql", "0001_init.sql"],
+                        },
+                    }
+                }),
+                "duplicate migration version 0001",
+            ),
+            (
+                "duplicate adjacent version",
+                serde_json::json!({
+                    "ledger": {
+                        "kind": "postgres",
+                        "migrations": {
+                            "directory": "migrations/ledger",
+                            "files": ["0001_alpha.sql", "0001_beta.sql"],
+                        },
+                    }
+                }),
+                "duplicate migration version 0001",
+            ),
+            (
+                "duplicate non-adjacent version",
+                serde_json::json!({
+                    "ledger": {
+                        "kind": "postgres",
+                        "migrations": {
+                            "directory": "migrations/ledger",
+                            "files": ["0001_alpha.sql", "0002_mid.sql", "0001_beta.sql"],
+                        },
+                    }
+                }),
+                "duplicate migration version 0001",
+            ),
+            (
+                "unordered versions",
+                serde_json::json!({
+                    "ledger": {
+                        "kind": "postgres",
+                        "migrations": {
+                            "directory": "migrations/ledger",
+                            "files": ["0002_next.sql", "0001_init.sql"],
+                        },
+                    }
+                }),
+                "ascending version order",
+            ),
+            (
+                "unordered versions after valid prefix",
+                serde_json::json!({
+                    "ledger": {
+                        "kind": "postgres",
+                        "migrations": {
+                            "directory": "migrations/ledger",
+                            "files": ["0001_a.sql", "0010_c.sql", "0002_b.sql"],
+                        },
+                    }
+                }),
+                "ascending version order",
+            ),
+        ] {
+            let scratch = tempfile::tempdir().unwrap();
+            let built = built_preview(scratch.path());
+            let dir = built.join("migrations/ledger");
+            fs::create_dir_all(&dir).unwrap();
+            fs::write(dir.join("0001_init.sql"), b"SELECT 1;\n").unwrap();
+            manifest(&built, |value| {
+                value["connections"] = connections.clone();
+            });
+            let output = scratch.path().join("bundle");
+            let message = refusal(&built, &output);
+            assert!(message.contains(expected), "{label}: {message}");
+            assert!(!output.exists(), "{label}: output created");
+            let digest_error = format!("{:#}", bundle_digest(&built).unwrap_err());
+            assert!(digest_error.contains(expected), "{label}: {digest_error}");
+            let staged_error = format!("{:#}", staged_migrations(&built).unwrap_err());
+            assert!(staged_error.contains(expected), "{label}: {staged_error}");
+        }
+
+        // Keep migration files separate from the public static tree.
+        for static_path in ["migrations", "migrations/ledger", "migrations/ledger/sub"] {
+            for files in [serde_json::json!(["0001_init.sql"]), serde_json::json!([])] {
+                let scratch = tempfile::tempdir().unwrap();
+                let built = built_preview(scratch.path());
+                fs::create_dir_all(built.join("migrations/ledger/sub")).unwrap();
+                fs::write(
+                    built.join("migrations/ledger/0001_init.sql"),
+                    b"SELECT 1;\n",
+                )
+                .unwrap();
+                manifest(&built, |value| {
+                    value["staticOutput"] = serde_json::json!(static_path);
+                    value["connections"] = serde_json::json!({
+                        "ledger": {
+                            "kind": "postgres",
+                            "migrations": {
+                                "directory": "migrations/ledger",
+                                "files": files,
+                            },
+                        },
+                    });
+                });
+                let output = scratch.path().join("bundle");
+                let message = refusal(&built, &output);
+                assert!(message.contains("staticOutput"), "{static_path}: {message}");
+                assert!(!output.exists(), "{static_path}");
+                let digest_error = format!("{:#}", bundle_digest(&built).unwrap_err());
+                assert!(
+                    digest_error.contains("staticOutput"),
+                    "{static_path}: {digest_error}"
+                );
+                let staged_error = format!("{:#}", staged_migrations(&built).unwrap_err());
+                assert!(
+                    staged_error.contains("staticOutput"),
+                    "{static_path}: {staged_error}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn refuses_missing_symlinked_or_nonregular_migration_entries_and_intermediate_dirs() {
+        let with_ledger_manifest = |built: &Path, files: serde_json::Value| {
+            manifest(built, |value| {
+                value["connections"] = serde_json::json!({
+                    "ledger": {
+                        "kind": "postgres",
+                        "migrations": {
+                            "directory": "migrations/ledger",
+                            "files": files,
+                        },
+                    },
+                });
+            });
+        };
+
+        let assert_staged_refusal = |built: &Path, expected: &str| {
+            let message = format!("{:#}", staged_migrations(built).unwrap_err());
+            assert!(message.contains(expected), "{message}");
+        };
+
+        // 1. Missing migrations root when files is non-empty.
+        {
+            let scratch = tempfile::tempdir().unwrap();
+            let built = built_preview(scratch.path());
+            with_ledger_manifest(&built, serde_json::json!(["0001_init.sql"]));
+            let output = scratch.path().join("bundle");
+            let message = refusal(&built, &output);
+            assert!(message.contains("migrations"), "{message}");
+            assert!(!output.exists());
+            assert!(bundle_digest(&built).is_err());
+            assert_staged_refusal(&built, "migrations");
+        }
+
+        // 2. Missing connection directory when migrations root exists.
+        {
+            let scratch = tempfile::tempdir().unwrap();
+            let built = built_preview(scratch.path());
+            fs::create_dir_all(built.join("migrations")).unwrap();
+            with_ledger_manifest(&built, serde_json::json!(["0001_init.sql"]));
+            let output = scratch.path().join("bundle");
+            let message = refusal(&built, &output);
+            assert!(message.contains("migrations/ledger"), "{message}");
+            assert!(!output.exists());
+            assert!(bundle_digest(&built).is_err());
+            assert_staged_refusal(&built, "migrations/ledger");
+        }
+
+        // 3. Missing declared SQL file.
+        {
+            let scratch = tempfile::tempdir().unwrap();
+            let built = built_preview(scratch.path());
+            fs::create_dir_all(built.join("migrations/ledger")).unwrap();
+            fs::write(
+                built.join("migrations/ledger/0001_init.sql"),
+                b"SELECT 1;\n",
+            )
+            .unwrap();
+            with_ledger_manifest(
+                &built,
+                serde_json::json!(["0001_init.sql", "0002_missing.sql"]),
+            );
+            let output = scratch.path().join("bundle");
+            let message = refusal(&built, &output);
+            assert!(
+                message.contains("migrations/ledger/0002_missing.sql"),
+                "{message}"
+            );
+            assert!(!output.exists());
+            assert!(bundle_digest(&built).is_err());
+            assert_staged_refusal(&built, "migrations/ledger/0002_missing.sql");
+        }
+
+        // 4. Symlinked intermediate `migrations` directory (both non-empty and empty files).
+        for files in [serde_json::json!(["0001_init.sql"]), serde_json::json!([])] {
+            let scratch = tempfile::tempdir().unwrap();
+            let built = built_preview(scratch.path());
+            let outside = scratch.path().join("outside-migrations");
+            fs::create_dir_all(outside.join("ledger")).unwrap();
+            fs::write(outside.join("ledger/0001_init.sql"), b"SELECT 1;\n").unwrap();
+            std::os::unix::fs::symlink(&outside, built.join("migrations")).unwrap();
+            with_ledger_manifest(&built, files);
+            let output = scratch.path().join("bundle");
+            let message = refusal(&built, &output);
+            assert!(message.contains("migrations"), "{message}");
+            assert!(!output.exists());
+            assert!(bundle_digest(&built).is_err());
+            assert_staged_refusal(&built, "migrations");
+            assert!(open_bundle_file(&built, "migrations/ledger/0001_init.sql").is_err());
+        }
+
+        // 5. Symlinked intermediate `migrations/<name>` directory (both non-empty and empty files).
+        for files in [serde_json::json!(["0001_init.sql"]), serde_json::json!([])] {
+            let scratch = tempfile::tempdir().unwrap();
+            let built = built_preview(scratch.path());
+            let outside = scratch.path().join("outside-ledger");
+            fs::create_dir_all(&outside).unwrap();
+            fs::write(outside.join("0001_init.sql"), b"SELECT 1;\n").unwrap();
+            fs::create_dir_all(built.join("migrations")).unwrap();
+            std::os::unix::fs::symlink(&outside, built.join("migrations/ledger")).unwrap();
+            with_ledger_manifest(&built, files);
+            let output = scratch.path().join("bundle");
+            let message = refusal(&built, &output);
+            assert!(message.contains("migrations/ledger"), "{message}");
+            assert!(!output.exists());
+            assert!(bundle_digest(&built).is_err());
+            assert_staged_refusal(&built, "migrations/ledger");
+            assert!(open_bundle_file(&built, "migrations/ledger/0001_init.sql").is_err());
+        }
+
+        // 6. Symlinked SQL file inside migrations/<name>.
+        {
+            let scratch = tempfile::tempdir().unwrap();
+            let built = built_preview(scratch.path());
+            let outside = scratch.path().join("outside.sql");
+            fs::write(&outside, b"SELECT 1;\n").unwrap();
+            fs::create_dir_all(built.join("migrations/ledger")).unwrap();
+            std::os::unix::fs::symlink(&outside, built.join("migrations/ledger/0001_init.sql"))
+                .unwrap();
+            with_ledger_manifest(&built, serde_json::json!(["0001_init.sql"]));
+            let output = scratch.path().join("bundle");
+            let message = refusal(&built, &output);
+            assert!(message.contains("regular files"), "{message}");
+            assert!(!output.exists());
+            assert!(bundle_digest(&built).is_err());
+            assert_staged_refusal(&built, "migrations/ledger/0001_init.sql");
+            assert!(open_bundle_file(&built, "migrations/ledger/0001_init.sql").is_err());
+        }
+
+        // 7. Regular file at intermediate directory paths (`migrations` or `migrations/ledger`).
+        {
+            let scratch = tempfile::tempdir().unwrap();
+            let built = built_preview(scratch.path());
+            fs::write(built.join("migrations"), b"not a directory").unwrap();
+            with_ledger_manifest(&built, serde_json::json!(["0001_init.sql"]));
+            let output = scratch.path().join("bundle");
+            let message = refusal(&built, &output);
+            assert!(message.contains("migrations"), "{message}");
+            assert!(!output.exists());
+            assert!(bundle_digest(&built).is_err());
+            assert_staged_refusal(&built, "migrations");
+        }
+        {
+            let scratch = tempfile::tempdir().unwrap();
+            let built = built_preview(scratch.path());
+            fs::create_dir_all(built.join("migrations")).unwrap();
+            fs::write(built.join("migrations/ledger"), b"not a directory").unwrap();
+            with_ledger_manifest(&built, serde_json::json!(["0001_init.sql"]));
+            let output = scratch.path().join("bundle");
+            let message = refusal(&built, &output);
+            assert!(message.contains("migrations/ledger"), "{message}");
+            assert!(!output.exists());
+            assert!(bundle_digest(&built).is_err());
+            assert_staged_refusal(&built, "migrations/ledger");
+        }
+
+        // 8. Directory at a migration SQL file path.
+        {
+            let scratch = tempfile::tempdir().unwrap();
+            let built = built_preview(scratch.path());
+            fs::create_dir_all(built.join("migrations/ledger/0001_init.sql")).unwrap();
+            with_ledger_manifest(&built, serde_json::json!(["0001_init.sql"]));
+            let output = scratch.path().join("bundle");
+            let message = refusal(&built, &output);
+            assert!(message.contains("regular files"), "{message}");
+            assert!(!output.exists());
+            assert!(bundle_digest(&built).is_err());
+            assert_staged_refusal(&built, "regular files");
+        }
+
+        // 9. Named pipe (FIFO) at a migration SQL file path (refused without blocking).
+        {
+            let scratch = tempfile::tempdir().unwrap();
+            let built = built_preview(scratch.path());
+            fs::create_dir_all(built.join("migrations/ledger")).unwrap();
+            let fifo = built.join("migrations/ledger/0001_init.sql");
+            rustix::fs::mknodat(
+                rustix::fs::CWD,
+                &fifo,
+                rustix::fs::FileType::Fifo,
+                rustix::fs::Mode::from_raw_mode(0o600),
+                0,
+            )
+            .unwrap();
+            with_ledger_manifest(&built, serde_json::json!(["0001_init.sql"]));
+            let output = scratch.path().join("bundle");
+            let message = refusal(&built, &output);
+            assert!(message.contains("regular files"), "{message}");
+            assert!(!output.exists());
+            assert!(bundle_digest(&built).is_err());
+            assert_staged_refusal(&built, "regular files");
+            let open_error = format!(
+                "{:#}",
+                open_bundle_file(&built, "migrations/ledger/0001_init.sql").unwrap_err()
+            );
+            assert!(open_error.contains("regular files"), "{open_error}");
+        }
     }
 }

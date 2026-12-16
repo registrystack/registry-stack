@@ -27,6 +27,7 @@ pub(crate) mod guard;
 mod issuer;
 mod journey;
 mod journey_session;
+mod migrations;
 mod owner_report;
 pub(crate) mod plan;
 mod preview;
@@ -37,6 +38,7 @@ mod reload;
 mod roles;
 #[cfg(feature = "schema")]
 pub mod schema;
+mod service_provision;
 mod session_run;
 mod sinks;
 
@@ -131,6 +133,8 @@ enum Entry {
     HostedFunctionCall(function_host::FunctionCall),
     #[command(hide = true)]
     HostedFunctionIdentity(function_host::FunctionIdentity),
+    #[command(hide = true)]
+    HostedServiceProvision(registry_platform_provision::cli::FunctionProvisionArgs),
     Check {
         /// Refuse unaccepted warnings. Development posture listings do not count.
         #[arg(long)]
@@ -488,7 +492,20 @@ fn provisioned_labels(root: &Path) -> Result<Vec<(String, bool)>> {
             _ => {}
         }
     }
+    if input.session_binary.is_some() {
+        labels.push((database::SESSION_LABEL.to_owned(), false));
+    }
     Ok(labels)
+}
+
+/// The names of each database a lost managed run created for itself alone.
+/// The kept volume retains the others.
+fn per_run_object_names(root: &Path, run_id: &str) -> Result<Vec<Vec<String>>> {
+    provisioned_labels(root)?
+        .into_iter()
+        .filter(|(label, _)| database::is_rehearsal_label(label))
+        .map(|(label, spatial)| database::run_object_names(run_id, &label, spatial))
+        .collect()
 }
 
 fn provisioned_objects(root: &Path, run_id: &str) -> Result<Vec<Value>> {
@@ -688,6 +705,7 @@ pub fn run(args: Args, stdout: &mut dyn Write, stderr: &mut dyn Write) -> ExitCo
         Entry::HostedFunctionIdentity(args) => {
             return function_host::identity(args, stdout, stderr)
         }
+        Entry::HostedServiceProvision(args) => return service_provision::run(args, stdout, stderr),
         Entry::Supervisor { root } => {
             // The CLI panic hook exits immediately. In the supervisor, unwind
             // so its startup boundary can release the run, and record the
@@ -3552,11 +3570,7 @@ fn recover_run(run_id: &str) -> Result<Value> {
                 && read_json::<Option<RecoveryIdentity>>(&root.join(POSTGRES_IDENTITY), 1024)?
                     .is_some();
             let (dropped, not_dropped) = if provisioned {
-                let names = provisioned_labels(&root)?
-                    .into_iter()
-                    .filter(|(label, _)| database::is_rehearsal_label(label))
-                    .map(|(label, spatial)| database::run_object_names(run_id, &label, spatial))
-                    .collect::<Result<Vec<_>>>()?;
+                let names = per_run_object_names(&root, run_id)?;
                 match docker.drop_rehearsals(run_id, names)? {
                     docker::RehearsalCleanup::Dropped(names) => (names, Vec::new()),
                     docker::RehearsalCleanup::NotDropped(names) => (Vec::new(), names),
@@ -6163,6 +6177,50 @@ exit {exit}
                 ("casework".to_owned(), false)
             ]
         );
+    }
+
+    #[test]
+    fn only_a_run_that_launches_session_lists_its_per_run_session_database() {
+        let scratch = tempfile::tempdir().unwrap();
+        let root = scratch.path();
+        fake_run(
+            root,
+            json!([
+                {"product": "breg", "project": ".", "audience": "registry"},
+                {"product": "casework", "project": ".", "audience": "casework"}
+            ]),
+            false,
+        );
+        let breg_test = database::run_object_names(RUN_ID, "breg_test", false).unwrap();
+        let session = database::run_object_names(RUN_ID, "session", false).unwrap();
+        assert!(!provisioned_labels(root)
+            .unwrap()
+            .iter()
+            .any(|(label, _)| label == "session"));
+        assert_eq!(
+            per_run_object_names(root, RUN_ID).unwrap(),
+            std::slice::from_ref(&breg_test)
+        );
+
+        let path = root.join("input.json");
+        let mut input: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        input["session_binary"] = json!("/bin/registry-session");
+        fs::write(&path, input.to_string()).unwrap();
+        assert_eq!(
+            provisioned_labels(root).unwrap().last().unwrap(),
+            &("session".to_owned(), false)
+        );
+        // A kept volume retains BReg and Casework. Session's database goes
+        // with the lost run, as the BReg rehearsal does.
+        assert_eq!(
+            per_run_object_names(root, RUN_ID).unwrap(),
+            [breg_test, session.clone()]
+        );
+        let facts = lost_supervisor_facts(root, RUN_ID);
+        let listed = facts["objects"].as_array().unwrap().last().unwrap();
+        assert_eq!(listed["label"], "session");
+        assert_eq!(listed["database"], json!(session[2]));
+        assert_eq!(listed["roles"], json!(session[..2]));
     }
 
     #[test]

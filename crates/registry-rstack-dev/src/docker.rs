@@ -2,7 +2,10 @@
 //! PostgreSQL containers published on loopback, serving verified TLS and
 //! removed by run label when the run stops, expires or is recovered.
 
-use registry_platform_provision::sql::{quote_identifier, quote_literal};
+use registry_platform_provision::{
+    sql::{create_function_role_sql, quote_identifier, quote_literal},
+    FunctionPlan, Scope,
+};
 use serde::Serialize;
 
 use anyhow::{anyhow, bail, ensure, Context, Result};
@@ -25,6 +28,14 @@ const PG_VOLUME_PATH: &str = "/var/lib/postgresql";
 
 pub(super) fn volume_name(key: &str) -> String {
     format!("rstack-development-project-{key}")
+}
+
+fn state_root_label(root: &Path) -> Result<String> {
+    let state = root.parent().context("missing development state root")?;
+    Ok(format!(
+        "org.registrystack.rstack.state-root={}",
+        state.display()
+    ))
 }
 
 /// The official multi-arch PostgreSQL image.
@@ -145,7 +156,7 @@ impl Docker {
         match self.run(&["version", "--format", "{{.Server.Version}}"], None, PROBE_DEADLINE) {
             Ok(_) => Ok(self),
             Err(error) => Err(operational(anyhow!(
-                "Docker is not available to run the development PostgreSQL server ({error:#}); install Docker, or pass --database-url (or set RSTACK_DEV_DATABASE_URL) to use a PostgreSQL server you run"
+                "Docker is not available ({error:#}). Declared postgres connections and Mailpit for SMTP require Docker. Start or install Docker, or pass --database-url (or set RSTACK_DEV_DATABASE_URL) to use your own PostgreSQL server if only the product database needs Docker."
             ))),
         }
     }
@@ -312,12 +323,7 @@ impl Docker {
                     project.display()
                 ),
                 "--label",
-                &format!(
-                    "org.registrystack.rstack.state-root={}",
-                    root.parent()
-                        .context("missing development state root")?
-                        .display()
-                ),
+                &state_root_label(root)?,
                 &volume,
             ],
             None,
@@ -337,7 +343,7 @@ impl Docker {
         let mount = format!("{volume}:{PG_VOLUME_PATH}");
         let name = container_name(run_id);
         let label = format!("{LABEL}={run_id}");
-        let (id, password) = self.launch_postgres(root, image, &name, &label, Some(&mount))?;
+        let (id, password) = self.launch_postgres(root, image, &name, &[&label], Some(&mount))?;
 
         let attached_generation = self.volume_generation(key).with_context(|| {
             format!("Cannot inspect the attached PostgreSQL volume {volume}. Start with --clean")
@@ -392,30 +398,54 @@ impl Docker {
         connection: &str,
     ) -> Result<HostInput> {
         let credential_file = root.join(format!("connection-{connection}"));
+        let state_label = state_root_label(root)?;
         let root = root.join(format!("function-postgres-{connection}"));
         super::private_directory(&root)?;
         let name = format!("rstack-dev-{run_id}-function-{connection}");
         let label = format!("{LABEL}={run_id}");
-        let (id, _) = self.launch_postgres(&root, Image::for_plan(false), &name, &label, None)?;
+        let (id, _) = self.launch_postgres(
+            &root,
+            Image::for_plan(false),
+            &name,
+            &[&state_label, &label],
+            None,
+        )?;
         let port = self.postgres_port(&id, &name)?;
         self.await_ready(&id, &name, &label)?;
         let tls = self.secure_postgres(&root, &id, &name, &label)?;
         let ca = root.join("postgres-ca.crt");
         write_private(&ca, &tls.ca_pem)?;
 
-        let (database, role) = super::connections::postgres_names(service, connection);
+        let plan = FunctionPlan::new(service, connection);
         let password = database::random_password()?;
         let verifier = Zeroizing::new(postgres_protocol::password::scram_sha_256(
             password.as_bytes(),
         ));
-        let role_sql = quote_identifier(&role);
-        let sql = Zeroizing::new(format!(
-            "CREATE ROLE {role_sql} LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE PASSWORD {};\nCREATE DATABASE {} OWNER {role_sql};\n",
-            quote_literal(verifier.as_str()),
-            quote_identifier(&database),
+        let mut server_sql = String::new();
+        let mut database_sql = String::new();
+        for statement in &plan.statements {
+            let sql = match statement.scope {
+                Scope::Server => &mut server_sql,
+                Scope::Database => &mut database_sql,
+            };
+            sql.push_str(&statement.printable);
+            sql.push_str(";\n");
+        }
+        // Keep the plan's psql transaction around the role and its marker.
+        let printable = create_function_role_sql(&plan.role, &plan.marker, None);
+        let (before, after) = server_sql
+            .split_once(&printable)
+            .context("missing function role in the provisioning plan")?;
+        let login = Zeroizing::new(create_function_role_sql(
+            &plan.role,
+            &plan.marker,
+            Some(&verifier),
         ));
-        self.sql(&id, &sql)
+        let server_sql = Zeroizing::new(format!("{before}{}{after}", login.as_str()));
+        self.sql(&id, &server_sql)
             .map_err(|_| anyhow!("cannot create the function connection database and role; inspect the local PostgreSQL container"))?;
+        self.sql_in(&id, &plan.database, &database_sql)
+            .map_err(|_| anyhow!("cannot grant public schema access for the function connection; inspect the local PostgreSQL container"))?;
 
         #[derive(Serialize)]
         struct Credential<'a> {
@@ -423,13 +453,13 @@ impl Docker {
             password: &'a str,
         }
         let credential = Zeroizing::new(serde_json::to_vec(&Credential {
-            user: &role,
+            user: &plan.role,
             password: &password,
         })?);
         write_private(&credential_file, &credential)?;
         Ok(HostInput::Postgres {
             port,
-            database,
+            database: plan.database,
             ca_file: ca,
             credential_file,
         })
@@ -440,7 +470,7 @@ impl Docker {
         root: &Path,
         image: Image,
         name: &str,
-        label: &str,
+        labels: &[&str],
         mount: Option<&str>,
     ) -> Result<(String, Zeroizing<String>)> {
         // The password reaches Docker in an owner-only file, never in an
@@ -460,13 +490,14 @@ impl Docker {
             "--detach",
             "--name",
             name,
-            "--label",
-            label,
             "--publish",
             "127.0.0.1::5432",
             "--env-file",
             env_file,
         ];
+        for &label in labels {
+            arguments.extend(["--label", label]);
+        }
         if let Some(mount) = mount {
             arguments.extend(["-v", mount]);
         }
@@ -690,6 +721,10 @@ impl Docker {
     /// Run SQL in the container's own `psql` over its local socket. The SQL
     /// travels on stdin, never in an argument.
     fn sql(&self, id: &str, statements: &str) -> Result<String> {
+        self.sql_in(id, "postgres", statements)
+    }
+
+    fn sql_in(&self, id: &str, database: &str, statements: &str) -> Result<String> {
         self.run(
             &[
                 "exec",
@@ -705,7 +740,7 @@ impl Docker {
                 "-U",
                 "postgres",
                 "-d",
-                "postgres",
+                database,
             ],
             Some(statements.as_bytes()),
             COMMAND_DEADLINE,
@@ -924,6 +959,13 @@ fn pem(label: &str, der: &[u8]) -> Zeroizing<Vec<u8>> {
     text
 }
 
+#[cfg(all(test, feature = "postgres-test"))]
+pub(super) fn test_ca_pem() -> Vec<u8> {
+    RunTls::generate()
+        .expect("synthetic test CA must generate")
+        .ca_pem
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1007,6 +1049,48 @@ mod tests {
         }
     }
 
+    fn assert_function_statements(psql: &str, plan: &FunctionPlan) {
+        // The fake appends each run's TLS setup before the provisioning SQL.
+        let (_, sql) = psql.rsplit_once("SHOW ssl;\n").unwrap();
+        let (before, rest) = sql.split_once(" PASSWORD '").unwrap();
+        let (verifier, after) = rest.split_once('\'').unwrap();
+        assert!(verifier.starts_with("SCRAM-SHA-256$"));
+        let mut expected = String::new();
+        for statement in &plan.statements {
+            expected.push_str(&statement.printable);
+            expected.push_str(";\n");
+        }
+        assert!(
+            format!("{before}{after}") == expected,
+            "function SQL differs from the provisioner plan"
+        );
+    }
+
+    #[test]
+    fn dev_function_database_sends_the_provisioner_statements() {
+        let fake = Fake::new();
+        fake.docker
+            .start_function_postgres(&fake.root(), RUN_ID, "review-service", "ledger")
+            .unwrap();
+        let psql = fs::read_to_string(fake.state().join("psql.log")).unwrap();
+        assert_function_statements(&psql, &FunctionPlan::new("review-service", "ledger"));
+    }
+
+    #[test]
+    fn function_postgres_container_carries_the_state_root_label() {
+        let fake = Fake::new();
+        fake.docker
+            .start_function_postgres(&fake.root(), RUN_ID, "review-service", "ledger")
+            .unwrap();
+        let runs = fake.invocations("run");
+        assert_eq!(runs.len(), 1);
+        assert!(runs[0].contains(&format!("--label {LABEL}={RUN_ID} ")));
+        assert!(runs[0].contains(&format!(
+            "--label org.registrystack.rstack.state-root={} ",
+            fake.scratch.path().display()
+        )));
+    }
+
     #[test]
     fn function_databases_have_distinct_labelled_containers_and_no_retained_volume() {
         let fake = Fake::new();
@@ -1028,12 +1112,13 @@ mod tests {
                 .root()
                 .join(format!("function-connection-{name}-url"))
                 .exists());
-            let (database, role) =
-                super::super::connections::postgres_names("review-service", name);
+            let plan = FunctionPlan::new("review-service", name);
+            let database = plan.database.as_str();
+            let role = plan.role.as_str();
             let saved: serde_json::Value =
                 serde_json::from_slice(&fs::read(&credential).unwrap()).unwrap();
             assert_eq!(saved.as_object().unwrap().len(), 2);
-            assert_eq!(saved["user"], role);
+            assert!(saved["user"] == role);
             let password = saved["password"]
                 .as_str()
                 .filter(|value| !value.is_empty())
@@ -1044,10 +1129,18 @@ mod tests {
             let fields = serialized.to_string();
             assert!(
                 !fields.contains(password)
-                    && !fields.contains(&role)
+                    && !fields.contains(role)
                     && !fields.contains("postgresql://")
             );
             assert!(!fake.argv().contains(password));
+            let psql = fs::read_to_string(fake.state().join("psql.log")).unwrap();
+            assert!(!psql.contains(password));
+            assert_function_statements(&psql, &plan);
+            assert!(!psql.contains(" OWNER "));
+            assert!(fake
+                .invocations("exec")
+                .iter()
+                .any(|line| line.ends_with(&format!(" -d {database}"))));
         }
         assert_eq!(fake.containers().len(), 2);
         assert!(fake.invocations("volume").is_empty());
@@ -1057,7 +1150,7 @@ mod tests {
 
     #[test]
     #[ignore = "requires local Docker and psql"]
-    fn function_postgres_accepts_the_issued_role_over_verified_tls() -> Result<()> {
+    fn dev_and_provisioner_catalogs_match() -> Result<()> {
         let root = tempfile::Builder::new()
             .prefix("function connection ")
             .tempdir()?;
@@ -1081,24 +1174,81 @@ mod tests {
             let password = saved["password"]
                 .as_str()
                 .context("missing connection password")?;
-            let output = Command::new("psql")
-                .env_clear()
-                .env("PATH", std::env::var_os("PATH").context("missing PATH")?)
-                .env("PGPASSWORD", password)
-                .env("PGSSLMODE", "verify-full")
-                .env("PGSSLROOTCERT", ca_file)
-                .args(["--host", "127.0.0.1", "--port", &port.to_string(), "--dbname", &database, "--username", user,
-                    "-XAtw", "-c",
-                    "CREATE TABLE fixture (id integer); SELECT current_database(), current_user, rolsuper, rolcreatedb, ssl FROM pg_roles, pg_stat_ssl WHERE rolname = current_user AND pid = pg_backend_pid();",
-                ])
-                .output()?;
+            let path = std::env::var_os("PATH").context("missing PATH")?;
+            let run_psql = |sql: &str| {
+                Command::new("psql")
+                    .env_clear()
+                    .env("PATH", &path)
+                    .env("PGPASSWORD", password)
+                    .env("PGSSLMODE", "verify-full")
+                    .env("PGSSLROOTCERT", &ca_file)
+                    .args([
+                        "--host",
+                        "127.0.0.1",
+                        "--port",
+                        &port.to_string(),
+                        "--dbname",
+                        &database,
+                        "--username",
+                        user,
+                        "-XAtw",
+                        "-c",
+                        sql,
+                    ])
+                    .output()
+            };
+            let plan = FunctionPlan::new("review-service", "ledger");
+            let output = run_psql(
+                "CREATE TABLE fixture (id integer); \
+                 SELECT current_database(), current_user, pg_get_userbyid(d.datdba), \
+                 r.rolcanlogin, r.rolsuper, r.rolcreatedb, r.rolcreaterole, r.rolconnlimit, \
+                 r.rolinherit, r.rolbypassrls, r.rolreplication, \
+                 EXISTS (SELECT 1 FROM pg_auth_members WHERE member = r.oid), \
+                 shobj_description(r.oid, 'pg_authid'), shobj_description(d.oid, 'pg_database'), \
+                 has_database_privilege(current_user, current_database(), 'CONNECT'), \
+                 has_database_privilege('public', current_database(), 'CONNECT'), \
+                 has_database_privilege(current_user, current_database(), 'CREATE'), \
+                 has_database_privilege(current_user, current_database(), 'TEMP'), \
+                 has_schema_privilege(current_user, 'public', 'USAGE'), \
+                 has_schema_privilege(current_user, 'public', 'CREATE'), \
+                 has_schema_privilege('public', 'public', 'CREATE'), \
+                 EXISTS (SELECT 1 FROM pg_namespace n, aclexplode(n.nspacl) a WHERE n.nspname = 'public' AND a.grantee = r.oid AND a.privilege_type = 'USAGE'), \
+                 EXISTS (SELECT 1 FROM pg_namespace n, aclexplode(n.nspacl) a WHERE n.nspname = 'public' AND a.grantee = r.oid AND a.privilege_type = 'CREATE'), \
+                 s.ssl \
+                 FROM pg_roles AS r, pg_database AS d, pg_stat_ssl AS s \
+                 WHERE r.rolname = current_user \
+                   AND d.datname = current_database() \
+                   AND s.pid = pg_backend_pid();",
+            )?;
             ensure!(
                 output.status.success(),
-                "the function role could not connect with verified TLS or create its table"
+                "the function role could not connect with verified TLS or create its table (status: {})",
+                output.status
             );
-            assert_eq!(
-                String::from_utf8(output.stdout)?.lines().last(),
-                Some(format!("{database}|{user}|f|f|t").as_str())
+            let actual = String::from_utf8(output.stdout)?;
+            let expected = format!(
+                "{}|{}|postgres|t|f|f|f|20|f|f|f|f|{}|{}|\
+                 t|f|f|f|t|t|f|t|t|t",
+                plan.database, plan.role, plan.marker, plan.marker
+            );
+            ensure!(
+                actual.lines().last() == Some(expected.as_str()),
+                "function database catalog differs from the provisioner contract"
+            );
+            let alter = run_psql(&format!(
+                "ALTER DATABASE {} SET search_path = public;",
+                quote_identifier(&database),
+            ))?;
+            ensure!(
+                !alter.status.success(),
+                "a non-owner function role must not alter its database (status: {})",
+                alter.status
+            );
+            let stderr = String::from_utf8_lossy(&alter.stderr);
+            ensure!(
+                stderr.contains("must be owner of database"),
+                "ALTER DATABASE failed without the expected ownership refusal (status: {})",
+                alter.status
             );
             Ok(())
         };
@@ -1423,6 +1573,16 @@ mod tests {
             let message = format!("{error:#}");
             assert!(
                 message.contains("install Docker, or pass --database-url"),
+                "{message}"
+            );
+            assert!(message.contains("RSTACK_DEV_DATABASE_URL"), "{message}");
+            assert!(
+                message.contains("if only the product database needs Docker"),
+                "{message}"
+            );
+            assert!(
+                message
+                    .contains("Declared postgres connections and Mailpit for SMTP require Docker"),
                 "{message}"
             );
         }

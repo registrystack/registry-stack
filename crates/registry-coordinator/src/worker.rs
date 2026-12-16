@@ -1377,6 +1377,26 @@ mod tests {
     }
 
     #[test]
+    fn an_uncertain_function_answer_holds_with_only_a_reviewed_code() {
+        for (code, expected) in [
+            ("function-answer-encoded-extra", "remote-uncertain"),
+            ("function-answer-encoded", "function-answer-encoded"),
+        ] {
+            let sent = call_result(
+                CallOutcome::Uncertain { code: code.into() },
+                "next",
+                Some("refused"),
+                false,
+            );
+            assert_eq!(sent.outcome, SendOutcome::MaybeSent);
+            assert!(sent.detail.uncertain);
+            assert!(sent.detail.next.is_none());
+            assert!(sent.detail.output.is_none());
+            assert_eq!(sent.detail.failure_code, Some(expected));
+        }
+    }
+
+    #[test]
     fn a_busy_answer_that_may_follow_an_effect_retries_with_the_effect_unknown() {
         let unavailable = |code: &str, retry_after| CallOutcome::UncertainRetryable {
             code: code.into(),

@@ -47,7 +47,7 @@ pub(super) struct Preview {
     /// BReg paths exposed to the page of the single `actor`, grouped by method.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub breg: Option<Routes>,
-    /// Development values of the secrets the served functions declare in service.yaml, keyed by secret name. Each value is a `secret:file/<file>` reference to an owner-only file in `fixture/` beside dev.yaml. Omit when no served function declares a secret.
+    /// Development values of the secrets the served functions declare in service.yaml and of the secret each served function's webhook caller names, keyed by secret name. Each value is a `secret:file/<file>` reference to an owner-only file in `fixture/` beside dev.yaml. Only Session receives a webhook secret. Omit when no served function declares a secret or names a webhook secret.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "schema", schemars(schema_with = "secrets_schema"))]
     pub secrets: Option<BTreeMap<LocalId, SecretReference>>,
@@ -223,6 +223,14 @@ pub(super) struct BuildPlan {
     /// The secret names each served function declares.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub declared_secrets: BTreeMap<LocalId, Vec<LocalId>>,
+    /// The secret each served function's webhook names, which only
+    /// Session receives.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub webhook_secrets: BTreeMap<LocalId, LocalId>,
+    /// The scheme Session verifies each served function's webhook
+    /// deliveries with.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    webhook_schemes: BTreeMap<LocalId, service::WebhookScheme>,
     pub product: PreviewProduct,
     /// Profiles of the primary BReg's actors with a declared Proposal start.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
@@ -252,6 +260,10 @@ pub(super) struct BuildPlan {
     /// The service inventory, including names no served function uses.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub(super) connections: BTreeMap<LocalId, service::CompiledConnection>,
+    /// The service's store, with every declared collection, including ones
+    /// no served function lists. Absent when the service declares no store.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    store: Option<ManifestStore>,
     /// Each served function as the bundle manifest lists it, sorted by ID.
     #[serde(default)]
     manifest_functions: Vec<ManifestFunction>,
@@ -276,9 +288,19 @@ struct ManifestFunction {
     secrets: Vec<LocalId>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     connections: Vec<service::ManifestConnection>,
+    /// The store collections the function lists, in declared order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    store: Vec<LocalId>,
     timeout_seconds: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    stream: Option<service::CompiledStream>,
     body_bytes: u32,
     concurrency: ManifestConcurrency,
+}
+
+#[derive(Deserialize, Serialize)]
+struct ManifestStore {
+    collections: Vec<LocalId>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -362,11 +384,23 @@ impl BuildPlan {
     }
 
     fn page_functions(&self) -> impl Iterator<Item = &ManifestFunction> {
+        self.manifest_functions
+            .iter()
+            .filter(|function| self.is_page_function(&function.id))
+    }
+
+    /// The served functions Session admits a caller of: page and public
+    /// functions, and every function with a webhook caller.
+    fn session_admitted_functions(&self) -> impl Iterator<Item = &ManifestFunction> {
         self.manifest_functions.iter().filter(|function| {
-            self.preview["functions"]
-                .as_array()
-                .is_some_and(|page| page.iter().any(|id| id == function.id.as_str()))
+            self.is_page_function(&function.id) || self.webhook_schemes.contains_key(&function.id)
         })
+    }
+
+    fn is_page_function(&self, id: &LocalId) -> bool {
+        self.preview["functions"]
+            .as_array()
+            .is_some_and(|page| page.iter().any(|name| name == id.as_str()))
     }
 
     fn is_public_function(&self, id: &LocalId) -> bool {
@@ -375,10 +409,12 @@ impl BuildPlan {
             .is_some_and(|public| public.iter().any(|name| name == id.as_str()))
     }
 
+    /// The service authorities Session holds: those of the functions it
+    /// admits a caller of, webhook functions included.
     pub(super) fn page_service_authorities(
         &self,
     ) -> impl Iterator<Item = &FunctionServiceProducts> {
-        self.page_functions()
+        self.session_admitted_functions()
             .filter_map(|function| self.function_service_products.get(&function.id))
     }
 
@@ -410,7 +446,10 @@ impl BuildPlan {
                 .map(|(id, entry)| (id.to_string(), entry.key().to_owned()))
                 .collect::<BTreeSet<_>>()
         };
+        // Session reads each webhook secret from the file staged at the
+        // first start.
         self.machine_callers == candidate.machine_callers
+            && self.webhook_secrets == candidate.webhook_secrets
             && self.function_connection_names() == candidate.function_connection_names()
             && person_products(self) == person_products(candidate)
     }
@@ -532,24 +571,41 @@ impl BuildPlan {
                 .collect()
         };
         let entries = self
-            .page_functions()
+            .session_admitted_functions()
             .map(|function| {
                 let name = function.id.as_str();
                 let callers = self
                     .function_products
                     .get(&function.id)
                     .map_or(&[] as &[LocalId], Vec::as_slice);
-                let admission = if self.is_public_function(&function.id) {
+                let mut admission = if self.is_public_function(&function.id) {
                     json!({"public": {}})
-                } else {
+                } else if self.is_page_function(&function.id) {
                     json!({"page": {"signIns": [super::session_run::SIGN_IN]}})
+                } else {
+                    json!({})
                 };
+                // A machine or Coordinator caller stays with the host. The
+                // webhook secret is the file staged at the first start.
+                if let (Some(scheme), Some(secret)) = (
+                    self.webhook_schemes.get(&function.id),
+                    self.webhook_secrets.get(&function.id),
+                ) {
+                    admission["webhook"] = json!({
+                        "scheme": scheme,
+                        "secretRef": format!("secret:file/{SECRET_FILE_PREFIX}{secret}"),
+                        "delivery": "inline",
+                    });
+                }
                 let mut entry = json!({
                     "prefix": format!("/api/functions/{name}"),
                     "asCaller": products(callers)?,
                     "callers": admission,
                     "timeoutSeconds": function.timeout_seconds,
                 });
+                if let Some(stream) = &function.stream {
+                    entry["stream"] = json!(stream);
+                }
                 if let Some(authority) = self.function_service_products.get(&function.id) {
                     entry["asService"] = json!({
                         "role": authority.role,
@@ -733,6 +789,15 @@ impl BuildPlan {
         );
         self
     }
+
+    /// The same plan, with `function` naming `secret` for its webhook.
+    pub(super) fn naming_webhook_secret(mut self, function: &str, secret: &str) -> Self {
+        self.webhook_secrets.insert(
+            LocalId::new(function).unwrap(),
+            LocalId::new(secret).unwrap(),
+        );
+        self
+    }
 }
 
 /// What the preview serves of the service's functions.
@@ -746,6 +811,8 @@ struct ServedFunctions {
     products: BTreeMap<LocalId, Vec<LocalId>>,
     service_products: BTreeMap<LocalId, FunctionServiceProducts>,
     secrets: BTreeMap<LocalId, Vec<LocalId>>,
+    webhook_secrets: BTreeMap<LocalId, LocalId>,
+    webhook_schemes: BTreeMap<LocalId, service::WebhookScheme>,
     manifest: Vec<ManifestFunction>,
 }
 
@@ -781,6 +848,8 @@ fn serve_functions(
         products: BTreeMap::new(),
         service_products: BTreeMap::new(),
         secrets: BTreeMap::new(),
+        webhook_secrets: BTreeMap::new(),
+        webhook_schemes: BTreeMap::new(),
         manifest: Vec::new(),
     };
     // The preview gateway uses the same default per-function pass cap as Session.
@@ -880,11 +949,13 @@ fn serve_functions(
                 ));
             }
             served.actors.insert(id.clone(), admitted);
-        } else {
-            served.coordinator_only.push(id.clone());
         }
-        // The preview's Coordinator plays every machine caller.
+        // The preview's Coordinator plays every machine caller. A webhook
+        // caller is Session's and grants none.
         if function.callers.machine.is_some() || function.callers.coordinator {
+            if !served.page.contains(id) {
+                served.coordinator_only.push(id.clone());
+            }
             served.machine.insert(id.clone());
         }
         // The pass door uses the reference the function author declared.
@@ -899,12 +970,20 @@ fn serve_functions(
         if !function.secrets.is_empty() {
             served.secrets.insert(id.clone(), function.secrets.clone());
         }
+        if let Some(webhook) = &function.callers.webhook {
+            served
+                .webhook_secrets
+                .insert(id.clone(), webhook.secret.clone());
+            served.webhook_schemes.insert(id.clone(), webhook.scheme);
+        }
         served.manifest.push(ManifestFunction {
             id: id.clone(),
             entry: format!("functions/{name}.mjs"),
             secrets: function.secrets.clone(),
             connections: service.manifest_connections(function),
+            store: function.store.clone(),
             timeout_seconds: function.limits.timeout_seconds,
+            stream: function.limits.stream.clone(),
             body_bytes: function.limits.body_bytes,
             concurrency: ManifestConcurrency {
                 per_caller: function.limits.per_caller,
@@ -937,12 +1016,14 @@ impl Preview {
             .collect()
     }
 
-    /// Each served function's secrets have a development value in an
-    /// owner-only file under `fixture/`, and every value belongs to one.
+    /// Each served function's secrets, and the secret its webhook names,
+    /// have a development value in an owner-only file under `fixture/`, and
+    /// every value belongs to one.
     fn check_secrets(
         &self,
         root: &Path,
         declared: &BTreeMap<LocalId, Vec<LocalId>>,
+        webhooks: &BTreeMap<LocalId, LocalId>,
     ) -> plan::SemanticResult<()> {
         let values = self.secrets.as_ref();
         if values.is_some_and(BTreeMap::is_empty) {
@@ -965,9 +1046,21 @@ impl Preview {
                 ));
             }
         }
+        for (function, name) in webhooks {
+            if !values.is_some_and(|values| values.contains_key(name)) {
+                let (function, name) = (function.as_str(), name.as_str());
+                return Err(plan::SemanticRefusal::new(
+                    if values.is_some() { "/preview/secrets" } else { "/preview" },
+                    format!("Function {function} names webhook secret {name}, which has no development value."),
+                    format!("Add {name} under preview.secrets as secret:file/<file>, with the file in fixture/ beside dev.yaml."),
+                ));
+            }
+        }
         for (name, reference) in values.into_iter().flatten() {
             let field = format!("/preview/secrets/{}", name.as_str());
-            if !declared.values().flatten().any(|declared| declared == name) {
+            if !declared.values().flatten().any(|declared| declared == name)
+                && !webhooks.values().any(|webhook| webhook == name)
+            {
                 return plan::refuse(
                     &field,
                     "No function the preview serves declares this secret.",
@@ -1239,7 +1332,7 @@ impl Preview {
         if let Some(routes) = &self.breg {
             check_routes(routes, "/preview/breg")?;
         }
-        self.check_secrets(&root, &served.secrets)?;
+        self.check_secrets(&root, &served.secrets, &served.webhook_secrets)?;
         let adapter_project = service
             .products
             .iter()
@@ -1314,6 +1407,12 @@ impl Preview {
             "coordinatorFunctions".into(),
             json!(served.coordinator_only),
         );
+        if !served.webhook_schemes.is_empty() {
+            policy.insert(
+                "webhookFunctions".into(),
+                json!(served.webhook_schemes.keys().collect::<Vec<_>>()),
+            );
+        }
         policy.insert("functionActors".into(), json!(served.actors));
         let mut machine_callers = BTreeMap::new();
         if let Some(id) = &service_id {
@@ -1410,6 +1509,8 @@ impl Preview {
             machine_callers,
             function_service_products: served.service_products,
             declared_secrets: served.secrets,
+            webhook_secrets: served.webhook_secrets,
+            webhook_schemes: served.webhook_schemes,
             product: PreviewProduct {
                 id: primary.id.clone(),
                 member: primary
@@ -1431,6 +1532,9 @@ impl Preview {
             adapter_project,
             service_id,
             connections: service.connections,
+            store: (!service.store.is_empty()).then_some(ManifestStore {
+                collections: service.store,
+            }),
             manifest_functions: served.manifest,
         })
     }
@@ -2559,6 +2663,190 @@ functions:
                 {"name": "ledger", "kind": "postgres"}
             ])
         );
+        assert!(plan.get("store").is_none());
+        assert!(plan["manifestFunctions"][0].get("store").is_none());
+    }
+
+    #[test]
+    fn the_preview_projects_the_declared_store_beside_a_connection_named_store() {
+        let built = build_with(actors(), |root| {
+            let declaration = SERVICE
+                .replace(
+                    "functions:\n",
+                    "connections:\n  store: {kind: postgres}\nstore:\n  collections: [cursors, leases, unused]\nfunctions:\n",
+                )
+                .replace(
+                    "    asCaller: [permits]",
+                    "    asCaller: [permits]\n    connections: [store]\n    store: [leases, cursors]",
+                );
+            fs::write(root.join("service.yaml"), declaration).unwrap();
+        })
+        .unwrap();
+        let plan = serde_json::to_value(built).unwrap();
+        // Every declared collection is kept, including one no function lists.
+        assert_eq!(
+            plan["store"],
+            json!({"collections": ["cursors", "leases", "unused"]})
+        );
+        assert_eq!(plan["connections"], json!({"store": {"kind": "postgres"}}));
+        assert_eq!(
+            plan["manifestFunctions"][0]["connections"],
+            json!([{"name": "store", "kind": "postgres"}])
+        );
+        assert_eq!(
+            plan["manifestFunctions"][0]["store"],
+            json!(["leases", "cursors"])
+        );
+        let captured: BuildPlan = serde_json::from_value(plan.clone()).unwrap();
+        assert_eq!(serde_json::to_value(captured).unwrap(), plan);
+    }
+
+    #[test]
+    fn preview_manifest_keeps_compiled_stream_limits_only_when_declared() {
+        let built = build_with(actors(), |root| {
+            declare(
+                root,
+                "",
+                "functions:
+  assess-permit: {}
+  export:
+    callers: {machine: {}}
+    limits: {timeoutSeconds: 120, stream: {idleSeconds: 45, maximumSeconds: 900}}
+  search:
+    asService: {role: flow, products: [permits]}
+    callers: {public: {}}
+    limits: {stream: {idleSeconds: 90, maximumSeconds: 60, productCalls: false}}
+  watch:
+    callers: {page: {}}
+    limits: {stream: {}}
+  watch-permits:
+    asCaller: [permits]
+    callers: {page: {}}
+    limits: {timeoutSeconds: 7, stream: {maximumSeconds: 900, productCalls: true}}
+",
+                &["export", "search", "watch", "watch-permits"],
+            );
+        })
+        .unwrap();
+        assert_eq!(
+            serde_json::to_string(&built.manifest_functions[0]).unwrap(),
+            r#"{"id":"assess-permit","entry":"functions/assess-permit.mjs","secrets":[],"timeoutSeconds":10,"bodyBytes":1048576,"concurrency":{"perCaller":8,"total":32}}"#
+        );
+        let input = serde_json::to_value(&built).unwrap();
+        let functions = &input["manifestFunctions"];
+        assert_eq!(functions[1]["timeoutSeconds"], 120);
+        assert_eq!(
+            functions[1]["stream"],
+            json!({"idleSeconds": 45, "maximumSeconds": 900, "productCalls": false})
+        );
+        assert_eq!(
+            functions[2]["stream"],
+            json!({"idleSeconds": 90, "maximumSeconds": 60, "productCalls": false})
+        );
+        assert_eq!(
+            functions[3]["stream"],
+            json!({"idleSeconds": 30, "maximumSeconds": 60, "productCalls": false})
+        );
+        assert_eq!(functions[4]["id"], "watch-permits");
+        assert_eq!(functions[4]["timeoutSeconds"], 7);
+        assert_eq!(
+            functions[4]["stream"],
+            json!({"idleSeconds": 30, "maximumSeconds": 900, "productCalls": true})
+        );
+    }
+
+    #[test]
+    fn session_functions_keep_page_and_public_stream_limits_only_when_declared() {
+        let built = build_with(actors(), |root| {
+            declare(
+                root,
+                "",
+                "functions:
+  assess-permit: {}
+  watch:
+    callers: {page: {}}
+    limits: {stream: {}}
+  export:
+    asCaller: [permits]
+    callers: {page: {}}
+    limits: {timeoutSeconds: 7, stream: {idleSeconds: 45, maximumSeconds: 300}}
+  feed:
+    asService: {role: flow, products: [permits]}
+    callers: {public: {}}
+    limits: {stream: {}}
+  search:
+    asService: {role: flow, products: [permits]}
+    callers: {public: {}}
+    limits: {timeoutSeconds: 3, stream: {idleSeconds: 90, maximumSeconds: 40}}
+  watch-permits:
+    asCaller: [permits]
+    callers: {page: {}}
+    limits: {timeoutSeconds: 7, stream: {maximumSeconds: 900, productCalls: true}}
+  public-feed:
+    asService: {role: flow, products: [permits]}
+    callers: {public: {}}
+    limits: {timeoutSeconds: 3, stream: {productCalls: true}}
+",
+                &[
+                    "watch",
+                    "export",
+                    "feed",
+                    "search",
+                    "watch-permits",
+                    "public-feed",
+                ],
+            );
+        })
+        .unwrap();
+        let functions = built
+            .session_functions(&native(actors()), &SessionServiceKeyRefs::new())
+            .unwrap()
+            .unwrap();
+        let entries = &serde_json::to_value(functions).unwrap()["entries"];
+        assert_eq!(
+            entries["assess-permit"],
+            json!({
+                "prefix": "/api/functions/assess-permit",
+                "asCaller": [],
+                "callers": {"page": {"signIns": ["preview"]}},
+                "timeoutSeconds": 10
+            })
+        );
+        for id in ["watch", "feed"] {
+            assert_eq!(entries[id]["timeoutSeconds"], 10);
+            assert_eq!(
+                entries[id]["stream"],
+                json!({"idleSeconds": 30, "maximumSeconds": 60, "productCalls": false})
+            );
+        }
+        for (id, timeout, maximum) in [("watch-permits", 7, 900), ("public-feed", 3, 60)] {
+            assert_eq!(entries[id]["timeoutSeconds"], timeout);
+            assert_eq!(
+                entries[id]["stream"],
+                json!({"idleSeconds": 30, "maximumSeconds": maximum, "productCalls": true})
+            );
+        }
+        assert_eq!(
+            entries["export"],
+            json!({
+                "prefix": "/api/functions/export",
+                "asCaller": [{"product": "permits", "module": "permits"}],
+                "callers": {"page": {"signIns": ["preview"]}},
+                "timeoutSeconds": 7,
+                "stream": {"idleSeconds": 45, "maximumSeconds": 300, "productCalls": false}
+            })
+        );
+        assert_eq!(
+            entries["search"],
+            json!({
+                "prefix": "/api/functions/search",
+                "asCaller": [],
+                "asService": {"role": "flow", "products": [{"product": "permits", "module": "permits"}]},
+                "callers": {"public": {}},
+                "timeoutSeconds": 3,
+                "stream": {"idleSeconds": 90, "maximumSeconds": 40, "productCalls": false}
+            })
+        );
     }
 
     #[test]
@@ -2615,6 +2903,7 @@ functions:
             built.preview["coordinatorFunctions"],
             json!(["digest", "notify-applicant"])
         );
+        assert!(built.preview.get("webhookFunctions").is_none());
         // The actors whose roles may call each page function.
         assert_eq!(
             built.preview["functionActors"],
@@ -3379,6 +3668,215 @@ functions:
             notify
         ))
         .contains("Function unserved declares secret hookkey, which has no development value."));
+    }
+
+    #[test]
+    fn a_served_webhook_secret_takes_an_owner_only_file_value_kept_from_the_function() {
+        use std::os::unix::fs::PermissionsExt;
+        let receive = |root: &Path| {
+            declare(
+                root,
+                "",
+                "functions:
+  receive:
+    callers:
+      coordinator: {}
+      webhook: {scheme: standard-webhooks, secret: hookkey, delivery: inline}
+",
+                &["receive"],
+            );
+            fs::create_dir(root.join("fixture")).unwrap();
+            fs::write(root.join("fixture/hookkey"), "synthetic\n").unwrap();
+            fs::set_permissions(
+                root.join("fixture/hookkey"),
+                fs::Permissions::from_mode(0o600),
+            )
+            .unwrap();
+        };
+        let with_secrets = |secrets: Value| {
+            let mut preview = actors();
+            preview["secrets"] = secrets;
+            preview
+        };
+        let built = build_with(
+            with_secrets(json!({"hookkey": "secret:file/hookkey"})),
+            receive,
+        )
+        .unwrap();
+        assert_eq!(
+            built.webhook_secrets,
+            BTreeMap::from([(
+                LocalId::new("receive").unwrap(),
+                LocalId::new("hookkey").unwrap()
+            )])
+        );
+        // Only Session receives it: the function declares no secret and
+        // the host manifest names none.
+        assert!(built.declared_secrets.is_empty());
+        assert!(built.preview.get("secrets").is_none());
+        assert_eq!(
+            serde_json::to_value(&built).unwrap()["manifestFunctions"][0]["secrets"],
+            json!([])
+        );
+
+        assert_eq!(
+            refusal(build_with(actors(), receive)),
+            "dev.yaml /preview: Function receive names webhook secret hookkey, which has no development value. Next: Add hookkey under preview.secrets as secret:file/<file>, with the file in fixture/ beside dev.yaml."
+        );
+        assert_eq!(
+            refusal(build_with(
+                with_secrets(json!({"hookkey": "secret:env/HOOK_KEY"})),
+                receive
+            )),
+            "dev.yaml /preview/secrets/hookkey: A preview secret is read from a file. Next: Use secret:file/<file>, with an owner-only file in fixture/ beside dev.yaml."
+        );
+        assert!(refusal(build_with(
+            with_secrets(json!({"hookkey": "secret:file/hookkey"})),
+            |root| {
+                receive(root);
+                fs::set_permissions(
+                    root.join("fixture/hookkey"),
+                    fs::Permissions::from_mode(0o644),
+                )
+                .unwrap();
+            }
+        ))
+        .starts_with("dev.yaml /preview/secrets/hookkey: "));
+    }
+
+    #[test]
+    fn a_webhook_caller_is_admitted_by_session_and_grants_no_other_caller() {
+        use std::os::unix::fs::PermissionsExt;
+        let built = build_with(
+            {
+                let mut preview = actors();
+                preview["secrets"] = json!({
+                    "hookkey": "secret:file/hookkey",
+                    "pagekey": "secret:file/pagekey",
+                    "machinekey": "secret:file/machinekey"
+                });
+                preview
+            },
+            |root| {
+                declare(
+                    root,
+                    "",
+                    "functions:
+  hook-only:
+    asService: {role: flow, products: [permits]}
+    callers:
+      webhook: {scheme: standard-webhooks, secret: hookkey, delivery: inline}
+  page-hook:
+    asCaller: [permits]
+    callers:
+      page: {}
+      webhook: {scheme: path-token, secret: pagekey, delivery: inline}
+  machine-hook:
+    asService: {role: flow, products: [permits]}
+    callers:
+      machine: {}
+      webhook: {scheme: standard-webhooks, secret: machinekey, delivery: inline}
+",
+                    &["hook-only", "page-hook", "machine-hook"],
+                );
+                fs::create_dir(root.join("fixture")).unwrap();
+                for name in ["hookkey", "pagekey", "machinekey"] {
+                    fs::write(root.join("fixture").join(name), "synthetic\n").unwrap();
+                    fs::set_permissions(
+                        root.join("fixture").join(name),
+                        fs::Permissions::from_mode(0o600),
+                    )
+                    .unwrap();
+                }
+            },
+        )
+        .unwrap();
+        // A webhook caller is not a Coordinator caller: only the explicit
+        // machine caller is. Every webhook function is listed once.
+        assert_eq!(
+            built.preview["coordinatorFunctions"],
+            json!(["machine-hook"])
+        );
+        assert_eq!(built.preview["functions"], json!(["page-hook"]));
+        assert_eq!(
+            built.preview["webhookFunctions"],
+            json!(["hook-only", "machine-hook", "page-hook"])
+        );
+        assert_eq!(
+            built.preview["functionActors"],
+            json!({"page-hook": ["applicant", "officer"]})
+        );
+        assert!(built.machine_callable("machine-hook"));
+        assert!(!built.machine_callable("hook-only"));
+        assert!(!built.machine_callable("page-hook"));
+        assert_eq!(
+            built
+                .machine_callers
+                .keys()
+                .map(LocalId::as_str)
+                .collect::<Vec<_>>(),
+            ["machine-hook"]
+        );
+        // Session holds the service authority of every function it admits.
+        // The host holds a credential only for the explicit machine caller.
+        assert_eq!(built.page_service_authorities().count(), 2);
+        assert_eq!(built.local_service_authorities(true).count(), 1);
+
+        let functions = built
+            .session_functions(&native(actors()), &SessionServiceKeyRefs::new())
+            .unwrap()
+            .unwrap();
+        let entries = &serde_json::to_value(functions).unwrap()["entries"];
+        let webhook = |scheme: &str, secret: &str| {
+            json!({
+                "scheme": scheme,
+                "secretRef": format!("secret:file/preview-secret-{secret}"),
+                "delivery": "inline"
+            })
+        };
+        let service =
+            json!({"role": "flow", "products": [{"product": "permits", "module": "permits"}]});
+        assert_eq!(
+            entries["hook-only"],
+            json!({
+                "prefix": "/api/functions/hook-only",
+                "asCaller": [],
+                "asService": service,
+                "callers": {"webhook": webhook("standard-webhooks", "hookkey")},
+                "timeoutSeconds": 10
+            })
+        );
+        assert_eq!(
+            entries["page-hook"],
+            json!({
+                "prefix": "/api/functions/page-hook",
+                "asCaller": [{"product": "permits", "module": "permits"}],
+                "callers": {
+                    "page": {"signIns": ["preview"]},
+                    "webhook": webhook("path-token", "pagekey")
+                },
+                "timeoutSeconds": 10
+            })
+        );
+        // The machine caller stays with the host, under its local
+        // credential. Session admits only the webhook.
+        assert_eq!(
+            entries["machine-hook"],
+            json!({
+                "prefix": "/api/functions/machine-hook",
+                "asCaller": [],
+                "asService": service,
+                "callers": {"webhook": webhook("standard-webhooks", "machinekey")},
+                "timeoutSeconds": 10
+            })
+        );
+
+        // A reload that changes a webhook keeps the first start's Session
+        // files, so it needs a new run.
+        let first = BuildPlan::serving(&[], &[]).naming_webhook_secret("receive", "hookkey");
+        let renamed = BuildPlan::serving(&[], &[]).naming_webhook_secret("receive", "otherkey");
+        assert!(first.same_session_wiring(&first, &native(actors())));
+        assert!(!first.same_session_wiring(&renamed, &native(actors())));
     }
 
     #[test]

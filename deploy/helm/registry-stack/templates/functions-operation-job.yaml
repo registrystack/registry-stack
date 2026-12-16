@@ -1,0 +1,226 @@
+{{- $server := .Values.functions.provided | default dict }}
+{{- $operation := $server.operation | default dict }}
+{{- if or $operation.name $operation.adminSecretName }}
+{{- if not (and $operation.name $operation.adminSecretName) }}
+{{- fail "functions.provided.operation: set name and adminSecretName together." }}
+{{- end }}
+{{- if eq $operation.adminSecretName $server.secretName }}
+{{- fail "functions.provided.operation.adminSecretName: use a Secret other than functions.provided.secretName. The function host mounts keys of that one." }}
+{{- end }}
+{{- $provided := list }}
+{{- range $name, $mapping := .Values.functions.connections }}
+{{- if $mapping.provided }}
+{{- $provided = append $provided $name }}
+{{- else if eq $operation.adminSecretName $mapping.secretName }}
+{{- fail (printf "functions.connections.%s.secretName: this is the administrator Secret of the provisioning operation. Use another Secret." $name) }}
+{{- end }}
+{{- end }}
+{{- $store := include "registry-stack.serviceStore" .Values.functions | fromJson }}
+{{- $productName := "" }}
+{{- range $name := list "breg" "casework" "coordinator" "messaging" "documents" }}
+{{- if (index $.Values $name).enabled }}
+{{- $productName = $name }}
+{{- break }}
+{{- end }}
+{{- end }}
+{{- if not $productName }}
+{{- fail "functions.provided.operation: the provisioning Job runs in a product image and no product is enabled. Apply the printed script instead." }}
+{{- end }}
+{{- $product := index .Values $productName }}
+{{- $host := required "functions.provided.host: name the PostgreSQL server that holds provided databases." $server.host }}
+{{- $metadata := include "registry-stack.functionsOperationMetadata" . }}
+{{- $selector := include "registry-stack.selectorLabels" (dict "Chart" .Chart "Release" .Release "Values" .Values "component" "functions-operation") }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  {{- $metadata | nindent 2 }}
+data:
+  manifest.json: {{ required "Supply the exported bundle manifest.json as functions.manifest." .Values.functions.manifest | toJson }}
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  {{- $metadata | nindent 2 }}
+spec:
+  backoffLimit: 0
+  ttlSecondsAfterFinished: 86400
+  activeDeadlineSeconds: 600
+  template:
+    metadata:
+      labels:
+        {{- $selector | nindent 8 }}
+        registry.stack/operation: provision
+        registrystack.org/operation-id: {{ $operation.name | quote }}
+        registrystack.org/database-client: "true"
+    spec:
+      restartPolicy: Never
+      automountServiceAccountToken: false
+      securityContext:
+        {{- include "registry-stack.podSecurityContext" . | nindent 8 }}
+      {{- include "registry-stack.imagePullSecrets" . | nindent 6 }}
+      {{- with $product.hostAliases }}
+      hostAliases:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      initContainers:
+        - name: stage-operation-inputs
+          image: {{ include "registry-stack.image" .Values.staging.image | quote }}
+          imagePullPolicy: IfNotPresent
+          command: ["/bin/sh", "-ec"]
+          args:
+            - |
+              umask 077
+              mkdir -p /work/private/secrets
+              cp /staging/manifest.json /work/private/
+              cp /staging/admin-database-url /work/private/secrets/
+              {{- if $server.caBundleKey }}
+              cp /staging/ca.pem /work/private/secrets/
+              {{- end }}
+              chmod 0400 /work/private/manifest.json /work/private/secrets/*
+              {{- if or $provided $store }}
+              mkdir -p /work/private/secrets/credentials
+              {{- if $provided }}
+              cp /staging/connection-* /work/private/secrets/credentials/
+              {{- end }}
+              {{- if $store }}
+              cp /staging/service-store /work/private/secrets/credentials/
+              {{- end }}
+              chmod 0400 /work/private/secrets/credentials/*
+              {{- end }}
+          securityContext:
+            {{- include "registry-stack.containerSecurityContext" . | nindent 12 }}
+          resources:
+            {{- toYaml .Values.staging.resources | nindent 12 }}
+          volumeMounts:
+            - name: provision-source
+              mountPath: /staging
+              readOnly: true
+            - name: secret-private
+              mountPath: /work
+      containers:
+        - name: {{ $productName }}ctl
+          image: {{ include "registry-stack.image" $product.image | quote }}
+          imagePullPolicy: {{ $product.image.pullPolicy }}
+          command: ["/usr/local/bin/{{ $productName }}ctl"]
+          args:
+            - rstack-dev
+            - hosted-service-provision
+            - --manifest
+            - /run/provision/manifest.json
+            {{- range $provided }}
+            - --provided
+            - {{ . | quote }}
+            {{- end }}
+            {{- if $store }}
+            - --store
+            {{- end }}
+            - --admin-url-file
+            - /run/provision/secrets/admin-database-url
+            {{- if $server.caBundleKey }}
+            - --ca-file
+            - /run/provision/secrets/ca.pem
+            {{- end }}
+            {{- if or $provided $store }}
+            - --credential-directory
+            - /run/provision/secrets/credentials
+            {{- end }}
+            - --format
+            - json
+          securityContext:
+            {{- include "registry-stack.containerSecurityContext" . | nindent 12 }}
+          resources:
+            {{- toYaml $product.resources | nindent 12 }}
+          volumeMounts:
+            - name: secret-private
+              mountPath: /run/provision
+              subPath: private
+              readOnly: true
+      volumes:
+        - name: secret-private
+          emptyDir:
+            medium: Memory
+        - name: provision-source
+          projected:
+            defaultMode: 0444
+            sources:
+              - configMap:
+                  name: {{ include "registry-stack.functionsOperationName" . }}
+                  items:
+                    - key: manifest.json
+                      path: manifest.json
+              - secret:
+                  name: {{ $operation.adminSecretName | quote }}
+                  items:
+                    - key: admin-database-url
+                      path: admin-database-url
+              {{- if or $provided $store $server.caBundleKey }}
+              - secret:
+                  name: {{ $server.secretName | quote }}
+                  items:
+                    {{- range $provided }}
+                    - key: connection-{{ . }}
+                      path: connection-{{ . }}
+                    {{- end }}
+                    {{- if $store }}
+                    - key: service-store
+                      path: service-store
+                    {{- end }}
+                    {{- with $server.caBundleKey }}
+                    - key: {{ . | quote }}
+                      path: ca.pem
+                    {{- end }}
+              {{- end }}
+      {{- with $product.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with $product.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with $product.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  {{- $metadata | nindent 2 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- $selector | nindent 6 }}
+      registrystack.org/operation-id: {{ $operation.name | quote }}
+  policyTypes: [Ingress, Egress]
+  ingress: []
+  egress:
+    {{- $ipv4 := regexMatch "^[0-9]+[.][0-9]+[.][0-9]+[.][0-9]+$" $host }}
+    {{- if or $ipv4 (contains ":" $host) }}
+    - to:
+        - ipBlock:
+            cidr: {{ printf "%s/%s" $host (ternary "32" "128" $ipv4) | quote }}
+    {{- else }}
+    - to:
+        - namespaceSelector:
+            {{- toYaml .Values.application.networkPolicy.dns.namespaceSelector | nindent 12 }}
+          podSelector:
+            {{- toYaml .Values.application.networkPolicy.dns.podSelector | nindent 12 }}
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+    - to:
+        {{- /* Match the DNS exclusions in functions-connections.yaml. */}}
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except: ["0.0.0.0/8", "127.0.0.0/8", "100.100.100.200/32", "168.63.129.16/32", "169.254.0.0/16", "224.0.0.0/4", "240.0.0.0/4"]
+        - ipBlock:
+            cidr: "::/0"
+            except: ["::/96", "::fffe:0:0/95", "::ffff:0:0:0/96", "64:ff9b::/96", "64:ff9b:1::/48", "2002::/16", "fd00:ec2::/32", "fe80::/10", "ff00::/8"]
+    {{- end }}
+      ports:
+        - protocol: TCP
+          port: {{ $server.port }}
+{{- end }}

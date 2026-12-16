@@ -8,6 +8,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { promisify } from 'node:util'
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import connectionLiterals from './connection-literals.json' with { type: 'json' }
 import { bundleDigest } from '../host.mjs'
 
 const execFileAsync = promisify(execFile)
@@ -272,7 +273,10 @@ test('startHost exempts mapped connection relays alongside the products door and
   await mkdir(join(root, 'project/web/dist'), { recursive: true })
 
   for (const [name, address] of Object.entries({
-    ledger: { kind: 'postgres', host: 'connection-ledger', port: 15432, database: 'public records/#' },
+    ledger: {
+      kind: 'postgres', host: 'connection-ledger', port: 15432, database: 'public records/#',
+      serverName: connectionLiterals.allowed[0],
+    },
     terminal: { kind: 'tcp', host: 'connection-terminal', port: 15432 },
     unused: { kind: 'tcp', host: 'connection-unused', port: 15432 },
   })) {
@@ -374,6 +378,14 @@ test('startHost exempts mapped connection relays alongside the products door and
     }
   `
 
+  function assertChildOutput({ stdout, stderr }, expected) {
+    assert.equal(stderr, '')
+    const [notice, response, ...trailing] = stdout.split('\n')
+    assert.equal(notice, 'Connection ledger: no migrations declared.')
+    assert.deepEqual(JSON.parse(response), expected)
+    assert.deepEqual(trailing, [''])
+  }
+
   // 1. TCP door + mapped connections: unlisted loopback gets 403 via proxy, door works directly.
   const tcpExpectedNoProxy = `${doorAddr},connection-ledger:15432,connection-terminal:15432,connection-unused:15432`
   const tcpResult = await execFileAsync(process.execPath, [
@@ -391,8 +403,7 @@ test('startHost exempts mapped connection relays alongside the products door and
     encoding: 'utf8',
     timeout: 10_000,
   })
-  assert.equal(tcpResult.stderr, '')
-  assert.deepEqual(JSON.parse(tcpResult.stdout), {
+  assertChildOutput(tcpResult, {
     status: 403, body: 'proxy-denied', noProxy: tcpExpectedNoProxy,
   })
   assert.equal(unlistedHits, 0)
@@ -412,8 +423,7 @@ test('startHost exempts mapped connection relays alongside the products door and
     encoding: 'utf8',
     timeout: 10_000,
   })
-  assert.equal(doorCall.stderr, '')
-  assert.deepEqual(JSON.parse(doorCall.stdout), {
+  assertChildOutput(doorCall, {
     status: 200, body: 'tcp-door', noProxy: tcpExpectedNoProxy,
   })
   assert.equal(doorHits, 1)
@@ -433,8 +443,7 @@ test('startHost exempts mapped connection relays alongside the products door and
     encoding: 'utf8',
     timeout: 10_000,
   })
-  assert.equal(unixResult.stderr, '')
-  assert.deepEqual(JSON.parse(unixResult.stdout), {
+  assertChildOutput(unixResult, {
     status: 403, body: 'proxy-denied', noProxy: unixExpectedNoProxy,
   })
   assert.equal(unlistedHits, 0)

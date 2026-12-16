@@ -29,6 +29,15 @@ pub mod schema;
 mod service_tokens;
 mod signin;
 pub mod store;
+#[cfg(test)]
+#[path = "config/store.rs"]
+mod store_config;
+#[cfg(test)]
+mod store_payload;
+#[cfg(all(test, feature = "postgres-test"))]
+mod store_postgres;
+#[cfg(test)]
+mod store_seal;
 pub mod wire;
 
 use std::{net::SocketAddr, path::PathBuf};

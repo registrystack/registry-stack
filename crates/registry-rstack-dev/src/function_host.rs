@@ -351,6 +351,10 @@ fn invoke_preview(
         ))?;
     let mut request = Request::new(method, origin.clone());
     request.headers_mut().insert("idempotency-key", key);
+    request.headers_mut().insert(
+        header::ACCEPT_ENCODING,
+        header::HeaderValue::from_static("identity"),
+    );
     let mut authorization = header::HeaderValue::from_str(&format!("Bearer {}", &*token))
         .map_err(|_| CallError::Operational("the preview issuer returned an invalid credential"))?;
     authorization.set_sensitive(true);
@@ -392,7 +396,7 @@ fn invoke_preview(
             .execute(request)
             .await
             .map_err(CallError::from_send)?;
-        Ok(Answer::read(response, token.as_bytes()).await)
+        Answer::read(response, token.as_bytes()).await
     })
 }
 

@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import { deriveFunctionKey } from '../functions/key.ts'
 import { expectRetrySafe, fakeContext } from '../functions/testing.ts'
 
 const request = () => new Request('http://127.0.0.1/api/functions/renew', {
@@ -19,6 +20,20 @@ test('function test contexts default to no connections and accept test endpoints
   assert.deepEqual(fakeContext('renew').connections, {})
   const mainframe = { host: 'fixture.example', port: 3270 }
   assert.deepEqual(fakeContext('renew', { connections: { mainframe } }).connections, { mainframe })
+})
+
+test('a webhook test context keys its writes on the event as the binding does', () => {
+  const caller = { kind: 'service', via: 'webhook', role: null, clientId: 'webhook' } as const
+  const delivery = (eventId: string, callId: string) => fakeContext('paid', {
+    caller, callId, webhook: { eventId, receivedAt: new Date('2026-12-16T10:11:12.345Z'), delivery: 'inline' },
+  })
+  const first = delivery('evt_1', 'a'.repeat(32))
+  assert.equal(first.webhook?.receivedAt.toISOString(), '2026-12-16T10:11:12.345Z')
+  assert.equal(first.idempotencyKey('settle', 7), deriveFunctionKey('test-service', 'paid',
+    JSON.stringify(['service', 'webhook', 'webhook', null]), 'webhook:evt_1', 'settle', 7))
+  assert.equal(delivery('evt_1', 'b'.repeat(32)).idempotencyKey('settle', 7), first.idempotencyKey('settle', 7))
+  assert.notEqual(delivery('evt_2', 'a'.repeat(32)).idempotencyKey('settle', 7), first.idempotencyKey('settle', 7))
+  assert.equal(fakeContext('renew').webhook, undefined)
 })
 
 test('retry safety runs twice with one call key, independent request streams and the same derived keys', async () => {

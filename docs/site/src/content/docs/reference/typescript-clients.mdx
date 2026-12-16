@@ -171,6 +171,44 @@ Signature-authenticated operations never send cookies.
     clients/typescript/tests/function-invoker.test.ts;
     products/platform/scripts/check-no-cross-origin.sh; products/platform/scripts/check-client-assumptions.py. */}
 
+## Work inside a service function
+
+The generated binding passes your handler the request and a typed context for the function you declared in `service.yaml`.
+
+### Function deadlines and streams
+
+`ctx.deadline` gives the deadline as a `Date` and `ctx.timeLeft()` returns milliseconds.
+For a [declared stream](../../configure/run-a-project-with-rstack-dev/#stream-an-answer), read them again after the first chunk to see the total deadline. Neither reports idle time.
+`ctx.signal` aborts up to 250 milliseconds before the current deadline, on an idle timeout, on disconnect or when the call ends.
+Stop reading your source on cancellation. Work registered with `ctx.afterResponse` has only the remaining time.
+
+{/* Evidence: clients/typescript/generate-service.ts serveCall, firstAnswerChunk, trackAnswerBody;
+    clients/typescript/tests/generate-preview.test.ts deadline_and_time_left_follow_the_running_clock, signal_survives_the_first_byte_deadline_of_a_started_stream. */}
+
+### Function connections
+
+`ctx.connections` contains only [listed connections](../../configure/run-a-project-with-rstack-dev/#use-a-private-connection).
+Each frozen `PostgresConnection` supplies `host`, `port`, `database`, `user`, `password` and `ssl`.
+The driver dials the relay or loopback address while `ssl.checkServerIdentity` verifies the mapped database. Keep TLS verification enabled.
+When the relay uses a DNS name, `pg` sends that name in the TLS handshake. Use `postgres.js` if routing depends on the database name.
+A frozen `TcpConnection` gives you only `host` and `port`. Your code manages TLS.
+
+{/* Evidence: clients/typescript/functions/index.ts PostgresConnection, TcpConnection;
+    clients/typescript/generate-service.ts buildPostgresConnection, configuredConnections;
+    deploy/examples/business-registration/tests/host.test.mjs assertBindingConnectionShape, assertDriversRefuseInvalidTls. */}
+
+### Function store
+
+Each [listed collection](../../configure/run-a-project-with-rstack-dev/#keep-state-in-the-service-store) on `ctx.store` exposes `get`, `put`, `delete` and `list`.
+`get` returns the value, version and optional `expiresAt` date, or `null` for a missing or expired entry.
+Pass the `next` cursor from `list` as `after` to continue in UTF-8 byte order.
+`StoreError` from `@registrystack/client/functions` carries `store.invalid-key`, `store.invalid-value`, `store.too-large` or `store.unavailable`.
+To test expiry or share state between handler calls, pass the same `memoryStore({ now })` as `store` to each `fakeContext` from `@registrystack/client/functions/testing`.
+
+{/* Evidence: clients/typescript/functions/store.ts StoreError, StoreCollection, storeCollection, memoryStore;
+    clients/typescript/functions/testing.ts fakeContext;
+    clients/typescript/tests/function-store.test.ts. */}
+
 ## Review tasks in a staff page
 
 In page mode with Casework installed, `registry.casework.reviews` wraps staff task operations without exposing tokens or source headers (Casework uses [Session review reads](../../configure/session/#configure-casework-source-reads)).

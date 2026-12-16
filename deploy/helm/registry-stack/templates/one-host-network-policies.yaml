@@ -150,11 +150,20 @@ spec:
       ports:
         - protocol: TCP
           port: 3128
-    {{- range $name, $mapping := .Values.functions.connections }}
+    {{- range $name, $mapping := include "registry-stack.connectionMappings" .Values.functions | fromJson }}
     - to:
         - podSelector:
             matchLabels:
               {{- include "registry-stack.connectionSelector" (dict "root" $ "name" $name "mapping" $mapping) | nindent 14 }}
+      ports:
+        - protocol: TCP
+          port: 15432
+    {{- end }}
+    {{- with include "registry-stack.serviceStore" .Values.functions | fromJson }}
+    - to:
+        - podSelector:
+            matchLabels:
+              {{- include "registry-stack.connectionSelector" (dict "root" $ "name" "service-store" "mapping" . "store" true) | nindent 14 }}
       ports:
         - protocol: TCP
           port: 15432

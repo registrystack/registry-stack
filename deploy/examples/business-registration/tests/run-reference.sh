@@ -32,6 +32,7 @@ if [[ ${1:-} == --candidate ]]; then
   [[ "$(uname -s):$(uname -m)" == Linux:x86_64 ]] || refuse 'Use a Linux amd64 host.'
   [[ "$(node --version)" == v24.* ]] || refuse 'Use Node.js 24.'
   binding="$REFERENCE_ARTIFACTS/inputs.json"
+  archive="$REFERENCE_ARTIFACTS/client.tgz"
   profile=$(jq -er '.profile' "$binding")
   unset REFERENCE_TEST_CHROMIUM
   unset GH_TOKEN GITHUB_TOKEN GH_ENTERPRISE_TOKEN GITHUB_ENTERPRISE_TOKEN
@@ -158,6 +159,10 @@ fi
 # The automated proof observes HTTPS before forwarding to the exact reviewed edge.
 compose_files+=("$recipe/tests/browser-edge.compose.yaml")
 if "$claim"; then compose_files+=("$recipe/tests/claim-provider.compose.yaml"); fi
+if [[ "$profile" == breg ]]; then
+  compose_files+=("$scratch/timed-session.compose.yaml")
+  if ! "$claim"; then compose_files+=("$REFERENCE_CONFIG/connections.compose.json"); fi
+fi
 compose=(docker compose --env-file /dev/null --project-name "$project")
 for path in "${compose_files[@]}"; do
   compose+=(--file "$path")
@@ -174,18 +179,9 @@ services:
     volumes:
       - ${REFERENCE_CONFIG}/session.yaml:/run/reference/session.yaml:ro
 YAML
-  compose+=(--file "$scratch/timed-session.compose.yaml")
-fi
-run=("${compose[@]}" run -T --rm)
-up=("${compose[@]}" up --wait --wait-timeout 60 --no-build)
-down=("${compose[@]}" --profile setup down --volumes --remove-orphans)
-if "$candidate"; then
-  run+=(--pull never)
-  up+=(--pull never)
-else
-  down+=(--rmi local)
 fi
 
+down=()
 proof_path="$scratch/browser-receipt.json"
 browser_edge_pid=
 mounted_journal=false
@@ -205,25 +201,63 @@ stop_browser_edge() {
   return "$status"
 }
 cleanup() {
-  local status=$? containers volumes networks proof
+  local original=$? containers volumes networks proof
+  local status=$original scan_config=$REFERENCE_CONFIG journal
+  # Withhold the receipt on interruption, but finish the scan and cleanup.
+  trap 'status=130' INT
+  trap 'status=143' TERM
   trap - EXIT
   stop_browser_edge || status=1
   phase 'clean up preview resources'
   bash "$recipe/tests/cleanup-preview.sh" "$RSTACK_DEV_STATE_DIR" || status=1
-  phase 'tear down Compose project'
-  "${down[@]}" || status=1
-  if "$mounted_journal"; then sudo -n umount "$REFERENCE_CONFIG/session/audit" || status=1; fi
+  if ((${#down[@]})); then
+    phase 'tear down Compose project'
+    if [[ "$profile" == breg ]] && ! "$claim"; then
+      # A failed restore can leave the overlay missing or partially extracted.
+      # Use the original directory only for cleanup, preserving every file's order.
+      if ((original != 0)) && [[ -d "$scratch/stopped/input" && $(stat -c %d:%i "$scratch/stopped/input") == "$input_id" ]]; then
+        scan_config="$scratch/stopped/input"
+        compose[-1]="$scan_config/connections.compose.json"
+        down[${#compose[@]} - 1]="${compose[-1]}"
+      fi
+      node "$recipe/tests/ledger-logs.mjs" "$scan_config" "${compose[@]:1}" || status=1
+      # Labels always name the original overlays, even when scanning the stopped copy.
+      if ! node "$recipe/tests/provided-ledger.mjs" "$scratch" "$project" "${compose_files[@]}" >/dev/null 2>&1; then
+        printf 'Could not verify ledger teardown ownership.\n' >&2
+        status=1
+      elif ! "${down[@]}" >/dev/null 2>&1; then
+        printf 'Could not tear down the ledger project.\n' >&2
+        status=1
+      fi
+    else
+      "${down[@]}" || status=1
+    fi
+  fi
+  if [[ -f "$scratch/ledger-comparisons" ]]; then
+    rm -- "$scratch/ledger-comparisons" || status=1
+  fi
+  if "$mounted_journal"; then
+    # The child may have detached the journal or mounted its replacement.
+    if journal=$(findmnt -rn -M "$REFERENCE_CONFIG/session/audit" -o FSTYPE,SOURCE) && [[ "$journal" == "tmpfs $project" ]]; then
+      sudo -n umount "$REFERENCE_CONFIG/session/audit" || status=1
+    else
+      printf 'Could not verify the reference journal mount.\n' >&2
+      status=1
+    fi
+  fi
   phase 'verify Compose teardown'
-  if ! containers=$(docker ps -aq --filter "label=com.docker.compose.project=$project") ||
-    ! volumes=$(docker volume ls -q --filter "label=com.docker.compose.project=$project") ||
-    ! networks=$(docker network ls -q --filter "label=com.docker.compose.project=$project"); then
-    printf 'Could not verify teardown of Compose project %s.\n' "$project" >&2
+  if ! containers=$(docker ps -aq --filter "label=com.docker.compose.project=$project" 2>/dev/null) ||
+    ! volumes=$(docker volume ls -q --filter "label=com.docker.compose.project=$project" 2>/dev/null) ||
+    ! networks=$(docker network ls -q --filter "label=com.docker.compose.project=$project" 2>/dev/null); then
+    printf 'Could not verify teardown of the Compose project.\n' >&2
     status=1
   elif [[ -n "$containers$volumes$networks" ]]; then
-    printf 'Compose project %s still has resources.\n' "$project" >&2
+    printf 'The Compose project still has resources.\n' >&2
     status=1
   fi
   if ((status == 0)); then
+    # Cleanup is complete. An interruption must stop receipt publication immediately.
+    exit_on_signal
     phase 'finalize checked receipt'
     proof=$(<"$proof_path") &&
       sudo -n chown -R --no-dereference "$REFERENCE_UID:$REFERENCE_GID" "$scratch" &&
@@ -235,16 +269,19 @@ cleanup() {
   if ((status != 0)); then
     printf 'Reference host proof failed. Inspect private inputs and logs in %s if retained.\n' "$scratch" >&2
   fi
+  if ((original != 0)); then exit "$original"; fi
   exit "$status"
 }
+exit_on_signal() {
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+}
 trap cleanup EXIT
-trap 'exit 130' INT
-trap 'exit 143' TERM
+exit_on_signal
 printf 'Reference project %s, scratch directory %s\n' "$project" "$scratch" >&2
 
-preview="$scratch/preview"
-cp -R "$repo/products/platform/examples/service-previews/business-registration" "$preview"
-if "$candidate"; then
+prepare_candidate_images() {
+  local model image_refs image
   # The exact private candidate references are already present. The rendered
   # model may add only public, digest-pinned support images.
   model=$("${compose[@]}" --profile setup config --format json)
@@ -268,10 +305,26 @@ if "$candidate"; then
       docker pull --platform linux/amd64 "$image"
     fi
   done <<<"$image_refs"
+  node_image=$(printf '%s\n' "$model" | jq -er '.services.application.image')
+}
 
+session_bin="$REFERENCE_ARTIFACTS/registry-session"
+if [[ "$profile" == breg ]] && ! "$claim"; then
+  # Keep the recipe's mounts independent of the caller's stage. The candidate
+  # runs breg from its image, but the provisioner still mounts bregctl.
+  mounts=("$session_bin" "$REFERENCE_ARTIFACTS/bregctl")
+  if ! "$candidate"; then mounts+=("$REFERENCE_ARTIFACTS/breg"); fi
+  mkdir -m 0700 "$scratch/artifacts"
+  cp -L --preserve=mode "${mounts[@]}" "$scratch/artifacts/"
+  export REFERENCE_ARTIFACTS="$scratch/artifacts"
+fi
+
+preview="$scratch/preview"
+cp -R "$repo/products/platform/examples/service-previews/business-registration" "$preview"
+if "$candidate"; then
   dependencies="$scratch/client"
   install -d "$REFERENCE_HOST" "$dependencies"
-  cp "$recipe/"{package.json,package-lock.json,host.mjs,static-types.json,egress-fetch.mjs} "$REFERENCE_HOST/"
+  cp "$recipe/"{package.json,package-lock.json,host.mjs,migrations.mjs,static-types.json,egress-fetch.mjs} "$REFERENCE_HOST/"
   cp "$client/"{package.json,package-lock.json} "$dependencies/"
   npm --prefix "$REFERENCE_HOST" ci --omit=dev --ignore-scripts --no-audit --no-fund
   npm --prefix "$dependencies" ci --ignore-scripts --no-audit --no-fund
@@ -283,7 +336,6 @@ if "$candidate"; then
   if [[ "$profile" == coordinator ]]; then
     REFERENCE_YAML_MODULE="$yaml" REFERENCE_YAML_REQUIRED=1 node --test "$recipe/tests/coordinator.test.mjs"
   fi
-  archive="$REFERENCE_ARTIFACTS/client.tgz"
 elif [[ -n ${REFERENCE_CLIENT_ARCHIVE:-} ]]; then
   [[ "$REFERENCE_CLIENT_ARCHIVE" == /* && -f "$REFERENCE_CLIENT_ARCHIVE" ]] ||
     refuse 'Set REFERENCE_CLIENT_ARCHIVE to an absolute verified client tarball path.'
@@ -307,35 +359,11 @@ const client = await previewClientArchive(path)
 if (version) assert.equal(client.version, version)
 await stagePreviewClient(preview, client, { pin: true })
 JS
-npm ci --prefix "$preview" --ignore-scripts --no-audit --no-fund
 if [[ "$profile" == breg ]]; then
-  phase 'stage the long-deadline function probe'
-  node --input-type=module - "$yaml" "$preview" <<'JS'
-import { readFileSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
-import { pathToFileURL } from 'node:url'
-const [yaml, preview] = process.argv.slice(2)
-const { parse, stringify } = await import(pathToFileURL(yaml))
-const servicePath = join(preview, 'service.yaml')
-const service = parse(readFileSync(servicePath, 'utf8'))
-const registration = service.functions['register-business']
-const timeoutSeconds = 22
-registration.limits = { ...registration.limits, timeoutSeconds }
-writeFileSync(servicePath, stringify(service))
-const codePath = join(preview, 'functions/register-business/index.ts')
-const source = readFileSync(codePath, 'utf8')
-const handler = "defineFunction('register-business', async (request, ctx) => {"
-if (!source.includes(handler)) throw new Error('The registration function entry has changed.')
-writeFileSync(codePath, source.replace(handler, handler + `
-  const probePath = '/api/functions/register-business/__reference-timeout/'
-  const requestPath = new URL(request.url).pathname
-  if (requestPath === probePath + 'near' || requestPath === probePath + 'late') {
-    const near = requestPath === probePath + 'near'
-    await new Promise(resolve => setTimeout(resolve, ${timeoutSeconds} * 1000 + (near ? -2500 : 3000)))
-    return Response.json({ answered: near ? 'near' : 'late' })
-  }`))
-JS
+  phase 'stage the BReg proof preview'
+  node "$recipe/tests/stage-breg-preview.mjs" "$yaml" "$preview" "$REFERENCE_CONFIG" "${claim_args[@]}"
 fi
+npm ci --prefix "$preview" --ignore-scripts --no-audit --no-fund
 if ! "$rstack" dev export-preview "$preview" --output "$REGISTRY_FUNCTIONS_BUNDLE" --format json >"$scratch/export.json"; then
   jq -r '.error.message // "Preview export failed."' "$scratch/export.json" >&2
   exit 1
@@ -366,13 +394,14 @@ REFERENCE_ROLLOUT_SHA256=$(jq -er 'select(.status == "exported") | .bundleDigest
 
 install -d "$REFERENCE_CONFIG"/{app-tls,issuer-tls,postgres/schema,trust,browser-passwords}
 install -d "$REFERENCE_CONFIG"/{session/secrets,session/audit,breg/audit,breg/runtime,casework/audit,casework/runtime,casework/project}
-install -d "$REFERENCE_CONFIG"/{thunderid/bootstrap-secrets,thunderid/secrets,gateway,gateway-checked,relay,products-relay,functions,doors/functions,machine-edge}
+install -d "$REFERENCE_CONFIG"/{thunderid/bootstrap-secrets,thunderid/secrets,gateway,gateway-checked,machine-edge}
+mkdir -p "$REFERENCE_CONFIG"/{relay,products-relay,functions,doors/functions}
 if [[ "$profile" == breg ]]; then
   # The claimant and steward add audited work before the temporary fill.
   journal_size=128k
   if "$claim"; then journal_size=512k; fi
-  sudo -n mount -t tmpfs -o "size=$journal_size,mode=0700,uid=$REFERENCE_UID,gid=$REFERENCE_GID,nosuid,nodev,noexec" tmpfs "$REFERENCE_CONFIG/session/audit"
   mounted_journal=true
+  sudo -n mount -t tmpfs -o "size=$journal_size,mode=0700,uid=$REFERENCE_UID,gid=$REFERENCE_GID,nosuid,nodev,noexec" "$project" "$REFERENCE_CONFIG/session/audit"
 fi
 ca="$scratch/reference-ca"
 openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 2 -subj '/CN=Business registration smoke CA' -addext basicConstraints=critical,CA:TRUE -addext keyUsage=critical,keyCertSign,cRLSign -keyout "$ca.key" -out "$ca.pem" 2>"$scratch/tls.log"
@@ -389,6 +418,62 @@ install -m 0644 "$ca.pem" "$REFERENCE_CONFIG/trust/postgres-ca.pem"
 chmod 0755 "$REFERENCE_CONFIG/trust"
 fixture="$recipe/tests/prepare-inputs.mjs"
 node "$fixture" "$profile" "$REFERENCE_CONFIG" "$yaml" "$preview/project" "$REGISTRY_FUNCTIONS_BUNDLE" "${claim_args[@]}"
+if [[ "$profile" == breg ]] && ! "$claim"; then
+  input_id=$(stat -c %d:%i "$REFERENCE_CONFIG")
+  printf 'null\n' >"$scratch/ledger-ownership"
+  "$rstack" service check-connections "$REFERENCE_CONFIG/connections.yaml" >/dev/null
+  python3 -B "$recipe/render-connections.py" --manifest "$REGISTRY_FUNCTIONS_BUNDLE/manifest.json" \
+    --mapping "$REFERENCE_CONFIG/connections.yaml" \
+    --credential-directory "$REFERENCE_CONFIG/connection-credentials" >"$REFERENCE_CONFIG/connections.compose.json"
+  # Capture the fixture passwords before PostgreSQL and ThunderID take ownership.
+  node "$recipe/tests/ledger-logs.mjs" "$REFERENCE_CONFIG"
+fi
+
+# No Compose resources exist until every staged overlay is available.
+run=("${compose[@]}" run -T)
+provided=false
+if [[ "$profile" == breg ]] && ! "$claim"; then
+  # Keep every one-off, including failed readiness attempts, for the ledger log scan.
+  provided=true
+else
+  run+=(--rm)
+fi
+
+setup_job() {
+  if "$provided"; then
+    "$@" >/dev/null 2>&1
+  else
+    "$@"
+  fi
+}
+
+setup_failed() {
+  local status=$?
+  if "$provided"; then printf 'BReg %s failed.\n' "$1" >&2; fi
+  exit "$status"
+}
+
+write_schema() {
+  local destination=$1 sql
+  shift
+  if "$provided"; then
+    phase "read issuer SQL file ${destination##*/}"
+    # Only write successful output. The suffix preserves all trailing SQL newlines.
+    sql=$("$@" 2>/dev/null && printf .) || return "$?"
+    printf '%s' "${sql%.}" >"$destination"
+  else
+    "$@" >"$destination"
+  fi
+}
+
+up=("${compose[@]}" up --wait --wait-timeout 60 --no-build)
+down=("${compose[@]}" --profile setup down --volumes --remove-orphans)
+if "$candidate"; then
+  run+=(--pull never)
+  up+=(--pull never)
+else
+  down+=(--rmi local)
+fi
 if "$claim"; then
   issue "$REFERENCE_CONFIG/claimant" provider DNS:claimant.reference.test
   install -m 0600 "$ca.pem" "$REFERENCE_CONFIG/claimant/ca.pem"
@@ -396,7 +481,7 @@ if "$claim"; then
 fi
 
 if "$candidate"; then
-  node_image=$(jq -er '.services.application.image' <<<"$model")
+  prepare_candidate_images
   host_bundle_digest=$(docker run --rm --pull never --network none \
     --user "$REFERENCE_UID:$REFERENCE_GID" \
     --mount "type=bind,source=$REFERENCE_HOST,target=/app,readonly" \
@@ -409,11 +494,13 @@ else
 fi
 
 for schema in config:configdb entity:entitydb runtime_transient:runtime_transient runtime_persistent:runtime_persistent; do
-  "${run[@]}" --no-deps --entrypoint cat thunderid-setup "dbscripts/${schema#*:}/postgres.sql" >"$REFERENCE_CONFIG/postgres/schema/${schema%%:*}.sql"
+  write_schema "$REFERENCE_CONFIG/postgres/schema/${schema%%:*}.sql" \
+    "${run[@]}" --no-deps --entrypoint cat thunderid-setup "dbscripts/${schema#*:}/postgres.sql"
 done
 sudo -n chown -R 999:999 "$REFERENCE_CONFIG/postgres"
 sudo -n chmod -R u=rwX,go= "$REFERENCE_CONFIG/postgres"
-"${up[@]}" postgres
+if "$provided"; then phase 'start PostgreSQL'; fi
+setup_job "${up[@]}" postgres
 # Build the serving package from a separate TLS-backed schema-test database.
 rehearse() (
   local -a rehearse_command=("${run[@]}")
@@ -425,15 +512,29 @@ rehearse() (
   "${rehearse_command[@]}" --volume "$scratch/rehearsal:/run/rehearsal" \
     --volume "$preview/project:/run/project:ro" breg-admin "$@"
 )
+package_digest() {
+  local report filter='.packageDigest | select(test("^sha256:[a-f0-9]{64}$"))'
+  if "$provided"; then
+    phase 'package the tested BReg project'
+    # Preserve the package exit status before parsing. Parser errors can quote input.
+    report=$(rehearse package "$@" 2>/dev/null) || return "$?"
+    printf '%s' "$report" | jq -er "$filter" 2>/dev/null
+  else
+    rehearse package "$@" >"$scratch/package.json" || return "$?"
+    jq -er "$filter" "$scratch/package.json"
+  fi
+}
 install -d "$scratch/rehearsal"
 if "$claim"; then
   phase 'check the staged claim access profiles'
   rehearse check /run/project --posture production --runtime-config /run/breg/runtime.yaml
 fi
-rehearse provision --posture production --runtime-config /run/breg/runtime.yaml --admin-url-file /run/breg/secrets/admin-database-url
-rehearse test /run/project --posture production --runtime-config /run/breg/runtime.yaml --credentials /run/breg/credentials.yaml --output /run/rehearsal/receipt.json
-rehearse package /run/project --posture production --test-receipt /run/rehearsal/receipt.json --output /run/rehearsal/build --format json >"$scratch/package.json"
-digest=$(jq -er '.packageDigest | select(test("^sha256:[a-f0-9]{64}$"))' "$scratch/package.json")
+if "$provided"; then phase 'provision and test the BReg rehearsal database'; fi
+setup_job rehearse provision --posture production --runtime-config /run/breg/runtime.yaml --admin-url-file /run/breg/secrets/admin-database-url ||
+  setup_failed 'rehearsal provision'
+setup_job rehearse test /run/project --posture production --runtime-config /run/breg/runtime.yaml --credentials /run/breg/credentials.yaml --output /run/rehearsal/receipt.json ||
+  setup_failed 'rehearsal test'
+digest=$(package_digest /run/project --posture production --test-receipt /run/rehearsal/receipt.json --output /run/rehearsal/build --format json)
 cp -R "$scratch/rehearsal/build/package" "$REFERENCE_CONFIG/breg/admin/package"
 
 identity_extra=()
@@ -526,7 +627,7 @@ if [[ "$profile" == coordinator ]]; then
   node "$recipe/tests/stage-unlisted-coordinator.mjs" "$yaml" "$REFERENCE_CONFIG" "$generated"
 fi
 
-session=("$REFERENCE_ARTIFACTS/registry-session" --runtime-config "$session_file")
+session=("$session_bin" --runtime-config "$session_file")
 "${session[@]}" gateway envoy --posture production \
   --standalone-out "$REFERENCE_CONFIG/gateway/envoy.json" --listen 127.0.0.1:8443 \
   "${upstreams[@]}" --tls-certificate /run/tls/app.crt --tls-key /run/tls/app.key
@@ -536,7 +637,8 @@ session=("$REFERENCE_ARTIFACTS/registry-session" --runtime-config "$session_file
 
 sudo -n chown -R 10001:10001 "$REFERENCE_CONFIG/thunderid/"{bootstrap.yaml,deployment.yaml,resources,secrets,bootstrap-secrets}
 sudo -n chmod -R u=rwX,go= "$REFERENCE_CONFIG/thunderid/"{bootstrap.yaml,deployment.yaml,resources,secrets,bootstrap-secrets}
-"${run[@]}" thunderid-setup
+if "$provided"; then phase 'bootstrap the issuer'; fi
+setup_job "${run[@]}" thunderid-setup
 
 if "$claim" || [[ "$profile" == casework || "$profile" == coordinator ]]; then
   # The stock first bootstrap creates the password flow. A second setup admits
@@ -569,8 +671,11 @@ if [[ "$profile" == casework ]]; then
   "${run[@]}" casework-admin provision --posture production --runtime-config /run/casework/runtime.yaml --admin-url-file /run/casework/secrets/admin-database-url
   "${run[@]}" casework-admin apply --posture production --runtime-config /run/casework/runtime.yaml
 fi
-"${run[@]}" breg-admin provision --posture production --runtime-config /run/breg/runtime.yaml --admin-url-file /run/breg/secrets/admin-database-url
-"${run[@]}" breg-admin apply --posture production --initial --runtime-config /run/breg/runtime.yaml --package /run/breg/package --expected-digest "$digest"
+if "$provided"; then phase 'provision and apply the serving BReg package'; fi
+setup_job "${run[@]}" breg-admin provision --posture production --runtime-config /run/breg/runtime.yaml --admin-url-file /run/breg/secrets/admin-database-url ||
+  setup_failed 'serving provision'
+setup_job "${run[@]}" breg-admin apply --posture production --initial --runtime-config /run/breg/runtime.yaml --package /run/breg/package --expected-digest "$digest" ||
+  setup_failed 'serving apply'
 breg_secrets=(cursor-key)
 if "$claim"; then breg_secrets+=(call-context-jwks); fi
 bash "$recipe/stage-runtime.sh" "$REFERENCE_CONFIG" breg "${breg_secrets[@]}"
@@ -598,7 +703,16 @@ JS
   "${coordinator_admin[@]}" apply
   "${coordinator_admin[@]}" deployment-status
 fi
-if ! "${up[@]}"; then
+if [[ "$profile" == breg ]] && ! "$claim"; then
+  # Only report service state. The exit trap checks both log streams privately.
+  "${up[@]}" >/dev/null 2>&1 || {
+    status=$?
+    states=$("${compose[@]}" ps --all --format '{{.Service}} {{.State}} {{.ExitCode}}' 2>/dev/null) ||
+      states='Could not read Compose service states.'
+    printf 'Reference host startup failed (exit %d).\n%s\n' "$status" "$states" >&2
+    exit "$status"
+  }
+elif ! "${up[@]}"; then
   "${compose[@]}" ps --all
   "${compose[@]}" logs --no-log-prefix issuer-ready gateway-check
   exit 1
@@ -660,7 +774,7 @@ JS
 wait_for_serving() {
   local deadline=$((SECONDS + 45))
   while ((SECONDS < deadline)); do
-    if serving_ready; then
+    if setup_job serving_ready; then
       return 0
     fi
     sleep 1
@@ -752,9 +866,14 @@ stop_browser_edge || refuse 'The browser edge did not finish cleanly.'
 phase 'browser receipt validated'
 phase 'prove the call pass doors from the function host and products positions'
 REFERENCE_JOURNAL_PROOF="$mounted_journal" node "$recipe/tests/door-proof.mjs" "$REFERENCE_CONFIG" "$REFERENCE_CONFIG/browser-passwords" "$REGISTRY_FUNCTIONS_BUNDLE" \
-  "$REGISTRY_FUNCTIONS_BUNDLE_SHA256" "${app_mapping##*:}" "${issuer_mapping##*:}" "${compose[@]:1}" >"$scratch/door-proof.json" ||
-  refuse 'The call pass door proof failed.'
-jq -c '{registrationReplay,codeOnlyRollout,functionTimeouts,hostFailure,journalRecovery}' "$scratch/door-proof.json" >&2
+  "$REGISTRY_FUNCTIONS_BUNDLE_SHA256" "${app_mapping##*:}" "${issuer_mapping##*:}" "${compose[@]:1}" >"$scratch/door-proof.json" || {
+  status=$?
+  printf 'The call pass door proof failed (exit %d).\n' "$status" >&2
+  exit "$status"
+}
+jq -ces 'select(length == 1) | .[0] | select(type == "object" and .doors == "proved") |
+  {registrationReplay,codeOnlyRollout,functionTimeouts,hostFailure,journalRecovery}' "$scratch/door-proof.json" >&2 2>/dev/null ||
+  refuse 'Expected one successful call pass door proof.'
 coordinator_receipt=()
 if [[ "$profile" == coordinator ]]; then
   coordinator_receipt=(--slurpfile coordinator "$scratch/coordinator-receipt.json")

@@ -3,6 +3,8 @@ import { chmod, copyFile, mkdir, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { functionRouteDifferences } from './routes.mjs'
+import { businessStreamNames } from './service-bundle.mjs'
+import { writeSessionStoreInputs } from './session-store-inputs.mjs'
 
 import {
   applyClaimSession, claimantExchangeClient, claimantIssuer, claimServiceClient, issuerService, proofReaderClient,
@@ -58,6 +60,7 @@ const callContextKey = { alg: 'ES256', use: 'sig', kid: randomUUID() }
 await write('session/secrets/call-context.jwk', JSON.stringify({
   ...callContext.privateKey.export({ format: 'jwk' }), ...callContextKey,
 }))
+await writeSessionStoreInputs(root, write)
 if (claim) {
   // The pinned ThunderID PostgreSQL certificate reference column is 36
   // characters. The generated claim service client is 41 characters.
@@ -72,6 +75,19 @@ if (claim) {
 }
 
 const databaseUrl = (user, password, database) => `postgresql://${user}:${password}@postgres:5432/${database}`
+const adminDatabaseUrl = databaseUrl('postgres', bootstrap, 'postgres')
+const mapping = await read(join(root, 'connections.yaml')).catch(error => {
+  if (error.code === 'ENOENT') return undefined
+  throw new Error('Could not read connections.yaml.')
+})
+const manifest = bundle ? await read(join(bundle, 'manifest.json')) : undefined
+// The service store is always a provided database, so it needs the same file.
+if (Object.values(mapping?.connections ?? {}).some(connection => connection.provided === true) ||
+    manifest?.store !== undefined) {
+  await mkdir(join(root, 'connections-admin'), { mode: 0o700 })
+  await write('connections-admin/admin-database-url', adminDatabaseUrl)
+}
+
 async function runtimeFiles(product, area, database, runtime, localFiles = true) {
   const relative = `${product}/${area}`
   const secrets = relative + '/secrets'
@@ -79,7 +95,7 @@ async function runtimeFiles(product, area, database, runtime, localFiles = true)
   await mkdir(join(root, secrets), { recursive: true })
   await write(secrets + '/runtime-database-url', databaseUrl(role + '_runtime', random(), database))
   await write(secrets + '/migration-database-url', databaseUrl(role + '_migration', random(), database))
-  await write(secrets + '/admin-database-url', databaseUrl('postgres', bootstrap, 'postgres'))
+  await write(secrets + '/admin-database-url', adminDatabaseUrl)
   await write(secrets + '/audit-key', random())
   const ca = join(root, secrets, 'database-ca')
   await copyFile(join(root, 'trust/postgres-ca.pem'), ca)
@@ -196,7 +212,6 @@ if (claim) {
 }
 if (profile === 'coordinator') {
   const config = await read(new URL('coordinator/session-functions.yaml', recipe))
-  const manifest = bundle ? await read(join(bundle, 'manifest.json')) : undefined
   session.machineCheckListener = config.machineCheckListener
   session.gateway.service.machineCheckPort = 8123
   session.functions = { ...config.functions, declarationDigest: manifest ? `sha256:${manifest.declarationDigest}` : session.functions.declarationDigest }
@@ -210,6 +225,16 @@ if (profile === 'coordinator') {
   await write('coordinator-client.jwks.json', JSON.stringify({ keys: [{ ...key.publicKey.export({ format: 'jwk' }), ...metadata }] }))
   await mkdir(join(root, 'coordinator'), { recursive: true })
   await write('coordinator/machine-client.jwk', JSON.stringify({ ...key.privateKey.export({ format: 'jwk' }), ...metadata }))
+}
+if (profile === 'breg' && !claim && mapping?.connections?.ledger &&
+    businessStreamNames.every(name => Object.hasOwn(declaration.functions, name))) {
+  // Only the fixture routes are needed here. After identity generation,
+  // rstack service session-functions replaces the entire functions block.
+  for (const name of businessStreamNames) {
+    session.functions.entries[name] = {
+      prefix: '/api/functions/' + name, callers: { page: { signIns: ['registrar'] } },
+    }
+  }
 }
 const routeDifferences = functionRouteDifferences(session, declaration)
 if (routeDifferences.length) {

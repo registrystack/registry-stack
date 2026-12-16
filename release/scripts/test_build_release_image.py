@@ -8,6 +8,7 @@ records its arguments, so no daemon, registry or base image is needed.
 from __future__ import annotations
 
 import os
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -150,6 +151,59 @@ class BuildReleaseImageTest(unittest.TestCase):
         )
         expected = expected.replace("--metadata-file", "--build-arg FUNCTIONS_HOST_VERSION=1.2.3 --metadata-file")
         self.assertEqual([expected.removesuffix(".") + str(reference)], self.build_calls())
+
+    def test_functions_host_validates_migrations_module_in_build_context(self) -> None:
+        context = self.tmp / "context"
+        installer = context / "release/scripts/install-runtime-packages.sh"
+        installer.parent.mkdir(parents=True)
+        shutil.copy2(ROOT / "release/scripts/install-runtime-packages.sh", installer)
+        reference = ROOT / "deploy/examples/business-registration"
+        staged = context / "deploy/examples/business-registration"
+        staged.mkdir(parents=True)
+        for name in (
+            ".dockerignore",
+            "package.json",
+            "package-lock.json",
+            "host.mjs",
+            "migrations.mjs",
+            "static-types.json",
+            "egress-fetch.mjs",
+        ):
+            shutil.copy2(reference / name, staged / name)
+
+        matching = self.run_script("functions-host", RELEASE_IMAGE_CONTEXT=str(context))
+        self.assertEqual(0, matching.returncode, matching.stderr)
+
+        (staged / "migrations.mjs").unlink()
+        self.log.write_text("", encoding="utf-8")
+        missing = self.run_script("functions-host", RELEASE_IMAGE_CONTEXT=str(context))
+        self.assertEqual(2, missing.returncode)
+        self.assertIn(
+            "Functions host build context does not match release source: migrations.mjs",
+            missing.stderr,
+        )
+        self.assertEqual("", self.log.read_text(encoding="utf-8"))
+
+        (staged / "migrations.mjs").write_text("// drifted\n", encoding="utf-8")
+        self.log.write_text("", encoding="utf-8")
+        drifted = self.run_script("functions-host", RELEASE_IMAGE_CONTEXT=str(context))
+        self.assertEqual(2, drifted.returncode)
+        self.assertIn(
+            "Functions host build context does not match release source: migrations.mjs",
+            drifted.stderr,
+        )
+        self.assertEqual("", self.log.read_text(encoding="utf-8"))
+
+        (staged / "migrations.mjs").unlink()
+        (staged / "migrations.mjs").symlink_to(reference / "migrations.mjs")
+        self.log.write_text("", encoding="utf-8")
+        symlinked = self.run_script("functions-host", RELEASE_IMAGE_CONTEXT=str(context))
+        self.assertEqual(2, symlinked.returncode)
+        self.assertIn(
+            "Functions host build context does not match release source: migrations.mjs",
+            symlinked.stderr,
+        )
+        self.assertEqual("", self.log.read_text(encoding="utf-8"))
 
     def test_adapter_is_a_recognised_image(self) -> None:
         result = self.run_script("adapter")

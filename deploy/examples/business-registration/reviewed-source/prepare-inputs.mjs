@@ -7,6 +7,7 @@ import { generateKeyPairSync, randomBytes, randomUUID, sign } from 'node:crypto'
 import { copyFile, mkdir, readFile, symlink, writeFile } from 'node:fs/promises'
 import { isAbsolute, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
+import { writeSessionStoreInputs } from '../tests/session-store-inputs.mjs'
 
 const [root, yamlPath, service] = process.argv.slice(2)
 if (![root, yamlPath, service].every(path => path && isAbsolute(path)) || process.argv.length !== 5) {
@@ -49,6 +50,7 @@ await write('session/secrets/staff-client', people.STAFF_CLIENT_SECRET)
 await write('session/secrets/operator-client', people.OPERATOR_CLIENT_SECRET)
 await write('session/secrets/review-admin-client', people.REVIEW_ADMIN_CLIENT_SECRET)
 await write('session/secrets/audit-key', random())
+await writeSessionStoreInputs(root, write)
 await write('thunderid/bootstrap.yaml', await readFile(new URL('thunderid.yaml', base)))
 
 // Machine clients: ThunderID holds each public key; the private key stays with

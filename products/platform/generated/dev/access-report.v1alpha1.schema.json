@@ -18,6 +18,10 @@
         "publicBrowse": {
           "description": "Whether the registry owner approved full-list browsing for this public function.",
           "type": "boolean"
+        },
+        "webhook": {
+          "description": "Whether a webhook sender may call this function after Session verifies the delivery.",
+          "type": "boolean"
         }
       },
       "required": [
@@ -59,6 +63,10 @@
           "minimum": 1,
           "type": "integer"
         },
+        "stream": {
+          "$ref": "#/$defs/CompiledStream",
+          "description": "When present, the timeout covers only the wait for the first byte."
+        },
         "timeoutSeconds": {
           "format": "uint32",
           "maximum": 900,
@@ -78,6 +86,36 @@
         "bodyBytes",
         "perCaller",
         "total"
+      ],
+      "type": "object"
+    },
+    "CompiledStream": {
+      "additionalProperties": false,
+      "description": "Effective limits for a declared streaming answer.",
+      "properties": {
+        "idleSeconds": {
+          "description": "Seconds allowed between chunks.",
+          "format": "uint32",
+          "maximum": 900,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "maximumSeconds": {
+          "description": "Seconds allowed for the whole answer.",
+          "format": "uint32",
+          "maximum": 900,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "productCalls": {
+          "description": "Whether product calls remain available for the whole stream.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "idleSeconds",
+        "maximumSeconds",
+        "productCalls"
       ],
       "type": "object"
     },

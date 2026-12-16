@@ -307,6 +307,7 @@ Its generated superuser password is readable by anyone who can run `docker inspe
 ### Use a PostgreSQL server you run
 
 Set `RSTACK_DEV_DATABASE_URL` (never `--database-url`, which exposes the password in process lists) when you cannot use Docker or share a development PostgreSQL 17+ server.
+This replaces only the product database server. You still need Docker for each declared PostgreSQL function connection, even if no function uses it.
 Use a least-privilege role with `LOGIN CREATEROLE CREATEDB` (spatial projects need PostGIS 3.5+ and `CREATE EXTENSION postgis`).
 
 - Verified TLS (default): pass `sslmode=verify-full` or `sslmode=require`, and set `RSTACK_DEV_DATABASE_CA` to the PEM CA bundle if the server certificate is not publicly trusted. `sslrootcert` and `sslmode=verify-ca` are refused.
@@ -317,7 +318,8 @@ Wait for PostgreSQL to become healthy before `rstack dev start`, and keep it rea
 Pass the same cluster URL to `stop --recover`.
 Recovery checks PostgreSQL's cluster identifier before dropping anything.
 
-{/* Evidence: crates/registry-rstack-dev/src/database.rs provision_verified, createrole_self_grant, btree_gist, pg_control_system, RSTACK_DEV_DATABASE_CA, sslrootcert;
+{/* Evidence: crates/registry-rstack-dev/src/lib.rs has_postgres_connections;
+    crates/registry-rstack-dev/src/database.rs provision_verified, createrole_self_grant, btree_gist, pg_control_system, RSTACK_DEV_DATABASE_CA, sslrootcert;
     crates/registry-platform-provision/src/plan.rs verify_server_version. */}
 
 ## External issuers, hooks, and run bindings
@@ -465,24 +467,90 @@ For later decision notices, read the applicant's email from the authoritative re
 When throwing `FunctionProblem` after reading a private connection without writing, set `outcomeUnknown: false` only after awaiting outbound calls so the binding emits `Registry-Function-Outcome: not-written`.
 If a write, pending `ctx.afterResponse` work, or untracked effect may have occurred, the binding reports `outcomeUnknown: true` (`Registry-Function-Outcome: unknown`) so callers retry safely with the same key.
 Call machine functions locally with `rstack function call <id> [--as ROLE] --body request.json`, and unit-test handlers with `fakeContext` and `expectRetrySafe` from `@registrystack/client/functions/testing`.
-For production deployments with Registry Session, generate and verify Session's `functions` YAML block with `rstack service session-functions --service service.yaml --session session.yaml --identity generated/identity-receipt.json [--check]`.
+The command requests unencoded answers and prints only complete bodies up to 4 MiB. For larger, encoded or streamed answers use an HTTP client on the machine route.
+If the command reports an unknown outcome, retry with the same `--key`.
 
 {/* Evidence: clients/typescript/core.ts createFunctionInvoker, runPageAttempt, invokeOnce;
     clients/typescript/generate-service.ts generatePreviewFunctionBinding, installOutboundTracking, answerHeaders, serveCall;
     crates/registry-platform-config/src/service_compiler.rs resolve_functions;
-    crates/registry-rstack/src/session_functions.rs session_functions_block;
-    crates/registry-rstack-dev/src/function_host.rs call(). */}
+    crates/registry-rstack-dev/src/function_host.rs call(), report_unknown_outcome;
+    crates/registry-rstack-dev/tests/hosted_function.rs encoded_answer_exits_3_and_prints_nothing, answer_over_4_mib_reports_unknown_outcome. */}
+
+### Generate Session's functions block
+
+After generating the deployment identity from the same `service.yaml`, run `rstack service session-functions --service service.yaml --session session.yaml --identity generated/identity-receipt.json`.
+Copy the printed `functions` block into the Session runtime file and repeat the command with `--check` to detect drift.
+
+{/* Evidence: crates/registry-rstack/src/session_functions.rs session_functions_block. */}
+
+### Stream an answer
+
+For a download or event feed, add `stream: {}` under the function's `limits` in `service.yaml`.
+Without it, `timeoutSeconds` covers the whole answer. With it, send the first non-empty chunk within that time (10 seconds by default).
+Return a `Response` with a `ReadableStream` body and produce one chunk per `pull` so slow readers can keep up.
+
+The host cuts the stream after `idleSeconds` between chunks (default 30) or `maximumSeconds` from admission (default 60).
+Set the total at least as high as `timeoutSeconds`, up to 900 seconds or 60 for public callers. Coordinator requires a whole answer.
+Errors (HTTP 400 and above) must fit within `limits.bodyBytes` and finish within `timeoutSeconds`.
+
+The stream can continue after sign-out and holds a concurrency slot until it ends.
+Read products before `timeoutSeconds` or set `limits.stream.productCalls: true` to extend the pass to the total deadline for the same products.
+If access needs a live session, stop sending data when a product answers 401. A verified `403 session.call-ended` refuses that call only. Do not retry with the expired pass.
+See [function deadlines](../../reference/typescript-clients/#function-deadlines-and-streams) for cancellation.
+
+From a signed-in page, use same-origin `fetch` with `Registry-Client: page` and read `response.body` as chunks arrive.
+`EventSource` cannot send the header, so use it only for public functions. `functions.invoke` reads the whole answer.
+Treat a failed read as an unknown outcome even after a 200. Keep the same idempotency key on retry.
+
+{/* Evidence: crates/registry-platform-config/src/service_compiler.rs StreamDeclaration, CompiledStream;
+    clients/typescript/generate-service.ts firstAnswerChunk, trackAnswerBody, serveCall, markFunctionCallEnded;
+    clients/typescript/preview/gateway.mjs relayFunctionAnswer, passDeadline;
+    clients/typescript/core.ts invokeOnce;
+    deploy/examples/business-registration/tests/function-parity.test.mjs cut_answer_is_not_a_clean_end, product_call_late_in_a_stream_with_product_calls_succeeds. */}
 
 ### Use a private connection
 
 Declare top-level `connections` (`kind: postgres` or `kind: tcp`) in `service.yaml` and list each connection name under the functions that use it.
 In `rstack dev`, PostgreSQL connections get disposable loopback databases removed on stop, and TCP connections map to host/port entries under `connections` in `dev.yaml`.
-Treat `ctx.connections` PostgreSQL URLs as secrets.
+Pass the frozen [PostgreSQL connection object](../../reference/typescript-clients/#function-connections) directly to your driver, for example `new pg.Pool(ctx.connections.ledger)` or `postgres(ctx.connections.ledger)`.
+It contains credentials and TLS settings. Never log it.
 A failure after reading `ctx.connections` reports `outcomeUnknown: true` unless you explicitly confirm `outcomeUnknown: false`.
 
 {/* Evidence: crates/registry-platform-config/src/service_compiler.rs resolve_connections;
     crates/registry-rstack-dev/src/connections.rs check_mappings, postgres_names;
-    clients/typescript/generate-service.ts configuredConnections. */}
+    clients/typescript/generate-service.ts configuredConnections, buildPostgresConnection. */}
+
+#### PostgreSQL migrations
+
+Set `migrations: migrations/ledger` on a `postgres` connection, relative to `service.yaml`.
+Use regular SQL files such as `0001_init.sql` with unique four-digit prefixes. Run `rstack service check` to validate the folder.
+Before serving requests, both hosts check the full history against `public.registry_migrations` under a lock and run new files in order, one transaction per file. Leave transaction control to the runner.
+If startup reports a missing or changed migration, restore the exact filename and bytes. Put corrections in a new file above the highest applied version.
+
+In a preview, migration edits require a restart. Stopping destroys the function databases.
+Save any data you need before stopping, then start again to apply all files to fresh databases. Check `logs/supervisor.log` in the run directory for the applied version.
+
+{/* Evidence: crates/registry-platform-config/src/service_compiler.rs resolve_migrations, migration_version;
+    crates/registry-rstack-dev/src/migrations.rs run_connection_migrations;
+    crates/registry-rstack-dev/src/reload.rs MIGRATIONS_RESTART_NEEDED;
+    deploy/examples/business-registration/migrations.mjs runConnectionMigrations. */}
+
+### Keep state in the service store
+
+For a shared cursor or lease, declare `store: { collections: [leases] }` at the top of `service.yaml` and add `store: [leases]` to each function that needs it.
+Functions share one service trust boundary. Review their code together, even when they list different collections.
+The preview keeps state in memory across function reloads and starts empty on the next run. The deployed reference host requires a PostgreSQL store per service.
+
+Acquire a lease with `const version = await ctx.store.leases.put('sync', ctx.callId, { ifAbsent: true, ttl: 60 })`.
+If the result is `null`, another call holds the lease. Otherwise release it with `await ctx.store.leases.delete('sync', { ifVersion: version })` so you cannot delete a later holder's lease.
+Expired keys count as absent. A lost write reply leaves the outcome unknown.
+See the [store API](../../reference/typescript-clients/#function-store) for reads and tests. For transactions across keys, use a [private connection](#use-a-private-connection).
+
+{/* Evidence: crates/registry-platform-config/src/service_compiler.rs resolve_functions;
+    clients/typescript/functions/store.ts StoreCollection, storeCollection;
+    clients/typescript/preview/tests/function-generation.test.mjs storeGenerations;
+    deploy/examples/business-registration/host.mjs mountedStore, openStore;
+    deploy/examples/business-registration/store.mjs postgresStore. */}
 
 ### Preview function isolation
 
@@ -536,6 +604,7 @@ rstack dev export-preview . --output ../preview-bundle
 ```
 
 The output directory must not already exist, and `service.yaml` must declare `service.publicService`.
+The digest covers the exact migration bytes under `migrations/<name>/`. The manifest includes the effective stream limits only for functions that declare a stream.
 The report prints the bundle SHA-256 digest and `declarationDigest` (which matches `rstack service session-functions`) for pinning in a host such as the [business registration reference host](https://github.com/registrystack/registry-stack/tree/main/deploy/examples/business-registration).
 
 {/* Evidence: crates/registry-rstack-dev/src/preview_export.rs;

@@ -5,15 +5,16 @@
     "node": ">=24 <25"
   },
   "dependencies": {
+    "pg": "8.23.1",
     "srvx": "1.0.8",
     "undici": "7.30.5"
   },
   "scripts": {
-    "test": "node --test tests/host.test.mjs tests/host-pass.test.mjs",
+    "test": "node --test tests/host.test.mjs tests/host-pass.test.mjs tests/migrations.test.mjs",
     "test:functions": "node --test tests/functions.test.mjs tests/function-parity.test.mjs"
   },
   "devDependencies": {
     "axios": "1.22.0",
-    "pg": "8.23.1"
+    "postgres": "3.4.9"
   }
 }

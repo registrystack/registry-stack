@@ -3,12 +3,17 @@
 {{- fail "The application needs the Session gateway served in this release." }}
 {{- end }}
 {{- $functionsDoor := include "registry-stack.functionsDoorEnabled" . }}
-{{- $mappings := .Values.functions.connections }}
+{{- $mappings := include "registry-stack.connectionMappings" .Values.functions | fromJson }}
 {{- $postgres := dict }}
 {{- range $name, $mapping := $mappings }}
 {{- if $mapping.secretName }}
-{{- $_ := set $postgres $name $mapping.secretName }}
+{{- $_ := set $postgres $name $mapping }}
 {{- end }}
+{{- end }}
+{{- $store := include "registry-stack.serviceStore" .Values.functions | fromJson }}
+{{- $digest := $mappings }}
+{{- if $store }}
+{{- $digest = dict "connections" $mappings "store" $store }}
 {{- end }}
 {{- if and $functionsDoor (not .Values.application.networkPolicy.dns.enabled) }}
 {{- fail "Set application.networkPolicy.dns.enabled=true so the application can resolve the proxy and connection relays." }}
@@ -52,8 +57,8 @@ spec:
         {{- include "registry-stack.selectorLabels" (dict "Chart" .Chart "Release" .Release "Values" .Values "component" "application") | nindent 8 }}
       annotations:
         registrystack.org/bundle-digest: {{ .Values.application.bundle.expectedDigest | quote }}
-        {{- if $mappings }}
-        registrystack.org/functions-connections-digest: {{ $mappings | toJson | sha256sum | quote }}
+        {{- if $digest }}
+        registrystack.org/functions-connections-digest: {{ $digest | toJson | sha256sum | quote }}
         {{- end }}
     spec:
       automountServiceAccountToken: false
@@ -64,7 +69,7 @@ spec:
         seccompProfile:
           type: RuntimeDefault
       {{- include "registry-stack.imagePullSecrets" . | nindent 6 }}
-      {{- if $postgres }}
+      {{- if or $postgres $store }}
       initContainers:
         - name: stage-connection-credentials
           image: {{ include "registry-stack.image" .Values.staging.image | quote }}
@@ -75,7 +80,7 @@ spec:
               umask 077
               mkdir -p /work/private
               chmod 0700 /work/private
-              for source in /staging/connection-*; do
+              for source in{{ if $postgres }} /staging/connection-*{{ end }}{{ with $store }} /staging/service-store{{ if .caBundleKey }} /staging/service-store-ca.pem{{ end }}{{ end }}; do
                 [ -f "$source" ]
                 target="/work/private/${source##*/}"
                 [ ! -e "$target" ] || chmod 0600 "$target"
@@ -131,12 +136,12 @@ spec:
             - name: bundle
               mountPath: {{ .Values.application.bundle.mountPath }}
               readOnly: true
-            {{- if $mappings }}
+            {{- if or $mappings $store }}
             - name: connections
               mountPath: /run/connections/functions
               readOnly: true
             {{- end }}
-            {{- if $postgres }}
+            {{- if or $postgres $store }}
             - name: connection-credentials
               mountPath: /run/secrets/functions
               subPath: private
@@ -167,12 +172,12 @@ spec:
           persistentVolumeClaim:
             claimName: {{ .Values.application.bundle.existingClaim }}
             readOnly: true
-        {{- if $mappings }}
+        {{- if or $mappings $store }}
         - name: connections
           configMap:
-            name: {{ include "registry-stack.connectionsConfigName" . }}
+            name: {{ include "registry-stack.connectionsConfigName" (dict "root" . "mappings" $mappings) }}
         {{- end }}
-        {{- if $postgres }}
+        {{- if or $postgres $store }}
         - name: connection-credentials
           emptyDir:
             medium: Memory
@@ -180,12 +185,27 @@ spec:
           projected:
             defaultMode: 0444
             sources:
-              {{- range $name, $secret := $postgres }}
+              {{- range $name, $mapping := $postgres }}
               - secret:
-                  name: {{ $secret | quote }}
+                  name: {{ $mapping.secretName | quote }}
                   items:
-                    - key: credentials.json
+                    - key: {{ $mapping.credentialKey | default "credentials.json" }}
                       path: connection-{{ $name }}
+                    {{- with $mapping.caBundleKey }}
+                    - key: {{ . | quote }}
+                      path: connection-{{ $name }}-ca.pem
+                    {{- end }}
+              {{- end }}
+              {{- with $store }}
+              - secret:
+                  name: {{ .secretName | quote }}
+                  items:
+                    - key: service-store
+                      path: service-store
+                    {{- with .caBundleKey }}
+                    - key: {{ . | quote }}
+                      path: service-store-ca.pem
+                    {{- end }}
               {{- end }}
         {{- end }}
       {{- with .Values.application.nodeSelector }}

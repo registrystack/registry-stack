@@ -8,6 +8,8 @@
 // stand-in for Session's check to the reference host's page listener, which Session's relay
 // reaches in Compose.
 import assert from 'node:assert/strict'
+import { channel } from 'node:diagnostics_channel'
+import { once } from 'node:events'
 import { cp, mkdtemp, readFile, rm } from 'node:fs/promises'
 import { request as httpRequest } from 'node:http'
 import { tmpdir } from 'node:os'
@@ -17,9 +19,12 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { pathToFileURL } from 'node:url'
 import problemMarkers from '../../../../crates/registry-session/tests/fixtures/function-problem-markers.json' with { type: 'json' }
 import { bundleDigest, startHost } from '../host.mjs'
+import { assertRawBytesEqual, rawHttpRequest } from './raw-http.mjs'
 import {
-  clientPackage, manifestTimeoutsMs, permitReviewBundle, probeHeaders, startSession, stubBreg, transportHeaders,
+  clientPackage, deadlineFunctions, defaultBodyBytes, deterministicEncodedPayload, manifestTimeoutsMs, permitReviewBundle,
+  probeHeaders, startSession, stubBreg, transportHeaders,
 } from './service-bundle.mjs'
+import { assertClockAnswer, assertCut, assertLargeDownload, assertNextBytes, assertSseAnswer } from './stream-answers.mjs'
 
 const skip = !clientPackage && 'Set REFERENCE_CLIENT_PACKAGE to the installed and built client package.'
 const hostKey = 'synthetic-function-host-key-0123456789abcdef'
@@ -63,6 +68,7 @@ before(async () => {
   if (skip) return
   scratch = await mkdtemp(join(tmpdir(), 'reference-parity-'))
   const { bundle, manifest } = await permitReviewBundle(scratch)
+  assert.equal(manifest.functions.find(item => item.id === 'disconnect-stream')?.stream?.productCalls, false)
   breg = await stubBreg()
   session = await startSession({ manifest, breg: breg.origin, credential, person: signedIn })
   reference = await startHost(bundle, await bundleDigest(bundle), {
@@ -86,19 +92,21 @@ before(async () => {
   const passes = createCallPasses({ limit })
   devSession = await startSession({ manifest, breg: breg.origin, credential, person: signedIn, passes })
   const handlers = new Map()
-  for (const { id: name, timeoutSeconds, bodyBytes } of manifest.functions) {
+  for (const { id: name, timeoutSeconds, bodyBytes, stream } of manifest.functions) {
+    const limits = { timeoutSeconds, bodyBytes }
+    if (stream !== undefined) limits.stream = Object.freeze({ ...stream })
     const hostCall = Object.freeze({
       productsUrl: devSession.productsUrl, secrets: Object.freeze({}), bundleDigest: devBundleDigest,
       declarationDigest: manifest.declarationDigest, serviceId: manifest.serviceId,
-      limits: Object.freeze({ timeoutSeconds, bodyBytes }),
+      limits: Object.freeze(limits),
       log: line => console.error(functionLogLine(line)), dev: Object.freeze({ showErrors: true }),
     })
     const { default: module } = await import(pathToFileURL(join(devBundle, 'functions', name + '.mjs')).href)
     handlers.set(name, {
       async handle(request) {
         // The gateway already started its deadline when it forwarded the request.
-        // Exercise the watchdog even if dispatch takes longer than timer rounding.
-        if (name === 'endless-answer') await delay(50)
+        // Make dispatch take longer than timer rounding so the binding needs the gateway margin.
+        if (deadlineFunctions.includes(name)) await delay(50)
         return module.handle(request, hostCall)
       },
       notStarted: module.notStarted,
@@ -140,7 +148,33 @@ const sameCallId = value => callIdShape.test(value) ? '<call id>' : value
 const significant = response => Object.fromEntries([...response.headers]
   .filter(([name]) => !transport.has(name))
   .map(([name, value]) => [name, name === 'registry-call-id' ? sameCallId(value) : value]))
+// Raw calls also check that the function's declared length reaches the caller.
+const significantRaw = response => Object.fromEntries(Object.entries(response.headers)
+  .filter(([name]) => name === 'content-length' || !transport.has(name))
+  .map(([name, value]) => [name, name === 'registry-call-id' ? sameCallId(String(value)) : value]))
 const withoutCallIds = text => text.replace(/"traceId":"[0-9a-f]{32}"/gu, '"traceId":"<call id>"')
+
+// Internal platform and preview headers that must never reach a browser.
+const internalBrowserHeaders = [
+  'registry-call-pass', 'registry-call-timeout', 'registry-call-caller', 'registry-call-preview-not-started',
+  'registry-session-answer', 'registry-function-product-refused',
+  'x-registry-preview-function', 'x-registry-preview-origin',
+]
+
+function assertNoInternalMarkers(headers, label) {
+  for (const name of internalBrowserHeaders) {
+    assert.equal(headers[name], undefined, `${label}: internal header ${name} exposed`)
+  }
+}
+
+function assertHeaderParity(refHeaders, devHeaders, label) {
+  const refKeys = Object.keys(refHeaders).sort()
+  const devKeys = Object.keys(devHeaders).sort()
+  assert.deepEqual(refKeys, devKeys, `${label}: response header names differ`)
+  for (const key of refKeys) {
+    assert.equal(refHeaders[key] === devHeaders[key], true, `${label}: response header ${key} differs`)
+  }
+}
 
 // What one call gave: the status, the body, the answer headers and the BReg calls it made.
 async function seen(sending) {
@@ -237,32 +271,38 @@ test('a page function sees the same headers on both hosts, and the browser gets 
   assert.ok(probeHeaders.includes('cookie'))
 })
 
+// One POST over plain HTTP returning raw wire bytes and headers, so neither request
+// Accept-Encoding nor response Content-Encoding is altered by fetch.
+const rawHttpPost = (url, headers, body) => rawHttpRequest(url, { method: 'POST', headers, body: body ?? '' })
+
 // One POST over plain HTTP, so the request carries only the headers named here: fetch adds an
 // Accept of its own.
-function rawPost(url, headers, body) {
-  return new Promise((resolve, reject) => {
-    const sent = httpRequest(url, { method: 'POST', headers: { ...headers, 'content-length': Buffer.byteLength(body) } },
-      response => {
-        const chunks = []
-        response.on('data', chunk => chunks.push(chunk))
-        response.on('end', () => resolve({ status: response.statusCode, body: Buffer.concat(chunks).toString() }))
-        response.on('error', reject)
-      })
-    sent.on('error', reject)
-    sent.end(body)
-  })
+async function rawPost(url, headers, body) {
+  const response = await rawHttpPost(url, headers, body)
+  return { status: response.status, body: response.body.toString() }
+}
+
+async function throughGatewayRaw(name, body, headers = pageHeaders, path = '/api/functions/' + name) {
+  const response = await rawHttpPost(gateway.origin + path, { ...headers, origin: gateway.origin }, body)
+  return { status: response.status, body: response.body, headers: significantRaw(response) }
+}
+
+async function throughSessionRaw(name, body, headers = pageHeaders, below = '') {
+  const response = await session.rawCall(reference.functionsOrigin + '/api/functions/' + name + below, name,
+    { headers: { ...headers, origin: publicOrigin, authorization: person }, body })
+  return { status: response.status, body: response.body, headers: significantRaw(response) }
 }
 
 test('a page call without Accept or a content type reaches the function alike', { skip }, async () => {
   const dev = await rawPost(gateway.origin + '/api/functions/echo-request',
     { origin: gateway.origin, 'registry-client': 'page' }, '{}')
-  const ref = await refPage('echo-request', { body: '{}' })
+  const ref = await session.rawCall(reference.functionsOrigin + '/api/functions/echo-request', 'echo-request', { body: '{}' })
   assert.deepEqual([ref.status, dev.status], [200, 200])
-  const [refBody, devBody] = [await ref.json(), JSON.parse(dev.body)]
+  const [refBody, devBody] = [JSON.parse(ref.body.toString('utf8')), JSON.parse(dev.body)]
   delete devBody.origin
   assert.deepEqual(refBody, devBody)
-  // Each side's HTTP client fills Accept and gives the body no content type.
-  assert.deepEqual(refBody, { accept: '*/*' })
+  // Neither host injects Accept or a content type when the caller omits them.
+  assert.deepEqual(refBody, {})
 })
 
 // Every request header reaches the binding, so a page function gets the headers its caller's
@@ -275,6 +315,38 @@ test('a page function gets its caller\'s HTTP client headers on both hosts', { s
     assert.deepEqual(JSON.parse(answer.body),
       { 'accept-encoding': 'gzip, deflate', 'accept-language': '*', 'sec-fetch-mode': 'cors', 'user-agent': 'node' })
   }
+})
+
+// Both hosts forward the caller's Accept-Encoding unchanged, including leaving it absent when the
+// caller sent none.
+test('each host forwards the caller\'s Accept-Encoding unchanged', { skip }, async t => {
+  await t.test('explicit Accept-Encoding values reach the function unchanged on both hosts', async () => {
+    for (const acceptEncoding of ['br, gzip;q=0.8', 'identity', 'x-custom']) {
+      const headers = { ...pageHeaders, 'accept-encoding': acceptEncoding }
+      const label = `accept-encoding ${acceptEncoding}`
+      const dev = await throughGatewayRaw('transport-headers', '{}', headers)
+      const ref = await throughSessionRaw('transport-headers', '{}', headers)
+      assert.equal(dev.status, 200, `dev ${label} status`)
+      assert.equal(ref.status, 200, `ref ${label} status`)
+      const devSeen = JSON.parse(dev.body.toString('utf8'))
+      const refSeen = JSON.parse(ref.body.toString('utf8'))
+      assert.equal(devSeen['accept-encoding'], acceptEncoding, `dev ${label}`)
+      assert.equal(refSeen['accept-encoding'], acceptEncoding, `ref ${label}`)
+      assert.deepEqual(refSeen, devSeen, label)
+    }
+  })
+
+  await t.test('omitted Accept-Encoding is not injected by either host', async () => {
+    const dev = await throughGatewayRaw('transport-headers', '{}', pageHeaders)
+    const ref = await throughSessionRaw('transport-headers', '{}', pageHeaders)
+    assert.equal(dev.status, 200, 'dev omitted accept-encoding status')
+    assert.equal(ref.status, 200, 'ref omitted accept-encoding status')
+    const devSeen = JSON.parse(dev.body.toString('utf8'))
+    const refSeen = JSON.parse(ref.body.toString('utf8'))
+    assert.equal(refSeen['accept-encoding'], undefined, 'ref omitted accept-encoding')
+    assert.equal(devSeen['accept-encoding'], undefined, 'dev omitted accept-encoding')
+    assert.deepEqual(refSeen, devSeen, 'omitted accept-encoding')
+  })
 })
 
 // Both hosts pass a function's redirect on as it gave it, its Location and body included, and
@@ -310,64 +382,129 @@ test('each host loads a function as its own file in the bundle', { skip }, async
   assert.deepEqual(JSON.parse(ref.body), { protocol: 'file:', file: 'functions/module-file.mjs' })
 })
 
-// The rstack dev gateway reads at most 4 MiB of a function's answer.
-const answerLimit = 4 * 1024 * 1024
-// A whole answer at the limit stays out of a failure message: its length stands in.
-const sized = answer => ({ ...answer, body: answer.body.length > 1024 ? answer.body.length : answer.body })
+const fourMiB = 4 * 1024 * 1024
 
-test('a page function answer of 4 MiB answers alike', { skip }, async () => {
-  const body = json({ size: answerLimit })
-  const dev = await throughGateway('sized-answer', body)
-  const ref = await throughSession('sized-answer', body)
-  assert.deepEqual(sized(ref), sized(dev))
-  assert.equal(ref.status, 200)
-})
+// Success answers have no size limit, even when the function declares their length.
+for (const [label, call] of [
+  ['a page function answer of 4 MiB arrives whole', { size: fourMiB }],
+  ['a page function answer above 4 MiB arrives whole', { size: fourMiB + 1 }],
+  ['a declared answer length above bodyBytes arrives intact', { size: defaultBodyBytes + 1, declareLength: true }],
+]) {
+  test(label, { skip }, async t => {
+    const expected = Buffer.alloc(call.size, 'x')
+    const dev = await throughGatewayRaw('sized-answer', json(call))
+    const ref = await throughSessionRaw('sized-answer', json(call))
+    for (const [hostName, answer] of [['dev', dev], ['ref', ref]]) {
+      await t.test(hostName, () => {
+        assert.equal(answer.status, 200)
+        assert.equal(answer.headers['content-type'], 'text/plain')
+        assert.equal(answer.headers['content-encoding'], undefined)
+        assert.equal(answer.headers[problemMarkers.header], undefined)
+        assert.equal(answer.headers['registry-call-id'], '<call id>')
+        assertNoInternalMarkers(answer.headers, hostName)
+        if (call.declareLength) assert.equal(answer.headers['content-length'], String(call.size))
+        assertRawBytesEqual(answer.body, expected, hostName)
+      })
+    }
+    assertHeaderParity(ref.headers, dev.headers, label)
+  })
+}
 
-// Past 4 MiB once decoded, or in a content coding that does not decode, an answer is the
-// function's failure on both hosts: 500 with the function problem and the call's ID.
-test('a page function answer past 4 MiB or that does not decode answers alike', { skip }, async t => {
-  t.mock.method(console, 'error', () => {})
-  t.mock.method(console, 'log', () => {})
-  for (const [name, call, code] of [
-    ['sized-answer', { size: answerLimit + 1 }, 'function.answer-too-large'],
-    ['encoded-answer', { size: answerLimit + 1, codings: 'gzip' }, 'function.answer-too-large'],
-    ['encoded-answer', { size: 64, codings: 'gzip', corrupt: true }, 'function.failed'],
+// Raw gzip bytes near 4 MiB pass unchanged through each host with content-encoding
+// intact. On a 200 answer the binding strips any authored or caller-sent registry-function-outcome
+// header so no internal marker is exposed to a browser; on a binding-marked status >= 400 encoded
+// answer, registry-function-outcome: unknown stays intact alongside content-encoding.
+test('a gzip answer near 4 MiB passes unchanged with content-encoding and outcome header boundaries intact', { skip }, async t => {
+  await t.test('200 gzip near 4 MiB passes raw bytes and strips authored or inbound outcome headers', async () => {
+    const nearCall = { size: fourMiB - 2048, codings: 'gzip', seed: 0x3030_0002, authorOutcome: 'unknown' }
+    const nearExpected = await deterministicEncodedPayload(nearCall)
+    assert.ok(nearExpected.length > fourMiB - 4096 && nearExpected.length <= fourMiB,
+      'expected wire payload near 4 MiB')
+    const spoofedHeaders = { ...pageHeaders, 'accept-encoding': 'gzip', [problemMarkers.header]: 'unknown' }
+    const nearDev = await throughGatewayRaw('encoded-answer', json(nearCall), spoofedHeaders)
+    const nearRef = await throughSessionRaw('encoded-answer', json(nearCall), spoofedHeaders)
+    for (const [hostName, answer] of [['dev', nearDev], ['ref', nearRef]]) {
+      assert.equal(answer.status, 200, `${hostName} near-4MiB status`)
+      assert.equal(answer.headers['content-type'], 'text/plain', `${hostName} near-4MiB content-type`)
+      assert.equal(answer.headers[problemMarkers.header], undefined, `${hostName} near-4MiB outcome header absent on 200`)
+      assertNoInternalMarkers(answer.headers, `${hostName} near-4MiB`)
+      assert.equal(answer.headers['content-encoding'], 'gzip', `${hostName} near-4MiB content-encoding`)
+      assertRawBytesEqual(answer.body, nearExpected, `${hostName} near-4MiB`)
+    }
+    assert.equal(Buffer.compare(nearDev.body, nearRef.body), 0, 'near-4MiB dev/ref raw bytes differ')
+    assertHeaderParity(nearRef.headers, nearDev.headers, 'near-4MiB')
+  })
+
+  for (const [label, call, contentType] of [
+    ['binding-marked 409 gzip', { size: 65_536, codings: 'gzip', seed: 0x3030_0003, status: 409, unknownOutcome: true }, 'text/plain'],
+    ['binding-marked 500 problem gzip', {
+      size: 64, codings: 'gzip', seed: 0x3030_0004, status: 500, unknownOutcome: true, contentType: 'application/problem+json',
+    }, 'application/problem+json'],
   ]) {
-    const body = json(call)
-    const dev = await throughGateway(name, body)
-    const ref = await throughSession(name, body)
-    assert.deepEqual(ref, dev, body)
-    const problem = JSON.parse(ref.body)
-    assert.deepEqual([ref.status, problem.code, problem.traceId], [500, code, '<call id>'], body)
-    assert.deepEqual({
-      outcomeUnknown: problem.outcomeUnknown, marker: ref.headers[problemMarkers.header] ?? null,
-    }, problemMarkers.cases.answerReadFailure)
+    await t.test(`${label} keeps content-encoding and binding-emitted outcome header intact`, async () => {
+      const expected = await deterministicEncodedPayload(call)
+      const dev = await throughGatewayRaw('encoded-answer', json(call), { ...pageHeaders, 'accept-encoding': 'gzip' })
+      const ref = await throughSessionRaw('encoded-answer', json(call), { ...pageHeaders, 'accept-encoding': 'gzip' })
+      for (const [hostName, answer] of [['dev', dev], ['ref', ref]]) {
+        assert.equal(answer.status, call.status, `${hostName} ${label} status`)
+        assert.equal(answer.headers['content-type'], contentType, `${hostName} ${label} content-type`)
+        assert.equal(answer.headers[problemMarkers.header], 'unknown', `${hostName} ${label} outcome header`)
+        assertNoInternalMarkers(answer.headers, `${hostName} ${label}`)
+        assert.equal(answer.headers['content-encoding'], 'gzip', `${hostName} ${label} content-encoding`)
+        assertRawBytesEqual(answer.body, expected, `${hostName} ${label}`)
+      }
+      assert.equal(Buffer.compare(dev.body, ref.body), 0, `${label} dev/ref raw bytes differ`)
+      assertHeaderParity(ref.headers, dev.headers, label)
+    })
   }
 })
 
-// The rstack dev gateway's HTTP client decodes the content codings it supports before the
-// 4 MiB limit applies, and passes an answer naming any other coding as it is. The reference
-// host decodes the same codings.
-test('a page function answer with content codings answers alike', { skip }, async () => {
-  const answered = []
-  for (const call of [
-    { size: 64, codings: 'gzip' },
-    { size: 64, codings: 'x-gzip' },
-    { size: 64, codings: 'deflate' },
-    { size: 64, codings: 'deflate', raw: true },
-    { size: 64, codings: 'gzip, deflate' },
-    { size: 64, codings: 'GZIP' },
-    { size: 64, codings: 'compress' },
-    { size: 64, codings: 'gzip, compress' },
-    { size: answerLimit, codings: 'gzip' },
-  ]) {
-    const body = json(call)
-    const dev = await throughGateway('encoded-answer', body)
-    const ref = await throughSession('encoded-answer', body)
-    assert.deepEqual(sized(ref), sized(dev), body)
-    answered.push(ref.status)
+// Both hosts pass encoded answers through without decoding or re-encoding, keeping
+// content-encoding intact for known, stacked, corrupt and unknown codings alike.
+test('a page function answer with content codings or unknown codings passes unchanged', { skip }, async t => {
+  const groups = [
+    ['known and stacked codings', [
+      { size: 64, codings: 'gzip', seed: 0x3030_0101 },
+      { size: 64, codings: 'x-gzip', seed: 0x3030_0102 },
+      { size: 64, codings: 'deflate', seed: 0x3030_0103 },
+      { size: 64, codings: 'deflate', raw: true, seed: 0x3030_0104 },
+      { size: 64, codings: 'gzip, deflate', seed: 0x3030_0105 },
+      { size: 64, codings: 'GZIP', seed: 0x3030_0106 },
+      { size: fourMiB, codings: 'gzip' },
+    ]],
+    ['unknown codings', [
+      { size: 64, codings: 'compress', seed: 0x3030_0107 },
+      { size: 64, codings: 'gzip, compress', seed: 0x3030_0108 },
+      { size: 64, codings: 'x-custom-coding', seed: 0x3030_0109 },
+    ]],
+    ['corrupt gzip bytes pass without decoding', [
+      { size: 64, codings: 'gzip', corrupt: true },
+    ]],
+  ]
+  for (const [groupName, encodingCases] of groups) {
+    await t.test(groupName, async () => {
+      const answered = []
+      for (const call of encodingCases) {
+        const label = `${call.codings}${call.raw ? ' raw' : ''}${call.corrupt ? ' corrupt' : ''} size=${call.size}`
+        const expected = await deterministicEncodedPayload(call)
+        const body = json(call)
+        const dev = await throughGatewayRaw('encoded-answer', body, { ...pageHeaders, 'accept-encoding': 'gzip, deflate' })
+        const ref = await throughSessionRaw('encoded-answer', body, { ...pageHeaders, 'accept-encoding': 'gzip, deflate' })
+        for (const [hostName, answer] of [['dev', dev], ['ref', ref]]) {
+          assert.equal(answer.status, 200, `${hostName} ${label} status`)
+          assert.equal(answer.headers['content-type'], 'text/plain', `${hostName} ${label} content-type`)
+          assert.equal(answer.headers[problemMarkers.header], undefined, `${hostName} ${label} outcome header`)
+          assertNoInternalMarkers(answer.headers, `${hostName} ${label}`)
+          assert.equal(answer.headers['content-encoding'], call.codings, `${hostName} ${label} content-encoding`)
+          assertRawBytesEqual(answer.body, expected, `${hostName} ${label}`)
+        }
+        assert.equal(Buffer.compare(dev.body, ref.body), 0, `${label} dev/ref raw bytes differ`)
+        assertHeaderParity(ref.headers, dev.headers, label)
+        answered.push(ref.status)
+      }
+      assert.deepEqual(answered, Array(encodingCases.length).fill(200))
+    })
   }
-  assert.deepEqual(answered, Array(9).fill(200))
 })
 
 test('a query, a bare ? included, reaches a function alike on both hosts', { skip }, async () => {
@@ -423,15 +560,66 @@ test('only the preview exposes the function failure detail and stack', { skip },
   assert.deepEqual(line, { level: 'error', function: 'fail-always', message: 'The function failed.' })
 })
 
-test('the reference host caps encoded bytes before decoding a function answer', { skip }, async () => {
-  // The reference host collects the encoded stream before decoding. The
-  // preview gateway reads a stream that its HTTP client has already decoded.
-  const body = json({ size: answerLimit - 64, codings: 'gzip', random: true })
-  const dev = await throughGateway('encoded-answer', body)
-  const ref = await throughSession('encoded-answer', body)
-  assert.equal(dev.status, 200)
-  assert.equal(ref.status, 500)
-  assert.equal(JSON.parse(ref.body).code, 'function.answer-too-large')
+// Exercise both sides of 4 MiB on the wire, independently of the decoded size.
+for (const [label, call, expectedOutcome] of [
+  ['gzip above 4 MiB on the wire with a smaller decoded body arrives unchanged', {
+    size: fourMiB - 64, codings: 'gzip', seed: 0x3030_0001,
+  }, undefined],
+  ['gzip 200 below 4 MiB on the wire with a larger decoded body', { size: fourMiB + 1, codings: 'gzip' }, undefined],
+  ['gzip 409 below 4 MiB on the wire with a larger decoded body and outcome header', {
+    size: fourMiB + 1, codings: 'gzip', status: 409, unknownOutcome: true,
+  }, 'unknown'],
+]) {
+  test(label, { skip }, async t => {
+    const expected = await deterministicEncodedPayload(call)
+    if (call.size < fourMiB) assert.ok(expected.length > fourMiB, 'expected wire payload above 4 MiB')
+    else assert.ok(expected.length < fourMiB, 'expected wire payload below 4 MiB')
+    const headers = { ...pageHeaders, 'accept-encoding': 'gzip' }
+    const dev = await throughGatewayRaw('encoded-answer', json(call), headers)
+    const ref = await throughSessionRaw('encoded-answer', json(call), headers)
+    for (const [hostName, answer] of [['dev', dev], ['ref', ref]]) {
+      await t.test(hostName, () => {
+        assert.equal(answer.status, call.status ?? 200)
+        assert.equal(answer.headers['content-type'], 'text/plain')
+        assert.equal(answer.headers[problemMarkers.header], expectedOutcome)
+        assertNoInternalMarkers(answer.headers, hostName)
+        assert.equal(answer.headers['content-encoding'], 'gzip')
+        assertRawBytesEqual(answer.body, expected, hostName)
+      })
+    }
+    assert.equal(Buffer.compare(dev.body, ref.body), 0, `${label} dev/ref raw bytes differ`)
+    assertHeaderParity(ref.headers, dev.headers, label)
+  })
+}
+
+test('an encoded error answer above bodyBytes becomes 503 busy with unknown outcome', { skip }, async t => {
+  // Only the encoded bytes exceed the error body bound.
+  const call = { size: defaultBodyBytes - 64, codings: 'gzip', seed: 0x3030_0005, status: 409 }
+  const expected = await deterministicEncodedPayload(call)
+  assert.ok(expected.length > defaultBodyBytes && expected.length < fourMiB)
+  const warnings = t.mock.method(console, 'error', () => {})
+  const headers = { ...pageHeaders, 'accept-encoding': 'gzip' }
+  const dev = await throughGatewayRaw('encoded-answer', json(call), headers)
+  const ref = await throughSessionRaw('encoded-answer', json(call), headers)
+  for (const [hostName, answer] of [['dev', dev], ['ref', ref]]) {
+    assert.equal(answer.status, 503, hostName)
+    assert.equal(answer.headers['content-type'], 'application/problem+json', hostName)
+    assert.equal(answer.headers['content-encoding'], undefined, hostName)
+    assert.equal(answer.headers[problemMarkers.header], 'unknown', hostName)
+    assertNoInternalMarkers(answer.headers, hostName)
+    const problem = JSON.parse(answer.body)
+    assert.equal(problem.code, 'function.busy', hostName)
+    assert.equal(problem.outcomeUnknown, true, hostName)
+  }
+  assertHeaderParity(ref.headers, dev.headers, 'oversized error')
+  assert.equal(warnings.mock.calls.length, 2)
+  const [previewWarning, referenceWarning] = warnings.mock.calls
+  const message = "The function's error answer could not be sent with a known outcome. The answer status was changed to 503."
+  assert.equal(previewWarning.arguments[0].replace(/[0-9a-f]{32}/u, '<call id>'),
+    `Function encoded-answer call <call id> [warn]: ${message}`)
+  const { callId, ...line } = JSON.parse(referenceWarning.arguments[0])
+  assert.match(callId, callIdShape)
+  assert.deepEqual(line, { level: 'warn', function: 'encoded-answer', message })
 })
 
 test('a request past its manifest body limit answers alike on both hosts', { skip }, async () => {
@@ -463,26 +651,340 @@ test('a request past its manifest body limit answers alike on both hosts', { ski
   })
 })
 
-test('a declared answer length over the function limit answers alike on both hosts', { skip }, async () => {
-  const body = json({ size: 1_048_577, declareLength: true })
-  const dev = await throughGateway('sized-answer', body)
-  const ref = await throughSession('sized-answer', body)
-  assert.deepEqual(sized(ref), sized(dev))
-  assert.deepEqual([ref.status, JSON.parse(ref.body).code, JSON.parse(ref.body).detail], [
-    500, 'function.answer-too-large', 'The declared answer length exceeds the function limit.',
-  ])
-})
-
-test('a page function answer cut at the call deadline answers alike', { skip }, async t => {
-  const errors = t.mock.method(console, 'error', () => {})
-  const cut = []
-  for (const through of [throughGateway, throughSession]) {
+async function withStreamedAnswer(host, name, timeoutMs, check, requestHeaders = pageHeaders, expectedStatus = 200) {
+  const origin = host === 'dev' ? gateway.origin : reference.functionsOrigin
+  const headers = host === 'dev'
+    ? { ...requestHeaders, origin }
+    : Object.fromEntries(session.prepareCall(name, { ...requestHeaders, origin: publicOrigin, authorization: person }))
+  const request = httpRequest(origin + '/api/functions/' + name, { method: 'POST', headers, agent: false })
+  const closed = new Promise(resolve => request.once('close', resolve))
+  let timedOut = false
+  const watchdog = setTimeout(() => {
+    timedOut = true
+    request.destroy()
+  }, timeoutMs)
+  try {
+    const response = once(request, 'response')
+    request.end('{}')
+    const [answer] = await response
+    assert.equal(answer.statusCode, expectedStatus)
+    const chunks = answer.iterator()
     try {
-      cut.push(await through('endless-answer', '{}'))
+      await check(answer, chunks)
+      assert.equal(timedOut, false, 'the caller had to stop the request')
     } finally {
-      globalThis.referenceEndAnswer?.()
+      await chunks.return()
+    }
+  } finally {
+    clearTimeout(watchdog)
+    request.destroy()
+    await closed
+  }
+}
+
+async function withOpenAnswer(host, check) {
+  try {
+    await withStreamedAnswer(host, 'endless-answer', 3_000, async (answer, chunks) => {
+      await assertNextBytes(chunks, Buffer.from('started'))
+      await check(answer, chunks)
+    })
+  } finally {
+    globalThis.referenceEndAnswer?.()
+  }
+}
+
+// The stand-in ends the pass without retaining the reason. Match acknowledged
+// releases by trace ID even if the release arrives before the caller sees headers.
+// This also excludes the refused second call in the disconnect test.
+function observeRelease(t, door) {
+  const finished = channel('http.server.response.finish')
+  const releases = new Map()
+  function releaseFor(callId) {
+    if (!releases.has(callId)) releases.set(callId, Promise.withResolvers())
+    return releases.get(callId)
+  }
+  const observe = ({ request, response }) => {
+    if (request.headers.host === door.productsUrl && request.method === 'DELETE'
+      && request.url === '/registry-call-pass' && response.statusCode === 204) {
+      const callId = request.headers.traceparent?.split('-')[1]
+      releaseFor(callId).resolve(request.headers['registry-function-answer-ended'])
     }
   }
+  finished.subscribe(observe)
+  t.after(() => finished.unsubscribe(observe))
+  return callId => releaseFor(callId).promise
+}
+
+test('the download check rejects corrupt bytes across a block boundary', async () => {
+  const block = await deterministicEncodedPayload({ size: 65_536, seed: 0x3002, codings: 'gzip' })
+  const answer = { headers: { 'content-length': String(1024 * block.length), 'content-encoding': 'gzip' }, complete: true }
+  const chunks = [block.subarray(0, -1), Buffer.from([block.at(-1), block[0] ^ 1])]
+  await assert.rejects(assertLargeDownload(answer, chunks, 'gzip'),
+    new RegExp(`download differs in the range starting at byte ${block.length}$`, 'u'))
+})
+
+test('the SSE check rejects malformed and delayed events', async () => {
+  const answer = { headers: { 'content-type': 'text/event-stream' }, complete: true }
+  await assert.rejects(assertSseAnswer(answer, [Buffer.from('data: 1\n\n')]),
+    /expected a numbered event with its write time/u)
+  const late = Buffer.from(`data: 1 ${Date.now() - 1_000}\n\n`)
+  await assert.rejects(assertSseAnswer(answer, [late]), /event 1 arrived after/u)
+})
+
+for (const host of ['dev', 'ref']) {
+  for (const [label, name, end, message] of [
+    ['first_byte_clock_answers_504_function_timeout', 'silent-stream', 'timeout', "The function did not answer by the call's deadline."],
+    ['idle_clock_cuts_the_stream', 'idle-stream', 'idle', "The function's answer was idle for too long."],
+    ['total_clock_cuts_the_stream', 'total-stream', 'max', "The function's answer did not end by the call's deadline."],
+  ]) {
+    test(`${label} (${host})`, { skip }, async t => {
+      const errors = t.mock.method(console, 'error', () => {})
+      const released = observeRelease(t, host === 'dev' ? devSession : session)
+      const started = performance.now()
+      let callId
+      await withStreamedAnswer(host, name, 6_000, async (answer, chunks) => {
+        callId = answer.headers['registry-call-id']
+        assert.match(callId, callIdShape)
+        await assertClockAnswer(answer, chunks, started, end === 'timeout' ? 1_000 : 2_000)
+      }, pageHeaders, end === 'timeout' ? 504 : 200)
+      assert.equal(await Promise.race([released(callId), delay(2_000, undefined, { ref: false })]), end)
+
+      const entry = { level: 'error', function: name, callId, message }
+      const expected = host === 'dev' ? [functionLogLine(entry)] : [entry]
+      if (host === 'dev' && end !== 'timeout') expected.push(`Function ${name} call ${callId} could not complete.`)
+      const diagnostics = errors.mock.calls.map(({ arguments: args }) => {
+        assert.equal(args.length, 1)
+        return host === 'dev' ? args[0] : JSON.parse(args[0])
+      })
+      assert.deepEqual(diagnostics, expected)
+    })
+  }
+
+  for (const [label, name, productCalls] of [
+    ['product_call_after_timeout_without_product_calls_is_refused_call_ended', 'late-product-stream', false],
+    ['product_call_late_in_a_stream_with_product_calls_succeeds', 'late-product-stream-opt-in', true],
+  ]) {
+    test(`${label} (${host})`, { skip }, async t => {
+      const errors = t.mock.method(console, 'error', () => {})
+      const door = host === 'dev' ? devSession : session
+      const released = observeRelease(t, door)
+      const before = breg.calls.length
+      const requests = channel('http.server.request.start')
+      const productTimes = []
+      const started = performance.now()
+      const observe = ({ request }) => {
+        if (request.headers.host === door.productsUrl && request.url.startsWith('/products/')) {
+          productTimes.push(performance.now() - started)
+        }
+      }
+      requests.subscribe(observe)
+      t.after(() => requests.unsubscribe(observe))
+      let callId
+      await withStreamedAnswer(host, name, 6_000, async (answer, chunks) => {
+        callId = answer.headers['registry-call-id']
+        assert.match(callId, callIdShape)
+        await assertNextBytes(chunks, Buffer.from('started'))
+        assert.ok(performance.now() - started < 1_000)
+        await assertNextBytes(chunks, Buffer.from(productCalls ? 'count: 0' : '403 session.call-ended'))
+        assert.equal((await chunks.next()).done, true)
+        assert.equal(answer.complete, true)
+      })
+      assert.equal(await Promise.race([released(callId), delay(2_000, undefined, { ref: false })]), 'completed')
+      assert.equal(productTimes.length, 1)
+      assert.ok(productTimes[0] > 1_000 && productTimes[0] < 5_000)
+      if (productCalls) {
+        assert.equal(breg.calls.length, before + 1)
+        const [method, path, profile, bearer] = breg.calls[before]
+        assert.deepEqual([method, path, profile], ['GET', '/v1/records/licences', 'licence-officer'])
+        assert.ok(bearer === credential)
+        assert.equal(errors.mock.calls.length, 0)
+        return
+      }
+      assert.equal(breg.calls.length, before)
+      assert.equal(errors.mock.calls.length, 1)
+      const [line] = errors.mock.calls[0].arguments
+      const diagnostic = host === 'dev' ? line : functionLogLine(JSON.parse(line))
+      assert.ok(diagnostic.startsWith(`Function ${name} call ${callId} [error]: `))
+      assert.ok(diagnostic.includes('limits.stream.productCalls'))
+    })
+  }
+
+  for (const encoding of ['identity', 'gzip']) {
+    test(`large_download_arrives_whole_with_its_content_length (${host}, ${encoding})`, { skip }, async t => {
+      const released = observeRelease(t, host === 'dev' ? devSession : session)
+      let callId
+      await withStreamedAnswer(host, 'large-download', 15_000, async (answer, chunks) => {
+        callId = answer.headers['registry-call-id']
+        assert.match(callId, callIdShape)
+        await assertLargeDownload(answer, chunks, encoding)
+      }, { ...pageHeaders, 'accept-encoding': encoding })
+      assert.equal(await Promise.race([released(callId), delay(2_000, undefined, { ref: false })]), 'completed')
+    })
+  }
+
+  test(`sse_stream_delivers_each_event_as_it_is_written (${host})`, { skip }, async t => {
+    const errors = t.mock.method(console, 'error', () => {})
+    const released = observeRelease(t, host === 'dev' ? devSession : session)
+    let callId
+    await withStreamedAnswer(host, 'sse-answer', 25_000, async (answer, chunks) => {
+      callId = answer.headers['registry-call-id']
+      assert.match(callId, callIdShape)
+      await assertSseAnswer(answer, chunks)
+    })
+    assert.equal(await Promise.race([released(callId), delay(2_000, undefined, { ref: false })]), 'completed')
+    assert.equal(errors.mock.calls.length, 0)
+  })
+
+  test(`chunks_reach_the_caller_before_the_answer_ends (${host})`, { skip }, async () => {
+    await withOpenAnswer(host, async (answer, chunks) => {
+      const next = Buffer.from([0, 255, 128, 1])
+      globalThis.referenceWriteAnswer(next)
+      await assertNextBytes(chunks, next)
+      globalThis.referenceEndAnswer()
+      assert.equal((await chunks.next()).done, true)
+      assert.equal(answer.complete, true)
+    })
+  })
+
+  test(`cut_answer_is_not_a_clean_end (${host})`, { skip }, async t => {
+    const errors = t.mock.method(console, 'error', () => {})
+    await withOpenAnswer(host, async (answer, chunks) => {
+      globalThis.referenceEndAnswer(new Error('synthetic answer failure'))
+      await assertCut(answer, chunks)
+    })
+    assert.equal(errors.mock.calls.length, host === 'dev' ? 1 : 0)
+    if (host === 'dev') {
+      const args = errors.mock.calls[0].arguments
+      assert.equal(args.length, 1)
+      assert.ok(/^Function endless-answer call [0-9a-f]{32} could not complete\.$/u.test(args[0]))
+    }
+  })
+
+  test(`caller_disconnect_frees_the_slot_and_aborts_the_signal (${host})`, { skip }, t =>
+    checkDisconnect(t, 'disconnect-answer'))
+
+  test(`caller_disconnect_reaches_the_function_within_2_seconds (${host})`, { skip }, t =>
+    checkDisconnect(t, 'disconnect-stream'))
+
+  async function checkDisconnect(t, name) {
+    const errors = t.mock.method(console, 'error', () => {})
+    const send = signal => host === 'dev'
+      ? fetch(gateway.origin + '/api/functions/' + name, {
+        method: 'POST', headers: { ...pageHeaders, origin: gateway.origin }, body: '{}', signal,
+      })
+      : refPage(name, { headers: { ...pageHeaders, origin: publicOrigin, authorization: person }, body: '{}', signal })
+    const caller = new AbortController()
+    const started = Promise.withResolvers()
+    const cancelled = Promise.withResolvers()
+    globalThis.referenceAnswerStarted = started.resolve
+    globalThis.referenceAnswerCancelled = cancelled.resolve
+    // Wait for the function's first write even when a host buffers it. The caller
+    // must not see a clean end, whether or not its headers have arrived yet.
+    const response = send(caller.signal)
+    const outcome = response.then(answer => answer.text()).then(() => 'ended', error => error.name)
+    try {
+      const startLimit = delay(3_000, undefined, { ref: false })
+      const signal = await Promise.race([started.promise, startLimit])
+      assert.ok(signal, 'the handler did not start')
+      let callId, release
+      if (name === 'disconnect-stream') {
+        const answer = await Promise.race([response, startLimit])
+        assert.equal(answer?.status, 200, 'the declared stream must reach the caller')
+        callId = answer.headers.get('registry-call-id')
+        assert.match(callId, callIdShape)
+        const released = observeRelease(t, host === 'dev' ? devSession : session)
+        release = released(callId)
+      }
+      const refused = await send(AbortSignal.timeout(2_000))
+      assert.equal(refused.status, 503)
+      assert.equal((await refused.json()).code, 'function.not-started')
+      assert.equal(signal.aborted, false)
+      assert.equal(typeof globalThis.referenceEndAnswer, 'function', 'the stream must still be open')
+
+      // The function's ten-second deadline cannot satisfy this two-second bound.
+      const limit = AbortSignal.timeout(2_000)
+      const stopped = Promise.race([
+        Promise.all([once(signal, 'abort'), cancelled.promise, release]),
+        once(limit, 'abort'),
+      ])
+      caller.abort()
+      assert.equal(await outcome, 'AbortError', 'the answer must not end cleanly')
+      await stopped
+      assert.equal(signal.aborted, true, 'the disconnect must abort ctx.signal')
+      assert.notEqual(signal.reason?.name, 'TimeoutError')
+      assert.equal(limit.aborted, false, 'the disconnect must cancel the stream and release the call')
+      if (release) assert.equal(await release, 'caller-gone')
+
+      const next = await send(limit)
+      assert.equal(next.status, 200, 'the same caller must regain the slot')
+      globalThis.referenceEndAnswer()
+      assert.equal(await next.text(), 'started')
+      const lines = errors.mock.calls.map(({ arguments: args }) => {
+        assert.equal(args.length, 1)
+        return args[0]
+      })
+      // The reference host can cancel a reader already errored by the binding on disconnect.
+      const warning = lines.indexOf('The reference host could not stop a function answer.')
+      if (host === 'ref' && warning !== -1) lines.splice(warning, 1)
+      const expected = []
+      if (name === 'disconnect-stream') {
+        const reopened = next.headers.get('registry-call-id')
+        assert.match(reopened, callIdShape)
+        assert.notEqual(reopened, callId)
+        const marker = (id, message) => ({ level: 'info', function: name, callId: id, message })
+        expected.push(
+          marker(callId, 'stream started'),
+          marker(callId, 'stream cancelled'),
+          marker(callId, 'signal aborted'),
+          marker(reopened, 'stream started'),
+          // The binding also aborts the signal when the reopened answer ends normally.
+          marker(reopened, 'signal aborted'),
+        )
+      }
+      if (host === 'dev') assert.deepEqual(lines, expected.map(functionLogLine))
+      else assert.deepEqual(lines.map(line => JSON.parse(line)), expected)
+    } finally {
+      caller.abort()
+      globalThis.referenceEndAnswer?.()
+      delete globalThis.referenceAnswerStarted
+      delete globalThis.referenceAnswerCancelled
+      await outcome
+    }
+  }
+}
+
+test('both hosts abort a page function answer at the deadline after the first write (undeclared_stream_is_cut_at_timeout_seconds)', { skip }, async t => {
+  const errors = t.mock.method(console, 'error', () => {})
+  const before = breg.calls.length
+  const callIds = {}
+  const releases = {}
+  for (const host of ['dev', 'ref']) {
+    const released = observeRelease(t, host === 'dev' ? devSession : session)
+    const started = performance.now()
+    await withOpenAnswer(host, async (answer, chunks) => {
+      callIds[host] = answer.headers['registry-call-id']
+      assert.match(callIds[host], callIdShape)
+      assert.deepEqual(significantRaw(answer), {
+        'content-type': 'text/plain',
+        'cache-control': 'private, no-store',
+        'x-content-type-options': 'nosniff',
+        'registry-call-id': '<call id>',
+      })
+      await assertCut(answer, chunks)
+      const elapsed = performance.now() - started
+      assert.ok(elapsed >= 950 && elapsed < 2_000)
+    })
+    releases[host] = await Promise.race([released(callIds[host]), delay(2_000, undefined, { ref: false })])
+  }
+  assert.equal(breg.calls.length, before)
+  assertDeadlineLogs(errors, 'endless-answer',
+    "The function's answer did not end by the call's deadline.", callIds)
+  assert.equal(releases.ref, 'timeout')
+  assert.equal(releases.dev, 'timeout')
+})
+
+test('both hosts send a complete timeout problem before the first byte', { skip }, async t => {
+  const errors = t.mock.method(console, 'error', () => {})
   const deadlineAnswer = {
     status: 504,
     body: JSON.stringify({
@@ -492,34 +994,38 @@ test('a page function answer cut at the call deadline answers alike', { skip }, 
       code: 'function.timeout',
       detail: 'The function did not answer in time.',
       traceId: '<call id>',
-      outcomeUnknown: problemMarkers.cases.deadlineAfterDispatch.outcomeUnknown,
+      outcomeUnknown: false,
     }),
     headers: {
       'content-type': 'application/problem+json',
-      'cache-control': 'no-store',
+      'cache-control': 'private, no-store',
       'x-content-type-options': 'nosniff',
       'registry-call-id': '<call id>',
-      [problemMarkers.header]: problemMarkers.cases.deadlineAfterDispatch.marker,
     },
     breg: [],
   }
-  assert.deepEqual(cut, [deadlineAnswer, deadlineAnswer])
+  // Both bindings know this handler had no side effects, so neither marks the outcome unknown.
+  assert.deepEqual(await throughGateway('slow-answer', '{}'), deadlineAnswer)
+  assert.deepEqual(await throughSession('slow-answer', '{}'), deadlineAnswer)
+  assertDeadlineLogs(errors, 'slow-answer', "The function did not answer by the call's deadline.")
+})
 
+function assertDeadlineLogs(errors, name, message, callIds) {
   const withoutId = line => line.replace(/ call [0-9a-f]{32} /u, ' call <call id> ')
   const referenceErrors = errors.mock.calls.filter(call => call.arguments[0].startsWith('{'))
-  const previewErrors = errors.mock.calls.filter(call => !referenceErrors.includes(call)).map(call => call.arguments.map(withoutId))
-  const bindingTimeout = 'Function endless-answer call <call id> [error]: The function\'s answer did not end by the call\'s deadline.'
-  // The gateway may cancel the stream before the binding's own timer logs.
-  const bindingErrors = previewErrors.filter(([message]) => message === bindingTimeout)
-  assert.ok(bindingErrors.length <= 1)
-  assert.deepEqual(previewErrors.filter(call => !bindingErrors.includes(call)), [
-    ['Function endless-answer call <call id> did not answer in time.'],
-  ])
+  const previewErrors = errors.mock.calls.filter(call => !referenceErrors.includes(call))
+    .map(call => callIds ? call.arguments : call.arguments.map(withoutId))
+  const devCall = `Function ${name} call ${callIds?.dev ?? '<call id>'}`
+  const expected = [[devCall + ' [error]: ' + message]]
+  // Only a cut after the first write also reaches the gateway as a failed relay.
+  if (name === 'endless-answer') expected.push([devCall + ' did not answer in time.'])
+  assert.deepEqual(previewErrors, expected)
   assert.equal(referenceErrors.length, 1)
   const [entry] = referenceErrors
   const { callId, ...line } = JSON.parse(entry.arguments[0])
   assert.match(callId, callIdShape)
+  if (callIds) assert.equal(callId, callIds.ref)
   assert.deepEqual(line, {
-    level: 'error', function: 'endless-answer', message: 'The function\'s answer did not end by the call\'s deadline.',
+    level: 'error', function: name, message,
   })
-})
+}

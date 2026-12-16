@@ -1,10 +1,12 @@
 """Check the reference's published listeners and private service boundaries."""
 
+import importlib.util
 import json
 import os
 from pathlib import Path
 import shutil
 import subprocess
+import tempfile
 import unittest
 
 
@@ -33,14 +35,123 @@ class HostImageContext(unittest.TestCase):
         self.assertNotIn("FUNCTIONS_HOST_VERSION", stages[-1])
         self.assertNotIn("REGISTRY_FUNCTIONS_VERSION", stages[-1])
 
+    @staticmethod
+    def _copy_sources(lines):
+        return [
+            source
+            for line in lines
+            if line.startswith("COPY ") and not line.startswith("COPY --from=")
+            for source in line.split()[1:-1]
+        ]
+
     def test_host_image_context_includes_every_copy_input(self):
-        ignore = (EXAMPLE / ".dockerignore").read_text().splitlines()
-        dockerfile = (EXAMPLE / "Dockerfile").read_text().splitlines()
-        for line in dockerfile:
-            if line.startswith("COPY ") and not line.startswith("COPY --from="):
-                for source in line.split()[1:-1]:
-                    with self.subTest(source=source):
-                        self.assertIn("!" + source, ignore)
+        ignore = (EXAMPLE / ".dockerignore").read_text(encoding="utf-8").splitlines()
+        dockerfile = (EXAMPLE / "Dockerfile").read_text(encoding="utf-8").splitlines()
+        for source in self._copy_sources(dockerfile):
+            with self.subTest(source=source):
+                self.assertIn("!" + source, ignore)
+                self.assertTrue((EXAMPLE / source).is_file(), f"COPY input {source} must exist")
+
+    def test_dockerfile_and_dockerignore_package_migrations_and_store_modules(self):
+        ignore = (EXAMPLE / ".dockerignore").read_text(encoding="utf-8").splitlines()
+        final_stage = (EXAMPLE / "Dockerfile").read_text(encoding="utf-8").split("\nFROM ")[-1].splitlines()
+        for module in ("migrations.mjs", "store.mjs"):
+            with self.subTest(module=module):
+                self.assertIn(module, self._copy_sources(final_stage))
+                self.assertIn("!" + module, ignore)
+
+
+class PostgresAuthentication(unittest.TestCase):
+    def test_function_roles_may_authenticate_only_to_function_databases(self):
+        lines = (EXAMPLE / "pg_hba.conf").read_text(encoding="utf-8").splitlines()
+        rules = [line.partition("#")[0].split() for line in lines]
+        self.assertEqual([rule for rule in rules if rule], [
+            ["local", "all", "all", "peer"],
+            ["hostssl", "/^db_", "/^rw_", "all", "scram-sha-256"],
+            ["hostssl", "all", "/^rw_", "all", "reject"],
+            ["hostssl", "all", "all", "0.0.0.0/0", "scram-sha-256"],
+            ["hostssl", "all", "all", "::/0", "scram-sha-256"],
+        ])
+
+
+class PostgresInitialization(unittest.TestCase):
+    """Run init-postgres.sh against a stand-in psql and its own password directory."""
+
+    PASSWORDS = ("thunderid-password", "session-migration-password", "session-runtime-password")
+    VARIABLES = ("THUNDERID_DB_PASSWORD", "SESSION_MIGRATION_DB_PASSWORD", "SESSION_RUNTIME_DB_PASSWORD")
+    PSQL = "\n".join([
+        "#!/usr/bin/env bash",
+        "set -euo pipefail",
+        'printf "%s\\n" "$*" >>"$PSQL_RECORD/calls"',
+        'if [[ ! -e "$PSQL_RECORD/sql" ]]; then',
+        '  cat >"$PSQL_RECORD/sql"',
+        "  for name in " + " ".join(VARIABLES) + "; do",
+        '    printf "%s" "${!name-}" >"$PSQL_RECORD/$name"',
+        "  done",
+        "fi",
+        "",
+    ])
+
+    def run_init(self, passwords):
+        scratch = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        inputs, record, bin_dir = scratch / "postgres", scratch / "record", scratch / "bin"
+        for directory in (inputs, record, bin_dir):
+            directory.mkdir()
+        for name, value in passwords.items():
+            (inputs / name).write_text(value)
+        psql = bin_dir / "psql"
+        psql.write_text(self.PSQL)
+        psql.chmod(0o700)
+        script = scratch / "init-postgres.sh"
+        script.write_text((EXAMPLE / "init-postgres.sh").read_text().replace("/run/postgres", str(inputs)))
+        env = dict(os.environ, PATH=f"{bin_dir}{os.pathsep}{os.environ['PATH']}", PSQL_RECORD=str(record))
+        result = subprocess.run(["bash", str(script)], env=env, stdin=subprocess.DEVNULL,
+                                capture_output=True, text=True)
+        return result, inputs, record
+
+    def fixture(self):
+        return {name: f"synthetic-{index}" for index, name in enumerate(self.PASSWORDS)}
+
+    def test_session_gets_its_own_database_owned_by_migration_and_only_connect_for_runtime(self):
+        result, inputs, record = self.run_init(self.fixture())
+        self.assertEqual(result.returncode, 0, result.stderr)
+        sql = (record / "sql").read_text().splitlines()
+        self.assertEqual("SET log_min_error_statement = panic;", sql[0])
+        self.assertEqual([line for line in sql if "session" in line.lower()], [
+            "\\getenv session_migration_password SESSION_MIGRATION_DB_PASSWORD",
+            "\\getenv session_runtime_password SESSION_RUNTIME_DB_PASSWORD",
+            "CREATE ROLE session_migration LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE "
+            "PASSWORD :'session_migration_password';",
+            "CREATE ROLE session_runtime LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE "
+            "PASSWORD :'session_runtime_password';",
+            "CREATE DATABASE session OWNER session_migration;",
+            "REVOKE CONNECT ON DATABASE session FROM PUBLIC;",
+            "GRANT CONNECT ON DATABASE session TO session_runtime;",
+        ])
+        for file, variable in zip(self.PASSWORDS, self.VARIABLES):
+            with self.subTest(variable=variable):
+                self.assertTrue((record / variable).read_text() == (inputs / file).read_text(),
+                                f"psql must read {variable} from {file}")
+
+    def test_a_missing_or_empty_password_file_stops_before_psql(self):
+        for name in self.PASSWORDS:
+            label = {
+                "thunderid-password": "ThunderID database password",
+                "session-migration-password": "Session migration database password",
+                "session-runtime-password": "Session runtime database password",
+            }[name]
+            with self.subTest(name=name, case="empty"):
+                result, inputs, record = self.run_init({**self.fixture(), name: ""})
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(result.stderr, f"Provide the {label} in {inputs / name}.\n")
+                self.assertFalse((record / "calls").exists())
+            with self.subTest(name=name, case="missing"):
+                passwords = self.fixture()
+                del passwords[name]
+                result, inputs, record = self.run_init(passwords)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(f"{inputs / name}: No such file or directory", result.stderr)
+                self.assertFalse((record / "calls").exists())
 
 
 @unittest.skipUnless(DOCKER, "Docker Compose is needed to render the reference")
@@ -133,8 +244,21 @@ class ComposeReference(unittest.TestCase):
         self.assertTrue(set(self.services["identity-gateway"]["networks"]).isdisjoint(
             self.services["upstreams"]["networks"]
         ))
-        self.assertEqual(set(self.services["postgres"]["networks"]), {"database", "identity-database"})
+        self.assertEqual(set(self.services["postgres"]["networks"]),
+                         {"database", "identity-database", "session-database"})
         self.assertEqual(set(self.compose["volumes"]), {"issuer-certs", "issuer-secrets", "postgres-data"})
+
+    def test_session_reaches_postgres_only_on_its_own_internal_network(self):
+        # Session shares the edge's namespace, so the edge joins Session's
+        # database network, never the products' one.
+        self.assertTrue(self.compose["networks"]["session-database"]["internal"])
+        members = {name for name, service in self.services.items()
+                   if "session-database" in service.get("networks", {})}
+        self.assertEqual(members, {"edge", "postgres"})
+        self.assertEqual(set(self.services["edge"]["networks"]),
+                         {"ingress", "issuer", "issuer-front", "session-database"})
+        self.assertEqual(self.services["session"]["network_mode"], "service:edge")
+        self.assertNotIn("networks", self.services["session"])
 
     def test_the_function_host_runs_outside_the_products_namespace(self):
         # Only BReg and the platform's issuer check share the products' loopback.
@@ -232,3 +356,47 @@ class ComposeReference(unittest.TestCase):
         self.assertIn("registry_office: central", first)
         self.assertIn("secret:env/SECOND_REGISTRAR_PASSWORD", second)
         self.assertIn("registry_office: central", second)
+
+    def test_connections_overlay_mounts_postgres_ca_bundle_read_only_only_on_application(self):
+        spec = importlib.util.spec_from_file_location(
+            "connections_fixture", EXAMPLE / "tests" / "test_connections.py",
+        )
+        connections_fixture = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(connections_fixture)
+        ledger = dict(connections_fixture.MAPPINGS["ledger"], caBundleRef="secret:file/ledger-ca.pem")
+        mappings = dict(connections_fixture.MAPPINGS, ledger=ledger)
+        with tempfile.TemporaryDirectory() as tmp:
+            mapping = Path(tmp) / "connections.yaml"
+            mapping.write_text(json.dumps({
+                "apiVersion": "id.registrystack.org/formats/platform/connections/v1alpha1",
+                "kind": "PlatformConnectionsConfig",
+                "connections": mappings,
+            }))
+            rendered = subprocess.run([
+                "python3", "-B", str(EXAMPLE / "render-connections.py"),
+                "--manifest", str(connections_fixture.MANIFEST),
+                "--mapping", str(mapping),
+                "--credential-directory", "/reference/credentials",
+            ], capture_output=True, text=True)
+            self.assertEqual(rendered.returncode, 0, rendered.stderr)
+            overlay = Path(tmp) / "connections.compose.json"
+            overlay.write_text(rendered.stdout)
+            merged = self.render(overlay)
+        app = merged["services"]["application"]
+        mounts = {mount["target"]: mount for mount in app["volumes"]}
+        self.assertEqual(mounts["/run/secrets/functions/connection-ledger"]["source"], "/reference/credentials/ledger-db")
+        self.assertTrue(mounts["/run/secrets/functions/connection-ledger"]["read_only"])
+        ca_mount = mounts["/run/secrets/functions/connection-ledger-ca.pem"]
+        self.assertEqual(ca_mount["source"], "/reference/credentials/ledger-ca.pem")
+        self.assertTrue(ca_mount["read_only"])
+        self.assertFalse(ca_mount.get("bind", {}).get("create_host_path", False))
+        for relay_name in ("connection-ledger", "connection-unused-tcp"):
+            self.assertFalse(merged["services"][relay_name].get("volumes"))
+        self.assertEqual(json.loads(merged["configs"]["connection-ledger"]["content"]), {
+            "kind": "postgres", "host": "connection-ledger", "port": 15432,
+            "database": "ledger", "serverName": ledger["host"],
+            "caBundleFile": "/run/secrets/functions/connection-ledger-ca.pem",
+        })
+        self.assertEqual(json.loads(merged["configs"]["connection-unused-tcp"]["content"]), {
+            "kind": "tcp", "host": "connection-unused-tcp", "port": 15432,
+        })

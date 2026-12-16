@@ -53,19 +53,61 @@ guarantees: it is not a sandbox. A function holds Node's builtins, so reviewed
 code can still read a file, or build source, and run it by its own means. The
 host applies the manifest's `bodyBytes` while reading the request and refuses
 a larger body with 413 `function.body-too-large`. The binding receives the
-function's `bodyBytes` and `timeoutSeconds`. The host also applies the
-manifest's per-caller and total concurrency limits for each function.
+function's `bodyBytes`, `timeoutSeconds` and, when declared, `stream` limits.
+The host also applies the manifest's per-caller and total concurrency
+limits for each function.
 An excess call receives the binding's 503 `function.not-started` with
-`Retry-After: 1`. It passes a
-function's answer on as the function gave it: its status and headers, cookies
-and redirects included, and its body, decoded from the content codings Node's
-fetch decodes (`gzip`, `deflate`, `br` and `zstd`). It answers 500
-`function.answer-too-large` to an answer over 4 MiB once decoded, and 500
-`function.failed` to one whose content coding does not decode. It stops the
-function's answer stream without waiting for it to stop. It sets no timer of
-its own: at the call's deadline, the function's binding answers 504
-`function.timeout`, and the host answers the same status if the binding cuts the answer body. It lets other calls run as it reads, so an answer of endless empty or
-one-byte chunks does not hold the host.
+`Retry-After: 1`. The host holds the slot until the answer finishes or the
+caller disconnects.
+
+Both this host and `rstack dev` forward `Accept-Encoding` unchanged. For
+statuses below 400 they pass on chunks as the function produces them, with
+no size cap, even when `Content-Length` exceeds `bodyBytes`. They preserve
+the body's bytes and `Content-Encoding`, even for an unknown coding. The
+reference host lets other calls run even during a stream of empty or
+one-byte chunks.
+
+For a response with status 400 or above, even a streaming function must
+return the whole error body within `timeoutSeconds`. The binding reads it
+before sending it and counts bytes as the function produced them. If the
+declared or actual size exceeds `bodyBytes`, or the read fails or misses
+the deadline, the caller gets 503 `function.busy` with `outcomeUnknown: true`.
+The same applies if write activity changes during the read or a 429 response
+has an unknown outcome.
+
+The reference host inspects only unencoded 500 `application/problem+json`
+answers (no coding or only `identity`). For `function.failed` it scrubs
+`detail`, `message` and `stack` and drops `Content-Length` if the body changes.
+If the problem exceeds `bodyBytes` at this check, the host returns its own
+500 `function.failed` with `outcomeUnknown: true`. Encoded errors pass
+through without inspection.
+
+Without `limits.stream` in `service.yaml`, `limits.timeoutSeconds` (10 seconds
+by default) covers the upload and the whole answer, even if the handler
+returns a stream. A function with a Coordinator caller must use this form.
+
+With `limits.stream`, `timeoutSeconds` covers the upload and the wait for
+the first non-empty chunk or an empty answer. Each non-empty chunk restarts
+the idle timer (`idleSeconds`, 30 seconds by default). The whole answer must
+finish within `maximumSeconds` (60 seconds by default). This limit must be
+at least `timeoutSeconds` and at most 900 seconds, or 60 for public functions.
+Both the first-byte and total limits run from admission. The gateway waits
+two extra seconds for the host to enforce each answer deadline, even for
+plain answers. This gives no extra time for uploads or product calls.
+
+By default the pass for product calls expires at `timeoutSeconds`, even if
+the answer continues. Set `limits.stream.productCalls: true` only if the
+function needs to call its declared products later, up to `maximumSeconds`.
+Signing out revokes the pass immediately. An answer in progress can continue
+until `maximumSeconds`.
+
+If the handler misses its deadline or a declared stream starts too late,
+a page gets 504 `function.timeout` with the call ID. A machine or Coordinator
+caller gets 503 `function.timeout` with `Retry-After: 1`.
+Once bytes have gone out, a timeout or stream failure aborts the transfer.
+The status already sent stands, even a 200. Treat an
+incomplete answer as an unknown outcome and keep the same idempotency key
+if the call could have made a change.
 
 With the [Coordinator overlay](coordinator/compose.yaml), Session checks the
 Coordinator's OAuth token at the public machine route. It admits the exact
@@ -74,14 +116,16 @@ ID and deadline, and forwards it through the same private function listener
 that serves page calls. The Coordinator's bearer and browser cookies stay
 outside the function host.
 
-For each call the host logs one line naming the function, the caller kind and
-the HTTP status, for example
+Public calls produce no log line on the function host.
+For each page, machine or Coordinator call, the host logs one line naming
+the function, the caller kind and the HTTP status, for example
 `{"function":"register-business","caller":"page","status":200}`. A path that
 names no function in the bundle logs `"function":null`. The line carries no
-submitted value, Record value, header or token. A function that fails answers
-a generic 500 with no error text.
+submitted value, Record value, header or token. The logged status alone
+cannot tell you whether the transfer finished.
 
-Four answer cases at the private listeners differ from `rstack dev` on purpose:
+The [parity test](tests/function-parity.test.mjs) covers these differences
+from `rstack dev`:
 
 - The page listener runs a Coordinator-only function when a call for it
   reaches the listener, because Session's check decides which functions a page
@@ -90,20 +134,44 @@ Four answer cases at the private listeners differ from `rstack dev` on purpose:
   headers reaches the function's binding, which answers 500
   `function.failed`. The `rstack dev` function host answers 401 to a call
   without its key.
-- A function that fails answers 500 `function.failed` with its call ID on
-  both, but only `rstack dev` names the error and its stack.
-- The page listener reads an encoded answer whole before it decodes it, so it
-  answers 500 `function.answer-too-large` to one whose encoded bytes pass
-  4 MiB, where the `rstack dev` gateway decodes as it reads and passes it.
+- If the handler throws before answering, both return 500 `function.failed`
+  with the call ID. Only `rstack dev` exposes the error and stack.
 
-The parity test pins each of these. It also pins where the two answer alike:
-any method, every request header, every answer header (the function's own
-cookie included), redirects with their `Location` and body, empty answers,
-an answer over 4 MiB once decoded (500 `function.answer-too-large`) or whose
-content coding does not decode (500 `function.failed`), and a query or a bare
-`?` on the function listener. Both also return 413 `function.body-too-large` when a
-request exceeds its manifest limit, and 504 `function.timeout` with the call
-ID when the binding cuts an answer stream at the deadline.
+For the test's slow page handler, both hosts return 504 `function.timeout`
+with `outcomeUnknown: false` because the binding knows no write occurred.
+The test also checks that both hosts agree on methods, request and answer
+headers, function cookies, redirects with their `Location` and body, empty
+answers, queries including a bare `?`, and 413 `function.body-too-large`.
+It compares raw encoded bytes and outcome headers, checks that chunks arrive
+before the answer ends and verifies that a disconnect aborts `ctx.signal`,
+cancels the stream and frees the slot.
+
+## Streamed answers behind an ingress
+
+Configure the ingress and every proxy in front of the gateway for the
+function paths they serve (`/api/functions/` and, for machine callers,
+`/api/machine/functions/`).
+
+1. Turn off response buffering so callers receive chunks as the host sends them.
+2. Set the read timeout above the largest `idleSeconds` in the service.
+   If any `timeoutSeconds` is longer, set it above that too.
+3. Set any total response timeout to at least the largest `maximumSeconds`.
+   For functions without `limits.stream`, allow the full `timeoutSeconds`.
+
+The plain function in [session.yaml](session.yaml) has a 10-second limit.
+For a service that also uses the default 30-second idle and 60-second total
+stream limits, this [Helm chart](../../helm/registry-stack/README.md#streamed-answers-behind-an-ingress)
+example sets `session.ingress.annotations` for ingress-nginx. Use your
+proxy's equivalent settings for Compose. Check the total timeout separately.
+
+```yaml
+session:
+  ingress:
+    annotations:
+      nginx.ingress.kubernetes.io/proxy-buffering: "off"
+      nginx.ingress.kubernetes.io/proxy-read-timeout: "65"
+      nginx.ingress.kubernetes.io/proxy-send-timeout: "65"
+```
 
 ## Plain HTTP issuer hops
 
@@ -187,50 +255,338 @@ Declare a connection in `service.yaml` and list it under the functions that use
 it. The exported bundle's manifest gives the deployment its names and kinds.
 Set one mapping for each declared name, including any unused declarations.
 
-Copy [connections.yaml](connections.yaml) to your deployment input directory.
-Under `connections`, enter a literal host and TCP port for each mapping. A
-`postgres` mapping also needs a database and a `credentialRef`.
+Use [connections.yaml](connections.yaml) in `$REFERENCE_CONFIG` to choose
+where each connection goes. For a `postgres` connection such as `receipts`,
+set `provided: true` alone to have Compose create a database on the recipe's
+PostgreSQL server. This choice belongs only in the deployment mapping.
+For an external database such as `ledger`, supply `host`, `port`, `database`,
+`credentialRef` and, for a private CA, `caBundleRef`. A `tcp` connection such
+as `mainframe` takes only `host` and `port`. Use only names your bundle declares.
 
 ```yaml
 apiVersion: id.registrystack.org/formats/platform/connections/v1alpha1
 kind: PlatformConnectionsConfig
 connections:
+  receipts: { provided: true }
   ledger:
     host: ledger-db.example.test
     port: 5432
     database: ledger
     credentialRef: secret:file/ledger-db
+    caBundleRef: secret:file/ledger-ca.pem # optional, omit to use the host image's public roots
   mainframe:
     host: 10.20.0.7
     port: 3270
 ```
 
 For `secret:file/ledger-db`, create an owner-only file named `ledger-db`
-in your connection credential directory. Give it the JSON fields `user` and
+in `$REFERENCE_CONFIG/connection-credentials`. Give it the JSON fields `user` and
 `password`. Set its owner to the UID that runs the function host. The recipe
-mounts it as `/run/secrets/functions/connection-ledger` in the function host.
+mounts it read-only as `/run/secrets/functions/connection-ledger` in the
+function host.
 
-Check the file before rendering. The check reads the mapping offline,
-including the file reference syntax.
+When you set `caBundleRef: secret:file/ledger-ca.pem`, place the PEM bundle
+(`CERTIFICATE` blocks only, no private key, up to 256 KiB) in the same
+`--credential-directory`, readable by the host UID. The renderer mounts it
+read-only as `/run/secrets/functions/connection-ledger-ca.pem` and writes
+`caBundleFile` into `/run/connections/functions/ledger.json`. Omit
+`caBundleRef` to trust the host image's public CA roots. `render-connections.py`
+refuses `caBundleRef` on a `tcp` connection
+(`connections.<name>.caBundleRef: for postgres connections only.`), non-file or
+malformed references, and any unknown key (including TLS-bypass settings).
 
-```sh
-rstack service check-connections "$REFERENCE_CONFIG/connections.yaml"
+#### Provided PostgreSQL databases
+
+Finish the mapping **before** running `tests/prepare-inputs.mjs` in
+[manual setup](#prepare-the-breg-deployment-inputs-manually). If any connection
+is provided, the generator creates one private directory (0700) and one file
+(0600), `$REFERENCE_CONFIG/connections-admin/admin-database-url`. It holds a
+separate copy of the PostgreSQL administrator URL used for BReg. A service
+that declares a store gets the same file even without connections, because
+the store is always a provided database. The generator reads that declaration
+from the exported bundle's `manifest.json`. The
+administrator needs `CREATEROLE` and `CREATEDB`. Run the generator and renderer
+as the owner of the inputs (`REFERENCE_UID` and `REFERENCE_GID`, both 1000 by
+default). Keep the dedicated file in place for subsequent deployments.
+
+`render-connections.py` creates one file per provided connection at
+`$REFERENCE_CONFIG/connection-credentials/connection-<name>`, creating the
+directory if needed (0700). Each file (0600) holds the derived role name and
+a password generated from 32 random bytes. A declared store gets the same kind
+of file, named `service-store`. The renderer reuses existing files
+and refuses symbolic links or files with group or other permissions.
+
+On each deployment, one `connections-provision` service runs on the database
+network once `postgres` is healthy. It mounts the executable
+`$REFERENCE_ARTIFACTS/bregctl` at `/opt/native/bregctl` and runs its
+`rstack-dev hosted-service-provision` command with the exported
+`manifest.json`. Only the provisioner mounts the dedicated administrator
+file. Both the provisioner and `application`
+mount the generated credentials and `trust/postgres-ca.pem`. Only
+`application` mounts external connection credentials. All these inputs
+are mounted read-only.
+
+Each provided connection, and the store, gets one database and one login role. The provisioner
+derives their names from the service ID and connection name and creates only
+what is missing. On each run it sets each role's password from its file and
+checks the login over verified TLS. The administrator owns the database.
+The function role starts with a limit of 20 connections, no superuser
+privileges, `CONNECT` on its database and
+`USAGE, CREATE` on its `public` schema. It cannot create databases, schemas
+or roles, or grant access to its database.
+
+The first two TCP rules in [pg_hba.conf](pg_hba.conf) precede the general
+TLS rules.
+
+```text
+hostssl /^db_  /^rw_  all  scram-sha-256
+hostssl all    /^rw_  all  reject
 ```
 
-Use the render step below with the exact manifest from your exported bundle.
-The renderer checks every mapping against the bundle's declarations.
-Compose starts one relay for each mapping. The isolated bridge has room for
-11 connection relays. The renderer resolves DNS names on the deployment machine
-and pins an address. Render again if that address changes.
+Function roles (`rw_`) can authenticate over TLS with SCRAM only to function
+databases (`db_`). The provisioner revokes public access and grants `CONNECT`
+only to the matching role. The connection relays and `application` wait for
+the provisioner to exit successfully. The host then runs declared migrations
+as each connection's role through its relay before accepting calls.
 
-The host gives your driver a relay endpoint in `ctx.connections` and exempts
-each mapped relay `host:port` from the egress proxy automatically, so `fetch`
-and `node:http` calls over a `tcp` connection reach the approved relay
-directly. Set the
-driver's expected certificate name to the upstream name and keep normal CA
-verification enabled. The relay forwards TCP and the destination terminates TLS.
-The functions in a service share a process and network. The per-function list
-controls which connections the host provides in each function's context.
+#### Recover a missing administrator file
+
+If you added a provided mapping or a store after generation, Compose cannot
+mount the missing administrator file. For a store, the renderer refuses to
+render until the file exists. As the same input owner, copy the existing BReg
+administrator input without printing it or regenerating the instance's secrets.
+
+```bash
+install -d -m 0700 "$REFERENCE_CONFIG/connections-admin"
+install -m 0600 "$REFERENCE_CONFIG/breg/admin/secrets/admin-database-url" "$REFERENCE_CONFIG/connections-admin/admin-database-url"
+```
+
+Check and render the mapping again. If the final Compose `up` failed during
+[startup](#start-with-empty-state), retry just that command.
+
+#### Rotate a provided PostgreSQL password
+
+To rotate `receipts` in the example above, run as the input owner with
+the same bundle, mapping and `compose` array as in
+[manual setup](#test-and-package-the-breg-project). Delete only
+`connection-receipts`. Rendering creates a fresh password for the same
+role. PostgreSQL keeps the role, the database and its data.
+
+```bash
+(
+  set -euo pipefail
+  rm -- "${REFERENCE_CONFIG:?}/connection-credentials/connection-receipts"
+  python3 "$RECIPE/render-connections.py" \
+    --manifest "$REGISTRY_FUNCTIONS_BUNDLE/manifest.json" \
+    --mapping "$REFERENCE_CONFIG/connections.yaml" \
+    --credential-directory "$REFERENCE_CONFIG/connection-credentials" \
+    > "$REFERENCE_CONFIG/connections.compose.json"
+  "${compose[@]}" up -d
+  "${compose[@]}" up -d --force-recreate application
+)
+```
+
+The first `up` runs `connections-provision`, which sets the role's password.
+The host reads credentials only at startup. New connections from the old host
+can fail from the moment PostgreSQL accepts the new password until the
+recreated `application` starts with it.
+
+If a command fails, fix the reported problem and resume at that command.
+If rendering failed, rerun the renderer before either Compose command to
+finish writing the overlay. If the first `up` failed, retry it with the
+same generated file before recreating `application`. If only recreation
+failed, retry just the last `up`.
+
+For backups, keep the generated files with the configuration. See
+[Back up and restore the instance](#back-up-and-restore-the-instance).
+
+#### Remove, rename or switch a provided connection
+
+Suppose `register-business` previously used `ledger: { provided: true }`.
+In the mapping above, `ledger` now uses an existing external database and
+`receipts` is provided. Switching to that external database leaves the old
+database, its data and its login role in place.
+
+Removing the connection has the same effect. Remove its declaration and
+function references from `service.yaml` and its mapping from `connections.yaml`
+together. Renaming a provided connection triggers the same warnings for the
+old name. The new name gets an empty database before startup migrations.
+Compose does not move data automatically. If you need the old rows at the new
+destination, transfer and verify them before switching traffic.
+
+If the change was accidental, keep the generated credential and restore the
+original declaration, function references and provided mapping.
+
+`render-connections.py` warns on every render while it finds the generated
+credential file and no mapping uses it. This includes the render after you
+remove the last provided mapping, when Compose runs no provisioner.
+
+```text
+render-connections: warning: connection ledger is no longer provided. Its database db_register_business_ledger_4f7fb122dfd15006 and role rw_register_business_ledger_4f7fb122dfd15006 are kept in PostgreSQL. Nothing was dropped. Back up or drop the database yourself, then delete connection-ledger from the credential directory to stop this warning.
+```
+
+The renderer derives the names from the file without checking PostgreSQL.
+If the change was intentional, back up the old database and its credential.
+The [instance backup](#back-up-and-restore-the-instance) covers both. To stop
+this warning, remove only the unused `connection-ledger` file from
+`$REFERENCE_CONFIG/connection-credentials`. Keep `ledger-db` and
+`connection-receipts` for the current mappings.
+
+While another mapping such as `receipts` is provided, `connections-provision`
+checks PostgreSQL. It warns on every run that finds a marked database for a
+connection that is no longer provided.
+
+```text
+warning: connection ledger is no longer provided. Its database "db_register_business_ledger_4f7fb122dfd15006" and role "rw_register_business_ledger_4f7fb122dfd15006" are kept. Nothing was dropped. Back up or drop the database yourself when you no longer need it. (platform.provision.database-retained)
+```
+
+Deleting the file does not stop this warning or revoke the login. The warning
+stops when you provide `ledger` again or retire its database. Verify the backup
+and confirm that nobody still needs the data before asking your database
+administrator to retire the old database.
+
+#### Connection relays and TLS
+
+The manual setup checks the mapping and file reference syntax offline with
+`rstack service check-connections`. The renderer checks every mapping against
+the exact manifest from your exported bundle.
+Compose starts one relay for each mapping and one for a declared store. The
+isolated bridge has room for 11 relays in all. For external destinations, the renderer resolves DNS
+names on the deployment machine and pins an address for the relay. It copies
+the mapping's original `host` (DNS name or IP address) into
+`/run/connections/functions/<name>.json` as
+`serverName` for `postgres` mappings. Render again if the resolved address
+changes. For a provided database, the relay resolves `postgres` on the database
+network and forwards to port 5432. The host verifies `postgres` as the
+`serverName` using the recipe's PostgreSQL CA. The relay forwards TCP only.
+It holds no credentials or CA bundles and neither terminates nor verifies TLS.
+
+The host separates function calls from its startup migration runner:
+
+- **Function calls (`ctx.connections`):** For a `postgres` connection, the
+  `defineFunction` binding exposes one frozen `PostgresConnection` object in
+  both `rstack dev` and deployment, with no `kind`, `caBundleFile` path, or
+  migration metadata. Supply your own driver and pass the connection object as
+  its only argument. Use `new pg.Pool(ctx.connections.ledger)` with `pg` or
+  `postgres(ctx.connections.ledger)` with `postgres.js`. Its `host` and `port`
+  dial the deployment's TCP relay, while `ssl` verifies the certificate
+  against the database's `serverName`. Provided databases use the recipe's CA.
+  External databases use `caBundleRef` or the driver's default trust roots.
+
+  When dialing a relay by DNS name, `node-postgres` (`pg`) sends the relay name
+  in the TLS handshake, while certificate verification still checks the mapped
+  database identity. Use `postgres.js` if routing depends on the database name.
+  Do not log connection objects or passwords. The host and binding scrub known
+  passwords from logs and diagnostics, while function code can still send
+  values it holds.
+
+  For a `tcp` connection, `ctx.connections` exposes a frozen `{ host, port }`
+  object only, and author code manages TLS. The host exempts each mapped relay
+  `host:port` from the egress proxy automatically, so `fetch` and `node:http`
+  calls over a `tcp` connection reach the approved relay directly. Functions in
+  a service share a process and network, and each function's declared list
+  controls which connections appear on its `ctx.connections`.
+- **Host startup migrations:** For declared `postgres` connections with
+  `migrations`, the host connects through the relay before serving and verifies
+  the upstream certificate against `serverName` and the optional staged CA
+  bundle (or public roots), as detailed below.
+
+#### Startup migrations for mapped PostgreSQL connections
+
+When a `postgres` connection declares `migrations` in `service.yaml`,
+`rstack dev export-preview` copies the numbered SQL files
+(`^[0-9]{4}_[a-z0-9_-]+\.sql$`, ascending numeric order, no duplicate numbers)
+into `migrations/<name>/` and covers their raw bytes in the bundle digest. Both
+the Compose recipe and the Helm chart run the same host image, so the startup
+rules below apply on both.
+
+At startup, before opening its function and page listeners, the host checks
+every declared `postgres` connection in ascending connection-name order,
+including unused declarations:
+
+- **No `migrations` key:** Does not connect, takes no lock, leaves any existing
+  schema and ledger untouched, and logs
+  `Connection <name>: no migrations declared.`
+- **With `migrations` key:** Connects as the mapped role through the TCP relay
+  and verifies the upstream certificate end to end against `serverName` (IP SAN
+  for an IP address, DNS name and SNI for a DNS name), trusting the optional
+  staged CA bundle or the host image's public roots. Certificate verification is
+  never optional: no mapping key, flag, or environment variable turns it off.
+- **Lock and ledger check before migration SQL:** Acquires a database-scoped
+  PostgreSQL session advisory lock (waiting up to 60 s under `lock_timeout`),
+  then checks `to_regclass('public.registry_migrations')`. If the table exists,
+  the host verifies every recorded row against the bundle's exact filenames and
+  raw-byte SHA-256 digests before running any migration SQL. The lowest version
+  with a problem decides the refusal code, and nothing is applied if any check
+  fails.
+- **One transaction per file:** Unapplied files numbered above the highest
+  applied version run in ascending order, each in its own transaction (`BEGIN`,
+  creating `public.registry_migrations` inside the first applied file's
+  transaction when absent, file SQL, ledger insert, `COMMIT`). Because each file
+  commits independently, if a later SQL file fails, its transaction rolls back
+  and subsequent files do not run, while earlier files committed during the same
+  startup persist in the database and ledger. An empty declared folder with no
+  ledger table writes nothing and starts. On success, the host logs
+  `Connection <name>: migrations at version <NNNN>, <count> applied now.` (or
+  `version none` when empty).
+
+Migrations run only at host startup, never while serving. To apply new files or
+recover after a fix, export a new bundle (or update the mapping or CA) and
+restart or redeploy the host. The platform never drops tables or ledger rows and
+supports no down migrations or checksum overrides.
+
+If startup fails, the host writes one error line to stderr and exits non-zero
+without opening its listeners:
+
+- **`migrations.changed`:** An applied file's raw bytes or filename differ from
+  `public.registry_migrations`. Restore the exact applied bytes and filename
+  from version control (the hash covers raw bytes, so CRLF/LF rewrites count as
+  a change: add `*.sql -text` in `.gitattributes`), put new changes in a file
+  numbered above the highest applied version, re-export, and restart.
+- **`migrations.missing`:** A recorded version is absent from the bundle
+  (including an empty declared folder over an existing ledger). Restore the
+  exact applied file, re-export, and restart. To stop platform migrations
+  intentionally without dropping anything, remove `migrations` from
+  `service.yaml`, re-export, and redeploy.
+- **`migrations.out-of-order`:** An unapplied file has a version below the
+  highest applied version. Renumber it above the highest applied version, test
+  the new order against a copy of the database, re-export, and restart.
+- **`migrations.locked`:** Another host or session held the advisory lock for
+  more than 60 s. Confirm no other migration run is stuck, then restart to
+  retry.
+- **`migrations.failed`** Use the message to identify the failed step.
+  Never edit applied files.
+  - If the host could not connect, check the database login credentials.
+    For an invalid entry in `public.registry_migrations`, ask the database
+    administrator to investigate the ledger. Both failures stop this
+    connection before any file runs. Restart after correcting the cause.
+  - Invalid UTF-8 or a NUL byte stops the named file before its transaction.
+    A SQL error rolls back that file. Later files do not run.
+    Fix only the unapplied file, re-export, and restart.
+  - Cleanup can fail after commit. Check the reported cleanup step and the
+    ledger, then restart. Committed files stay applied and the host verifies
+    and skips them.
+- **`migrations.untrusted-certificate`:** The database certificate did not
+  match the mapped `host` or did not chain to a trusted CA. The shared host
+  names both the Compose and chart CA bundle keys without repeating configured
+  hosts, paths, or certificate values. For a connection named `ledger`, startup
+  writes one of:
+  - Without a configured CA bundle (`caBundleFile` absent):
+    `Connection ledger: the database certificate is not valid for the mapped host or not issued by a trusted authority. Set the connection's CA bundle to the database's CA (connections.ledger.caBundleRef with Compose, functions.connections.ledger.caBundleKey in the chart), or fix the certificate. (migrations.untrusted-certificate)`
+  - With a configured CA bundle (`caBundleFile` present):
+    `Connection ledger: the database certificate is not valid for the mapped host or not issued by the configured CA bundle. Check that the bundle (connections.ledger.caBundleRef with Compose, functions.connections.ledger.caBundleKey in the chart) holds the database's CA and that the certificate names the mapped host. (migrations.untrusted-certificate)`
+  For a provided Compose database, check `trust/postgres-ca.pem` and the
+  certificate's DNS name `postgres`. Keep `provided: true` alone. For an
+  external database, set or update `connections.<name>.caBundleRef` on Compose or
+  `functions.connections.<name>.caBundleKey` on the Helm chart (or fix the
+  database certificate) and restart.
+- **`migrations.unreachable`:** The host could not reach the database through
+  its relay. Verify the relay and database are running, then restart.
+- **Invalid CA bundle file (`Connection <name> is missing a valid CA bundle
+  file.`):** Checked when loading mapped `postgres` connections with
+  `caBundleFile`. Ensure the staged PEM file exists, is readable by the host
+  UID, is at most 256 KiB, and contains only PEM `CERTIFICATE` blocks with no
+  private key, then restart.
 
 #### Machine client overlays
 
@@ -368,8 +724,9 @@ releases refuse. Use executables and images built from the same source commit
 as this recipe, or from the first release that includes it. For v0.52.0, follow
 the recipe in that release's tagged source. Stage `breg`, `bregctl` and the standalone
 `registry-session` executable from that build or release in
-`REFERENCE_ARTIFACTS`. For a release, verify each against its manifest. The
-standalone Session executable generates and checks the Envoy configuration.
+`REFERENCE_ARTIFACTS`. Put the matching `rstack` on your `PATH`. For a
+release, verify each against its manifest. The standalone Session executable
+generates and checks the Envoy configuration.
 
 Set `REFERENCE_SESSION_DIGEST` to the Session image digest from the same
 verified release manifest. To extract the digest, run
@@ -466,6 +823,7 @@ use the same package and recorded digest.
 | `trust/https-ca.pem`, `trust/postgres-ca.pem` | Trust roots for the HTTPS and PostgreSQL certificates |
 | `postgres/server.crt`, `postgres/server.key`, `postgres/bootstrap-password`, `postgres/thunderid-password` | TLS pair for DNS name `postgres`, database admin password and ThunderID database password |
 | `postgres/schema/` | Four schema files from the pinned ThunderID image, staged below |
+| `connections-admin/admin-database-url` | Only for provided PostgreSQL connections or a declared service store. The input generator stages one owner-only administrator file for `connections-provision`. |
 | `session/secrets/` | Owner-only `registrar-client`, `audit-key` and `call-context.jwk` |
 | `breg/runtime/` | The serving copy [`stage-runtime.sh`](stage-runtime.sh) makes from `breg/admin/` after activation: `runtime.yaml`, sealed `package/`, and owner-only `secrets/` with only the serving database URL, database CA, cursor key and audit key |
 | `breg/admin/` | Same runtime file and package, separately staged for the explicit BReg admin commands. Also provide `admin-database-url` and the migration database URL in `secrets/`. |
@@ -509,6 +867,24 @@ The Session client secret equals `REGISTRAR_CLIENT_SECRET`. Both ThunderID
 Use distinct random values for admin, both registrar passwords, database and
 audit credentials.
 
+Stage the mapping before generating inputs. Preserve an existing mapping.
+
+```bash
+if [[ ! -e "$REFERENCE_CONFIG/connections.yaml" ]]; then
+  cp "$RECIPE/connections.yaml" "$REFERENCE_CONFIG/connections.yaml"
+fi
+```
+
+The unmodified manual preview declares no connections, so leave
+`connections: {}` in place for it. For a bundle with connections, edit
+`$REFERENCE_CONFIG/connections.yaml` as shown in
+[Named connections](#named-connections). Check the mapping before running
+the generator.
+
+```bash
+rstack service check-connections "$REFERENCE_CONFIG/connections.yaml"
+```
+
 To fill the rest of the layout, use the runner's generator. It writes a fresh
 random value for every password, client secret, key and database credential,
 the BReg runtime files in `breg/admin/` and a schema-test copy in
@@ -522,8 +898,9 @@ preview's `npm ci` installed. It prints nothing.
 ```bash
 YAML_MODULE="$PREVIEW/node_modules/yaml/dist/index.js"
 mkdir -p "$REFERENCE_CONFIG"/{postgres/schema,session/secrets,session/audit,breg/audit,breg/runtime} \
-  "$REFERENCE_CONFIG"/{thunderid/bootstrap-secrets,thunderid/secrets,browser-passwords,gateway,gateway-checked,relay}
-node "$RECIPE/tests/prepare-inputs.mjs" breg "$REFERENCE_CONFIG" "$YAML_MODULE" "$PREVIEW/project"
+  "$REFERENCE_CONFIG"/{thunderid/bootstrap-secrets,thunderid/secrets,browser-passwords,gateway,gateway-checked} \
+  "$REFERENCE_CONFIG"/{relay,products-relay,functions,doors/functions}
+node "$RECIPE/tests/prepare-inputs.mjs" breg "$REFERENCE_CONFIG" "$YAML_MODULE" "$PREVIEW/project" "$REGISTRY_FUNCTIONS_BUNDLE"
 ```
 
 The browser function requires Session to sign call contexts. The generator
@@ -567,9 +944,6 @@ initialization script creates ThunderID's four databases and applies the
 matching schemas as the ThunderID role.
 
 ```bash
-if [[ ! -e "$REFERENCE_CONFIG/connections.yaml" ]]; then
-  cp "$RECIPE/connections.yaml" "$REFERENCE_CONFIG/connections.yaml"
-fi
 python3 "$RECIPE/render-connections.py" \
   --manifest "$REGISTRY_FUNCTIONS_BUNDLE/manifest.json" \
   --mapping "$REFERENCE_CONFIG/connections.yaml" \
@@ -578,7 +952,11 @@ python3 "$RECIPE/render-connections.py" \
 compose=(docker compose --project-name business-reference \
   --env-file "$REFERENCE_ENV" --file "$RECIPE/compose.yaml" \
   --file "$REFERENCE_CONFIG/connections.compose.json")
+```
 
+For initial setup only, extract the schemas and start PostgreSQL.
+
+```bash
 for schema in config:configdb entity:entitydb runtime_transient:runtime_transient runtime_persistent:runtime_persistent; do
   "${compose[@]}" run -T --rm --no-deps --entrypoint cat thunderid-setup \
     "dbscripts/${schema#*:}/postgres.sql" > "$REFERENCE_CONFIG/postgres/schema/${schema%%:*}.sql"
@@ -737,7 +1115,7 @@ bash "$RECIPE/stage-runtime.sh" "$REFERENCE_CONFIG" breg cursor-key
 
 `stage-runtime.sh` copies the activated runtime file and package from
 `breg/admin/` into `breg/runtime/`, with only the secrets BReg reads while
-serving. The administrator and migration URLs stay in `breg/admin/`.
+serving. The BReg administrator and migration files stay in `breg/admin/`.
 
 The ThunderID setup job creates the built-in password flow first. The serving
 issuer then loads the registrar app and two synthetic users from the generated
@@ -852,14 +1230,23 @@ databases, the issuer's keys and the audit files describe the same moment.
 
 | State | Where | In the backup |
 | --- | --- | --- |
-| Every product database and ThunderID's four databases | `postgres-data` volume | Yes |
+| Every product database, ThunderID's four databases and provided function databases | `postgres-data` volume | Yes, including PostgreSQL roles and comments |
 | ThunderID's signing and encryption material | `issuer-certs` and `issuer-secrets` volumes | Yes |
 | Audit files | `audit/` directories under `REFERENCE_CONFIG` | Yes, from the same stop as the databases |
 | Inputs, packages, secrets, keys and TLS material | `REFERENCE_CONFIG` | Yes, as secret material |
 | Session sign-ins | Session's memory | No. Every restart of `session`, including through `edge`, signs people out |
-| Relay sockets and the checked gateway file | `relay/`, `products-relay/`, `functions/`, `doors/` and `gateway-checked/` | Recreated at start |
+| Relay sockets | `relay/`, `products-relay/`, `functions/` and the directories under `doors/` | The backup keeps the empty directories and their owners. Services recreate the sockets at start |
+| Checked gateway file | `gateway-checked/` | Recreated at start |
 | The preview bundle and the executables | `REGISTRY_FUNCTIONS_BUNDLE` and `REFERENCE_ARTIFACTS`, outside `REFERENCE_CONFIG` | Yes. The instance mounts both |
 | The Compose environment file | `REFERENCE_ENV` | Yes, as private material: it names where every secret lives, and the digests and paths the instance needs |
+
+The stopped physical backup preserves each provided database, its login role
+and the comments that identify both. You must also back up the credential
+directory. The configuration archive below includes
+`$REFERENCE_CONFIG/connection-credentials`. If you use another directory,
+archive and restore it with the configuration. On the next deployment the
+provisioner reports the role and database as `present` and sets the password
+from the restored file.
 
 The backup below archives the three inputs outside `REFERENCE_CONFIG` with
 their absolute paths, because the environment file names them and a restore
@@ -887,7 +1274,7 @@ for volume in postgres-data issuer-certs issuer-secrets; do
     ubuntu:24.04@sha256:73b999393d07f2bf65a40373778a44dc9a6d54ad7718d29247d8ff9413c4d6a8 \
     tar -C /from -cpzf "/to/$volume.tgz" .
 done
-sudo tar -C "$REFERENCE_CONFIG" --exclude "./relay/*" --exclude "./products-relay/*" --exclude "./functions/*" --exclude "./doors/*" --dereference --numeric-owner -cpzf "$backup/reference-config.tgz" .
+sudo tar -C "$REFERENCE_CONFIG" --exclude "./relay/*" --exclude "./products-relay/*" --exclude "./functions/*" --exclude "./doors/*/*" --dereference --numeric-owner -cpzf "$backup/reference-config.tgz" .
 sudo tar -C / --dereference --numeric-owner -cpzf "$backup/outside-inputs.tgz" "${REGISTRY_FUNCTIONS_BUNDLE#/}" \
   "${REFERENCE_ARTIFACTS#/}" "${REFERENCE_ENV#/}"
 sudo chmod 0600 "$backup"/{postgres-data,issuer-certs,issuer-secrets,reference-config,outside-inputs}.tgz
@@ -933,6 +1320,30 @@ done
 After a restore, sign in again, read a Record written before the backup, and
 check that the issuer still serves the same signing keys.
 
+### List provided databases for a logical backup
+
+With the exported bundle and the same `rstack` setup as for export, repeat
+`--provided` once for each provided connection in your mapping. For the
+[named connections example](#named-connections), only `receipts` is provided.
+
+```bash
+rstack service provision --manifest "$REGISTRY_FUNCTIONS_BUNDLE/manifest.json" \
+  --provided receipts --print-sql --format json
+```
+
+Read `database` and `role` in each entry of `databases`. This offline report
+lists the connections you specified and, without `--store`, the database of
+a declared store, whose `connection` is `_store`. The command does not connect
+to PostgreSQL, write credentials or back up data.
+
+Preserve the role and both `registry-functions:<serviceId>/<connection>`
+comments, which end in `/_store` for the store. If a logical restore loses a
+comment on a database open for connections or on its role, the provisioner
+refuses the collision. First verify that the restored object belongs to that
+service and connection.
+Only then, as a PostgreSQL administrator, run the `COMMENT ON DATABASE`
+or `COMMENT ON ROLE` statement in the diagnostic and retry the deployment.
+
 ## Upgrade the release
 
 Read the target release notes and rehearse the upgrade on a restored copy
@@ -942,25 +1353,35 @@ active package, keep `project.version`, and follow the
 [BReg reviewed migration procedure](https://docs.registrystack.org/operate/breg-changes/)
 for anything other than a compatible addition.
 
-1. Verify and stage the target release's executables in a new
-   `REFERENCE_ARTIFACTS` directory, set `REFERENCE_SESSION_DIGEST` from its
-   manifest, and use this recipe from the same release. Export the preview
-   again when the release changes the preview or its client. Keep the
-   previous directory, digest and recipe for a rollback.
-2. Take a backup as above.
-3. Stop serving with `"${compose[@]}" stop`. Put the successor package in
+1. Before upgrading, move any existing `rw_` login that needs a database
+   outside the `db_` prefix to a different role. The recipe's
+   [pg_hba.conf](pg_hba.conf) rejects those connections.
+2. Verify and stage the successor executables in a separate directory.
+   Take a [backup](#back-up-and-restore-the-instance) with the active
+   inputs, skipping the final `up` so it stays stopped.
+3. Set `RECIPE` to the successor recipe. In both your shell and
+   `REFERENCE_ENV`, update `REFERENCE_ARTIFACTS` and set
+   `REFERENCE_SESSION_DIGEST` from the release manifest.
+   If the preview or client changed, export to a fresh bundle directory and
+   update the bundle path and digest too.
+   Repeat the [first setup block](#test-and-package-the-breg-project) with
+   the successor manifest and current `connections.yaml` to regenerate the
+   overlay and reset the `compose` array. Stop if `render-connections.py` fails.
+   Reusing the old overlay can leave a stale manifest pin or omit the
+   PostgreSQL certificate name.
+4. Put the successor package in
    `breg/admin/package` and set `NEW_DIGEST` from the successor's
    `packageDigest`, as for the first package:
    `NEW_DIGEST=$(jq -er '.packageDigest | select(test("^sha256:[a-f0-9]{64}$"))' "$rehearsal/package.json")`,
    where `package.json` holds the successor's `package --format json` output.
    Activate it, without `--initial`:
    `"${compose[@]}" run -T --rm breg-admin apply --posture production --runtime-config /run/breg/runtime.yaml --package /run/breg/package --expected-digest "$NEW_DIGEST"`.
-4. Move the old serving copy aside, stage the new one with
+5. Move the old serving copy aside, stage the new one with
    `bash "$RECIPE/stage-runtime.sh" "$REFERENCE_CONFIG" breg cursor-key`, and
    start with `"${compose[@]}" up --detach --wait --build`.
-5. Sign in, read a Record written before the upgrade, and register one. If the
-   upgrade fails, restore the backup with the previous executables, digest and
-   recipe.
+6. Sign in, read a Record written before the upgrade, and register one. If the
+   upgrade fails, use the previous recipe and restore the whole backup,
+   including the original bundle, executables, environment and overlay.
 
 ## Remove the instance
 

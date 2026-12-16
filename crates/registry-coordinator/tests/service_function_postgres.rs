@@ -402,6 +402,28 @@ async fn function_worker_retries_unknown_outcomes_and_holds_for_same_command_rec
 }
 
 #[tokio::test]
+async fn an_encoded_function_answer_holds_immediately_for_same_command_recovery() {
+    let h = Harness::new().await;
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/functions/draft-notice"))
+        .respond_with(ResponseTemplate::new(200).insert_header("content-encoding", "gzip"))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let inspection = h.run(&server.uri()).await;
+    let run = &inspection["run"];
+    assert_eq!(run["state"], "attention");
+    assert_eq!(run["step"], "draft");
+    assert_eq!(run["uncertain"], true);
+    assert!(run["outcome"].is_null());
+    assert!(run["output"].is_null());
+    assert_eq!(inspection["effects"][0]["state"], "unknown");
+    assert_eq!(inspection["recovery"]["retryAllowed"], true);
+    assert_eq!(run["failureCode"], "function-answer-encoded");
+}
+
+#[tokio::test]
 async fn an_authority_refusal_the_interpretation_does_not_recognise_holds_the_run() {
     let h = Harness::new().await;
     let server = MockServer::start().await;

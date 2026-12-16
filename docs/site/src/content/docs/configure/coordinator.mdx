@@ -526,8 +526,14 @@ Coordinator sends a stable `Idempotency-Key` on every attempt, so the provider m
 `429` retries definitively, `503` retries while remaining uncertain, and other `5xx`, redirects, timeouts, or parse failures hold as uncertain without reaching the Transform (see [External reads and commands](../../operate/coordinator/#external-reads-and-commands)).
 
 `service.invoke-function/v1` follows the same contract with an added `serviceFunction` name matching the runtime connection and `service.yaml`, using an isolated function-host credential that grants no product authority.
+Return unencoded JSON for Coordinator's `Accept-Encoding: identity` request.
+`Registry-Function-Outcome: unknown` takes precedence even on a 429.
+Otherwise Coordinator handles redirects, 429 and 5xx before checking the encoding.
+If the answer needs interpretation, any coding other than `identity` holds the step as uncertain (`function-answer-encoded`), as does an unencoded body over `maximumResponseBytes` (`external-invalid-response`).
+Neither reaches the Transform. See [service function connections](../../reference/coordinator-configuration/#service-function-connections) before retrying.
 
-{/* Evidence: crates/registry-coordinator/src/external_http.rs command_path;
+{/* Evidence: crates/registry-coordinator/src/external_http.rs command_path, send_command, command_status;
+    crates/registry-coordinator/tests/service_function.rs encoded_503_keeps_its_status_class, identity_content_encoding_is_read;
     crates/registry-coordinator/tests/external_command_project.rs scenario.reply;
     crates/registry-coordinator/tests/service_function_project.rs. */}
 

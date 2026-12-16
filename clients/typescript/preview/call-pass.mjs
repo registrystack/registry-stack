@@ -107,7 +107,8 @@ export const livePassLimit = 16
 // deadline and the gateway that admitted it, which forwards the product calls
 // made with it and owns the pass. A pass lives until its deadline or until
 // the function host releases it, so work the function does after answering
-// can still use it.
+// can still use it. A stream keeps its slots after swaps stop, until release
+// or the call's bound.
 export function createCallPasses({ limit = livePassLimit, perFunction = 64, total = 1024,
   serviceCallsPerPerson = { requestsPerMinute: 120, burst: 30 },
 } = {}) {
@@ -132,13 +133,14 @@ export function createCallPasses({ limit = livePassLimit, perFunction = 64, tota
   }
   const forgetExpired = () => {
     const now = performance.now()
-    for (const [key, entry] of live) if (now >= entry.deadline) live.delete(key)
+    for (const [key, entry] of live) if (now >= entry.callBound) live.delete(key)
   }
   return {
     // The boot ID every pass of this run carries.
     bootId,
     // A new pass, or undefined when its owner already holds its limit.
-    mint({ owner, person, functionName, callId, products, serviceProducts = [], declarationDigest, deadline, forward }) {
+    mint({ owner, person, functionName, callId, products, serviceProducts = [], declarationDigest,
+      deadline, callBound = deadline, forward }) {
       if (typeof forward !== 'function') throw new TypeError('A call pass needs the gateway that forwards its calls.')
       forgetExpired()
       let held = 0
@@ -157,7 +159,7 @@ export function createCallPasses({ limit = livePassLimit, perFunction = 64, tota
       }
       const pass = passPrefix + randomBytes(32).toString('base64url')
       live.set(digest(pass), Object.freeze({ owner, functionName, callId, products: new Set(products),
-        serviceProducts: new Set(serviceProducts), declarationDigest, deadline, forward, chargeService }))
+        serviceProducts: new Set(serviceProducts), declarationDigest, deadline, callBound, forward, chargeService }))
       return pass
     },
     // The call a pass belongs to, while it lives and before its deadline.
@@ -165,8 +167,9 @@ export function createCallPasses({ limit = livePassLimit, perFunction = 64, tota
       const key = digest(pass)
       const entry = live.get(key)
       if (entry === undefined) return undefined
-      if (performance.now() >= entry.deadline) {
-        live.delete(key)
+      const now = performance.now()
+      if (now >= entry.deadline) {
+        if (now >= entry.callBound) live.delete(key)
         return undefined
       }
       return entry
@@ -213,7 +216,7 @@ const refused = response => refuse(response, 403, 'refused', 'Forbidden')
 // It accepts a live pass, before its deadline, for one of the products its
 // function declares, and the gateway that admitted the call forwards it with
 // the actor's own credential for that product. `DELETE /registry-call-pass`
-// with a pass ends it before its deadline, and answers 204 for any pass of the
+// frees the call even after swaps stop and answers 204 for any pass of the
 // right shape, live or not. It answers a pass of the right shape that has
 // ended `session.call-ended`, a pass of another run `session.restarted`, and
 // anything else `session.refused`.

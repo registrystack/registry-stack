@@ -43,6 +43,9 @@ services:
       issuer:
         aliases: [identity.reference.test]
       issuer-front:
+      # Session shares this namespace and reaches its own database here, not
+      # on the products' database network.
+      session-database:
 
   upstreams:
     <<: *envoy
@@ -268,7 +271,7 @@ services:
       interval: 2s
       timeout: 2s
       retries: 30
-    networks: [database, identity-database]
+    networks: [database, identity-database, session-database]
 
 networks:
   function-egress:
@@ -289,6 +292,8 @@ networks:
   database:
     internal: true
   identity-database:
+    internal: true
+  session-database:
     internal: true
 
 volumes:

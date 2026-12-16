@@ -6522,10 +6522,10 @@ fn preview_check_is_offline_and_reports_invalid_actor_and_routes() {
     fs::write(project.join("dev.yaml"), format!("{dev}{preview}")).unwrap();
     for (declaration, file, pointer, message) in [
         (
-            "{renew: {callers: {webhook: {scheme: standard-webhooks}}}}",
+            "{renew: {callers: {webhook: {scheme: standard-webhooks, secret: renew-webhook}}}}",
             "service.yaml",
             "/functions/renew/callers/webhook",
-            "callers.webhook is not available in this release.",
+            "callers.webhook.delivery is missing.",
         ),
         (
             "{renew: {secrets: [smskey]}}",

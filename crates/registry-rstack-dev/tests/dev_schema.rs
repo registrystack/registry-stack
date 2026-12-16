@@ -354,6 +354,69 @@ fn the_service_schema_matches_the_authored_header_and_closed_product_shape() {
     assert!(!schema.is_valid(&changed));
 }
 
+#[test]
+fn service_schema_allows_stream_limits_with_defaults() {
+    let schema = compile(include_str!(
+        "../../../products/platform/generated/dev/service.v1alpha1.schema.json"
+    ));
+    let mut service =
+        example("products/platform/examples/service-previews/business-registration/service.yaml");
+    service["functions"]["register-business"]["limits"] = json!({"timeoutSeconds": 1});
+    assert!(schema.is_valid(&service));
+    service["functions"]["register-business"]["limits"]["stream"] = json!({});
+    assert!(schema.is_valid(&service));
+    check_stream_limits(|stream| {
+        service["functions"]["register-business"]["limits"]["stream"] = stream;
+        schema.is_valid(&service)
+    });
+}
+
+#[test]
+fn access_report_schema_requires_complete_limits_only_for_streams() {
+    let schema = compile(include_str!(
+        "../../../products/platform/generated/dev/access-report.v1alpha1.schema.json"
+    ));
+    let mut report = example("crates/registry-rstack/tests/access-report.golden.json");
+    assert!(schema.is_valid(&report));
+    report["functions"][0]["limits"]["timeoutSeconds"] = json!(1);
+    let mut accepts = |stream| {
+        report["functions"][0]["limits"]["stream"] = stream;
+        schema.is_valid(&report)
+    };
+    check_stream_limits(&mut accepts);
+    for member in ["idleSeconds", "maximumSeconds", "productCalls"] {
+        let mut partial = json!({"idleSeconds": 30, "maximumSeconds": 60, "productCalls": false});
+        partial.as_object_mut().unwrap().remove(member).unwrap();
+        assert!(!accepts(partial), "missing {member}");
+    }
+}
+
+fn check_stream_limits(mut accepts: impl FnMut(Value) -> bool) {
+    let complete = json!({"idleSeconds": 30, "maximumSeconds": 60, "productCalls": false});
+    assert!(accepts(complete.clone()));
+    assert!(!accepts(Value::Null));
+    assert!(!accepts(json!(true)));
+    for member in ["idleSeconds", "maximumSeconds"] {
+        for (seconds, valid) in [
+            (json!(1), true),
+            (json!(900), true),
+            (json!(0), false),
+            (json!(901), false),
+            (json!(1.5), false),
+            (json!("30"), false),
+        ] {
+            let mut stream = complete.clone();
+            stream[member] = seconds;
+            assert_eq!(accepts(stream), valid, "{member}");
+        }
+    }
+    for (member, value) in [("productCalls", json!("false")), ("maxSeconds", json!(60))] {
+        let mut stream = complete.clone();
+        stream[member] = value;
+        assert!(!accepts(stream), "{member}");
+    }
+}
+
 /// Examples that run one product alone.
 #[test]
 fn the_single_product_examples_satisfy_the_plan_schema() {
@@ -635,4 +698,110 @@ fn the_service_schema_refuses_the_secret_names_and_hosts_the_compiler_refuses() 
         function(&mut declaration, member, json!([refused]));
         assert!(!service.is_valid(&declaration), "{member} {refused}");
     }
+}
+
+#[test]
+fn the_service_schema_accepts_postgres_connection_migrations_and_refuses_tcp_or_malformed() {
+    let documents = documents().unwrap();
+    let service = compile(&documents["service.v1alpha1.schema.json"]);
+    let base =
+        example("products/platform/examples/service-previews/business-registration/service.yaml");
+
+    for connections in [
+        json!({"ledger": {"kind": "postgres"}}),
+        json!({"ledger": {"kind": "postgres", "migrations": "migrations/ledger"}}),
+        json!({"mainframe": {"kind": "tcp"}}),
+    ] {
+        let mut declaration = base.clone();
+        declaration["connections"] = connections.clone();
+        assert!(service.is_valid(&declaration), "{connections}");
+    }
+
+    for connections in [
+        json!({"mainframe": {"kind": "tcp", "migrations": "migrations/mainframe"}}),
+        json!({"ledger": {"kind": "postgres", "migrations": ""}}),
+        json!({"ledger": {"kind": "postgres", "migrations": {}}}),
+        json!({"ledger": {"kind": "postgres", "migrations": ["0001_init.sql"]}}),
+        json!({"ledger": {"kind": "postgres", "migrations": null}}),
+        json!({"_store": {"kind": "postgres"}}),
+        json!({"ledger": {"kind": "postgres", "migrations": "migrations/ledger", "extra": true}}),
+    ] {
+        let mut declaration = base.clone();
+        declaration["connections"] = connections.clone();
+        assert!(!service.is_valid(&declaration), "{connections}");
+    }
+}
+
+#[test]
+fn the_service_schema_accepts_store_collections_and_refuses_the_shapes_the_compiler_refuses() {
+    let documents = documents().unwrap();
+    let service = compile(&documents["service.v1alpha1.schema.json"]);
+    let base =
+        example("products/platform/examples/service-previews/business-registration/service.yaml");
+    assert!(service.is_valid(&base), "a service without a store");
+
+    let with = |store: Value, function: Option<Value>| {
+        let mut declaration = base.clone();
+        declaration["store"] = store;
+        if let Some(function) = function {
+            declaration["functions"]["register-business"]["store"] = function;
+        }
+        declaration
+    };
+
+    for declaration in [
+        with(json!({"collections": ["cursors"]}), None),
+        with(
+            json!({"collections": ["cursors", "leases", "seen-events", "a"]}),
+            Some(json!(["cursors", "seen-events"])),
+        ),
+        with(
+            json!({"collections": [format!("c{}", "a".repeat(29))]}),
+            None,
+        ),
+    ] {
+        assert!(service.is_valid(&declaration), "{declaration}");
+    }
+
+    for store in [
+        json!(null),
+        json!([]),
+        json!({}),
+        json!({"collections": []}),
+        json!({"collections": "cursors"}),
+        json!({"collections": ["cursors", "cursors"]}),
+        json!({"collections": ["_store"]}),
+        json!({"collections": ["Cursors"]}),
+        json!({"collections": ["seen_events"]}),
+        json!({"collections": ["cursors-"]}),
+        json!({"collections": ["9cursors"]}),
+        json!({"collections": [format!("c{}", "a".repeat(30))]}),
+        json!({"collections": [1]}),
+        json!({"collections": ["cursors"], "ttl": 60}),
+    ] {
+        let declaration = with(store.clone(), None);
+        assert!(!service.is_valid(&declaration), "{store}");
+    }
+
+    for function in [
+        json!(null),
+        json!("cursors"),
+        json!([]),
+        json!({"collections": ["cursors"]}),
+        json!(["cursors", "cursors"]),
+        json!(["_store"]),
+        json!(["Cursors"]),
+        json!(["cursors-"]),
+        json!([1]),
+    ] {
+        let declaration = with(json!({"collections": ["cursors"]}), Some(function.clone()));
+        assert!(!service.is_valid(&declaration), "{function}");
+    }
+
+    let mut scheduled = with(
+        json!({"collections": ["cursors"]}),
+        Some(json!(["cursors"])),
+    );
+    scheduled["functions"]["register-business"]["schedule"] = json!({"every": "1h"});
+    assert!(!service.is_valid(&scheduled), "schedule stays reserved");
 }

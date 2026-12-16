@@ -6,10 +6,10 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { gzipSync } from 'node:zlib'
-import { browserProduct, startPreviewGateway } from '../gateway.mjs'
+import { browserProduct, previewPolicy, startPreviewGateway } from '../gateway.mjs'
 import { createSessionPassForwarder } from '../gateway.mjs'
 import { createCallPasses, functionDoorHeaders, startCallListener } from '../call-pass.mjs'
-import { startFunctionHost } from '../host.mjs'
+import { functionHostAuthorizer, startFunctionHost } from '../host.mjs'
 import { createSessionGateway } from '../session-gateway.mjs'
 
 const runId = '00000000000040008000000000000123'
@@ -2452,4 +2452,511 @@ test('machine and Coordinator functions refuse caller context headers with 401 B
   assert.equal(host.calls.length, hostBefore)
   assert.equal(mints, mintsBefore)
   assert.equal(logs.length, logsBefore)
+})
+
+test('the webhook check sends the exact provider bytes and signature headers only to its own Session listener', async t => {
+  const pass = 'rsp1_webhook2_' + 'W'.repeat(43)
+  const callId = '3'.repeat(32)
+  const traceparent = '00-' + '3'.repeat(32) + '-' + '4'.repeat(16) + '-01'
+  const received = []
+  const server = createServer(async (request, response) => {
+    const chunks = []
+    for await (const chunk of request) chunks.push(chunk)
+    received.push({ method: request.method, url: request.url, headers: request.headers, body: Buffer.concat(chunks) })
+    if (request.url.startsWith('/pass/')) {
+      response.writeHead(200, { traceparent, 'x-envoy-auth-headers-to-remove': 'cookie' }).end()
+      return
+    }
+    if (request.headers['webhook-signature'] === 'v1,refused') {
+      response.writeHead(401, { 'content-type': 'application/problem+json' })
+        .end(JSON.stringify({ code: 'session.refused', status: 401 }))
+      return
+    }
+    // The ordinary check answers webhook context too, which the gateway must not forward from it.
+    response.writeHead(200, {
+      'registry-call-pass': pass,
+      'registry-call-id': callId,
+      'registry-call-timeout': '1000',
+      traceparent,
+      'registry-call-key': 'webhook:' + callId,
+      'registry-call-webhook-event': callId,
+      'registry-call-webhook-received-at': '2026-12-16T10:00:00.000Z',
+      'x-envoy-auth-headers-to-remove': 'webhook-signature',
+    }).end()
+  })
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+  t.after(() => new Promise(resolve => server.close(resolve)))
+  const peer = 'http://127.0.0.1:' + server.address().port
+  const closed = createServer()
+  await new Promise(resolve => closed.listen(0, '127.0.0.1', resolve))
+  const closedOrigin = 'http://127.0.0.1:' + closed.address().port
+  await new Promise(resolve => closed.close(resolve))
+  const session = createSessionGateway({
+    publicOrigin: peer, checkOrigin: peer, passCheckOrigin: peer, webhookCheckOrigin: peer,
+  })
+  const token = randomBytes(32).toString('base64url')
+  const target = '/api/webhooks/functions/receive/' + token
+  // Synthetic signature values: no real secret signs them.
+  const provider = {
+    'webhook-id': 'msg_synthetic',
+    'webhook-timestamp': '1765879200',
+    'webhook-signature': 'v1,c3ludGhldGlj',
+  }
+  const forged = {
+    'content-type': 'application/octet-stream',
+    cookie: 'registry-session-' + runId + '=opaque',
+    authorization: 'Bearer caller',
+    'registry-call-key': 'webhook:forged',
+    'registry-call-webhook-event': 'forged',
+    'registry-call-webhook-received-at': '2000-01-01T00:00:00.000Z',
+    'x-provider-extra': 'kept',
+  }
+  const body = Buffer.from([0xff, 0xfe, 0x00, 0x80, 0x7b, 0x0d, 0x0a, 0xc3])
+  const request = (headers, bytes = body, path = target) => ({
+    method: 'POST', target: path, headers: new Headers({ ...provider, ...forged, ...headers }), body: bytes,
+  })
+
+  const allowed = await session.webhookCheck(request({}))
+  assert.equal(allowed.kind, 'allow')
+  const sent = received.at(-1)
+  assert.equal(sent.method, 'POST')
+  assert.equal(sent.url, '/webhook' + target)
+  assert.equal(Buffer.compare(sent.body, body), 0, 'The webhook check changed the provider bytes.')
+  assert.equal(sent.headers['content-length'], String(body.length))
+  assert.deepEqual(Object.keys(sent.headers).filter(name => !['host', 'connection', 'content-length'].includes(name)).sort(),
+    ['webhook-id', 'webhook-signature', 'webhook-timestamp'])
+  assert.deepEqual(Object.fromEntries(Object.keys(provider).map(name => [name, sent.headers[name]])), provider)
+  assert.equal(allowed.headers.get('registry-call-key'), 'webhook:' + callId)
+  assert.equal(allowed.headers.get('registry-call-webhook-event'), callId)
+  assert.equal(allowed.headers.get('registry-call-webhook-received-at'), '2026-12-16T10:00:00.000Z')
+  assert.equal(allowed.headers.get('registry-call-pass'), pass)
+  assert.equal(allowed.headers.get('authorization'), null)
+  assert.equal(allowed.headers.get('webhook-signature'), null)
+  assert.equal(allowed.headers.get('x-provider-extra'), 'kept')
+
+  // The webhook check remembers the admitted pass for the function's product calls.
+  const passed = await session.passCheck({
+    method: 'GET', target: '/registry/permits/v1/records', headers: new Headers({ authorization: 'Bearer ' + pass }),
+  })
+  assert.equal(passed.kind, 'allow')
+  assert.equal(passed.headers.get('registry-call-id'), callId)
+  assert.ok(Number(passed.headers.get('registry-call-timeout')) <= 1000)
+
+  const empty = await session.webhookCheck(request({}, Buffer.alloc(0)))
+  assert.equal(empty.kind, 'allow')
+  assert.equal(received.at(-1).body.length, 0)
+  assert.equal(received.at(-1).headers['content-length'], '0')
+
+  // The ordinary check stays bodyless and never forwards webhook context.
+  const checked = await session.check(request({}))
+  assert.equal(checked.kind, 'allow')
+  assert.equal(received.at(-1).url, '/check' + target)
+  assert.equal(received.at(-1).body.length, 0)
+  for (const name of ['webhook-id', 'webhook-timestamp', 'webhook-signature']) assert.equal(received.at(-1).headers[name], undefined)
+  for (const name of ['registry-call-key', 'registry-call-webhook-event', 'registry-call-webhook-received-at']) {
+    assert.equal(checked.headers.get(name), null, name)
+  }
+
+  const refused = await session.webhookCheck(request({ 'webhook-signature': 'v1,refused' }))
+  assert.equal(refused.kind, 'answer')
+  assert.equal(refused.response.status, 401)
+  assert.deepEqual(await refused.response.json(), { code: 'session.refused', status: 401 })
+
+  const before = received.length
+  const unavailable = async (gateway, input) => {
+    const result = await gateway.webhookCheck(input)
+    assert.equal(result.kind, 'answer')
+    assert.equal(result.response.status, 503)
+    const text = await result.response.text()
+    assert.equal(JSON.parse(text).code, 'session.unavailable')
+    assert.ok(!text.includes(token), 'A webhook diagnostic named the path token.')
+  }
+  await unavailable(createSessionGateway({ publicOrigin: peer, checkOrigin: peer, passCheckOrigin: peer }), request({}))
+  await unavailable(createSessionGateway({ publicOrigin: peer, checkOrigin: peer, webhookCheckOrigin: closedOrigin }), request({}))
+  await unavailable(session, request({}, body.toString('latin1')))
+  await unavailable(session, request({}, null))
+  await unavailable(session, request({}, body, target + '#fragment'))
+  assert.equal(received.length, before, 'A refused webhook check reached Session.')
+  assert.deepEqual(await session.webhookCheck(request({}), { deadline: performance.now() - 1 }), { kind: 'expired' })
+  assert.equal(received.length, before)
+  assert.throws(() => createSessionGateway({ publicOrigin: peer, checkOrigin: peer, webhookCheckOrigin: 'http://example.test:1' }),
+    { message: 'webhookCheckOrigin must be an exact IPv4 loopback HTTP origin with an explicit port.' })
+})
+
+test('a webhook delivery reaches its function only through the Session webhook check and its pass', { timeout: 20000 }, async t => {
+  const encode = value => Buffer.from(JSON.stringify(value)).toString('base64url')
+  const webhookCaller = encode({ kind: 'service', via: 'webhook', role: null, clientId: 'webhook' })
+  const personCaller = encode({
+    kind: 'person', via: 'page', person: { subject: 'subject', issuer: 'http://issuer.example', signInKind: 'preview', claims: {} },
+  })
+  const receivedAt = '2026-12-16T10:00:00.000Z'
+  const sessionCalls = []
+  const releases = []
+  const admitted = []
+  let switchGeneration
+  // A loopback Session: the webhook check decides from the synthetic
+  // signature value. No secret signs anything here.
+  const sessionServer = createServer(async (request, response) => {
+    const chunks = []
+    for await (const chunk of request) chunks.push(chunk)
+    sessionCalls.push({ method: request.method, url: request.url, headers: request.headers, body: Buffer.concat(chunks) })
+    if (request.url === '/pass/registry-call-pass') {
+      releases.push([request.headers.authorization, request.headers['registry-function-status']])
+      response.writeHead(204).end()
+      return
+    }
+    if (request.url.startsWith('/pass/')) {
+      response.writeHead(200, { 'x-envoy-auth-headers-to-remove': 'authorization' }).end()
+      return
+    }
+    const signature = request.headers['webhook-signature']
+    if (signature === 'v1,refused') {
+      response.writeHead(401, { 'content-type': 'application/problem+json', 'registry-session-answer': '1' })
+        .end(JSON.stringify({ type: sessionProblemType + 'refused', title: 'Unauthorized', status: 401, code: 'session.refused' }))
+      return
+    }
+    if (signature === 'v1,unavailable') {
+      response.writeHead(503, { 'content-type': 'application/problem+json', 'registry-session-answer': '1', 'retry-after': '5' })
+        .end(JSON.stringify({ type: sessionProblemType + 'unavailable', title: 'Unavailable', status: 503, code: 'session.unavailable' }))
+      return
+    }
+    if (signature === 'v1,reload') switchGeneration()
+    const callId = (admitted.length + 1).toString(16).padStart(32, 'a')
+    const pass = 'rsp1_webhook2_' + callId.slice(-11).repeat(4).slice(0, 43)
+    admitted.push({ callId, pass })
+    response.writeHead(200, {
+      'registry-call-pass': pass,
+      'registry-call-id': callId,
+      'registry-call-timeout': signature === 'v1,slow' ? '200' : '90000',
+      'registry-call-caller': signature === 'v1,person' ? personCaller : webhookCaller,
+      traceparent: '00-' + callId + '-' + '4'.repeat(16) + '-01',
+      'registry-call-key': 'webhook:' + callId,
+      'registry-call-webhook-event': callId,
+      'registry-call-webhook-received-at': receivedAt,
+      'x-envoy-auth-headers-to-remove': 'authorization',
+    }).end()
+  })
+  await new Promise(resolve => sessionServer.listen(0, '127.0.0.1', resolve))
+  t.after(() => new Promise(resolve => sessionServer.close(resolve)))
+  const sessionOrigin = 'http://127.0.0.1:' + sessionServer.address().port
+
+  const handled = []
+  const module = {
+    async handle(request, deadline, bodyBytes) {
+      const body = Buffer.from(await request.arrayBuffer())
+      handled.push({ url: request.url, headers: Object.fromEntries(request.headers), body, deadline, bodyBytes })
+      if (request.headers.get('webhook-signature') === 'v1,slow') {
+        await new Promise(resolve => {
+          const timer = setTimeout(resolve, 5000)
+          request.signal.addEventListener('abort', () => { clearTimeout(timer); resolve() }, { once: true })
+        })
+      }
+      return new Response('handled', { status: 202, headers: { 'x-handler': 'yes' } })
+    },
+    notStarted: () => Response.json({ code: 'function.not-started' }, { status: 503, headers: { 'retry-after': '1' } }),
+  }
+  const preview = {
+    page: '/', functions: ['draft'], coordinatorFunctions: ['publish'], webhookFunctions: ['receive', 'publish'],
+    actors: { applicant: { breg: {} } },
+  }
+  const limits = bodyBytes => ({ timeoutSeconds: 120, bodyBytes, concurrency: { perCaller: 4, total: 8 } })
+  const generation = id => ({
+    id, handlers: new Map([['receive', module], ['publish', module], ['draft', module]]),
+    policy: previewPolicy(preview), declarationDigest: 'd'.repeat(64),
+    functionLimits: { receive: limits(16 * 1024), publish: limits(8 * 1024 * 1024), draft: limits(1024) },
+    functionTimeouts: { receive: 120_000, publish: 120_000, draft: 10_000 },
+    functionProducts: { receive: [], publish: [], draft: ['permits'] }, functionServiceProducts: {},
+    machineFunctions: new Set(['publish']),
+  })
+  const live = [generation(1), generation(2)]
+  let active = live[0]
+  switchGeneration = () => { active = live[1] }
+  const held = []
+  const generations = {
+    current: () => active,
+    get: id => live.find(candidate => candidate.id === id),
+    hold(candidate) {
+      held.push(candidate.id)
+      return () => {}
+    },
+    warn() {},
+  }
+  const key = 'synthetic-function-host-key-0123456789abcdefghij'
+  const host = await startFunctionHost(undefined, {
+    authorize: functionHostAuthorizer(key), coordinatorOnly: new Set(['publish']), machineFunctions: new Set(['publish']),
+    generations,
+  })
+  t.after(() => host.close())
+  const root = await mkdtemp(join(tmpdir(), 'registry-session-webhook-'))
+  t.after(() => rm(root, { recursive: true }))
+  await writeFile(join(root, 'index.html'), '<p>Page</p>')
+  const session = createSessionGateway({
+    publicOrigin: sessionOrigin, checkOrigin: sessionOrigin, passCheckOrigin: sessionOrigin, webhookCheckOrigin: sessionOrigin,
+    timeoutMilliseconds: 2000,
+  })
+  const logs = []
+  const gateway = await startPreviewGateway({
+    origin: null, port: 0, productId: 'permits', breg: 'http://127.0.0.1:9', publicDirectory: root,
+    application: host.origin, functionKey: key, session, generations, preview,
+    passes: { mint: () => assert.fail('A webhook call must not mint a local pass'), end: () => {} },
+    functionProducts: { receive: [], publish: [], draft: ['permits'] }, declarationDigest: 'd'.repeat(64),
+    log: line => logs.push(line),
+  })
+  t.after(() => gateway.close())
+
+  const provider = { 'webhook-id': 'msg_synthetic', 'webhook-timestamp': '1765879200', 'webhook-signature': 'v1,c3ludGhldGlj' }
+  const forged = {
+    'content-type': 'application/octet-stream',
+    cookie: sessionCookie,
+    authorization: 'Bearer forged',
+    'registry-call-pass': 'forged',
+    'registry-call-key': 'webhook:forged',
+    'registry-call-webhook-event': 'forged',
+    'registry-call-webhook-received-at': '2000-01-01T00:00:00.000Z',
+    'x-registry-preview-function': 'forged',
+    'x-provider-extra': 'kept',
+  }
+  const bytes = Buffer.from([0xff, 0xfe, 0x00, 0x80, 0x7b, 0x0d, 0x0a, 0xc3])
+  const deliver = (path, { method = 'POST', headers = {}, body = bytes } = {}) => new Promise((resolve, reject) => {
+    const outgoing = httpRequest(gateway.origin + path, {
+      method, headers: { ...provider, ...forged, ...headers, ...(body !== undefined && { 'content-length': String(body.length) }) },
+    }, incoming => {
+      const chunks = []
+      incoming.on('data', chunk => chunks.push(chunk))
+      incoming.once('error', reject)
+      incoming.once('end', () => resolve({ status: incoming.statusCode, headers: incoming.headers, body: Buffer.concat(chunks) }))
+    })
+    outgoing.once('error', reject)
+    outgoing.end(body)
+  })
+  const webhookChecks = () => sessionCalls.filter(call => !call.url.startsWith('/pass/'))
+
+  // A signed delivery reaches the handler with the provider's exact bytes and
+  // the call Session admitted. Session sees the bytes and the signature
+  // headers only, on its webhook listener.
+  const accepted = await deliver('/api/webhooks/functions/receive')
+  assert.equal(accepted.status, 202, accepted.body.toString())
+  assert.equal(accepted.body.toString(), 'handled')
+  assert.equal(accepted.headers['x-handler'], 'yes')
+  assert.equal(accepted.headers['registry-call-id'], admitted[0].callId)
+  assert.equal(webhookChecks().length, 1)
+  const checked = webhookChecks()[0]
+  assert.equal(checked.method, 'POST')
+  assert.equal(checked.url, '/webhook/api/webhooks/functions/receive')
+  assert.equal(Buffer.compare(checked.body, bytes), 0)
+  assert.deepEqual(Object.keys(checked.headers).filter(name => !['host', 'connection', 'content-length'].includes(name)).sort(),
+    ['webhook-id', 'webhook-signature', 'webhook-timestamp'])
+  assert.equal(handled.length, 1)
+  const call = handled[0]
+  assert.equal(call.url, gateway.origin + '/api/webhooks/functions/receive')
+  assert.equal(Buffer.compare(call.body, bytes), 0, 'The handler did not receive the provider bytes.')
+  assert.deepEqual(Object.fromEntries(['registry-call-pass', 'registry-call-id', 'registry-call-caller', 'registry-call-key',
+    'registry-call-webhook-event', 'registry-call-webhook-received-at', 'traceparent'].map(name => [name, call.headers[name]])), {
+    'registry-call-pass': admitted[0].pass,
+    'registry-call-id': admitted[0].callId,
+    'registry-call-caller': webhookCaller,
+    'registry-call-key': 'webhook:' + admitted[0].callId,
+    'registry-call-webhook-event': admitted[0].callId,
+    'registry-call-webhook-received-at': receivedAt,
+    traceparent: '00-' + admitted[0].callId + '-' + '4'.repeat(16) + '-01',
+  })
+  // A webhook-only function keeps its own timeout above the page cap.
+  const forwardedTimeout = Number(call.headers['registry-call-timeout'])
+  assert.ok(forwardedTimeout > 60_000 && forwardedTimeout <= 90_000, String(forwardedTimeout))
+  for (const name of ['authorization', 'cookie', 'x-registry-preview-function', 'x-registry-preview-origin',
+    'x-registry-preview-caller', 'x-registry-preview-machine', 'x-registry-preview-generation']) {
+    assert.equal(call.headers[name], undefined, name)
+  }
+  assert.deepEqual(Object.fromEntries(Object.keys(provider).map(name => [name, call.headers[name]])), provider)
+  assert.equal(call.headers['x-provider-extra'], 'kept')
+  assert.equal(call.headers['content-type'], 'application/octet-stream')
+  // The gateway and the host each hold the generation that serves the call.
+  assert.deepEqual(held, [1, 1])
+  // Session holds the function's product authority: its pass stays good past the page cap.
+  const passed = await session.passCheck({
+    method: 'GET', target: '/products/permits/v1/records', headers: new Headers({ authorization: 'Bearer ' + admitted[0].pass }),
+  })
+  assert.equal(passed.kind, 'allow')
+  assert.ok(Number(passed.headers.get('registry-call-timeout')) > 60_000)
+
+  // A path token reaches Session only. Neither the handler nor a log sees it.
+  const token = randomBytes(32).toString('base64url')
+  const tokened = await deliver('/api/webhooks/functions/receive/' + token)
+  assert.equal(tokened.status, 202)
+  assert.equal(webhookChecks().at(-1).url, '/webhook/api/webhooks/functions/receive/' + token)
+  assert.equal(handled.at(-1).url, gateway.origin + '/api/webhooks/functions/receive')
+  assert.ok(!JSON.stringify(handled.at(-1).headers).includes(token), 'The handler received the path token.')
+
+  // A function whose other caller is Coordinator still takes its webhook.
+  const mixed = await deliver('/api/webhooks/functions/publish')
+  assert.equal(mixed.status, 202)
+  assert.equal(webhookChecks().at(-1).url, '/webhook/api/webhooks/functions/publish')
+  assert.equal(handled.at(-1).url, gateway.origin + '/api/webhooks/functions/publish')
+
+  // Refused before Session: no check, no dispatch.
+  const checksBefore = webhookChecks().length
+  const handledBefore = handled.length
+  const notFound = async path => {
+    const answer = await deliver(path)
+    assert.equal(answer.status, 404, path)
+    assert.equal(JSON.parse(answer.body).code, 'session.not-found', path)
+  }
+  for (const path of ['/api/webhooks/functions/draft', '/api/webhooks/functions/missing', '/api/webhooks/functions',
+    '/api/webhooks/functions/receive/', '/api/webhooks/functions/receive/' + token + '/extra']) {
+    await notFound(path)
+  }
+  const get = await deliver('/api/webhooks/functions/receive', { method: 'GET', body: undefined })
+  assert.equal(get.status, 405)
+  assert.equal(get.headers.allow, 'POST')
+  const repeated = await deliver('/api/webhooks/functions/receive', { headers: { 'webhook-id': ['msg_one', 'msg_two'] } })
+  assert.equal(repeated.status, 401)
+  assert.equal(JSON.parse(repeated.body).code, 'session.refused')
+  const tooLarge = await deliver('/api/webhooks/functions/receive', { body: Buffer.alloc(16 * 1024 + 1) })
+  assert.equal(tooLarge.status, 413)
+  assert.equal(JSON.parse(tooLarge.body).code, 'function.body-too-large')
+  // A declared limit above 1 MiB is still bounded by the buffered check.
+  const aboveCheck = await deliver('/api/webhooks/functions/publish', { body: Buffer.alloc(1024 * 1024 + 1) })
+  assert.equal(aboveCheck.status, 413)
+  assert.equal(webhookChecks().length, checksBefore)
+  assert.equal(handled.length, handledBefore)
+
+  // Session's refusal stops dispatch, and its unavailable answer keeps its retry-after.
+  const refused = await deliver('/api/webhooks/functions/receive', { headers: { 'webhook-signature': 'v1,refused' } })
+  assert.equal(refused.status, 401)
+  assert.equal(JSON.parse(refused.body).code, 'session.refused')
+  const unavailable = await deliver('/api/webhooks/functions/receive', { headers: { 'webhook-signature': 'v1,unavailable' } })
+  assert.equal(unavailable.status, 503)
+  assert.equal(unavailable.headers['retry-after'], '5')
+  assert.equal(handled.length, handledBefore)
+
+  // An admitted call that is not a webhook caller is released and answered as unavailable.
+  const person = await deliver('/api/webhooks/functions/receive', { headers: { 'webhook-signature': 'v1,person' } })
+  assert.equal(person.status, 503)
+  assert.equal(person.headers['retry-after'], '1')
+  assert.equal(JSON.parse(person.body).code, 'session.unavailable')
+  assert.deepEqual(releases, [['Bearer ' + admitted.at(-1).pass, '503']])
+  assert.equal(handled.length, handledBefore)
+
+  // A late function answers the provider as a service caller: 503 with retry-after.
+  const slow = await deliver('/api/webhooks/functions/receive', { headers: { 'webhook-signature': 'v1,slow' } })
+  assert.equal(slow.status, 503)
+  assert.equal(slow.headers['retry-after'], '1')
+  assert.equal(JSON.parse(slow.body).code, 'function.timeout')
+  assert.equal(handled.length, handledBefore + 1)
+
+  // An admission that spans a reload dispatches on the live generation.
+  const reloaded = await deliver('/api/webhooks/functions/receive', { headers: { 'webhook-signature': 'v1,reload' } })
+  assert.equal(reloaded.status, 202)
+  assert.deepEqual(held.slice(-2), [2, 2])
+
+  // The ordinary check never carried a webhook delivery.
+  assert.ok(sessionCalls.every(entry => entry.url.startsWith('/webhook/') || entry.url.startsWith('/pass/')))
+  assert.ok(!logs.some(line => line.includes(token)), 'A log line named the path token.')
+})
+
+test('a webhook delivery Session cannot admit or that runs out of time before dispatch gets 503 with retry-after', async t => {
+  const caller = Buffer.from(JSON.stringify({ kind: 'service', via: 'webhook', role: null, clientId: 'webhook' })).toString('base64url')
+  const pass = 'rsp1_webhook2_' + 'L'.repeat(43)
+  const callId = 'c'.repeat(32)
+  // A loopback Session that refuses, answers its own retry-after, or admits
+  // without the header list the gateway needs.
+  const sessionPeer = await listen(t, (request, response) => {
+    const signature = request.headers['webhook-signature']
+    if (signature === 'v1,refused') {
+      response.writeHead(401, { 'content-type': 'application/problem+json', 'registry-session-answer': '1' })
+        .end(JSON.stringify({ type: sessionProblemType + 'refused', title: 'Unauthorized', status: 401, code: 'session.refused' }))
+      return
+    }
+    if (signature === 'v1,limited') {
+      response.writeHead(503, { 'content-type': 'application/problem+json', 'registry-session-answer': '1', 'retry-after': '7' })
+        .end(JSON.stringify({ type: sessionProblemType + 'unavailable', title: 'Unavailable', status: 503, code: 'session.unavailable' }))
+      return
+    }
+    response.writeHead(200, { 'registry-call-pass': pass, 'registry-call-id': callId }).end()
+  })
+  const closed = createServer()
+  await new Promise(resolve => closed.listen(0, '127.0.0.1', resolve))
+  const closedOrigin = 'http://127.0.0.1:' + closed.address().port
+  await new Promise(resolve => closed.close(resolve))
+  const closedSession = createSessionGateway({ publicOrigin: closedOrigin, checkOrigin: closedOrigin, webhookCheckOrigin: closedOrigin })
+  const peerSession = createSessionGateway({
+    publicOrigin: sessionPeer.origin, checkOrigin: sessionPeer.origin, webhookCheckOrigin: sessionPeer.origin,
+  })
+  const releases = []
+  const session = {
+    async webhookCheck(input, options) {
+      const signature = input.headers.get('webhook-signature')
+      if (signature === 'v1,closed') return closedSession.webhookCheck(input, options)
+      if (signature !== 'v1,late') return peerSession.webhookCheck(input, options)
+      // Session admits the call only once the delivery's own time has run out.
+      while (performance.now() < options.deadline) {
+        await new Promise(resolve => setTimeout(resolve, Math.ceil(options.deadline - performance.now())))
+      }
+      return {
+        kind: 'allow',
+        headers: new Headers({
+          'registry-call-pass': pass, 'registry-call-id': callId, 'registry-call-timeout': '90000',
+          'registry-call-caller': caller, traceparent: '00-' + callId + '-' + '4'.repeat(16) + '-01',
+        }),
+      }
+    },
+    async release(released, status) {
+      releases.push([released, status])
+      return true
+    },
+  }
+  const application = await listen(t, (request, response) => response.writeHead(500).end())
+  const root = await mkdtemp(join(tmpdir(), 'registry-session-webhook-failure-'))
+  t.after(() => rm(root, { recursive: true }))
+  await writeFile(join(root, 'index.html'), '<p>Page</p>')
+  const gateway = await startPreviewGateway({
+    origin: null, port: 0, productId: 'permits', breg: 'http://127.0.0.1:9', publicDirectory: root,
+    application: application.origin, functionKey: 'synthetic-function-host-key-0123456789abcdefghij', session,
+    preview: { page: '/', functions: [], webhookFunctions: ['receive'], actors: { applicant: { breg: {} } } },
+    passes: { mint: () => assert.fail('A webhook call must not mint a local pass'), end: () => {} },
+    functionTimeouts: { receive: 50 }, log: () => {},
+  })
+  t.after(() => gateway.close())
+  const deliver = signature => new Promise((resolve, reject) => {
+    const body = Buffer.from('{}')
+    const outgoing = httpRequest(gateway.origin + '/api/webhooks/functions/receive', {
+      method: 'POST',
+      headers: {
+        'webhook-id': 'msg_synthetic', 'webhook-timestamp': '1765879200', 'webhook-signature': signature,
+        'content-length': String(body.length),
+      },
+    }, incoming => {
+      const chunks = []
+      incoming.on('data', chunk => chunks.push(chunk))
+      incoming.once('error', reject)
+      incoming.once('end', () => resolve({ status: incoming.statusCode, headers: incoming.headers, body: Buffer.concat(chunks) }))
+    })
+    outgoing.once('error', reject)
+    outgoing.end(body)
+  })
+  const retryable = (answer, code) => {
+    assert.equal(answer.status, 503, answer.body.toString())
+    assert.equal(answer.headers['retry-after'], '1')
+    assert.equal(JSON.parse(answer.body).code, code)
+  }
+
+  // Session out of reach answers the provider as a service caller.
+  retryable(await deliver('v1,closed'), 'session.unavailable')
+  assert.deepEqual(releases, [])
+  // An admission the gateway cannot read releases its pass once.
+  retryable(await deliver('v1,broken'), 'session.unavailable')
+  assert.deepEqual(releases, [[pass, 503]])
+  // Admitted after the delivery's time ran out: not dispatched, released once.
+  retryable(await deliver('v1,late'), 'function.timeout')
+  assert.deepEqual(releases, [[pass, 503], [pass, 504]])
+  // Session's own retry-after and its refusal stay as Session sent them.
+  const limited = await deliver('v1,limited')
+  assert.equal(limited.status, 503)
+  assert.equal(limited.headers['retry-after'], '7')
+  const refused = await deliver('v1,refused')
+  assert.equal(refused.status, 401)
+  assert.equal(refused.headers['retry-after'], undefined)
+  assert.equal(JSON.parse(refused.body).code, 'session.refused')
+  assert.equal(releases.length, 2)
+  assert.equal(application.calls.length, 0, 'A webhook handler started.')
 })

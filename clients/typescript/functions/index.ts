@@ -1,3 +1,10 @@
+import type { HostStore, StoreCollection } from './store.ts'
+
+export { StoreError } from './store.ts'
+export type {
+  HostStore, HostStoreEntry, StoreCollection, StoreEntry, StoreErrorCode, StoreListEntry, StoreListOptions, StorePutOptions,
+} from './store.ts'
+
 /** An application problem an author can return by throwing from a function. */
 export class FunctionProblem extends Error {
   readonly status: number
@@ -29,18 +36,53 @@ export interface TcpConnection {
   readonly port: number
 }
 
+export interface PostgresConnection {
+  readonly host: string
+  readonly port: number
+  readonly database: string
+  readonly user: string
+  readonly password: string
+  readonly ssl: {
+    readonly rejectUnauthorized: true
+    readonly ca?: string
+    readonly servername?: string
+    readonly checkServerIdentity: (host: string, certificate: unknown) => Error | undefined
+  }
+}
+
 export type HostConnection =
-  | { readonly kind: 'postgres'; readonly url: string }
+  | {
+    readonly kind: 'postgres'
+    readonly host: string
+    readonly port: number
+    readonly database: string
+    readonly user: string
+    readonly password: string
+    readonly tls: {
+      readonly serverName: string
+      readonly ca?: string
+    }
+  }
   | ({ readonly kind: 'tcp' } & TcpConnection)
 
 export interface HostCall {
   readonly productsUrl: string
   readonly secrets: Readonly<Record<string, string>>
   readonly connections: Readonly<Record<string, HostConnection>>
+  /** The service's store. Absent when the host provides none. */
+  readonly store?: HostStore
   readonly bundleDigest: string
   readonly declarationDigest: string
   readonly serviceId: string
-  readonly limits: { readonly timeoutSeconds: number; readonly bodyBytes: number }
+  readonly limits: {
+    readonly timeoutSeconds: number
+    readonly bodyBytes: number
+    readonly stream?: {
+      readonly idleSeconds: number
+      readonly maximumSeconds: number
+      readonly productCalls: boolean
+    }
+  }
   /** The status the host actually sends after collecting a public response. */
   readonly publicResponseStatus?: Promise<number>
   log(line: Record<string, unknown>): void
@@ -79,7 +121,8 @@ export interface GenericFunctionContext {
   readonly asCaller: TestClients
   readonly asService: TestClients
   readonly secrets: Readonly<Record<string, string>>
-  readonly connections: Readonly<Record<string, string | TcpConnection>>
+  readonly connections: Readonly<Record<string, PostgresConnection | TcpConnection>>
+  readonly store: Readonly<Record<string, StoreCollection>>
   readonly signal: AbortSignal
   readonly deadline: Date
   timeLeft(): number
@@ -90,7 +133,10 @@ export interface GenericFunctionContext {
   readonly basePath: string
   readonly version: string
   readonly run?: { id: string; step: string; attempt: number }
+  readonly webhook?: { eventId: string; receivedAt: Date; delivery: 'inline' }
 }
 
 /** @internal The common derivation used by generated bindings and their test contexts. */
 export { deriveFunctionKey, functionCallerKey } from './key.ts'
+/** @internal The common collection binding used by generated bindings and their test contexts. */
+export { storeCollection } from './store.ts'

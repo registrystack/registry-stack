@@ -39,6 +39,32 @@ class FunctionProblemCatalogTest(unittest.TestCase):
         self.assertEqual(sorted(codes - active), [])
 
 
+class ProvisionReportCatalogTest(unittest.TestCase):
+    def test_function_and_product_reports_have_distinct_sources(self) -> None:
+        crate = "crates/registry-platform-provision"
+        entries = generate.read_json(generate.GENERATED_CATALOG)["entries"]
+        by_uri = {entry["uri"]: entry for entry in entries}
+        base = f"{generate.BASE_URL}/schemas/platform"
+        function = "cli-function-database-provision-report"
+        product = "cli-database-provision-report"
+        functions = by_uri[f"{base}/{function}/{function}.v1alpha1.schema.json"]
+        ordinary = by_uri[f"{base}/{product}/{product}.v1alpha1.schema.json"]
+
+        self.assertEqual(functions["source"]["path"], f"{crate}/src/cli/functions.rs")
+        self.assertEqual(
+            functions["artifact"]["path"], f"{crate}/schema/function-provision-report.schema.json"
+        )
+        self.assertIn("`rstack service provision`", functions["description"])
+        self.assertIn("exported functions", functions["description"])
+        self.assertNotIn("extensions", functions["description"])
+        self.assertEqual(ordinary["source"]["path"], f"{crate}/src/cli.rs")
+        self.assertEqual(
+            ordinary["artifact"]["path"], f"{crate}/schema/provision-report.schema.json"
+        )
+        self.assertIn("shared `provision` command", ordinary["description"])
+        self.assertIn("extensions", ordinary["description"])
+
+
 class DiscoverySchemaSourcesTest(unittest.TestCase):
     def test_live_schema_sources_exclude_the_frozen_archive(self) -> None:
         root = generate.REPO_ROOT

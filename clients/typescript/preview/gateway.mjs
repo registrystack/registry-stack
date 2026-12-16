@@ -1,8 +1,9 @@
 import { staticContentType, staticPathSegment as segment } from './static-files.mjs'
 import { createHash } from 'node:crypto'
+import { once } from 'node:events'
 import { constants } from 'node:fs'
 import { lstat, open, readdir } from 'node:fs/promises'
-import { createServer } from 'node:http'
+import http, { createServer } from 'node:http'
 import { isIP } from 'node:net'
 import { join } from 'node:path'
 import {
@@ -23,11 +24,20 @@ const maxProductBodySize = 32_768
 const maxStaticSize = 32 * 1024 * 1024
 const timeout = 15_000
 const functionTransportMarginMs = 5_000
+const answerMarginMs = 2_000
 // Scheduling rejects unknown query fields. Only these public operations
 // select an access profile in the query.
 const schedulingProfilePaths = new Set(['/v1/operational/appointments', '/v1/source-busy/apply', '/v1/source-busy/preview'])
 const pageFunctionPrefix = '/api/functions'
 const machineFunctionPrefix = '/api/machine/functions'
+const webhookFunctionPrefix = '/api/webhooks/functions'
+// Session's webhook check buffers the whole delivery, so no declared limit
+// takes a webhook body above this.
+const maxWebhookBodyBytes = 1024 * 1024
+// The provider headers Session's check needs exactly once each.
+const webhookCheckHeaders = ['webhook-id', 'webhook-timestamp', 'webhook-signature']
+// The context Session's webhook check sets on the call it admits.
+const webhookCallHeaders = ['registry-call-key', 'registry-call-webhook-event', 'registry-call-webhook-received-at']
 export const isApiPath = path => ['/api', '/registry', '/_rstack'].some(prefix => path === prefix || path.startsWith(prefix + '/'))
 const csrfMethods = new Set(['POST', 'PUT', 'PATCH', 'DELETE'])
 
@@ -188,7 +198,15 @@ export function previewPolicy(preview) {
     || new Set(coordinatorFunctions).size !== coordinatorFunctions.length) {
     throw new Error('Expected distinct Coordinator-only function IDs outside the page selection.')
   }
-  if (preview.functions.length + coordinatorFunctions.length > 64) {
+  // Every function with a webhook caller, whatever its other callers. It
+  // grants no page or machine caller, so a function counts once toward the limit.
+  const webhookFunctions = preview.webhookFunctions === undefined ? [] : preview.webhookFunctions
+  if (!Array.isArray(webhookFunctions)
+    || webhookFunctions.some(name => typeof name !== 'string' || !localId.test(name))
+    || new Set(webhookFunctions).size !== webhookFunctions.length) {
+    throw new Error('Expected distinct webhook function IDs.')
+  }
+  if (new Set([...preview.functions, ...coordinatorFunctions, ...webhookFunctions]).size > 64) {
     throw new Error('The preview exceeds the 64-function limit.')
   }
   if ((preview.actors === undefined) === (preview.breg === undefined)) {
@@ -215,6 +233,7 @@ export function previewPolicy(preview) {
     functions: new Set(preview.functions),
     publicFunctions: new Set(publicFunctions),
     coordinatorFunctions: new Set(coordinatorFunctions),
+    webhookFunctions: new Set(webhookFunctions),
     actors,
     functionActors: functionActors(preview),
     allowsBreg,
@@ -274,8 +293,14 @@ async function readRequestBody(request, limit, signal) {
   return Buffer.concat(chunks)
 }
 
-// An answer longer than the gateway reads, counted once decoded.
+// An answer longer than the gateway reads.
 class AnswerTooLarge extends Error {}
+
+function isConnectionRefused(error) {
+  return error?.code === 'ECONNREFUSED'
+    || error?.cause?.code === 'ECONNREFUSED'
+    || (Array.isArray(error?.errors) && error.errors.length > 0 && error.errors.every(item => item?.code === 'ECONNREFUSED'))
+}
 
 async function readResponseBody(response) {
   let length = 0
@@ -353,8 +378,6 @@ const sessionProblems = new Map([
 const functionProblemType = 'https://id.registrystack.org/problems/registry-platform/function/'
 const functionTimeout = ['timeout', 'Function timed out', 'The function did not answer in time.']
 const bodyTooLarge = ['body-too-large', 'Function body too large', 'The request body exceeds the function limit.']
-const answerTooLarge = ['answer-too-large', 'Function answer too large', "The function's answer exceeds 4 MiB."]
-const answerUndecodable = ['failed', 'Function failed', "The function's answer could not be decoded."]
 const functionNotStarted = ['not-started', 'Function not started', 'The function did not start this call. Try again.']
 const functionUpstreamFailed = ['upstream-failed', 'Function upstream failed', 'The function host could not complete the call.']
 function sendFunctionProblem(response, status, callId, [suffix, title, detail], outcomeUnknown = true, headers = {}) {
@@ -364,15 +387,6 @@ function sendFunctionProblem(response, status, callId, [suffix, title, detail], 
   response.end(JSON.stringify({
     type: functionProblemType + suffix, title, status, code: 'function.' + suffix, detail, traceId: callId, outcomeUnknown,
   }))
-}
-
-// Node's fetch decodes gzip, deflate, br and zstd as it reads. A body that
-// does not decode ends the read with the decoder's own error, which carries
-// an errno and a code and names no system call, unlike a network failure.
-function undecodable(error) {
-  const cause = error?.cause
-  return cause instanceof Error && typeof cause.errno === 'number' && typeof cause.code === 'string'
-    && cause.syscall === undefined
 }
 
 function sendSessionProblem(response, status, [kind, title] = sessionProblems.get(status), headers = {}, detail) {
@@ -411,14 +425,27 @@ function checkedPersonCaller(value) {
     return undefined
   }
 }
-function validSessionCall(headers, publicCall) {
+// The service caller Session's webhook check names for a verified delivery.
+function checkedWebhookCaller(value) {
+  if (!checkedCaller.test(value ?? '')) return false
+  try {
+    const caller = JSON.parse(Buffer.from(value, 'base64url').toString('utf8'))
+    return exactObject(caller, ['kind', 'via', 'role', 'clientId']) && caller.kind === 'service' && caller.via === 'webhook'
+  } catch {
+    return false
+  }
+}
+// A webhook call has no page caller, so it keeps the function cap of 900 seconds.
+function validSessionCall(headers, publicCall, webhookCall = false) {
   if (!(headers instanceof Headers)) return false
   const timeout = Number(headers.get(functionCallHeaders.timeout))
+  const maximum = webhookCall ? maxFunctionTimeoutSeconds : maxPageFunctionTimeoutSeconds
   return checkedPass.test(headers.get(functionCallHeaders.pass) ?? '')
     && /^[0-9a-f]{32}$/u.test(headers.get(functionCallHeaders.id) ?? '')
-    && Number.isSafeInteger(timeout) && timeout >= 1 && timeout <= maxPageFunctionTimeoutSeconds * 1000
-    && (publicCall ? headers.get(functionCallHeaders.caller) === publicCallerHeader
-      : checkedPersonCaller(headers.get(functionCallHeaders.caller)) !== undefined)
+    && Number.isSafeInteger(timeout) && timeout >= 1 && timeout <= maximum * 1000
+    && (webhookCall ? checkedWebhookCaller(headers.get(functionCallHeaders.caller))
+      : publicCall ? headers.get(functionCallHeaders.caller) === publicCallerHeader
+        : checkedPersonCaller(headers.get(functionCallHeaders.caller)) !== undefined)
     && answerTraceContext.test(headers.get('traceparent') ?? '')
 }
 const isReservedFunctionRequestHeader = name => isCallHeader(name) || name === functionOutcomeHeader
@@ -429,14 +456,20 @@ const unrelayedHeaders = new Set(['authorization', 'connection', 'content-length
   'proxy-authorization', 'proxy-connection', 'te', 'traceparent', 'trailer', 'transfer-encoding', 'upgrade',
   'x-registry-preview-function', 'x-registry-preview-origin', previewCallerHeader, previewGenerationHeader, previewMachineHeader,
   ...sourceHeaders, ...coordinatorHeaders, ...callContextHeaders])
-// A function's answer passes on its own headers and cookies, except the
-// connection's own headers, the encoding the relay already undid, the session
-// service's answer marker and the call headers, which only the gateway may
-// send, and any cookie of the session service's, so a function cannot sign a
-// browser in or out. The binding's outcome header travels with the answer.
-// Every answer gets nosniff.
-const unpassedAnswerHeaders = new Set(['connection', 'content-encoding', 'content-length', 'keep-alive', 'proxy-connection',
-  'registry-session-answer', 'registry-function-product-refused', 'set-cookie', 'te', 'trailer', 'transfer-encoding', 'upgrade'])
+// The statuses whose answer has no body.
+const emptyStatuses = new Set([204, 205, 304])
+// The seven hop-by-hop headers stripped from a function's answer before the gateway frames it.
+const answerHopByHop = ['connection', 'keep-alive', 'proxy-connection', 'te', 'trailer', 'transfer-encoding', 'upgrade']
+// A function's answer passes on its own headers and cookies, including
+// Content-Encoding and Content-Length, except the seven hop-by-hop headers,
+// the session service's answer marker and the call headers, which only the
+// gateway may send, and any cookie of the session service's, so a function
+// cannot sign a browser in or out. The binding's outcome header travels with
+// the answer. Every answer gets nosniff.
+const unpassedFunctionAnswerHeaders = new Set([...answerHopByHop,
+  'registry-session-answer', 'registry-function-product-refused', 'set-cookie'])
+// Session answers read through fetch have already been decoded by fetch.
+const unpassedAnswerHeaders = new Set([...unpassedFunctionAnswerHeaders, 'content-encoding', 'content-length'])
 const visitorHeaders = new Set(['authorization', 'cookie', 'forwarded', 'referer', 'user-agent', 'traceparent', 'tracestate', 'baggage',
   'x-request-id', 'x-forwarded-for', 'x-real-ip', 'b3', 'grpc-trace-bin'])
 const isVisitorHeader = name => visitorHeaders.has(name) || name.startsWith('x-b3-') || name.startsWith('x-envoy-')
@@ -499,11 +532,47 @@ export function hasBrowserSignals(headers) {
 
 function functionAnswerHeaders(headers, callId) {
   const result = { [functionCallHeaders.id]: callId }
-  for (const [name, value] of headers) if (!unpassedAnswerHeaders.has(name) && !isCallHeader(name)) result[name] = value
-  const cookies = headers.getSetCookie().filter(cookie => !privateBrowserCookie(cookie))
+  for (const [name, value] of Object.entries(headers)) {
+    if (value !== undefined && !unpassedFunctionAnswerHeaders.has(name) && !isCallHeader(name)) result[name] = value
+  }
+  const rawCookies = headers['set-cookie']
+  const cookies = (Array.isArray(rawCookies) ? rawCookies : typeof rawCookies === 'string' ? [rawCookies] : [])
+    .filter(cookie => !privateBrowserCookie(cookie))
   if (cookies.length) result['set-cookie'] = cookies
   result['x-content-type-options'] = 'nosniff'
   return result
+}
+
+function publicFunctionAnswerHeaders(headers) {
+  const result = { ...responseSecurity }
+  for (const [name, value] of Object.entries(headers)) {
+    if (value !== undefined && !unpassedFunctionAnswerHeaders.has(name) && !isVisitorHeader(name)
+      && !name.startsWith('registry-') && name !== 'cache-control' && name !== 'x-content-type-options') {
+      result[name] = value
+    }
+  }
+  return result
+}
+
+async function relayFunctionAnswer(upstream, response, headers, signal, checkDeadline, restartIdle) {
+  const status = upstream.statusCode
+  const empty = emptyStatuses.has(status) || response.req.method === 'HEAD'
+  if (empty) {
+    delete headers['content-length']
+    if (status === 205) headers['content-length'] = '0'
+  }
+  // Keep the gateway's problem response available until the first byte.
+  for await (const chunk of upstream) {
+    if (empty) break
+    checkDeadline()
+    // A slow caller waiting for drain counts against the same idle limit.
+    if (status < 400) restartIdle?.()
+    if (!response.headersSent) response.writeHead(status, headers)
+    if (!response.write(chunk)) await once(response, 'drain', { signal })
+  }
+  checkDeadline()
+  if (!response.headersSent) response.writeHead(status, headers)
+  response.end()
 }
 
 function publicAnswerHeaders(headers) {
@@ -594,7 +663,7 @@ export function createSessionPassForwarder({ session, productId, breg, products,
     }
     const remaining = Number(decision.headers.get(functionCallHeaders.timeout))
     const callId = decision.headers.get(functionCallHeaders.id)
-    if (!Number.isSafeInteger(remaining) || remaining < 1 || remaining > maxPageFunctionTimeoutSeconds * 1000
+    if (!Number.isSafeInteger(remaining) || remaining < 1 || remaining > maxFunctionTimeoutSeconds * 1000
       || !/^[0-9a-f]{32}$/u.test(callId ?? '')) {
       sendSessionProblem(response, 503, ['unavailable', 'Session service unavailable'])
       return
@@ -705,10 +774,13 @@ export async function startPreviewGateway({
 }) {
   const log = message => writeLog(singleLogLine(message))
   const initialTimeoutFor = functionTimeoutFor(functionTimeouts)
-  const generationTimeoutSeconds = machine ? maxFunctionTimeoutSeconds : maxPageFunctionTimeoutSeconds
-  const transportTimeout = generations ? generationTimeoutSeconds * 1000 + functionTransportMarginMs
-    : Object.values(functionTimeouts ?? {}).reduce(
-      (longest, budget) => Math.max(longest, budget + functionTransportMarginMs), timeout)
+  // A reload can add a long stream even to a gateway serving only pages.
+  let longestBudget = generations ? maxFunctionTimeoutSeconds * 1000 : 0
+  for (const budget of Object.values(functionTimeouts ?? {})) longestBudget = Math.max(longestBudget, budget)
+  for (const { stream } of Object.values(functionLimits)) {
+    if (stream) longestBudget = Math.max(longestBudget, stream.maximumSeconds * 1000)
+  }
+  const transportTimeout = Math.max(timeout, longestBudget + functionTransportMarginMs)
   const verifyMachineToken = machine === undefined ? undefined : machineTokenVerifier(machine)
   // The actor this gateway signs in as: its own in an actors preview, or the
   // plan's one actor.
@@ -771,7 +843,7 @@ export async function startPreviewGateway({
   if (session === undefined && policy.publicFunctions.size) {
     throw new Error('Public preview functions require Registry Session.')
   }
-  // A page caller waits at most 60 seconds. Longer calls are for machine callers, which reach the host directly.
+  // A page caller waits at most 60 seconds for the first byte. Machine callers can wait longer.
   if ([...policy.functions].some(name => initialTimeoutFor(name) > maxPageFunctionTimeoutSeconds * 1000)) {
     throw new Error("Expected each page function's timeout as whole milliseconds up to 60 seconds.")
   }
@@ -793,6 +865,23 @@ export async function startPreviewGateway({
   const issuerCookie = (publicOrigin !== undefined ? '__Secure-' : '') + 'rstack_dev_session_' + runId + '='
   // The gateway owns the passes it mints, and holds a bounded number at once.
   const passOwner = Symbol('gateway')
+
+  function sendFunctionHttp(target, { method, headers, body, signal }) {
+    const wireHeaders = Object.fromEntries(headers)
+    if (body !== undefined) wireHeaders['content-length'] = String(body.byteLength)
+    return new Promise((resolve, reject) => {
+      const outbound = http.request(target, { method, headers: wireHeaders, agent: false, signal }, resolve)
+      outbound.on('error', reject)
+      outbound.end(body)
+    })
+  }
+
+  function functionRelay(target, init, traceparent) {
+    // A gateway relay is host traffic even while another handler is active.
+    const tracker = globalThis[Symbol.for('@registrystack/client/functions/dispatch')]
+    if (tracker === undefined) return sendFunctionHttp(target, init)
+    return tracker.sendOwned(traceparent, () => sendFunctionHttp(target, init))
+  }
 
   function fetchRelay(target, init, traceparent) {
     // A gateway relay is host traffic even while another handler is active.
@@ -858,59 +947,95 @@ export async function startPreviewGateway({
   // clients bring the pass back on the internal listener for the products it
   // declares. The pass lives until its deadline or until the function host
   // releases it, so the gateway holds a bounded number and answers busy above
-  // that, as the session service does.
-  async function relayFunction(request, response, name, callId, below, query, generation, machineCall, run, sessionCall, pageDeadline) {
+  // that, as the session service does. A webhook call brings the delivery
+  // Session's check already verified, read in full.
+  async function relayFunction(request, response, name, callId, below, query, generation, machineCall, run, sessionCall, pageDeadline,
+    webhookBody) {
     const releaseGeneration = generation && generations.hold(generation)
     try {
-      await relayGeneration(request, response, name, callId, below, query, generation, machineCall, run, sessionCall, pageDeadline)
+      await relayGeneration(request, response, name, callId, below, query, generation, machineCall, run, sessionCall, pageDeadline,
+        webhookBody)
     } finally {
       releaseGeneration?.()
     }
   }
 
-  async function relayGeneration(request, response, name, callId, below, query, generation, machineCall, run, sessionCall, pageDeadline) {
+  async function relayGeneration(request, response, name, callId, below, query, generation, machineCall, run, sessionCall, pageDeadline,
+    webhookBody) {
     generations?.warn()
-    const publicCall = !machineCall && ((generation?.policy ?? policy).publicFunctions?.has(name) ?? false)
+    const webhookCall = webhookBody !== undefined
+    // A webhook delivery is answered as a service caller is.
+    const serviceCall = Boolean(machineCall) || webhookCall
+    const publicCall = !serviceCall && ((generation?.policy ?? policy).publicFunctions?.has(name) ?? false)
     const responseCallId = publicCall ? undefined : callId
     const limits = generation?.functionLimits ?? functionLimits
-    const bodyLimit = Object.hasOwn(limits, name) ? limits[name].bodyBytes : defaultFunctionBodyBytes
+    const { bodyBytes: bodyLimit = defaultFunctionBodyBytes, stream } = Object.hasOwn(limits, name) ? limits[name] : {}
     const checkedTimeout = sessionCall === undefined ? Infinity : Number(sessionCall.get(functionCallHeaders.timeout))
+    const checkedMaximum = webhookCall ? maxFunctionTimeoutSeconds : maxPageFunctionTimeoutSeconds
     if (sessionCall !== undefined
-      && (!Number.isSafeInteger(checkedTimeout) || checkedTimeout < 1 || checkedTimeout > maxPageFunctionTimeoutSeconds * 1000)) {
+      && (!Number.isSafeInteger(checkedTimeout) || checkedTimeout < 1 || checkedTimeout > checkedMaximum * 1000)) {
       await session.release(sessionCall.get(functionCallHeaders.pass), 503)
       sendSessionProblem(response, 503, ['unavailable', 'Session service unavailable'])
       return
     }
     // A page call's time runs from its arrival at the gateway, Session admission included.
-    const now = performance.now()
-    const timeout = Math.floor(Math.min(generation?.functionTimeouts[name] ?? initialTimeoutFor(name), run?.timeout ?? Infinity, checkedTimeout,
-      (pageDeadline ?? Infinity) - now))
-    const deadline = now + timeout
+    const admittedAt = performance.now()
+    const configuredTimeout = generation?.functionTimeouts[name] ?? initialTimeoutFor(name)
+    const timeout = Math.floor(Math.min(configuredTimeout, run?.timeout ?? Infinity, checkedTimeout,
+      (pageDeadline ?? Infinity) - admittedAt))
+    const deadline = admittedAt + timeout
+    // Upload and the host header keep the first-byte deadline. Only an explicit
+    // productCalls opt-in extends the pass, and never into the gateway margin.
+    const streamExtra = stream ? stream.maximumSeconds * 1000 - configuredTimeout : 0
+    const streamDeadline = deadline + streamExtra
+    const passDeadline = stream?.productCalls === true ? streamDeadline : deadline
+    // A stream holds its slots through the answer margin unless released.
+    const answerDeadline = deadline + answerMarginMs
+    const callBound = stream ? streamDeadline + answerMarginMs : deadline
     const verifiedCaller = sessionCall === undefined ? undefined : checkedPersonCaller(sessionCall.get(functionCallHeaders.caller))
-    const pageCallerKey = publicCall ? 'public' : machineCall ? undefined : sessionCall === undefined
+    const pageCallerKey = publicCall ? 'public' : serviceCall ? undefined : sessionCall === undefined
       ? callerKey : verifiedCaller && personCallerKey(verifiedCaller.person)
-    if (!machineCall && pageCallerKey === undefined) {
+    if (!serviceCall && pageCallerKey === undefined) {
       if (sessionCall !== undefined) await session.release(sessionCall.get(functionCallHeaders.pass), 503)
       sendSessionProblem(response, 503, ['unavailable', 'Session service unavailable'])
       return
     }
     if (timeout < 1) {
-      sendFunctionProblem(response, 504, responseCallId, functionTimeout, false)
+      // A webhook provider retries only an answer that says when.
+      sendFunctionProblem(response, webhookCall ? 503 : 504, responseCallId, functionTimeout, false,
+        webhookCall ? { 'retry-after': '1' } : {})
       if (sessionCall !== undefined) await session.release(sessionCall.get(functionCallHeaders.pass), 504)
       return
     }
-    const signal = AbortSignal.timeout(timeout)
+    // Admission can span a reload. Only the generation held for dispatch sets the pass duration.
+    if (sessionCall !== undefined && passDeadline > deadline) {
+      const maximum = publicCall ? maxPageFunctionTimeoutSeconds : maxFunctionTimeoutSeconds
+      const extra = Math.min(streamExtra, maximum * 1000 - configuredTimeout)
+      session.extendStreamPass(sessionCall.get(functionCallHeaders.pass), deadline, extra)
+    }
+    const relayController = new AbortController()
+    const { signal } = relayController
+    let activeDeadline = deadline
+    let timer
+    const expire = () => relayController.abort(new DOMException('The call deadline passed.', 'TimeoutError'))
+    const armDeadline = until => {
+      clearTimeout(timer)
+      activeDeadline = until
+      timer = setTimeout(expire, Math.ceil(until - performance.now()))
+    }
     const checkDeadline = () => {
-      if (performance.now() >= deadline) throw new DOMException('The call deadline passed.', 'TimeoutError')
+      if (performance.now() >= activeDeadline) expire()
+      signal.throwIfAborted()
     }
     const replyRetryable = (status, problem, outcomeUnknown = true) => {
-      sendFunctionProblem(response, machineCall ? 503 : status, responseCallId, problem, outcomeUnknown,
-        machineCall ? { 'retry-after': '1' } : {})
+      sendFunctionProblem(response, serviceCall ? 503 : status, responseCallId, problem, outcomeUnknown,
+        serviceCall ? { 'retry-after': '1' } : {})
     }
-    let body
+    let body = webhookBody
     let abortUpload
     try {
-      if (!['GET', 'HEAD'].includes(request.method)) {
+      if (!webhookCall && !['GET', 'HEAD'].includes(request.method)) {
+        armDeadline(deadline)
         const interrupted = new Promise((_, reject) => {
           abortUpload = () => reject(signal.reason)
           signal.addEventListener('abort', abortUpload, { once: true })
@@ -930,6 +1055,7 @@ export async function startPreviewGateway({
       sendFunctionProblem(response, 413, responseCallId, bodyTooLarge, false)
       return
     } finally {
+      clearTimeout(timer)
       if (abortUpload) signal.removeEventListener('abort', abortUpload)
     }
     const serviceMapping = generation?.functionServiceProducts ?? functionServiceProducts
@@ -937,12 +1063,13 @@ export async function startPreviewGateway({
     const service = Object.hasOwn(serviceMapping, name) ? serviceMapping[name] : undefined
     const localPass = sessionCall === undefined
     const pass = localPass ? passes.mint({
-      owner: machineCall?.client ?? passOwner, functionName: name, callId, deadline, declarationDigest: generation?.declarationDigest ?? declarationDigest,
+      owner: machineCall?.client ?? passOwner, functionName: name, callId, deadline: passDeadline, callBound,
+      declarationDigest: generation?.declarationDigest ?? declarationDigest,
       person: machineCall ? undefined : callerKey,
       products: machineCall || !Object.hasOwn(productMapping, name) ? [] : productMapping[name],
       serviceProducts: service?.products,
       forward: (request, response, id, path, query, authority) =>
-        forwardProductCall(name, callId, deadline, request, response, id, path, query, authority === 'service' ? service.role : undefined),
+        forwardProductCall(name, callId, passDeadline, request, response, id, path, query, authority === 'service' ? service.role : undefined),
     }) : sessionCall.get(functionCallHeaders.pass)
     if (pass === undefined) {
       if (machineCall) sendSessionProblem(response, 429, ['rate-limited', 'Too many requests'], { 'retry-after': '1' })
@@ -953,12 +1080,12 @@ export async function startPreviewGateway({
       if (localPass) passes.end(pass)
       else await session.release(pass, status)
     }
-    const headers = functionRequestHeaders(request, machineCall, publicCall)
+    const headers = functionRequestHeaders(request, serviceCall, publicCall)
     if (functionKey) headers.set('x-registry-preview-function', functionKey)
     if (generation) headers.set(previewGenerationHeader, String(generation.id))
     headers.set('x-registry-preview-origin', browserOrigin())
     if (machineCall) headers.set(previewMachineHeader, '1')
-    if (!machineCall) headers.set(previewCallerHeader, pageCallerKey)
+    if (!serviceCall) headers.set(previewCallerHeader, pageCallerKey)
     let traceparent
     if (sessionCall === undefined) {
       headers.set(functionCallHeaders.pass, pass)
@@ -971,6 +1098,10 @@ export async function startPreviewGateway({
         : caller)
     } else {
       for (const name of Object.values(functionCallHeaders)) headers.set(name, sessionCall.get(name))
+      for (const name of webhookCall ? webhookCallHeaders : []) {
+        const value = sessionCall.get(name)
+        if (value !== null) headers.set(name, value)
+      }
       headers.set(functionCallHeaders.timeout, String(Math.max(0, Math.floor(deadline - performance.now()))))
       traceparent = sessionCall.get('traceparent')
       headers.set('traceparent', traceparent)
@@ -981,8 +1112,9 @@ export async function startPreviewGateway({
       headers.set('registry-call-run-attempt', run.attempt)
     }
     let upstream
-    let answer
     let dispatched = false
+    const cancelRelay = () => relayController.abort()
+    response.once('close', cancelRelay)
     try {
       // Only the configured origin supplies the authority. The admitted route supplies the path and query.
       const target = new URL(applicationOrigin)
@@ -996,50 +1128,57 @@ export async function startPreviewGateway({
         const report = () => {
           response.off('finish', report)
           response.off('close', report)
-          reportPublicResponse(response.writableFinished ? response.statusCode : 500)
+          reportPublicResponse(response.headersSent ? response.statusCode : 500)
         }
         response.once('finish', report)
         response.once('close', report)
         if (response.destroyed) report()
       }
+      if (response.destroyed) return releaseNotStarted(502)
+      armDeadline(answerDeadline)
+      let restartIdle
+      if (stream) {
+        const idleMs = stream.idleSeconds * 1000 + answerMarginMs
+        restartIdle = () => armDeadline(Math.min(callBound, performance.now() + idleMs))
+      }
       dispatched = true
-      upstream = await fetchRelay(target, {
-        method: request.method, body, headers, redirect: 'manual',
-        signal,
+      upstream = await functionRelay(target, {
+        method: request.method, body, headers, signal,
       }, traceparent)
-      answer = await readResponseBody(upstream)
-      checkDeadline()
+      // An upstream cut must also interrupt a wait for a slow caller to drain.
+      upstream.once('error', cancelRelay)
+      if (upstream.headers[previewNotStartedHeader] === '1') await releaseNotStarted(upstream.statusCode)
+      const answerHeaders = publicCall
+        ? publicFunctionAnswerHeaders(upstream.headers)
+        : functionAnswerHeaders(upstream.headers, callId)
+      await relayFunctionAnswer(upstream, response, answerHeaders, signal, checkDeadline, restartIdle)
     } catch (error) {
-      const late = error?.name === 'TimeoutError' || performance.now() >= deadline
-      const refused = upstream === undefined && error?.cause?.code === 'ECONNREFUSED'
+      upstream?.destroy()
+      // A plain answer cut at the binding's deadline is still a timeout during the gateway margin.
+      const late = error?.name === 'TimeoutError' || error?.cause?.name === 'TimeoutError'
+        || signal.reason?.name === 'TimeoutError' || performance.now() >= (stream ? activeDeadline : deadline)
+      const refused = upstream === undefined && isConnectionRefused(error)
       const mayHaveStarted = dispatched && !refused
+      if (!mayHaveStarted) await releaseNotStarted(late ? 504 : refused ? 503 : 502)
+      if (response.destroyed) return
+      if (!publicCall) log('Function ' + name + ' call ' + callId + (late ? ' did not answer in time.' : ' could not complete.'))
+      if (response.headersSent) {
+        response.destroy()
+        return
+      }
       if (late) {
-        if (!publicCall) log('Function ' + name + ' call ' + callId + ' did not answer in time.')
         replyRetryable(504, functionTimeout, mayHaveStarted)
-        if (!mayHaveStarted) await releaseNotStarted(504)
         return
       }
-      if (!mayHaveStarted) await releaseNotStarted(refused ? 503 : 502)
-      // An answer the function gave in time that the page cannot be given is
-      // the function's failure: 500, with a function problem.
-      let unanswerable
-      if (error instanceof AnswerTooLarge) unanswerable = ['its answer exceeds 4 MiB.', answerTooLarge]
-      else if (undecodable(error)) unanswerable = ['its answer could not be decoded.', answerUndecodable]
-      if (unanswerable !== undefined) {
-        if (!publicCall) log('Function ' + name + ' call ' + callId + ': ' + unanswerable[0])
-        sendFunctionProblem(response, 500, responseCallId, unanswerable[1])
-        return
-      }
-      if (!publicCall) log('Function ' + name + ' call ' + callId + ' could not complete.')
       if (refused) {
         sendFunctionProblem(response, 503, responseCallId, functionNotStarted, false, { 'retry-after': '1' })
         return
       }
       replyRetryable(502, functionUpstreamFailed, mayHaveStarted)
-      return
+    } finally {
+      clearTimeout(timer)
+      response.off('close', cancelRelay)
     }
-    if (upstream.headers.get(previewNotStartedHeader) === '1') await releaseNotStarted(upstream.status)
-    response.writeHead(upstream.status, publicCall ? publicAnswerHeaders(upstream.headers) : functionAnswerHeaders(upstream.headers, callId)).end(answer)
   }
 
   // Forwards one product call a function made with its pass, from the
@@ -1094,6 +1233,79 @@ export async function startPreviewGateway({
       const timedOut = error?.name === 'TimeoutError'
       sendFunctionProblem(response, timedOut ? 504 : 502, callId, timedOut ? functionTimeout : functionUpstreamFailed)
     }
+  }
+
+  // A webhook delivery reaches its function only through Session's webhook
+  // check, which verifies the provider's exact bytes and admits the call with
+  // its own pass. It grants no page or machine caller. A path token reaches
+  // Session alone: the function and the logs never see it.
+  async function relayWebhook(request, response, rawPath, rawTarget, query, arrived) {
+    const [name, token, ...extra] = rawPath.slice(webhookFunctionPrefix.length + 1).split('/')
+    const generation = generations?.current()
+    if (!applicationOrigin || typeof session?.webhookCheck !== 'function'
+      || !(generation?.policy ?? policy).webhookFunctions.has(name)
+      || extra.length > 0 || (token !== undefined && !plainSegment(token))) {
+      sendSessionProblem(response, 404, ['not-found', 'Not found'])
+      return
+    }
+    if (request.method !== 'POST') {
+      sendError(response, 405, 'Method not allowed', { ...responseSecurity, allow: 'POST' })
+      return
+    }
+    // A repeated header would reach the check as one joined value, so it
+    // fails as a failed signature does.
+    if (webhookCheckHeaders.some(header => (request.headersDistinct[header]?.length ?? 0) > 1)) {
+      sendSessionProblem(response, 401, ['refused', 'Forbidden'])
+      return
+    }
+    const limits = generation?.functionLimits ?? functionLimits
+    const { bodyBytes = defaultFunctionBodyBytes } = Object.hasOwn(limits, name) ? limits[name] : {}
+    // The call's time runs from its arrival, Session's check included.
+    const deadline = arrived + (generation?.functionTimeouts[name] ?? initialTimeoutFor(name))
+    let body
+    try {
+      body = await readRequestBody(request, Math.min(bodyBytes, maxWebhookBodyBytes))
+    } catch (error) {
+      if (!(error instanceof RequestError)) throw error
+      sendFunctionProblem(response, 413, undefined, bodyTooLarge, false)
+      return
+    }
+    const decision = await session.webhookCheck({
+      method: 'POST', target: rawTarget, headers: new Headers(request.headers), body,
+    }, { deadline })
+    if (decision.kind === 'expired') {
+      sendFunctionProblem(response, 503, newCallId(), functionTimeout, false, { 'retry-after': '1' })
+      return
+    }
+    if (decision.kind === 'answer') {
+      if (decision.pass !== undefined) await session.release(decision.pass, decision.response.status)
+      let answer = decision.response
+      // The provider retries an unavailable Session only when told when.
+      if (answer.status === 503 && !answer.headers.has('retry-after')) {
+        const headers = new Headers(answer.headers)
+        headers.set('retry-after', '1')
+        answer = new Response(answer.body, { status: 503, headers })
+      }
+      await sendFetchResponse(response, answer)
+      return
+    }
+    const checked = decision.headers
+    if (!validSessionCall(checked, false, true)) {
+      await session.release(checked.get(functionCallHeaders.pass), 503)
+      sendSessionProblem(response, 503, ['unavailable', 'Session service unavailable'], { 'retry-after': '1' })
+      return
+    }
+    const callId = checked.get(functionCallHeaders.id)
+    response.setHeader(functionCallHeaders.id, callId)
+    // Session admission can span a code reload. Select again immediately
+    // before relayFunction synchronously leases the generation.
+    const dispatchGeneration = generations?.current()
+    if (!(dispatchGeneration?.policy ?? policy).webhookFunctions.has(name)) {
+      await session.release(checked.get(functionCallHeaders.pass), 404)
+      sendSessionProblem(response, 404, ['not-found', 'Not found'])
+      return
+    }
+    await relayFunction(request, response, name, callId, '', query, dispatchGeneration, undefined, undefined, checked, deadline, body)
   }
 
   function ownHost(request) {
@@ -1188,6 +1400,10 @@ export async function startPreviewGateway({
     if (session !== undefined && (rawPath === '/session' || rawPath.startsWith('/session/'))) {
       const body = ['GET', 'HEAD'].includes(method) ? undefined : await readRequestBody(request, maxProductBodySize)
       await sendFetchResponse(response, await session.public({ ...sessionRequest(), body }))
+      return
+    }
+    if (holdsPrefix(webhookFunctionPrefix, rawPath)) {
+      await relayWebhook(request, response, rawPath, rawTarget, search.length ? '?' + search.join('?') : '', arrived)
       return
     }
     // Casework reaches the current-source API on its run-private listener.

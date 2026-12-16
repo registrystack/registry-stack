@@ -12,6 +12,7 @@ import {
   allowedGatewayRegistryRoutes, functionHostRoutes, gatewayRegistrySocket, relayRoutes,
   socketRoutes,
 } from './function-host-routes.mjs'
+import { sessionStoreFindings } from './session-store-inputs.mjs'
 
 const recipe = fileURLToPath(new URL('../', import.meta.url))
 const service = fileURLToPath(new URL('../../../../products/coordinator/examples/reviewed-notice-service', import.meta.url))
@@ -55,6 +56,7 @@ test('reviewed-notice inputs keep secrets private and relays exact', { skip: !ya
   }
   assert.equal(read('casework/admin/secrets/review-completion-key'),
     read('coordinator/admin/secrets/review-completion-key'))
+  assert.deepEqual(sessionStoreFindings(root), [])
 
   // The issuer keeps only public keys; the intake backend holds its own private key.
   const intakeKey = JSON.parse(read('intake/key.json'))

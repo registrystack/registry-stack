@@ -181,6 +181,7 @@ function generateProject(): void {
     'preview-service-function': { type: 'string', multiple: true },
     'preview-function-secret': { type: 'string', multiple: true },
     'preview-function-connections': { type: 'string', multiple: true },
+    'preview-function-store': { type: 'string', multiple: true },
     output: { type: 'string' },
     help: { type: 'boolean' },
   } })
@@ -223,8 +224,9 @@ function generateProject(): void {
   const serviceFunctions = values['preview-service-function'] ?? []
   const functionSecrets = values['preview-function-secret'] ?? []
   const functionConnections = values['preview-function-connections'] ?? []
+  const functionStore = values['preview-function-store'] ?? []
   if (!values.preview && pageFunctions.length + machineOnlyFunctions.length + publicFunctions.length + serviceFunctions.length
-    + functionSecrets.length + functionConnections.length > 0) {
+    + functionSecrets.length + functionConnections.length + functionStore.length > 0) {
     throw new Error('Preview function options require --preview.')
   }
   const [previewMember, previewRegister] = [...requested][0]!
@@ -293,6 +295,20 @@ function generateProject(): void {
       || typeof connection.name !== 'string' || !['postgres', 'tcp'].includes(connection.kind)
       || Object.keys(connection).length !== 2)) throw invalid()
     entry.connections = connections
+  }
+  for (const value of functionStore) {
+    const [id, declared] = assignment(value)
+    const entry = previewFunctions[id]
+    const invalid = () => new Error('Expected store collection names for a declared preview function. Write id=["cursors"].')
+    if (!entry || entry.store !== undefined) throw invalid()
+    let store: unknown
+    try {
+      store = JSON.parse(declared)
+    } catch {
+      throw invalid()
+    }
+    if (!Array.isArray(store) || store.some(collection => typeof collection !== 'string')) throw invalid()
+    entry.store = store
   }
   const previewServer = join(dirname(output), 'server.ts')
   const previewRoutes = join(dirname(output), 'routes.ts')

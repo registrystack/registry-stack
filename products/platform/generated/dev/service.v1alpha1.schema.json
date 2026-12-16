@@ -34,6 +34,10 @@
         "public": {
           "$ref": "#/$defs/PublicCallersDeclaration",
           "description": "Anyone, without sign-in. Write `{}` for search-only BReg lists or Scheduling availability, or `{browse: owner-approved}` when the registry owner approves copying reached BReg lists in full. Use a dedicated service role."
+        },
+        "webhook": {
+          "$ref": "#/$defs/WebhookDeclaration",
+          "description": "A webhook sender. Session verifies each delivery before the function runs."
         }
       },
       "then": {
@@ -65,14 +69,31 @@
     },
     "ConnectionDeclaration": {
       "additionalProperties": false,
+      "if": {
+        "required": [
+          "migrations"
+        ]
+      },
       "properties": {
         "kind": {
           "$ref": "#/$defs/ConnectionKind"
+        },
+        "migrations": {
+          "description": "Directory of ordered SQL migration files for a `postgres` connection, relative to this service file. Files must match `^[0-9]{4}_[a-z0-9_-]+\\.sql$` with unique four-digit prefixes. Omit when the service manages no migrations for this connection.",
+          "minLength": 1,
+          "type": "string"
         }
       },
       "required": [
         "kind"
       ],
+      "then": {
+        "properties": {
+          "kind": {
+            "const": "postgres"
+          }
+        }
+      },
       "type": "object"
     },
     "ConnectionKind": {
@@ -147,6 +168,16 @@
           "minItems": 1,
           "type": "array",
           "uniqueItems": true
+        },
+        "store": {
+          "description": "Names from the service's store collections that the function receives.",
+          "items": {
+            "$ref": "#/$defs/LocalId",
+            "pattern": "^[a-z](?:[a-z0-9-]{0,28}[a-z0-9])?$"
+          },
+          "minItems": 1,
+          "type": "array",
+          "uniqueItems": true
         }
       },
       "type": "object"
@@ -166,9 +197,13 @@
           "$ref": "#/$defs/ConcurrencyDeclaration",
           "description": "How many calls may run at once. Omit for 8 per caller and 32 in all."
         },
+        "stream": {
+          "$ref": "#/$defs/StreamDeclaration",
+          "description": "Declare `stream: {}` for a streamed answer with default limits. Omit to apply `timeoutSeconds` to the whole answer. A Coordinator caller requires a whole answer."
+        },
         "timeoutSeconds": {
           "default": 10,
-          "description": "Seconds one call may run, from 1 to 900. A function with a page caller may run at most 60. Omit for 10.",
+          "description": "Seconds until the whole answer, or until its first byte when `stream` is declared. From 1 to 900, at most 60 for a page or public caller. Omit for 10.",
           "format": "uint32",
           "maximum": 900,
           "minimum": 1,
@@ -374,6 +409,53 @@
       ],
       "type": "object"
     },
+    "StoreDeclaration": {
+      "additionalProperties": false,
+      "description": "The service's store: the collections its functions may list.",
+      "properties": {
+        "collections": {
+          "description": "Collection names, each following the connection name rule.",
+          "items": {
+            "$ref": "#/$defs/LocalId",
+            "pattern": "^[a-z](?:[a-z0-9-]{0,28}[a-z0-9])?$"
+          },
+          "minItems": 1,
+          "type": "array",
+          "uniqueItems": true
+        }
+      },
+      "required": [
+        "collections"
+      ],
+      "type": "object"
+    },
+    "StreamDeclaration": {
+      "additionalProperties": false,
+      "properties": {
+        "idleSeconds": {
+          "default": 30,
+          "description": "Seconds allowed between chunks, from 1 to 900. Omit for 30.",
+          "format": "uint32",
+          "maximum": 900,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "maximumSeconds": {
+          "default": 60,
+          "description": "Seconds for the whole answer, from `timeoutSeconds` to 900, at most 60 for a public function. Omit for 60.",
+          "format": "uint32",
+          "maximum": 900,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "productCalls": {
+          "default": false,
+          "description": "Allow product calls until `maximumSeconds`. If false or omitted, the pass expires at `timeoutSeconds`.",
+          "type": "boolean"
+        }
+      },
+      "type": "object"
+    },
     "UiDev": {
       "additionalProperties": false,
       "properties": {
@@ -431,6 +513,41 @@
       "format": "uri",
       "maxLength": 2048,
       "pattern": "^[Hh][Tt][Tt][Pp][Ss]?://[^/?#@\\u005C\\u0000-\\u0020\\u007F-\\u00A0\\u1680\\u2000-\\u200A\\u2028\\u2029\\u202F\\u205F\\u3000]+([/?#][^\\u005C\\u0000-\\u0020\\u007F-\\u00A0\\u1680\\u2000-\\u200A\\u2028\\u2029\\u202F\\u205F\\u3000]*)?$",
+      "type": "string"
+    },
+    "WebhookDeclaration": {
+      "additionalProperties": false,
+      "properties": {
+        "delivery": {
+          "description": "Write `inline`: the function runs during the sender's request and its answer goes to the sender.",
+          "enum": [
+            "inline"
+          ],
+          "type": "string"
+        },
+        "scheme": {
+          "$ref": "#/$defs/WebhookScheme",
+          "description": "How Session verifies a delivery: `standard-webhooks` for a signed one, or `path-token` for a sender that signs nothing."
+        },
+        "secret": {
+          "description": "The deployment secret Session verifies deliveries with, named like the entries of `secrets`. Only Session receives it, never the function.",
+          "pattern": "^[a-z][a-z0-9-]{0,62}$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "scheme",
+        "secret",
+        "delivery"
+      ],
+      "type": "object"
+    },
+    "WebhookScheme": {
+      "description": "How Session verifies a webhook delivery.",
+      "enum": [
+        "standard-webhooks",
+        "path-token"
+      ],
       "type": "string"
     }
   },
@@ -491,6 +608,10 @@
     "session": {
       "description": "Path to the Session configuration, relative to this service file.",
       "type": "string"
+    },
+    "store": {
+      "$ref": "#/$defs/StoreDeclaration",
+      "description": "The service's one store and its named collections, shared by the functions that list them."
     },
     "ui": {
       "$ref": "#/$defs/UiReference",

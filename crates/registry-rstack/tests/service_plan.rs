@@ -65,6 +65,15 @@ impl Fixture {
         }
     }
 
+    fn check(&self, options: &[&str]) -> Output {
+        Command::new(env!("CARGO_BIN_EXE_rstack"))
+            .current_dir(&self.root)
+            .args(["service", "check", "service.yaml", "--format", "json"])
+            .args(options)
+            .output()
+            .unwrap()
+    }
+
     fn run(&self, service_file: &str, arguments: &[&str]) -> Output {
         Command::new(env!("CARGO_BIN_EXE_rstack"))
             .current_dir(&self.root)
@@ -86,17 +95,21 @@ fn assert_refusal(output: Output, code: &str, pointer: &str) -> Value {
     assert_plan_error(output, 1, code, pointer)
 }
 
-fn assert_plan_error(output: Output, exit: i32, code: &str, pointer: &str) -> Value {
-    assert_eq!(output.status.code(), Some(exit), "{output:?}");
-    assert!(output.stderr.is_empty(), "{output:?}");
-    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+fn first_error(report: &Value) -> &Value {
     // Warnings sort beside the errors by position, so take the first error.
-    let diagnostic = report["diagnostics"]
+    report["diagnostics"]
         .as_array()
         .unwrap()
         .iter()
         .find(|diagnostic| diagnostic["severity"] == "error")
-        .unwrap_or_else(|| panic!("no error in {report}"));
+        .unwrap_or_else(|| panic!("no error in {report}"))
+}
+
+fn assert_plan_error(output: Output, exit: i32, code: &str, pointer: &str) -> Value {
+    assert_eq!(output.status.code(), Some(exit), "{output:?}");
+    assert!(output.stderr.is_empty(), "{output:?}");
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let diagnostic = first_error(&report);
     assert_eq!(diagnostic["code"], code, "{report}");
     assert_eq!(diagnostic["path"], pointer, "{report}");
     assert!(diagnostic["source"]["file"].is_string(), "{report}");
@@ -459,17 +472,9 @@ fn public_breg_browse_approval_unused_and_dedicated_scope_are_checked_together()
 #[test]
 fn checks_a_service_offline_with_a_configuration_report() {
     let fixture = Fixture::new();
-    let check = |options: &[&str]| {
-        Command::new(env!("CARGO_BIN_EXE_rstack"))
-            .current_dir(&fixture.root)
-            .args(["service", "check", "service.yaml", "--format", "json"])
-            .args(options)
-            .output()
-            .unwrap()
-    };
     // A function any signed-in person may call is a warning. It never
     // refuses the service unless warnings are denied.
-    let output = check(&[]);
+    let output = fixture.check(&[]);
     assert!(output.status.success(), "{output:?}");
     assert!(output.stderr.is_empty(), "{output:?}");
     let report: Value = serde_json::from_slice(&output.stdout).unwrap();
@@ -483,7 +488,7 @@ fn checks_a_service_offline_with_a_configuration_report() {
     );
     assert_eq!(warnings[0]["path"], "/functions/renew", "{report}");
     assert!(warnings[0]["source"]["line"].is_number(), "{report}");
-    let denied = check(&["--deny-warnings"]);
+    let denied = fixture.check(&["--deny-warnings"]);
     assert_eq!(denied.status.code(), Some(1), "{denied:?}");
     let refusal: Value = serde_json::from_slice(&denied.stdout).unwrap();
     assert_eq!(refusal["ok"], false, "{refusal}");
@@ -509,7 +514,7 @@ fn checks_a_service_offline_with_a_configuration_report() {
         ),
     )
     .unwrap();
-    let output = check(&["--deny-warnings"]);
+    let output = fixture.check(&["--deny-warnings"]);
     assert!(output.status.success(), "{output:?}");
     assert!(output.stderr.is_empty(), "{output:?}");
     let report: Value = serde_json::from_slice(&output.stdout).unwrap();
@@ -523,7 +528,88 @@ fn checks_a_service_offline_with_a_configuration_report() {
         format!("{SERVICE}unrecognizedMember: true\n"),
     )
     .unwrap();
-    assert_refusal(check(&[]), "config.unknown-key", "/unrecognizedMember");
+    assert_refusal(
+        fixture.check(&[]),
+        "config.unknown-key",
+        "/unrecognizedMember",
+    );
+}
+
+// Service check validates the same declaration before either host is selected.
+fn assert_stream_refusal(
+    fixture: &Fixture,
+    service: &str,
+    code: &str,
+    pointer: &str,
+    message: &str,
+    action: &str,
+) {
+    fs::write(fixture.root.join("service.yaml"), service).unwrap();
+    let report = assert_refusal(fixture.check(&[]), code, pointer);
+    let diagnostic = first_error(&report);
+    assert_eq!(diagnostic["message"], message, "{report}");
+    assert_eq!(diagnostic["suggestedAction"], action, "{report}");
+}
+
+#[test]
+fn build_refuses_stream_with_coordinator_caller() {
+    let fixture = Fixture::new();
+    fs::create_dir(fixture.root.join("coordinator")).unwrap();
+    fs::write(fixture.root.join("coordinator/workflow.yaml"), "").unwrap();
+    let service = SERVICE
+        .replace(
+            "products:\n",
+            "products:\n  coordinator: {projects: {renewal: {path: coordinator}}}\n",
+        )
+        .replace(
+            "asCaller: [medical-licences]",
+            "callers: {coordinator: {}}, limits: {stream: {}}",
+        );
+    assert_stream_refusal(
+        &fixture,
+        &service,
+        "rstack.service.function-stream-caller",
+        "/functions/renew/limits/stream",
+        "A streaming function cannot have a Coordinator caller.",
+        "Remove callers.coordinator, or remove limits.stream. A flow step reads one whole answer.",
+    );
+}
+
+#[test]
+fn build_refuses_stream_max_below_timeout() {
+    let service = SERVICE.replace(
+        "asCaller: [medical-licences]",
+        "callers: {machine: {}}, limits: {timeoutSeconds: 20, stream: {maximumSeconds: 19}}",
+    );
+    assert_stream_refusal(
+        &Fixture::new(),
+        &service,
+        "rstack.service.function-limit-range",
+        "/functions/renew/limits/stream/maximumSeconds",
+        "stream.maximumSeconds must not be below timeoutSeconds.",
+        "Raise stream.maximumSeconds, or lower timeoutSeconds. They default to 60 and 10.",
+    );
+}
+
+#[test]
+fn build_refuses_public_stream_above_60_seconds() {
+    let service = SERVICE.replace(
+        "functions: {renew: {asCaller: [medical-licences]}}",
+        "roles: {reader: {actorKind: service, accessProfiles: {breg: [read]}}}
+functions:
+  renew:
+    callers: {public: {}}
+    asService: {role: reader, products: [medical-licences]}
+    limits: {stream: {maximumSeconds: 61}}",
+    );
+    assert_stream_refusal(
+        &Fixture::new(),
+        &service,
+        "rstack.service.function-limit-range",
+        "/functions/renew/limits/stream/maximumSeconds",
+        "stream.maximumSeconds must be between 1 and 60 for a public function.",
+        "Lower stream.maximumSeconds to 60 or less, or use a page or machine caller.",
+    );
 }
 
 #[test]

@@ -250,6 +250,10 @@ pub fn admin_config(url: &str, ca_pem: Option<&[u8]>) -> Result<AdminConfig, Adm
 }
 
 impl AdminConfig {
+    pub(crate) fn uses_verified_tls(&self) -> bool {
+        matches!(self.transport, AdminTransport::Tls(_))
+    }
+
     pub fn host(&self) -> &str {
         &self.host
     }

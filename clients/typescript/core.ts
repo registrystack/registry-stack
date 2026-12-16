@@ -625,6 +625,13 @@ function parseProblem(raw: Uint8Array, media: string): Record<string, unknown> |
 const sessionAnswerHeader = 'registry-session-answer'
 const sessionProblemBase = 'https://id.registrystack.org/problems/registry-platform/session/'
 
+const endedCallResponses = new WeakSet<ResponseHead>()
+
+/** @internal The generated binding has verified this exact response from the pass door. */
+export function markFunctionCallEnded(response: Response): void {
+  endedCallResponses.add(response)
+}
+
 // A product's ordinary reply never carries the gateway's answer marker.
 function markedProblem(raw: Uint8Array, media: string, headers: Headers, code: string, type: string,
     status: number): Record<string, unknown> | undefined {
@@ -947,6 +954,13 @@ export class Transport {
         throw failure(session.kind, session.reason, session.notForwarded)
       }
       const { status, headers: responseHeaders } = response
+      if (token && status === 403 && endedCallResponses.delete(response)) {
+        const refusal = sessionProblem(raw, media, responseHeaders, 'call-ended', status)
+        if (refusal && !containsCredential(refusal, token)) {
+          problem = { type: sessionProblemBase + 'call-ended', status, code: 'session.call-ended' }
+          throw failure('refused', 'status', true)
+        }
+      }
       if ((status === 404 || status === 410) && operation.emptyRefusals?.includes(status)
           && raw.length === 0 && !responseHeaders.has('content-type') && responseTraceId(responseHeaders)) {
         throw failure('refused', 'status')
