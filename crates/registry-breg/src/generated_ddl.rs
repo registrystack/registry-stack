@@ -3666,69 +3666,21 @@ mod membership_targets;
 
 #[cfg(test)]
 pub(crate) fn compile_membership_with_unreferenced_source() -> crate::CompiledRegistry {
-    let project = crate::contract::parse_project_json(
-        br#"{
-          "apiVersion":"id.registrystack.org/formats/breg/project/v1",
-          "kind":"BRegProject",
-          "project":{"id":"proposal-membership-reserve","version":"1","defaultLanguage":"en","canonicalBaseIri":"https://proposal.example.test"},
-          "datasets":{"directory":{}},
-          "recordTypes":{
-            "organization":{"primaryDataset":"directory","route":"organizations","mutationMode":"mutable",
-              "fields":[{"id":"name","type":"string","required":true,"maximumLength":64,"classification":"internal"}]
-            },
-            "membership":{"primaryDataset":"directory","route":"memberships","mutationMode":"mutable",
-              "membership":{"key":"organization","principal":"principal","active":"active","profiles":["clerk"]},
-              "fields":[
-                {"id":"organization","type":"reference","target":"organization","required":true,"classification":"internal"},
-                {"id":"principal","type":"string","required":true,"maximumLength":64,"classification":"restricted"},
-                {"id":"active","type":"boolean","required":true,"classification":"internal"}
-              ]
-            },
-            "reserve":{"primaryDataset":"directory","route":"reserves","mutationMode":"mutable",
-              "membership":{"key":"organization","principal":"principal","active":"active","profiles":["clerk"]},
-              "fields":[
-                {"id":"organization","type":"reference","target":"organization","required":true,"classification":"internal"},
-                {"id":"principal","type":"string","required":true,"maximumLength":64,"classification":"restricted"},
-                {"id":"active","type":"boolean","required":true,"classification":"internal"}
-              ]
-            },
-            "target":{"primaryDataset":"directory","route":"targets","mutationMode":"mutable",
-              "fields":[
-                {"id":"name","type":"string","required":true,"maximumLength":64,"classification":"internal"},
-                {"id":"organization","type":"reference","target":"organization","required":true,"classification":"internal"}
-              ]
-            }
-          },
-          "actions":{"create-target":{
-            "execution":{"mode":"proposal","proposal":{"review":{"type":"none"},"retention":{"mode":"operator-erase"}}},
-            "inputs":[
-              {"id":"organization","type":"reference","target":"organization","required":true,"classification":"internal"},
-              {"id":"value","type":"string","required":true,"maximumLength":64,"classification":"internal"}
-            ],
-            "plan":{"type":"fixed","effects":[{
-              "id":"record","target":{"recordType":"target"},"operation":"create",
-              "set":{"name":{"fromInput":"value"},"organization":{"fromInput":"organization"}}
-            }]}
-          }},
-          "accessProfiles":{"clerk":{
-            "default":true,"principalClaim":"registry_principal",
-            "requiredScopes":["proposal:manage"],"requiredPurposes":["registry-administration"],
-            "permissions":{
-              "actions":[{"action":"create-target","operations":["start"],"targets":[
-                {"recordType":"target","rowBoundaries":[{"field":"organization","membership":"membership"}]},
-                {"recordType":"organization","rowBoundaries":[{"field":"id","membership":"membership"}]}
-              ]}],
-              "proposals":[{"action":"create-target","party":"owner","operations":["get","add","answer","submit","cancel"],
-                "readableInputs":["organization","value"],"targets":[
-                  {"recordType":"target","rowBoundaries":[{"field":"organization","membership":"membership"}]},
-                  {"recordType":"organization","rowBoundaries":[{"field":"id","membership":"membership"}]}
-                ]
-              }]
-            }
-          }}
-        }"#,
-    )
-    .expect("membership project with unreferenced source parses");
+    let mut source = registry_platform_yaml::Reader::new("registry.yaml")
+        .scan(include_bytes!(
+            "../tests/fixtures/v0.58.0-membership-predecessor/package/source/registry.yaml"
+        ))
+        .expect("sealed v0.58.0 membership fixture scans")
+        .expect("sealed v0.58.0 membership fixture has a document")
+        .to_json_value();
+    source["recordTypes"]["membership"]["membership"]["profiles"] = serde_json::json!(["clerk"]);
+    let mut reserve = source["recordTypes"]["membership"].clone();
+    reserve["route"] = serde_json::json!("reserves");
+    source["recordTypes"]["reserve"] = reserve;
+    let bytes = serde_json::to_vec(&source)
+        .expect("membership project with unreferenced source serializes");
+    let project = crate::contract::parse_project_json(&bytes)
+        .expect("membership project with unreferenced source parses");
     crate::compiler::compile_project(&project, &[], crate::compiler::CompileProfile::Authoring)
         .expect("membership project with unreferenced source compiles")
 }
