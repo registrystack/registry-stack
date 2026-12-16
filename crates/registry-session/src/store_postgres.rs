@@ -288,7 +288,9 @@ fn sealing_keys(config: &StoreConfig, secrets: &SecretResolver) -> Result<Sealin
             .map_err(|error| describe_secret_failure(field, key.key_ref.as_str(), &error))?;
         let bytes = <[u8; 32]>::try_from(secret.expose_secret())
             .map_err(|_| format!("{field} must hold exactly 32 bytes"))?;
-        Ok::<_, String>(SealingKey::new(key.version, Zeroizing::new(bytes)))
+        let version =
+            u32::try_from(key.version.get()).expect("key versions are bounded by u32::MAX");
+        Ok::<_, String>(SealingKey::new(version, Zeroizing::new(bytes)))
     };
     let current = key("session.store.sealingKeys.current.keyRef", &keys.current)?;
     let previous = keys

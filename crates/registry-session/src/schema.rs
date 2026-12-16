@@ -1329,6 +1329,10 @@ mod tests {
     fn runtime_members_are_judged_alike_by_schema_and_reader() {
         let validator = validator();
         for (from, to, accepted) in [
+            ("version: 1", "version: 0", true),
+            ("version: 1", "version: 4294967295", true),
+            ("version: 1", "version: 4294967296", false),
+            ("version: 1", "version: -1", false),
             ("scopes: [registry:read]", "scopes: []", true),
             (
                 "scopes: [registry:read]",
