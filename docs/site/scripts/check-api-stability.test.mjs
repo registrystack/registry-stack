@@ -89,10 +89,11 @@ test('every experimental config format in config-formats.yaml is named in Experi
 });
 
 test('Coordinator operations in catalog.json match the Experimental surfaces list by product', () => {
-  const coordinatorBullet = bulletItems(visibleSection('Experimental surfaces')).find((item) =>
-    item.includes('Registry Coordinator operations'),
-  );
-  assert.ok(coordinatorBullet, 'Experimental surfaces must include a Registry Coordinator operations bullet');
+  // bulletItems folds nested bullets into their parent, joined by " - ".
+  const coordinatorBullet = bulletItems(visibleSection('Experimental surfaces'))
+    .flatMap((item) => item.split(' - '))
+    .find((item) => item.startsWith('Coordinator operations'));
+  assert.ok(coordinatorBullet, 'Experimental surfaces must include a Coordinator operations bullet');
 
   const expectedExperimental = [];
   const unknownProducts = [];
@@ -111,6 +112,13 @@ test('Coordinator operations in catalog.json match the Experimental surfaces lis
   );
 
   const listed = [...coordinatorBullet.matchAll(/`([a-z]+\.[a-z0-9-]+\/v\d+)`/g)].map((m) => m[1]);
+  // A group such as "all 10 `scheduling.*` operations" names every catalog operation
+  // with that prefix, and its count must match the catalog.
+  for (const [, count, prefix] of coordinatorBullet.matchAll(/all (\d+) `([a-z]+)\.\*` operations/g)) {
+    const group = Object.keys(coordinatorCatalog).filter((opId) => opId.startsWith(`${prefix}.`));
+    assert.equal(group.length, Number(count), `"all ${count} ${prefix}.*" must match the catalog`);
+    listed.push(...group);
+  }
   assert.equal(new Set(listed).size, listed.length, 'Coordinator experimental operations must not repeat');
   assert.deepEqual(listed.sort(), expectedExperimental.sort());
 });
@@ -130,7 +138,7 @@ test('preserves promised products, Document Store Beta status, and unpromised fo
     assert.ok(promised.includes(product), `Promised products must retain ${product}`);
   }
 
-  assert.match(experimentalBullets, /Registry Document Store, in Beta from v0\.57\.0/);
+  assert.match(experimentalBullets, /Registry Document Store \(Beta from `v0\.57\.0`\)/);
 
   const leakedUnpromised = configFormats
     .filter((entry) => entry.stability === 'unpromised' && entry.product !== 'documents')
