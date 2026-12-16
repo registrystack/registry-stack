@@ -40,6 +40,33 @@ if (pool) {
   test('postgres store: shared suite', { skip }, () => {})
 }
 
+// A provided database keeps the server's default collation, often not C. There only the key
+// column's own "C" collation orders keys by UTF-8 bytes, for each listing and for its cursor.
+// Point REGISTRY_STORE_TEST_DATABASE_URL at a provided database to prove it where it matters.
+test('keys list and page in UTF-8 byte order where the database collation would not', { skip }, async () => {
+  await initialiseStore(pool)
+  const keys = ['\u{1F600}', 'b', 'a b', 'a', 'B', 'é', 'Z']
+  const bytes = keys.toSorted((left, right) => Buffer.compare(Buffer.from(left), Buffer.from(right)))
+  const { rows: [{ order }] } = await pool.query('SELECT array_agg(k ORDER BY k) AS order FROM unnest($1::text[]) AS k', [keys])
+  assert.notDeepEqual(order, bytes, 'This database orders the keys by bytes already, so it proves nothing.')
+  const collection = storeCollection(postgresStore(pool), 'bytes-' + randomBytes(8).toString('hex'))
+  for (const key of keys) await collection.put(key, key)
+  assert.deepEqual((await collection.list()).entries.map(entry => entry.key), bytes)
+  const paged = []
+  let after
+  do {
+    const page = await collection.list(after === undefined ? { limit: 2 } : { limit: 2, after })
+    paged.push(...page.entries.map(entry => entry.key))
+    after = page.next
+  } while (after !== undefined)
+  assert.deepEqual(paged, bytes)
+  const { rows: [{ collation }] } = await pool.query([
+    'SELECT c.collname AS collation FROM pg_attribute a JOIN pg_collation c ON c.oid = a.attcollation',
+    "WHERE a.attrelid = 'public.registry_store'::regclass AND a.attname = 'key'",
+  ].join('\n'))
+  assert.equal(collation, 'C')
+})
+
 test('many concurrent ifAbsent puts over a missing and over an expired entry: exactly one writes', { skip }, async () => {
   await initialiseStore(pool)
   const collection = storeCollection(postgresStore(pool), 'race-' + randomBytes(8).toString('hex'))
