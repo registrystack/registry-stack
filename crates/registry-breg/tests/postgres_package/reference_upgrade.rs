@@ -975,7 +975,7 @@ fn reference_module_bytes(target: Option<&str>) -> Vec<u8> {
     .into_bytes()
 }
 
-fn reference_review_source(
+pub(super) fn reference_review_source(
     id: &str,
     change_class: CompiledRegistryChangeClass,
     changes: &[registry_breg::package::CompiledRegistryChange],
@@ -1108,6 +1108,30 @@ async fn apply_reviewed_package(
     current: &ExpectedRegistryIdentity,
     binding_path: &str,
 ) -> registry_breg::migration::Result<ExpectedRegistryIdentity> {
+    let (_backup_root, binding_file) = destructive_backup_binding(current);
+    let evidence = [DestructiveBackupEvidence::new(binding_path, &binding_file)];
+    let timeouts = ApplyTimeouts::new(Duration::from_secs(1), Duration::from_secs(5))
+        .expect("reviewed apply timeouts are bounded");
+    apply_verified_package(
+        ApplyVerifiedPackageRequest::new(
+            &database.migration_config,
+            package,
+            ActivationDeployment::new("local", INSTANCE, DATABASE),
+            ApplyPrecondition::Successor { current },
+            ApplyRoles::new(&database.migration_role, &database.runtime_role),
+            timeouts,
+            database.activation_audit(),
+        )
+        .with_destructive_backup_evidence(&evidence),
+    )
+    .await
+}
+
+/// A synthetic backup of the current package and its binding file. Keep the
+/// returned root alive until the apply that reads the binding finishes.
+pub(super) fn destructive_backup_binding(
+    current: &ExpectedRegistryIdentity,
+) -> (TempRoot, PathBuf) {
     let backup_root = TempRoot::create();
     fs::create_dir_all(backup_root.path()).expect("backup evidence directory creates");
     let backup_bytes = b"reference-upgrade-backup";
@@ -1133,22 +1157,7 @@ async fn apply_reviewed_package(
         }),
     )
     .expect("backup binding writes");
-    let evidence = [DestructiveBackupEvidence::new(binding_path, &binding_file)];
-    let timeouts = ApplyTimeouts::new(Duration::from_secs(1), Duration::from_secs(5))
-        .expect("reviewed apply timeouts are bounded");
-    apply_verified_package(
-        ApplyVerifiedPackageRequest::new(
-            &database.migration_config,
-            package,
-            ActivationDeployment::new("local", INSTANCE, DATABASE),
-            ApplyPrecondition::Successor { current },
-            ApplyRoles::new(&database.migration_role, &database.runtime_role),
-            timeouts,
-            database.activation_audit(),
-        )
-        .with_destructive_backup_evidence(&evidence),
-    )
-    .await
+    (backup_root, binding_file)
 }
 
 async fn table_force_row_security(database: &TestDatabase, table: &str) -> bool {

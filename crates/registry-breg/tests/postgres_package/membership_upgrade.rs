@@ -1,21 +1,42 @@
 // SPDX-License-Identifier: Apache-2.0
 
+use super::policy_upgrade_tests::fresh_fingerprint;
+use super::reference_upgrade_tests::{destructive_backup_binding, reference_review_source};
 use super::*;
 use registry_breg::generated_ddl::DdlStatement;
-use registry_breg::migration::ActivationPlan;
+use registry_breg::migration::{ActivationPlan, DestructiveBackupEvidence};
+use registry_breg::migration_plan::{ReviewedMigrationObject, ReviewedMigrationObjectKind};
 use registry_breg::package::{
-    load_predecessor_rehearsal_baseline, VerifiedPackage, VerifiedPredecessorPackage,
+    compiled_registry_change_set_from_baseline, load_predecessor_rehearsal_baseline,
+    VerifiedPackage, VerifiedPredecessorPackage,
 };
 use registry_breg::postgres::{
     initialize_compiled_registry_state_for_test, RegistryStateTestIdentity, MANAGED_SCHEMAS,
 };
 use registry_breg::CompiledRegistry;
 
+/// The membership lock this release installs.
+const CURRENT_LOCK: &str = "TABLE(record_id uuid, record_revision bigint)";
+
+/// What the successor of the v0.58.0 package changes.
+#[derive(Clone, Copy)]
+enum Successor {
+    /// Admits the clerk to the membership source.
+    AdmitClerk,
+    /// Retires the membership record type and the boundaries that used it.
+    RetireMembership,
+}
+
 async fn empty_membership() -> MembershipUpgrade {
+    empty_membership_to(Successor::AdmitClerk).await
+}
+
+async fn empty_membership_to(successor: Successor) -> MembershipUpgrade {
     prepare_upgrade(
         "v0.58.0-membership-predecessor",
         "sha256:88a57d0530d2c204e2c09be1a60e380ec638cbe9e624225e41d0d0e97006adb3",
         None,
+        successor,
     )
     .await
 }
@@ -23,7 +44,49 @@ async fn empty_membership() -> MembershipUpgrade {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn empty_v058_proposal_membership_upgrades_directly() {
     let upgrade = empty_membership().await;
-    upgrade_membership(&upgrade).await;
+    upgrade_membership(&upgrade, Some(CURRENT_LOCK)).await;
+    upgrade.database.cleanup().await;
+}
+
+/// Amendment 2: the retirement drops the lock helper v0.58.0 never installed
+/// with `IF EXISTS`, and the result is exactly the successor's catalog.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn v058_proposal_membership_retirement_drops_the_absent_lock() {
+    let upgrade = empty_membership_to(Successor::RetireMembership).await;
+    let membership = &upgrade.predecessor.migration_baseline().entities["membership"];
+    let table = membership.physical_table.clone();
+    let lock = upgrade
+        .target
+        .manifest()
+        .migration_plan
+        .statements
+        .iter()
+        .filter(|statement| statement.id.contains(".membership_lock_"))
+        .map(|statement| statement.sql.clone())
+        .collect::<Vec<_>>();
+    let [lock] = lock.as_slice() else {
+        panic!("expected one membership lock statement, got {lock:?}");
+    };
+    assert!(
+        lock.starts_with("DROP FUNCTION IF EXISTS registry_context.") && lock.ends_with("(uuid)"),
+        "{lock}"
+    );
+    assert_eq!(membership_lock_result(&upgrade.database).await, None);
+
+    upgrade_membership(&upgrade, None).await;
+    assert!(
+        !upgrade
+            .database
+            .admin
+            .query_one(
+                "SELECT to_regclass(format('registry_data.%I', $1::text)) IS NOT NULL",
+                &[&table],
+            )
+            .await
+            .unwrap()
+            .get::<_, bool>(0),
+        "the reviewed step dropped the membership table"
+    );
     upgrade.database.cleanup().await;
 }
 
@@ -75,7 +138,7 @@ async fn populated_v058_proposal_membership_upgrades_directly() {
         .unwrap();
 
     let before = populated_rows(&upgrade).await;
-    upgrade_membership(&upgrade).await;
+    upgrade_membership(&upgrade, Some(CURRENT_LOCK)).await;
     assert!(
         populated_rows(&upgrade).await == before,
         "activation changed the records or draft"
@@ -196,9 +259,10 @@ async fn v058_proposal_membership_with_apply_replaces_the_boolean_lock() {
         "v0.58.0-membership-apply-predecessor",
         "sha256:e98ec942236adbba0b6b88160f022fb6a2852298c597da777d798e268d4f01a7",
         Some("boolean"),
+        Successor::AdmitClerk,
     )
     .await;
-    upgrade_membership(&upgrade).await;
+    upgrade_membership(&upgrade, Some(CURRENT_LOCK)).await;
     upgrade.database.cleanup().await;
 }
 
@@ -209,12 +273,15 @@ struct MembershipUpgrade {
     target: VerifiedPackage,
     current: ExpectedRegistryIdentity,
     timeouts: ApplyTimeouts,
+    /// The reviewed migrations' backup binding paths, each needing evidence.
+    backup_binding_paths: Vec<String>,
 }
 
 async fn prepare_upgrade(
     fixture: &str,
     fingerprint: &str,
     lock_result: Option<&str>,
+    successor_kind: Successor,
 ) -> MembershipUpgrade {
     let archive = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests/fixtures")
@@ -226,7 +293,12 @@ async fn prepare_upgrade(
     assert_eq!(predecessor.schema_fingerprint(), fingerprint);
 
     let database = TestDatabase::create(1).await;
-    let (target_archive, target) = successor(&database, &archive, &predecessor).await;
+    // The admitting successor measures its fingerprint in this database, so
+    // it is built before the predecessor is installed.
+    let admitted = match successor_kind {
+        Successor::AdmitClerk => Some(successor(&database, &archive, &predecessor).await),
+        Successor::RetireMembership => None,
+    };
     install_predecessor(&database, &archive, &model, &predecessor).await;
     assert_eq!(
         membership_lock_result(&database).await.as_deref(),
@@ -247,6 +319,10 @@ async fn prepare_upgrade(
     assert_eq!(current.package_digest, predecessor.package_digest());
     assert_eq!(current.schema_fingerprint, predecessor.schema_fingerprint());
 
+    let ((target_archive, target), backup_binding_paths) = match admitted {
+        Some(admitted) => (admitted, Vec::new()),
+        None => retiring_successor(&archive, &predecessor, &current).await,
+    };
     MembershipUpgrade {
         database,
         predecessor,
@@ -254,6 +330,7 @@ async fn prepare_upgrade(
         target,
         current,
         timeouts,
+        backup_binding_paths,
     }
 }
 
@@ -281,6 +358,12 @@ impl MembershipUpgrade {
     async fn apply(&self) -> Result<ExpectedRegistryIdentity, MigrationError> {
         let database = &self.database;
         let history = self.predecessor.history_schema_descriptor();
+        let (_backup_root, binding_file) = destructive_backup_binding(&self.current);
+        let evidence = self
+            .backup_binding_paths
+            .iter()
+            .map(|path| DestructiveBackupEvidence::new(path, &binding_file))
+            .collect::<Vec<_>>();
         apply_verified_package(
             ApplyVerifiedPackageRequest::new(
                 &database.migration_config,
@@ -294,13 +377,14 @@ impl MembershipUpgrade {
                 database.activation_audit(),
             )
             .with_verified_predecessor(&self.predecessor)
-            .with_predecessor_history_descriptor(&history),
+            .with_predecessor_history_descriptor(&history)
+            .with_destructive_backup_evidence(&evidence),
         )
         .await
     }
 }
 
-async fn upgrade_membership(upgrade: &MembershipUpgrade) {
+async fn upgrade_membership(upgrade: &MembershipUpgrade, lock_result: Option<&str>) {
     let plan = upgrade
         .plan()
         .await
@@ -323,7 +407,7 @@ async fn upgrade_membership(upgrade: &MembershipUpgrade) {
     );
     assert_eq!(
         membership_lock_result(database).await.as_deref(),
-        Some("TABLE(record_id uuid, record_revision bigint)")
+        lock_result
     );
 
     let pool = database.runtime_config.build_pool().unwrap();
@@ -386,6 +470,116 @@ async fn successor(
     let verified = load_package(target.root.path(), &target.context())
         .expect("the current reader verifies the successor");
     (target, verified)
+}
+
+/// The reviewed successor that retires the membership record type and its
+/// row boundaries, with the backup binding path its destructive step needs.
+async fn retiring_successor(
+    archive: &Path,
+    predecessor: &VerifiedPredecessorPackage,
+    current: &ExpectedRegistryIdentity,
+) -> ((PackageFixture, VerifiedPackage), Vec<String>) {
+    let mut project = registry_platform_yaml::Reader::new("registry.yaml")
+        .scan(&fs::read(archive.join("source/registry.yaml")).unwrap())
+        .unwrap()
+        .unwrap()
+        .to_json_value();
+    project["recordTypes"]
+        .as_object_mut()
+        .unwrap()
+        .remove("membership");
+    let unrestricted = json!([
+        {"recordType": "target", "rowBoundaries": "unrestricted"},
+        {"recordType": "organization", "rowBoundaries": "unrestricted"}
+    ]);
+    let clerk = &mut project["accessProfiles"]["clerk"]["permissions"];
+    clerk["actions"][0]["targets"] = unrestricted.clone();
+    clerk["proposals"][0]["targets"] = unrestricted;
+    project["package"]["sourceRevision"] = json!(SOURCE_REVISION);
+    let bytes = serde_json::to_vec(&project).unwrap();
+    let registry = compile_project(
+        &parse_project_yaml(&bytes).unwrap(),
+        &[],
+        CompileProfile::Production,
+    )
+    .expect("the successor retires the membership source");
+    let fingerprint = fresh_fingerprint(&registry).await;
+
+    let baseline = predecessor.migration_baseline();
+    let changes = compiled_registry_change_set_from_baseline(
+        baseline,
+        &registry,
+        predecessor.package_digest(),
+    )
+    .changes;
+    let of_class = |class| {
+        changes
+            .iter()
+            .filter(|change| change.class == class)
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+    let access = metadata_only_review_source(
+        &of_class(CompiledRegistryChangeClass::AccessOrDisclosureChange),
+        predecessor.package_digest(),
+        predecessor.schema_fingerprint(),
+        &fingerprint,
+    );
+    let membership_table = baseline.entities["membership"].physical_table.clone();
+    let retire = reference_review_source(
+        "retire-membership",
+        CompiledRegistryChangeClass::DestructiveOrIrreversible,
+        &of_class(CompiledRegistryChangeClass::DestructiveOrIrreversible),
+        current,
+        &fingerprint,
+        vec![(
+            "drop-membership",
+            format!("DROP TABLE registry_data.{membership_table}"),
+            ReviewedMigrationObject {
+                schema: "registry_data".to_owned(),
+                table: membership_table.clone(),
+                entity_id: "membership".to_owned(),
+                kind: ReviewedMigrationObjectKind::RecordType,
+                member_id: None,
+                physical_name: membership_table,
+            },
+        )],
+        // The step drops the membership table, so both assertions read a
+        // table the successor keeps.
+        &baseline.entities["target"].physical_table,
+    );
+
+    let target = PackageFixture {
+        root: TempRoot::create(),
+    };
+    prepare_package(PackageBuildRequest {
+        from_package_digest: Some(predecessor.package_digest().to_owned()),
+        compiler_source_revision: SOURCE_REVISION.to_owned(),
+        schema_fingerprint: fingerprint,
+        project: PackageSourceFile {
+            path: "source/registry.yaml".to_owned(),
+            bytes,
+        },
+        modules: Vec::new(),
+        fixture_journeys: PackageSourceFile {
+            path: "tests/journeys.yaml".to_owned(),
+            bytes: fs::read(archive.join("tests/journeys.yaml")).unwrap(),
+        },
+        migration_plan: PackageMigrationPlanInput::ReviewedSuccessorFromBaseline {
+            prior_baseline: Box::new(baseline.clone()),
+            prior_schema_fingerprint: predecessor.schema_fingerprint().to_owned(),
+            migrations: vec![access, retire],
+        },
+    })
+    .expect("the reviewed retirement binds the archived baseline")
+    .publish_to_directory(target.root.path())
+    .unwrap();
+    let verified = load_package(target.root.path(), &target.context())
+        .expect("the current reader verifies the reviewed retirement");
+    (
+        (target, verified),
+        vec!["modules/core/migrations/retire-membership/backup.json".to_owned()],
+    )
 }
 
 fn archived_registry(
