@@ -529,6 +529,12 @@ the database with your other product databases, and keep the sealing key
 with every backup: rows sealed under a key Session no longer has do not
 open, and those people sign in again.
 
+A function with a webhook caller names a secret in its `service.yaml`. Only
+Session receives it: put it in `session.runtimeSecrets.secretName` under the
+key `webhook-NAME`, where `NAME` is the caller's `secret`. The application Pod
+never mounts it. Webhook deliveries arrive on the public origin under
+`/api/webhooks/functions/`, through the same ingress as pages.
+
 Each `session.upstreams` entry names a gateway cluster, its loopback port and
 a target of `breg`, `casework`, `coordinator`, `pages` or `functions`. The
 target component must be served by the same release. A Session module with
