@@ -298,7 +298,7 @@ fn preview_session_renews_after_access_expiry_and_revokes_on_sign_out() {
 }
 
 #[test]
-#[ignore = "requires REGISTRY_SESSION_BIN, SESSION_TEST_DATABASE_URL and installed TypeScript client dependencies"]
+#[ignore = "requires REGISTRY_SESSION_BIN, SESSION_TEST_DATABASE_URL and a built TypeScript client"]
 fn public_origin_signs_in_reads_writes_and_signs_out_via_the_preview_gateway() {
     let scratch = tempfile::tempdir().unwrap();
     let root = scratch.path().join("run");
@@ -315,11 +315,10 @@ fn public_origin_signs_in_reads_writes_and_signs_out_via_the_preview_gateway() {
         scratch.path().join("package.json"),
     )
     .unwrap();
-    std::os::unix::fs::symlink(
-        source.join("node_modules"),
-        scratch.path().join("node_modules"),
-    )
-    .unwrap();
+    // The preview runner imports the compiled memory store from ../dist.
+    for directory in ["node_modules", "dist"] {
+        std::os::unix::fs::symlink(source.join(directory), scratch.path().join(directory)).unwrap();
+    }
     for entry in fs::read_dir(source.join("preview")).unwrap() {
         let entry = entry.unwrap();
         if entry.path().extension().is_some_and(|ext| ext == "mjs") {
