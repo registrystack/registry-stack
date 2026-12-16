@@ -90,8 +90,9 @@ The launcher merges the facts and uses your deployment file to generate the issu
 - **Claims every token must carry** are listed per access profile under `requiredClaims` in the
   facts. BReg lists a principal claim other than `sub`, each row-boundary claim of the profile
   across every record type, action and proposal it is granted, and each claim a verified-claim
-  lookup reads. BReg refuses to write facts for a row boundary on a boolean or integer field,
-  naming the field and its type, because the issuer writes every claim as a string. Casework and Messaging list a principal claim other
+  lookup reads. BReg refuses to write facts when a row boundary or verified-claim lookup compares
+  a claim with a boolean, integer, coordinate or structured field, naming the field and its type,
+  because the issuer writes each claim value as a string or a list of strings. Casework and Messaging list a principal claim other
   than `sub`. Evidence lists `registry_actor_kind`, `evidence_audience`, its requester-tags claim,
   and a principal claim other than `sub`. A machine client or user granted the profile without a
   value for each listed claim is refused with `identity.deployment.required-claim-missing`, and a
@@ -172,6 +173,61 @@ The launcher merges the facts and uses your deployment file to generate the issu
     crates/registry-bregctl/src/identity_facts.rs, facts();
     crates/registry-caseworkctl/src/identity.rs, deployed();
     crates/registry-casework/src/config.rs, the removed authentication.oidc.humanIdentity and representedHuman. */}
+
+### Give a staff user several values
+
+Each product's facts declare a claim as `string` or `string-array`. BReg declares `string-array`
+for a claim that a row boundary compares with `operator: in`. A verified-claim lookup claim is
+always `string`. A user's claim value must match the declared type: one string for `string`, a
+list of strings for `string-array`. A claim no product declares is refused with
+`identity.deployment.unknown-claim`, and a value of the other type with
+`identity.deployment.claim-type`.
+
+For example, a case officer reviews cases in two districts. The BReg facts declare the claim.
+
+```yaml
+claims:
+  registry_actor_kind: string
+  registry_role: string
+  review_districts: string-array
+```
+
+In `service.yaml`, the role names the claim.
+
+```yaml
+roles:
+  case-officer:
+    actorKind: human
+    claims: [registry_role, review_districts]
+    accessProfiles:
+      breg: [case-read, case-write]
+```
+
+In the deployment file, the user holds both districts. The browser application lists the claim in
+`tokenAttributes` so the user's access token carries it.
+
+```yaml
+browserApps:
+  - id: staff-portal
+    product: breg
+    tokenAttributes: [registry_actor_kind, registry_role, review_districts]
+users:
+  - id: officer-one
+    claims:
+      ouHandle: north
+      registry_role: officer
+      review_districts: [north, south]
+    roles: [case-officer]
+```
+
+The other members of these entries are unchanged. `ouHandle` places the user in one unit and
+stays a single handle. Each user carries only their own list.
+
+{/* Evidence: crates/registry-platform-config/src/identity_facts.rs, ClaimType;
+    crates/registry-bregctl/src/identity_facts.rs, facts() and refuse_unissuable_claim();
+    crates/registry-breg/src/authority.rs, authority_inventory();
+    crates/registry-thunderid-tooling/src/identity_generate.rs, check_claim(), check_unit_claim() and project_token_attributes();
+    crates/registry-thunderid-tooling/fixtures/identity/deployment.yaml, service.yaml and facts-breg.yaml. */}
 
 ## Check a saved BReg identity-facts report
 

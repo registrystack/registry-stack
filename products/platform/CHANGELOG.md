@@ -100,6 +100,15 @@
   `callers.public` exists. See
   [the identity configuration guide](../../docs/site/src/content/docs/operate/advanced/generate-identity-configuration.mdx#how-the-inputs-fit-together).
 
+- A user in the identity deployment file can hold a list of strings under
+  `users[].claims` for a claim the product facts declare as `string-array`,
+  such as the districts a case officer reviews. List the claim in the
+  application's `tokenAttributes` to carry it in the user's access token.
+  A value of the other type is still refused with
+  `identity.deployment.claim-type`, and `ouHandle` stays a single unit handle.
+  See
+  [the identity configuration guide](../../docs/site/src/content/docs/operate/advanced/generate-identity-configuration.mdx#give-a-staff-user-several-values).
+
 ## 0.59.0
 
 - Set `emailVerified` on a native `rstack dev` preview person in `dev.yaml` to

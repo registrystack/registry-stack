@@ -601,8 +601,8 @@ fn require_requesters_on_reaching_issuers(
 /// `mapped_scalar_claim` in `registry-breg` `auth.rs` reads a claim compared
 /// with a boolean field as a JSON boolean and one compared with an int64 field
 /// as a JSON integer, and refuses every token whose value is not; the hosted
-/// generator issues every claim value as a string. Coordinates and structured
-/// values are refused whatever their shape.
+/// generator issues a claim value only as a string or a list of strings.
+/// Coordinates and structured values are refused whatever their shape.
 fn refuse_unissuable_claim(
     name: &str,
     expectation: &DirectClaimExpectation,
@@ -621,7 +621,7 @@ fn refuse_unissuable_claim(
         .map(|usage| format!(" `{}` of `{}`", usage.field_id, usage.entity_id))
         .unwrap_or_default();
     Err(unstatable(format!(
-        "the claim `{name}` is compared with the {field_type} field{field}, which BReg reads from a token as a non-string JSON value. Hosted generation issues every claim value as a string, so bind the claim to a string field"
+        "the claim `{name}` is compared with the {field_type} field{field}, which BReg reads from a token as a non-string JSON value. Hosted generation issues a claim value only as a string or a list of strings, so bind the claim to a string field"
     )))
 }
 
