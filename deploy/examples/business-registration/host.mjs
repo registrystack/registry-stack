@@ -1071,8 +1071,12 @@ function requestedFunction(request, modules) {
   return modules.has(name) ? name : null
 }
 
+// The ways Session names a service caller: a machine, Coordinator or a verified webhook delivery.
+// A service caller's timeout is retryable, as the binding answers it.
+const serviceVias = new Set(['machine', 'coordinator', 'webhook'])
+
 function timeoutAnswer(caller, callId, outcomeUnknown) {
-  const retryable = caller === 'machine' || caller === 'coordinator'
+  const retryable = serviceVias.has(caller)
   return problem(retryable ? 503 : 504, 'timeout', 'Function timed out',
     'The function did not answer in time.', callId, { outcomeUnknown, headers: retryable ? { 'retry-after': '1' } : {} })
 }
@@ -1280,8 +1284,9 @@ function lastOnConnection(response) {
 }
 
 // This listener receives caller metadata from the gateway. The binding still
-// validates the headers. Session identifies people and gives machines their
-// caller kind and role, so machines of one kind and role share a caller slot.
+// validates the headers. Session identifies people and names each service
+// caller's client, so the calls of one client share a caller slot. Every
+// webhook delivery names the one client `webhook`.
 function functionCaller(headers) {
   const fallback = { via: 'page', key: 'unknown' }
   const encoded = headers.get('registry-call-caller')
@@ -1293,7 +1298,7 @@ function functionCaller(headers) {
       && typeof person?.issuer === 'string' && typeof person.subject === 'string') {
       return { via: 'page', key: JSON.stringify(['page', person.issuer, person.subject]) }
     }
-    if (identity?.kind === 'service' && ['machine', 'coordinator'].includes(identity.via)) {
+    if (identity?.kind === 'service' && serviceVias.has(identity.via)) {
       const clientId = typeof identity.clientId === 'string' ? identity.clientId : null
       return { via: identity.via, key: JSON.stringify(['service', clientId]) }
     }

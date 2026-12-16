@@ -648,6 +648,82 @@ test('each machine or Coordinator client gets its own per-caller slot', async t 
   }
 })
 
+// The caller Session's webhook check names for every verified delivery.
+const webhookHeader = Buffer.from(JSON.stringify({
+  kind: 'service', via: 'webhook', role: null, clientId: 'webhook',
+})).toString('base64url')
+
+test('a webhook delivery is a service caller: its own slot, its kind in the outcome and 503 Retry-After: 1 on timeout', { timeout: 10_000 }, async t => {
+  const manifest = manifestFor(['register-business'])
+  manifest.functions[0].concurrency = { perCaller: 1, total: 3 }
+  const callId = 'b'.repeat(32)
+  const module = functionModule(`async request => {
+    const body = await request.text()
+    if (body === 'hold') {
+      globalThis.referenceEntered()
+      await globalThis.referenceHeld
+    }
+    if (body === 'late') {
+      // The answer stream ends at a real deadline.
+      const deadline = AbortSignal.timeout(10)
+      return new Response(new ReadableStream({
+        pull(controller) {
+          return new Promise(resolve => deadline.addEventListener('abort', () => {
+            controller.error(deadline.reason)
+            resolve()
+          }, { once: true }))
+        },
+      }))
+    }
+    return new Response('finished')
+  }`)
+  const { host, outcomes } = await start(t, await fixture(t, { manifest, module }))
+  const delivery = (body, platform = {}) => post(host.functionsOrigin, {
+    body, authorization: null, platform: { 'registry-call-caller': webhookHeader, 'registry-call-id': callId, ...platform },
+  })
+  const assertRetryableTimeout = async (response, outcomeUnknown) => {
+    assert.equal(response.status, 503)
+    assert.equal(response.headers.get('retry-after'), '1')
+    assert.equal(response.headers.get('registry-call-id'), callId)
+    assert.equal(response.headers.get('registry-function-outcome'), outcomeUnknown ? 'unknown' : null)
+    assert.deepEqual(await response.json(), {
+      type: 'https://id.registrystack.org/problems/registry-platform/function/timeout',
+      title: 'Function timed out', status: 503, code: 'function.timeout',
+      detail: 'The function did not answer in time.', traceId: callId, outcomeUnknown,
+    })
+  }
+
+  await assertRetryableTimeout(await delivery('{}', { 'registry-call-timeout': '0' }), false)
+  await assertRetryableTimeout(await delivery('late'), true)
+
+  const hold = Promise.withResolvers()
+  const entered = Promise.withResolvers()
+  globalThis.referenceHeld = hold.promise
+  globalThis.referenceEntered = entered.resolve
+  const pending = delivery('hold')
+  try {
+    await entered.promise
+    const second = await delivery('second')
+    assert.equal(second.status, 503)
+    assert.equal(second.headers.get('retry-after'), '1')
+    await second.body?.cancel()
+    // A call that names no caller does not share the webhook caller's slot.
+    assert.equal((await post(host.functionsOrigin, { body: 'second' })).status, 200)
+  } finally {
+    hold.resolve()
+    assert.equal((await pending).status, 200)
+    delete globalThis.referenceHeld
+    delete globalThis.referenceEntered
+  }
+  assert.deepEqual(outcomes, [
+    { function: 'register-business', caller: 'webhook', status: 503 },
+    { function: 'register-business', caller: 'webhook', status: 503 },
+    { function: 'register-business', caller: 'webhook', status: 503 },
+    { function: 'register-business', caller: 'page', status: 200 },
+    { function: 'register-business', caller: 'webhook', status: 200 },
+  ])
+})
+
 test('each binding receives its manifest limits and bodies up to its byte limit', async t => {
   const manifest = manifestFor(['register-business', 'check-business'])
   Object.assign(manifest.functions[0], { timeoutSeconds: 3, bodyBytes: 4 })
