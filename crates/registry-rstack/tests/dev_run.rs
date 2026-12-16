@@ -6407,6 +6407,20 @@ fn preview_check_is_offline_and_reports_invalid_actor_and_routes() {
     assert!(!state.exists());
     assert!(!project.join("web/dist").exists());
 
+    // The role reader runs before the compiler and must also accept the store.
+    let stored = original.replace(
+        restricted,
+        "{renew: {asCaller: [demo], callers: {page: {roles: [operator]}}, store: [leases]}}",
+    );
+    fs::write(
+        &service,
+        format!("{stored}store: {{collections: [leases]}}\n"),
+    )
+    .unwrap();
+    let checked = check(project, &state, true);
+    assert!(checked.status.success(), "{checked:?}");
+    assert!(!state.exists());
+
     fs::write(project.join("session.yaml"), "").unwrap();
     fs::write(&service, format!("{original}session: session.yaml\n")).unwrap();
     let refused = check(project, &state, true);
