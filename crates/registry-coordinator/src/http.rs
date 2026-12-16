@@ -1632,7 +1632,11 @@ mod problem_tests {
         assert_eq!(
             operation["responses"]["400"]["content"]["application/problem+json"]["schema"]["allOf"]
                 [1]["properties"]["code"]["enum"],
-            json!(["request.invalid", "request.retention-invalid"])
+            json!([
+                "call-context.invalid",
+                "request.invalid",
+                "request.retention-invalid"
+            ])
         );
 
         let request_schema = &document["components"]["schemas"]["Retention"];
