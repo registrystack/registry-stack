@@ -12,6 +12,13 @@ const attrPattern = /\s(?:href|src)=["']([^"']+)["']/g;
 const idPattern = /\sid=["']([^"']+)["']/g;
 const LEGACY_PREVIEW_PATH = '/preview/';
 
+// A matched substring keeps its whole page in memory. Anything the checker
+// stores past the page it came from must be a copy, so each page is released
+// once it has been read.
+function detached(text) {
+  return Buffer.from(text).toString();
+}
+
 function scopeFromArgs(args) {
   if (args.length === 0) return 'all';
   if (args.length === 2 && args[0] === '--scope' && ['all', 'current'].includes(args[1])) {
@@ -158,7 +165,7 @@ const files = (await htmlFiles(distDir)).filter(
 for (const file of files) {
   const html = await readFile(file, 'utf8');
   const ids = new Set();
-  for (const match of html.matchAll(idPattern)) ids.add(match[1]);
+  for (const match of html.matchAll(idPattern)) ids.add(detached(match[1]));
   idsByFile.set(file, ids);
 }
 
@@ -185,7 +192,7 @@ for (const file of files) {
       ![...declaredArchiveDestinations].some((path) => isWithinRoot(rawPath, path)) &&
       !isExternal(raw)
     ) {
-      errors.push(`${relative('.', file)} links outside its archive: ${raw}`);
+      errors.push(`${relative('.', file)} links outside its archive: ${detached(raw)}`);
       continue;
     }
 
@@ -195,7 +202,7 @@ for (const file of files) {
     if (scope === 'current' && archivedRoot) {
       checked += 1;
       if (!archivedRoots.has(archivedRoot)) {
-        errors.push(`${relative('.', file)} links to unknown archive ${raw}`);
+        errors.push(`${relative('.', file)} links to unknown archive ${detached(raw)}`);
       }
       continue;
     }
@@ -211,14 +218,14 @@ for (const file of files) {
     }
     const target = resolveTarget(path);
     if (!await exists(target)) {
-      errors.push(`${relative('.', file)} links to missing ${raw}`);
+      errors.push(`${relative('.', file)} links to missing ${detached(raw)}`);
       continue;
     }
 
     if (fragment && target.endsWith('.html')) {
       const ids = idsByFile.get(target) ?? new Set();
       if (!ids.has(fragment)) {
-        errors.push(`${relative('.', file)} links to missing fragment ${raw}`);
+        errors.push(`${relative('.', file)} links to missing fragment ${detached(raw)}`);
       }
     }
   }
