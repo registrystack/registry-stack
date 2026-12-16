@@ -1976,10 +1976,27 @@ async fn assert_party_reads_refused(
         if let Some(token) = &signed {
             request = request.header(TXN_TOKEN_HEADER, token.as_str());
         }
-        let answer = api.call(request.body(Body::empty()).unwrap()).await;
+        let logs = CapturedDiagnosticLogs::default();
+        let answer = api
+            .call(request.body(Body::empty()).unwrap())
+            .with_subscriber(logs.subscriber())
+            .await;
         answer.assert_problem(code);
         if let Some(reason) = reason {
-            assert_eq!(answer.refusal.and_then(|note| note.remedy), Some(reason));
+            // The reason is operator-only: the log names it, the caller gets only the code.
+            assert!(answer.refusal.is_none(), "public refusal note for {reason}");
+            let text = logs.text();
+            let mut lines = text.lines().filter(|line| line.contains("request refused"));
+            let line: serde_json::Value =
+                serde_json::from_str(lines.next().expect("a refusal line")).unwrap();
+            assert!(lines.next().is_none(), "more than one refusal line");
+            assert!(
+                line["fields"]["remedy"].as_str() == Some(reason),
+                "wrong logged reason for {reason}"
+            );
+            let body = std::str::from_utf8(&answer.body).unwrap();
+            assert!(!body.contains(reason), "reason {reason} in the body");
+            assert!(!body.contains("remedy"), "remedy in the body");
         }
     }
 }
