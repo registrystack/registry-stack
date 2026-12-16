@@ -72,6 +72,16 @@ signIns:
     clientId: business-registrar
     clientSecretRef: secret:file/registrar-client
     scopes: [registry:business:register]
+session:
+  store:
+    database:
+      runtimeUrlRef: secret:file/runtime-database-url
+      migrationUrlRef: secret:file/migration-database-url
+      caBundleRef: secret:file/database-ca
+    sealingKeys:
+      current:
+        version: 1
+        keyRef: secret:file/sealing-key
 audit:
   hashKeyRef: secret:file/audit-key
   path: /var/lib/session/audit.jsonl

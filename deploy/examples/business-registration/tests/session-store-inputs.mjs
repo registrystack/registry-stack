@@ -6,6 +6,7 @@ import { randomBytes } from 'node:crypto'
 import { lstatSync, readdirSync, readFileSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
+import { isDeepStrictEqual } from 'node:util'
 
 const roles = ['migration', 'runtime']
 const files = [
@@ -23,6 +24,28 @@ export async function writeSessionStoreInputs(root, write) {
   await write('session/secrets/database-ca', await readFile(join(root, 'trust/postgres-ca.pem')))
   // Session reads its sealing key as 32 raw bytes.
   await write('session/secrets/sealing-key', randomBytes(32))
+}
+
+// What a test can say about a runtime file's session.store block: it names the
+// staged files through the file provider Session mounts session/secrets at.
+export function sessionStoreBlockFindings(session) {
+  const findings = []
+  if (session.secretProviders?.file?.root !== '/run/session-secrets') {
+    findings.push('session.yaml does not read secret files from /run/session-secrets')
+  }
+  if (Object.hasOwn(session, 'store')) findings.push('session.yaml has a top-level store, which belongs under session')
+  const store = {
+    database: {
+      runtimeUrlRef: 'secret:file/runtime-database-url',
+      migrationUrlRef: 'secret:file/migration-database-url',
+      caBundleRef: 'secret:file/database-ca',
+    },
+    sealingKeys: { current: { version: 1, keyRef: 'secret:file/sealing-key' } },
+  }
+  if (!isDeepStrictEqual(session.session?.store, store)) {
+    findings.push('session.yaml does not name the staged inputs in session.store')
+  }
+  return findings
 }
 
 // What a test can say about the staged inputs. A finding names a file, never a value.
