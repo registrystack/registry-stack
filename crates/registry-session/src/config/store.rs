@@ -419,7 +419,7 @@ mod tests {
     #[test]
     fn an_inline_url_or_key_is_refused_without_repeating_it() {
         let url = "postgres://session:synthetic-password@db.invalid:5432/session";
-        let key = "c3ludGhldGljLWtleS1vZi10aGlydHktdHdvLWJ5dGVzIQ";
+        let key = "test".repeat(8);
         let inline_url =
             format!("      runtimeUrlRef: \"{url}\"\n      migrationUrlRef: {MIGRATION_URL}\n");
         let inline_migration =
@@ -486,7 +486,7 @@ mod tests {
             assert_eq!(diagnostic.code, "config.invalid-value");
             assert_eq!(diagnostic.path, pointer);
             let shown = format!("{report}\n{report:?}");
-            assert!(!shown.contains(key), "{pointer} repeats {key}");
+            assert!(!shown.contains(&key), "{pointer} repeats {key}");
         }
     }
 
