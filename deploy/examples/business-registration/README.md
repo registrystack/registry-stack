@@ -302,10 +302,14 @@ Compose cannot copy inline content into the read-only function host. Each
 file name carries the SHA-256 of the content, so a later render adds a file
 and never rewrites one that a running instance mounts. The files hold no
 credentials. Keep the directory with the configuration, and delete a file only
-when no overlay you might deploy names it. When `REFERENCE_CONFIG` is not
-exported, the renderer uses the parent of `--credential-directory` if you own
-it and others cannot write to it. Otherwise, or to choose another place, pass
-`--mapping-directory` with an absolute path outside the credential directory.
+when no overlay you might deploy names it. The renderer creates the directory
+0700 and refuses one that is a link, that you do not own, or that its group or
+others can write. When `REFERENCE_CONFIG` is not exported, the renderer uses
+the parent of `--credential-directory` only if you own it and only you can
+write to it, as with the 0700 directories in
+[the ownership table](#set-ownership-and-modes). Otherwise, or to
+choose another place, pass `--mapping-directory` with an absolute path outside
+the credential directory.
 
 #### Provided PostgreSQL databases
 
