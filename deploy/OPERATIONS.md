@@ -31,7 +31,7 @@ for your installation. [Chart release and verification scope](helm/registry-stac
   `/healthz` available to the kubelet on Pod port 8081. Check the public HTTPS
   gateway separately with a browser sign-in, an allowed request and a denied
   request. The Pod probe checks the local listener, while the browser check
-  exercises the issuer, gateway and routed application. [Session chart inputs and probes](helm/registry-stack/README.md#session-gateway-and-application-input-contract) · [Check a running Session service](../docs/site/src/content/docs/configure/session.mdx#4-check-the-running-service)
+  exercises the issuer, gateway and routed application. [Session chart inputs and probes](helm/registry-stack/README.md#session-gateway-and-application-input-contract) · [Check a running Session service](../docs/site/src/content/docs/configure/session.mdx#4-runtime-calls-errors-and-sign-out)
 
 ## Review function egress on Compose
 
@@ -75,7 +75,7 @@ audit claims. Keep the migration Secrets for the apply Jobs. [Coordinator and Me
 | Coordinator | Its PostgreSQL database and roles, all needed state-key versions, the stable admission key, audit key and stream, the exact immutable package and digest for every workflow, and the runtime and connection bindings those runs depend on. [Coordinator backup and restore](../docs/site/src/content/docs/operate/coordinator.mdx#back-up-and-restore) |
 | Messaging | Its PostgreSQL database and roles, which preserve the queue, idempotency records, attempts and receipts, and its exact sealed package and digest. Keep the runtime and operator audit streams, their audit key, and the provider account, callback and caller bindings. Retain the provider evidence needed to investigate uncertain sends. [Messaging journal and metrics](../docs/site/src/content/docs/operate/messaging.mdx#watch-the-journal-and-metrics) · [Settle an unknown send](../docs/site/src/content/docs/operate/messaging.mdx#settle-an-unknown-outcome) |
 | Document Store | Its PostgreSQL database and roles, which preserve custody records, grants, verification state, undelivered events and, with database storage, the document bytes. Copy its S3 bucket after the dump when the runtime file uses one. Keep its exact sealed package and digest, the runtime and operator audit streams, their audit hash key, and the verifier, hook and storage credentials. [Back up the Document Store](../docs/site/src/content/docs/operate/documents.mdx#back-up-the-document-store) |
-| Session | The runtime file and its exact generated `envoy.json` as a pair, their ConfigMap names and keys, the pinned Session and Envoy images, upstream mappings, TLS and trust inputs, OIDC client registrations, and recovery material for the runtime Secrets. Keep the retained audit claim and audit hash key. If you serve the page and function host, keep its image and the exact frozen application bundle and digest. Active sessions and pending sign-ins live only in memory. [Session, gateway and application inputs](helm/registry-stack/README.md#session-gateway-and-application-input-contract) · [Session restart behaviour](../docs/site/src/content/docs/security/session.mdx#session-res-01-a-restart-loses-sessions) |
+| Session | The runtime file and its exact generated `envoy.json` as a pair, their ConfigMap names and keys, the pinned Session and Envoy images, upstream mappings, TLS and trust inputs, OIDC client registrations, and recovery material for the runtime Secrets. Keep the retained audit claim and audit hash key. If you serve the page and function host, keep its image and the exact frozen application bundle and digest. Back up Session's PostgreSQL database and retain its roles and matching sealing keys. Keep key material separately protected. [Session, gateway and application inputs](helm/registry-stack/README.md#session-gateway-and-application-input-contract) · [Stored sign-ins and sessions](../docs/site/src/content/docs/security/session.mdx#stored-sign-ins-and-sessions) |
 
 1. Drain callers, scheduled jobs, imports, outstanding notifications and partner endpoints that can write. Pause Casework, Evidence and other participants whose state you capture. Freeze identity administration if taking an identity backup. Write the BReg `status` JSON to a file while the release is ready, then run the operator's `stop`. Confirm serving Pods have terminated.
 
@@ -320,14 +320,16 @@ reports before the Jobs expire. [Coordinator and Messaging chart Jobs](helm/regi
 - **Session.** With the executable matching the target Session image,
   generate and verify the gateway from the target runtime file. Stage both
   together with the pinned Envoy image and the matching upstream and TLS
-  values. Run one replica. Tell users that replacement signs them out and
-  they must sign in again. A restart loses the tokens Session held for
-  revocation, so the issuer's token lifetime still applies. For deliberate
+  values. Run one replica. Before the first v0.60.0 deployment,
+  [configure the Session database](../docs/site/src/content/docs/configure/session.mdx#set-up-the-session-database).
+  Tell users they must sign in again once. Later restarts preserve sessions
+  and pending sign-ins with the same database and sealing keys. A stop can
+  lose queued revocations, so the issuer's token lifetime still applies. For deliberate
   browser sign-out while Session is running, use a top-level form POST to
   `/session/sign-out`. The issuer ends its own browser session if it honours
   the end-session request. Verify a fresh sign-in and protected requests
   through the new gateway once its upstreams are ready.
-  [Generate the chart's Session inputs](helm/registry-stack/README.md#generate-the-runtime-file-and-gateway-from-the-compose-source) · [Session browser sign-out](../docs/site/src/content/docs/configure/session.mdx#4-check-the-running-service) · [Session revocation after restart](../docs/site/src/content/docs/security/session.mdx#session-res-03-restart-loses-the-ability-to-revoke-held-refresh-tokens)
+  [Generate the chart's Session inputs](helm/registry-stack/README.md#generate-the-runtime-file-and-gateway-from-the-compose-source) · [Session browser sign-out](../docs/site/src/content/docs/configure/session.mdx#4-runtime-calls-errors-and-sign-out) · [Session revocation after restart](../docs/site/src/content/docs/security/session.mdx#accepted-residuals)
 
 ## Restore to a clean target
 
@@ -427,7 +429,7 @@ values when its BReg checks pass.
 5. Once the issuer and the gateway's required upstreams are ready, start
    the single Session Pod with the recovered, matching runtime and gateway
    inputs. Check the Pod probe, sign in again and verify public routing and
-   audit continuity before reopening access. [Session chart inputs](helm/registry-stack/README.md#session-gateway-and-application-input-contract) · [Check a running Session service](../docs/site/src/content/docs/configure/session.mdx#4-check-the-running-service)
+   audit continuity before reopening access. [Session chart inputs](helm/registry-stack/README.md#session-gateway-and-application-input-contract) · [Check a running Session service](../docs/site/src/content/docs/configure/session.mdx#4-runtime-calls-errors-and-sign-out)
 
 ## Renew certificates
 

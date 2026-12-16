@@ -17,7 +17,8 @@ integration-test fixtures.
 Platform also owns the [session service](../../crates/registry-session/README.md),
 `registry-session`. It holds a person's tokens on the server and answers an
 Envoy gateway's per-call check. It uses only platform workspace dependencies,
-and no product crate depends on it. Sessions live in memory in one replica.
+and no product crate depends on it. Run one replica with a dedicated
+PostgreSQL database to keep sessions and pending sign-ins across restarts.
 The check listener is private to the gateway. Numbered releases ship its
 binary from v0.51.0 and its image from v0.52.0, as `SESSION_FIRST_RELEASE` and
 `SESSION_IMAGE_FIRST_RELEASE` set.
