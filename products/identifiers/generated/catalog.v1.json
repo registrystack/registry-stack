@@ -8022,7 +8022,7 @@
       "description": "Registry Stack identity deployment JSON Schema.",
       "source": {
         "path": "crates/registry-thunderid-tooling/src/schema.rs",
-        "sha256": "f65fa30f78806b49d9c4a412047d8cdefb85ae309f7bd8ba3285d9c6c69cbca6"
+        "sha256": "3341cfe779b7e1fe2b682ba3d4201663792468a7724b3a8f56bcab43578fdfb5"
       },
       "artifact": {
         "path": "products/platform/schemas/identity-deployment.schema.json",
@@ -8040,11 +8040,11 @@
       "description": "Registry Stack product identity facts JSON Schema.",
       "source": {
         "path": "crates/registry-thunderid-tooling/src/schema.rs",
-        "sha256": "f65fa30f78806b49d9c4a412047d8cdefb85ae309f7bd8ba3285d9c6c69cbca6"
+        "sha256": "3341cfe779b7e1fe2b682ba3d4201663792468a7724b3a8f56bcab43578fdfb5"
       },
       "artifact": {
         "path": "products/platform/schemas/identity-facts.schema.json",
-        "sha256": "5b52fd3af7fc8726c68c926e05d160102c4a84a9c64096381a401ce2a53ab940",
+        "sha256": "40e4a3d58138ae1b71273d1af0545d9482e36a11fd96fed0246b1394f48809ea",
         "mediaType": "application/schema+json"
       }
     },
@@ -8058,7 +8058,7 @@
       "description": "Registry Stack generated identity receipt JSON Schema.",
       "source": {
         "path": "crates/registry-thunderid-tooling/src/schema.rs",
-        "sha256": "f65fa30f78806b49d9c4a412047d8cdefb85ae309f7bd8ba3285d9c6c69cbca6"
+        "sha256": "3341cfe779b7e1fe2b682ba3d4201663792468a7724b3a8f56bcab43578fdfb5"
       },
       "artifact": {
         "path": "products/platform/schemas/identity-receipt.schema.json",
@@ -8148,7 +8148,7 @@
       "description": "Registry Stack task connection JSON Schema.",
       "source": {
         "path": "crates/registry-thunderid-tooling/src/schema.rs",
-        "sha256": "f65fa30f78806b49d9c4a412047d8cdefb85ae309f7bd8ba3285d9c6c69cbca6"
+        "sha256": "3341cfe779b7e1fe2b682ba3d4201663792468a7724b3a8f56bcab43578fdfb5"
       },
       "artifact": {
         "path": "products/platform/schemas/task-connection.schema.json",
@@ -8274,7 +8274,7 @@
       "description": "Registry Stack generated function caller JSON Schema.",
       "source": {
         "path": "crates/registry-thunderid-tooling/src/schema.rs",
-        "sha256": "f65fa30f78806b49d9c4a412047d8cdefb85ae309f7bd8ba3285d9c6c69cbca6"
+        "sha256": "3341cfe779b7e1fe2b682ba3d4201663792468a7724b3a8f56bcab43578fdfb5"
       },
       "artifact": {
         "path": "products/platform/generated/function-caller.v1alpha1.schema.json",
@@ -8332,7 +8332,7 @@
       },
       "artifact": {
         "path": "products/scheduling/generated/fixture/fixture.schema.json",
-        "sha256": "37095fae3cc8f03d3f9b35277691b514660aca94ecc1ecff6069b720f6f66f4d",
+        "sha256": "829946f7c51cfeac65352eed1f354889dce3f4352c4ff6f12522fcf262b5ed1d",
         "mediaType": "application/schema+json"
       }
     },
