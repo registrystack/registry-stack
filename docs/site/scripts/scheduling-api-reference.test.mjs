@@ -36,6 +36,14 @@ test('scheduling-api.json is the generated output of scheduling-api.yaml', () =>
   assert.deepEqual(JSON.parse(read('../src/data/generated/scheduling-api.json')), tables);
 });
 
+test('appointment detail distinguishes grant access from owner reads', () => {
+  const profiles = page.split('## Authority profiles')[1].split('## Task grants')[0];
+  const detail = profiles.split('GET /v1/appointments/{appointmentId}')[1].split('\n\n')[0];
+  assert.match(detail, /appointment\.read/);
+  assert.match(detail, /self-booked/);
+  assert.match(detail, /another owner|other owners|someone else/i);
+});
+
 test('appointment changes and recovery use the wire fields for both booking paths', () => {
   const contract = page.split('## Contract boundary')[1].split('## Authority profiles')[0];
   assert.match(contract, /observedRevision/);
