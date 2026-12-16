@@ -613,6 +613,8 @@ mod tests {
     #[test]
     fn pointing_the_target_at_the_run_rewrites_only_the_declared_connection_origin() {
         let run = tempfile::tempdir().unwrap();
+        use std::os::unix::fs::PermissionsExt as _;
+        fs::set_permissions(run.path(), fs::Permissions::from_mode(0o700)).unwrap();
         let root = run.path();
         let bind = format!("{}:8080", Ipv4Addr::LOCALHOST);
         let issuer = format!("http://{}:8082", Ipv4Addr::LOCALHOST);
