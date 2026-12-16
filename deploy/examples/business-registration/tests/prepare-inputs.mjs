@@ -54,8 +54,9 @@ for (const [name, value] of Object.entries(secretFiles)) {
 await write('session/secrets/registrar-client', secretFiles.REGISTRAR_CLIENT_SECRET)
 await write('session/secrets/audit-key', random())
 const callContext = generateKeyPairSync('ec', { namedCurve: 'P-256' })
+const callContextKey = { alg: 'ES256', use: 'sig', kid: randomUUID() }
 await write('session/secrets/call-context.jwk', JSON.stringify({
-  ...callContext.privateKey.export({ format: 'jwk' }), alg: 'ES256', use: 'sig', kid: randomUUID(),
+  ...callContext.privateKey.export({ format: 'jwk' }), ...callContextKey,
 }))
 if (claim) {
   // The pinned ThunderID PostgreSQL certificate reference column is 36
@@ -86,6 +87,11 @@ async function runtimeFiles(product, area, database, runtime, localFiles = true)
   if (product === 'breg') {
     await write(secrets + '/cursor-key', random())
     runtime.database.roles = { runtime: role + '_runtime', migration: role + '_migration' }
+    if (runtime.authentication.callContext) {
+      await write(secrets + '/call-context-jwks', JSON.stringify({
+        keys: [{ ...callContext.publicKey.export({ format: 'jwk' }), ...callContextKey }],
+      }))
+    }
   }
   await yaml(relative + '/runtime.yaml', runtime)
   if (localFiles) {
@@ -103,6 +109,11 @@ if (claim) {
   provider.clientActorKinds = {
     'business-registrar': 'human', [claimantExchangeClient]: 'human',
     [claimServiceClient]: 'service', [stewardClient]: 'human', [proofReaderClient]: 'service',
+  }
+  // The claim run hands generation the Session runtime, so BReg must verify
+  // the call contexts Session signs for it. `app` is Session's publicOrigin.
+  breg.authentication.callContext = {
+    trustDomain: app, jwksSource: { type: 'static', documentRef: 'secret:file/call-context-jwks' },
   }
 }
 await runtimeFiles('breg', 'admin', 'business', breg)

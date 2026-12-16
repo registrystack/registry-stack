@@ -571,7 +571,9 @@ if [[ "$profile" == casework ]]; then
 fi
 "${run[@]}" breg-admin provision --posture production --runtime-config /run/breg/runtime.yaml --admin-url-file /run/breg/secrets/admin-database-url
 "${run[@]}" breg-admin apply --posture production --initial --runtime-config /run/breg/runtime.yaml --package /run/breg/package --expected-digest "$digest"
-bash "$recipe/stage-runtime.sh" "$REFERENCE_CONFIG" breg cursor-key
+breg_secrets=(cursor-key)
+if "$claim"; then breg_secrets+=(call-context-jwks); fi
+bash "$recipe/stage-runtime.sh" "$REFERENCE_CONFIG" breg "${breg_secrets[@]}"
 if [[ "$profile" == casework ]]; then bash "$recipe/stage-runtime.sh" "$REFERENCE_CONFIG" casework; fi
 if [[ "$profile" == coordinator ]]; then
   phase 'package and activate the synthetic Coordinator workflow'
