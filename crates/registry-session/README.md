@@ -506,12 +506,13 @@ block, and `tests/gateway/golden-functions/` holds what it generates.
 | --- | --- |
 | `functions.serviceId` | The id of the service the functions belong to. Optional. |
 | `functions.declarationDigest` | The digest of the service declaration the functions were built from, `sha256:` and 64 lower-case hex. Required. A swap sends the 64 hex in `registry-declaration-digest`, and any other value is refused. |
-| `functions.passes` | How many passes may be live: `perSession` (1 to 64, default 16), `perFunction` (default 64) and `total` (default 1024). A call over any of them is answered `session.busy` at once. A pass holds its slot until it is given back or its deadline passes. |
+| `functions.passes` | How many passes may be live: `perSession` (1 to 64, default 16), `perFunction` (default 64) and `total` (default 1024). A call over any of them is answered `session.busy` at once. A call holds its slots until the host gives its pass back, or until the service lets the call go. |
 | `functions.entries` | The functions, a mapping keyed by each function's id, a local id. A repeated id is refused. No module or page prefix may sit at or under `/api/functions`, or hold `/registry-call-pass`. |
 | `prefix` | The function's path, `/api/functions/<id>` with no closing `/`. |
 | `asCaller` | The products the function reaches as the caller. Each is a `product`, the name the service's author gave it, and a `module`, the id of the module of this file that reaches it, which declares a `product` of its own. A product is named once per function, and with the same module in every function: the internal door has one route per product. Two projects of one product kind are two products. The module must admit one of the function's `callers.page.signIns` kinds, and a call reaches a product only when its module admits the caller's sign-in kind. May be empty. |
 | `callers.page.signIns` | The sign-in kinds that may call the function from a page of the service. |
-| `timeoutSeconds` | The pass's lifetime, 1 to 60. Default 10. The gateway's route waits 2 seconds more, so the host's own timeout answer reaches the page. |
+| `timeoutSeconds` | The time to the answer's first byte, and the pass's lifetime: 1 to 60 with a page or public caller, 1 to 900 otherwise. Default 10. Without `stream` the whole answer must end in this time. The gateway's route waits 2 seconds more, so the host's own timeout answer reaches the page. |
+| `stream` | The function streams its answer. Write `{}` for the defaults. `idleSeconds` (1 to 900, default 30) bounds the gap between chunks, and `maximumSeconds` (`timeoutSeconds` to 900, at most 60 with a public caller, default 60) the whole answer. `productCalls` (default `false`) is written by `rstack`. A streaming function has no `coordinator` caller. Omit it for a whole answer. |
 | `passCheckListener` | The pass door's loopback address. Required with a function and refused without one. It differs from every other listener. |
 | `gateway.service.passCheckPort` | The port the gateway reaches `passCheckListener` at. |
 | `gateway.internalDoors.functions` | The address of the gateway's internal door, which the function host calls products through: `unix:<absolute path>`, or a numeric `<address>:<port>`. Required with a function and refused without one. |
@@ -550,7 +551,7 @@ no token, and sets these request headers for the host:
 | --- | --- |
 | `registry-call-pass` | The pass. |
 | `registry-call-id` | The call's id, 32 lower-case hex. It is also the trace id. |
-| `registry-call-timeout` | The time the call has left, in milliseconds. |
+| `registry-call-timeout` | The milliseconds left until the answer's first byte is due, `timeoutSeconds` after admission. |
 | `registry-call-caller` | base64url, without padding, of the JSON `{"kind": "person", "via": "page", "person": {"subject", "issuer", "signInKind", "claims"}}`, with the person's allow-listed claims. |
 | `traceparent` | `00-<call id>-<16 hex>-01`, in place of any the browser sent. |
 
@@ -586,11 +587,26 @@ presented with a live pass to a path under `/products/<product>` is recorded
 before the door answers too. A swap the journal cannot record, allowed or
 refused, is `session.unavailable`. `DELETE /registry-call-pass` with the pass
 as bearer gives the pass back early, with `registry-function-status`, the
-status the function answered, and `registry-bundle-digest` for the pass's
+status the function answered, `registry-function-answer-ended`, how the
+answer ended (`completed`, `timeout`, `idle`, `max`, `caller-gone` or
+`failed`), and `registry-bundle-digest` for the pass's
 end record. It answers 204 for any bearer of the pass's
 shape, live, ended or unknown, since release is best effort and the
 deadline is the guarantee, and 403 `session.refused` otherwise. The internal
 door answers 404 to every other path.
+
+A streaming function's pass stops working at `timeoutSeconds`, as any
+other, while its answer may run on to `maximumSeconds`. Session holds the
+call until the host gives the pass back, or two seconds after
+`maximumSeconds` at the latest. Meanwhile the call keeps its slots, and a
+swap with its pass is 403 `session.call-ended` and counts as refused in the
+call's end. A release that arrives after the pass stopped working ends the
+call at once, with what it sent. When the person signs out, the pass stops
+at once and the answer already being sent runs on, to `maximumSeconds` at
+the latest: Session cannot cut it, as the gateway holds it. A streaming
+function's routes wait `maximumSeconds + 2` seconds for the whole answer,
+`idleSeconds + 2` between chunks, in place of the manager's idle wait, and
+`timeoutSeconds + 2` for the answer to start, never retried.
 
 With a function declared, the gateway removes every `registry-call-*`
 header from requests before the check and from every answer, on both
@@ -668,7 +684,7 @@ counts under `registry-session-public-audit/v1` instead, described below):
 | `function-admit` | For a signed function call (page, machine or Coordinator), admitted (`ok`) or refused (`refused`, `busy`), before the check answers. |
 | `webhook-admit` | For a verified webhook delivery, admitted (`ok`) or refused at capacity (`busy`), before the check answers. A delivery that fails verification writes nothing. |
 | `function-swap` | For each swap presented with a live signed pass to a product path, allowed (`ok`) or refused (`refused`, `unavailable`), before the pass door answers. |
-| `function-end` | Once per signed pass, when the service lets the pass go: at its deadline, found by a swap or by the sweep every 15 seconds, or when the service stops. Not awaited: one the journal refuses is logged. |
+| `function-end` | Once per signed call, when the service lets it go: once the host gave the pass back and the pass's deadline passed, when the call's bound passed with no release, found by a swap or by the sweep every 15 seconds, or when the service stops. Not awaited: one the journal refuses is logged. |
 | `service-token` | When Session first uses a distinct token for a service role and audience. Not awaited. The record carries `serviceRole`, `audience` and `expiresAt`, a UTC RFC 3339 timestamp like the journal's `time`. |
 | `journal-resumed` | Once after a fault, the first entry the reopened journal writes, with `faultBegan`. Awaited: a reopened writer that cannot take it is not used. |
 
@@ -703,9 +719,10 @@ choice ends with the session. Records for a signed-in person name the
 | `methodClass` | swap | `read` for `GET` and `HEAD`, `write` otherwise. |
 | `declarationDigest` | admit | The hex digest of the service declaration, on allows and journaled refusals. |
 | `bundleDigest` | swap, end | The `registry-bundle-digest` the binding sent on the swap or the release, when it is 64 lower-case hex. |
-| `ended` | end | Why the pass stopped working, the first of: `released` (the host gave it back), `deadline`, `session-ended` (its session ended while it was live), `stopped` (the service stopped while it was live). |
-| `swaps` | end | Each module the pass reaches, with `ok` and `refused` counts of the swaps presented to it. Swaps presented after the pass stopped working, until its deadline, count as refused. |
+| `ended` | end | How Session learned the call was over, the first of: `released` (the host gave the pass back), `deadline` (the call's bound passed and the host never reported: `timeoutSeconds`, or `maximumSeconds` plus 2 seconds for a stream), `session-ended` (its session ended while it was live), `stopped` (the service stopped while it was live). |
+| `swaps` | end | Each module the pass reaches, with `ok` and `refused` counts of the swaps presented to it. Swaps presented after the pass stopped working, while Session still holds the call, count as refused. |
 | `status` | end | The `registry-function-status` the release sent, when it is a three-digit HTTP status. |
+| `answerEnded` | end | The `registry-function-answer-ended` the release sent, when it is one of its values. |
 
 Party members appear on choice records and on party-bound function records:
 
@@ -731,10 +748,11 @@ after a clear, a pass admitted earlier still carries the party until it ends,
 so a `function-swap` with party members can follow an `acting-for-cleared`.
 
 If an admitted call times out before reaching the function, Session omits `function-swap` and writes `function-end` with `ended: deadline` and no `status`.
-A pass that stopped working stays known until its deadline, so the door can
-say why and its end can count what is still presented: its end is written
-then, at most the function's timeout and one sweep after it stopped. A
-given-back pass holds no slot meanwhile. After a crash no end is written
+A pass that stopped working stays known until the service lets its call
+go, so the door can say why and its end can count what is still presented:
+its end is written then, at most the call's bound and one sweep after
+admission. A given-back pass holds no slot meanwhile, and neither does the
+pass of a session that ended once its host gives it back. After a crash no end is written
 for the passes the service held; their admissions remain. A record names no
 raw path, query, record id, pass, token or subject. The check and the pass
 door log one value-free line per call.
@@ -782,7 +800,10 @@ Outcomes map to admission and pass completion as follows:
   rate-limit refusal (`429 session.rate-limited`), or pass-table capacity
   (`503 session.busy`).
 - `served`: a public pass released with HTTP status `200..=399`, including when
-  the function caught a product refusal and still returned a 2xx or 3xx answer.
+  the function caught a product refusal and still returned a 2xx or 3xx answer,
+  and with `registry-function-answer-ended` absent, `completed` or
+  `caller-gone`. A stream cut by a clock, or one that failed after it started,
+  counts as `failed`.
 - `refused-by-product`: a public pass released with HTTP status `400..=499` and
   `registry-function-product-refused: true`.
 - `failed`: an admission blocked because the audit journal is unavailable (`503
@@ -899,6 +920,8 @@ served. `/healthz` is unaffected.
 | `platform.session-runtime.pass-check-listener-not-loopback` | `passCheckListener` is not a loopback address. |
 | `platform.session-runtime.pass-check-listener-not-distinct` | `passCheckListener` is the address of another listener. |
 | `platform.session-runtime.function-prefix-not-its-own` | A function's `prefix` is not `/api/functions/<id>`. |
+| `platform.session-runtime.function-stream-caller` | A function with `stream` has a `coordinator` caller. |
+| `platform.session-runtime.function-stream-range` | A function's `stream.maximumSeconds` is below its `timeoutSeconds`, or above 60 with a public caller. |
 | `platform.session-runtime.gateway-pass-check-port-missing` | The file declares functions, but `gateway.service` names no `passCheckPort`. |
 | `platform.session-runtime.gateway-pass-check-port-mismatch` | `gateway.service.passCheckPort` differs from the port of `passCheckListener`. |
 | `platform.session-runtime.gateway-pass-check-port-without-function` | `passCheckPort` is named, but no function is declared. |

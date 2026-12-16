@@ -25,7 +25,7 @@ use crate::config::{FunctionConfig, RuntimeConfig, MACHINE_FUNCTIONS_PREFIX};
 use crate::grants::Grants;
 use crate::issuer::{jwt_claims, ID_TOKEN_ALGORITHMS};
 use crate::journal::{Action, CallFacts, Outcome};
-use crate::pass::{MintError, PassGrant, PassHolder, RunCorrelation};
+use crate::pass::{CallTimes, MintError, PassGrant, PassHolder, RunCorrelation};
 use crate::wire::{ProblemKind, CALL_RUN_HEADERS, IDEMPOTENCY_KEY_HEADER, RUN_HEADERS};
 
 pub(crate) const MACHINE_CHECK_PREFIX: &str = "/machine";
@@ -277,14 +277,15 @@ impl<G: Grants> Checker<G> {
             )
             .await;
         };
-        let mut lifetime = Duration::from_secs(u64::from(function.timeout_seconds.get()));
+        let mut times = CallTimes::of(function, started);
         if let MachineHeaders::Coordinator(run) = &machine {
-            lifetime = lifetime.min(Duration::from_millis(run.milliseconds.saturating_sub(200)));
+            times =
+                times.capped(started + Duration::from_millis(run.milliseconds.saturating_sub(200)));
             facts = facts.run(&run.correlation);
         }
-        let deadline = started + lifetime;
         let has_time = || {
-            deadline
+            times
+                .first_byte
                 .saturating_duration_since(destination.passes.now())
                 .as_millis()
                 > 0
@@ -305,7 +306,8 @@ impl<G: Grants> Checker<G> {
             as_caller: vec![],
             as_service: crate::pass::PassService::declared(function),
             call_id: call_id.clone(),
-            deadline,
+            deadline: times.deadline,
+            bound: times.bound,
         });
         let (pass, outcome, reason) = match pass {
             Ok(pass) => (
@@ -355,7 +357,7 @@ impl<G: Grants> Checker<G> {
             .to_string(),
         );
         let pass = pass.keep();
-        let Some(remaining) = destination.passes.finish_admission(&pass) else {
+        let Some(remaining) = destination.passes.finish_admission(&pass, times.first_byte) else {
             return Decision::CallRefused {
                 call_id,
                 answer: Box::new(Decision::CoordinatorTimeout),

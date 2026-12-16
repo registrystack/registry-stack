@@ -107,6 +107,10 @@ pub const BUNDLE_DIGEST_HEADER: &str = "registry-bundle-digest";
 /// The status the function answered, sent by the binding on release.
 pub const FUNCTION_STATUS_HEADER: &str = "registry-function-status";
 
+/// How the function's answer ended, sent by the binding on release:
+/// `completed`, `timeout`, `idle`, `max`, `caller-gone` or `failed`.
+pub const ANSWER_ENDED_HEADER: &str = "registry-function-answer-ended";
+
 /// The binding's response marker for a handler failure after a possible write.
 pub(crate) const FUNCTION_OUTCOME_HEADER: &str = "registry-function-outcome";
 
@@ -148,12 +152,13 @@ pub const REVIEW_CHECK_REQUEST_HEADERS: [&str; 4] = [
 /// The request headers the internal listener forwards to the pass door: the
 /// pass, what the binding sends, and the cookie, source selector, party and
 /// signed-context headers, which the door reads only to refuse them.
-pub const PASS_CHECK_REQUEST_HEADERS: [&str; 10] = [
+pub const PASS_CHECK_REQUEST_HEADERS: [&str; 11] = [
     "authorization",
     FUNCTION_AUTHORITY_HEADER,
     DECLARATION_DIGEST_HEADER,
     BUNDLE_DIGEST_HEADER,
     FUNCTION_STATUS_HEADER,
+    ANSWER_ENDED_HEADER,
     "cookie",
     SOURCE_PROFILE_HEADER,
     ACTING_FOR_HEADER,
@@ -457,12 +462,6 @@ pub const FUNCTION_PROBLEMS: &[(&str, &str, &[u16], &str)] = &[
         "Request body too large",
         &[413],
         "The request body exceeds the function's limit.",
-    ),
-    (
-        "answer-too-large",
-        "Function answer too large",
-        &[500],
-        "The function's answer exceeds its size limit.",
     ),
     (
         FunctionProblem::NotStarted.suffix(),

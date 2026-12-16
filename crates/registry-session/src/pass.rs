@@ -10,15 +10,17 @@
 //! a value the host presents, and bounds how many are live per session, per
 //! function and in total: a call over a bound is refused at once.
 //!
-//! A pass that stops working, given back or of a session that ended, stays
-//! known until its deadline, counting the swaps still presented with it. It
-//! ends once, when the table lets it go: at its deadline, or when the service
-//! stops. Each end is handed to the table's end sink as an [`EndedPass`].
+//! A pass that stops working, given back, of a session that ended, or past
+//! its deadline while its streaming call still runs, stays known, counting the
+//! swaps still presented with it. Its call ends once, when the table lets it
+//! go: when the host has given the pass back and its deadline has passed,
+//! when the call's bound passes with no release, or when the service stops.
+//! Each end is handed to the table's end sink as an [`EndedPass`].
 
 use std::collections::HashMap;
 use std::fmt;
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use registry_platform_oidc::call_context::{ActingForContext, CallContextCallerKind};
 use sha2::{Digest, Sha256};
@@ -255,6 +257,48 @@ pub struct PassGrant {
     pub call_id: String,
     /// When the pass stops working.
     pub deadline: Instant,
+    /// When Session stops waiting for the host's release: the deadline, or
+    /// for a streaming function two seconds after `maximumSeconds`.
+    pub bound: Instant,
+}
+
+/// The seconds Session waits past a stream's `maximumSeconds` for the host's
+/// release, as the gateway waits past the host's own clocks.
+const RELEASE_MARGIN: Duration = Duration::from_secs(2);
+
+/// The times of one call, each from the instant Session admits it.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct CallTimes {
+    /// When the answer's first byte is due: `timeoutSeconds` after admission.
+    pub first_byte: Instant,
+    /// When the pass stops working.
+    pub deadline: Instant,
+    /// When Session stops waiting for the host's release.
+    pub bound: Instant,
+}
+
+impl CallTimes {
+    /// The times of a call to `function` admitted at `admitted`.
+    pub(crate) fn of(function: &crate::config::FunctionConfig, admitted: Instant) -> Self {
+        let first_byte = admitted + Duration::from_secs(u64::from(function.timeout_seconds.get()));
+        let bound = function.stream.map_or(first_byte, |stream| {
+            admitted + Duration::from_secs(u64::from(stream.maximum_seconds.get())) + RELEASE_MARGIN
+        });
+        Self {
+            first_byte,
+            deadline: first_byte,
+            bound,
+        }
+    }
+
+    /// The same times, none of them later than `until`.
+    pub(crate) fn capped(self, until: Instant) -> Self {
+        Self {
+            first_byte: self.first_byte.min(until),
+            deadline: self.deadline.min(until),
+            bound: self.bound.min(until),
+        }
+    }
 }
 
 impl PassGrant {
@@ -293,12 +337,12 @@ impl PassGrant {
     }
 }
 
-/// Why a pass stopped working: the first of these to happen.
+/// How Session learned a call was over: the first of these to happen.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Ended {
     /// The host gave it back.
     Released,
-    /// Its deadline passed.
+    /// The call's bound passed and the host never gave it back.
     Deadline,
     /// Its session ended while it was live.
     SessionEnded,
@@ -342,6 +386,54 @@ pub struct EndedPass {
     /// The bundle digest the release sent.
     pub bundle_digest: Option<String>,
     pub product_refused: bool,
+    /// How the answer ended, as the release sent it.
+    pub answer_ended: Option<AnswerEnded>,
+}
+
+/// How a function's answer ended, as the host's release names it.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum AnswerEnded {
+    /// The function ended its answer itself.
+    Completed,
+    /// The first-byte clock ended it, or the one deadline of a function
+    /// that does not stream.
+    Timeout,
+    /// The idle clock cut the stream.
+    Idle,
+    /// The total clock cut the stream.
+    Max,
+    /// The caller's connection closed first.
+    CallerGone,
+    /// The body failed after the status line was sent.
+    Failed,
+}
+
+impl AnswerEnded {
+    /// The value a release may send, in the closed list it is read from.
+    #[must_use]
+    pub fn parse(value: &str) -> Option<Self> {
+        Some(match value {
+            "completed" => Self::Completed,
+            "timeout" => Self::Timeout,
+            "idle" => Self::Idle,
+            "max" => Self::Max,
+            "caller-gone" => Self::CallerGone,
+            "failed" => Self::Failed,
+            _ => return None,
+        })
+    }
+
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Completed => "completed",
+            Self::Timeout => "timeout",
+            Self::Idle => "idle",
+            Self::Max => "max",
+            Self::CallerGone => "caller-gone",
+            Self::Failed => "failed",
+        }
+    }
 }
 
 /// What the host sent with a release, for the pass's end record only.
@@ -350,6 +442,7 @@ pub struct Release {
     pub status: Option<u16>,
     pub bundle_digest: Option<String>,
     pub product_refused: bool,
+    pub answer_ended: Option<AnswerEnded>,
 }
 
 /// Where the table hands each pass it lets go.
@@ -403,17 +496,30 @@ enum State {
     /// in the journal until its admission is recorded.
     Pending,
     Live,
-    /// Its session ended. It keeps its slot until its deadline, as its host
-    /// may still be running.
-    SessionEnded,
+    /// Its session ended. Until its host gives it back it keeps its slot,
+    /// as its host may still be running. Given back, it holds none, and its
+    /// end still names the session's end.
+    SessionEnded {
+        released: bool,
+    },
     /// Its host gave it back. It holds no slot.
     Released(Release),
 }
 
+impl State {
+    /// Whether the host gave the pass back.
+    fn released(&self) -> bool {
+        matches!(
+            self,
+            Self::Released(_) | Self::SessionEnded { released: true }
+        )
+    }
+}
+
 /// A pass the table holds: its grant, whether it still works, and the swaps
 /// presented with it, one count per product of the grant. A pass that
-/// stopped working stays until its deadline, so the door can say why and
-/// its end counts the swaps still presented.
+/// stopped working stays until the table lets its call go, so the door can
+/// say why and its end counts the swaps still presented.
 #[derive(Debug)]
 struct Held {
     grant: Arc<PassGrant>,
@@ -423,6 +529,16 @@ struct Held {
 }
 
 impl Held {
+    /// Whether the table lets the call go at `now`: once it was given back
+    /// and its pass's deadline passed, or once its bound passed.
+    fn over(&self, now: Instant) -> bool {
+        if self.state.released() {
+            self.grant.deadline <= now
+        } else {
+            self.grant.bound <= now
+        }
+    }
+
     fn count(&mut self, product: &str, ok: bool) {
         let Some(index) = self
             .grant
@@ -446,7 +562,7 @@ impl Held {
         let (ended, release) = match self.state {
             State::Pending => unreachable!("only an admitted pass can end"),
             State::Live => (if_live, Release::default()),
-            State::SessionEnded => (Ended::SessionEnded, Release::default()),
+            State::SessionEnded { .. } => (Ended::SessionEnded, Release::default()),
             State::Released(release) => (Ended::Released, release),
         };
         let mut swaps: Vec<(String, SwapCounts)> = Vec::new();
@@ -469,6 +585,7 @@ impl Held {
             status: release.status,
             bundle_digest: release.bundle_digest,
             product_refused: release.product_refused,
+            answer_ended: release.answer_ended,
         }
     }
 }
@@ -485,7 +602,7 @@ struct Inner {
 impl Inner {
     fn remove(&mut self, key: &[u8; 32]) -> Option<Held> {
         let held = self.grants.remove(key)?;
-        if matches!(held.state, State::Released(_)) {
+        if held.state.released() {
             self.released -= 1;
         }
         if let Some(session) = held.grant.session() {
@@ -508,23 +625,23 @@ impl Inner {
     }
 
     /// End every pass of `session`; how many there were. They hold no slot
-    /// of the session and stay until their deadline.
+    /// of the session and stay until the table lets their call go.
     fn end_session(&mut self, session: &SessionKey) -> usize {
         let keys = self.per_session.remove(session).unwrap_or_default();
         for key in &keys {
             if let Some(held) = self.grants.get_mut(key) {
-                held.state = State::SessionEnded;
+                held.state = State::SessionEnded { released: false };
             }
         }
         keys.len()
     }
 
-    /// Let go every pass past its deadline.
+    /// Let go every call that is over.
     fn reap(&mut self, now: Instant) -> Vec<EndedPass> {
         let over: Vec<[u8; 32]> = self
             .grants
             .iter()
-            .filter(|(_, held)| held.grant.deadline <= now)
+            .filter(|(_, held)| held.over(now))
             .map(|(key, _)| *key)
             .collect();
         over.iter()
@@ -533,9 +650,9 @@ impl Inner {
     }
 
     /// Whether the table, the session or the function holds as many passes
-    /// as it may. A pass whose session ended keeps its slot until its
-    /// deadline, as its host may still be running; a pass given back holds
-    /// none.
+    /// as it may. A pass whose session ended keeps its slot until it is let
+    /// go or given back, as its host may still be running; a pass given back
+    /// holds none.
     fn full(&self, session: Option<SessionKey>, function: &str, bounds: [usize; 3]) -> bool {
         let [per_session, per_function, live] = bounds;
         self.grants.len() - self.released >= live
@@ -546,9 +663,7 @@ impl Inner {
             || self
                 .grants
                 .values()
-                .filter(|held| {
-                    held.grant.function == function && !matches!(held.state, State::Released(_))
-                })
+                .filter(|held| held.grant.function == function && !held.state.released())
                 .count()
                 >= per_function
     }
@@ -700,7 +815,7 @@ impl PassTable {
         self.inner().per_session.keys().copied().collect()
     }
 
-    /// What `pass` is. One past its deadline is let go.
+    /// What `pass` is. One whose call is over is let go.
     #[must_use]
     pub fn lookup(&self, pass: &str) -> Lookup {
         self.lookup_counting(pass, None)
@@ -740,15 +855,19 @@ impl PassTable {
                 held.count(product, false);
             }
         }
-        if held.grant.deadline <= now {
+        if held.over(now) {
             let ended = inner.end(&key, Ended::Deadline);
             drop(inner);
             self.emit(ended.into_iter().collect());
             return Lookup::Ended;
         }
+        // Past its deadline, a held call's pass no longer works.
+        if held.grant.deadline <= now {
+            return Lookup::Ended;
+        }
         match &held.state {
             State::Live => Lookup::Live(held.grant.clone()),
-            State::SessionEnded => Lookup::SessionEnded,
+            State::SessionEnded { .. } => Lookup::SessionEnded,
             State::Pending | State::Released(_) => Lookup::Ended,
         }
     }
@@ -778,8 +897,10 @@ impl PassTable {
 
     /// [`PassTable::release`], keeping what the host sent for the pass's end
     /// record. The pass frees its slots at once and stays known until its
-    /// deadline, unless as many given-back passes are held as live ones may
-    /// be: then it ends at once.
+    /// deadline, unless its deadline has passed, or as many given-back passes
+    /// are held as live ones may be: then it ends at once. A pass of a
+    /// session that ended is freed the same way, and its end keeps naming
+    /// the session's end without what the host sent.
     pub fn release_with(&self, pass: &str, release: Release) -> bool {
         if !well_formed_pass(pass) {
             return false;
@@ -790,18 +911,22 @@ impl PassTable {
         let Some(held) = inner.grants.get_mut(&key) else {
             return false;
         };
-        if held.grant.deadline <= now {
+        if held.over(now) {
             let ended = inner.end(&key, Ended::Deadline);
             drop(inner);
             self.emit(ended.into_iter().collect());
             return false;
         }
-        if !matches!(held.state, State::Live) {
-            return false;
+        match held.state {
+            State::Live => held.state = State::Released(release),
+            State::SessionEnded { released: false } => {
+                held.state = State::SessionEnded { released: true };
+            }
+            _ => return false,
         }
-        held.state = State::Released(release);
         let session = held.grant.session();
         let public = held.grant.holder.is_public();
+        let past_deadline = held.grant.deadline <= now;
         inner.released += 1;
         if let Some(session) = session {
             if let Some(keys) = inner.per_session.get_mut(&session) {
@@ -811,7 +936,7 @@ impl PassTable {
                 }
             }
         }
-        if public || inner.released > self.maximum_live {
+        if public || past_deadline || inner.released > self.maximum_live {
             let ended = inner.end(&key, Ended::Released);
             drop(inner);
             self.emit(ended.into_iter().collect());
@@ -825,15 +950,15 @@ impl PassTable {
         self.inner().remove(&digest(pass));
     }
 
-    /// Finish an audited admission and publish any reserved pass. If there is no
-    /// budget left, end the audited call while still holding the table lock.
-    pub(crate) fn finish_admission(&self, pass: &Pass) -> Option<u128> {
+    /// Finish an audited admission and publish any reserved pass, with the
+    /// milliseconds left until the answer's first byte, due at `first_byte`.
+    /// If there is no budget left, end the audited call while still holding
+    /// the table lock.
+    pub(crate) fn finish_admission(&self, pass: &Pass, first_byte: Instant) -> Option<u128> {
         let key = digest(pass.expose());
         let mut inner = self.inner();
         let held = inner.grants.get_mut(&key)?;
-        let remaining = held
-            .grant
-            .deadline
+        let remaining = first_byte
             .saturating_duration_since(self.clock.now())
             .as_millis();
         if matches!(held.state, State::Pending) {
@@ -848,7 +973,7 @@ impl PassTable {
         None
     }
 
-    /// Let go every admitted pass past its deadline.
+    /// Let go every admitted call that is over.
     pub fn reap(&self) {
         let ended = self.inner().reap(self.clock.now());
         self.emit(ended);
@@ -863,7 +988,7 @@ impl PassTable {
         let keys: Vec<([u8; 32], bool)> = inner
             .grants
             .iter()
-            .map(|(key, held)| (*key, held.grant.deadline <= now))
+            .map(|(key, held)| (*key, held.over(now)))
             .collect();
         keys.into_iter()
             .filter_map(|(key, over)| {
@@ -930,6 +1055,298 @@ pub(crate) mod tests {
             as_service: None,
             call_id: "call-1".to_owned(),
             deadline: clock.now() + Duration::from_secs(seconds),
+            bound: clock.now() + Duration::from_secs(seconds),
+        }
+    }
+
+    /// A streaming call's grant: its pass works for `seconds`, and the table
+    /// holds the call for `bound` seconds unless the host releases it.
+    fn stream_grant(clock: &ManualClock, session: &str, seconds: u64, bound: u64) -> PassGrant {
+        PassGrant {
+            bound: clock.now() + Duration::from_secs(bound),
+            ..grant(clock, session, seconds)
+        }
+    }
+
+    /// A table whose ends land in the returned list.
+    fn recorded(
+        per_session: u32,
+        per_function: u32,
+        total: u32,
+    ) -> (Arc<ManualClock>, PassTable, Arc<Mutex<Vec<EndedPass>>>) {
+        let (clock, table) = capped(per_session, per_function, total);
+        let ends = Arc::new(Mutex::new(Vec::new()));
+        let captured = ends.clone();
+        table.on_end(Box::new(move |ended| captured.lock().unwrap().push(ended)));
+        (clock, table, ends)
+    }
+
+    /// A page function with a 10 second timeout and `stream`, if any.
+    fn stream_function(stream: Option<serde_json::Value>) -> crate::config::FunctionConfig {
+        let mut function = serde_json::json!({
+            "id": "export",
+            "prefix": "/api/functions/export",
+            "callers": {"page": {"signIns": ["citizen"]}},
+            "timeoutSeconds": 10,
+        });
+        if let Some(stream) = stream {
+            function["stream"] = stream;
+        }
+        serde_json::from_value(function).expect("a function")
+    }
+
+    #[test]
+    fn call_times_hold_a_stream_two_seconds_past_its_maximum() {
+        let admitted = Instant::now();
+        let plain = CallTimes::of(&stream_function(None), admitted);
+        let ten = admitted + Duration::from_secs(10);
+        assert_eq!(
+            plain,
+            CallTimes {
+                first_byte: ten,
+                deadline: ten,
+                bound: ten
+            }
+        );
+        let stream = CallTimes::of(
+            &stream_function(Some(
+                serde_json::json!({"idleSeconds": 5, "maximumSeconds": 300}),
+            )),
+            admitted,
+        );
+        assert_eq!(
+            stream,
+            CallTimes {
+                first_byte: ten,
+                deadline: ten,
+                bound: admitted + Duration::from_secs(302),
+            }
+        );
+        // A Coordinator run caps every time, in order.
+        let capped = stream.capped(admitted + Duration::from_secs(4));
+        let four = admitted + Duration::from_secs(4);
+        assert_eq!(
+            capped,
+            CallTimes {
+                first_byte: four,
+                deadline: four,
+                bound: four
+            }
+        );
+    }
+
+    #[test]
+    fn stream_pass_stops_at_timeout_and_the_call_is_held() {
+        let (clock, table, ends) = recorded(1, 1, 1);
+        let pass = table
+            .mint(stream_grant(&clock, "a", 10, 32))
+            .expect("minted");
+        clock.advance(Duration::from_secs(10));
+        // The pass no longer works, and says so as an ended call.
+        assert_eq!(table.find(pass.expose()), None);
+        assert_eq!(table.lookup_swap(pass.expose(), "permits"), Lookup::Ended);
+        // The call is still running: it keeps its slots and has not ended.
+        assert_eq!(table.live(), 1);
+        assert!(matches!(
+            table.mint(stream_grant(&clock, "a", 10, 32)),
+            Err(MintError::Busy)
+        ));
+        table.reap();
+        assert!(ends.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn stream_call_holds_its_slots_until_released() {
+        let (clock, table, ends) = recorded(1, 1, 4);
+        let pass = table
+            .mint(stream_grant(&clock, "a", 10, 32))
+            .expect("minted");
+        clock.advance(Duration::from_secs(20));
+        for session in ["a", "b"] {
+            assert!(
+                matches!(
+                    table.mint(stream_grant(&clock, session, 10, 32)),
+                    Err(MintError::Busy)
+                ),
+                "the session and the function are held: {session}"
+            );
+        }
+        assert!(table.release(pass.expose()));
+        assert_eq!(table.live(), 0);
+        assert!(table.mint(stream_grant(&clock, "a", 10, 32)).is_ok());
+        assert_eq!(ends.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn release_after_the_pass_deadline_is_recorded_and_ends_the_call_at_once() {
+        let (clock, table, ends) = recorded(16, 64, 4096);
+        let pass = table
+            .mint(stream_grant(&clock, "a", 10, 32))
+            .expect("minted");
+        table.count_swap(pass.expose(), "permits", true);
+        clock.advance(Duration::from_secs(11));
+        // A swap after the pass stopped working counts as refused.
+        assert_eq!(table.lookup_swap(pass.expose(), "permits"), Lookup::Ended);
+        assert!(table.release_with(
+            pass.expose(),
+            Release {
+                status: Some(200),
+                bundle_digest: Some("b".repeat(64)),
+                product_refused: false,
+                answer_ended: Some(AnswerEnded::Idle),
+            },
+        ));
+        let ends = ends.lock().unwrap();
+        assert_eq!(ends.len(), 1, "{ends:?}");
+        let end = &ends[0];
+        assert_eq!(end.ended, Ended::Released);
+        assert_eq!(end.status, Some(200));
+        assert_eq!(end.answer_ended, Some(AnswerEnded::Idle));
+        assert_eq!(end.bundle_digest.as_deref(), Some("b".repeat(64).as_str()));
+        assert_eq!(
+            end.swaps,
+            vec![("breg".to_owned(), SwapCounts { ok: 1, refused: 1 })]
+        );
+        assert_eq!(table.live(), 0);
+    }
+
+    #[test]
+    fn a_release_before_the_pass_deadline_waits_for_it() {
+        let (clock, table, ends) = recorded(16, 64, 4096);
+        let pass = table
+            .mint(stream_grant(&clock, "a", 10, 32))
+            .expect("minted");
+        assert!(table.release_with(
+            pass.expose(),
+            Release {
+                status: Some(200),
+                answer_ended: Some(AnswerEnded::Completed),
+                ..Release::default()
+            },
+        ));
+        assert_eq!(table.live(), 0);
+        clock.advance(Duration::from_millis(9_999));
+        table.reap();
+        assert!(ends.lock().unwrap().is_empty());
+        clock.advance(Duration::from_millis(1));
+        table.reap();
+        let ends = ends.lock().unwrap();
+        assert_eq!(ends.len(), 1);
+        assert_eq!(ends[0].ended, Ended::Released);
+        assert_eq!(ends[0].answer_ended, Some(AnswerEnded::Completed));
+    }
+
+    #[test]
+    fn unreleased_stream_call_ends_as_deadline_two_seconds_after_max() {
+        let (clock, table, ends) = recorded(16, 64, 4096);
+        let function = stream_function(Some(serde_json::json!({"maximumSeconds": 30})));
+        let times = CallTimes::of(&function, clock.now());
+        let pass = table
+            .mint(PassGrant {
+                deadline: times.deadline,
+                bound: times.bound,
+                ..grant(&clock, "a", 10)
+            })
+            .expect("minted");
+        clock.advance(Duration::from_millis(31_999));
+        table.reap();
+        assert_eq!(table.lookup(pass.expose()), Lookup::Ended);
+        assert!(ends.lock().unwrap().is_empty());
+        assert_eq!(table.live(), 1);
+        clock.advance(Duration::from_millis(1));
+        table.reap();
+        let ends = ends.lock().unwrap();
+        assert_eq!(ends.len(), 1);
+        assert_eq!(ends[0].ended, Ended::Deadline);
+        assert_eq!(ends[0].status, None);
+        assert_eq!(ends[0].answer_ended, None);
+        assert_eq!(table.live(), 0);
+    }
+
+    #[test]
+    fn release_after_the_call_ended_changes_nothing() {
+        let (clock, table, ends) = recorded(16, 64, 4096);
+        let pass = table
+            .mint(stream_grant(&clock, "a", 10, 32))
+            .expect("minted");
+        clock.advance(Duration::from_secs(32));
+        // Found at its release: the bound passed with no release.
+        assert!(!table.release_with(
+            pass.expose(),
+            Release {
+                status: Some(200),
+                ..Release::default()
+            },
+        ));
+        assert!(!table.release(pass.expose()));
+        table.reap();
+        let ends = ends.lock().unwrap();
+        assert_eq!(ends.len(), 1);
+        assert_eq!(ends[0].ended, Ended::Deadline);
+        assert_eq!(ends[0].status, None);
+    }
+
+    #[test]
+    fn released_session_ended_call_frees_its_entry_and_stays_session_ended() {
+        for after_deadline in [false, true] {
+            let (clock, table, ends) = recorded(16, 1, 4096);
+            let pass = table
+                .mint(stream_grant(&clock, "a", 10, 32))
+                .expect("minted");
+            assert_eq!(table.revoke_session(&SessionKey::of_cookie("a")), 1);
+            if after_deadline {
+                clock.advance(Duration::from_secs(12));
+            }
+            // The ended session's call still holds its function's slot.
+            assert!(matches!(
+                table.mint(stream_grant(&clock, "b", 10, 32)),
+                Err(MintError::Busy)
+            ));
+            assert!(table.release_with(
+                pass.expose(),
+                Release {
+                    status: Some(200),
+                    answer_ended: Some(AnswerEnded::Completed),
+                    ..Release::default()
+                },
+            ));
+            // The release frees the slot at once.
+            assert_eq!(table.live(), 0, "after deadline: {after_deadline}");
+            let other = table
+                .mint(stream_grant(&clock, "b", 10, 32))
+                .expect("a free slot");
+            assert!(!table.release(pass.expose()));
+            if !after_deadline {
+                assert!(ends.lock().unwrap().is_empty());
+                clock.advance(Duration::from_secs(10));
+                table.reap();
+            }
+            let ends = ends.lock().unwrap();
+            assert_eq!(ends.len(), 1, "after deadline: {after_deadline}");
+            assert_eq!(ends[0].ended, Ended::SessionEnded);
+            assert_eq!(ends[0].status, None);
+            assert_eq!(ends[0].answer_ended, None);
+            drop(other);
+        }
+    }
+
+    #[test]
+    fn answer_ended_reads_only_its_closed_list() {
+        for value in [
+            "completed",
+            "timeout",
+            "idle",
+            "max",
+            "caller-gone",
+            "failed",
+        ] {
+            assert_eq!(
+                AnswerEnded::parse(value).map(AnswerEnded::as_str),
+                Some(value)
+            );
+        }
+        for value in ["", "Completed", "cut", " idle", "max ", "caller_gone"] {
+            assert_eq!(AnswerEnded::parse(value), None, "{value:?}");
         }
     }
 
@@ -985,6 +1402,7 @@ pub(crate) mod tests {
         table.on_end(Box::new(move |ended| captured.lock().unwrap().push(ended)));
         let mut pending = grant(&clock, "a", 1);
         pending.holder = service_holder("client-pseudonym", "scheduler-client", None, None);
+        let first_byte = pending.deadline;
         let pass = table.reserve_machine(pending).expect("reserved slot");
         assert_eq!(table.lookup(pass.expose()), Lookup::Ended);
         clock.advance(Duration::from_secs(1));
@@ -996,7 +1414,7 @@ pub(crate) mod tests {
         ));
         assert!(ends.lock().unwrap().is_empty());
 
-        assert_eq!(table.finish_admission(&pass), None);
+        assert_eq!(table.finish_admission(&pass, first_byte), None);
         assert_eq!(table.live(), 0);
         let ends = ends.lock().unwrap();
         assert_eq!(ends.len(), 1);

@@ -17,7 +17,7 @@
 pub use registry_platform_config::session_functions::RELEASE_PATH;
 use registry_platform_config::{
     session_functions::{
-        PageMatch, PassCaps, ProductModule, SessionFunction, SessionFunctionsBlock,
+        FunctionStream, PageMatch, PassCaps, ProductModule, SessionFunction, SessionFunctionsBlock,
         FUNCTIONS_PREFIX, MACHINE_FUNCTIONS_PREFIX, MAXIMUM_SERVICE_SCOPE_PRODUCTS,
         WEBHOOK_FUNCTIONS_PREFIX,
     },
@@ -442,6 +442,41 @@ fn requires_call_context_signing_key(config: &RuntimeConfig) -> bool {
     })
 }
 
+/// The checks of a function's `stream`, as `rstack` makes them of the
+/// declaration it was written from.
+fn stream_findings(
+    function: &SessionFunction,
+    stream: FunctionStream,
+    base: &str,
+    findings: &mut Vec<Finding>,
+) {
+    if !function.callers.coordinator.is_empty() {
+        findings.push(Finding::new(
+            "platform.session-runtime.function-stream-caller",
+            &format!("{base}/stream"),
+            "a streaming function cannot have a coordinator caller",
+            "Remove callers.coordinator, or remove stream. A flow step reads one whole answer.",
+        ));
+    }
+    let maximum = &format!("{base}/stream/maximumSeconds");
+    if stream.maximum_seconds.get() < function.timeout_seconds.get() {
+        findings.push(Finding::new(
+            "platform.session-runtime.function-stream-range",
+            maximum,
+            "stream.maximumSeconds must not be below timeoutSeconds",
+            "Raise stream.maximumSeconds, or lower timeoutSeconds.",
+        ));
+    }
+    if function.is_public() && stream.maximum_seconds.get() > MAXIMUM_PAGE_FUNCTION_SECONDS {
+        findings.push(Finding::new(
+            "platform.session-runtime.function-stream-range",
+            maximum,
+            "stream.maximumSeconds must be between 1 and 60 for a public function",
+            "Lower stream.maximumSeconds to 60 or less, or use a page or machine caller.",
+        ));
+    }
+}
+
 fn one_function(
     config: &RuntimeConfig,
     function: &SessionFunction,
@@ -461,6 +496,9 @@ fn one_function(
             "a function with a page or public caller has a timeout of at most 60 seconds",
             "Set timeoutSeconds to an integer from 1 to 60.",
         ));
+    }
+    if let Some(stream) = function.stream {
+        stream_findings(function, stream, base, findings);
     }
     if !function.prefix_is_its_own() {
         findings.push(Finding::new(
@@ -1641,6 +1679,66 @@ pub(crate) mod tests {
                     "      callers: {public: {}}\n",
                 ),
         )
+    }
+
+    /// Session refuses in its own file what `rstack` refuses in the
+    /// declaration: a streaming function with a Coordinator caller, a total
+    /// below the first-byte wait, and a public stream over 60 seconds.
+    #[test]
+    fn session_runtime_stream_is_checked_like_the_declaration() {
+        let machine = include_str!("../../tests/gateway/runtime-machine.yaml");
+        let preview =
+            "      callers:\n        machine:\n          - {clientId: permits-functions-caller}\n";
+        let renew = "          - {clientId: coordinator-client}\n      timeoutSeconds: 20\n";
+        assert!(machine.contains(preview) && machine.contains(renew));
+        let streaming =
+            |entry: &str, lines: &str| machine.replace(entry, &format!("{entry}{lines}"));
+        for accepted in [
+            "      stream: {}\n",
+            "      timeoutSeconds: 900\n      stream: {maximumSeconds: 900, productCalls: true}\n",
+            "      timeoutSeconds: 30\n      stream: {idleSeconds: 900, maximumSeconds: 30}\n",
+        ] {
+            assert_eq!(findings_of(&streaming(preview, accepted)), [], "{accepted}");
+        }
+        refused(
+            &streaming(renew, "      stream: {maximumSeconds: 30}\n"),
+            &code("function-stream-caller"),
+            "/functions/entries/renew/stream",
+        );
+        refused(
+            &streaming(
+                preview,
+                "      timeoutSeconds: 30\n      stream: {maximumSeconds: 29}\n",
+            ),
+            &code("function-stream-range"),
+            "/functions/entries/preview/stream/maximumSeconds",
+        );
+        // With defaults, a total of 60 is below a first-byte wait of 61.
+        refused(
+            &streaming(preview, "      timeoutSeconds: 61\n      stream: {}\n"),
+            &code("function-stream-range"),
+            "/functions/entries/preview/stream/maximumSeconds",
+        );
+        let public = with_public_function();
+        let callers = "      callers: {public: {}}\n";
+        assert!(public.contains(callers));
+        let public_stream =
+            |stream: &str| public.replace(callers, &format!("{callers}      stream: {stream}\n"));
+        assert!(load(&public_stream("{maximumSeconds: 60}")).is_ok());
+        refused(
+            &public_stream("{maximumSeconds: 61}"),
+            &code("function-stream-range"),
+            "/functions/entries/renew/stream/maximumSeconds",
+        );
+        // A page caller keeps its 60 second first-byte wait, and may stream
+        // for longer.
+        let page = with_function();
+        let page_callers = "          signIns: [citizen]\n";
+        assert!(load(&page.replace(
+            page_callers,
+            &format!("{page_callers}      stream: {{maximumSeconds: 900}}\n")
+        ))
+        .is_ok());
     }
 
     #[test]

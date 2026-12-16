@@ -12,7 +12,7 @@
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
-use std::time::{Duration, SystemTime};
+use std::time::SystemTime;
 
 use axum::body::{to_bytes, Body};
 use axum::extract::{Request, State};
@@ -41,7 +41,7 @@ use super::{
 use crate::config::{FunctionConfig, RuntimeConfig, WEBHOOK_FUNCTIONS_PREFIX};
 use crate::grants::Grants;
 use crate::journal::{Action, CallFacts, Outcome};
-use crate::pass::{MintError, PassGrant, PassHolder};
+use crate::pass::{CallTimes, MintError, PassGrant, PassHolder};
 use crate::runtime::RuntimeError;
 use crate::wire::{
     problem, ProblemKind, CALL_WEBHOOK_HEADERS, FUNCTION_PROBLEM_TYPE_PREFIX,
@@ -350,14 +350,15 @@ impl<G: Grants> Checker<G> {
             event: event.clone(),
         };
         let facts = CallFacts::webhook_admission(function.id.as_str(), &call_id, declaration);
-        let deadline = started + Duration::from_secs(u64::from(function.timeout_seconds.get()));
+        let times = CallTimes::of(function, started);
         let pass = destination.passes.reserve_machine(PassGrant {
             holder: holder.clone(),
             function: function.id.as_str().to_owned(),
             as_caller: vec![],
             as_service: crate::pass::PassService::declared(function),
             call_id: call_id.clone(),
-            deadline,
+            deadline: times.deadline,
+            bound: times.bound,
         });
         let (pass, outcome, reason) = match pass {
             Ok(pass) => (
@@ -388,7 +389,7 @@ impl<G: Grants> Checker<G> {
             };
         };
         let pass = pass.keep();
-        let Some(remaining) = destination.passes.finish_admission(&pass) else {
+        let Some(remaining) = destination.passes.finish_admission(&pass, times.first_byte) else {
             return Decision::CallRefused {
                 call_id,
                 answer: Box::new(Decision::Unavailable),

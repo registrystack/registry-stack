@@ -283,6 +283,7 @@ filter_chains:
                     - exact: "registry-declaration-digest"
                     - exact: "registry-bundle-digest"
                     - exact: "registry-function-status"
+                    - exact: "registry-function-answer-ended"
                     - exact: "cookie"
                     - exact: "registry-source-profile"
                     - exact: "registry-acting-for"

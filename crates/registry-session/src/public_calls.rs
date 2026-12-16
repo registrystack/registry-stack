@@ -11,7 +11,7 @@ use time::OffsetDateTime;
 
 use crate::clock::Clock;
 use crate::journal::Journal;
-use crate::pass::{EndedPass, PassHolder};
+use crate::pass::{AnswerEnded, EndedPass, PassHolder};
 
 const WINDOW_SECONDS: i64 = 60;
 
@@ -94,13 +94,18 @@ impl PublicCalls {
     }
 
     /// Count a public pass's single completion. Signed passes have their
-    /// own journal entries.
+    /// own journal entries. An answer a clock cut, or that failed after it
+    /// started, was not served.
     pub(crate) fn record_end(&self, ended: &EndedPass) -> bool {
         let PassHolder::Public { declaration } = &ended.holder else {
             return false;
         };
+        let whole = matches!(
+            ended.answer_ended,
+            None | Some(AnswerEnded::Completed | AnswerEnded::CallerGone)
+        );
         let outcome = match ended.status {
-            Some(200..=399) => PublicOutcome::Served,
+            Some(200..=399) if whole => PublicOutcome::Served,
             Some(400..=499) if ended.product_refused => PublicOutcome::RefusedByProduct,
             _ => PublicOutcome::Failed,
         };

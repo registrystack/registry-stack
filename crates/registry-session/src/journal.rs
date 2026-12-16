@@ -339,6 +339,9 @@ impl CallFacts {
         if let Some(status) = ended.status {
             facts = facts.with("status", status);
         }
+        if let Some(answer_ended) = ended.answer_ended {
+            facts = facts.with("answerEnded", answer_ended.as_str());
+        }
         facts.bundle_digest(ended.bundle_digest.as_deref())
     }
 
@@ -1193,7 +1196,7 @@ pub(crate) mod tests {
 
     /// The keys a function call record may carry: nothing that names a
     /// path, a query, a token, a pass or a record.
-    const CALL_KEYS: [&str; 27] = [
+    const CALL_KEYS: [&str; 28] = [
         "event",
         "action",
         "outcome",
@@ -1221,6 +1224,7 @@ pub(crate) mod tests {
         "ended",
         "swaps",
         "status",
+        "answerEnded",
     ];
 
     #[tokio::test]
@@ -1273,6 +1277,7 @@ pub(crate) mod tests {
                 status: Some(201),
                 bundle_digest: None,
                 product_refused: false,
+                answer_ended: None,
             })
             .await
             .expect("end");
@@ -1793,6 +1798,7 @@ pub(crate) mod tests {
             status: Some(200),
             bundle_digest: None,
             product_refused: false,
+            answer_ended: None,
         };
         for (call_id, holder, expected) in [
             ("call-person", person, Some("person")),
@@ -1946,6 +1952,7 @@ pub(crate) mod tests {
                     status: Some(200),
                     bundle_digest: None,
                     product_refused: false,
+                    answer_ended: None,
                 })
                 .await
                 .expect("end recorded");
