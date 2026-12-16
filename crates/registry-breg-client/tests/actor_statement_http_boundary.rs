@@ -480,7 +480,8 @@ async fn with_actor_statement_on_a_forwarded_token_client_is_refused() {
         .client
         .with_bearer_token(BearerToken::new("fixture-person").unwrap());
     let limited = forwarded.with_maximum_response_bytes(1024).unwrap();
-    for client in [&forwarded, &limited] {
+    let traced = forwarded.with_trace_context(None);
+    for client in [&forwarded, &limited, &traced] {
         for value in [statement(), with_run()] {
             invalid(
                 client.with_actor_statement(value),
@@ -490,6 +491,14 @@ async fn with_actor_statement_on_a_forwarded_token_client_is_refused() {
     }
     fixture.check(0, None, &[]);
     assert_eq!(fixture.token.0.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn a_trace_scoped_stated_client_keeps_its_statement() {
+    let fixture = Fixture::start(vec![records("get")]).await;
+    let traced = fixture.stated().with_trace_context(None);
+    get(&traced).await;
+    fixture.check(1, Some(SERVICE), &STATEMENT);
 }
 
 #[tokio::test]
