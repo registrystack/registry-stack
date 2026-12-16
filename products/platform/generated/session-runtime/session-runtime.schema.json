@@ -1258,7 +1258,8 @@
         },
         "version": {
           "description": "The version every row sealed under this key names.",
-          "format": "uint32",
+          "format": "uint64",
+          "maximum": 4294967295,
           "minimum": 0,
           "type": "integer"
         }

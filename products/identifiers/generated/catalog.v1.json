@@ -7967,7 +7967,7 @@
       "description": "Report of `rstack service provision` for PostgreSQL connections used by exported functions.",
       "source": {
         "path": "crates/registry-platform-provision/src/cli/functions.rs",
-        "sha256": "fd0174ff4d5ff204885125a784ea3bacf245bc6151435d25b2e43cf48fa8f8f1"
+        "sha256": "e450c7a4d4e6aede0830c6cbd8df6be0c8ddeeeef5d07061fb45464b1fb9f569"
       },
       "artifact": {
         "path": "crates/registry-platform-provision/schema/function-provision-report.schema.json",
@@ -8111,7 +8111,7 @@
       "description": "Checked Registry Session browser route inventory JSON Schema.",
       "source": {
         "path": "crates/registry-session/src/schema.rs",
-        "sha256": "af09dacf1a1863f219b220052924d720034705af4ebfe3d3d25e181302dc80f4"
+        "sha256": "2530931cc33c586f9ea8012be2a998c1c0e1e744d56af3320345cd8928a8a1e7"
       },
       "artifact": {
         "path": "products/platform/generated/session-runtime/session-route-inventory.v1alpha1.schema.json",
@@ -8129,11 +8129,11 @@
       "description": "Registry Stack session service runtime configuration JSON Schema.",
       "source": {
         "path": "crates/registry-session/src/schema.rs",
-        "sha256": "af09dacf1a1863f219b220052924d720034705af4ebfe3d3d25e181302dc80f4"
+        "sha256": "2530931cc33c586f9ea8012be2a998c1c0e1e744d56af3320345cd8928a8a1e7"
       },
       "artifact": {
         "path": "products/platform/generated/session-runtime/session-runtime.schema.json",
-        "sha256": "3526c9259ff64be441b368ec91a845d51c28fac55140d6e6ac0b819d2315b5cf",
+        "sha256": "59cf1317aa64cf2e398246656133dff39391c9fd920b1a4882ada258c2324284",
         "mediaType": "application/schema+json"
       }
     },

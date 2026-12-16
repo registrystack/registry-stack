@@ -22,6 +22,7 @@ use registry_platform_config::{
     blocks::ConfigBlockError, DatabaseConfig, SecretProvider, SecretProvidersConfig,
     SecretReference,
 };
+use registry_platform_yaml::BoundedU64;
 use serde::Deserialize;
 
 /// Where Session keeps its sealed rows, and the keys that seal them.
@@ -121,7 +122,7 @@ impl SealingKeysConfig {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SealingKeyConfig {
     /// The version every row sealed under this key names.
-    pub(crate) version: u32,
+    pub(crate) version: BoundedU64<0, { u32::MAX as u64 }>,
     /// The secret holding the key.
     pub(crate) key_ref: SecretReference,
 }
@@ -217,10 +218,10 @@ mod tests {
             Ok(DatabaseTransport::VerifiedTls)
         );
         let keys = &session.store.sealing_keys;
-        assert_eq!(keys.current.version, 2);
+        assert_eq!(keys.current.version.get(), 2);
         assert_eq!(keys.current.key_ref.as_str(), CURRENT_KEY);
         let previous = keys.previous.as_ref().unwrap();
-        assert_eq!(previous.version, 1);
+        assert_eq!(previous.version.get(), 1);
         assert_eq!(previous.key_ref.as_str(), PREVIOUS_KEY);
     }
 
@@ -253,7 +254,7 @@ mod tests {
             session.store.database.ca_bundle_ref.as_deref(),
             Some("secret:file/absent-ca")
         );
-        assert_eq!(session.store.sealing_keys.current.version, 7);
+        assert_eq!(session.store.sealing_keys.current.version.get(), 7);
     }
 
     #[test]
@@ -910,7 +911,15 @@ mod tests {
         }
         assert_eq!(
             at("/$defs/SealingKeyConfig/properties/version/format"),
-            serde_json::json!("uint32")
+            serde_json::json!("uint64")
+        );
+        assert_eq!(
+            at("/$defs/SealingKeyConfig/properties/version/minimum"),
+            serde_json::json!(0)
+        );
+        assert_eq!(
+            at("/$defs/SealingKeyConfig/properties/version/maximum"),
+            serde_json::json!(u32::MAX)
         );
     }
 }
