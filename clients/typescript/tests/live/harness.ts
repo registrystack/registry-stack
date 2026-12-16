@@ -25,6 +25,9 @@ const rstackRunIdPattern = /^[0-9a-f]{32}$/u
 const rstackProjectDirPattern = /^development-project-[0-9a-f]{32}$/u
 const rstackProjectRunFilePattern = /^run-([0-9a-f]{32})$/u
 
+// All resource grants for one browser sign-in must name the same subject.
+const staffSubject = 'synthetic-directory-editor'
+
 interface BinarySpec {
   readonly key: string
   readonly env: string
@@ -976,7 +979,7 @@ export function stageMainPlan(root: string, dhis2Origin: string): string {
     },
     people: {
       editor: {
-        subject: 'synthetic-directory-editor',
+        subject: staffSubject,
         client: 'directory-editor',
         roles: ['directory-editor'],
         claims: { breg: { jurisdiction: 'zone-a' } },
@@ -995,7 +998,7 @@ export function stageMainPlan(root: string, dhis2Origin: string): string {
         roles: ['casework-administrator'],
       },
       staff: {
-        subject: 'staff',
+        subject: staffSubject,
         client: 'standalone-workbench',
         roles: ['casework-staff'],
       },
@@ -1010,7 +1013,7 @@ export function stageMainPlan(root: string, dhis2Origin: string): string {
         roles: ['coordinator-starter'],
       },
       custodian: {
-        subject: 'starter-reader',
+        subject: staffSubject,
         client: 'civil-registry-app',
         roles: ['documents-custodian'],
       },
@@ -1045,7 +1048,7 @@ export function stageMainPlan(root: string, dhis2Origin: string): string {
         roles: ['messaging-operations'],
       },
       'scheduling-reader': {
-        subject: 'starter-reader',
+        subject: staffSubject,
         client: 'starter-client',
         roles: ['scheduling-reader'],
       },
@@ -1403,8 +1406,9 @@ export async function startLiveEnvironment(options: StartLiveEnvironmentOptions 
 
     const staffClientSecret = randomBytes(24).toString('base64url')
     const evidenceClientSecret = randomBytes(24).toString('base64url')
-    issuer.registerSessionClient('live-browser-staff', staffClientSecret, `${gateway.origin}/session/callback`)
-    issuer.registerSessionClient('live-browser-evidence', evidenceClientSecret, `${gateway.origin}/session/callback`)
+    issuer.registerSessionClient('live-browser-staff', staffClientSecret, `${gateway.origin}/session/callback`, staffSubject)
+    issuer.registerSessionClient('live-browser-evidence', evidenceClientSecret, `${gateway.origin}/session/callback`,
+      'urn:registrystack:evidence:local:client:example-caller')
     issuer.registerResourceToken('urn:example:local-directory', editorTokens.breg!)
     issuer.registerResourceToken('urn:example:standalone-decision', staffTokens.casework!)
     issuer.registerResourceToken('urn:example:documents', custodianTokens.documents!)
