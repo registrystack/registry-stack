@@ -8026,7 +8026,7 @@
       },
       "artifact": {
         "path": "products/platform/schemas/identity-deployment.schema.json",
-        "sha256": "861cb9737fdfe60ad7dbfd9ec83e2668316881f4cc855f913779cc508256d495",
+        "sha256": "e1ca4caa143b1e74d1a36c2a3e00f75d45cec3437330db56bc6b03350c4f36ed",
         "mediaType": "application/schema+json"
       }
     },
