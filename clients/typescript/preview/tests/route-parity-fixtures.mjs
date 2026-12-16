@@ -10,9 +10,10 @@ export const registrarReference = {
 // The upstreams declare the reviewed browser methods, paths and parameter names.
 // Session exports module IDs, prefixes and rewrites. Envoy forwards by prefix.
 // Business registration uses the reference Session config with the claim overlay.
-// The medical-renewal and permit-review modules are test layouts that mirror the
+// The delegate-invitation, medical-renewal and permit-review modules are test layouts that mirror the
 // development /registry/<projectId>/ and /api/functions/ mount convention.
 // The function table and the product module inventory have separate routes.
+// Session lists only asCaller modules for a function, so an asService function has none.
 export const deployments = {
   'business-registration': {
     ...registrarReference,
@@ -20,6 +21,22 @@ export const deployments = {
     functions: {
       ...registrarReference.functions,
       'claim-business': { method: 'POST', callerModules: [] },
+    },
+  },
+  'delegate-invitation': {
+    selected: 'people',
+    functions: {
+      'issue-invitation': { method: 'POST', callerModules: ['people'] },
+      'redeem-invitation': { method: 'POST', callerModules: [] },
+    },
+    modules: [
+      { id: 'people', product: 'breg', prefix: '/registry/people/', rewrite: '/' },
+    ],
+    upstreams: {
+      people: {
+        GET: ['/v1/records/people', '/v1/records/people/{recordId}', '/v1/records/delegations'],
+        POST: ['/v1/actions/end-delegation'],
+      },
     },
   },
   'medical-renewal': {
