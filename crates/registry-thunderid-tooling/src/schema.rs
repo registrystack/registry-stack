@@ -1061,64 +1061,56 @@ mod tests {
             "no call context verifier",
         );
         for (member, accepted) in [
-            (json!({"issuerKeys": "compared-clean"}), true),
-            (json!({"issuerKeys": "not-compared"}), true),
+            (json!({"type": "compared-clean"}), true),
+            (json!({"type": "not-compared"}), true),
             (
-                json!({"issuerKeys": "reused", "issuerId": "farm-office", "kid": "office-2026"}),
+                json!({"type": "reused", "issuerId": "farm-office", "kid": "office-2026"}),
+                true,
+            ),
+            (json!({"type": "reused", "issuerId": "farm-office"}), true),
+            (
+                json!({"type": "reused", "issuerId": "farm-office", "kid": longest}),
                 true,
             ),
             (
-                json!({"issuerKeys": "reused", "issuerId": "farm-office"}),
-                true,
-            ),
-            (
-                json!({"issuerKeys": "reused", "issuerId": "farm-office", "kid": longest}),
-                true,
-            ),
-            (
-                json!({"issuerKeys": "reused", "issuerId": "farm-office", "kid": null}),
+                json!({"type": "reused", "issuerId": "farm-office", "kid": null}),
                 false,
             ),
             (Value::Null, false),
             (json!({}), false),
-            (json!({"issuerKeys": "fetched"}), false),
-            (json!({"issuerKeys": "reused"}), false),
-            (json!({"issuerKeys": "reused", "kid": "office-2026"}), false),
+            (json!({"issuerKeys": "compared-clean"}), false),
+            (json!({"type": "fetched"}), false),
+            (json!({"type": "reused"}), false),
+            (json!({"type": "reused", "kid": "office-2026"}), false),
             (
-                json!({"issuerKeys": "compared-clean", "issuerId": "farm-office"}),
+                json!({"type": "compared-clean", "issuerId": "farm-office"}),
+                false,
+            ),
+            (json!({"type": "not-compared", "kid": "office-2026"}), false),
+            (
+                json!({"type": "reused", "issuerId": "farm-office", "verifier": "secret:file/call-context.jwks.json"}),
+                false,
+            ),
+            (json!({"type": "reused", "issuerId": "Farm Office"}), false),
+            (json!({"type": "reused", "issuerId": ""}), false),
+            (
+                json!({"type": "reused", "issuerId": "farm-office", "kid": "office 2026"}),
                 false,
             ),
             (
-                json!({"issuerKeys": "not-compared", "kid": "office-2026"}),
+                json!({"type": "reused", "issuerId": "farm-office", "kid": ""}),
                 false,
             ),
             (
-                json!({"issuerKeys": "reused", "issuerId": "farm-office", "verifier": "secret:file/call-context.jwks.json"}),
+                json!({"type": "reused", "issuerId": "farm-office", "kid": "clé"}),
                 false,
             ),
             (
-                json!({"issuerKeys": "reused", "issuerId": "Farm Office"}),
-                false,
-            ),
-            (json!({"issuerKeys": "reused", "issuerId": ""}), false),
-            (
-                json!({"issuerKeys": "reused", "issuerId": "farm-office", "kid": "office 2026"}),
+                json!({"type": "reused", "issuerId": "farm-office", "kid": too_long}),
                 false,
             ),
             (
-                json!({"issuerKeys": "reused", "issuerId": "farm-office", "kid": ""}),
-                false,
-            ),
-            (
-                json!({"issuerKeys": "reused", "issuerId": "farm-office", "kid": "clé"}),
-                false,
-            ),
-            (
-                json!({"issuerKeys": "reused", "issuerId": "farm-office", "kid": too_long}),
-                false,
-            ),
-            (
-                json!({"issuerKeys": "reused", "issuerId": "farm-office", "kid": 7}),
+                json!({"type": "reused", "issuerId": "farm-office", "kid": 7}),
                 false,
             ),
         ] {

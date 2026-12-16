@@ -591,7 +591,7 @@ mod tests {
         .unwrap();
         let facts = fs::read_to_string(output).unwrap();
         assert!(
-            facts.ends_with("callContext:\n  issuerKeys: not-compared\n"),
+            facts.ends_with("callContext:\n  type: not-compared\n"),
             "{facts}"
         );
         for forbidden in ["secret:", "session-call-context", "/run/"] {

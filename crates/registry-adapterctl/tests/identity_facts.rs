@@ -134,7 +134,7 @@ fn a_call_context_verifier_whose_keys_are_unavailable_is_not_compared() {
     assert!(result.status.success(), "{result:?}");
     let facts = std::fs::read_to_string(root.path().join("facts.yaml")).unwrap();
     assert!(
-        facts.ends_with("callContext:\n  issuerKeys: not-compared\n"),
+        facts.ends_with("callContext:\n  type: not-compared\n"),
         "{facts}"
     );
     let secrets_root = root.path().display().to_string();

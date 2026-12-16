@@ -199,13 +199,13 @@
           "additionalProperties": false,
           "description": "Every issuer key set was read where the facts were written, and none\nholds a call context key.",
           "properties": {
-            "issuerKeys": {
+            "type": {
               "const": "compared-clean",
               "type": "string"
             }
           },
           "required": [
-            "issuerKeys"
+            "type"
           ],
           "type": "object"
         },
@@ -213,13 +213,13 @@
           "additionalProperties": false,
           "description": "No key set that was read holds a call context key, and at least one\nwas not compared: its keys are fetched at run time, or it could not\nbe read where the facts were written.",
           "properties": {
-            "issuerKeys": {
+            "type": {
               "const": "not-compared",
               "type": "string"
             }
           },
           "required": [
-            "issuerKeys"
+            "type"
           ],
           "type": "object"
         },
@@ -231,19 +231,19 @@
               "$ref": "#/$defs/LocalId",
               "description": "The issuer entry whose key set holds the key."
             },
-            "issuerKeys": {
-              "const": "reused",
-              "type": "string"
-            },
             "kid": {
               "description": "The key's `kid` in that key set, or in the call context key set\nwhen the issuer's copy carries none.",
               "maxLength": 128,
               "pattern": "^[!-~]+$",
               "type": "string"
+            },
+            "type": {
+              "const": "reused",
+              "type": "string"
             }
           },
           "required": [
-            "issuerKeys",
+            "type",
             "issuerId"
           ],
           "type": "object"

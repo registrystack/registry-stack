@@ -201,7 +201,7 @@ fn a_call_context_verifier_whose_keys_are_unavailable_is_not_compared() {
     report(&generate(&project, &output));
     let facts = fs::read_to_string(&output).unwrap();
     assert!(
-        facts.ends_with("callContext:\n  issuerKeys: not-compared\n"),
+        facts.ends_with("callContext:\n  type: not-compared\n"),
         "{facts}"
     );
     for forbidden in ["secret:", "session-call-context"] {

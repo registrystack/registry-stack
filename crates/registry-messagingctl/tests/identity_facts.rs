@@ -185,7 +185,7 @@ fn an_unavailable_call_context_key_set_is_stated_as_not_compared() {
     assert!(ok, "{report}");
     assert_eq!(
         std::fs::read_to_string(&output).unwrap(),
-        format!("{GOLDEN}callContext:\n  issuerKeys: not-compared\n")
+        format!("{GOLDEN}callContext:\n  type: not-compared\n")
     );
 }
 

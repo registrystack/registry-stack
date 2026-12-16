@@ -58,7 +58,7 @@ fn the_call_context_member_round_trips() {
     let yaml = written.to_yaml().expect("yaml");
     assert!(
         yaml.ends_with(
-            "callContext:\n  issuerKeys: reused\n  issuerId: farm-office\n  kid: office-2026\n"
+            "callContext:\n  type: reused\n  issuerId: farm-office\n  kid: office-2026\n"
         ),
         "{yaml}"
     );
@@ -75,29 +75,29 @@ fn a_document_without_a_verifier_keeps_its_bytes() {
 #[test]
 fn a_call_context_member_that_does_not_fit_its_result_is_refused() {
     for (member, code) in [
-        ("callContext:\n  issuerKeys: reused\n", "config.missing-key"),
+        ("callContext:\n  type: reused\n", "config.missing-key"),
         (
-            "callContext:\n  issuerKeys: compared-clean\n  issuerId: farm-office\n",
+            "callContext:\n  type: compared-clean\n  issuerId: farm-office\n",
             "config.unknown-key",
         ),
         (
-            "callContext:\n  issuerKeys: not-compared\n  kid: office-2026\n",
+            "callContext:\n  type: not-compared\n  kid: office-2026\n",
             "config.unknown-key",
         ),
-        (
-            "callContext:\n  issuerKeys: fetched\n",
-            "config.unknown-variant",
-        ),
+        ("callContext:\n  type: fetched\n", "config.unknown-variant"),
         ("callContext: {}\n", "config.missing-key"),
+        (
+            "callContext:\n  issuerKeys: compared-clean\n",
+            "config.missing-key",
+        ),
     ] {
         let text = format!("{WITHOUT_VERIFIER}{member}");
         assert_eq!(codes(&text), [code], "{member}");
     }
-    let text =
-        format!("{WITHOUT_VERIFIER}callContext:\n  issuerKeys: reused\n  issuerId: Farm Office\n");
+    let text = format!("{WITHOUT_VERIFIER}callContext:\n  type: reused\n  issuerId: Farm Office\n");
     assert_eq!(codes(&text), ["identity.facts.invalid-id"]);
     let text = format!(
-        "{WITHOUT_VERIFIER}callContext:\n  issuerKeys: reused\n  issuerId: farm-office\n  kid: \"office 2026\"\n"
+        "{WITHOUT_VERIFIER}callContext:\n  type: reused\n  issuerId: farm-office\n  kid: \"office 2026\"\n"
     );
     assert_eq!(codes(&text), ["identity.facts.invalid-id"]);
 }

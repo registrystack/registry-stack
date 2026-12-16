@@ -272,7 +272,7 @@ fn a_call_context_verifier_whose_keys_are_not_mounted_is_stated_as_not_compared(
     assert!(ok, "{stdout}\n{stderr}");
     assert_eq!(
         std::fs::read_to_string(&output).unwrap(),
-        format!("{GOLDEN}callContext:\n  issuerKeys: not-compared\n")
+        format!("{GOLDEN}callContext:\n  type: not-compared\n")
     );
 }
 
