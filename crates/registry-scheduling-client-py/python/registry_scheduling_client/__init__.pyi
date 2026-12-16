@@ -393,8 +393,10 @@ SchedulingErrorKind: TypeAlias = Literal[
 # failure, so the catalogue is closed.
 SchedulingProblemCode: TypeAlias = Literal[
     "access-profile.ambiguous",
+    "acting-for.unsupported",
     "authentication.refused",
     "booking.duplicate-active",
+    "call-context.invalid",
     "cancellation.cutoff-passed",
     "capability.unmatched",
     "capacity.exhausted",
