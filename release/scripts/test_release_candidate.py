@@ -1636,6 +1636,7 @@ class ReleaseCandidateTest(TestCase):
                         "package-lock.json",
                         "host.mjs",
                         "migrations.mjs",
+                        "store.mjs",
                         "static-types.json",
                         "egress-fetch.mjs",
                     )
@@ -2240,13 +2241,14 @@ class ReleaseCandidateTest(TestCase):
         host = root / "deploy/examples/business-registration"
         host.mkdir(parents=True)
         for name in ("Dockerfile", ".dockerignore", "package.json", "package-lock.json", "host.mjs",
-                     "migrations.mjs", "static-types.json"):
+                     "migrations.mjs", "store.mjs", "static-types.json"):
             shutil.copy2(ROOT / "deploy/examples/business-registration" / name, host / name)
         with roster_patch.object(self.module, "_candidate_image_names", return_value={"functions-host"}):
             with self.assertRaisesRegex(self.module.CandidateError, "egress-fetch.mjs is missing"):
                 self.module.check_image_onboarding(root, "0.56.1")
 
-    def test_functions_host_onboarding_requires_migrations_module(self) -> None:
+    def test_functions_host_onboarding_requires_host_modules(self) -> None:
+        # host.mjs imports these sibling modules, so the image cannot start without them.
         root = self.onboarding_repository()
         host = root / "deploy/examples/business-registration"
         host.mkdir(parents=True)
@@ -2254,9 +2256,10 @@ class ReleaseCandidateTest(TestCase):
                      "static-types.json", "egress-fetch.mjs"):
             shutil.copy2(ROOT / "deploy/examples/business-registration" / name, host / name)
         with roster_patch.object(self.module, "_candidate_image_names", return_value={"functions-host"}):
-            with self.assertRaisesRegex(self.module.CandidateError, "migrations.mjs is missing"):
-                self.module.check_image_onboarding(root, "0.56.1", allow_missing_baseline=True)
-            shutil.copy2(ROOT / "deploy/examples/business-registration/migrations.mjs", host / "migrations.mjs")
+            for module in ("migrations.mjs", "store.mjs"):
+                with self.assertRaisesRegex(self.module.CandidateError, f"{re.escape(module)} is missing"):
+                    self.module.check_image_onboarding(root, "0.56.1", allow_missing_baseline=True)
+                shutil.copy2(ROOT / "deploy/examples/business-registration" / module, host / module)
             self.assertEqual(
                 {"functions-host"},
                 self.module.check_image_onboarding(root, "0.56.1", allow_missing_baseline=True),

@@ -152,8 +152,14 @@ class BuildReleaseImageTest(unittest.TestCase):
         expected = expected.replace("--metadata-file", "--build-arg FUNCTIONS_HOST_VERSION=1.2.3 --metadata-file")
         self.assertEqual([expected.removesuffix(".") + str(reference)], self.build_calls())
 
-    def test_functions_host_validates_migrations_module_in_build_context(self) -> None:
-        context = self.tmp / "context"
+    def test_functions_host_validates_host_modules_in_build_context(self) -> None:
+        # host.mjs imports these sibling modules, so the image needs the release source's bytes.
+        for module in ("migrations.mjs", "store.mjs"):
+            with self.subTest(module=module):
+                self.assert_functions_host_validates_module(module)
+
+    def assert_functions_host_validates_module(self, module: str) -> None:
+        context = self.tmp / f"context-{module}"
         installer = context / "release/scripts/install-runtime-packages.sh"
         installer.parent.mkdir(parents=True)
         shutil.copy2(ROOT / "release/scripts/install-runtime-packages.sh", installer)
@@ -166,41 +172,43 @@ class BuildReleaseImageTest(unittest.TestCase):
             "package-lock.json",
             "host.mjs",
             "migrations.mjs",
+            "store.mjs",
             "static-types.json",
             "egress-fetch.mjs",
         ):
             shutil.copy2(reference / name, staged / name)
 
+        self.log.write_text("", encoding="utf-8")
         matching = self.run_script("functions-host", RELEASE_IMAGE_CONTEXT=str(context))
         self.assertEqual(0, matching.returncode, matching.stderr)
 
-        (staged / "migrations.mjs").unlink()
+        (staged / module).unlink()
         self.log.write_text("", encoding="utf-8")
         missing = self.run_script("functions-host", RELEASE_IMAGE_CONTEXT=str(context))
         self.assertEqual(2, missing.returncode)
         self.assertIn(
-            "Functions host build context does not match release source: migrations.mjs",
+            f"Functions host build context does not match release source: {module}",
             missing.stderr,
         )
         self.assertEqual("", self.log.read_text(encoding="utf-8"))
 
-        (staged / "migrations.mjs").write_text("// drifted\n", encoding="utf-8")
+        (staged / module).write_text("// drifted\n", encoding="utf-8")
         self.log.write_text("", encoding="utf-8")
         drifted = self.run_script("functions-host", RELEASE_IMAGE_CONTEXT=str(context))
         self.assertEqual(2, drifted.returncode)
         self.assertIn(
-            "Functions host build context does not match release source: migrations.mjs",
+            f"Functions host build context does not match release source: {module}",
             drifted.stderr,
         )
         self.assertEqual("", self.log.read_text(encoding="utf-8"))
 
-        (staged / "migrations.mjs").unlink()
-        (staged / "migrations.mjs").symlink_to(reference / "migrations.mjs")
+        (staged / module).unlink()
+        (staged / module).symlink_to(reference / module)
         self.log.write_text("", encoding="utf-8")
         symlinked = self.run_script("functions-host", RELEASE_IMAGE_CONTEXT=str(context))
         self.assertEqual(2, symlinked.returncode)
         self.assertIn(
-            "Functions host build context does not match release source: migrations.mjs",
+            f"Functions host build context does not match release source: {module}",
             symlinked.stderr,
         )
         self.assertEqual("", self.log.read_text(encoding="utf-8"))

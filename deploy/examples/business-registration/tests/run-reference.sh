@@ -324,7 +324,7 @@ cp -R "$repo/products/platform/examples/service-previews/business-registration" 
 if "$candidate"; then
   dependencies="$scratch/client"
   install -d "$REFERENCE_HOST" "$dependencies"
-  cp "$recipe/"{package.json,package-lock.json,host.mjs,migrations.mjs,static-types.json,egress-fetch.mjs} "$REFERENCE_HOST/"
+  cp "$recipe/"{package.json,package-lock.json,host.mjs,migrations.mjs,store.mjs,static-types.json,egress-fetch.mjs} "$REFERENCE_HOST/"
   cp "$client/"{package.json,package-lock.json} "$dependencies/"
   npm --prefix "$REFERENCE_HOST" ci --omit=dev --ignore-scripts --no-audit --no-fund
   npm --prefix "$dependencies" ci --ignore-scripts --no-audit --no-fund
