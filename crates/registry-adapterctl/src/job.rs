@@ -772,8 +772,11 @@ mod tests {
     /// the runtime config, the profile, and the project.
     #[test]
     fn the_report_counts_the_five_files_the_check_opens() {
+        // Production posture refuses a runtime path with `..` components.
         let base = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../products/adapter/fixtures/corpus/base-job");
+            .join("../../products/adapter/fixtures/corpus/base-job")
+            .canonicalize()
+            .unwrap();
         let args = JobCheckArgs {
             posture: None,
             pack: base.join("pack.yaml"),
