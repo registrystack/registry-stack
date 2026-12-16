@@ -41,11 +41,13 @@ class ReferenceHost(unittest.TestCase):
             work.mkdir(parents=True)
             for shared_fixture in (
                 Path("clients/typescript/preview/tests/route-parity-fixtures.mjs"),
+                Path("clients/typescript/functions/store.ts"),
                 Path("crates/registry-session/tests/fixtures/function-problem-markers.json"),
             ):
                 (root / shared_fixture).parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(source_root / shared_fixture, root / shared_fixture)
-            for name in ("package.json", "package-lock.json", "host.mjs", "migrations.mjs", "static-types.json", "egress-fetch.mjs"):
+            for name in ("package.json", "package-lock.json", "host.mjs", "migrations.mjs", "store.mjs", "static-types.json",
+                         "egress-fetch.mjs"):
                 shutil.copy2(EXAMPLE / name, work / name)
             shutil.copytree(EXAMPLE / "tests", work / "tests")
             for command in (
