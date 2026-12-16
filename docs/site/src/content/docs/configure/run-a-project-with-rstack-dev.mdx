@@ -444,7 +444,7 @@ Neither holds product authority of its own: the owning product checks every call
 
 ### Call a function from the page
 
-Declare functions under `functions.<id>` in `service.yaml` (`asCaller`, `asService`, `callers` for `page`, `machine`, `coordinator`, or `public`, `secrets`, `connections`, `outbound` [declared, not enforced], and `limits`).
+Declare functions under `functions.<id>` in `service.yaml` (`asCaller`, `asService`, `callers` for `page`, `machine`, `coordinator`, `public`, or `webhook`, `secrets`, `connections`, `outbound` [declared, not enforced], and `limits`).
 Put each handler at `functions/<id>/index.ts` exporting `defineFunction('<id>', async (request, ctx) => ...)` from `generated/server.js`.
 `rstack service check` validates every declaration and prints the JSON pointer and remedy for every finding.
 
@@ -460,7 +460,7 @@ const answer = await renew({ body: { licenceId } })
 Reuse the returned `attempt` handle when retrying after an uncertain outcome so the same `Idempotency-Key` is sent.
 Pass `abandonUnresolved: true` only when the user explicitly starts a new request.
 For parallel distinct writes, use `functions.invoke` with separate idempotency keys.
-Inside handlers, use `ctx.asCaller` (signed page calls), `ctx.asService`, `ctx.caller`, `ctx.secrets`, `ctx.connections`, `ctx.signal`, and `ctx.idempotencyKey`.
+Inside handlers, use `ctx.asCaller` (signed page calls), `ctx.asService`, `ctx.caller`, `ctx.secrets`, `ctx.connections`, `ctx.signal`, `ctx.idempotencyKey`, and for a [webhook call](#receive-a-webhook) `ctx.webhook`.
 Read an acting user's email from `ctx.caller.person.claims.email` rather than an editable page field.
 For later decision notices, read the applicant's email from the authoritative registry record.
 
@@ -485,28 +485,160 @@ Copy the printed `functions` block into the Session runtime file and repeat the 
 
 ### Stream an answer
 
-For a download or event feed, add `stream: {}` under the function's `limits` in `service.yaml`.
-Without it, `timeoutSeconds` covers the whole answer. With it, send the first non-empty chunk within that time (10 seconds by default).
-Return a `Response` with a `ReadableStream` body and produce one chunk per `pull` so slow readers can keep up.
+For a download or event feed, declare `limits.stream` on the function in `service.yaml`.
+`stream: {}` takes the defaults.
 
-The host cuts the stream after `idleSeconds` between chunks (default 30) or `maximumSeconds` from admission (default 60).
-Set the total at least as high as `timeoutSeconds`, up to 900 seconds or 60 for public callers. Coordinator requires a whole answer.
-Errors (HTTP 400 and above) must fit within `limits.bodyBytes` and finish within `timeoutSeconds`.
+```yaml title="service.yaml"
+functions:
+  export:
+    limits:
+      timeoutSeconds: 10
+      stream:
+        idleSeconds: 30
+        maximumSeconds: 300
+        productCalls: false
+```
 
+Without `limits.stream`, `timeoutSeconds` covers the whole answer. With it, three clocks run from admission:
+
+| Clock | Key | Default and range | Ends when | When it runs out |
+| --- | --- | --- | --- | --- |
+| First chunk | `timeoutSeconds` | 10. 1 to 60 with a page or public caller, 1 to 900 otherwise | The first non-empty chunk is ready | A complete `504 function.timeout` (503 for a machine caller) |
+| Idle | `stream.idleSeconds` | 30. 1 to 900 | Restarts with each chunk | The answer is cut |
+| Total | `stream.maximumSeconds` | 60. `timeoutSeconds` to 900, at most 60 for a public caller | Never restarts | The answer is cut |
+
+Return a `Response` with a `ReadableStream` body that produces one chunk in each `pull`.
+The platform asks for a chunk only when the caller can take one. A stream that enqueues without waiting holds everything it wrote in the function's memory.
+Send the first chunk at once. For an event stream, send a comment line.
+Then send something at least every `idleSeconds`. A caller that stops reading for that long is cut too.
+
+When the caller goes away or a clock cuts the answer, `ctx.signal` aborts and your stream's `cancel` runs. Stop work there.
+Work passed to `ctx.afterResponse` still runs, within what is left of `maximumSeconds`.
+See [function deadlines](../../reference/typescript-clients/#function-deadlines-and-streams) for what `ctx.deadline` shows.
+
+By default, the function can call products only until `timeoutSeconds`. Later product calls fail with 403 `session.call-ended` and the function log names `productCalls`.
+Read what you need first, or set `productCalls: true` so the call pass lasts until `maximumSeconds` for the same products.
 The stream can continue after sign-out and holds a concurrency slot until it ends.
-Read products before `timeoutSeconds` or set `limits.stream.productCalls: true` to extend the pass to the total deadline for the same products.
-If access needs a live session, stop sending data when a product answers 401. A verified `403 session.call-ended` refuses that call only. Do not retry with the expired pass.
-See [function deadlines](../../reference/typescript-clients/#function-deadlines-and-streams) for cancellation.
+If access needs a live session, set `productCalls: true` and stop sending data when a product answers 401 `session.expired`. Do not retry with the expired pass.
+
+An error answer (HTTP 400 and above) is never a stream. It must fit within `limits.bodyBytes` and finish within `timeoutSeconds`.
+Once the first chunk is out, the status cannot change: a later failure ends the answer abruptly.
+The hosts pass every answer on as the function produces it, with its `Content-Encoding`, and bound a success answer by time, not size.
+Coordinator and webhook senders read one whole answer, so `rstack service check` refuses `limits.stream` beside `callers.coordinator` or `callers.webhook` (`rstack.service.function-stream-caller`).
 
 From a signed-in page, use same-origin `fetch` with `Registry-Client: page` and read `response.body` as chunks arrive.
 `EventSource` cannot send the header, so use it only for public functions. `functions.invoke` reads the whole answer.
 Treat a failed read as an unknown outcome even after a 200. Keep the same idempotency key on retry.
 
-{/* Evidence: crates/registry-platform-config/src/service_compiler.rs StreamDeclaration, CompiledStream;
-    clients/typescript/generate-service.ts firstAnswerChunk, trackAnswerBody, serveCall, markFunctionCallEnded;
+{/* Evidence: crates/registry-platform-config/src/service_compiler.rs StreamDeclaration, CompiledStream,
+    DEFAULT_FUNCTION_TIMEOUT_SECONDS, MAXIMUM_FUNCTION_TIMEOUT_SECONDS, MAXIMUM_PAGE_FUNCTION_TIMEOUT_SECONDS,
+    DEFAULT_STREAM_IDLE_SECONDS, DEFAULT_STREAM_MAXIMUM_SECONDS;
+    crates/registry-platform-config/src/service_compiler/tests.rs limits_stream_defaults_are_30_and_60,
+    stream_with_coordinator_caller_is_refused, public_stream_above_60_seconds_is_refused, a_webhook_caller_keeps_the_person_public_and_stream_rules;
+    clients/typescript/generate-service.ts firstAnswerChunk, trackAnswerBody, serveCall, markFunctionCallEnded, failureAnswer, timeoutAnswer, readBody;
     clients/typescript/preview/gateway.mjs relayFunctionAnswer, passDeadline;
     clients/typescript/core.ts invokeOnce;
-    deploy/examples/business-registration/tests/function-parity.test.mjs cut_answer_is_not_a_clean_end, product_call_late_in_a_stream_with_product_calls_succeeds. */}
+    deploy/examples/business-registration/tests/function-parity.test.mjs cut_answer_is_not_a_clean_end,
+    caller_disconnect_reaches_the_function_within_2_seconds, product_call_after_timeout_without_product_calls_is_refused_call_ended,
+    product_call_late_in_a_stream_with_product_calls_succeeds. */}
+
+### Receive a webhook
+
+To let a sender outside the service, such as a payment provider, post events to a function, declare one webhook caller:
+
+```yaml title="service.yaml"
+functions:
+  fee-paid:
+    callers:
+      webhook:
+        scheme: standard-webhooks
+        secret: payment-webhook
+        delivery: inline
+```
+
+- `scheme`: `standard-webhooks` when the sender signs each delivery with the Standard Webhooks headers, or `path-token` when it signs nothing.
+- `secret`: the name of the secret that Registry Session checks deliveries with, in the same form as names under `secrets`. Only Session receives it. A function that lists the same name under `secrets` is refused with `rstack.service.function-secret-reserved`.
+- `delivery`: write `inline`. The function runs during the sender's request, and its answer goes to the sender. There is no default. Without `delivery`, `rstack service check` reports `config.missing-key` at `/functions/<id>/callers/webhook`. `queued` is refused with `rstack.service.function-not-available`.
+
+A webhook sender is not a person, so a function that only webhook, machine or Coordinator callers reach cannot list `asCaller`. Reach products with `asService`.
+`limits.bodyBytes` can be at most 1048576 (1 MiB), because Session holds the whole body to check it. A webhook function cannot stream.
+
+#### Give the sender its secret and address
+
+The sender posts to `/api/webhooks/functions/<id>` for `standard-webhooks`, or to `/api/webhooks/functions/<id>/<token>` for `path-token`.
+
+- `standard-webhooks`: the secret is the signing key, read as 32 to 64 exact bytes by the [delivery key rules](../../reference/delivery-signing/#the-key). If the sender gives you a `whsec_` secret, store the bytes its base64 part decodes to, not the text. Session needs exactly one `webhook-id`, a `webhook-timestamp` within 300 seconds of its clock, and a `v1` signature over the exact body.
+- `path-token`: the secret is the token, 32 random bytes written as 43 base64url characters without padding and without a newline. For `rstack dev`, create it in `fixture/` and give the sender the whole URL:
+
+  ```sh
+  (umask 077; openssl rand -base64 32 | tr '+/' '-_' | tr -d '=\n' > fixture/payment-webhook)
+  ```
+
+  The token in the URL is the secret. Keep that URL out of tickets and logs.
+
+For `rstack dev`, give the webhook secret a value under `preview.secrets` in `dev.yaml` as `secret:file/<file>`, with an owner-only file in `fixture/` beside `dev.yaml`.
+The run hands it to Session alone, and no function sees it in `ctx.secrets`.
+Without a value, `rstack dev` refuses with `Function <id> names webhook secret <name>, which has no development value.`
+To add a webhook function or change which secret it names, stop the run and start it again.
+In a preview, post deliveries to the route under the loopback application URL that `start` prints.
+
+In a deployment, Session reads the secret `<name>` from `secret:file/webhook-<name>` through its file secret provider, for example `webhook-payment-webhook`.
+`rstack service session-functions` writes that reference. It refuses with `rstack.service.function-webhook-secret` when Session declares no file secret provider, and also refuses when Session lacks `webhookCheckListener` or `gateway.service.webhookCheckPort`.
+Session refuses to start when the file does not have its scheme's shape. The message names the field and never the value.
+
+#### What the sender and the function see
+
+| Answer to the sender | When |
+| --- | --- |
+| 401 `session.refused` | A header, the timestamp, the signature or the token failed the check. The answer does not say which. The function does not run. |
+| 404 | No webhook function has that path, or the path has the other scheme's shape. |
+| 405 | The method is not `POST`. |
+| 413 `function.body-too-large` | The body is over 1 MiB or the function's `limits.bodyBytes`. |
+| 503 with `Retry-After` | Session cannot admit the call at that moment, or the function timed out or was busy. The sender may retry. |
+| The function's answer | Every other case. |
+
+When verification fails, Session logs the reason without writing an audit entry.
+In `rstack dev`, look in `logs/session-runtime.log` in the run directory.
+If verification succeeds but all pass slots are in use, the journal records `webhook-admit` with outcome `busy`.
+
+The function receives the request body exactly as sent, and:
+
+- `ctx.caller`: `{ kind: 'service', via: 'webhook', role: null, clientId: 'webhook' }`.
+- `ctx.webhook`: `{ eventId, receivedAt, delivery: 'inline' }`. `receivedAt` is a `Date`: the time Session received the delivery.
+- A call key of `webhook:<eventId>`. `ctx.idempotencyKey` and the generated product clients derive write keys from it. They ignore any `Idempotency-Key` the sender sends.
+
+#### Make the handler safe to repeat
+
+A sender may deliver the same event more than once, and Session admits every verified copy.
+With `standard-webhooks`, `eventId` is the sender's `webhook-id`. A product write with a derived key repeats as a no-op. Key any other effect on `ctx.webhook.eventId`.
+With `path-token`, the sender sends no event ID, so `eventId` names this delivery and not the sender's event.
+Two deliveries of one event get two IDs and two call keys, and nothing removes the repeat. Read the sender's current state before each effect.
+
+To test the handler without a sender, pass `caller` and `webhook` as above to `fakeContext` from `@registrystack/client/functions/testing`.
+Give that context to `expectRetrySafe` to check that a repeated delivery gives the same answer and keys.
+
+{/* Evidence: crates/registry-platform-config/src/service_compiler.rs WebhookDeclaration, WebhookScheme, WebhookDelivery, MAXIMUM_WEBHOOK_BODY_BYTES;
+    crates/registry-platform-config/src/service_compiler/tests.rs an_inline_webhook_caller_compiles_without_handing_its_secret_to_the_function,
+    a_webhook_caller_must_write_its_delivery, a_webhook_secret_uses_the_secret_grammar_and_reaches_no_function,
+    a_webhook_caller_keeps_the_person_public_and_stream_rules, service_schema_offers_only_inline_webhook_delivery;
+    crates/registry-platform-config/src/session_functions.rs WEBHOOK_FUNCTIONS_PREFIX;
+    crates/registry-session/src/check/webhook_door.rs PATH_TOKEN_CHARACTERS, is_path_token, webhook_admission,
+    each_webhook_secret_has_its_scheme_shape_or_session_refuses_to_start;
+    crates/registry-session/tests/webhook.rs a_verified_delivery_without_a_pass_slot_is_busy;
+    crates/registry-session/src/wire.rs WEBHOOK_CHECK_REQUEST_HEADERS, CALL_WEBHOOK_HEADERS;
+    crates/registry-session/README.md;
+    crates/registry-platform-crypto/src/delivery_signature.rs DELIVERY_TOLERANCE;
+    crates/registry-rstack-dev/src/preview.rs check_secrets, a_served_webhook_secret_takes_an_owner_only_file_value_kept_from_the_function;
+    crates/registry-rstack-dev/src/products.rs a_webhook_secret_is_staged_owner_only_for_session_and_never_named_to_a_function;
+    crates/registry-rstack-dev/src/reload/tests.rs adding_a_webhook_function_names_webhook_secrets_in_the_restart_refusal;
+    crates/registry-rstack-dev/src/esignet_preview.rs session-runtime.log;
+    crates/registry-rstack/src/session_functions.rs FunctionWebhook;
+    crates/registry-rstack/tests/session_functions.rs projects_an_inline_webhook_caller_with_its_session_secret_and_detects_drift,
+    webhook_callers_require_exactly_the_distinct_webhook_check_listener_and_port;
+    clients/typescript/generate-service.ts readWebhook, failureAnswer;
+    clients/typescript/functions/index.ts GenericFunctionContext;
+    clients/typescript/tests/function-testing.test.ts;
+    clients/typescript/preview/tests/session-preview.test.mjs. */}
 
 ### Use a private connection
 

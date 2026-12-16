@@ -181,9 +181,23 @@ The generated binding passes your handler the request and a typed context for th
 For a [declared stream](../../configure/run-a-project-with-rstack-dev/#stream-an-answer), read them again after the first chunk to see the total deadline. Neither reports idle time.
 `ctx.signal` aborts up to 250 milliseconds before the current deadline, on an idle timeout, on disconnect or when the call ends.
 Stop reading your source on cancellation. Work registered with `ctx.afterResponse` has only the remaining time.
+A host that runs the generated binding passes the declared clocks in `HostCall.limits.stream` (`idleSeconds`, `maximumSeconds` and `productCalls`), and leaves it out for a function without a stream.
 
 {/* Evidence: clients/typescript/generate-service.ts serveCall, firstAnswerChunk, trackAnswerBody;
+    clients/typescript/functions/index.ts HostCall;
     clients/typescript/tests/generate-preview.test.ts deadline_and_time_left_follow_the_running_clock, signal_survives_the_first_byte_deadline_of_a_started_stream. */}
+
+### Webhook calls
+
+For a function with a [webhook caller](../../configure/run-a-project-with-rstack-dev/#receive-a-webhook), `ctx.caller.via` is `'webhook'` and `ctx.webhook` is `{ eventId, receivedAt, delivery: 'inline' }`.
+`receivedAt` is a `Date`. The call key is `webhook:<eventId>`, so `ctx.idempotencyKey` gives the same keys for every delivery with that `eventId`.
+`ctx.webhook` is absent for every other caller.
+In tests, pass `webhook` to `fakeContext` and it keys the context on the event as the binding does.
+
+{/* Evidence: clients/typescript/generate-service.ts readWebhook, serveCall;
+    clients/typescript/functions/index.ts GenericFunctionContext;
+    clients/typescript/functions/testing.ts fakeContext;
+    clients/typescript/tests/function-testing.test.ts. */}
 
 ### Function connections
 
@@ -314,6 +328,7 @@ When passing `cursor` for the next page, omit `where`, `orderBy`, `select`, `cou
 ## Verify a signed delivery
 
 Import `verifyRequest` or `verifyDelivery` from `webhook.ts` to verify Standard Webhooks deliveries in edge functions.
+In a service function, declare a [webhook caller](../../configure/run-a-project-with-rstack-dev/#receive-a-webhook) instead. Session verifies each delivery before the function runs, and the function never holds the key.
 `verifyRequest` checks headers before reading the body stream once (1 MiB cap, never clone the request).
 `verifyDelivery(headers, body, options)` verifies raw header pairs and body bytes directly.
 
