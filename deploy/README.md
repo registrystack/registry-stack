@@ -367,7 +367,13 @@ to create the ConfigMap, runtime Secret and TLS Secret. The ConfigMap
 `$SESSION_IN/one-host`. Use the secret file names your runtime refers to in
 the runtime Secret `directory-session-v1`, and the HTTPS ingress certificate
 in `apply-tls`. Supply the issuer's CA in the runtime Secret and set
-`session.caBundleKey` if it uses a private CA.
+`session.caBundleKey` if it uses a private CA. Session also needs its own
+PostgreSQL database and the four database and sealing files those steps
+list. When this server runs the PostgreSQL of
+[Prepare and start BReg](#prepare-and-start-breg), `prepare_local.py` creates
+the database as described there. Otherwise create it on your own PostgreSQL,
+owned by a migration role, with a runtime role that may only connect, and add
+that server to `session.networkPolicy.dependencyEgress`.
 
 Save these settings as `values.json`. Substitute your image and bundle
 digests, HTTPS origin, ingress selectors and issuer address. The bundle
@@ -551,7 +557,16 @@ done
 
 ### Provide Session secrets and ingress TLS
 
-Session reads two secret files: `registrar-client`, the `business-registrar` client secret your issuer holds, and `audit-key`, a random audit hash key. Add `https-ca.pem`, the issuer's CA certificate, when the issuer's certificate chains to a private CA. Create them on the server, as for BReg's secrets. Run the block as root, for example from `sudo -i`, so that only root can read the files. `read -rs` takes the client secret without echoing it or keeping it in the shell history:
+Session reads these secret files:
+
+- `registrar-client`, the `business-registrar` client secret your issuer holds.
+- `audit-key`, a random audit hash key.
+- `call-context.jwk`, the dedicated private P-256 JWK with `alg: ES256` and its own `kid` that signs call contexts, as the [Compose reference host](examples/business-registration/README.md#prepare-the-breg-deployment-inputs-manually) describes. Keep it separate from every other key.
+- `migration-database-url` and `runtime-database-url`, one URL for each of Session's two database roles, `session_migration` and `session_runtime`, both to the `session` database on this server's PostgreSQL.
+- `database-ca`, the PostgreSQL CA, a copy of `breg-runtime/database-ca`.
+- `sealing-key`, 32 random raw bytes. Session seals the sessions it keeps in its database with it.
+
+Session runs as one replica and keeps sessions and sign-ins in progress in its database, so a restart keeps people signed in. Add `https-ca.pem`, the issuer's CA certificate, when the issuer's certificate chains to a private CA. Create the files on the server, as for BReg's secrets, once: a new sealing key signs everyone out, and `prepare_local.py` refuses database passwords that differ from the ones it already set. Run the block as root, for example from `sudo -i`, so that only root can read the files. `read -rs` takes the client secret without echoing it or keeping it in the shell history:
 
 ```bash
 SESSION_IN=/srv/registry-directory/session
@@ -561,6 +576,21 @@ read -rs -p 'business-registrar client secret: ' CLIENT_SECRET
 printf '%s' "$CLIENT_SECRET" > "$SESSION_IN/session-secrets/registrar-client"
 unset CLIENT_SECRET
 openssl rand -hex 32 | tr -d '\n' > "$SESSION_IN/session-secrets/audit-key"
+URL_HOST=registry-postgres.directory.svc.cluster.local:5432/session
+for role in migration runtime; do
+  printf 'postgresql://session_%s:%s@%s' "$role" "$(openssl rand -hex 24)" "$URL_HOST" \
+    > "$SESSION_IN/session-secrets/$role-database-url"
+done
+install -m 0600 /srv/registry-directory/inputs/breg-runtime/database-ca "$SESSION_IN/session-secrets/database-ca"
+openssl rand 32 > "$SESSION_IN/session-secrets/sealing-key"
+```
+
+Place `call-context.jwk` in the same directory, owner-only. Then create Session's database and roles with the `prepare_local.py` command from [Prepare and start BReg](#prepare-and-start-breg), the same inputs and one more argument. It checks both URLs before it changes anything, creates the `session` database owned by `session_migration`, lets `session_runtime` only connect, and sets both passwords. Run again with the same files, it changes nothing. It refuses a role that already has another password. Session creates its tables and grants `session_runtime` their privileges itself when it starts.
+
+```bash
+sudo env KUBECONFIG=/etc/rancher/k3s/k3s.yaml python3 deploy/prepare_local.py \
+  --kube-context default --namespace directory --release directory \
+  --inputs /srv/registry-directory/inputs --session-secrets "$SESSION_IN/session-secrets"
 ```
 
 Then create the Session ConfigMap, which holds both generated files, the Session Secret and the ingress certificate for the public origin. Save that certificate's chain and key as `apply.crt` and `apply.key` in `$SESSION_IN`, from a CA your clients trust, as for BReg's `ingress.crt`. For a test, make a self-signed one as root with `umask 077` and `subjectAltName=DNS:apply.example.org`, like the BReg command above:
@@ -570,11 +600,15 @@ sudo k3s kubectl -n "$NS" create configmap directory-session-v1 \
   --from-file=session.yaml="$SESSION_IN/one-host/session.yaml" --from-file=envoy.json="$SESSION_IN/one-host/envoy.json"
 sudo k3s kubectl -n "$NS" create secret generic directory-session-v1 \
   --from-file="$SESSION_IN/session-secrets/registrar-client" --from-file="$SESSION_IN/session-secrets/audit-key" \
+  --from-file="$SESSION_IN/session-secrets/call-context.jwk" \
+  --from-file="$SESSION_IN/session-secrets/migration-database-url" \
+  --from-file="$SESSION_IN/session-secrets/runtime-database-url" \
+  --from-file="$SESSION_IN/session-secrets/database-ca" --from-file="$SESSION_IN/session-secrets/sealing-key" \
   --from-file=https-ca.pem="$SESSION_IN/session-secrets/https-ca.pem"
 sudo k3s kubectl -n "$NS" create secret tls apply-tls --cert="$SESSION_IN/apply.crt" --key="$SESSION_IN/apply.key"
 ```
 
-Leave out the `https-ca.pem` line, and `caBundleKey` below, when clients already trust the issuer. Add these members to `values.json`. Take the Envoy digest from the [Compose reference host](examples/business-registration/compose.yaml). For `session.image`, use the `registry-session` digest from the matching release manifest, or set `repository` and `digest` to the registry you pushed your build to and its digest. Session's `dependencyEgress` must admit the issuer, and an issuer in this cluster also needs `session.hostAliases`, as described above for BReg:
+Leave out the `https-ca.pem` line, and `caBundleKey` below, when clients already trust the issuer. Add these members to `values.json`. Take the Envoy digest from the [Compose reference host](examples/business-registration/compose.yaml). For `session.image`, use the `registry-session` digest from the matching release manifest, or set `repository` and `digest` to the registry you pushed your build to and its digest. Session's `dependencyEgress` must admit the issuer and this server's PostgreSQL, and an issuer in this cluster also needs `session.hostAliases`, as described above for BReg:
 
 ```json
 {
@@ -613,7 +647,14 @@ Leave out the `https-ca.pem` line, and `caBundleKey` below, when clients already
         }
       ],
       "dependencyEgress": [
-        {"to": {"ipBlock": {"cidr": "203.0.113.10/32"}}, "ports": [{"port": 443, "protocol": "TCP"}]}
+        {"to": {"ipBlock": {"cidr": "203.0.113.10/32"}}, "ports": [{"port": 443, "protocol": "TCP"}]},
+        {
+          "to": {
+            "namespaceSelector": {"matchLabels": {"kubernetes.io/metadata.name": "directory"}},
+            "podSelector": {"matchLabels": {"app.kubernetes.io/name": "registry-postgres"}}
+          },
+          "ports": [{"port": 5432, "protocol": "TCP"}]
+        }
       ]
     }
   },

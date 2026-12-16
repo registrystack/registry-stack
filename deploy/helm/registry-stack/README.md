@@ -508,11 +508,26 @@ runtime file and `gateway envoy --verify-assembled` accepts the gateway file.
 | --- | --- | --- |
 | `session.runtimeConfig.configMapName` and `.key` | Session runtime file | `/etc/registry-session/runtime.yaml` |
 | `session.gateway.config.configMapName` and `.key` | Generated `envoy.json` | `/etc/registry-gateway/envoy.json` |
-| `session.runtimeSecrets.secretName` | Client secrets, audit hash key and optional CA bundle | `/run/session-secrets/*` |
+| `session.runtimeSecrets.secretName` | Client secrets, audit hash key, call-context signing key, store database URLs, database CA, sealing key and optional CA bundle | `/run/session-secrets/*` |
 | `session.gateway.tls.secretName` | Optional gateway certificate and key | `/run/tls/*` |
 | `session.audit.existingClaim` | Retained audit claim | `/var/lib/session` read-write |
 | `application.publicOrigin` | Public origin matching Session | `REGISTRY_FUNCTIONS_PUBLIC_ORIGIN` |
 | `application.bundle.existingClaim` | Frozen preview bundle from `rstack dev export-preview` | `/run/bundle` read-only |
+
+Session keeps sessions and sign-ins in progress in its own PostgreSQL
+database. The runtime file's `session.store` block names the two database
+URLs (`migrationUrlRef` and `runtimeUrlRef`), the database CA
+(`caBundleRef`) and the sealing key (`sealingKeys.current.keyRef`, 32 random
+raw bytes) as `secret:file/` references. Put those files in
+`session.runtimeSecrets.secretName`. The chart adds no value for them and
+does not check them. Give the database a migration role that owns it and a
+runtime role that may only connect. Session applies its own migrations at
+start and grants the runtime role its tables. The Session Pod carries the
+`registrystack.org/database-client` label. Add the database to
+`session.networkPolicy.dependencyEgress`, as for the other products. Back up
+the database with your other product databases, and keep the sealing key
+with every backup: rows sealed under a key Session no longer has do not
+open, and those people sign in again.
 
 Each `session.upstreams` entry names a gateway cluster, its loopback port and
 a target of `breg`, `casework`, `coordinator`, `pages` or `functions`. The
@@ -617,9 +632,10 @@ because a changed bundle needs a new claim. On a single K3s server,
 [Serve a service project through Session](../../README.md#serve-a-service-project-through-session)
 creates both claims and copies the bundle.
 
-Session holds sign-ins only in memory. Any restart or replacement of the
-Session Pod, including a `stop`, an upgrade or a changed Session input, signs
-everyone out. Their data is kept, and they sign in again.
+Session runs as one replica and keeps sign-ins in its database. A restart
+or replacement of the Session Pod, including a `stop`, an upgrade or a
+changed Session input, keeps people signed in. Calls in flight in the
+seconds between the old Pod and the new one fail.
 
 ### Generate the runtime file and gateway from the Compose source
 
