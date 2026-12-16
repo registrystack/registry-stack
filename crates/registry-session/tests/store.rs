@@ -7,17 +7,18 @@
 
 mod support;
 
+use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use axum::http::StatusCode;
 use serde_json::Value;
 use support::{
-    acting_for_json, assert_not_stored, browser, page, AuditSink, Harness, Options, Page,
-    StoreSchema, PERSON_AUDIENCE, SESSION_COOKIE,
+    acting_for_json, assert_not_stored, audience_of, browser, page, AuditSink, Harness, Options,
+    Page, StoreSchema, CITIZEN_CLIENT, FLOW_COOKIE, PERSON_AUDIENCE, SESSION_COOKIE,
 };
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
@@ -470,12 +471,14 @@ async fn a_start_refuses_a_store_it_cannot_use_and_grants_a_runtime_role() {
 }
 
 /// A TCP relay between Session and the test server. It counts the
-/// statements Session sends and the round trips they take, and can cut
-/// every connection and refuse new ones, as a network outage would.
+/// statements Session sends and the round trips they take, keeps the text
+/// of each statement it executes, and can cut every connection and refuse
+/// new ones, as a network outage would.
 struct Relay {
     address: SocketAddr,
     statements: Arc<AtomicU64>,
     round_trips: Arc<AtomicU64>,
+    executed: Arc<Mutex<Vec<String>>>,
     open: Arc<AtomicBool>,
     cut: watch::Sender<u64>,
 }
@@ -487,12 +490,14 @@ impl Relay {
             address: listener.local_addr().expect("address"),
             statements: Arc::default(),
             round_trips: Arc::default(),
+            executed: Arc::default(),
             open: Arc::new(AtomicBool::new(true)),
             cut: watch::channel(0).0,
         };
-        let (statements, round_trips, open, cut) = (
+        let (statements, round_trips, executed, open, cut) = (
             relay.statements.clone(),
             relay.round_trips.clone(),
+            relay.executed.clone(),
             relay.open.clone(),
             relay.cut.clone(),
         );
@@ -501,7 +506,8 @@ impl Relay {
                 if !open.load(Ordering::Acquire) {
                     continue;
                 }
-                let (statements, round_trips) = (statements.clone(), round_trips.clone());
+                let (statements, round_trips, executed) =
+                    (statements.clone(), round_trips.clone(), executed.clone());
                 let mut cut = cut.subscribe();
                 tokio::spawn(async move {
                     let Ok(outbound) = TcpStream::connect(server).await else {
@@ -510,7 +516,7 @@ impl Relay {
                     let (mut from_session, mut to_session) = inbound.into_split();
                     let (mut from_server, mut to_server) = outbound.into_split();
                     tokio::select! {
-                        _ = count(&mut from_session, &mut to_server, &statements, &round_trips) => {}
+                        _ = count(&mut from_session, &mut to_server, &statements, &round_trips, &executed) => {}
                         _ = tokio::io::copy(&mut from_server, &mut to_session) => {}
                         _ = cut.changed() => {}
                     }
@@ -538,10 +544,16 @@ impl Relay {
         )
     }
 
+    /// The text of each statement executed since the last call, in order.
+    fn executed(&self) -> Vec<String> {
+        std::mem::take(&mut *self.executed.lock().expect("lock"))
+    }
+
     /// Waits until Session has sent nothing for `quiet`.
     async fn settle(&self, quiet: Duration) {
         loop {
             self.take();
+            self.executed();
             tokio::time::sleep(quiet).await;
             if self.take() == (0, 0) {
                 return;
@@ -552,13 +564,18 @@ impl Relay {
 
 /// Forwards what Session sends, counting a simple query as one statement
 /// and one round trip, an `Execute` as one statement and a `Sync` as one
-/// round trip.
+/// round trip. Each simple query and `Execute` adds its text to `executed`.
 async fn count(
     from: &mut OwnedReadHalf,
     to: &mut OwnedWriteHalf,
     statements: &AtomicU64,
     round_trips: &AtomicU64,
+    executed: &Mutex<Vec<String>>,
 ) -> std::io::Result<()> {
+    // The text of each statement parsed on this connection by its name, and
+    // of the statement bound last, which the next `Execute` runs.
+    let mut parsed = HashMap::new();
+    let mut bound = String::new();
     // Untagged messages come first: an SSL or GSS request, answered with a
     // single byte, and then the startup message.
     loop {
@@ -579,10 +596,23 @@ async fn count(
         from.read_exact(&mut body).await?;
         match tag {
             b'Q' => {
+                executed
+                    .lock()
+                    .expect("lock")
+                    .push(c_string(&body).0.to_owned());
                 statements.fetch_add(1, Ordering::AcqRel);
                 round_trips.fetch_add(1, Ordering::AcqRel);
             }
+            b'P' => {
+                let (name, rest) = c_string(&body);
+                parsed.insert(name.to_owned(), c_string(rest).0.to_owned());
+            }
+            b'B' => {
+                let (_portal, rest) = c_string(&body);
+                bound = parsed.get(c_string(rest).0).cloned().unwrap_or_default();
+            }
             b'E' => {
+                executed.lock().expect("lock").push(bound.clone());
                 statements.fetch_add(1, Ordering::AcqRel);
             }
             b'S' => {
@@ -594,6 +624,24 @@ async fn count(
         to.write_u32(length).await?;
         to.write_all(&body).await?;
     }
+}
+
+/// The text up to the first zero byte of `bytes`, and what follows it.
+fn c_string(bytes: &[u8]) -> (&str, &[u8]) {
+    let end = bytes
+        .iter()
+        .position(|byte| *byte == 0)
+        .expect("a C string");
+    (
+        std::str::from_utf8(&bytes[..end]).expect("utf-8"),
+        &bytes[end + 1..],
+    )
+}
+
+/// Whether `statement` is the review read: the one statement that finds the
+/// sessions holding a Casework bearer through the bearer index.
+fn is_review_read(statement: &str) -> bool {
+    statement.starts_with("SELECT") && statement.contains("FROM review_tokens")
 }
 
 /// Section 4 of the store ruling, on PostgreSQL: a module check, who-am-I
@@ -912,6 +960,321 @@ async fn tokens_read_before_a_failed_sign_out_are_revoked() {
     assert_eq!(signed_out.status, StatusCode::SEE_OTHER);
     assert!(journaled(&harness).contains(&"sign-out".to_owned()));
     assert!(schema.rows().await.is_empty());
+    Arc::into_inner(schema)
+        .expect("the harness is done with the schema")
+        .drop_schema()
+        .await;
+}
+
+/// Makes every delete of a `sessions` row fail as it runs, before the
+/// statement reads the row.
+async fn refuse_deletes(schema: &StoreSchema) {
+    schema
+        .client()
+        .await
+        .batch_execute(
+            "CREATE FUNCTION refuse_delete() RETURNS trigger LANGUAGE plpgsql \
+             AS $$ BEGIN RAISE EXCEPTION 'refused by the test'; END $$; \
+             CREATE TRIGGER refuse_delete BEFORE DELETE ON sessions \
+             FOR EACH ROW EXECUTE FUNCTION refuse_delete();",
+        )
+        .await
+        .expect("refuse deletes");
+}
+
+async fn stored_sessions(schema: &StoreSchema) -> i64 {
+    schema
+        .client()
+        .await
+        .query_one("SELECT count(*) FROM sessions", &[])
+        .await
+        .expect("count the sessions")
+        .get(0)
+}
+
+/// Section 3 of the store ruling, on PostgreSQL. A sign-in stores its
+/// session, and the next store call fails, so the answer carries no cookie
+/// and the sign-in's guard drops while the database still refuses to remove
+/// the row. The guard revokes its own copy of the refresh token, nothing
+/// journals the session as ended, and the row stays through a sweep while
+/// it is live. Once its deadline has passed, the sweep removes it and queues
+/// its token again.
+#[tokio::test]
+async fn an_undelivered_sign_in_left_by_a_database_failure_is_swept_at_its_expiry() {
+    let schema = Arc::new(StoreSchema::create().await);
+    let harness = started(&schema).await;
+    let held = harness.sign_in("/apply/", "person-held").await;
+    harness.issuer.wait_live_families(1).await;
+    let started = harness.start_sign_in("/apply/").await;
+    let flow = started.cookie_pair(FLOW_COOKIE).expect("a flow cookie");
+    let callback = harness
+        .authorize_as(started.location(), "person-undelivered")
+        .await;
+
+    // The browser still presents the session it held. Ending that session is
+    // the first store call after the new session is stored. It fails, and so
+    // does the guard's removal of the new session.
+    refuse_deletes(&schema).await;
+    let failed = harness
+        .callback(&callback, Some(&format!("{flow}; {}", held.cookie)))
+        .await;
+    assert_eq!(failed.status, StatusCode::SERVICE_UNAVAILABLE);
+    assert!(
+        failed.body.contains("sign-in-unavailable"),
+        "{}",
+        failed.body
+    );
+    assert_eq!(failed.set_cookie(SESSION_COOKIE), None, "nothing delivered");
+    // The undelivered session's family is revoked from the guard's copy. The
+    // held session's family stays live.
+    harness.issuer.wait_live_families(1).await;
+    let issued = harness.issuer.issued_refresh_tokens();
+    let (client, undelivered) = issued.last().expect("the undelivered session's token");
+    assert_eq!(client, CITIZEN_CLIENT);
+    assert_eq!(
+        harness.issuer.try_refresh(client, undelivered).await,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(stored_sessions(&schema).await, 2, "the row stays");
+    assert!(
+        !journaled(&harness).contains(&"session-ended".to_owned()),
+        "no session is journaled as ended"
+    );
+    schema
+        .client()
+        .await
+        .batch_execute("DROP TRIGGER refuse_delete ON sessions")
+        .await
+        .expect("allow deletes");
+
+    // Live until its deadline: a sweep leaves it.
+    assert_eq!(harness.store.reap().await, (0, 0));
+    assert_eq!(stored_sessions(&schema).await, 2, "a live row stays");
+
+    // Past its deadline, the sweep removes it and queues its token again.
+    schema
+        .client()
+        .await
+        .batch_execute(
+            "UPDATE sessions SET deadline = statement_timestamp() - interval '1 second' \
+             WHERE admitted = (SELECT max(admitted) FROM sessions)",
+        )
+        .await
+        .expect("move the undelivered session's deadline");
+    let revoked = harness.issuer.revoke_calls();
+    assert_eq!(harness.store.reap().await, (0, 1));
+    assert_eq!(stored_sessions(&schema).await, 1, "the row is swept");
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while harness.issuer.revoke_calls() == revoked {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the sweep queues the token again");
+    let me = harness.get("/session/me", Some(&held.cookie)).await;
+    assert_eq!(me.status, StatusCode::OK, "the held session is untouched");
+    Arc::into_inner(schema)
+        .expect("the harness is done with the schema")
+        .drop_schema()
+        .await;
+}
+
+async fn reviewing(schema: &Arc<StoreSchema>, journal: &AuditSink) -> Harness {
+    Harness::start_with(Options {
+        source_reads: true,
+        store: Some(schema.clone()),
+        audit_sink: Some(journal.clone()),
+        ..Options::default()
+    })
+    .await
+}
+
+/// The Casework bearer a staff page's module check hands over for `cookie`:
+/// the one the review door finds the session by.
+async fn casework_bearer(harness: &Harness, cookie: &str) -> String {
+    let check = page(
+        harness
+            .http
+            .get(format!(
+                "{}/check/api/casework/v1/review-tasks",
+                harness.check
+            ))
+            .header("cookie", cookie)
+            .header("registry-client", "page")
+            .send()
+            .await
+            .expect("answer"),
+    )
+    .await;
+    assert_eq!(check.status, StatusCode::OK, "{}", check.body);
+    check
+        .header("authorization")
+        .expect("a Casework bearer")
+        .to_owned()
+}
+
+/// The review door's answer to Casework presenting `casework` for a read of
+/// the registry.
+async fn review_swap(harness: &Harness, casework: &str) -> Page {
+    let review = harness.review.as_deref().expect("a review listener");
+    page(
+        harness
+            .http
+            .get(format!(
+                "{review}/review/source/v1/registry?accessProfile=reviewer"
+            ))
+            .header("authorization", casework)
+            .send()
+            .await
+            .expect("answer"),
+    )
+    .await
+}
+
+/// The records of the review door's journal responses, in order.
+fn source_swaps(journal: &AuditSink) -> Vec<Value> {
+    journal
+        .text()
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).expect("a journal line"))
+        .filter(|entry| entry["phase"] == "response" && entry["record"]["action"] == "source-swap")
+        .map(|entry| entry["record"].clone())
+        .collect()
+}
+
+/// How many statements `relay` had executed since it was last read when
+/// `journal` is next written.
+fn executed_at_next_write(journal: &AuditSink, relay: &Relay) -> Arc<Mutex<Option<usize>>> {
+    let (executed, seen) = (relay.executed.clone(), Arc::new(Mutex::new(None)));
+    let mark = seen.clone();
+    journal.on_next_write(move || {
+        *mark.lock().expect("lock") = Some(executed.lock().expect("lock").len());
+    });
+    seen
+}
+
+/// Section 4 and Amendment 2 A1 of the store ruling, on PostgreSQL. A review
+/// swap reads through the bearer index once before its audit and once after
+/// it, each read one statement in one round trip, prepares included. A swap
+/// that renews the source grant reads through the index once more after the
+/// renewal (R7), and the renewal's own statements come between the first
+/// review read and that one.
+#[tokio::test]
+async fn a_review_swap_reads_the_store_before_and_after_its_audit_only() {
+    let begun = Instant::now();
+    let server = StoreSchema::create().await;
+    let relay = Relay::start(server.server()).await;
+    let schema = Arc::new(server.with_relay(relay.address));
+    let journal = AuditSink::default();
+    let harness = reviewing(&schema, &journal).await;
+    let plain = harness.sign_in("/staff/", "reviewer-plain").await;
+    let plain = casework_bearer(&harness, &plain.cookie).await;
+    // The first hop's grant is the source grant. Issued for two seconds, it is
+    // due for renewal after one. The Casework grant of the second hop is not.
+    harness.issuer.set_access_lifetime(2);
+    let first = harness.start_sign_in("/staff/").await;
+    let flow = first.cookie_pair(FLOW_COOKIE).expect("a flow cookie");
+    let callback = harness
+        .authorize_as(first.location(), "reviewer-renewing")
+        .await;
+    let second = harness.callback(&callback, Some(&flow)).await;
+    let due = Instant::now() + Duration::from_millis(1100);
+    harness.issuer.set_access_lifetime(600);
+    assert_eq!(second.status, StatusCode::FOUND, "{}", second.body);
+    let flow = second.cookie_pair(FLOW_COOKIE).expect("a flow cookie");
+    let callback = harness
+        .authorize_as(second.location(), "reviewer-renewing")
+        .await;
+    let signed = harness.callback(&callback, Some(&flow)).await;
+    assert_eq!(signed.status, StatusCode::OK, "{}", signed.body);
+    let renewing = signed
+        .cookie_pair(SESSION_COOKIE)
+        .expect("a session cookie");
+    let renewing = casework_bearer(&harness, &renewing).await;
+
+    relay.settle(Duration::from_millis(300)).await;
+    let audited = executed_at_next_write(&journal, &relay);
+    let allowed = review_swap(&harness, &plain).await;
+    assert_eq!(allowed.status, StatusCode::OK, "{}", allowed.body);
+    let executed = relay.executed();
+    assert_eq!(relay.take(), (2, 2), "a review swap");
+    assert_eq!(*audited.lock().expect("lock"), Some(1), "{executed:?}");
+    assert!(
+        executed.iter().all(|statement| is_review_read(statement)),
+        "{executed:?}"
+    );
+
+    relay.settle(Duration::from_millis(300)).await;
+    tokio::time::sleep_until(due.into()).await;
+    let refreshed = harness.issuer.refresh_calls();
+    let audited = executed_at_next_write(&journal, &relay);
+    let renewed = review_swap(&harness, &renewing).await;
+    assert_eq!(renewed.status, StatusCode::OK, "{}", renewed.body);
+    assert_eq!(audience_of(bearer(&renewed)), PERSON_AUDIENCE);
+    assert_eq!(harness.issuer.refresh_calls(), refreshed + 1, "one renewal");
+    let executed = relay.executed();
+    relay.take();
+    let at = audited.lock().expect("lock").expect("the swap was audited");
+    let (before, after) = executed.split_at(at);
+    assert!(
+        after.len() == 1 && is_review_read(&after[0]),
+        "one review read after the audit: {executed:?}"
+    );
+    let [read, renewal @ .., reread] = before else {
+        panic!("a review read, the renewal and a review read: {executed:?}");
+    };
+    assert!(
+        is_review_read(read) && is_review_read(reread),
+        "{executed:?}"
+    );
+    assert!(
+        !renewal.iter().any(|statement| is_review_read(statement)),
+        "{executed:?}"
+    );
+    assert!(
+        renewal
+            .iter()
+            .any(|statement| statement.contains("advisory_xact_lock")),
+        "the renewal holds its lock: {executed:?}"
+    );
+    assert!(
+        begun.elapsed() < Duration::from_secs(15),
+        "counted before the reaper's second sweep"
+    );
+    Arc::into_inner(schema)
+        .expect("the harness is done with the schema")
+        .drop_schema()
+        .await;
+}
+
+/// The review door of section 8 on PostgreSQL. With the database out of
+/// reach, a review swap answers `503 session.unavailable`, hands over no
+/// credential and is journaled as unavailable. Once the database is back,
+/// the same bearer is swapped.
+#[tokio::test]
+async fn a_review_swap_answers_unavailable_while_the_database_is_out_and_recovers() {
+    let server = StoreSchema::create().await;
+    let relay = Relay::start(server.server()).await;
+    let schema = Arc::new(server.with_relay(relay.address));
+    let journal = AuditSink::default();
+    let harness = reviewing(&schema, &journal).await;
+    let staff = harness.sign_in("/staff/", "reviewer-outage").await;
+    let casework = casework_bearer(&harness, &staff.cookie).await;
+
+    relay.cut();
+    unavailable(&review_swap(&harness, &casework).await, "review swap");
+    let swaps = source_swaps(&journal);
+    assert_eq!(swaps.len(), 1, "{swaps:?}");
+    assert_eq!(swaps[0]["outcome"], "unavailable");
+    assert_eq!(swaps[0]["reason"], "unavailable");
+
+    relay.reopen();
+    let allowed = review_swap(&harness, &casework).await;
+    assert_eq!(allowed.status, StatusCode::OK, "{}", allowed.body);
+    assert_eq!(audience_of(bearer(&allowed)), PERSON_AUDIENCE);
+    let swaps = source_swaps(&journal);
+    assert_eq!(swaps.len(), 2, "{swaps:?}");
+    assert_eq!(swaps[1]["outcome"], "ok");
     Arc::into_inner(schema)
         .expect("the harness is done with the schema")
         .drop_schema()
