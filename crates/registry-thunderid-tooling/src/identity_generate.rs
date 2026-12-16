@@ -531,7 +531,6 @@ fn check_selection(
     pointer: &str,
     claims: &BTreeMap<String, Value>,
     granted: &Granted<'_>,
-    user: bool,
     reaching: &dyn Fn(&str) -> Vec<String>,
 ) {
     for (product, product_facts) in &facts.products {
@@ -555,21 +554,6 @@ fn check_selection(
                     "Change the claim values so they select only granted profiles, or grant the profile.",
                 );
             } else if !selected && is_granted {
-                // User claims are single strings, so a selector that needs a
-                // string-array claim can only be met by a machine client.
-                let array_claim = profile
-                    .selected_by
-                    .keys()
-                    .find(|name| facts.claims.get(*name) == Some(&ClaimType::StringArray));
-                if let (true, Some(name)) = (user, array_claim) {
-                    findings.error(
-                        &format!("{pointer}/claims/{name}"),
-                        "identity.deployment.user-claim-needs-array",
-                        "this claim must hold a list to select a granted profile, and user claims are single strings",
-                        "Use the default scope claim so the profile states no selector, or grant the profile to a machine client.",
-                    );
-                    continue;
-                }
                 findings.error(
                     &format!("{pointer}/roles"),
                     "identity.deployment.profile-not-selectable",
@@ -695,13 +679,14 @@ fn take_unit(claims: &mut BTreeMap<String, Value>) -> Option<String> {
     }
 }
 
-/// A claim must be one a product declares, with the type it declares.
+/// A claim must be one a product declares, with the type it declares. A claim
+/// named without a value (`None`) may have either type.
 fn check_claim(
     findings: &mut Findings<'_>,
     facts: &MergedFacts,
     pointer: &str,
     name: &str,
-    kind: ClaimType,
+    kind: Option<ClaimType>,
 ) {
     match facts.claims.get(name) {
         None => findings.error(
@@ -710,7 +695,7 @@ fn check_claim(
             "no product declares a claim with this name",
             "Declare the claim in the product's configuration, or remove it.",
         ),
-        Some(declared) if *declared != kind => findings.error(
+        Some(declared) if kind.is_some_and(|kind| *declared != kind) => findings.error(
             pointer,
             "identity.deployment.claim-type",
             "the claim's value type differs from the type the products declare",
@@ -1056,7 +1041,7 @@ fn project_token_attributes(
             facts,
             &format!("{pointer}/tokenAttributes"),
             name,
-            ClaimType::String,
+            None,
         );
     }
     // Every user is given registry_actor_kind when a product reads it
@@ -1584,7 +1569,7 @@ fn generate_with_function_keys(
                     &facts,
                     &format!("{pointer}/claims"),
                     name,
-                    claim_kind(value),
+                    Some(claim_kind(value)),
                 );
             }
             attributes.insert(name.clone(), claim_value(value));
@@ -1624,7 +1609,6 @@ fn generate_with_function_keys(
                 &pointer,
                 &attributes,
                 &granted,
-                false,
                 &reaching,
             );
             check_scope_claims(&mut findings, &facts, &pointer, &attributes, &granted);
@@ -2075,10 +2059,13 @@ fn generate_with_function_keys(
                 assignment.as_ref(),
                 &facts,
                 &granted,
-                user.claims.keys().map(|name| (name, ClaimType::String)),
+                user.claims
+                    .iter()
+                    .map(|(name, value)| (name, claim_kind(value))),
             );
         }
-        for name in user.claims.keys() {
+        let mut user_claims: BTreeMap<String, Value> = BTreeMap::new();
+        for (name, value) in &user.claims {
             if name == UNIT_CLAIM {
                 check_unit_claim(&mut findings, &facts, &format!("{pointer}/claims"));
             } else {
@@ -2087,15 +2074,11 @@ fn generate_with_function_keys(
                     &facts,
                     &format!("{pointer}/claims"),
                     name,
-                    ClaimType::String,
+                    Some(claim_kind(value)),
                 );
             }
+            user_claims.insert(name.clone(), claim_value(value));
         }
-        let mut user_claims: BTreeMap<String, Value> = user
-            .claims
-            .iter()
-            .map(|(name, value)| (name.clone(), json!(value)))
-            .collect();
         settle_purpose(&mut findings, &facts, &pointer, &granted, &mut user_claims);
         // A user is always human, so settling a user's kind cannot fail.
         let _ = settle_actor_kind(
@@ -2134,7 +2117,6 @@ fn generate_with_function_keys(
                 &pointer,
                 &user_claims,
                 &granted,
-                true,
                 &reaching,
             );
             check_scope_claims(&mut findings, &facts, &pointer, &user_claims, &granted);
@@ -2147,10 +2129,7 @@ fn generate_with_function_keys(
             username: user.username.clone(),
             email: user.email.clone(),
             password_file: Path::new("env").join(user.password_ref.name()),
-            attributes: user_claims
-                .iter()
-                .filter_map(|(name, value)| Some((name.clone(), value.as_str()?.to_owned())))
-                .collect(),
+            attributes: user_claims,
             unit: placed_in,
         });
         description.roles.push(Role {

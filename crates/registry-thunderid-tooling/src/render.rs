@@ -664,7 +664,14 @@ pub(crate) fn build(
             .and_then(|extras| extras.user_type_of.get(user_id))
             .map_or("RegistryPerson", String::as_str)
     };
-    let user_schema = |attributes: &mut dyn Iterator<Item = &String>| {
+    // A user type's attribute is a list when its users state a list for it,
+    // as for agent schema attributes.
+    let user_schema = |type_name: &str, declared: &[String]| {
+        let users: Vec<_> = description
+            .synthetic_users
+            .iter()
+            .filter(|user| user_type_name(&user.id) == type_name)
+            .collect();
         let mut schema = serde_json::Map::new();
         for name in ["username", "email", "password"] {
             schema.insert(
@@ -677,23 +684,30 @@ pub(crate) fn build(
                 }),
             );
         }
-        for name in attributes {
+        for name in declared
+            .iter()
+            .chain(users.iter().flat_map(|user| user.attributes.keys()))
+        {
             schema.entry(name.clone()).or_insert_with(|| {
-                json!({
-                    "type": "string", "displayName": name,
-                })
+                if users
+                    .iter()
+                    .filter_map(|user| user.attributes.get(name))
+                    .any(Value::is_array)
+                {
+                    json!({
+                        "type": "array", "items": {"type": "string"}, "displayName": name,
+                    })
+                } else {
+                    json!({
+                        "type": "string", "displayName": name,
+                    })
+                }
             });
         }
         schema
     };
     if !description.interactive_applications.is_empty() {
-        let schema = user_schema(
-            &mut description
-                .synthetic_users
-                .iter()
-                .filter(|user| user_type_name(&user.id) == "RegistryPerson")
-                .flat_map(|user| user.attributes.keys()),
-        );
+        let schema = user_schema("RegistryPerson", &[]);
         let user_type = json!({
             "resource_type": "user_type",
             "id": "0197aaaa-0000-7000-8000-000000000010",
@@ -710,15 +724,7 @@ pub(crate) fn build(
         )?;
     }
     for extension in extras.iter().flat_map(|extras| &extras.user_types) {
-        let schema = user_schema(
-            &mut extension.attributes.iter().chain(
-                description
-                    .synthetic_users
-                    .iter()
-                    .filter(|user| user_type_name(&user.id) == extension.name)
-                    .flat_map(|user| user.attributes.keys()),
-            ),
-        );
+        let schema = user_schema(&extension.name, &extension.attributes);
         let user_type = json!({
             "resource_type": "user_type",
             "id": extension.id,

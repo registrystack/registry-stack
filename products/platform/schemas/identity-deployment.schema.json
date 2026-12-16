@@ -410,8 +410,9 @@
       "properties": {
         "claims": {
           "additionalProperties": {
-            "type": "string"
+            "$ref": "#/$defs/ClaimValue"
           },
+          "description": "Claims the user's tokens carry: a string, or a list of strings for a\nclaim a product declares as a list. Each name and type must be one a\nproduct declares.",
           "propertyNames": {
             "$ref": "#/$defs/ExternalId",
             "allOf": [

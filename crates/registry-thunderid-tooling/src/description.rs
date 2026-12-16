@@ -294,7 +294,9 @@ pub struct SyntheticUser {
     pub email: String,
     /// Relative owner-only file inside the issuer state root.
     pub password_file: PathBuf,
-    pub attributes: BTreeMap<String, String>,
+    /// Each a bounded string or a nonempty list of them, the same type for a
+    /// name across users, as for machine client attributes.
+    pub attributes: BTreeMap<String, serde_json::Value>,
     /// The handle of the child unit the user is placed in. A placed user
     /// states no unit claim among its `attributes`.
     pub unit: Option<String>,
@@ -319,6 +321,19 @@ const MAXIMUM_IDENTIFIER_BYTES: usize = 256;
 
 fn bounded(value: &str, bound: usize) -> bool {
     !value.is_empty() && value.len() <= bound
+}
+
+/// A static attribute value: a bounded string or a nonempty bounded list of
+/// them.
+fn static_attribute(value: &serde_json::Value) -> bool {
+    value.as_str().is_some_and(|value| bounded(value, 512))
+        || value.as_array().is_some_and(|values| {
+            !values.is_empty()
+                && values.len() <= 32
+                && values
+                    .iter()
+                    .all(|value| value.as_str().is_some_and(|value| bounded(value, 512)))
+        })
 }
 
 pub(crate) fn valid_uuid(value: &str) -> bool {
@@ -635,6 +650,9 @@ impl IssuerDescription {
         let mut usernames = BTreeSet::new();
         let mut emails = BTreeSet::new();
         let mut user_ids = BTreeSet::new();
+        // A user type has one schema type per attribute name, whichever users
+        // state it.
+        let mut user_arrays = BTreeMap::new();
         for user in &self.synthetic_users {
             if !valid_uuid(&user.id)
                 || !user_ids.insert(&user.id)
@@ -665,11 +683,15 @@ impl IssuerDescription {
                     protected_attribute(name)
                         || matches!(name.as_str(), "username" | "email")
                         || (user.unit.is_some() && name == UNIT_CLAIM)
+                        || (name == UNIT_CLAIM && !value.is_string())
                         || !bounded(name, 128)
                         || !name
                             .bytes()
                             .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
-                        || !bounded(value, 512)
+                        || !static_attribute(value)
+                        || user_arrays
+                            .insert(name, value.is_array())
+                            .is_some_and(|array| array != value.is_array())
                 })
             {
                 return refuse("synthetic user identity or attributes are invalid");
@@ -919,15 +941,7 @@ impl IssuerDescription {
                 return refuse("at most 16 token attributes are stated");
             }
             for value in client.attributes.values() {
-                let valid = value.as_str().is_some_and(|value| bounded(value, 512))
-                    || value.as_array().is_some_and(|values| {
-                        !values.is_empty()
-                            && values.len() <= 32
-                            && values.iter().all(|value| {
-                                value.as_str().is_some_and(|value| bounded(value, 512))
-                            })
-                    });
-                if !valid {
+                if !static_attribute(value) {
                     return refuse(
                         "static client attributes are bounded strings or nonempty bounded string arrays",
                     );
@@ -1548,7 +1562,7 @@ mod tests {
         assert!(description.validate().is_ok());
         for name in ["username", "email"] {
             description.synthetic_users[0].attributes =
-                BTreeMap::from([(name.to_owned(), "replacement".to_owned())]);
+                BTreeMap::from([(name.to_owned(), serde_json::json!("replacement"))]);
             assert!(
                 matches!(
                     description.validate(),
@@ -1557,6 +1571,74 @@ mod tests {
                     })
                 ),
                 "{name} is refused as a synthetic user attribute"
+            );
+        }
+    }
+
+    #[test]
+    fn synthetic_user_attributes_are_bounded_strings_or_lists_of_one_type() {
+        use serde_json::json;
+        let mut description = crate::testing::synthetic_description();
+        description
+            .interactive_applications
+            .push(InteractiveApplication {
+                id: "0197aaaa-0000-7000-8000-0000000000e1".into(),
+                client_id: "synthetic-browser".into(),
+                client_secret_file: "secrets/app".into(),
+                origin: "http://127.0.0.1:3000".into(),
+                redirect_uris: vec!["http://127.0.0.1:3000/auth/callback".into()],
+                audience: description.resource_servers[0].identifier.clone(),
+                token_attributes: vec!["registry_role".into()],
+                session: None,
+            });
+        let user = |id: &str, name: &str, districts: serde_json::Value| SyntheticUser {
+            id: id.into(),
+            username: name.into(),
+            email: format!("{name}@example.test"),
+            password_file: format!("secrets/{name}").into(),
+            attributes: BTreeMap::from([
+                ("registry_role".to_owned(), json!("officer")),
+                ("review_districts".to_owned(), districts),
+            ]),
+            unit: None,
+        };
+        description.synthetic_users = vec![
+            user(
+                "0197aaaa-0000-7000-8000-0000000000e2",
+                "staff-one",
+                json!(["north", "south"]),
+            ),
+            user(
+                "0197aaaa-0000-7000-8000-0000000000e3",
+                "staff-two",
+                json!(["east", "west"]),
+            ),
+        ];
+        assert!(description.validate().is_ok());
+        let many: Vec<_> = (0..33).map(|n| format!("d{n}")).collect();
+        for (name, value) in [
+            ("review_districts", json!("east")),
+            ("review_districts", json!([])),
+            ("review_districts", json!(["east", 3])),
+            ("review_districts", json!(["east", ""])),
+            ("review_districts", json!(["x".repeat(513)])),
+            ("review_districts", json!(many)),
+            ("review_districts", json!(3)),
+            ("review_districts", json!({"district": "east"})),
+            (UNIT_CLAIM, json!(["north"])),
+        ] {
+            let mut refused = description.clone();
+            refused.synthetic_users[1]
+                .attributes
+                .insert(name.to_owned(), value.clone());
+            assert!(
+                matches!(
+                    refused.validate(),
+                    Err(ToolingError::InvalidDescription {
+                        reason: "synthetic user identity or attributes are invalid"
+                    })
+                ),
+                "{name}: {value} is refused"
             );
         }
     }

@@ -296,8 +296,11 @@ pub struct User {
     /// An extension user type (id of `userTypes`); omitted is `RegistryPerson`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub user_type: Option<String>,
+    /// Claims the user's tokens carry: a string, or a list of strings for a
+    /// claim a product declares as a list. Each name and type must be one a
+    /// product declares.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub claims: BTreeMap<String, String>,
+    pub claims: BTreeMap<String, ClaimValue>,
     /// Job IDs defined under `roles` in the sibling `service.yaml`.
     #[serde(deserialize_with = "set")]
     #[cfg_attr(feature = "schema", schemars(with = "Vec<LocalId>"))]
@@ -949,33 +952,32 @@ fn check(document: &Document, deployment: &IdentityDeployment) -> Vec<Diagnostic
                 "Write secret:env/NAME with a variable no other secret uses.",
             );
         }
+        let bounded = |value: &String| !value.is_empty() && value.len() <= 512;
         if user.claims.len() > 16
             || user.claims.iter().any(|(name, value)| {
                 !valid_claim_name(name)
                     || protected_attribute(name)
-                    || value.is_empty()
-                    || value.len() > 512
+                    || match value {
+                        ClaimValue::One(one) => !bounded(one),
+                        ClaimValue::Many(many) => {
+                            many.is_empty() || many.len() > 32 || !many.iter().all(bounded)
+                        }
+                    }
             })
         {
             error(
                 &format!("{pointer}/claims"),
                 "identity.deployment.invalid-claim",
-                "a user claim name is invalid or protected, a value is empty or too long, or more than 16 are stated",
-                "State at most 16 claims with bounded string values.",
+                "a user claim name is invalid or protected, a value is empty or longer than 512 bytes, a list is empty or holds more than 32 values, or more than 16 claims are stated",
+                "State at most 16 claims, each a string of 1 to 512 bytes or a list of 1 to 32 such strings.",
             );
         }
-        if user
-            .claims
-            .get(ACTOR_KIND_CLAIM)
-            .is_some_and(|kind| ActorKind::parse(kind).is_none())
-        {
-            unknown_actor_kind(&pointer, &mut error);
+        if let Some(kind) = user.claims.get(ACTOR_KIND_CLAIM) {
+            if !matches!(kind, ClaimValue::One(kind) if ActorKind::parse(kind).is_some()) {
+                unknown_actor_kind(&pointer, &mut error);
+            }
         }
-        if user
-            .claims
-            .get(UNIT_CLAIM)
-            .is_some_and(|value| !unit_handles.contains(value.as_str()))
-        {
+        if places(user.claims.get(UNIT_CLAIM)) {
             unknown_unit(&format!("{pointer}/claims/{UNIT_CLAIM}"), &mut error);
         }
         check_roles(&pointer, &user.roles, &mut error);
