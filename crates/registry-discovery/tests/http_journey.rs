@@ -289,7 +289,7 @@ async fn production_refuses_loopback_package_urls() {
     index.services[0].origin_url = index.origins[0].catalog_url.clone();
     index.services[0].endpoint_url = "http://localhost/evidence".into();
     index.catalog_revision = catalog_revision(&index.services).unwrap();
-    let (temporary, runtime) = packaged_runtime(&index);
+    let (_temporary, runtime) = packaged_runtime(&index);
     let Err(error) = prepare(&runtime, PRODUCTION) else {
         panic!("the undeclared production default admitted a loopback catalog");
     };
@@ -311,12 +311,12 @@ async fn production_refuses_loopback_package_urls() {
         "{message}"
     );
     let _listener = reserve_runtime_address(&runtime);
-    let output = std::process::Command::new(env!("CARGO_BIN_EXE_discovery"))
+    let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_discovery"));
+    command
         .env_remove("REGISTRY_STACK_POSTURE")
         .arg("--runtime-config")
-        .arg(&runtime)
-        .output()
-        .unwrap();
+        .arg(&runtime);
+    let output = command.output().unwrap();
     assert!(!output.status.success());
     let stderr = String::from_utf8(output.stderr).unwrap();
     assert!(
@@ -331,24 +331,35 @@ async fn production_refuses_loopback_package_urls() {
         assert!(stderr.contains(pointer), "{stderr}");
     }
 
-    let log_path = temporary.path().join("startup.log");
-    let subscriber = tracing_subscriber::fmt()
-        .json()
-        .with_writer(fs::File::create(&log_path).unwrap())
-        .finish();
-    let prepared = tracing::subscriber::with_default(subscriber, || {
-        tracing::callsite::rebuild_interest_cache();
-        prepare(&runtime, DEVELOPMENT)
-    })
-    .unwrap();
-    let logs = fs::read_to_string(log_path).unwrap();
+    let output = command.args(["--posture", "development"]).output().unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(stderr.contains("listener could not be started"), "{stderr}");
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    let events = stdout
+        .lines()
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .collect::<Vec<_>>();
+    assert!(
+        events
+            .iter()
+            .any(|event| event["fields"]["message"] == "Discovery package accepted"),
+        "{stdout}"
+    );
     assert_eq!(
-        logs.matches("discovery.posture.loopback-catalog-url")
+        events
+            .iter()
+            .filter(|event| event["level"] == "WARN"
+                && event["fields"]["message"]
+                    == "development-only setting in use; production refuses it"
+                && event["fields"]["error_code"] == "discovery.posture.loopback-catalog-url")
             .count(),
-        3
+        3,
+        "{stdout}"
     );
 
-    let response = prepared
+    let response = prepare(&runtime, DEVELOPMENT)
+        .unwrap()
         .app()
         .oneshot(Request::get("/ready").body(Body::empty()).unwrap())
         .await
