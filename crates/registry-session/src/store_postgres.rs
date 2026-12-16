@@ -1,6 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! The PostgreSQL backend of the session store, not yet wired.
+//! The PostgreSQL backend of the session store.
+//!
+//! # Connections
+//!
+//! A replica keeps a pool of [`POOL_SIZE`] connections over the runtime URL.
+//! At most [`RENEWAL_LIMIT`], half of them, hold a renewal lock at once, so a
+//! check always finds a connection while renewals wait on the issuer. The
+//! migration URL is used once, at start, to migrate the schema and grant the
+//! runtime role what it lacks, and is then let go.
 //!
 //! # The renewal lock
 //!
@@ -28,20 +36,376 @@
 //! taken as its answer arrives is paired with it. Each time is converted at its
 //! offset from that pair, never through the process's own wall clock.
 
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, SystemTime};
 
+use deadpool_postgres::{Manager, ManagerConfig, Object, Pool, RecyclingMethod, Runtime};
+use registry_platform_config::{
+    DatabaseConfig, DatabaseMember, DatabaseTransport, DevelopmentWitness, SecretResolver,
+};
 use time::OffsetDateTime;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio::time::{timeout_at, Instant};
 use tokio_postgres::error::SqlState;
-use tokio_postgres::{Row, Transaction};
+use tokio_postgres::{GenericClient, Row};
 use zeroize::Zeroizing;
 
-use crate::store_seal::{open, Sealed, SealingKeys, Table};
+use crate::config::{describe_secret_failure, StoreConfig};
+use crate::store_seal::{open, Sealed, SealingKey, SealingKeys, Table};
 
 mod migrations;
 mod pending;
 mod review;
 mod sessions;
+
+pub(crate) use pending::{
+    insert_pending_sign_in, sweep_pending_sign_ins, take_pending_sign_in, PendingInsertError,
+    PendingTake,
+};
+pub(crate) use review::{review_read, sweep_review_bearers, ReviewFound};
+pub(crate) use sessions::{
+    apply_renewed, clear_acting_for, ended_among, insert_session, note_unavailable, read_session,
+    remove_session, session_count, set_acting_for, sweep_sessions, ApplyRenewed, ClearActingFor,
+    NewSession, ReadSession, RenewedGrant, SessionInsert, SessionRemoval, SetActingFor,
+    SweptSession,
+};
+
+/// How many connections a replica keeps to its database.
+pub(crate) const POOL_SIZE: usize = 16;
+
+/// How many renewals one replica holds a lock for at once: half its
+/// connections, so the checks always find one.
+pub(crate) const RENEWAL_LIMIT: usize = POOL_SIZE / 2;
+
+/// How long a store call waits for a connection, to open one, or to check one
+/// it takes back.
+const CONNECTION_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// The database could not be asked. Carries no value.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct Unavailable;
+
+/// The PostgreSQL backend of one replica: its pool of runtime connections,
+/// the keys that seal its rows, and the pairing of a process instant with
+/// the database's clock that converts the times it writes.
+pub(crate) struct Postgres {
+    pool: Pool,
+    keys: SealingKeys,
+    renewals: Arc<Semaphore>,
+    /// The most recent read's pairing of the two clocks.
+    read_time: Mutex<ReadTime>,
+}
+
+impl std::fmt::Debug for Postgres {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.debug_struct("Postgres").finish_non_exhaustive()
+    }
+}
+
+impl Postgres {
+    /// Opens the store `config` names: resolves its keys and URLs, migrates
+    /// the schema and grants the runtime role what it lacks over the
+    /// migration URL, warns of rows sealed under a key version the
+    /// configuration does not name, and reads the database's clock over the
+    /// runtime URL. Refuses with a sentence naming the member at fault and
+    /// never a value.
+    pub(crate) async fn open(
+        config: &StoreConfig,
+        secrets: &SecretResolver,
+        witness: Option<&DevelopmentWitness>,
+    ) -> Result<Self, String> {
+        let keys = sealing_keys(config, secrets)?;
+        let database = &config.database;
+        let (runtime, runtime_role) = pool(
+            database,
+            secrets,
+            witness,
+            DatabaseMember::RuntimeUrl,
+            POOL_SIZE,
+        )?;
+        let (migration, _) = pool(database, secrets, witness, DatabaseMember::MigrationUrl, 1)?;
+        {
+            let mut client = migration
+                .get()
+                .await
+                .map_err(|_| unreachable_at(DatabaseMember::MigrationUrl))?;
+            migrations::migrate_and_grant(&mut client, &runtime_role)
+                .await
+                .map_err(|error| format!("the session store could not be prepared: {error}"))?;
+            migrations::warn_unconfigured_key_versions(&**client, &keys)
+                .await
+                .map_err(|_| unreachable_at(DatabaseMember::MigrationUrl))?;
+        }
+        migration.close();
+        let read_time = {
+            let client = runtime
+                .get()
+                .await
+                .map_err(|_| unreachable_at(DatabaseMember::RuntimeUrl))?;
+            database_time(&**client)
+                .await
+                .map_err(|_| unreachable_at(DatabaseMember::RuntimeUrl))?
+        };
+        Ok(Self {
+            pool: runtime,
+            keys,
+            renewals: Arc::new(Semaphore::new(RENEWAL_LIMIT)),
+            read_time: Mutex::new(read_time),
+        })
+    }
+
+    /// A connection of the pool.
+    pub(crate) async fn client(&self) -> Result<Object, Unavailable> {
+        self.pool.get().await.map_err(|_| Unavailable)
+    }
+
+    pub(crate) fn keys(&self) -> &SealingKeys {
+        &self.keys
+    }
+
+    /// The most recent pairing of a process instant with the database's
+    /// clock.
+    pub(crate) fn read_time(&self) -> ReadTime {
+        *self
+            .read_time
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Keep `read` as the pairing later conversions use.
+    pub(crate) fn note_read(&self, read: ReadTime) {
+        *self
+            .read_time
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = read;
+    }
+
+    /// Whether the database answers a statement now.
+    pub(crate) async fn ready(&self) -> bool {
+        match self.client().await {
+            Ok(client) => client.batch_execute("SELECT 1").await.is_ok(),
+            Err(Unavailable) => false,
+        }
+    }
+
+    /// The renewal lock of `session_key` if it is free now. `None` when
+    /// another renewal holds it, or when this replica already holds as many
+    /// renewal locks as it may.
+    pub(crate) async fn try_renewal(
+        &self,
+        session_key: &[u8; 32],
+    ) -> Result<Option<RenewalLock>, Unavailable> {
+        let Ok(permit) = self.renewals.clone().try_acquire_owned() else {
+            return Ok(None);
+        };
+        let lock = RenewalLock::begin(self, permit).await?;
+        match try_renewal_lock(lock.connection(), session_key).await {
+            Ok(()) => Ok(Some(lock)),
+            Err(RenewalLockError::Busy) => Ok(None),
+            Err(RenewalLockError::Unavailable) => Err(Unavailable),
+        }
+    }
+
+    /// The renewal lock of `session_key`, waited for until `deadline`.
+    /// `None` when the wait ran out.
+    pub(crate) async fn wait_renewal(
+        &self,
+        session_key: &[u8; 32],
+        deadline: Instant,
+    ) -> Result<Option<RenewalLock>, Unavailable> {
+        let Ok(Ok(permit)) = timeout_at(deadline, self.renewals.clone().acquire_owned()).await
+        else {
+            return Ok(None);
+        };
+        let lock = match timeout_at(deadline, RenewalLock::begin(self, permit)).await {
+            Ok(lock) => lock?,
+            Err(_) => return Ok(None),
+        };
+        match wait_renewal_lock(lock.connection(), session_key, deadline).await {
+            Ok(()) => Ok(Some(lock)),
+            Err(RenewalLockError::Busy) => Ok(None),
+            Err(RenewalLockError::Unavailable) => Err(Unavailable),
+        }
+    }
+}
+
+/// A renewal lock held: a connection of the pool inside the transaction the
+/// lock belongs to, and one of the replica's renewal permits. Dropping it
+/// rolls the transaction back, which lets the lock go, before the connection
+/// and the permit return. A connection that does not roll back is closed, so
+/// no connection goes back to the pool inside a transaction.
+pub(crate) struct RenewalLock {
+    held: Option<(Object, OwnedSemaphorePermit)>,
+}
+
+impl RenewalLock {
+    async fn begin(postgres: &Postgres, permit: OwnedSemaphorePermit) -> Result<Self, Unavailable> {
+        let client = postgres.client().await?;
+        let lock = Self {
+            held: Some((client, permit)),
+        };
+        lock.connection()
+            .batch_execute("BEGIN")
+            .await
+            .map_err(|_| Unavailable)?;
+        Ok(lock)
+    }
+
+    fn connection(&self) -> &tokio_postgres::Client {
+        let (client, _) = self
+            .held
+            .as_ref()
+            .expect("a lock holds its connection until dropped");
+        client
+    }
+}
+
+impl Drop for RenewalLock {
+    fn drop(&mut self) {
+        let Some((client, permit)) = self.held.take() else {
+            return;
+        };
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+            drop(Object::take(client));
+            return;
+        };
+        runtime.spawn(async move {
+            if client.batch_execute("ROLLBACK").await.is_err() {
+                drop(Object::take(client));
+            }
+            drop(permit);
+        });
+    }
+}
+
+/// The keys `config` names, each 32 bytes from its secret file. The bytes
+/// are random, so any of them may be zero.
+fn sealing_keys(config: &StoreConfig, secrets: &SecretResolver) -> Result<SealingKeys, String> {
+    let keys = &config.sealing_keys;
+    let key = |field: &str, key: &crate::config::SealingKeyConfig| {
+        let secret = secrets
+            .resolve_binary_reference(&key.key_ref)
+            .map_err(|error| describe_secret_failure(field, key.key_ref.as_str(), &error))?;
+        let bytes = <[u8; 32]>::try_from(secret.expose_secret())
+            .map_err(|_| format!("{field} must hold exactly 32 bytes"))?;
+        Ok::<_, String>(SealingKey::new(key.version, Zeroizing::new(bytes)))
+    };
+    let current = key("session.store.sealingKeys.current.keyRef", &keys.current)?;
+    let previous = keys
+        .previous
+        .as_ref()
+        .map(|previous| key("session.store.sealingKeys.previous.keyRef", previous))
+        .transpose()?;
+    SealingKeys::new(current, previous).map_err(|_| {
+        "session.store.sealingKeys.previous.version must differ from the current key's".to_owned()
+    })
+}
+
+/// A pool of at most `size` connections over the URL `member` names, and the
+/// role it signs in as.
+fn pool(
+    config: &DatabaseConfig,
+    secrets: &SecretResolver,
+    witness: Option<&DevelopmentWitness>,
+    member: DatabaseMember,
+    size: usize,
+) -> Result<(Pool, String), String> {
+    let field = format!("session.store.database.{member}");
+    let reference = match member {
+        DatabaseMember::MigrationUrl => &config.migration_url_ref,
+        _ => &config.runtime_url_ref,
+    };
+    let protected = secrets
+        .resolve(reference)
+        .map_err(|error| describe_secret_failure(&field, reference, &error))?;
+    let url = std::str::from_utf8(protected.expose_secret())
+        .map_err(|_| format!("{field} does not hold UTF-8 text"))?;
+    let invalid = |error: registry_platform_config::DatabaseTransportError| {
+        format!("{}: {} {}", error.code(), error, error.suggested_action())
+    };
+    let postgres = registry_platform_postgres::parse_runtime_url(url, config, witness)
+        .map_err(|error| invalid(error.at_url(member)))?;
+    let role = postgres
+        .get_user()
+        .filter(|_| postgres.get_dbname().is_some())
+        .ok_or_else(|| format!("{field} must name a user and a database"))?
+        .to_owned();
+    let (transport, mut postgres) = registry_platform_postgres::postgres_connection(
+        config,
+        postgres,
+        witness,
+        &registry_platform_config::resolve_database_host,
+    )
+    .map_err(invalid)?;
+    let verified_tls = transport == DatabaseTransport::VerifiedTls;
+    postgres.ssl_mode(if verified_tls {
+        tokio_postgres::config::SslMode::Require
+    } else {
+        tokio_postgres::config::SslMode::Disable
+    });
+    // A check is one statement: a connection taken back is not asked anything.
+    let manager_config = ManagerConfig {
+        recycling_method: RecyclingMethod::Fast,
+    };
+    let manager = if verified_tls {
+        Manager::from_config(postgres, tls_connector(config, secrets)?, manager_config)
+    } else {
+        Manager::from_config(postgres, tokio_postgres::NoTls, manager_config)
+    };
+    let pool = Pool::builder(manager)
+        .max_size(size)
+        .wait_timeout(Some(CONNECTION_TIMEOUT))
+        .create_timeout(Some(CONNECTION_TIMEOUT))
+        .recycle_timeout(Some(CONNECTION_TIMEOUT))
+        .runtime(Runtime::Tokio1)
+        .build()
+        .map_err(|_| format!("{field} could not be configured"))?;
+    Ok((pool, role))
+}
+
+fn tls_connector(
+    config: &DatabaseConfig,
+    secrets: &SecretResolver,
+) -> Result<tokio_postgres_rustls::MakeRustlsConnect, String> {
+    let unavailable = || "the database TLS client could not be configured".to_owned();
+    let provider = rustls::crypto::ring::default_provider();
+    if provider.install_default().is_err()
+        && rustls::crypto::CryptoProvider::get_default().is_none()
+    {
+        return Err(unavailable());
+    }
+    if let Some(reference) = &config.ca_bundle_ref {
+        let field = "session.store.database.caBundleRef";
+        let certificate = secrets
+            .resolve_public_document(reference)
+            .map_err(|error| describe_secret_failure(field, reference, &error))?;
+        let roots = registry_platform_postgres::pem_root_store(certificate.expose_secret())
+            .map_err(|_| format!("{field} does not hold a PEM certificate authority"))?;
+        let client = rustls::ClientConfig::builder()
+            .with_root_certificates(roots)
+            .with_no_client_auth();
+        Ok(tokio_postgres_rustls::MakeRustlsConnect::new(client))
+    } else {
+        tokio_postgres_rustls::MakeRustlsConnect::with_native_certs()
+            .map(|value| value.0)
+            .map_err(|_| unavailable())
+    }
+}
+
+fn unreachable_at(member: DatabaseMember) -> String {
+    format!("the session store database could not be reached over session.store.database.{member}")
+}
+
+/// The pairing of now with the database's `statement_timestamp()`.
+async fn database_time(client: &impl GenericClient) -> Result<ReadTime, Unavailable> {
+    let row = client
+        .query_one("SELECT statement_timestamp()", &[])
+        .await
+        .map_err(|_| Unavailable)?;
+    let arrived = std::time::Instant::now();
+    let now = row.try_get::<_, SystemTime>(0).map_err(|_| Unavailable)?;
+    ReadTime::new(arrived, now).map_err(|_| Unavailable)
+}
 
 /// The plaintext sealed in a taken `row` for the row `row_key` of `table`, or
 /// `None` if it does not open. Which check failed is not told. The row holds
@@ -74,8 +438,9 @@ pub(crate) enum RenewalLockError {
 
 /// Takes the renewal lock of `session_key` for `transaction` if it is free
 /// now, for a caller whose token is still valid and need not wait.
+/// `transaction` is a connection inside an open transaction.
 pub(crate) async fn try_renewal_lock(
-    transaction: &Transaction<'_>,
+    transaction: &impl GenericClient,
     session_key: &[u8; 32],
 ) -> Result<(), RenewalLockError> {
     keep_idle_transaction(transaction).await?;
@@ -102,7 +467,7 @@ pub(crate) async fn try_renewal_lock(
 /// deadline can still finish on the server afterwards, the lock included, and
 /// only the end of the transaction releases it.
 pub(crate) async fn wait_renewal_lock(
-    transaction: &Transaction<'_>,
+    transaction: &impl GenericClient,
     session_key: &[u8; 32],
     deadline: Instant,
 ) -> Result<(), RenewalLockError> {
@@ -143,7 +508,7 @@ pub(crate) async fn wait_renewal_lock(
 
 /// Stops a server default from ending `transaction` while it sits idle with
 /// the lock, for this transaction only.
-async fn keep_idle_transaction(transaction: &Transaction<'_>) -> Result<(), RenewalLockError> {
+async fn keep_idle_transaction(transaction: &impl GenericClient) -> Result<(), RenewalLockError> {
     transaction
         .execute(
             "SELECT set_config('idle_in_transaction_session_timeout', '0', true)",
@@ -200,6 +565,11 @@ impl ReadTime {
         })
     }
 
+    /// The process instant of the read.
+    pub(crate) fn at(&self) -> std::time::Instant {
+        self.instant
+    }
+
     /// The absolute time of `at`, at its offset from the read.
     pub(crate) fn absolute(
         &self,
@@ -247,7 +617,7 @@ fn moved(
     .ok_or(TimeOutOfRange)
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "postgres-test"))]
 mod tests {
     use std::future::Future;
     use std::sync::{Arc, Mutex};
@@ -255,7 +625,7 @@ mod tests {
 
     use sha2::{Digest, Sha256};
     use tokio::time::{timeout, Instant};
-    use tokio_postgres::{Client, GenericClient, NoTls};
+    use tokio_postgres::{Client, GenericClient, NoTls, Transaction};
     use tracing::instrument::WithSubscriber;
     use tracing_subscriber::filter::Targets;
     use tracing_subscriber::prelude::*;

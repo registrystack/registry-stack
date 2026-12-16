@@ -1669,7 +1669,10 @@ mod tests {
                 assert_eq!(reply.header("cache-control"), Some("no-store"));
                 let body: Value = serde_json::from_slice(&reply.body).expect("json");
                 let journal = if ready { "ready" } else { "unavailable" };
-                assert_eq!(body, serde_json::json!({"ready": true, "journal": journal}));
+                assert_eq!(
+                    body,
+                    serde_json::json!({"ready": true, "journal": journal, "store": "ready"})
+                );
             }
             for reply in [
                 harness.call("GET", "/healthz", &[]).await,
@@ -1692,6 +1695,47 @@ mod tests {
         let reply = harness.function(&cookie, "POST").await;
         assert_eq!(reply.status, StatusCode::SERVICE_UNAVAILABLE);
         probe(&harness, false).await;
+    }
+
+    /// Without its store the service can serve no request that needs a
+    /// session, so readiness answers 503 on both listeners and names the
+    /// store, and recovers when the store answers again.
+    #[tokio::test]
+    async fn readiness_is_unavailable_while_the_store_cannot_be_reached() {
+        let lines = AuditLines::default();
+        let harness = harness(&lines);
+        harness.store.fail_every(true);
+        for reply in [
+            harness.call("GET", "/readyz", &[]).await,
+            harness.door("GET", "/readyz", &[]).await,
+        ] {
+            assert_eq!(reply.status, StatusCode::SERVICE_UNAVAILABLE);
+            assert_eq!(reply.header("cache-control"), Some("no-store"));
+            let body: Value = serde_json::from_slice(&reply.body).expect("json");
+            assert_eq!(
+                body,
+                serde_json::json!({"ready": false, "journal": "ready", "store": "unavailable"})
+            );
+        }
+        assert_eq!(
+            harness.call("GET", "/healthz", &[]).await.status,
+            StatusCode::OK
+        );
+        // The carrier the listeners wear leaves readiness its own status,
+        // for the probes that read it.
+        let carried = harness.pass_router().layer(axum::middleware::map_response(
+            crate::check::carry_server_error,
+        ));
+        let reply = harness.send(&carried, "GET", "/readyz", &[]).await;
+        assert_eq!(reply.status, StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(reply.header(crate::wire::SESSION_STATUS_HEADER), None);
+        harness.store.fail_every(false);
+        for reply in [
+            harness.call("GET", "/readyz", &[]).await,
+            harness.door("GET", "/readyz", &[]).await,
+        ] {
+            assert_eq!(reply.status, StatusCode::OK);
+        }
     }
 
     /// A swap names the declaration its bundle was built from. A digest

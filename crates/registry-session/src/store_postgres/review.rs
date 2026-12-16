@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! The review index in the PostgreSQL backend, not yet wired.
+//! The review index in the PostgreSQL backend.
 //!
 //! A `review_tokens` row names one session that holds one Casework bearer,
 //! by the bearer's digest and the session key, until the bearer's expiry on
@@ -108,7 +108,8 @@ pub(crate) struct ReviewRead {
     /// be revoked.
     pub(crate) ended: Vec<SweptSession>,
     /// How many rows the read took or found that did not open or decode.
-    /// Nothing else of them is kept.
+    /// Nothing else of them is kept. The read logs them itself.
+    #[cfg_attr(not(all(test, feature = "postgres-test")), allow(dead_code))]
     pub(crate) unreadable: usize,
 }
 
@@ -234,7 +235,7 @@ async fn read_review_snapshot(
     })
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "postgres-test"))]
 pub(super) mod tests {
     use super::*;
     use crate::store_postgres::sessions::tests::{

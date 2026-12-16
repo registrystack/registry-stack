@@ -1323,6 +1323,10 @@ pub struct Options {
     /// standard-webhooks with [`WEBHOOK_KEY`], `notify` under path-token with
     /// [`WEBHOOK_PATH_TOKEN`] and a page caller. Needs `functions`.
     pub webhook: bool,
+    /// Keep sessions in this schema, as `Service::build` does, instead of
+    /// in memory. Every expiry then reads the system clock.
+    #[cfg(feature = "postgres-test")]
+    pub store: Option<Arc<StoreSchema>>,
 }
 
 /// The synthetic Standard Webhooks key the harness gives `receive`.
@@ -1346,6 +1350,8 @@ impl Default for Options {
             machine: false,
             service_identity: false,
             webhook: false,
+            #[cfg(feature = "postgres-test")]
+            store: None,
         }
     }
 }
@@ -1458,6 +1464,8 @@ pub struct Harness {
     pub audit_path: PathBuf,
     pub citizen_secret: String,
     pub staff_secret: String,
+    stop: watch::Sender<bool>,
+    served: Mutex<Vec<tokio::task::JoinHandle<std::io::Result<()>>>>,
 }
 
 fn document(
@@ -1485,6 +1493,8 @@ pages:\n  - prefix: /apply/\n    signIn: citizen\n  - prefix: /staff/\n    signI
 signIns:\n\
 \x20 citizen:\n    clientId: {CITIZEN_CLIENT}\n    clientSecretRef: secret:file/citizen-secret\n    scopes: [registry:read]\n\
 \x20 staff:\n    clientId: {STAFF_CLIENT}\n    clientSecretRef: secret:file/staff-secret\n    scopes: [registry:read, casework:work]\n\
+session:\n  store:\n    database:\n      runtimeUrlRef: secret:file/session-store-runtime-url\n      migrationUrlRef: secret:file/session-store-migration-url\n    \
+sealingKeys:\n      current:\n        version: 1\n        keyRef: secret:file/session-sealing-key\n\
 audit:\n  hashKeyRef: secret:file/audit-key\n  path: {audit}\n",
         secrets = secrets.display(),
         audit = audit.display(),
@@ -1767,6 +1777,13 @@ impl Harness {
             None
         };
         let mut text = format!("{}{}", (options.edit)(text), options.extra_document);
+        #[cfg(feature = "postgres-test")]
+        if let Some(store) = &options.store {
+            // A key is 32 random bytes, any of which may be zero.
+            let mut key: [u8; 32] = Sha256::digest(random(32)).into();
+            key[7] = 0;
+            text = store.configure(&secrets, &key, &text);
+        }
         let loopback_issuer = (posture.posture == Posture::Production).then(|| {
             // Validate the production file with HTTPS URLs. The in-process
             // issuer uses HTTP so token policy can be exercised independently
@@ -1802,31 +1819,42 @@ impl Harness {
         let writer = options.audit_sink.map(|sink| {
             registry_platform_audit::AuditWriter::from_line_sink(Box::new(sink), posture.posture)
         });
-        let clock = options
-            .clock
-            .unwrap_or_else(|| Arc::new(registry_session::clock::SystemClock));
-        let service = registry_session::runtime::Service::build_with_clock(loaded, writer, clock)
-            .await
-            .expect("service starts");
+        #[cfg(feature = "postgres-test")]
+        let postgres = options.store.is_some();
+        #[cfg(not(feature = "postgres-test"))]
+        let postgres = false;
+        let service = if postgres {
+            assert!(
+                options.clock.is_none(),
+                "the PostgreSQL store reads the system clock"
+            );
+            registry_session::runtime::Service::build(loaded, writer).await
+        } else {
+            let clock = options
+                .clock
+                .unwrap_or_else(|| Arc::new(registry_session::clock::SystemClock));
+            registry_session::runtime::Service::build_with_clock(loaded, writer, clock).await
+        }
+        .expect("service starts");
         let store = service.store.clone();
         let calls = service.calls.clone();
-        tokio::spawn(registry_session::runtime::serve_until(
-            public_listener,
-            service.public,
-            std::future::pending(),
-        ));
-        tokio::spawn(registry_session::runtime::serve_until(
-            check_listener,
-            service.check,
-            std::future::pending(),
-        ));
+        let (stop, stopped) = watch::channel(false);
+        let mut served = Vec::new();
+        let mut serve = |listener, router| {
+            let mut stopped = stopped.clone();
+            served.push(tokio::spawn(registry_session::runtime::serve_until(
+                listener,
+                router,
+                async move {
+                    let _ = stopped.wait_for(|stop| *stop).await;
+                },
+            )));
+        };
+        serve(public_listener, service.public);
+        serve(check_listener, service.check);
         let pass = match (pass_check_listener, service.pass) {
             (Some((listener, address)), Some(router)) => {
-                tokio::spawn(registry_session::runtime::serve_until(
-                    listener,
-                    router,
-                    std::future::pending(),
-                ));
+                serve(listener, router);
                 Some(format!("http://{address}"))
             }
             (None, None) => None,
@@ -1834,11 +1862,7 @@ impl Harness {
         };
         let review = match (review_check_listener, service.review) {
             (Some((listener, address)), Some(router)) => {
-                tokio::spawn(registry_session::runtime::serve_until(
-                    listener,
-                    router,
-                    std::future::pending(),
-                ));
+                serve(listener, router);
                 Some(format!("http://{address}"))
             }
             (None, None) => None,
@@ -1846,11 +1870,7 @@ impl Harness {
         };
         let machine = match (machine_check_listener, service.machine) {
             (Some((listener, address)), Some(router)) => {
-                tokio::spawn(registry_session::runtime::serve_until(
-                    listener,
-                    router,
-                    std::future::pending(),
-                ));
+                serve(listener, router);
                 Some(format!("http://{address}"))
             }
             (None, None) => None,
@@ -1858,11 +1878,7 @@ impl Harness {
         };
         let webhook = match (webhook_check_listener, service.webhook) {
             (Some((listener, address)), Some(router)) => {
-                tokio::spawn(registry_session::runtime::serve_until(
-                    listener,
-                    router,
-                    std::future::pending(),
-                ));
+                serve(listener, router);
                 Some(format!("http://{address}"))
             }
             (None, None) => None,
@@ -1884,6 +1900,27 @@ impl Harness {
             audit_path,
             citizen_secret,
             staff_secret,
+            stop,
+            served: Mutex::new(served),
+        }
+    }
+
+    /// The runtime document the service was started with.
+    pub fn runtime_path(&self) -> PathBuf {
+        self.directory
+            .path()
+            .canonicalize()
+            .expect("canonical")
+            .join("runtime.yaml")
+    }
+
+    /// Closes every listener and waits until each is closed, so another
+    /// process can listen on the same addresses.
+    pub async fn stop(&self) {
+        self.stop.send_replace(true);
+        let served = std::mem::take(&mut *self.served.lock().expect("lock"));
+        for task in served {
+            task.await.expect("listener task").expect("listener closed");
         }
     }
 
@@ -2214,5 +2251,160 @@ pub fn assert_journal_redacted(raw: &str, forbidden: &[(&str, &str)]) {
     for (label, value) in forbidden {
         assert!(!value.is_empty(), "empty forbidden {label}");
         assert!(!raw.contains(value), "journal leaked raw {label}");
+    }
+}
+
+/// The last line of the store's `database` block in every runtime document
+/// of these tests.
+pub const STORE_DATABASE_LINE: &str =
+    "      migrationUrlRef: secret:file/session-store-migration-url\n";
+
+/// A schema of its own in the disposable test server that
+/// `SESSION_TEST_DATABASE_URL` names, so tests never share rows. Session
+/// creates its tables there at start.
+#[cfg(feature = "postgres-test")]
+pub struct StoreSchema {
+    pub name: String,
+    url: String,
+    /// Where Session reaches the server instead, when a test relays it.
+    relay: Option<std::net::SocketAddr>,
+}
+
+#[cfg(feature = "postgres-test")]
+impl StoreSchema {
+    pub async fn create() -> Self {
+        let url = std::env::var("SESSION_TEST_DATABASE_URL")
+            .expect("SESSION_TEST_DATABASE_URL names a disposable PostgreSQL test server");
+        let digest = Sha256::digest(random(16));
+        let name = format!(
+            "session_it_{}",
+            digest[..8]
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect::<String>()
+        );
+        let schema = Self {
+            name,
+            url,
+            relay: None,
+        };
+        schema
+            .client()
+            .await
+            .batch_execute(&format!("CREATE SCHEMA {}", schema.name))
+            .await
+            .expect("create the test schema");
+        schema
+    }
+
+    /// This schema, reached by Session through `relay`.
+    pub fn with_relay(mut self, relay: std::net::SocketAddr) -> Self {
+        self.relay = Some(relay);
+        self
+    }
+
+    /// The test server's address.
+    pub fn server(&self) -> std::net::SocketAddr {
+        let url = url::Url::parse(&self.url).expect("the test server URL");
+        let host = url.host_str().expect("the test server host");
+        let port = url.port().unwrap_or(5432);
+        std::net::ToSocketAddrs::to_socket_addrs(&(host, port))
+            .expect("the test server address")
+            .next()
+            .expect("an address")
+    }
+
+    /// The test server's URL with this schema first on the search path.
+    pub fn url(&self) -> String {
+        let separator = if self.url.contains('?') { '&' } else { '?' };
+        format!(
+            "{}{separator}options=-csearch_path%3D{}",
+            self.url, self.name
+        )
+    }
+
+    /// The URL Session connects with: [`StoreSchema::url`], through the
+    /// relay when there is one.
+    fn session_url(&self) -> String {
+        let Some(relay) = self.relay else {
+            return self.url();
+        };
+        let mut url = url::Url::parse(&self.url()).expect("the test server URL");
+        url.set_host(Some(&relay.ip().to_string()))
+            .expect("the relay host");
+        url.set_port(Some(relay.port())).expect("the relay port");
+        url.to_string()
+    }
+
+    /// A connection of the test's own, outside Session's pool.
+    pub async fn client(&self) -> tokio_postgres::Client {
+        let (client, connection) = tokio_postgres::connect(&self.url(), tokio_postgres::NoTls)
+            .await
+            .expect("connect to the test server");
+        tokio::spawn(async move {
+            let _ended = connection.await;
+        });
+        client
+    }
+
+    /// Writes the store's secret files into `secrets`, with `key` as the
+    /// current sealing key, and returns `text` with its database reached
+    /// over loopback without TLS.
+    pub fn configure(&self, secrets: &Path, key: &[u8; 32], text: &str) -> String {
+        let url = self.session_url();
+        write_secret(secrets, "session-store-runtime-url", url.as_bytes());
+        write_secret(secrets, "session-store-migration-url", url.as_bytes());
+        write_secret(secrets, "session-sealing-key", key);
+        assert!(
+            text.contains(STORE_DATABASE_LINE),
+            "the document has a store"
+        );
+        text.replacen(
+            STORE_DATABASE_LINE,
+            &format!("{STORE_DATABASE_LINE}      transport: loopback-plaintext\n"),
+            1,
+        )
+    }
+
+    /// Every row Session keeps, each as PostgreSQL prints it, with `bytea`
+    /// columns in hexadecimal.
+    pub async fn rows(&self) -> Vec<String> {
+        let client = self.client().await;
+        let mut rows = Vec::new();
+        for table in ["sessions", "pending_sign_ins"] {
+            for row in client
+                .query(&format!("SELECT t::text FROM {table} t"), &[])
+                .await
+                .expect("read the store's rows")
+            {
+                rows.push(row.get::<_, String>(0));
+            }
+        }
+        rows
+    }
+
+    pub async fn drop_schema(self) {
+        self.client()
+            .await
+            .batch_execute(&format!("DROP SCHEMA {} CASCADE", self.name))
+            .await
+            .expect("drop the test schema");
+    }
+}
+
+/// Asserts that no row holds `value` in clear, as text or as bytes.
+#[cfg(feature = "postgres-test")]
+pub fn assert_not_stored(rows: &[String], label: &str, value: &str) {
+    assert!(!value.is_empty(), "empty {label}");
+    let hex: String = value.bytes().map(|byte| format!("{byte:02x}")).collect();
+    for row in rows {
+        assert!(
+            !row.contains(value),
+            "a stored row holds the {label} in clear"
+        );
+        assert!(
+            !row.contains(&hex),
+            "a stored row holds the {label} in clear bytes"
+        );
     }
 }

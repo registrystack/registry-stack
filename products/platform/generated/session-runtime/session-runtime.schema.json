@@ -157,6 +157,56 @@
       ],
       "type": "object"
     },
+    "DatabaseConfig": {
+      "additionalProperties": false,
+      "description": "The PostgreSQL connection a stateful runtime uses. Both URLs are secret\nreferences and may name the same secret.",
+      "properties": {
+        "caBundleRef": {
+          "$ref": "#/$defs/SecretReference",
+          "description": "Secret reference to a PEM root certificate the connection trusts.\nAbsent, the connection trusts the platform's root certificates."
+        },
+        "migrationUrlRef": {
+          "$ref": "#/$defs/SecretReference",
+          "description": "Secret reference to the migration connection URL."
+        },
+        "runtimeUrlRef": {
+          "$ref": "#/$defs/SecretReference",
+          "description": "Secret reference to the least-privileged runtime connection URL."
+        },
+        "transport": {
+          "$ref": "#/$defs/DatabaseTransport",
+          "description": "How the connection is protected. Absent means `verified-tls`. A\nplaintext transport must match the database hosts.",
+          "x-registry-development-only": [
+            "platform.posture.database-private-plaintext"
+          ]
+        }
+      },
+      "required": [
+        "runtimeUrlRef",
+        "migrationUrlRef"
+      ],
+      "type": "object"
+    },
+    "DatabaseTransport": {
+      "description": "How a PostgreSQL connection is protected.",
+      "oneOf": [
+        {
+          "const": "verified-tls",
+          "description": "TLS with verification. `caBundleRef` is optional.",
+          "type": "string"
+        },
+        {
+          "const": "loopback-plaintext",
+          "description": "No TLS. Every host must be a Unix socket, a numeric loopback address\nor `localhost`.",
+          "type": "string"
+        },
+        {
+          "const": "private-network-plaintext",
+          "description": "No TLS, in development only. Every host must also be loopback, a\nsocket, a private IPv4 address (RFC 1918), an IPv6 unique local\naddress (`fc00::/7`), or a name that resolves only to such addresses.",
+          "type": "string"
+        }
+      ]
+    },
     "Digest": {
       "description": "A SHA-256 digest: `sha256:` followed by 64 lowercase hex digits.",
       "pattern": "^sha256:[0-9a-f]{64}$",
@@ -1198,6 +1248,45 @@
       "pattern": "^[!#-\\[\\]-~]+$",
       "type": "string"
     },
+    "SealingKeyConfig": {
+      "additionalProperties": false,
+      "description": "One sealing key: the version stored rows name it by, and the secret that\nholds its 32 random bytes.",
+      "properties": {
+        "keyRef": {
+          "$ref": "#/$defs/SecretReference",
+          "description": "The secret holding the key."
+        },
+        "version": {
+          "description": "The version every row sealed under this key names.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "version",
+        "keyRef"
+      ],
+      "type": "object"
+    },
+    "SealingKeysConfig": {
+      "additionalProperties": false,
+      "description": "The key every write seals with, and the optional previous key a read may\nstill open with while keys rotate.",
+      "properties": {
+        "current": {
+          "$ref": "#/$defs/SealingKeyConfig",
+          "description": "The key every write seals with."
+        },
+        "previous": {
+          "$ref": "#/$defs/SealingKeyConfig",
+          "description": "The key the rows sealed before the last rotation name, which a read\nmay still open them with."
+        }
+      },
+      "required": [
+        "current"
+      ],
+      "type": "object"
+    },
     "SecretMountPolicy": {
       "enum": [
         "compose-native"
@@ -1368,8 +1457,15 @@
           "maximum": 3600,
           "minimum": 60,
           "type": "integer"
+        },
+        "store": {
+          "$ref": "#/$defs/StoreConfig",
+          "description": "Where sessions and sign-ins in progress are kept, sealed, so a\nrestart keeps them."
         }
       },
+      "required": [
+        "store"
+      ],
       "type": "object"
     },
     "SourceProfile": {
@@ -1403,6 +1499,25 @@
         "sourceAudience",
         "sourceProfiles",
         "upstream"
+      ],
+      "type": "object"
+    },
+    "StoreConfig": {
+      "additionalProperties": false,
+      "description": "Where Session keeps its sealed rows, and the keys that seal them.",
+      "properties": {
+        "database": {
+          "$ref": "#/$defs/DatabaseConfig",
+          "description": "The PostgreSQL database Session alone uses."
+        },
+        "sealingKeys": {
+          "$ref": "#/$defs/SealingKeysConfig",
+          "description": "The keys that seal and open each stored row."
+        }
+      },
+      "required": [
+        "database",
+        "sealingKeys"
       ],
       "type": "object"
     },
@@ -2171,6 +2286,7 @@
     "modules",
     "pages",
     "signIns",
+    "session",
     "audit"
   ],
   "title": "Registry Stack session service runtime configuration",

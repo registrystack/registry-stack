@@ -80,7 +80,7 @@ async fn the_review_door_swaps_only_the_three_profile_bound_reads() {
 #[tokio::test]
 async fn an_index_hit_whose_session_is_over_is_expired_without_an_entry() {
     let lines = AuditLines::default();
-    let text = FIXTURE.replace("audit:\n", "session:\n  idleLifetimeSeconds: 300\naudit:\n");
+    let text = FIXTURE.replace("\nsession:\n", "\nsession:\n  idleLifetimeSeconds: 300\n");
     let harness = Harness::with_functions(&text, &lines);
     let staff = harness.sign_in("staff");
     let authorization = harness.bearer(&staff, CASEWORK);
@@ -220,7 +220,7 @@ async fn review_requires_one_indexed_bearer_and_a_working_journal() {
 
 #[tokio::test]
 async fn review_does_not_touch_the_session_and_sign_out_removes_its_bearer() {
-    let text = FIXTURE.replace("audit:\n", "session:\n  idleLifetimeSeconds: 300\naudit:\n");
+    let text = FIXTURE.replace("\nsession:\n", "\nsession:\n  idleLifetimeSeconds: 300\n");
     let harness = Harness::with_functions(&text, &AuditLines::default());
     let staff = harness.sign_in("staff");
     let key = SessionKey::of_cookie(&staff);

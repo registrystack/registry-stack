@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! Party choice set and clear in the PostgreSQL session store, not yet wired.
+//! Party choice set and clear in the PostgreSQL session store.
 //!
 //! Both operations go through the backend's single sealed-row rewrite step:
 //! lock the session row (`SELECT ... FOR UPDATE`), open its seal, compare or
@@ -115,7 +115,7 @@ fn same_acting_for(stored: Option<&ActingForPayload>, expected: Option<&ActingFo
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "postgres-test"))]
 mod tests {
     use std::collections::BTreeMap;
     use std::time::Duration;

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! Sessions in the PostgreSQL backend, not yet wired.
+//! Sessions in the PostgreSQL backend.
 //!
 //! A `sessions` row is keyed by the SHA-256 of the session cookie, its
 //! `session_key`. Its `deadline` is the absolute end of the session and its
@@ -50,9 +50,13 @@ pub(super) mod admission;
 mod choice;
 mod renewal;
 
-pub(crate) use admission::{insert_session, NewSession, SessionInsert, SessionInsertError};
+#[cfg(all(test, feature = "postgres-test"))]
+pub(crate) use admission::SessionInsertError;
+pub(crate) use admission::{insert_session, NewSession, SessionInsert};
 pub(crate) use choice::{clear_acting_for, set_acting_for, ClearActingFor, SetActingFor};
-pub(crate) use renewal::{apply_renewed, ApplyRenewed, ApplyRenewedError, RenewedGrant};
+#[cfg(all(test, feature = "postgres-test"))]
+pub(crate) use renewal::ApplyRenewedError;
+pub(crate) use renewal::{apply_renewed, ApplyRenewed, RenewedGrant};
 
 /// How much older than the last use `last_seen` can be, and the minimum gap
 /// between writes to `last_seen`.
@@ -256,7 +260,8 @@ pub(crate) struct SessionRead {
     /// refresh tokens are still to be revoked.
     pub(crate) ended: Option<SweptSession>,
     /// How many rows the read found or took that did not open or decode.
-    /// Nothing else of them is kept.
+    /// Nothing else of them is kept. The read logs them itself.
+    #[cfg_attr(not(all(test, feature = "postgres-test")), allow(dead_code))]
     pub(crate) unreadable: usize,
 }
 
@@ -738,7 +743,7 @@ pub(super) fn idle_micros(idle_lifetime: Duration) -> Option<i64> {
         .and_then(|idle| i64::try_from(idle.as_micros()).ok())
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "postgres-test"))]
 pub(super) mod tests {
     use std::collections::BTreeMap;
     use std::future::Future;

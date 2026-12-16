@@ -12,7 +12,10 @@ person's token to one declared product at a time (see
 
 This is not an identity provider or a token issuer. It uses the configured
 configured identity services for sign-in and product credentials. Sessions and
-pending sign-ins live only in memory, in one replica. A restart loses them.
+sign-ins in progress are kept in a PostgreSQL database that Session alone uses,
+each row sealed under a key from a secret file, so a restart keeps them. Call
+passes and the locks that order changes to one session stay in the memory of
+the one replica Session runs as.
 Numbered releases ship the binary for Linux amd64, Linux arm64 and macOS arm64
 from v0.51.0, as `SESSION_FIRST_RELEASE` in
 `release/scripts/release_roster.py` sets. It is a standalone release asset:
@@ -34,6 +37,17 @@ A Casework module with `sourceReads` requires the loopback
 loopback listener that serves only the pass door under `/pass/`, in the
 network namespace the service shares with the gateway. The process stops every listener on SIGINT or SIGTERM and lets
 requests in flight finish.
+
+`session.store` is required. `session.store.database` is the shared database
+block: `runtimeUrlRef` and `migrationUrlRef` name the secrets holding the two
+connection URLs, and `transport` and `caBundleRef` protect them as for every
+product. `session.store.sealingKeys.current` names the version every row is
+sealed under and a `secret:file/` reference to 32 random bytes. An optional
+`previous` key, of another version, still opens rows sealed before a rotation.
+At start Session creates its tables over the migration URL, grants the runtime
+role what it needs, and refuses to start, naming the member at fault and never
+a value, when a key, a connection or a grant fails. It warns once for each key
+version that rows still name but the configuration does not.
 
 The process defaults to production. Declare development with
 `--posture development` or `REGISTRY_STACK_POSTURE=development`. If both are
@@ -164,7 +178,7 @@ Session problem outside the `session.` prefix, whose `type` URI is
 | --- | --- | --- |
 | `session.expired` | 401 | A module, function or `/session/acting-for` call without a live session, or a pass-door call with a pass whose session ended. |
 | `session.refused` | 403 | A refused route, origin, kind or browser header (including caller-sent `Registry-Acting-For`, `Registry-Acting-For-Actor` or `Txn-Token`). |
-| `session.unavailable` | 503 | The check cannot complete, a token cannot be renewed in time, a signed function call, pass swap or `PUT /session/acting-for` choice cannot be audited, the audit journal is unavailable for a public function admission or swap, call-context signing is unavailable, or the gateway cannot reach the service on a `/session/` route. |
+| `session.unavailable` | 503 | The session store cannot be reached, or a change of the chosen party lost to another change of the same session. The check cannot complete, a token cannot be renewed in time, a signed function call, pass swap or `PUT /session/acting-for` choice cannot be audited, the audit journal is unavailable for a public function admission or swap, call-context signing is unavailable, or the gateway cannot reach the service on a `/session/` route. |
 | `session.busy` | 503 | The store is full at sign-in or a function call finds its session, its function or the pass table at the `functions.passes` bounds. Carries `Retry-After: 1`. |
 | `session.call-ended` | 403 | A pass-door call with a pass of this start that is unknown, given back or past its deadline. |
 | `session.declaration-mismatch` | 409 | A swap on a live pass whose `registry-declaration-digest` is not the hex of `functions.declarationDigest`, or is missing or repeated: the function's bundle was built from another declaration of the service. |
@@ -295,7 +309,11 @@ write failure is logged in fixed text and the `204` proceeds. No-ops (`PUT` of
 the already-stored pair, and `DELETE` with no stored choice including on a
 keyless Session) write nothing and answer `204` even during a journal outage.
 Other methods on `/session/acting-for` answer `405 session.method-not-allowed`.
-Any failed `PUT` leaves the earlier choice unchanged. Once acquired, the choice
+Any failed `PUT` leaves the earlier choice unchanged. A choice that lost to
+another change of the same session answers `503 session.unavailable` and can be
+sent again. A clear and a sign-out work while the store can be reached. An
+`acting-for-set` entry with `outcome: ok` and no later refusal took effect, or
+was followed by a store failure. Once acquired, the choice
 lock completes inside a detached task so a disconnecting caller cannot leave a
 journal entry without its store step, while a caller that disconnects before
 acquiring the lock never queues a delayed change. `GET /session/me` and
@@ -855,12 +873,14 @@ failed write in RFC 3339 UTC. The entry's own `time` closes the gap and marks
 the window in which a clear or sign-out entry can be missing. A reopened writer
 that cannot take that entry is dropped, and calls stay refused.
 
-`/readyz` on the check and pass listeners stays 200 through a fault, so a
-probe never takes the gateway out with the service. Its body names the
-journal's state: `{"ready": true, "journal": "ready"}`, or
-`"journal": "unavailable"` while a fault refuses function calls and swaps.
-Alert on that field and on the failed-attempt log line. `/healthz` is
-unaffected.
+`/readyz` on the check and pass listeners stays 200 through a journal fault, so
+a probe never takes the gateway out with the service. Its body names the
+journal's state and the store's: `{"ready": true, "journal": "ready", "store":
+"ready"}`, or `"journal": "unavailable"` while a fault refuses function calls
+and swaps. Alert on that field and on the failed-attempt log line. While the
+session store cannot be reached, `/readyz` answers `503` with `"ready": false`
+and `"store": "unavailable"`, since no request that needs a session can be
+served. `/healthz` is unaffected.
 
 | Finding | Meaning and recovery |
 | --- | --- |
@@ -907,6 +927,11 @@ The tests exercise the public and check listeners over loopback HTTP with a
 test issuer, the review door through pinned Envoy,
 token renewal and revocation, offline checks and deterministic gateway
 generation and verification.
+
+The `postgres-test` feature, which `--all-features` turns on, adds the tests
+that serve against PostgreSQL. They need `SESSION_TEST_DATABASE_URL` to name a
+disposable PostgreSQL server the tests may create schemas and roles in, and fail
+without it.
 
 Two groups of tests are ignored by default. The ones that run the generated
 Lua filters need a Lua 5.2 or later interpreter (`lua5.4`, `lua5.3`,
@@ -1011,9 +1036,9 @@ of these ways:
 - a sign-in by the same person pushes out their oldest session (three at once),
 - the issuer refuses its renewal.
 
-When the store is full, a sign-in first drops every session that is past its
-absolute or idle lifetime. If the store is still full, the sign-in is refused with
-503 `session.busy`. New sign-ins are refused rather than live sessions evicted.
+A sign-in counts only live sessions: one past its absolute or idle lifetime no
+longer counts, and the reaper, every 15 seconds, removes it. If live sessions fill
+the store, the sign-in is refused with 503 `session.busy`. New sign-ins are refused rather than live sessions evicted.
 The trade-off is that a flood of sign-ins can keep new people out until sessions
 go idle, while nobody already signed in is signed out by the flood. Size
 `maximumSessions` for your population and watch for `session.busy`. Rate-limit
@@ -1060,16 +1085,18 @@ at the issuer:
   seconds, as are sessions nobody presents again,
 - a callback the gateway or the browser gives up on. The callback's work runs in its
   own task, so tokens the issuer issued are not dropped half way. A session that task
-  opens with nobody left to receive it is ended at once.
+  opens with nobody left to receive it is ended at once. If the store cannot be
+  reached at that moment, its tokens are revoked at once and its row ends at its
+  expiry.
 
 A full queue or a revocation the issuer does not confirm is logged in fixed text and
 counted, never hidden. Keep the issuer's refresh token lifetime no longer than
 `session.absoluteLifetimeSeconds` as well.
 
-The service keeps no state on disk. A restart or a shutdown drops every session and
-every sign-in in progress without revoking their refresh tokens: they stay live at the
-issuer until their own expiry. Set the issuer's refresh token lifetime with that in
-mind.
+A restart or a shutdown keeps every session and every sign-in in progress in the
+store. A sign-out whose removal is read but cannot be committed answers
+`503 session.unavailable` and keeps the cookie, so the person can try again, and the
+refresh tokens it read are revoked all the same.
 
 ### Rate limits
 

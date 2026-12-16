@@ -118,6 +118,15 @@ signIns:
     clientId: staff-app
     clientSecretRef: secret:file/staff-secret
     scopes: [registry:read, casework:work]
+session:
+  store:
+    database:
+      runtimeUrlRef: secret:file/session-store-runtime-url
+      migrationUrlRef: secret:file/session-store-migration-url
+    sealingKeys:
+      current:
+        version: 1
+        keyRef: secret:file/session-sealing-key
 audit:
   hashKeyRef: secret:env/SESSION_AUDIT_KEY
   path: /var/lib/session/audit.jsonl

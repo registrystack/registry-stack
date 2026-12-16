@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! Runtime privilege grants for the PostgreSQL session store, not yet wired.
+//! Runtime privilege grants for the PostgreSQL session store.
 //!
 //! Runs inside the migration transaction after the baseline schema is in place,
 //! under its own per-schema two-argument advisory lock disjoint from both the
@@ -419,7 +419,7 @@ fn grant_sql_state_error(
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "postgres-test"))]
 mod tests {
     use std::collections::BTreeSet;
     use std::future::Future;

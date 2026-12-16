@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! Bounded in-memory sessions and pending sign-ins.
+//! Bounded sessions and pending sign-ins.
 //!
-//! Nothing here survives a restart, so a restart signs everyone out. A cookie
-//! carries only a random 256-bit identifier; the store is keyed by its SHA-256
-//! digest, so the store never holds a value a browser presents. A session
-//! holds the person's tokens per audience and the verified, allow-listed
-//! who-am-I claims, never a raw ID token.
+//! The service keeps them, sealed, in its PostgreSQL database, so a restart
+//! keeps everyone signed in. Tests may keep them in memory instead, where
+//! nothing survives a restart. A cookie carries only a random 256-bit
+//! identifier; the store is keyed by its SHA-256 digest, so the store never
+//! holds a value a browser presents. A session holds the person's tokens per
+//! audience and the verified, allow-listed who-am-I claims, never a raw ID
+//! token.
 
 use std::collections::{HashMap, HashSet};
 use std::fmt;
@@ -25,6 +27,17 @@ use crate::grants::{RefreshToken, Renewed};
 use crate::journal::Journal;
 use crate::pass::PassTable;
 use crate::revoker::EndedSessions;
+use crate::store_payload::{
+    ActingForPayload, GrantPayload, PendingSignInPayload, PersonPayload, SessionPayload,
+};
+use crate::store_postgres::{self as postgres, Postgres, ReadTime};
+
+/// How many rows one sweep of a table takes at most before it asks again.
+const SWEEP_BATCH: u32 = 1000;
+
+/// How many renewals the service runs at once: as many as its database
+/// connections allow while the checks keep the rest.
+pub(crate) const RENEWAL_LIMIT: usize = postgres::RENEWAL_LIMIT;
 
 /// The length of a base64url encoding of 32 random bytes.
 pub const TOKEN_LENGTH: usize = 43;
@@ -57,6 +70,17 @@ pub fn tokens_match(presented: &str, expected: &str) -> bool {
 
 fn digest(value: &str) -> [u8; 32] {
     Sha256::digest(value.as_bytes()).into()
+}
+
+/// The text of `token`, as its `Authorization` header carries it.
+fn bearer_text(token: &BearerToken) -> Zeroizing<String> {
+    let header = token.authorization_header_value();
+    let text = header
+        .to_str()
+        .ok()
+        .and_then(|value| value.strip_prefix("Bearer "))
+        .expect("BearerToken always builds a valid Bearer header");
+    Zeroizing::new(text.to_owned())
 }
 
 /// The key a session is held under: the digest of its cookie, so the store
@@ -216,10 +240,8 @@ pub struct Session {
     external: bool,
     /// The last time a request presented the session, set by the store.
     last_seen: Instant,
+    /// The renewal lock of the in-memory backend.
     renewal: Arc<tokio::sync::Mutex<()>>,
-    /// Held by whoever changes this session's acting-for choice, so one change
-    /// runs at a time.
-    choice: Arc<tokio::sync::Mutex<()>>,
     /// The order the store admitted this session in, so a person's oldest
     /// session is the one with the smallest value.
     admitted: u64,
@@ -264,7 +286,6 @@ impl Session {
             external: false,
             last_seen: deadline,
             renewal: Arc::new(tokio::sync::Mutex::new(())),
-            choice: Arc::new(tokio::sync::Mutex::new(())),
             admitted: 0,
             backoff: None,
             acting_for: None,
@@ -393,13 +414,55 @@ pub(crate) struct RenewalRead {
 /// The renewal lock of one session, held while its tokens are renewed, so
 /// one renewal runs at a time.
 pub struct RenewalGuard {
-    _held: tokio::sync::OwnedMutexGuard<()>,
+    _held: RenewalHeld,
+}
+
+/// What a renewal guard holds, for as long as it is not dropped.
+#[allow(dead_code)]
+enum RenewalHeld {
+    Memory(tokio::sync::OwnedMutexGuard<()>),
+    Postgres(Box<crate::store_postgres::RenewalLock>),
 }
 
 /// The choice lock of one session, held while its chosen party changes, so
 /// one change runs at a time.
 pub struct ChoiceGuard {
     _held: tokio::sync::OwnedMutexGuard<()>,
+}
+
+/// The choice locks of this replica, keyed by session. An entry lives only
+/// while a change of its session waits or runs: the table holds no lock of
+/// its own, and a session that ends loses its entry, so a later change of
+/// the same key takes a fresh lock.
+#[derive(Default)]
+struct ChoiceLocks(Mutex<HashMap<Key, std::sync::Weak<tokio::sync::Mutex<()>>>>);
+
+impl ChoiceLocks {
+    /// The lock of `key`, shared with every change of it waiting or running.
+    fn of(&self, key: &Key) -> Arc<tokio::sync::Mutex<()>> {
+        let mut locks = lock(&self.0);
+        locks.retain(|_, held| held.strong_count() > 0);
+        if let Some(held) = locks.get(key).and_then(std::sync::Weak::upgrade) {
+            return held;
+        }
+        let fresh = Arc::new(tokio::sync::Mutex::new(()));
+        locks.insert(*key, Arc::downgrade(&fresh));
+        fresh
+    }
+
+    /// Forget the lock of a session that ended. A change still holding it
+    /// keeps it, and finds no session at its read.
+    fn forget(&self, key: &Key) {
+        lock(&self.0).remove(key);
+    }
+
+    #[cfg(test)]
+    fn live(&self) -> usize {
+        lock(&self.0)
+            .values()
+            .filter(|held| held.strong_count() > 0)
+            .count()
+    }
 }
 
 /// An access token and when it expires.
@@ -501,13 +564,7 @@ struct ReviewIndex {
 
 impl ReviewIndex {
     fn remember(&mut self, key: Key, token: &BearerToken, expires_at: Instant) {
-        let header = token.authorization_header_value();
-        let bearer = header
-            .to_str()
-            .ok()
-            .and_then(|value| value.strip_prefix("Bearer "))
-            .expect("BearerToken always builds a valid Bearer header");
-        let digest = digest(bearer);
+        let digest = digest(&bearer_text(token));
         self.by_bearer
             .entry(digest)
             .or_default()
@@ -631,19 +688,19 @@ pub(crate) fn at_once<F: std::future::Future>(future: F) -> F::Output {
 
 pub struct Store {
     clock: Arc<dyn Clock>,
-    sessions: Mutex<Sessions>,
-    pending: Mutex<HashMap<[u8; 32], PendingSignIn>>,
+    backend: Backend,
     maximum_sessions: usize,
     maximum_pending: usize,
     /// How long a session may go unused, when bounded.
     idle_lifetime: Option<Duration>,
+    /// The audience whose access tokens the review door finds sessions by.
+    review_audience: Option<String>,
     /// Where the refresh tokens of sessions that end without a sign-out go.
     ended: Option<EndedSessions>,
     expiry_journal: Option<Arc<Journal>>,
-    /// How many sessions the store has admitted, which orders them.
-    admitted: AtomicU64,
     /// The call passes minted for the sessions, which end with them.
     passes: Mutex<Option<Arc<PassTable>>>,
+    choices: ChoiceLocks,
     /// How many reads the store has answered, which the read-count tests pin.
     #[cfg(test)]
     reads: std::sync::atomic::AtomicUsize,
@@ -651,28 +708,112 @@ pub struct Store {
     failing: Failing,
 }
 
+/// What holds the rows: memory, for tests, or the service's PostgreSQL
+/// database.
+enum Backend {
+    Memory(Box<Memory>),
+    Postgres(Box<crate::store_postgres::Postgres>),
+}
+
+/// The in-memory backend: nothing survives a restart.
+#[derive(Default)]
+struct Memory {
+    sessions: Mutex<Sessions>,
+    pending: Mutex<HashMap<[u8; 32], PendingSignIn>>,
+    /// How many sessions the store has admitted, which orders them.
+    admitted: AtomicU64,
+}
+
 /// How often a full store is swept for sessions that are over.
 const SWEEP_INTERVAL: Duration = Duration::from_secs(1);
 
+/// The idle bound the PostgreSQL backend applies when none is configured:
+/// longer than any session lasts.
+const UNBOUNDED_IDLE: Duration = Duration::from_secs(u32::MAX as u64);
+
 impl Store {
+    /// A store whose rows live in memory, for tests: a restart loses them.
     #[must_use]
     pub fn new(clock: Arc<dyn Clock>, maximum_sessions: usize, maximum_pending: usize) -> Self {
+        Self::with_backend(
+            clock,
+            Backend::Memory(Box::default()),
+            maximum_sessions,
+            maximum_pending,
+        )
+    }
+
+    /// A store whose rows live, sealed, in the service's PostgreSQL database.
+    pub(crate) fn postgres(
+        clock: Arc<dyn Clock>,
+        backend: crate::store_postgres::Postgres,
+        maximum_sessions: usize,
+        maximum_pending: usize,
+    ) -> Self {
+        Self::with_backend(
+            clock,
+            Backend::Postgres(Box::new(backend)),
+            maximum_sessions,
+            maximum_pending,
+        )
+    }
+
+    fn with_backend(
+        clock: Arc<dyn Clock>,
+        backend: Backend,
+        maximum_sessions: usize,
+        maximum_pending: usize,
+    ) -> Self {
         Self {
             clock,
-            sessions: Mutex::new(Sessions::default()),
-            pending: Mutex::new(HashMap::new()),
+            backend,
             maximum_sessions,
             maximum_pending,
             idle_lifetime: None,
+            review_audience: None,
             ended: None,
             expiry_journal: None,
-            admitted: AtomicU64::new(0),
             passes: Mutex::new(None),
+            choices: ChoiceLocks::default(),
             #[cfg(test)]
             reads: std::sync::atomic::AtomicUsize::new(0),
             #[cfg(test)]
             failing: Failing::default(),
         }
+    }
+
+    /// The idle bound the PostgreSQL backend applies.
+    fn idle(&self) -> Duration {
+        self.idle_lifetime.unwrap_or(UNBOUNDED_IDLE)
+    }
+
+    /// Whether the store can be reached: what readiness reports.
+    pub(crate) async fn ready(&self) -> bool {
+        if self.reach().is_err() {
+            return false;
+        }
+        match &self.backend {
+            Backend::Memory(_) => true,
+            Backend::Postgres(postgres) => postgres.ready().await,
+        }
+    }
+
+    /// The store could not be reached while it held `tokens` that it may not
+    /// hold any more: they are queued for revocation, and the failure is
+    /// logged here, once, with no value.
+    fn unavailable(&self, tokens: Vec<(String, Vec<RefreshToken>)>) -> StoreError {
+        tracing::error!("the session store is unavailable");
+        for (kind, tokens) in tokens {
+            self.revoke_later(&kind, tokens);
+        }
+        StoreError::Unavailable
+    }
+
+    /// How many choice locks this replica holds for changes waiting or
+    /// running.
+    #[cfg(test)]
+    pub(crate) fn choice_entries(&self) -> usize {
+        self.choices.live()
     }
 
     /// Count one read of the store.
@@ -730,11 +871,14 @@ impl Store {
         lock(&self.passes).clone()
     }
 
-    /// End the call passes of the sessions behind `keys`, once their removal
-    /// returned and under no lock of the store.
+    /// End the call passes and forget the choice locks of the sessions
+    /// behind `keys`, once their removal returned and under no lock of the
+    /// store.
     fn end_passes<'a>(&self, keys: impl IntoIterator<Item = &'a Key>) {
-        if let Some(passes) = self.passes() {
-            for key in keys {
+        let passes = self.passes();
+        for key in keys {
+            self.choices.forget(key);
+            if let Some(passes) = &passes {
                 passes.revoke_session(key);
             }
         }
@@ -752,14 +896,18 @@ impl Store {
     /// Enable the review index before the store starts admitting sessions.
     #[must_use]
     pub(crate) fn with_review_audience(mut self, audience: Option<&str>) -> Self {
-        self.sessions
-            .get_mut()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .review = audience.map(|audience| ReviewIndex {
-            audience: audience.to_owned(),
-            by_bearer: HashMap::new(),
-            by_session: HashMap::new(),
-        });
+        self.review_audience = audience.map(str::to_owned);
+        if let Backend::Memory(memory) = &mut self.backend {
+            memory
+                .sessions
+                .get_mut()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .review = audience.map(|audience| ReviewIndex {
+                audience: audience.to_owned(),
+                by_bearer: HashMap::new(),
+                by_session: HashMap::new(),
+            });
+        }
         self
     }
 
@@ -851,10 +999,18 @@ impl Store {
         lifetime: Duration,
     ) -> Result<Result<(), Exhausted>, StoreError> {
         self.reach()?;
+        let memory = match &self.backend {
+            Backend::Memory(memory) => memory,
+            Backend::Postgres(postgres) => {
+                return self
+                    .begin_sign_in_postgres(postgres, cookie, &pending, lifetime)
+                    .await
+            }
+        };
         let mut pending = pending;
         let now = self.now();
         pending.expires_at = Some(now + lifetime);
-        let mut entries = lock(&self.pending);
+        let mut entries = lock(&memory.pending);
         let mut dropped = Vec::new();
         if entries.len() >= self.maximum_pending {
             Self::take_expired_pending(&mut entries, now, &mut dropped);
@@ -891,11 +1047,22 @@ impl Store {
     /// revocation.
     pub async fn finish_sign_in(&self, cookie: &str) -> Result<Option<PendingSignIn>, StoreError> {
         self.reach()?;
-        let Some(pending) = lock(&self.pending).remove(&digest(cookie)) else {
+        let taken = match &self.backend {
+            Backend::Memory(memory) => {
+                lock(&memory.pending)
+                    .remove(&digest(cookie))
+                    .map(|pending| {
+                        let now = self.now();
+                        let live = pending.expires_at.is_some_and(|end| end > now);
+                        (pending, live)
+                    })
+            }
+            Backend::Postgres(postgres) => self.take_sign_in_postgres(postgres, cookie).await?,
+        };
+        let Some((pending, live)) = taken else {
             return Ok(None);
         };
-        let now = self.now();
-        if pending.expires_at.is_some_and(|end| end > now) {
+        if live {
             Ok(Some(pending))
         } else {
             self.release_pending(&pending);
@@ -907,7 +1074,13 @@ impl Store {
     /// its refresh tokens for revocation.
     pub async fn abandon_sign_in(&self, cookie: &str) -> Result<(), StoreError> {
         self.reach()?;
-        let pending = lock(&self.pending).remove(&digest(cookie));
+        let pending = match &self.backend {
+            Backend::Memory(memory) => lock(&memory.pending).remove(&digest(cookie)),
+            Backend::Postgres(postgres) => self
+                .take_sign_in_postgres(postgres, cookie)
+                .await?
+                .map(|(pending, _)| pending),
+        };
         if let Some(pending) = pending {
             self.release_pending(&pending);
         }
@@ -924,7 +1097,11 @@ impl Store {
     /// The three parts are independent: a store failure skips a part that
     /// needs the store, and the passes past their deadline still go.
     pub async fn reap(&self) -> (usize, usize) {
-        let ended = self.sweep_over().unwrap_or_default();
+        let ended = match &self.backend {
+            Backend::Memory(memory) => self.sweep_over(memory),
+            Backend::Postgres(postgres) => self.sweep_postgres(postgres).await,
+        }
+        .unwrap_or_default();
         if let Some(passes) = self.passes() {
             // A pass minted while its session ended outlives it until here.
             // The store names the sessions that are gone, never the ones to
@@ -945,16 +1122,16 @@ impl Store {
 
     /// Take every sign-in and session that is over, queue their refresh
     /// tokens and end their passes. Returns how many of each ended.
-    fn sweep_over(&self) -> Result<(usize, usize), StoreError> {
+    fn sweep_over(&self, memory: &Memory) -> Result<(usize, usize), StoreError> {
         self.reach()?;
         let now = self.now();
         let mut expired_sign_ins = Vec::new();
-        Self::take_expired_pending(&mut lock(&self.pending), now, &mut expired_sign_ins);
+        Self::take_expired_pending(&mut lock(&memory.pending), now, &mut expired_sign_ins);
         for entry in &expired_sign_ins {
             self.release_pending(entry);
         }
         let ended = {
-            let mut sessions = lock(&self.sessions);
+            let mut sessions = lock(&memory.sessions);
             sessions.last_sweep = Some(now);
             let over = self.over_keys(&sessions, now);
             let ended = sessions.take_all(&over);
@@ -981,8 +1158,12 @@ impl Store {
                 hook();
             }
         }
+        let memory = match &self.backend {
+            Backend::Memory(memory) => memory,
+            Backend::Postgres(postgres) => return self.ended_among_postgres(postgres, keys).await,
+        };
         let now = self.now();
-        let sessions = lock(&self.sessions);
+        let sessions = lock(&memory.sessions);
         Ok(keys
             .iter()
             .filter(|key| {
@@ -1033,6 +1214,12 @@ impl Store {
         session: Session,
     ) -> Result<Result<Replaced, Exhausted>, StoreError> {
         self.reach()?;
+        let memory = match &self.backend {
+            Backend::Memory(memory) => memory,
+            Backend::Postgres(postgres) => {
+                return self.insert_postgres(postgres, key, &session).await;
+            }
+        };
         let mut session = session;
         let now = self.now();
         if session.external && session.deadline <= now {
@@ -1040,7 +1227,7 @@ impl Store {
         }
         session.last_seen = now;
         let person = Sessions::person(&session);
-        let mut sessions = lock(&self.sessions);
+        let mut sessions = lock(&memory.sessions);
         let mut over = Vec::new();
         let mut held: Vec<(u64, Key)> = Vec::new();
         for key in sessions.by_person.get(&person).cloned().unwrap_or_default() {
@@ -1065,7 +1252,7 @@ impl Store {
         } else {
             let replaced: Vec<Key> = held.into_iter().take(excess).map(|(_, key)| key).collect();
             let replaced = sessions.take_all(&replaced);
-            session.admitted = self.admitted.fetch_add(1, Ordering::Relaxed);
+            session.admitted = memory.admitted.fetch_add(1, Ordering::Relaxed);
             sessions.add(*key, session);
             Ok(replaced)
         };
@@ -1086,9 +1273,18 @@ impl Store {
     pub async fn read(&self, key: &SessionKey, touch: bool) -> Result<Option<View>, StoreError> {
         self.count_read();
         self.reach()?;
+        let memory = match &self.backend {
+            Backend::Memory(memory) => memory,
+            Backend::Postgres(postgres) => {
+                return match self.read_postgres(postgres, key, touch).await? {
+                    Some(session) => self.view_of(&session).map(Some),
+                    None => Ok(None),
+                };
+            }
+        };
         let key = *key;
         let now = self.now();
-        let mut sessions = lock(&self.sessions);
+        let mut sessions = lock(&memory.sessions);
         let Some(session) = sessions.entries.get(&key) else {
             return Ok(None);
         };
@@ -1111,8 +1307,14 @@ impl Store {
     pub(crate) async fn review_read(&self, bearer: &str) -> Result<ReviewMatch, StoreError> {
         self.count_read();
         self.reach()?;
+        let memory = match &self.backend {
+            Backend::Memory(memory) => memory,
+            Backend::Postgres(postgres) => {
+                return self.review_read_postgres(postgres, bearer).await
+            }
+        };
         let now = self.now();
-        let mut sessions = lock(&self.sessions);
+        let mut sessions = lock(&memory.sessions);
         let Some(candidates) = sessions
             .review
             .as_ref()
@@ -1176,8 +1378,22 @@ impl Store {
     /// as for any session that ends without a sign-out.
     pub(crate) async fn end_expired(&self, key: &SessionKey) -> Result<(), StoreError> {
         self.reach()?;
-        self.end(lock(&self.sessions), key);
+        match &self.backend {
+            Backend::Memory(memory) => self.end(lock(&memory.sessions), key),
+            Backend::Postgres(postgres) => {
+                self.remove_postgres(postgres, key, true).await.map(drop)?
+            }
+        }
         Ok(())
+    }
+
+    /// The renewal lock the in-memory backend holds for the session behind
+    /// `key`, if the session is held.
+    fn memory_renewal(memory: &Memory, key: &SessionKey) -> Option<Arc<tokio::sync::Mutex<()>>> {
+        lock(&memory.sessions)
+            .entries
+            .get(key)
+            .map(|session| session.renewal.clone())
     }
 
     /// The session's renewal lock, when no other renewal holds it.
@@ -1186,17 +1402,17 @@ impl Store {
         key: &SessionKey,
     ) -> Result<Option<RenewalGuard>, StoreError> {
         self.reach()?;
-        let Some(renewal) = lock(&self.sessions)
-            .entries
-            .get(key)
-            .map(|session| session.renewal.clone())
-        else {
-            return Ok(None);
+        let held = match &self.backend {
+            Backend::Memory(memory) => Self::memory_renewal(memory, key)
+                .and_then(|renewal| renewal.try_lock_owned().ok())
+                .map(RenewalHeld::Memory),
+            Backend::Postgres(postgres) => postgres
+                .try_renewal(&key.0)
+                .await
+                .map_err(|_| self.unavailable(Vec::new()))?
+                .map(|lock| RenewalHeld::Postgres(Box::new(lock))),
         };
-        Ok(renewal
-            .try_lock_owned()
-            .ok()
-            .map(|held| RenewalGuard { _held: held }))
+        Ok(held.map(|held| RenewalGuard { _held: held }))
     }
 
     /// The session's renewal lock, waited for until `until`. Nothing is
@@ -1207,27 +1423,30 @@ impl Store {
         until: tokio::time::Instant,
     ) -> Result<Option<RenewalGuard>, StoreError> {
         self.reach()?;
-        let Some(renewal) = lock(&self.sessions)
-            .entries
-            .get(key)
-            .map(|session| session.renewal.clone())
-        else {
-            return Ok(None);
+        let held = match &self.backend {
+            Backend::Memory(memory) => {
+                let Some(renewal) = Self::memory_renewal(memory, key) else {
+                    return Ok(None);
+                };
+                tokio::time::timeout_at(until, renewal.lock_owned())
+                    .await
+                    .ok()
+                    .map(RenewalHeld::Memory)
+            }
+            Backend::Postgres(postgres) => postgres
+                .wait_renewal(&key.0, until)
+                .await
+                .map_err(|_| self.unavailable(Vec::new()))?
+                .map(|lock| RenewalHeld::Postgres(Box::new(lock))),
         };
-        Ok(tokio::time::timeout_at(until, renewal.lock_owned())
-            .await
-            .ok()
-            .map(|held| RenewalGuard { _held: held }))
+        Ok(held.map(|held| RenewalGuard { _held: held }))
     }
 
-    /// The session's choice lock. A session that is gone has no change to
-    /// order: its lock is its own, and the read under it finds no session.
+    /// The session's choice lock, from this replica's table, whatever holds
+    /// the session. A session that is gone has no change to order: the read
+    /// under the lock finds no session.
     pub(crate) async fn lock_choice(&self, key: &SessionKey) -> ChoiceGuard {
-        let choice = lock(&self.sessions)
-            .entries
-            .get(key)
-            .map(|session| session.choice.clone())
-            .unwrap_or_default();
+        let choice = self.choices.of(key);
         ChoiceGuard {
             _held: choice.lock_owned().await,
         }
@@ -1246,7 +1465,29 @@ impl Store {
         choice: ActingForContext,
     ) -> Result<ChoiceStored, StoreError> {
         self.reach()?;
-        let Some(stored) = self.live_mut(key, |session| {
+        let memory = match &self.backend {
+            Backend::Memory(memory) => memory,
+            Backend::Postgres(postgres) => {
+                let mut client = self.connection(postgres).await?;
+                let expected = expected.map(acting_for_payload);
+                return match postgres::set_acting_for(
+                    &mut client,
+                    postgres.keys(),
+                    &key.0,
+                    self.idle(),
+                    expected.as_ref(),
+                    acting_for_payload(&choice),
+                )
+                .await
+                {
+                    Ok(postgres::SetActingFor::Stored) => Ok(ChoiceStored::Stored),
+                    Ok(postgres::SetActingFor::SessionGone) => Ok(ChoiceStored::Gone),
+                    Ok(postgres::SetActingFor::Changed) => Ok(ChoiceStored::Changed),
+                    Err(_) => Err(self.unavailable(Vec::new())),
+                };
+            }
+        };
+        let Some(stored) = self.live_mut(memory, key, |session| {
             if session.acting_for.as_ref() != expected {
                 return ChoiceStored::Changed;
             }
@@ -1270,15 +1511,41 @@ impl Store {
         key: &SessionKey,
     ) -> Result<Option<Option<ActingForContext>>, StoreError> {
         self.reach()?;
-        Ok(self.live_mut(key, |session| session.acting_for.take()))
+        let memory = match &self.backend {
+            Backend::Memory(memory) => memory,
+            Backend::Postgres(postgres) => {
+                let mut client = self.connection(postgres).await?;
+                return match postgres::clear_acting_for(
+                    &mut client,
+                    postgres.keys(),
+                    &key.0,
+                    self.idle(),
+                )
+                .await
+                {
+                    Ok(postgres::ClearActingFor::Cleared(pair)) => {
+                        Ok(Some(Some(acting_for_of(pair))))
+                    }
+                    Ok(postgres::ClearActingFor::NothingStored) => Ok(Some(None)),
+                    Ok(postgres::ClearActingFor::SessionGone) => Ok(None),
+                    Err(_) => Err(self.unavailable(Vec::new())),
+                };
+            }
+        };
+        Ok(self.live_mut(memory, key, |session| session.acting_for.take()))
     }
 
     /// Apply `change` to the live session behind `key`. A session past its
     /// absolute or idle deadline is removed and expired, and nothing is
     /// answered.
-    fn live_mut<T>(&self, key: &SessionKey, change: impl FnOnce(&mut Session) -> T) -> Option<T> {
+    fn live_mut<T>(
+        &self,
+        memory: &Memory,
+        key: &SessionKey,
+        change: impl FnOnce(&mut Session) -> T,
+    ) -> Option<T> {
         let key = *key;
-        let mut sessions = lock(&self.sessions);
+        let mut sessions = lock(&memory.sessions);
         let now = self.now();
         if self.over(sessions.entries.get(&key)?, now) {
             self.end(sessions, &key);
@@ -1307,9 +1574,18 @@ impl Store {
     ) -> Result<Option<RenewalRead>, StoreError> {
         self.count_read();
         self.reach()?;
+        let memory = match &self.backend {
+            Backend::Memory(memory) => memory,
+            Backend::Postgres(postgres) => {
+                let Some(session) = self.read_postgres(postgres, key, false).await? else {
+                    return Ok(None);
+                };
+                return self.renewal_read_of(&session, audience);
+            }
+        };
         let key = *key;
         let now = self.now();
-        let sessions = lock(&self.sessions);
+        let sessions = lock(&memory.sessions);
         let Some(session) = sessions.entries.get(&key) else {
             return Ok(None);
         };
@@ -1342,8 +1618,16 @@ impl Store {
         renewed: Renewed,
     ) -> Result<Result<(), Renewed>, StoreError> {
         self.reach()?;
+        let memory = match &self.backend {
+            Backend::Memory(memory) => memory,
+            Backend::Postgres(postgres) => {
+                return self
+                    .apply_renewed_postgres(postgres, key, audience, renewed)
+                    .await
+            }
+        };
         let key = *key;
-        let mut sessions = lock(&self.sessions);
+        let mut sessions = lock(&memory.sessions);
         let now = self.now();
         let Some(session) = sessions.entries.get(&key) else {
             return Ok(Err(renewed));
@@ -1382,8 +1666,17 @@ impl Store {
     /// no renewal is asked for until the backoff passes.
     pub async fn note_unavailable(&self, key: &SessionKey) -> Result<(), StoreError> {
         self.reach()?;
+        let memory = match &self.backend {
+            Backend::Memory(memory) => memory,
+            Backend::Postgres(postgres) => {
+                let client = self.connection(postgres).await?;
+                return postgres::note_unavailable(&**client, &key.0)
+                    .await
+                    .map_err(|_| self.unavailable(Vec::new()));
+            }
+        };
         let now = self.now();
-        let mut sessions = lock(&self.sessions);
+        let mut sessions = lock(&memory.sessions);
         if let Some(session) = sessions.entries.get_mut(key) {
             let failures = session.backoff.map_or(1, |backoff| backoff.failures + 1);
             let doublings = failures.saturating_sub(1).min(4);
@@ -1400,7 +1693,10 @@ impl Store {
     /// Its call passes end once the removal returned.
     pub async fn remove(&self, key: &SessionKey) -> Result<Option<Session>, StoreError> {
         self.reach()?;
-        let removed = lock(&self.sessions).take(key);
+        let removed = match &self.backend {
+            Backend::Memory(memory) => lock(&memory.sessions).take(key),
+            Backend::Postgres(postgres) => self.remove_postgres(postgres, key, false).await?,
+        };
         if removed.is_some() {
             self.end_passes([key]);
         }
@@ -1410,12 +1706,29 @@ impl Store {
     /// How many sessions the store holds, expired or not.
     pub async fn session_count(&self) -> Result<usize, StoreError> {
         self.reach()?;
-        Ok(lock(&self.sessions).entries.len())
+        match &self.backend {
+            Backend::Memory(memory) => Ok(lock(&memory.sessions).entries.len()),
+            Backend::Postgres(postgres) => {
+                let client = self.connection(postgres).await?;
+                postgres::session_count(&**client)
+                    .await
+                    .map_err(|_| self.unavailable(Vec::new()))
+            }
+        }
+    }
+
+    /// The sessions of the in-memory backend.
+    #[cfg(test)]
+    fn sessions(&self) -> MutexGuard<'_, Sessions> {
+        let Backend::Memory(memory) = &self.backend else {
+            panic!("the sessions of the in-memory backend");
+        };
+        lock(&memory.sessions)
     }
 
     #[cfg(test)]
     pub(crate) fn review_index_membership(&self, key: &SessionKey, bearer: &str) -> (bool, bool) {
-        let sessions = lock(&self.sessions);
+        let sessions = self.sessions();
         let index = sessions.review.as_ref().expect("review is configured");
         (
             index.by_session.contains_key(key),
@@ -1425,6 +1738,571 @@ impl Store {
                 .is_some_and(|keys| keys.contains_key(key)),
         )
     }
+}
+
+/// The PostgreSQL arm of each store call. A call that took rows holding
+/// refresh tokens and then failed queues those tokens before it answers
+/// [`StoreError`]: tokens in hand are never dropped.
+impl Store {
+    async fn connection(
+        &self,
+        postgres: &Postgres,
+    ) -> Result<deadpool_postgres::Object, StoreError> {
+        postgres
+            .client()
+            .await
+            .map_err(|_| self.unavailable(Vec::new()))
+    }
+
+    /// The failure of a call that had already taken `sessions` out of the
+    /// store: their refresh tokens are queued.
+    fn taken_unavailable(&self, sessions: Vec<postgres::SweptSession>) -> StoreError {
+        self.unavailable(
+            sessions
+                .iter()
+                .map(|session| {
+                    (
+                        session.payload.kind.clone(),
+                        refresh_tokens_of(&session.payload.grants),
+                    )
+                })
+                .collect(),
+        )
+    }
+
+    /// The sessions a call took out of the store, as the store's own type.
+    /// One that does not convert back has its refresh tokens queued and its
+    /// passes ended all the same.
+    fn taken(&self, sessions: Vec<postgres::SweptSession>, read: &ReadTime) -> Vec<(Key, Session)> {
+        sessions
+            .into_iter()
+            .filter_map(|taken| {
+                let key = SessionKey(taken.key);
+                let tokens = refresh_tokens_of(&taken.payload.grants);
+                let kind = taken.payload.kind.clone();
+                match session_of(taken.payload, read) {
+                    Some(session) => Some((key, session)),
+                    None => {
+                        tracing::error!("the session store is unavailable");
+                        self.revoke_later(&kind, tokens);
+                        self.end_passes([&key]);
+                        None
+                    }
+                }
+            })
+            .collect()
+    }
+
+    async fn begin_sign_in_postgres(
+        &self,
+        postgres: &Postgres,
+        cookie: &str,
+        pending: &PendingSignIn,
+        lifetime: Duration,
+    ) -> Result<Result<(), Exhausted>, StoreError> {
+        let payload = pending_payload(pending, &postgres.read_time())
+            .ok_or_else(|| self.unavailable(Vec::new()))?;
+        let client = self.connection(postgres).await?;
+        let maximum = u32::try_from(self.maximum_pending).unwrap_or(u32::MAX);
+        match postgres::insert_pending_sign_in(
+            &**client,
+            postgres.keys(),
+            &digest(cookie),
+            &payload,
+            lifetime,
+            maximum,
+        )
+        .await
+        {
+            Ok(()) => Ok(Ok(())),
+            Err(postgres::PendingInsertError::Full) => Ok(Err(Exhausted)),
+            Err(postgres::PendingInsertError::Unavailable) => Err(self.unavailable(Vec::new())),
+        }
+    }
+
+    /// Take the sign-in in progress behind `cookie`, live or expired, with
+    /// whether it is live. A row that does not open is no sign-in.
+    async fn take_sign_in_postgres(
+        &self,
+        postgres: &Postgres,
+        cookie: &str,
+    ) -> Result<Option<(PendingSignIn, bool)>, StoreError> {
+        let mut client = self.connection(postgres).await?;
+        let taken = postgres::take_pending_sign_in(&mut client, postgres.keys(), &digest(cookie))
+            .await
+            .map_err(|error| {
+                self.unavailable(
+                    error
+                        .payload
+                        .iter()
+                        .map(|payload| (payload.kind.clone(), refresh_tokens_of(&payload.grants)))
+                        .collect(),
+                )
+            })?;
+        let (payload, live) = match taken {
+            postgres::PendingTake::Live(payload) => (payload, true),
+            postgres::PendingTake::Expired(payload) => (payload, false),
+            postgres::PendingTake::Missing | postgres::PendingTake::Unreadable => return Ok(None),
+        };
+        let tokens = (payload.kind.clone(), refresh_tokens_of(&payload.grants));
+        match pending_of(payload, &postgres.read_time()) {
+            Some(pending) => Ok(Some((pending, live))),
+            None => Err(self.unavailable(vec![tokens])),
+        }
+    }
+
+    /// One sweep of each table, batch after batch until a batch comes back
+    /// short. Returns how many sign-ins and sessions ended.
+    async fn sweep_postgres(&self, postgres: &Postgres) -> Result<(usize, usize), StoreError> {
+        let mut client = self.connection(postgres).await?;
+        let keys = postgres.keys();
+        let batch = SWEEP_BATCH as usize;
+        let mut sign_ins = 0;
+        loop {
+            let swept = postgres::sweep_pending_sign_ins(&mut client, keys, SWEEP_BATCH)
+                .await
+                .map_err(|error| {
+                    self.unavailable(
+                        error
+                            .payloads
+                            .iter()
+                            .map(|payload| {
+                                (payload.kind.clone(), refresh_tokens_of(&payload.grants))
+                            })
+                            .collect(),
+                    )
+                })?;
+            sign_ins += swept.payloads.len();
+            for payload in &swept.payloads {
+                self.revoke_later(&payload.kind, refresh_tokens_of(&payload.grants));
+            }
+            if swept.payloads.len() + swept.unreadable < batch {
+                break;
+            }
+        }
+        let mut sessions = 0;
+        loop {
+            let swept = postgres::sweep_sessions(&mut client, keys, self.idle(), SWEEP_BATCH)
+                .await
+                .map_err(|error| self.taken_unavailable(error.sessions))?;
+            let full = swept.sessions.len() + swept.unreadable >= batch;
+            let ended = self.taken(swept.sessions, &postgres.read_time());
+            sessions += ended.len();
+            self.finish_expired(&ended);
+            if !full {
+                break;
+            }
+        }
+        while postgres::sweep_review_bearers(&client, SWEEP_BATCH)
+            .await
+            .map_err(|_| self.unavailable(Vec::new()))?
+            >= u64::from(SWEEP_BATCH)
+        {}
+        Ok((sign_ins, sessions))
+    }
+
+    async fn ended_among_postgres(
+        &self,
+        postgres: &Postgres,
+        keys: &[SessionKey],
+    ) -> Result<Vec<SessionKey>, StoreError> {
+        let client = self.connection(postgres).await?;
+        let keys: Vec<[u8; 32]> = keys.iter().map(|key| key.0).collect();
+        postgres::ended_among(&**client, &keys, self.idle())
+            .await
+            .map(|ended| ended.into_iter().map(SessionKey).collect())
+            .map_err(|_| self.unavailable(Vec::new()))
+    }
+
+    async fn insert_postgres(
+        &self,
+        postgres: &Postgres,
+        key: &SessionKey,
+        session: &Session,
+    ) -> Result<Result<Replaced, Exhausted>, StoreError> {
+        let read = postgres.read_time();
+        let (Some(payload), Ok(deadline)) = (
+            session_payload(session, &read),
+            read.absolute(session.deadline),
+        ) else {
+            return Err(self.unavailable(Vec::new()));
+        };
+        let mut client = self.connection(postgres).await?;
+        let maximum = u32::try_from(self.maximum_sessions).unwrap_or(u32::MAX);
+        let inserted = postgres::insert_session(
+            &mut client,
+            postgres.keys(),
+            postgres::NewSession {
+                key: &key.0,
+                payload: &payload,
+                deadline,
+            },
+            self.idle(),
+            maximum,
+            self.review_audience.as_deref(),
+        )
+        .await
+        .map_err(|error| self.taken_unavailable(error.replaced))?;
+        match inserted {
+            postgres::SessionInsert::Full => Ok(Err(Exhausted)),
+            postgres::SessionInsert::Admitted { replaced, .. } => {
+                let replaced = self.taken(replaced, &read);
+                self.end_passes(replaced.iter().map(|(key, _)| key));
+                Ok(Ok(Replaced(
+                    replaced.into_iter().map(|(_, session)| session).collect(),
+                )))
+            }
+        }
+    }
+
+    /// The live session behind `key`. One that the read found over is ended
+    /// here, as in memory.
+    async fn read_postgres(
+        &self,
+        postgres: &Postgres,
+        key: &SessionKey,
+        touch: bool,
+    ) -> Result<Option<Box<postgres::ReadSession>>, StoreError> {
+        let mut client = self.connection(postgres).await?;
+        let read = postgres::read_session(&mut client, postgres.keys(), &key.0, self.idle(), touch)
+            .await
+            .map_err(|error| self.taken_unavailable(error.sessions))?;
+        drop(client);
+        if let Some(ended) = read.ended {
+            let ended = self.taken(vec![ended], &postgres.read_time());
+            self.finish_expired(&ended);
+        }
+        if let Some(session) = &read.session {
+            postgres.note_read(session.read);
+        }
+        Ok(read.session)
+    }
+
+    async fn review_read_postgres(
+        &self,
+        postgres: &Postgres,
+        bearer: &str,
+    ) -> Result<ReviewMatch, StoreError> {
+        let mut client = self.connection(postgres).await?;
+        let read =
+            postgres::review_read(&mut client, postgres.keys(), &digest(bearer), self.idle())
+                .await
+                .map_err(|error| self.taken_unavailable(error.sessions))?;
+        drop(client);
+        let ended = self.taken(read.ended, &postgres.read_time());
+        self.finish_expired(&ended);
+        match read.found {
+            postgres::ReviewFound::Missing => Ok(ReviewMatch::Missing),
+            postgres::ReviewFound::Ambiguous => Ok(ReviewMatch::Ambiguous),
+            postgres::ReviewFound::One(session) => {
+                postgres.note_read(session.read);
+                let view = self.view_of(&session)?;
+                Ok(ReviewMatch::One(SessionKey(session.key), Box::new(view)))
+            }
+        }
+    }
+
+    /// Remove the session behind `key` and return it. With `expired`, one
+    /// that was removed is finished as a session that ended without a
+    /// sign-out, and nothing is returned.
+    async fn remove_postgres(
+        &self,
+        postgres: &Postgres,
+        key: &SessionKey,
+        expired: bool,
+    ) -> Result<Option<Session>, StoreError> {
+        let mut client = self.connection(postgres).await?;
+        let removed = postgres::remove_session(&mut client, postgres.keys(), &key.0)
+            .await
+            .map_err(|error| {
+                self.unavailable(
+                    error
+                        .payload
+                        .iter()
+                        .map(|payload| (payload.kind.clone(), refresh_tokens_of(&payload.grants)))
+                        .collect(),
+                )
+            })?;
+        drop(client);
+        let payload = match removed {
+            postgres::SessionRemoval::Removed(payload) => payload,
+            postgres::SessionRemoval::Missing => return Ok(None),
+            postgres::SessionRemoval::Unreadable => {
+                self.end_passes([key]);
+                return Ok(None);
+            }
+        };
+        let mut taken = self.taken(
+            vec![postgres::SweptSession {
+                key: key.0,
+                payload,
+            }],
+            &postgres.read_time(),
+        );
+        if expired {
+            self.finish_expired(&taken);
+            return Ok(None);
+        }
+        Ok(taken.pop().map(|(_, session)| session))
+    }
+
+    async fn apply_renewed_postgres(
+        &self,
+        postgres: &Postgres,
+        key: &SessionKey,
+        audience: &str,
+        renewed: Renewed,
+    ) -> Result<Result<(), Renewed>, StoreError> {
+        let read = postgres.read_time();
+        let Ok(expires_at) = read.absolute(renewed.expires_at) else {
+            return Err(self.unavailable(Vec::new()));
+        };
+        let grant = postgres::RenewedGrant {
+            access_token: bearer_text(&renewed.access_token),
+            expires_at,
+            refresh_token: renewed
+                .refresh_token
+                .as_ref()
+                .map(|token| Zeroizing::new(token.expose().to_owned())),
+        };
+        let mut client = self.connection(postgres).await?;
+        let applied = postgres::apply_renewed(
+            &mut client,
+            postgres.keys(),
+            &key.0,
+            self.idle(),
+            audience,
+            self.review_audience.as_deref(),
+            grant,
+        )
+        .await;
+        drop(client);
+        match applied {
+            Ok(postgres::ApplyRenewed::Stored) => Ok(Ok(())),
+            Ok(postgres::ApplyRenewed::Rejected { ended, .. }) => {
+                let ended = self.taken(ended.into_iter().map(|ended| *ended).collect(), &read);
+                self.finish_expired(&ended);
+                Ok(Err(renewed))
+            }
+            Err(error) => {
+                Err(self.taken_unavailable(error.ended.into_iter().map(|ended| *ended).collect()))
+            }
+        }
+    }
+
+    /// The view of a session the database answered with.
+    fn view_of(&self, session: &postgres::ReadSession) -> Result<View, StoreError> {
+        let read = &session.read;
+        let payload = &session.payload;
+        let converted = || {
+            let retry_after = session
+                .renew_retry_at
+                .map(|at| read.instant(at))
+                .transpose()
+                .ok()?;
+            let grants = payload
+                .grants
+                .iter()
+                .map(|grant| {
+                    Some(ViewGrant {
+                        audience: grant.audience.clone(),
+                        access: Access {
+                            token: BearerToken::new(grant.access_token.as_str()).ok()?,
+                            expires_at: read.instant(grant.expires_at).ok()?,
+                            issued_at: read.instant(grant.issued_at).ok()?,
+                            retry_after,
+                        },
+                        refreshable: grant.refresh_token.is_some(),
+                    })
+                })
+                .collect::<Option<Vec<_>>>()?;
+            Some(View {
+                kind: payload.kind.clone(),
+                external: payload.external,
+                issuer: payload.issuer.clone(),
+                subject: payload.subject.clone(),
+                claims: payload.claims.clone(),
+                acting_for: payload.acting_for.as_ref().map(|pair| ActingForContext {
+                    register: pair.register.clone(),
+                    party: pair.party.clone(),
+                }),
+                now: read.at(),
+                grants,
+            })
+        };
+        converted().ok_or_else(|| self.unavailable(Vec::new()))
+    }
+
+    /// What a renewal of `audience` reads from a session the database
+    /// answered with.
+    fn renewal_read_of(
+        &self,
+        session: &postgres::ReadSession,
+        audience: &str,
+    ) -> Result<Option<RenewalRead>, StoreError> {
+        let Some(grant) = session
+            .payload
+            .grants
+            .iter()
+            .find(|grant| grant.audience == audience)
+        else {
+            return Ok(None);
+        };
+        let Some(refresh_token) = &grant.refresh_token else {
+            return Ok(None);
+        };
+        let view = self.view_of(session)?;
+        let (Some(access), Ok(refresh_token)) = (
+            view.grants
+                .into_iter()
+                .find(|held| held.audience == audience)
+                .map(|held| held.access),
+            RefreshToken::new(refresh_token.as_str()),
+        ) else {
+            return Err(self.unavailable(Vec::new()));
+        };
+        Ok(Some(RenewalRead {
+            now: view.now,
+            access,
+            refresh_token,
+            subject: view.subject,
+        }))
+    }
+}
+
+/// The refresh tokens `grants` hold.
+fn refresh_tokens_of(grants: &[GrantPayload]) -> Vec<RefreshToken> {
+    grants
+        .iter()
+        .filter_map(|grant| grant.refresh_token.as_ref())
+        .filter_map(|token| RefreshToken::new(token.as_str()).ok())
+        .collect()
+}
+
+fn acting_for_payload(pair: &ActingForContext) -> ActingForPayload {
+    ActingForPayload {
+        register: pair.register.clone(),
+        party: pair.party.clone(),
+    }
+}
+
+fn acting_for_of(pair: ActingForPayload) -> ActingForContext {
+    ActingForContext {
+        register: pair.register,
+        party: pair.party,
+    }
+}
+
+/// `grant` with its times on the database's clock, by `read`.
+fn grant_payload(grant: &AudienceGrant, read: &ReadTime) -> Option<GrantPayload> {
+    Some(GrantPayload {
+        audience: grant.audience.clone(),
+        access_token: bearer_text(&grant.access_token),
+        expires_at: read.absolute(grant.expires_at).ok()?,
+        issued_at: read.absolute(grant.issued_at).ok()?,
+        refresh_token: grant
+            .refresh_token
+            .as_ref()
+            .map(|token| Zeroizing::new(token.expose().to_owned())),
+    })
+}
+
+/// `grant` with its times as process instants, by `read`.
+fn grant_of(grant: GrantPayload, read: &ReadTime) -> Option<AudienceGrant> {
+    Some(AudienceGrant {
+        audience: grant.audience,
+        access_token: BearerToken::new(grant.access_token.as_str()).ok()?,
+        expires_at: read.instant(grant.expires_at).ok()?,
+        issued_at: read.instant(grant.issued_at).ok()?,
+        refresh_token: grant
+            .refresh_token
+            .map(|token| RefreshToken::new(token.as_str()))
+            .transpose()
+            .ok()?,
+    })
+}
+
+/// What the seal of `session`'s row holds.
+fn session_payload(session: &Session, read: &ReadTime) -> Option<SessionPayload> {
+    Some(SessionPayload {
+        kind: session.kind.clone(),
+        issuer: session.issuer.clone(),
+        subject: session.subject.clone(),
+        external: session.external,
+        claims: session.claims.clone(),
+        grants: session
+            .audiences
+            .iter()
+            .map(|grant| grant_payload(grant, read))
+            .collect::<Option<_>>()?,
+        acting_for: session.acting_for.as_ref().map(acting_for_payload),
+    })
+}
+
+/// A session taken out of the database. Its deadline is no longer read, so
+/// it is set to the read: it only ends.
+fn session_of(payload: SessionPayload, read: &ReadTime) -> Option<Session> {
+    let audiences = payload
+        .grants
+        .into_iter()
+        .map(|grant| grant_of(grant, read))
+        .collect::<Option<_>>()?;
+    let mut session = Session::new(
+        payload.kind,
+        payload.issuer,
+        payload.subject,
+        payload.claims,
+        audiences,
+        read.at(),
+    );
+    session.external = payload.external;
+    session.acting_for = payload.acting_for.map(acting_for_of);
+    Some(session)
+}
+
+/// What the seal of `pending`'s row holds.
+fn pending_payload(pending: &PendingSignIn, read: &ReadTime) -> Option<PendingSignInPayload> {
+    Some(PendingSignInPayload {
+        kind: pending.kind.clone(),
+        return_to: pending.return_to.clone(),
+        audiences: pending.audiences.clone(),
+        hop: pending.hop,
+        state: pending.state.clone(),
+        nonce: pending.nonce.clone(),
+        verifier: pending.verifier.clone(),
+        person: pending.person.as_ref().map(|person| PersonPayload {
+            subject: person.subject.clone(),
+            claims: person.claims.clone(),
+        }),
+        grants: pending
+            .grants
+            .iter()
+            .map(|grant| grant_payload(grant, read))
+            .collect::<Option<_>>()?,
+    })
+}
+
+/// A sign-in in progress taken out of the database.
+fn pending_of(payload: PendingSignInPayload, read: &ReadTime) -> Option<PendingSignIn> {
+    Some(PendingSignIn {
+        kind: payload.kind,
+        return_to: payload.return_to,
+        audiences: payload.audiences,
+        hop: payload.hop,
+        state: payload.state,
+        nonce: payload.nonce,
+        verifier: payload.verifier,
+        person: payload.person.map(|person| Person {
+            subject: person.subject,
+            claims: person.claims,
+        }),
+        grants: payload
+            .grants
+            .into_iter()
+            .map(|grant| grant_of(grant, read))
+            .collect::<Option<_>>()?,
+        expires_at: None,
+    })
 }
 
 #[cfg(test)]
@@ -2093,7 +2971,7 @@ mod tests {
     async fn the_person_index_follows_every_way_a_session_leaves() {
         let clock = Arc::new(ManualClock::new());
         let store = Store::new(clock.clone(), 10, 1).with_idle_lifetime(Duration::from_secs(600));
-        let indexed = |store: &Store| lock(&store.sessions).by_person.len();
+        let indexed = |store: &Store| store.sessions().by_person.len();
         for (cookie, person) in [("a", "p1"), ("b", "p1"), ("c", "p2")] {
             admit(
                 &store,
@@ -2119,11 +2997,7 @@ mod tests {
             .await;
         }
         assert_eq!(
-            lock(&store.sessions)
-                .by_person
-                .values()
-                .next()
-                .map(Vec::len),
+            store.sessions().by_person.values().next().map(Vec::len),
             Some(3)
         );
         assert_eq!(store.session_count().await, Ok(3));
@@ -2267,7 +3141,7 @@ mod tests {
         assert_eq!(store.reap().await, (0, 1));
         until_revoked(&issuer, &session_refresh).await;
         assert_eq!(store.session_count().await, Ok(0));
-        assert_eq!(lock(&store.sessions).by_person.len(), 0);
+        assert_eq!(store.sessions().by_person.len(), 0);
     }
 
     #[tokio::test]
@@ -2489,6 +3363,38 @@ mod tests {
         let _ = insert_session(&store, &clock, "choice-a").await;
         assert!(!choice_held(&store, &key_a).await);
         drop(choice_guard);
+    }
+
+    /// The choice locks are a replica-local table beside the backend, keyed
+    /// by session, with an entry only while a change of that session waits
+    /// or runs, whether or not the session is held.
+    #[tokio::test]
+    async fn the_choice_table_holds_a_session_only_while_a_change_waits_or_runs() {
+        let (clock, store) = store(4, 1);
+        let key = insert_session(&store, &clock, "table").await;
+        assert_eq!(store.choice_entries(), 0);
+        let running = store.lock_choice(&key).await;
+        assert_eq!(store.choice_entries(), 1);
+        let mut waiting = Box::pin(store.lock_choice(&key));
+        assert!(
+            tokio::time::timeout(Duration::from_millis(10), &mut waiting)
+                .await
+                .is_err(),
+            "the second change waits"
+        );
+        assert_eq!(store.choice_entries(), 1, "one entry for the session");
+        drop(running);
+        let next = waiting.await;
+        assert_eq!(store.choice_entries(), 1);
+        drop(next);
+        assert_eq!(store.choice_entries(), 0);
+
+        let gone = SessionKey::of_cookie("never-stored");
+        let held = store.lock_choice(&gone).await;
+        assert!(choice_held(&store, &gone).await);
+        assert_eq!(store.choice_entries(), 1);
+        drop(held);
+        assert_eq!(store.choice_entries(), 0);
     }
 
     #[tokio::test]

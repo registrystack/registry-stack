@@ -28,7 +28,7 @@ use serde::Deserialize;
 #[derive(Clone, Debug, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(crate) struct StoreConfig {
+pub struct StoreConfig {
     /// The PostgreSQL database Session alone uses.
     pub(crate) database: DatabaseConfig,
     /// The keys that seal and open each stored row.
@@ -40,7 +40,7 @@ pub(crate) struct StoreConfig {
 #[derive(Clone, Debug, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(crate) struct SealingKeysConfig {
+pub struct SealingKeysConfig {
     /// The key every write seals with.
     pub(crate) current: SealingKeyConfig,
     /// The key the rows sealed before the last rotation name, which a read
@@ -119,7 +119,7 @@ impl SealingKeysConfig {
 #[derive(Clone, Debug, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(crate) struct SealingKeyConfig {
+pub struct SealingKeyConfig {
     /// The version every row sealed under this key names.
     pub(crate) version: u32,
     /// The secret holding the key.

@@ -1404,18 +1404,18 @@ mod tests {
                 false,
             ),
             (
-                "kind: PlatformSessionRuntimeConfig",
-                "kind: PlatformSessionRuntimeConfig\nsession:\n  absoluteLifetimeSeconds: 299",
+                "\nsession:\n",
+                "\nsession:\n  absoluteLifetimeSeconds: 299\n",
                 false,
             ),
             (
-                "kind: PlatformSessionRuntimeConfig",
-                "kind: PlatformSessionRuntimeConfig\nsession:\n  absoluteLifetimeSeconds: 86400",
+                "\nsession:\n",
+                "\nsession:\n  absoluteLifetimeSeconds: 86400\n",
                 true,
             ),
             (
-                "kind: PlatformSessionRuntimeConfig",
-                "kind: PlatformSessionRuntimeConfig\nsession:\n  idleLifetimeSeconds: null",
+                "\nsession:\n",
+                "\nsession:\n  idleLifetimeSeconds: null\n",
                 false,
             ),
             (

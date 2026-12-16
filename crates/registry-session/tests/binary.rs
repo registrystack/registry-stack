@@ -4336,6 +4336,8 @@ fn standalone_generation_refuses_missing_or_undeclared_clusters_and_public_binds
     }
 }
 
+/// Serves with its sessions in a schema of the PostgreSQL test server.
+#[cfg(feature = "postgres-test")]
 #[tokio::test]
 async fn serving_reports_interrupted_audit_publication_to_operators() {
     use std::fs::{self, File, OpenOptions};
@@ -4404,14 +4406,18 @@ async fn serving_reports_interrupted_audit_publication_to_operators() {
     fs::hard_link(&archive, &staging).expect("interrupted publication link");
     owner_only(&root.join("citizen-secret"), b"fixture-client-secret");
 
-    let text = include_str!("../../../products/platform/examples/session/runtime.yaml")
-        .replace("10.0.0.5:8120", &public_address.to_string())
-        .replace("10.0.0.5:8121", &check_address.to_string())
-        .replace("/run/secrets", root.to_str().expect("fixture directory"))
-        .replace(
-            "/var/lib/session/audit.jsonl",
-            active.to_str().expect("audit path"),
-        );
+    let schema = support::StoreSchema::create().await;
+    let text = with_store(include_str!(
+        "../../../products/platform/examples/session/runtime.yaml"
+    ))
+    .replace("10.0.0.5:8120", &public_address.to_string())
+    .replace("10.0.0.5:8121", &check_address.to_string())
+    .replace("/run/secrets", root.to_str().expect("fixture directory"))
+    .replace(
+        "/var/lib/session/audit.jsonl",
+        active.to_str().expect("audit path"),
+    );
+    let text = schema.configure(&root, &[0x33; 32], &text);
     let runtime = root.join("runtime.yaml");
     fs::write(&runtime, text).expect("runtime file");
     let stderr = root.join("stderr.log");
@@ -4477,23 +4483,41 @@ async fn serving_reports_interrupted_audit_publication_to_operators() {
     assert!(!fs::read_to_string(stdout)
         .expect("stdout log")
         .contains("audit tail staging"));
+    drop(_session);
+    schema.drop_schema().await;
+}
+
+/// `example` with the store block it requires when it does not hold one.
+fn with_store(example: &str) -> String {
+    if example.contains("\n  store:\n") {
+        example.to_owned()
+    } else {
+        example.replace(
+            "\nsession:\n",
+            "\nsession:\n  store:\n    database:\n      runtimeUrlRef: secret:file/session-store-runtime-url\n      \
+             migrationUrlRef: secret:file/session-store-migration-url\n    sealingKeys:\n      current:\n        \
+             version: 1\n        keyRef: secret:file/session-sealing-key\n",
+        )
+    }
 }
 
 fn standalone_runtime() -> String {
-    include_str!("../../../products/platform/examples/session/runtime.yaml")
-        .replace("10.0.0.5", "127.0.0.1")
-        .replace(
-            "modules:\n",
-            "gateway:\n  service: {host: 127.0.0.1, publicPort: 8120, checkPort: 8121}\nmodules:\n",
-        )
-        .replace(
-            "    audience: person\n",
-            "    audience: person\n    upstream: {cluster: registry, prefixRewrite: /}\n",
-        )
-        .replace(
-            "    signIn: citizen\n",
-            "    signIn: citizen\n    upstream: {cluster: pages}\n",
-        )
+    with_store(include_str!(
+        "../../../products/platform/examples/session/runtime.yaml"
+    ))
+    .replace("10.0.0.5", "127.0.0.1")
+    .replace(
+        "modules:\n",
+        "gateway:\n  service: {host: 127.0.0.1, publicPort: 8120, checkPort: 8121}\nmodules:\n",
+    )
+    .replace(
+        "    audience: person\n",
+        "    audience: person\n    upstream: {cluster: registry, prefixRewrite: /}\n",
+    )
+    .replace(
+        "    signIn: citizen\n",
+        "    signIn: citizen\n    upstream: {cluster: pages}\n",
+    )
 }
 
 /// Run `gateway envoy` on `runtime_text`, with the sentinel secrets in the
