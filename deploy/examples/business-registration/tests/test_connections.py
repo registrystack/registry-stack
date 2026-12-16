@@ -1,5 +1,6 @@
 """Exercise the operator-facing Compose connection renderer."""
 
+import hashlib
 import importlib.util
 import json
 import os
@@ -62,6 +63,12 @@ POSTGRES_CA_SOURCE = "${REFERENCE_CONFIG}/trust/postgres-ca.pem"
 BREGCTL_SOURCE = "${REFERENCE_ARTIFACTS}/bregctl"
 MANIFEST_SOURCE = "${REGISTRY_FUNCTIONS_BUNDLE}/manifest.json"
 NATIVE_USER = "${REFERENCE_UID:-1000}:${REFERENCE_GID:-1000}"
+MAPPING_REFUSAL = (
+    "Set --mapping-directory to an absolute directory for the connection mapping files, "
+    "or export REFERENCE_CONFIG to write them to its connection-mappings directory."
+)
+# The render helpers' default: the renderer's own --mapping-directory.
+OWN_MAPPINGS = object()
 
 
 def load_renderer():
@@ -72,14 +79,23 @@ def load_renderer():
 
 
 class ConnectionsTest(unittest.TestCase):
-    def render(self, mappings, manifest=None, *, credential_directory=None, reference_config=None):
+    def setUp(self):
+        # Mapping files outlive each render so a test can read what Compose mounts.
+        mappings = tempfile.TemporaryDirectory()
+        self.addCleanup(mappings.cleanup)
+        self.mapping_directory = Path(mappings.name) / "connection-mappings"
+
+    def render(self, mappings, manifest=None, *, credential_directory=None, reference_config=None,
+               mapping_directory=OWN_MAPPINGS):
         return self.render_yaml(json.dumps({
             "apiVersion": "id.registrystack.org/formats/platform/connections/v1alpha1",
             "kind": "PlatformConnectionsConfig",
             "connections": mappings,
-        }), manifest, credential_directory=credential_directory, reference_config=reference_config)
+        }), manifest, credential_directory=credential_directory, reference_config=reference_config,
+            mapping_directory=mapping_directory)
 
-    def render_yaml(self, source, manifest=None, *, credential_directory=None, reference_config=None):
+    def render_yaml(self, source, manifest=None, *, credential_directory=None, reference_config=None,
+                    mapping_directory=OWN_MAPPINGS):
         # The renderer reads REFERENCE_CONFIG, so never inherit the caller's.
         env = {key: value for key, value in os.environ.items() if key != "REFERENCE_CONFIG"}
         if reference_config is not None:
@@ -91,11 +107,20 @@ class ConnectionsTest(unittest.TestCase):
             if manifest is not None:
                 manifest_path = Path(tmp) / "manifest.json"
                 manifest_path.write_text(json.dumps(manifest))
+            if mapping_directory is OWN_MAPPINGS:
+                mapping_directory = self.mapping_directory
+            placement = [] if mapping_directory is None else ["--mapping-directory", str(mapping_directory)]
             return subprocess.run([
                 "python3", "-B", str(RECIPE / "render-connections.py"),
                 "--manifest", str(manifest_path), "--mapping", str(path),
-                "--credential-directory", str(credential_directory or tmp),
+                "--credential-directory", str(credential_directory or tmp), *placement,
             ], capture_output=True, text=True, env=env)
+
+    def mapping(self, overlay, relay):
+        # Compose reads each mapping from a file: the application is read-only.
+        source = overlay["configs"][relay]
+        self.assertEqual(set(source), {"file"})
+        return json.loads(Path(source["file"].replace("$$", "$")).read_text())
 
     def test_missing_declared_mapping_including_unused_name(self):
         result = self.render({"ledger": MAPPINGS["ledger"]})
@@ -227,7 +252,7 @@ class ConnectionsTest(unittest.TestCase):
     def test_accepts_postgres_migrations_descriptor_without_emitting_metadata(self):
         baseline = self.render(MAPPINGS)
         self.assertEqual(baseline.returncode, 0, baseline.stderr)
-        baseline_configs = json.loads(baseline.stdout)["configs"]
+        baseline_overlay = json.loads(baseline.stdout)
 
         for case in MIGRATIONS["valid"]:
             label = case["label"]
@@ -238,18 +263,18 @@ class ConnectionsTest(unittest.TestCase):
                 self.assertEqual(result.returncode, 0, result.stderr)
                 overlay = json.loads(result.stdout)
                 self.assertEqual(
-                    json.loads(overlay["configs"]["connection-ledger"]["content"]),
-                    json.loads(baseline_configs["connection-ledger"]["content"]),
+                    self.mapping(overlay, "connection-ledger"),
+                    self.mapping(baseline_overlay, "connection-ledger"),
                 )
                 self.assertEqual(
-                    json.loads(overlay["configs"]["connection-ledger"]["content"]),
+                    self.mapping(overlay, "connection-ledger"),
                     {
                         "kind": "postgres", "host": "connection-ledger", "port": 15432,
                         "database": "ledger", "serverName": MAPPINGS["ledger"]["host"],
                     },
                 )
                 self.assertEqual(
-                    json.loads(overlay["configs"]["connection-unused-tcp"]["content"]),
+                    self.mapping(overlay, "connection-unused-tcp"),
                     {"kind": "tcp", "host": "connection-unused-tcp", "port": 15432},
                 )
                 self.assertNotIn("migrations", result.stdout)
@@ -292,13 +317,13 @@ class ConnectionsTest(unittest.TestCase):
                     result = self.render(mappings, manifest)
                     self.assertEqual(result.returncode, 0, result.stderr)
                     overlay = json.loads(result.stdout)
-                    ledger = json.loads(overlay["configs"]["connection-ledger"]["content"])
+                    ledger = self.mapping(overlay, "connection-ledger")
                     self.assertEqual(ledger, {
                         "kind": "postgres", "host": "connection-ledger", "port": 15432,
                         "database": "ledger", "serverName": host,
                     })
                     self.assertNotIn("caBundleFile", ledger)
-                    tcp = json.loads(overlay["configs"]["connection-unused-tcp"]["content"])
+                    tcp = self.mapping(overlay, "connection-unused-tcp")
                     self.assertEqual(tcp, {"kind": "tcp", "host": "connection-unused-tcp", "port": 15432})
                     targets = [mount["target"] for mount in overlay["services"]["application"]["volumes"]]
                     self.assertNotIn("/run/secrets/functions/connection-ledger-ca.pem", targets)
@@ -316,14 +341,14 @@ class ConnectionsTest(unittest.TestCase):
                     self.assertEqual(result.returncode, 0, result.stderr)
                     self.assertNotIn("CANARY-CA-BYTES-DO-NOT-READ", result.stdout + result.stderr)
                     overlay = json.loads(result.stdout)
-                    ledger = json.loads(overlay["configs"]["connection-ledger"]["content"])
+                    ledger = self.mapping(overlay, "connection-ledger")
                     self.assertEqual(ledger, {
                         "kind": "postgres", "host": "connection-ledger", "port": 15432,
                         "database": "ledger", "serverName": ledger_host,
                         "caBundleFile": "/run/secrets/functions/connection-ledger-ca.pem",
                     })
                     if "plain" in mappings:
-                        plain = json.loads(overlay["configs"]["connection-plain"]["content"])
+                        plain = self.mapping(overlay, "connection-plain")
                         self.assertNotIn("caBundleFile", plain)
                         self.assertEqual(plain["serverName"], ledger_host)
                     mounts = {m["target"]: m for m in overlay["services"]["application"]["volumes"]}
@@ -362,8 +387,9 @@ class ConnectionsTest(unittest.TestCase):
                             "ledger": ledger_map,
                             "unused-tcp": dict(MAPPINGS["unused-tcp"], host=tcp_dns_host),
                         }
-                        overlay = renderer.compose_overlay(manifest, "0" * 64, mappings, Path("/synthetic/creds"))
-                        ledger = json.loads(overlay["configs"]["connection-ledger"]["content"])
+                        overlay = renderer.compose_overlay(manifest, "0" * 64, mappings, Path("/synthetic/creds"),
+                                                           self.mapping_directory)
+                        ledger = self.mapping(overlay, "connection-ledger")
                         expected = {
                             "kind": "postgres", "host": "connection-ledger", "port": 15432,
                             "database": "ledger", "serverName": pg_dns_host,
@@ -371,7 +397,7 @@ class ConnectionsTest(unittest.TestCase):
                         if ca_ref is not None:
                             expected["caBundleFile"] = "/run/secrets/functions/connection-ledger-ca.pem"
                         self.assertEqual(ledger, expected)
-                        tcp = json.loads(overlay["configs"]["connection-unused-tcp"]["content"])
+                        tcp = self.mapping(overlay, "connection-unused-tcp")
                         self.assertEqual(tcp, {"kind": "tcp", "host": "connection-unused-tcp", "port": 15432})
                         cluster, = self.envoy_static_resources(overlay["services"]["connection-ledger"])["clusters"]
                         endpoint, = cluster["load_assignment"]["endpoints"][0]["lb_endpoints"]
@@ -424,6 +450,128 @@ class ConnectionsTest(unittest.TestCase):
                 self.assertIn(f"connections.ledger.{dropped}: required field.", result.stderr)
                 self.assertEqual(result.stdout, "")
 
+    def mapping_files(self, directory):
+        return {path.name: path.read_bytes() for path in directory.iterdir()}
+
+    def test_delivers_each_mapping_as_an_immutable_file(self):
+        result = self.render(MAPPINGS)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        overlay = json.loads(result.stdout)
+        self.assertEqual(stat.S_IMODE(self.mapping_directory.lstat().st_mode), 0o700)
+        paths = {}
+        for relay in ("connection-ledger", "connection-unused-tcp"):
+            path = Path(overlay["configs"][relay]["file"])
+            data = path.read_bytes()
+            # A content-addressed name: a changed mapping never rewrites a mounted file.
+            self.assertEqual(path, self.mapping_directory / f"{relay}.{hashlib.sha256(data).hexdigest()}.json")
+            self.assertTrue(stat.S_ISREG(path.lstat().st_mode))
+            self.assertEqual(stat.S_IMODE(path.lstat().st_mode), 0o644)
+            paths[relay] = path
+        self.assertEqual(set(self.mapping_files(self.mapping_directory)), {path.name for path in paths.values()})
+        self.assertEqual(
+            [entry["target"] for entry in overlay["services"]["application"]["configs"]],
+            ["/run/connections/functions/ledger.json", "/run/connections/functions/unused-tcp.json"],
+        )
+
+        inodes = {path.name: (path.stat().st_ino, path.stat().st_mtime_ns) for path in self.mapping_directory.iterdir()}
+        again = self.render(MAPPINGS)
+        self.assertEqual(again.returncode, 0, again.stderr)
+        self.assertEqual(json.loads(again.stdout)["configs"], overlay["configs"])
+        self.assertEqual(
+            {path.name: (path.stat().st_ino, path.stat().st_mtime_ns) for path in self.mapping_directory.iterdir()}, inodes,
+        )
+
+        before = self.mapping_files(self.mapping_directory)
+        changed = self.render(dict(MAPPINGS, ledger=dict(MAPPINGS["ledger"], database="ledger-next")))
+        self.assertEqual(changed.returncode, 0, changed.stderr)
+        moved = json.loads(changed.stdout)
+        self.assertEqual(self.mapping(moved, "connection-ledger")["database"], "ledger-next")
+        self.assertNotEqual(Path(moved["configs"]["connection-ledger"]["file"]), paths["connection-ledger"])
+        self.assertEqual(Path(moved["configs"]["connection-unused-tcp"]["file"]), paths["connection-unused-tcp"])
+        after = self.mapping_files(self.mapping_directory)
+        self.assertEqual({name: after[name] for name in before}, before)
+        self.assertEqual(len(after), 3)
+
+    def test_mapping_directory_defaults_to_the_deployment_root(self):
+        with self.subTest(case="exported"), tempfile.TemporaryDirectory() as tmp:
+            reference = Path(tmp) / "reference"
+            reference.mkdir()
+            result = self.render(MAPPINGS, credential_directory=Path(tmp) / "creds",
+                                 reference_config=reference, mapping_directory=None)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(Path(json.loads(result.stdout)["configs"]["connection-ledger"]["file"]).parent,
+                             reference / "connection-mappings")
+            self.assertEqual([path.name for path in Path(tmp).iterdir()], ["reference"])
+
+        with self.subTest(case="documented-layout"), tempfile.TemporaryDirectory() as tmp:
+            config = Path(tmp) / "config"
+            config.mkdir(mode=0o755)
+            result = self.render(MAPPINGS, credential_directory=config / "connection-credentials", mapping_directory=None)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(Path(json.loads(result.stdout)["configs"]["connection-ledger"]["file"]).parent,
+                             config / "connection-mappings")
+
+        # A credential directory in a shared parent such as /tmp names no deployment root.
+        with self.subTest(case="shared-parent"), tempfile.TemporaryDirectory() as tmp:
+            shared = Path(tmp) / "shared"
+            shared.mkdir()
+            shared.chmod(0o1777)
+            result = self.render(MAPPINGS, credential_directory=shared / "creds", mapping_directory=None)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertEqual(result.stdout, "")
+            self.assertEqual(result.stderr, f"render-connections: {MAPPING_REFUSAL}\n")
+            self.assertEqual(list(shared.iterdir()), [])
+
+    def test_refuses_an_unsafe_mapping_directory_or_file(self):
+        def refused(result, message):
+            self.assertNotEqual(result.returncode, 0)
+            self.assertEqual(result.stdout, "")
+            self.assertEqual(result.stderr, f"render-connections: {message}\n")
+
+        with self.subTest(case="relative"):
+            refused(self.render(MAPPINGS, mapping_directory="connection-mappings"), MAPPING_REFUSAL)
+
+        with self.subTest(case="credential-directory"), tempfile.TemporaryDirectory() as tmp:
+            cred_dir = Path(tmp) / "creds"
+            for directory in (cred_dir, cred_dir / "mappings"):
+                refused(self.render(MAPPINGS, credential_directory=cred_dir, mapping_directory=directory),
+                        "Keep the connection mapping files out of the credential directory.")
+            self.assertFalse(cred_dir.exists())
+
+        unsafe = "The connection mapping directory must be a directory you own that others cannot write, not a link."
+        with self.subTest(case="link"), tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / "target"
+            target.mkdir()
+            (Path(tmp) / "link").symlink_to(target)
+            refused(self.render(MAPPINGS, mapping_directory=Path(tmp) / "link"), unsafe)
+            self.assertEqual(list(target.iterdir()), [])
+
+        with self.subTest(case="shared"), tempfile.TemporaryDirectory() as tmp:
+            shared = Path(tmp) / "mappings"
+            shared.mkdir()
+            shared.chmod(0o777)
+            refused(self.render(MAPPINGS, mapping_directory=shared), unsafe)
+            self.assertEqual(list(shared.iterdir()), [])
+
+        first = self.render(MAPPINGS)
+        self.assertEqual(first.returncode, 0, first.stderr)
+        ledger = Path(json.loads(first.stdout)["configs"]["connection-ledger"]["file"])
+        original = ledger.read_bytes()
+        conflict = f"Cannot keep {ledger.name}: the connection mapping directory holds other content under that name."
+        with self.subTest(case="changed-file"):
+            ledger.chmod(0o600)
+            ledger.write_bytes(b"{}")
+            refused(self.render(MAPPINGS), conflict)
+            self.assertEqual(ledger.read_bytes(), b"{}")
+        with self.subTest(case="linked-file"), tempfile.TemporaryDirectory() as tmp:
+            outside = Path(tmp) / "outside.json"
+            outside.write_bytes(original)
+            ledger.unlink()
+            ledger.symlink_to(outside)
+            refused(self.render(MAPPINGS), conflict)
+            self.assertTrue(ledger.is_symlink())
+            self.assertEqual(outside.read_bytes(), original)
+
     def provided_manifest(self, connections, service_id=PROVIDED_NAME_VECTORS[0][0]):
         refs = [{"name": name, "kind": spec["kind"]} for name, spec in connections.items() if spec["kind"] == "postgres"]
         return self.manifest_with(connections, service_id=service_id, function_refs=refs)
@@ -432,7 +580,7 @@ class ConnectionsTest(unittest.TestCase):
         target = f"/run/connections/functions/{name}.json"
         matches = [entry for entry in overlay["services"]["application"]["configs"] if entry["target"] == target]
         self.assertEqual(len(matches), 1, f"expected one config mount for {target}")
-        return json.loads(overlay["configs"][matches[0]["source"]]["content"].replace("$$", "$"))
+        return self.mapping(overlay, matches[0]["source"])
 
     def envoy_static_resources(self, relay):
         command = relay["command"]
@@ -574,6 +722,7 @@ class ConnectionsTest(unittest.TestCase):
             for token in forbid_stderr:
                 self.assertFalse(token in result.stderr, f"refusal stderr must not contain {token!r}")
             self.assertEqual(list(cred_dir.iterdir()), [], "refusal must not create credential files")
+            self.assertFalse(self.mapping_directory.exists(), "refusal must not write mapping files")
 
     def test_provided_names_match_the_shared_vectors(self):
         renderer = load_renderer()
@@ -1501,7 +1650,7 @@ class ConnectionsTest(unittest.TestCase):
     def config_at(self, overlay, target):
         matches = [entry for entry in overlay["services"]["application"]["configs"] if entry["target"] == target]
         self.assertEqual(len(matches), 1, f"expected one config mount for {target}")
-        return json.loads(overlay["configs"][matches[0]["source"]]["content"].replace("$$", "$"))
+        return self.mapping(overlay, matches[0]["source"])
 
     def expected_store_warning(self, database, role):
         return (

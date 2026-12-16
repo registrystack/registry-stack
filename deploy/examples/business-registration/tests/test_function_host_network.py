@@ -367,7 +367,8 @@ class FunctionHostNetwork(unittest.TestCase):
             )
             result = subprocess.run(
                 ["python3", "-B", str(RECIPE / "render-connections.py"), "--manifest", str(fixture),
-                 "--mapping", str(mapping), "--credential-directory", tmp],
+                 "--mapping", str(mapping), "--credential-directory", str(Path(tmp) / "credentials"),
+                 "--mapping-directory", str(Path(tmp) / "connection-mappings")],
                 capture_output=True, text=True,
             )
             self.assertEqual(result.returncode, 0, result.stderr)
@@ -408,7 +409,8 @@ class FunctionHostNetwork(unittest.TestCase):
             result = subprocess.run(
                 ["python3", "-B", str(RECIPE / "render-connections.py"),
                  "--manifest", root / "manifest.json", "--mapping", config / "connections.yaml",
-                 "--credential-directory", config / "connection-credentials"],
+                 "--credential-directory", config / "connection-credentials",
+                 "--mapping-directory", config / "connection-mappings"],
                 capture_output=True, text=True,
             )
             self.assertEqual(result.returncode, 0, "could not render the provided ledger")

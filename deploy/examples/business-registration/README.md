@@ -295,6 +295,18 @@ refuses `caBundleRef` on a `tcp` connection
 (`connections.<name>.caBundleRef: for postgres connections only.`), non-file or
 malformed references, and any unknown key (including TLS-bypass settings).
 
+The renderer writes what the host reads as
+`/run/connections/functions/<name>.json` to its own file in
+`$REFERENCE_CONFIG/connection-mappings`, and the overlay mounts that file.
+Compose cannot copy inline content into the read-only function host. Each
+file name carries the SHA-256 of the content, so a later render adds a file
+and never rewrites one that a running instance mounts. The files hold no
+credentials. Keep the directory with the configuration, and delete a file only
+when no overlay you might deploy names it. When `REFERENCE_CONFIG` is not
+exported, the renderer uses the parent of `--credential-directory` if you own
+it and others cannot write to it. Otherwise, or to choose another place, pass
+`--mapping-directory` with an absolute path outside the credential directory.
+
 #### Provided PostgreSQL databases
 
 Finish the mapping **before** running `tests/prepare-inputs.mjs` in
@@ -825,6 +837,7 @@ use the same package and recorded digest.
 | `postgres/session-migration-password`, `postgres/session-runtime-password` | Passwords of Session's two database roles, `session_migration` and `session_runtime`, which `init-postgres.sh` creates |
 | `postgres/schema/` | Four schema files from the pinned ThunderID image, staged below |
 | `connections-admin/admin-database-url` | Only for provided PostgreSQL connections or a declared service store. The input generator stages one owner-only administrator file for `connections-provision`. |
+| `connection-mappings/` | Written by `render-connections.py` when the bundle declares a connection or a store: one mapping file per relay, named by its SHA-256, without credentials |
 | `session/secrets/` | Owner-only `registrar-client`, `audit-key`, `call-context.jwk`, `migration-database-url` and `runtime-database-url` (one URL per Session role, both to the `session` database at `postgres:5432`), `database-ca` (a copy of `trust/postgres-ca.pem`) and `sealing-key` (32 raw bytes) |
 | `breg/runtime/` | The serving copy [`stage-runtime.sh`](stage-runtime.sh) makes from `breg/admin/` after activation: `runtime.yaml`, sealed `package/`, and owner-only `secrets/` with only the serving database URL, database CA, cursor key and audit key |
 | `breg/admin/` | Same runtime file and package, separately staged for the explicit BReg admin commands. Also provide `admin-database-url` and the migration database URL in `secrets/`. |
@@ -1253,8 +1266,9 @@ databases, the issuer's keys and the audit files describe the same moment.
 The stopped physical backup preserves each provided database, its login role
 and the comments that identify both. You must also back up the credential
 directory. The configuration archive below includes
-`$REFERENCE_CONFIG/connection-credentials`. If you use another directory,
-archive and restore it with the configuration. On the next deployment the
+`$REFERENCE_CONFIG/connection-credentials` and the mapping files the overlay
+names in `$REFERENCE_CONFIG/connection-mappings`. If you use another directory
+for either, archive and restore it with the configuration. On the next deployment the
 provisioner reports the role and database as `present` and sets the password
 from the restored file.
 

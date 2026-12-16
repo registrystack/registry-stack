@@ -11,14 +11,32 @@ name="function-connections-$(openssl rand -hex 5)"
 scratch=$(mktemp -d)
 containers=()
 networks=()
+# The Compose run below creates every network of its own project.
+remove_project() {
+  local found=()
+  while IFS= read -r item; do found+=("$item"); done < <(
+    docker ps --all --quiet --filter "label=com.docker.compose.project=$name"
+  )
+  if (("${#found[@]}")); then docker rm -f "${found[@]}" >/dev/null; fi
+  found=()
+  while IFS= read -r item; do found+=("$item"); done < <(
+    docker network ls --quiet --filter "label=com.docker.compose.project=$name"
+  )
+  if (("${#found[@]}")); then docker network rm "${found[@]}" >/dev/null; fi
+}
 cleanup() {
   local status=$?
   if ((status != 0)); then
     for container in "${containers[@]}"; do docker logs --tail 12 "$container" >&2 || true; done
   fi
   if (("${#containers[@]}")); then docker rm -f "${containers[@]}" >/dev/null; fi
+  remove_project
   if (("${#networks[@]}")); then docker network rm "${networks[@]}" >/dev/null; fi
-  command rm -f "$scratch/"{cert.pem,key.pem,mapping.yaml,overlay.json}
+  command rm -f "$scratch/"{cert.pem,key.pem,mapping.yaml,overlay.json,application.json,credentials/ledger-db}
+  command rm -f "$scratch/connection-mappings/"*.json
+  for directory in "$scratch/"{connection-mappings,credentials,functions}; do
+    if [[ -d "$directory" ]]; then rmdir "$directory"; fi
+  done
   rmdir "$scratch"
 }
 trap cleanup EXIT
@@ -39,11 +57,16 @@ connections:
     port: 80
 YAML
 python3 -B "$recipe/render-connections.py" --manifest "$recipe/tests/connections-manifest.json" \
-  --mapping "$scratch/mapping.yaml" --credential-directory "$scratch" >"$scratch/overlay.json"
-model=$(REFERENCE_CONFIG="$scratch" REFERENCE_ARTIFACTS="$scratch" \
-  REFERENCE_SESSION_DIGEST="sha256:$(printf '%064d' 0)" REGISTRY_FUNCTIONS_BUNDLE="$scratch" \
-  REGISTRY_FUNCTIONS_BUNDLE_SHA256=unused \
-  docker compose --env-file /dev/null -f "$recipe/compose.yaml" -f "$scratch/overlay.json" config --format json)
+  --mapping "$scratch/mapping.yaml" --credential-directory "$scratch/credentials" \
+  --mapping-directory "$scratch/connection-mappings" >"$scratch/overlay.json"
+reference_compose() {
+  REFERENCE_CONFIG="$scratch" REFERENCE_ARTIFACTS="$scratch" \
+    REFERENCE_SESSION_DIGEST="sha256:$(printf '%064d' 0)" REGISTRY_FUNCTIONS_BUNDLE="$scratch" \
+    REGISTRY_FUNCTIONS_BUNDLE_SHA256=unused \
+    docker compose --env-file /dev/null --project-name "$name" \
+    -f "$recipe/compose.yaml" -f "$scratch/overlay.json" "$@"
+}
+model=$(reference_compose config --format json)
 tcp_config=$(jq -er '.services["connection-ledger"].command as $c | $c[($c | index("--config-yaml")) + 1]' <<<"$model")
 tcp_image=$(jq -er '.services["connection-ledger"].image' <<<"$model")
 tcp_ip=$(jq -er '.services["connection-ledger"].networks["function-egress"].ipv4_address' <<<"$model")
@@ -66,6 +89,25 @@ while IFS= read -r relay; do
   relays=$((relays + 1))
 done < <(printf '%s' "$model" | jq -r '.services | keys[] | select(startswith("connection-"))')
 ((relays == 2))
+
+# Compose refuses an inline config on the read-only application, so start it
+# with the rendered mappings. Only its image, namespace and entrypoint change.
+printf '%s' "$model" | jq -e '.services.application.read_only == true' >/dev/null
+mkdir -m 0700 "$scratch/credentials"
+install -m 0600 /dev/null "$scratch/credentials/ledger-db"
+mkdir "$scratch/functions"
+jq -n --arg image "$node_image" '{services: {application: {image: $image, network_mode: "none",
+  entrypoint: ["cat", "/run/connections/functions/ledger.json", "/run/connections/functions/unused-tcp.json"]}}}' \
+  >"$scratch/application.json"
+started=true
+mounted=$(reference_compose -f "$scratch/application.json" run --rm --no-deps --pull never application) || started=false
+# Free the project's bridge before the relay proof below reuses its subnet.
+remove_project
+if ! "$started" || [[ "$mounted" != "$(printf '%s' "$model" |
+  jq -r '.configs["connection-ledger", "connection-unused-tcp"].file' | xargs cat --)" ]]; then
+  printf 'The read-only application does not start with the rendered mappings.\n' >&2
+  exit 1
+fi
 
 docker network create --internal --subnet 172.30.51.0/28 \
   --opt com.docker.network.bridge.gateway_mode_ipv4=isolated "$name-front" >/dev/null

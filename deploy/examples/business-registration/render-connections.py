@@ -27,6 +27,7 @@ POSTGRES_CA = "${REFERENCE_CONFIG}/trust/postgres-ca.pem"
 # The service store's name in every Compose artefact. "_store" is its
 # connection part for the derived PostgreSQL names only.
 STORE = "service-store"
+MAPPING_DIRECTORY = "connection-mappings"
 # Keep in step with the isolated bridge in compose.yaml. It already uses
 # .2 and .3 for the HTTP proxy and the function host's namespace.
 FRONT = ipaddress.ip_network("172.30.51.0/28")
@@ -357,6 +358,87 @@ def warn_removed(directory, referenced):
         )
 
 
+def mapping_placement(explicit, credential_directory):
+    """Choose the directory for the mapping files, before anything is written."""
+    refusal = (
+        "Set --mapping-directory to an absolute directory for the connection mapping files, "
+        f"or export REFERENCE_CONFIG to write them to its {MAPPING_DIRECTORY} directory."
+    )
+    if explicit is not None:
+        directory = explicit
+    elif os.environ.get("REFERENCE_CONFIG"):
+        directory = Path(os.environ["REFERENCE_CONFIG"]) / MAPPING_DIRECTORY
+    else:
+        # The documented layout keeps the credential directory in REFERENCE_CONFIG.
+        # A shared parent such as /tmp, or this recipe, is no deployment root.
+        root = credential_directory.parent if credential_directory is not None else None
+        try:
+            info = root.stat() if root is not None else None
+        except OSError:
+            info = None
+        if (info is None or not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid()
+                or info.st_mode & (stat.S_IWOTH | stat.S_ISVTX) or root.resolve() == RECIPE or RECIPE in root.resolve().parents):
+            raise InvalidInput(refusal)
+        directory = root / MAPPING_DIRECTORY
+    if not directory.is_absolute():
+        raise InvalidInput(refusal)
+    if credential_directory is not None and (directory == credential_directory or credential_directory in directory.parents):
+        raise InvalidInput("Keep the connection mapping files out of the credential directory.")
+    return directory
+
+
+def write_mappings(directory, documents):
+    # Content-addressed names: a rerender adds files and never rewrites one a
+    # running deployment mounts. Nothing here follows a link.
+    unsafe = "The connection mapping directory must be a directory you own that others cannot write, not a link."
+    try:
+        os.mkdir(directory, 0o700)
+    except FileExistsError:
+        pass
+    except OSError:
+        raise InvalidInput("Cannot create the connection mapping directory. Check its parent and permissions.") from None
+    try:
+        handle = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    except OSError:
+        raise InvalidInput(unsafe) from None
+    try:
+        info = os.fstat(handle)
+        if info.st_uid != os.geteuid() or info.st_mode & stat.S_IWOTH:
+            raise InvalidInput(unsafe)
+        for name, document in documents.items():
+            conflict = f"Cannot keep {name}: the connection mapping directory holds other content under that name."
+            try:
+                existing = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=handle)
+            except FileNotFoundError:
+                existing = None
+            except OSError:
+                raise InvalidInput(conflict) from None
+            if existing is not None:
+                with os.fdopen(existing, "rb") as source:
+                    if not stat.S_ISREG(os.fstat(source.fileno()).st_mode) or source.read(len(document) + 1) != document:
+                        raise InvalidInput(conflict)
+                continue
+            # Publish a complete file under its final name, never a partial one.
+            partial = f".{name}.{secrets.token_hex(8)}"
+            try:
+                output = os.open(partial, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=handle)
+                with os.fdopen(output, "wb") as target:
+                    target.write(document)
+                    os.fchmod(target.fileno(), 0o644)
+                os.link(partial, name, src_dir_fd=handle, dst_dir_fd=handle, follow_symlinks=False)
+            except FileExistsError:
+                raise InvalidInput(conflict) from None
+            except OSError:
+                raise InvalidInput(f"Cannot write {name}. Check the connection mapping directory and its permissions.") from None
+            finally:
+                try:
+                    os.unlink(partial, dir_fd=handle)
+                except FileNotFoundError:
+                    pass
+    finally:
+        os.close(handle)
+
+
 def validate_mapping(name, kind, mapping, service_id):
     path = f"connections.{name}"
     postgres = kind == "postgres"
@@ -403,7 +485,7 @@ def validate_mapping(name, kind, mapping, service_id):
     return entry
 
 
-def compose_overlay(manifest, digest, mappings, credential_directory):
+def compose_overlay(manifest, digest, mappings, credential_directory, mapping_directory=None):
     declared = declarations(manifest)
     store = declares_store(manifest)
     for name in mappings:
@@ -446,6 +528,8 @@ def compose_overlay(manifest, digest, mappings, credential_directory):
                 "connections-admin/admin-database-url to REFERENCE_CONFIG, or to the parent of "
                 "--credential-directory when REFERENCE_CONFIG is not exported, then render again."
             )
+    mapping_directory = mapping_placement(mapping_directory, credential_directory)
+    documents = {}
     image = recipe_image("Envoy")
     application = {
         "environment": {"REGISTRY_FUNCTIONS_MANIFEST_SHA256": digest},
@@ -472,7 +556,11 @@ def compose_overlay(manifest, digest, mappings, credential_directory):
                 info["caBundleFile"] = ca_target
                 ca_source = entry["ca_file"] if entry["provided"] else credential_directory / entry["ca_file"]
                 volumes.append(readonly_bind_mount(ca_source, ca_target))
-        overlay["configs"][relay] = {"content": json.dumps(info).replace("$", "$$")}
+        # The application is read-only, so Compose can mount each mapping only from a file.
+        document = json.dumps(info).encode()
+        filename = f"{relay}.{hashlib.sha256(document).hexdigest()}.json"
+        documents[filename] = document
+        overlay["configs"][relay] = {"file": str(mapping_directory / filename).replace("$", "$$")}
         # The store's file has no .json suffix, so no connection's file can share its path.
         config = entry.get("config", f"{name}.json")
         application["configs"].append({"source": relay, "target": f"/run/connections/functions/{config}"})
@@ -502,6 +590,7 @@ def compose_overlay(manifest, digest, mappings, credential_directory):
                 "connections-provision": {"condition": "service_completed_successfully"},
             }
     prepare_credentials(credential_directory, validated, provided, store_role)
+    write_mappings(mapping_directory, documents)
     return overlay
 
 
@@ -510,12 +599,14 @@ def main():
     parser.add_argument("--manifest", required=True, type=Path, help="manifest.json from the exported preview bundle")
     parser.add_argument("--mapping", type=Path, default=RECIPE / "connections.yaml")
     parser.add_argument("--credential-directory", type=Path)
+    parser.add_argument("--mapping-directory", type=Path,
+                        help=f"where to write the connection mapping files (default: $REFERENCE_CONFIG/{MAPPING_DIRECTORY})")
     args = parser.parse_args()
     try:
         manifest = args.manifest.read_bytes()
         overlay = compose_overlay(
             json.loads(manifest, object_pairs_hook=unique_pairs), hashlib.sha256(manifest).hexdigest(),
-            read_mapping(args.mapping), args.credential_directory,
+            read_mapping(args.mapping), args.credential_directory, args.mapping_directory,
         )
     except (OSError, json.JSONDecodeError, UnicodeError, InvalidInput) as error:
         detail = str(error) if isinstance(error, InvalidInput) else "Cannot read the exported manifest."
