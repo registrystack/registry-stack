@@ -479,8 +479,8 @@ fn a_connecting_run_never_creates_a_credential_file() {
             assert!(!report.to_string().contains("synthetic-admin"));
             assert!(report["diagnostics"][0]["suggestedAction"] ==
                 "Render the connections again to create connection-ledger, or delete it and render again. \
-                 On Kubernetes, create it with rstack service provision --print-sql --credential-directory <DIR> \
-                 and put it in the Secret. The user that runs provision must be able to read it.");
+                 On Kubernetes, create it with rstack service provision --manifest <FILE> --provided ledger \
+                 --print-sql --credential-directory <DIR> and put it in the Secret. The user that runs provision must be able to read it.");
             assert_eq!(fs::read_dir(&directory).unwrap().count(), 0);
         }
     });
