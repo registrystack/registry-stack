@@ -27,7 +27,7 @@
   identifier such as `--operator-reference CHG-1234` and keep descriptions in
   your change record. Existing ledger rows, audit entries, activation-scoped
   keyed-hash storage, and `--backup` rules remain unchanged. See
-  [Deploy and operate Registry Scheduling](../../docs/site/src/content/docs/operate/scheduling.mdx#plan-and-apply)
+  [Deploy and operate Registry Scheduling](../../docs/site/src/content/docs/operate/scheduling.mdx#plan-apply-and-load-environment-records)
   for the full grammar, `status` versus `apply` output, original-record
   guidance, and backup limits.
 
