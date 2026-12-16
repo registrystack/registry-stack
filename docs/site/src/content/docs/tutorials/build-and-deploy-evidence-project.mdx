@@ -159,8 +159,9 @@ wrote deploy-target/secrets/signing-p256-private-jwk
 wrote deploy-target/public-keys/signing.jwk.json
 ```
 
-`keygen` writes private material only to owner-only files, never to standard output. Production
-signs through Vault or OpenBao Transit instead; the next tutorial moves the `signer` there.
+`keygen` writes private material only to owner-only files, never to standard output.
+Production signs through Vault or OpenBao Transit instead.
+The next tutorial moves `signer` there.
 
 Point the package root, secret root, public key, and audit path at this host's directories,
 relative to the target directory:
@@ -275,28 +276,16 @@ Provision secret:file/synthetic-source-token
 Target runtime paths and deployment secret material remain unverified until `evidencectl doctor --runtime-config candidate/runtime.yaml`.
 ```
 
-`candidate` is the [deployment candidate](../../reference/glossary/#deployment-candidate). The
-package digest identifies its immutable `bundle/`: the same project and target produce the same
-digest, so record it. Editing the target, even its port, changes the digest but no definition's
-`configurationRevision`, which moves only with the definition's semantics
-([How Registry Evidence works](../../explanation/how-evidence-works/)). `package` first checks the bundle and runs every fixture through the
-`evidence` binary on `PATH` (or `EVIDENCE_BIN`), contacting no source, issuer, or signer.
+`candidate` is the [deployment candidate](../../reference/glossary/#deployment-candidate).
+It contains three parts that travel to the target host:
 
-List the candidate to see the three parts that travel to the host:
+- `bundle/` is the immutable package the digest identifies, with no secrets inside.
+- `compiled-authority.yaml` is the access authority you activate on the host.
+- `runtime.yaml` records the target's absolute paths, so build a target for another host with that host's paths.
 
-```sh
-ls candidate
-```
-
-```text test-expect
-bundle
-compiled-authority.yaml
-runtime.yaml
-```
-
-`bundle/` is the package the digest names, and it holds no secret. `compiled-authority.yaml` is
-the access authority you activate next. `runtime.yaml` records the target's paths as absolute paths, so write
-a target for another host with that host's paths.
+Record the package digest.
+Editing the target (even its port) changes the package digest, while a definition's `configurationRevision` changes only with its semantics ([How Registry Evidence works](../../explanation/how-evidence-works/)).
+`package` checks the bundle and runs every fixture offline through `evidence` on `PATH` (or `EVIDENCE_BIN`), contacting no source, issuer or signer.
 
 {/* Evidence: crates/registry-evidencectl/src/check.rs, production-assurance-required;
     crates/registry-evidence/src/bundle.rs, signer_matches_assurance;
@@ -335,8 +324,9 @@ rstack evidence runtime authority activate --runtime-config candidate/runtime.ya
 ACTIVATED sha256:<revision> sha256:<snapshot> sequence=1
 ```
 
-Activation records the authority snapshot for the next start; a running process keeps its own
-until restart. Check the installed package, which reads no secret and contacts no network service:
+Activation records the authority snapshot for the next start.
+A running process keeps its own snapshot until restart.
+Check the installed package (this reads no secrets and makes no network calls):
 
 ```sh
 rstack evidence runtime check --runtime-config candidate/runtime.yaml
@@ -359,7 +349,7 @@ If they match, you've finished the offline checks.
 ## Run the test register
 
 For a live check, open a second terminal in `age-check`.
-Start the register with the token file you just created.
+Start the register with the token file you created.
 The deployment target names the same file through `secret:file/synthetic-source-token`.
 
 ```sh test-cwd="age-check" test-background="http://127.0.0.1:8081/" test-background-status="401"
@@ -376,9 +366,9 @@ Leave it running and return to the first terminal.
 
 ## Check live dependencies
 
-Continue only if your operator has started a test issuer that publishes its keys at
-`http://127.0.0.1:8082/oauth2/jwks`.
-The `doctor` command fetches those keys, resolves secrets, checks the signer and opens the audit log.
+A deployed service validates tokens against an external OpenID Connect issuer, unlike `rstack dev` (whose synthetic issuer stops with the run).
+Continue only if your operator has started a test issuer that publishes keys at `http://127.0.0.1:8082/oauth2/jwks`.
+`doctor` fetches those keys, resolves secrets, checks the signer and opens the audit log:
 
 ```sh test-skip="needs the token issuer your operator names"
 rstack evidence doctor --runtime-config "$PWD/candidate/runtime.yaml"
@@ -422,7 +412,8 @@ For this local test, set `--base-url http://127.0.0.1:18090` and replace
 Set `--output deployment-check-client.json` and use the client registration and scopes from the test issuer.
 Keep the HTTPS origin and reviewed keys for a deployed service.
 
-Prepare a synthetic request. This saves the verification context before the service answers.
+Prepare a synthetic request. The command saves the verification context before the service answers.
+It also writes a bearer token to `.evidence/requests/deployment-check/curl.config`. Keep that file private and out of backups.
 
 ```sh test-skip="needs the running service and token issuer"
 rstack evidence request prepare \
@@ -432,19 +423,17 @@ rstack evidence request prepare \
   --name deployment-check
 ```
 
-This creates owner-only `.evidence/requests/deployment-check/request.json`,
-`.evidence/requests/deployment-check/verification.json`, and
-`.evidence/requests/deployment-check/curl.config`. The curl config is a raw-HTTP handoff and is not
-input to `rstack evidence api`. Create an owner-only destination for a fresh, short-lived access
-token for the same registered client, resource, and scopes:
+Use `request.json` and `verification.json` from `.evidence/requests/deployment-check/` below.
+`curl.config` is for curl. `rstack evidence api` takes a separate token file.
+Create an owner-only file for a fresh, short-lived access token for the same client, resource and scopes:
 
 ```sh test-skip="the operator supplies the credential path"
 umask 077
 install -m 600 /dev/null "<owner-only-token-file>"
 ```
 
-Have your secret manager write the token to that file.
-Send the request to the same endpoint as the profile and verify the response.
+Have your secret manager write the token to that file so the token never appears in shell arguments or history.
+Send the request and verify the response:
 
 ```sh test-skip="needs the running service and an access token"
 rstack evidence api /v1/evidence \
@@ -458,13 +447,9 @@ rstack evidence verify .evidence/requests/deployment-check/response.jws.json \
   --output .evidence/requests/deployment-check/verified.json
 ```
 
-The verification command must print `VERIFIED` before you inspect the assertion. Remove the token
-file through the same secret-management path after the check. In production only, where the
-deployment ships `audit.path` to an append-only audit store, confirm that the request's
-`access-attempt` and `disclosure-release` entries, which share one `correlation`, reached that
-store.
-
-When you finish, press Ctrl+C in the service terminal and the test register terminal.
+Confirm `VERIFIED` before reading the assertion, then delete the token file through your secret manager.
+In production, where `audit.path` ships to an append-only audit store, verify that the request's `access-attempt` and `disclosure-release` entries share one `correlation` in that store.
+When you finish locally, press Ctrl+C in the service and test register terminals.
 
 {/* Evidence: crates/registry-evidence/src/server.rs, READY_ROUTE;
     crates/registry-evidence/src/audit.rs, correlation;
@@ -473,4 +458,4 @@ When you finish, press Ctrl+C in the service terminal and the test register term
 
 ## Next
 
-[Configure Transit signing for Registry Evidence](../move-evidence-to-production-signing/)
+[Configure Transit signing for Registry Evidence](../move-evidence-to-production-signing/) to replace the local signing key with Vault or OpenBao Transit before production.

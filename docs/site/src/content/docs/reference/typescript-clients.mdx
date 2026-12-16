@@ -11,120 +11,34 @@ locale: en
 standards_referenced: []
 ---
 
-`@registrystack/client` is the default for pages and edge functions that call Registry Stack over HTTP.
-The client modules use Fetch and WebCrypto, so they run in browsers, Deno, edge functions and Node 24 without third-party runtime imports.
-The Node `registry-generate` command reads project manifests with `yaml`. The preview command uses TypeScript, esbuild, and srvx for local preview builds and serving.
-For Node.js services and tools, start with the [native Node.js client](../client-api/#install-a-native-client) (`@registrystack/client-node`).
-
-The TypeScript package exports JavaScript modules and type declarations. Generate your service in your application to get factories typed to its registers and installed products.
+`@registrystack/client` is the default client for browser pages and edge functions calling Registry Stack over HTTP.
+Its runtime modules use standard Fetch and WebCrypto, so they run in browsers, Deno, edge functions, and Node.js 24 with no third-party runtime imports.
+For Node.js backend services and CLIs, start with the [native Node.js client](../client-api/#install-a-native-client) (`@registrystack/client-node`).
 
 {/* Evidence: clients/typescript/package.json; clients/typescript/README.md;
     clients/typescript/browser.ts; clients/typescript/generate-project.ts#parseYamlManifestHeader;
     clients/typescript/manifest-yaml.ts. */}
 
-## Which products have a client
+## Included product modules
 
-Each generated module exports one `Client` for one product contract.
+Each generated module exports one `Client` class and its types (no factory) built on a shared `Transport`:
 
-| Product | Generated module |
-| --- | --- |
-| Base Registry Engine (BReg), minimal example | `generated/breg-minimal.ts` |
-| BReg, facility example | `generated/breg-facility.ts` |
-| Registry Adapter, DHIS2 Tracker example | `generated/adapter-dhis2-tracker.ts` |
-| Registry Casework | `generated/casework.ts` |
-| Registry Coordinator | `generated/coordinator.ts` |
-| Registry Discovery | `generated/discovery.ts` |
-| Registry Document Store | `generated/documents.ts` |
-| Registry Evidence | `generated/evidence.ts` |
-| Evidence OID4VCI delivery | `generated/evidence-oid4vci.ts` |
-| Evidence OpenID4VP verifier | `generated/evidence-oid4vp.ts` |
-| Registry Messaging | `generated/messaging.ts` |
-| Registry Render | `generated/render.ts` |
-| Registry Scheduling | `generated/scheduling.ts` |
+- **Fixed-API products:** `casework`, `coordinator`, `discovery`, `documents`, `evidence`, `evidence-oid4vci`, `evidence-oid4vp`, `messaging`, `render`, and `scheduling`.
+- **Sample generated registers and adapters:** `breg-minimal`, `breg-facility`, and `adapter-dhis2-tracker` (examples only: generate a client for your own Base Registry Engine (BReg) projects).
 
-A product module exports its `Client` class and types, and no factory.
-A `Client` is built from a `Transport`, so every module of one service shares one transport.
-Construct Discovery, Evidence OpenID4VP, and Render clients with a transport for their own origin.
-For shared services, use the generated factories described in [Construct a client](#construct-a-client).
-`browser.ts` exports these product namespaces: `bregMinimal`, `bregFacility`, `casework`,
-`coordinator`, `documents`, `evidence`, `messaging` and `scheduling`.
-`browser.ts` re-exports three example services as `bregFacilityDocumentsCaseworkEvidence`, `bregFacilityAllProducts` and `twoRegisters`.
-It also exports `RegistryError`, `describeError`, `pages`, `allPages`, `DeliveryError`, `verifyDelivery` and `verifyRequest`.
-A function that only receives deliveries imports `webhook.ts` instead, so it does not load every client.
-
-The BReg and service examples under `@registrystack/client/products/...` are generated from this repository's sample registers. Use them as examples when generating clients for your own registers.
-Your project has its own Records, Actions and access profiles, so generate a client for it.
+Construct Discovery, Evidence OpenID4VP, and Render clients with a `Transport` for their own origin.
+For shared services, use the generated factories under [Construct a client](#construct-a-client).
+Functions that only verify webhooks can import `webhook.ts` alone instead of the full bundle.
 
 {/* Evidence: clients/typescript/generate-all.ts; clients/typescript/browser.ts;
     clients/typescript/tests/service.test.ts. */}
 
-## Live client behaviour across products
+## Generate a client for your BReg projects
 
-The Node 24 and Deno live suites check the following operations against running services in development posture.
-For protected calls in this comparison, a missing bearer token normally returns a `401`
-as a `RegistryError` with `kind: 'refused'` and a validated problem.
-The MCP refusal check supplies an invalid token.
-The OID4VCI offer and public Discovery cases have their own error behaviour.
-
-- **BReg** lists contacts, creates a contact and reads it back. A same-key retry returns the same record and revision identifiers.
-- **Casework** lists review policies and submits a review request. A same-key retry returns the same request ID.
-- **Coordinator** reads a workflow contract, starts a run and reads its status. A same-key retry returns the same run ID.
-- **Document Store** lists policies, reserves a document and reads the reservation. A same-key retry returns the same document ID and upload path.
-- **Evidence** lists definitions and receives a successful response to an assertion request.
-- **Evidence OID4VCI delivery** creates a credential offer. An unauthenticated offer request returns `401` with `kind: 'unexpected'` and neither a decoded `problem` nor an `oauthError`.
-- **Evidence OpenID4VP verifier** reads the public DID document, creates a presentation session with a bearer token and reads its pending status.
-- **Messaging** submits a message, reads it and looks up its receipt with the original key. A same-key retry returns the same message ID.
-- **Scheduling** reads offerings and available slots. A keyed hold request without the required task grant returns a validated `403` refusal carrying the idempotency key.
-- **Render** lists document types and requests a render with a JSON response. A same-key retry returns the same PDF digest.
-- **Discovery** lists services and resolves an evidence type without calling the token function. An invalid requirement URI returns a validated `400` problem with code `request.invalid`.
-- **Adapter** reads the effective contract and uses its digest to read and paginate records from the DHIS2 Tracker example. A keyed create and its retry produce one upstream create in the fixture.
-- **Registry MCP** uses `McpClient` to initialise the connection, list tools and call an Adapter-backed tool. An invalid token returns a validated `401` refusal.
-
-{/* Evidence: clients/typescript/tests/live/products.live.ts registerServerLiveMatrix, expectUnauthorized;
-    clients/typescript/tests/live/products.live.test.ts;
-    clients/typescript/tests/live/deno/products.live.deno.test.ts. */}
-
-The Chromium live suite reads BReg records, Casework policies, Document Store policies,
-Scheduling offerings and Evidence definitions through a same-origin managed session.
-It also lists public Discovery services.
-Before sign-in, the protected BReg read reports `sign-in-expired`.
-After sign-in, the protected requests carry `Registry-Client: page` and the browser sends no
-`Authorization` header to the gateway.
-
-The same suite checks that the page factory omits Coordinator, Messaging and OID4VCI.
-The server factory and `McpClient` refuse construction in a browser document.
-A protected BReg call to another origin refuses before dispatch.
-The fixture gateway returns `404` for the tested routes for Coordinator, Messaging, Adapter, OID4VCI, OID4VP, Render and MCP.
-These checks establish the page client and fixture gateway boundaries.
-The successful browser coverage consists of the six reads above.
-
-{/* Evidence: clients/typescript/tests/live/browser.live.test.ts runBrowserSuite;
-    clients/typescript/tests/live/browser-live.html checkUnauthenticatedSession, checkAuthenticatedMatrix, checkEvidenceSession. */}
-
-Run the full live matrix on demand from a source checkout with the product and operator binaries built from that checkout.
-It also needs Docker, Python 3, Node 24, Deno and Playwright's Chromium.
-After installing the client dependencies and building the browser bundle, run
-`npm --prefix clients/typescript run test:live -- --require-deno` from the repository root.
-The TypeScript CI job runs the Node and Deno package tests for relevant changes and during the nightly sweep.
-The live CI job is scheduled for 22:37 UTC each night and runs on a manual full sweep.
-It builds the product binaries from source and runs the full Node, Deno and Chromium matrix.
-
-{/* Evidence: clients/typescript/package.json scripts; clients/typescript/tests/live/run.ts runLiveSuite;
-    clients/typescript/tests/live/harness.ts resolveBinaries, startLiveEnvironment;
-    clients/typescript/tests/live/browser.live.test.ts; .github/workflows/ci.yml. */}
-
-## Generate a service for your BReg projects
-
-Install the package in your application with Node 24.
+Install `@registrystack/client` with Node.js 24 and run `registry-generate` with `bregctl` on `PATH` (or set `RSTACK_BREGCTL_BIN`):
 
 ```sh test-skip="requires an npm release and local BReg projects"
 npm install @registrystack/client
-```
-
-Run the generator from your application directory with `bregctl` on `PATH`.
-You can also set `RSTACK_BREGCTL_BIN` to the executable path.
-
-```sh test-skip="requires an npm release and local BReg projects"
 npx --no-install registry-generate \
   --register facility=./projects/facility \
   --author-profile facility=facility-correction-author \
@@ -136,267 +50,91 @@ npx --no-install registry-generate \
   --output ./src/service.ts
 ```
 
-The command runs `bregctl generate openapi` for each project and writes
-`service.ts`, `service.facility.ts` and `service.directory.ts` in your application.
-The generated files import the installed web client package.
-Import the factories from `./service.ts`. Repeat `--author-profile member=profile`
-for additional author profiles. The first profile for a member is the default
-for its Proposal commands. The optional `--route-prefix` sets the member's path
-under the service's gateway base. Supply a path such as `/facilities`. Products
-share the gateway base directly.
+The generator runs `bregctl generate openapi` for each project and writes `service.ts` plus one module per register.
+Repeat `--author-profile member=profile` for additional Proposal author profiles (the first is the default).
+Set `--route-prefix member=/prefix` to match each register's public path behind a Session gateway.
+For a service inventory without Session, use `rstack client generate --service FILE --output FILE` (with optional `--workspace-root`).
 
-The command reports a missing compiler, a project that fails to compile, and an
-output inside the installed package. You can generate a single register with one
-`--register` flag and still use `registry.facility` in your application.
+Every generated file records the Stack and web client versions.
+Before 1.0, generator and runtime versions must share a minor version (from 1.0, a major version).
+If construction fails a version check, regenerate with your installed package or align package versions.
+
+For browser preview entry points (`generated/service.ts`, `generated/routes.ts`, `generated/server.ts`, `functions.invoke`, and `defineFunction`), see [preview a browser service](../../configure/run-a-project-with-rstack-dev/#preview-a-browser-service).
 
 {/* Evidence: clients/typescript/README.md;
     clients/typescript/generate-project.ts; clients/typescript/generate-service.ts;
-    clients/typescript/generate-all.ts; clients/typescript/tests/generator.test.ts;
-    clients/typescript/tests/service.test.ts. */}
-
-For a register behind a Session gateway, pass `--route-prefix member=/prefix`
-with the public path from that register module in the Session runtime file.
-
-For a service inventory without Session, use `rstack client generate --service FILE --output FILE`.
-Checked Session route generation is unavailable. For a register behind Session, use the
-explicit register and route prefix described above.
-Use `--workspace-root` to resolve declarations that refer to sibling projects in that workspace.
-
-[Starting a browser service preview](../../configure/run-a-project-with-rstack-dev/#preview-a-browser-service)
-generates three entry points in the owned build directory. Import `createRegistryClient`
-from `generated/service.ts` and `functions` from `generated/routes.ts` in your page.
-`functions.invoke(name, options)` calls a function on the page's own origin, as the page client
-calls its products. It gives each call that may write a new idempotency key and keeps that key
-on its one retry of a busy answer. Its answer and its `RegistryError` carry the call's `callId`,
-which the page can show as a reference. An answer that names no call, such as a refused entry
-check, leaves it undefined. `functionPaths` holds the same paths, relative to the preview origin.
-
-A function's entry imports `defineFunction` from `generated/server.ts` and exports
-`defineFunction(name, handler)` as its default. The name is the function's ID in `service.yaml`
-and its folder name. The type of `name` admits only the functions the service declares. Keep
-the server entry in the function's import graph.
-
-`defineFunction` returns the function's module, which holds its `name`. The module's
-`handle(request, host)` serves one call as the platform sent it. Its `notStarted(request)` gives
-the 503 `function.not-started` answer for a call the host will not start.
-The handler receives two arguments.
-
-- `request`: the call at its public URL, without its credentials, cookies and the platform's
-  `Registry-*` headers.
-- `ctx`: the caller, the function's own secrets, the deadline with `timeLeft()` and an abort
-  signal, `afterResponse`, the call ID, `log`, `basePath` and `version`. A function a page calls
-  also gets `ctx.asCaller`: one typed client for each product it declares, which sends the call's
-  pass to the platform's internal door, never a credential.
-
-[Preview a browser service](../../configure/run-a-project-with-rstack-dev/#call-a-function-from-the-page)
-describes the invoker's options and errors, the pass and each `ctx` field.
-
-{/* Evidence: crates/registry-rstack/src/cli.rs;
-    clients/typescript/generate-project.ts;
-    clients/typescript/generate-service.ts, generatePreviewFunctionBinding, generatePreviewRoutes;
-    clients/typescript/core.ts, createFunctionInvoker;
-    clients/typescript/tests/function-invoker.test.ts;
-    clients/typescript/preview/host.mjs;
-    clients/typescript/tests/generate-preview.test.ts. */}
-
-## Match the generator and runtime versions
-
-Every generated register and service records the Stack and web client versions.
-The web client follows the Stack release version.
-Before 1.0, the client versions must share a minor version, so `0.48.1` works with `0.48.4`.
-From 1.0, they must share a major version.
-Patch differences are always accepted.
-
-The generator must resolve `@registrystack/client` from the output directory before it writes files.
-If resolution fails, install the package in your application.
-The runtime checks the recorded client version when you construct a client.
-If either check fails, regenerate with the command from your installed package.
-You can also install the matching package version named in the error.
-
-{/* Evidence: clients/typescript/generator-package.ts checkInstalledClient;
+    clients/typescript/generate-all.ts; clients/typescript/generator-package.ts checkInstalledClient;
     clients/typescript/version.ts assertClientVersion, compatibleClientVersions;
-    clients/typescript/tests/version.test.ts. */}
+    crates/registry-rstack/src/cli.rs; clients/typescript/tests/generator.test.ts;
+    clients/typescript/tests/service.test.ts; clients/typescript/tests/version.test.ts. */}
 
 ## Construct a client
 
-A service has named BReg registers and shared products.
-One generated file per service exports the only two factories of that service.
-The repository examples under `generated/services/` include a two-register service with Documents, Casework and Evidence.
-
-In a page, call `createRegistryClient`.
-It takes no `token`.
+Each generated service file exports two factories.
+All registers (`registry.<member>`) and products (`registry.<product>`) share one transport, base URL, and timeout policy.
 
 ```ts
+// Browser page behind Registry Session (no token)
 import { createRegistryClient } from './generated/services/breg-facility-documents-casework-evidence.ts'
+const pageClient = createRegistryClient({ baseUrl: '/registry' })
 
-const registry = createRegistryClient({ baseUrl: '/registry' })
-
-const answer = await registry.facility.call('records.facility.list', {
-  query: { accessProfile: 'facility-reader', limit: 25 },
-})
-await registry.casework.call('describeCasework')
-```
-
-In a function, a script or a back end, call `createRegistryServerClient`.
-It requires a `token`.
-
-```ts
+// Server, function, or script (requires token function)
 import { createRegistryServerClient } from './generated/services/breg-facility-documents-casework-evidence.ts'
-
-const registry = createRegistryServerClient({
+const serverClient = createRegistryServerClient({
   baseUrl: 'https://registry.example.org',
   token: () => session.currentAccessToken(),
 })
 ```
 
-Register methods live under their member names, such as `registry.facility.call(...)`, even for a service with one register.
-Each installed product's typed operation client is at `registry.<product>`, such as `registry.casework.call(...)`.
-Every module of one service shares one transport.
-They share one base URL and the same deadlines.
-Each register member is typed to its own operations and Proposal author profiles.
-
-The request header and cookie settings below describe protected calls.
-
-| | `createRegistryClient` | `createRegistryServerClient` |
+| Setting | `createRegistryClient` (page) | `createRegistryServerClient` (server) |
 | --- | --- | --- |
-| `token` | Not in the options type. Refused with a `TypeError` if passed through an untyped object. | Required. A function that returns a string or a promise of one. Refused with a `TypeError` if missing. |
-| `Authorization` | Never sent. | `Bearer` plus the token, on each call. |
-| Cookies | `credentials: 'same-origin'`. | `credentials: 'omit'`. |
-| `Registry-Client: page` | Sent on every call. | Not sent. |
-| Coordinator, Messaging and OID4VCI | Absent in the type and at run time. | Present when installed. |
-| Where it runs | Page calls use their own origin. | Refuses to construct in a browser document, with a `TypeError` that says to use `createRegistryClient` in a page. |
+| `token` | Forbidden (`TypeError` if passed) | Required function returning a bearer token or promise |
+| `Authorization` header | Never sent | `Bearer <token>` on every protected call |
+| Cookies | `credentials: 'same-origin'` | `credentials: 'omit'` |
+| `Registry-Client: page` | Sent on every call | Not sent |
+| Coordinator, Messaging, OID4VCI | Omitted in types and at runtime | Included when installed |
+| Browser document check | Same-origin protected calls only | Refuses construction with a `TypeError` |
 
-Both entry points accept `registers.<member>.routePrefix` for the member's path under the gateway base. Products use the gateway base directly. Both entry points accept `registers.<member>.profile` as a default for routes with an `accessProfile` query parameter.
-Choose an ID from the register's generated `profiles` tuple.
-An explicit `accessProfile` on a call takes precedence.
-The default reaches every route that takes the parameter.
-`list` and `read` refuse before sending when a record type does not publish the default, and say so.
-Name a profile on that call.
-`call()` sends the default, and the register decides.
-A route whose `accessProfile` parameter is required refuses with a `TypeError` before anything is sent when neither the call nor the client names a profile.
-This holds for `call()`, `available`, `invoke`, `conditions`, `list` and `read`.
-Routes without that parameter receive no default.
+Both factories accept `registers.<member>.routePrefix` and `registers.<member>.profile` (default `accessProfile`, overridden per call).
+Routes requiring `accessProfile` throw a `TypeError` before sending if neither the client nor the call supplies one.
 
-{/* Evidence: clients/typescript/core.ts ClientOptions, Transport; clients/typescript/tests/service.test.ts. */}
+Generated services also attach task helpers: `registry.<member>.proposals` (or `proposalsAs(profile)`), `registry.documents` (when Document Store is installed), and `registry.casework.reviews` (page client only, when Casework is installed).
 
-There is no audience parameter yet.
-The generated file attaches the task helpers.
-`registry.facility.proposals` uses the first declared author profile.
-If you declare several, use `registry.facility.proposalsAs(profile)` to select one.
-Each profile keeps its own command object and write queue within that client, and TypeScript accepts only the declared profile names.
-`registry.documents` is `documentCommands` over the Document Store client when that product is installed, and it keeps the client's typed `call` and page methods.
-A service without the Document Store has no `documents` member, in the type and at run time.
-When Casework is installed, a page client adds `registry.casework.reviews`, the [review task commands](#review-tasks-in-a-staff-page).
-`registry.casework` keeps its typed `call`, and a server client has no `reviews` member.
-{/* Evidence: clients/typescript/generate-service.ts; clients/typescript/tests/service.test.ts. */}
+### Transport options and MCP
 
-For each protected server call, the client reads the current token from the `token` function.
+- **TLS and loopback:** remote bases require HTTPS (`transport: 'verified-tls'`). HTTP (`transport: 'loopback-plaintext'`) is allowed only for `localhost`, `127.0.0.0/8`, and `[::1]`. All other HTTP bases, retired plaintext CIDR options, cloud metadata literals, `0.0.0.0/8`, unspecified IPv6, and multicast hosts throw a `TypeError` at construction.
+- **Base URL bounds:** must not carry credentials, query, fragment, or `.`/`..` segments. Relative paths such as `/registry` require a browser page origin.
+- **`refuseDevelopmentPeer`:** defaults to `false` (marking answers on `answer.developmentPeer`). Set `true` in production to fail responses carrying `Registry-Posture: development` (`kind: 'refused'`, `reason: 'development-peer'`).
+- **`timeoutMs`:** defaults to 10 seconds (whole call for JSON/text, idle deadline for byte transfers).
+- **`maxResponseBytes`:** defaults to 8 MiB (overridable per call).
+- **`fetch` and `signal`:** custom `fetch` defaults to `globalThis.fetch` (keep TLS verification enabled). Every call accepts an `AbortSignal`. Redirects stay manual.
+- **Registry MCP:** import `McpClient` from `@registrystack/client/mcp` in server code (`baseUrl` and `token` function, POSTs to `/mcp`, omits cookies, refuses browser documents).
 
-### Transport options
-
-Both factories accept the same destination settings.
-
-- Use an HTTPS base URL for remote services, including services on private or container networks.
-  The client infers `transport: 'verified-tls'` for HTTPS and accepts that value explicitly.
-  The default Fetch function uses the runtime's certificate verification.
-  If you supply a custom `fetch`, keep certificate verification enabled.
-  For a private CA, configure the runtime to trust the CA or use a gateway with an HTTPS listener the runtime already trusts.
-- For local development, the client accepts HTTP for `localhost`, IPv4 loopback (`127.0.0.0/8`) and IPv6 loopback (`[::1]`), with or without a token source.
-  It infers `transport: 'loopback-plaintext'` for these bases and accepts that value explicitly.
-  The URL parser normalises the host before the loopback check.
-  The runtime resolves `localhost`, and an IPv4-mapped IPv6 loopback literal requires HTTPS.
-
-The client refuses all other HTTP bases during construction, before invoking Fetch or a token function.
-Remove `transport: 'private-network-plaintext'` and `allowedPrivateCidrs` from client options.
-Construction throws a `TypeError` if you pass the retired transport or any defined CIDR value.
-
-The client rejects blocked cloud metadata literals, the `0.0.0.0/8` block, the unspecified IPv6 address and multicast destinations under either scheme.
-The block also covers equivalent IPv4-mapped, NAT64 and IPv4-compatible IPv6 spellings.
-
-- `refuseDevelopmentPeer` defaults to `false` and marks development answers on `answer.developmentPeer`.
-  Set it to `true` to refuse an answer with `Registry-Posture: development` before reading its body.
-  The resulting `RegistryError` has `kind: 'refused'` and `reason: 'development-peer'`.
-- `timeoutMs` defaults to 10 seconds for the whole call.
-  A [byte transfer](#byte-transfers) uses it as an idle deadline.
-- `maxResponseBytes` defaults to 8 MiB.
-  A call can set its own cap. See [byte transfers](#byte-transfers) for transfer limits.
-  The client-wide cap also bounds marked problem bodies unless the call sets a larger cap.
-- `fetch` selects the Fetch function. The default is `globalThis.fetch`.
-
-The base URL must not carry credentials, a query, a fragment, or a `.` or `..` segment, plain or percent-encoded.
-A path prefix is kept.
-A base path such as `/registry` resolves on the same origin as the page.
-Page calls can also use an absolute URL on that origin.
-A runtime without a page origin, such as Node or Deno without `location`, refuses a base path.
-Invalid base URLs or incompatible destination settings throw a `TypeError` during construction.
-Every call accepts an `AbortSignal` in `signal`, including page methods, Actions and byte transfers.
-Fetch calls use manual redirect handling. See [byte transfers](#byte-transfers) for the browser upload path.
-A successful call returns `data`, `status` and `headers`, plus `idempotencyKey` when the operation sends one.
-
-{/* Evidence: clients/typescript/core.ts ClientOptions, Transport, baseAddress, deniedHost, embeddedIpv4, rejectRetiredTransportOptions, Answer;
+{/* Evidence: clients/typescript/core.ts ClientOptions, Transport, baseAddress, deniedHost,
+    embeddedIpv4, rejectRetiredTransportOptions, Answer;
     clients/typescript/generate-service.ts generateService;
-    clients/typescript/generated/services/breg-facility-all-products.ts;
+    clients/typescript/mcp.ts McpClient, McpClientOptions;
     clients/typescript/tests/service.test.ts; clients/typescript/tests/core.test.ts;
-    clients/typescript/tests/screens.test.ts; clients/typescript/tests/page.test.ts;
-    clients/typescript/tests/acceptance.test.ts. */}
-
-### Registry MCP transport
-
-Import `McpClient` from `@registrystack/client/mcp` in a back end or script.
-It uses the same HTTPS and loopback HTTP rules, including refusal of private plaintext.
-Give it the gateway base URL and a `token` function.
-Each POST goes to `/mcp` under that base and reads a bearer token from the function.
-The client omits cookies and refuses construction in a browser document.
-
-{/* Evidence: clients/typescript/package.json; clients/typescript/mcp.ts McpClient, McpClientOptions;
-    clients/typescript/core.ts Transport, baseAddress; clients/typescript/tests/mcp.test.ts. */}
+    clients/typescript/tests/mcp.test.ts. */}
 
 ## Byte transfers
 
-When you attach or resubmit a Proposal file or upload through `registry.documents.upload`,
-the helper resolves known JPEG and PDF aliases and tries the filename extension when the reported
-type is missing or unaccepted. The slot or policy must accept the resolved type.
-The server verifies the uploaded bytes.
+Operations sending or receiving raw bytes (such as Proposal attachments or Document Store uploads and downloads) accept `Uint8Array`, `string`, or `Blob`/`File`.
+Task upload helpers infer common JPEG and PDF media types from the filename when the browser omits them, and the server verifies bytes on arrival.
 
-{/* Evidence: clients/typescript/tasks/shared.ts resolveFileType;
-    clients/typescript/tasks/proposals.ts; clients/typescript/tasks/files.ts;
-    clients/typescript/tests/tasks-proposals.test.ts; clients/typescript/tests/tasks-files.test.ts. */}
-
-A byte transfer is an operation whose request body is not JSON or form fields, such as a document upload.
-An operation whose success answer is read as bytes, such as a download, is one too.
-
-- An upload body is a `Uint8Array`, a string, or a `Blob` such as a `File` from a file input.
-  A `Blob` is sent as given.
-- `timeoutMs` is an idle deadline.
-  It restarts when the answer's headers arrive and each time a chunk of the body arrives.
-  A slow download that keeps moving finishes, and one that stops fails with the reason `timeout`.
-- While an upload is sent, the deadline is `timeoutMs` plus one second for each 16 KiB of body.
-  That allows an upload rate as low as 128 kbit/s.
-- Pass `onProgress(loaded, total)` to track bytes.
-  In page mode, uploads with this callback use `XMLHttpRequest` when available.
-  It reports upload events and uses `timeoutMs` again once the upload finishes.
-  This path uses `XMLHttpRequest`, not a `fetch` you supply in the client's options.
-  Fetch uploads report the full size once response headers arrive.
-- Fetch uses manual redirects.
-  `XMLHttpRequest` can follow redirects, so the client refuses an answer whose final URL differs.
-  A redirected write has an unknown outcome.
-  A 307 or 308 from the page's own origin can send the body, `Registry-Client` and `Idempotency-Key` to its target.
-  That can happen before the client can refuse.
-  Cookies do not.
-  Keep the page's own origin from redirecting a registry route.
-- Downloads report bytes as they arrive.
-  The total comes from a plausible `Content-Length` when available and is otherwise `undefined`.
-- Progress callbacks must not throw.
-  The client logs a fixed message once per call if a callback throws, and the transfer continues.
-- Set a per-call `maxResponseBytes` to bound a transfer answer.
-  Larger answers fail with the reason `too-large`.
-  Page-mode 401, 408, 502, 503 and 504 answers are read up to the client's cap, or the call's cap if that is larger.
+- `timeoutMs` acts as an idle deadline that resets on headers and each received chunk. Uploads add 1 second per 16 KiB (128 kbit/s floor).
+- `onProgress(loaded, total)` tracks bytes. In page mode, uploads with `onProgress` use `XMLHttpRequest` instead of a custom `fetch` and fail with an unknown outcome if the final URL redirected. Keep registry routes on the page's origin free of redirects so a 307/308 never forwards bodies or headers before refusal.
+- Progress callbacks must not throw (a thrown error is logged once and ignored).
+- Set per-call `maxResponseBytes` for large downloads (larger answers fail with `reason: 'too-large'`).
 
 ```ts
 const file = input.files?.[0]
 if (file) {
-  const contentType = file.type || 'application/octet-stream'
-  await documents.call('uploadDocumentContent', { path: { uploadId }, body: file, contentType })
+  await documents.call('uploadDocumentContent', {
+    path: { uploadId },
+    body: file,
+    contentType: file.type || 'application/octet-stream',
+  })
 }
 const { data } = await documents.call('downloadDocumentVersion', {
   path: { documentId, versionId },
@@ -404,63 +142,25 @@ const { data } = await documents.call('downloadDocumentVersion', {
 })
 ```
 
-JSON and text calls keep one deadline for the whole call and the client's response cap.
-
-{/* Evidence: clients/typescript/core.ts isTransfer, xhrBytes, readBytes, uploadAllowanceMs, Transport, CallOptions;
+{/* Evidence: clients/typescript/tasks/shared.ts resolveFileType;
+    clients/typescript/core.ts isTransfer, xhrBytes, readBytes, uploadAllowanceMs, Transport, CallOptions;
     clients/typescript/tests/transfer.test.ts. */}
 
 ## Page mode
 
-A page whose session part signs its calls uses `createRegistryClient`, which takes no `token`.
+A browser page behind Registry Session uses `createRegistryClient` with no token.
+Protected calls must target the page's own origin (scheme, host, and port), send `credentials: 'same-origin'` and `Registry-Client: page`, and throw a `TypeError` before sending if a call attempts to set `Registry-Source-Authorization` or `Registry-Source-Profile`.
 
-```ts
-import { createRegistryClient } from './generated/services/breg-facility-documents-casework-evidence.ts'
+The gateway strips `Registry-Session-Answer: 1` from every product response, so answers carrying that header come from Session itself and have `outcomeUnknown: false`:
 
-const registry = createRegistryClient({ baseUrl: '/registry' })
-```
+- **401 `session.expired`** (`type`: `.../session/expired`): reports `reason: 'sign-in-expired'`. Preserve form state and prompt to sign in again.
+- **Other 401 answers:** report `reason: 'configuration'` (route `error.message` and `error.product` to the operator without exposing module names to end users).
+- **503 `session.unavailable`** (`type`: `.../session/unavailable`): reports `reason: 'unreachable'` (nothing reached the product, safe to offer retry). Any other 503 is a product failure whose write outcome is unknown.
+- **503 `session.busy`:** reports `reason: 'busy'`. Busy reads may retry once after `Retry-After` (up to 2 seconds within timeout).
+- **412 (page and server):** reports `reason: 'stale'`. Reload and retry.
 
-Protected page calls use the page's own origin, including its scheme and port.
-The page calls its own origin's session part, which forwards the call to the registry with the bearer token.
-A page client with a base on another origin refuses a protected call before sending it.
-Keep registry routes on the page's origin free of redirects.
-See [byte transfers](#byte-transfers) for how the browser upload path handles redirects.
-
-For protected calls in a page:
-
-- The client sends no `Authorization` header.
-- A call that sets `Registry-Source-Authorization` or `Registry-Source-Profile`, in any case, throws a `TypeError` before anything is sent.
-  A direct server client may supply those headers for a pair-mode provider.
-- Fetch sends cookies with `credentials: 'same-origin'`, so they go to the page's own origin only.
-  The server entry sends `'omit'` instead.
-- The client sends one fixed header, `Registry-Client: page`, on every call.
-  The session part requires it on every route.
-  The exported constant `registryClientHeader` holds its name and value, and a header of that name in a call's options is replaced.
-  The server entry does not send it.
-- A 401 is the session service's own answer when it carries all three of the header `Registry-Session-Answer: 1`, an `application/problem+json` body with `code: 'session.expired'` and `status: 401`, and the body's `type` `https://id.registrystack.org/problems/registry-platform/session/expired`.
-  It reports `sign-in-expired`.
-  Keep the person's unsent values and offer to sign in again.
-  The gateway removes the header from every product answer, so a product answer that carries the code alone is a product answer.
-- Other 401 answers report `configuration` or a body size error.
-  Keep the person's unsent values and route a configuration refusal to the service operator named in `error.message` and `error.product`.
-  The sentence a person reads names no module.
-- A 503 is the session service's own answer when it carries the same header, an `application/problem+json` body with `code: 'session.unavailable'` and `status: 503`, and the `type` `https://id.registrystack.org/problems/registry-platform/session/unavailable`.
-  It reports `unreachable`.
-  The session part forwarded nothing, so you can offer a retry.
-  Any other 503 is a product failure, and a write it answers has an unknown outcome.
-- A page 401 or 503 is read up to the client's `maxResponseBytes`, even when a call sets a smaller cap.
-  A small cap does not hide an expiry.
-- These session and configuration failures have `outcomeUnknown: false`.
-  A bare 403 still means the person is not allowed.
-- A marked 503 `session.busy` means Session refused a function admission for capacity. The client reports `reason: 'busy'` and `outcomeUnknown: false`.
-- A busy read can retry once after `Retry-After` if the wait fits within its timeout and is at most 2 seconds. The caller's signal can end the wait.
-
-In a page and on a server:
-
-- A `412` has the reason `stale`.
-  Reload the item and try again.
-  BReg also answers a refused guard with `412`, so that is `stale` too, and `describeError` still shows the guard's label.
-
-Operations authenticated by a signature never send cookies.
+Page-mode 401 and 503 answers are read up to the client's `maxResponseBytes` even when a call sets a smaller cap, so session expiry is never truncated.
+Signature-authenticated operations never send cookies.
 
 {/* Evidence: clients/typescript/core.ts registryClientHeader, ClientOptions, sessionFailure, Transport, describeError;
     clients/typescript/tests/page.test.ts; clients/typescript/tests/service.test.ts;
@@ -469,54 +169,22 @@ Operations authenticated by a signature never send cookies.
 
 ## Review tasks in a staff page
 
-`registry.casework.reviews` gives a staff page the review queue: the reviewer's list, the next task, holdings, own decisions, the supervisor's list, one task and its context, claim, release, delegate, assign, decide, ask, and the private decision draft.
-The page holds no token.
-The commands never send `Authorization`, `Registry-Source-Authorization` or `Registry-Source-Profile`, and no option sets them.
-Configure deployed Casework in session mode for live source reads.
-Casework receives the reviewer's Casework bearer and presents it to the private review door.
-Session swaps that bearer for the reviewer's BReg token and checks the configured source profile.
-See [Configure Casework source reads](../../configure/session/#configure-casework-source-reads).
-
-In an `rstack dev` actors preview, Casework uses the run's loopback review door for current source reads.
-The door checks the actor's Casework credential and sends the read with that actor's BReg credential.
-
-```ts
-const reviews = registry.casework.reviews
-
-const { items, nextCursor, status } = await reviews.inbox({ queue: 'licensing', ownership: 'unclaimed', limit: 25 })
-const task = await reviews.next({ queue: 'licensing' })
-if (task) {
-  let held = await reviews.claim(task)
-  const context = await reviews.context(held.taskId)
-  ;({ task: held } = await reviews.saveDraft(held, { outcome: 'renewed', note: 'Diploma checked.' }))
-  await reviews.decide(held, { type: 'approve', outcome: 'renewed', publicReason: 'All documents are in order.' })
-}
-```
+In page mode with Casework installed, `registry.casework.reviews` wraps staff task operations without exposing tokens or source headers (Casework uses [Session review reads](../../configure/session/#configure-casework-source-reads)).
 
 | Command | Casework route | Returns |
 | --- | --- | --- |
-| `inbox`, `holdings` | `GET /v1/review-tasks`, `/holdings` | A page of tasks |
-| `next` | `GET /v1/review-tasks/next` | One task, or `null` |
-| `ownDecisions` | `GET /v1/review-tasks/own-decisions` | A page of the reviewer's decision receipts |
-| `supervision` | `GET /v1/review-tasks/supervision` | A page of task references in served queues |
-| `get`, `context` | `GET /v1/review-tasks/{taskId}`, `/context` | The task; its review context |
-| `claim`, `release`, `delegate`, `assign` | `POST /v1/review-tasks/{taskId}/claim`, `/release`, `/delegate`, `/assign` | The task |
-| `ask` | `POST /v1/review-tasks/{taskId}/asks` | The ask and the task |
-| `decide` | `POST /v1/review-tasks/{taskId}/decisions` | Nothing |
-| `draft`, `saveDraft`, `deleteDraft` | `GET`, `PUT`, `DELETE /v1/review-tasks/{taskId}/draft` | The draft or `null`; the draft and the task; the task |
+| `inbox`, `holdings`, `ownDecisions`, `supervision` | `GET /v1/review-tasks`, `/holdings`, `/own-decisions`, `/supervision` | Page (`items`, `nextCursor`, `status`) |
+| `next` | `GET /v1/review-tasks/next` | One task or `null` |
+| `get`, `context` | `GET /v1/review-tasks/{taskId}`, `/context` | Task or review context |
+| `claim`, `release`, `delegate`, `assign`, `ask`, `decide` | `POST /v1/review-tasks/{taskId}/*` | Updated task (plus ask for `ask`, empty for `decide`) |
+| `draft`, `saveDraft`, `deleteDraft` | `GET`, `PUT`, `DELETE /v1/review-tasks/{taskId}/draft` | Draft or `null`, plus refreshed task on write |
 
-- Lists return `items`, `nextCursor` and Casework's page `status`. Pass `nextCursor` back unchanged for the next page. `next` sends no sort, page size or cursor, because Casework ignores them there.
-- Each write sends the revision of the task copy you pass as `If-Match`, and an `Idempotency-Key`. Without your own `idempotencyKey`, the key is derived from the command, the task, that revision and the body. The commands keep no state, so a retry on the same copy, also after a reload, sends the same request under the same key.
-- Once a retry passes the command's current checks, such as access, Casework replays the answer it kept for a first attempt that landed. If the first attempt did not land, Casework handles the retry as a new request. Either way Casework may refuse it, for example when access has changed, the kept answer has expired, or the task has moved on, so a page that gets a refusal reads the task again.
-- To chain writes, pass the task the last write returned. Writes on one task run one at a time, in call order.
-- A command takes a task or a supervision row: it needs only `taskId` and `revision`.
-- For `supervision`, set the optional `state` to `open`, `held`, or `decided`. You can combine it with `queue` and `requestId`. Omit `state` for all states.
-- A `budget-exhausted` supervision page can have few or no rows. Even when `items` is empty, pass any `nextCursor` unchanged as `cursor` with the same filters. Start without a cursor when you change filters.
-- Saving or deleting the draft moves the task's revision on, so the command reads the task again and returns it. If that read fails, the error has the code `client.read-after-write` and carries the write's key. Read the task again to go on. Retrying the same save or deletion on the same copy sends the same request, so it is not saved twice.
-- `draft` returns `null` for Casework's empty `404`. A `404` with a problem document throws.
-- `reviewTaskStatus(task)` names a task `open`, `held` or `decided`, the words of the supervisor's list.
-- Without an `accessProfile`, Casework chooses the profile. A page that must name one builds `caseworkCommands(registry.casework, { accessProfile })` from `@registrystack/client/tasks`.
-- History, notes, clocks and task grants stay on `registry.casework.call`.
+- Writes serialise per task and send the passed task's `revision` as `If-Match`. Pass the returned task to chain writes.
+- Without an explicit `idempotencyKey`, the helper derives one deterministically from the command, task, revision, and body so retrying the same copy sends the same key.
+- `saveDraft` and `deleteDraft` re-read the task after writing. If that follow-up read fails, the error carries code `client.read-after-write` and the write's key: refresh the task before continuing.
+- `draft` returns `null` for Casework's empty `404`. `reviewTaskStatus(task)` maps a task to `open`, `held`, or `decided`.
+- To pin a specific `accessProfile`, construct `caseworkCommands(registry.casework, { accessProfile })` from `@registrystack/client/tasks`. History, notes, clocks, and task grants stay on `registry.casework.call`.
+- See [Filter supervisory tasks](../apis/registry-casework/#filter-supervisory-tasks) for `supervision` filter and cursor rules.
 
 {/* Evidence: clients/typescript/tasks/casework.ts caseworkCommands, reviewTaskStatus;
     clients/typescript/tests/tasks-casework.test.ts; clients/typescript/generate-service.ts;
@@ -524,75 +192,37 @@ if (task) {
 
 ## Errors
 
-A call that cannot be built throws a `TypeError` before anything is sent.
-Examples are a bad path value, an undeclared media type, or a receipt lookup without its original key.
-Every other failure throws one class, `RegistryError`.
+Invalid call inputs throw `TypeError` before sending.
+All other failures throw `RegistryError`.
+The client never retries automatically.
 
 | Member | Meaning |
 | --- | --- |
-| `kind` | `refused` for a validated product refusal, a page's `configuration` refusal or the session's `sign-in-expired`, `unreachable` for a failed exchange, `unexpected` for a response the contract does not describe. |
-| `reason` | `token`, `input`, `network`, `timeout`, `aborted`, `too-large`, `media`, `schema`, `unsafe-integer`, `status`, `stale`, `sign-in-expired`, `configuration` or `busy`. |
-| `status` | The HTTP status, when a response arrived. |
-| `code`, `detail`, `traceId` | Members of a validated problem response, when there was one. |
-| `problem` | The validated problem object. |
-| `outcomeUnknown` | `true` when a mutation was sent and its result could not be established. |
-| `retryAfterSeconds` | Set for a validated Messaging `429`, and for a session part's busy answer, that carries a delay of 1 to 86,400 seconds. |
-| `idempotencyKey` | The key the call used or would have sent, for an operation that sends one. |
-| `callId` | A failed function call's ID, from its `Registry-Call-Id` answer header, for the page to show as a reference. |
-| `raw` | A copy of the response body. It can reflect request data. |
+| `kind` | `refused` (validated refusal or session expiry), `unreachable` (network/timeout), or `unexpected` (contract mismatch) |
+| `reason` | `token`, `input`, `network`, `timeout`, `aborted`, `too-large`, `media`, `schema`, `unsafe-integer`, `status`, `stale`, `sign-in-expired`, `configuration`, `busy`, or `development-peer` |
+| `status`, `code`, `detail`, `traceId`, `problem` | HTTP status and validated problem fields when present (empty Casework 404/410 keep `kind: 'refused'` and `status` with `problem` unset) |
+| `outcomeUnknown` | `true` when a sent write's outcome could not be established |
+| `retryAfterSeconds` | Delay in seconds (1 to 86,400) for validated Messaging 429 or Session busy answers |
+| `idempotencyKey`, `callId` | Key used by a keyed operation, or `Registry-Call-Id` from a failed function call |
+| `raw` | Copy of response bytes (may reflect request data) |
 
-Declared empty Casework 404 and 410 refusals throw a `RegistryError` with `kind: 'refused'` and the HTTP `status`.
-The reply must carry a valid `traceparent` and omit the body and `Content-Type`. Inspect the status when `problem` is absent.
-{/* Evidence: clients/typescript/core.ts Transport, responseTraceId; clients/typescript/tests/casework.test.ts. */}
+`describeError(error, { guardLabels, clientSentences })` returns a safe, fixed user-facing sentence and never echoes raw server `detail` or served identifiers:
 
-`describeError(error)` always shows a fixed sentence and never repeats the response detail.
-It chooses the sentence by `reason` and `status`.
-An error the client raised itself with a `client.` code shows that code's sentence from `clientSentences`, the one table a programme replaces through `describeError(error, { clientSentences })`.
-A code the table lacks gets a generic sentence, and the error's `detail` stays on the error for developers.
-The task helpers for Proposals, documents and review tasks raise their refusals this way, with one sentence for each of their `client.` codes.
-The `can.*` reason sentences of the Proposals helper sit in the same table, with `available`, `unavailable` and `client.fallback`.
-A page that replaces the table passes the same `clientSentences` to `proposalCommands` and to `describeError`, because each `can.*` message is chosen when the Proposal is read.
-A step refused because it is no longer offered (`client.command-unavailable`) shows the sentence for the served reason, such as `package-changed`.
-The sentence never names a policy, a slot, a link operation or any other served value. Those stay in `detail`.
-A `client.` code that arrived in an answer is a product failure and gets the usual sentence.
-Read `traceId` from the error when you need it for support.
+- When `outcomeUnknown` is `true`, it tells the user the change may have happened and to check before retrying.
+- For a refused BReg Action guard, it looks up `guardLabels[reason]` (OpenAPI does not carry guard labels).
+- For client-raised `client.*` codes (from Proposal, Document, and Casework task helpers), pass the same `clientSentences` override to `proposalCommands` and `describeError`.
 
-- When `outcomeUnknown` is `true`, the sentence says the change may or may not have been made, and to check before trying again.
-- For a refused Action guard, the sentence is the label your project declares for that guard, if you pass it.
-  Those are the `label` beside each `reason` in the Action's `commitGuards`.
-  Pass them keyed by `reason` as `describeError(error, { guardLabels })`.
-  The OpenAPI document does not carry guard labels, so the client never takes one from the answer.
-  Without a label for that guard, the sentence is a fixed one.
-- Otherwise there is one sentence for each failure class.
-  The classes are the reasons `sign-in-expired`, `configuration`, `stale`, `token`, `input`, `timeout`, `aborted` and `network`, then the statuses.
-  The statuses give refused credentials, not allowed, not found, a conflict and too many requests.
-  They also give a request not valid, a server failure, an unreadable answer and an unexpected answer.
-- A `TypeError` gives the sentence for a request that could not be built.
+{/* Evidence: clients/typescript/core.ts RegistryError, ErrorKind, ErrorReason, Transport, describeError, responseTraceId;
+    clients/typescript/tests/core.test.ts; clients/typescript/tests/screens.test.ts;
+    clients/typescript/tests/casework.test.ts. */}
 
-```ts
-import { describeError } from './browser.ts'
-import { createRegistryServerClient } from './generated/services/breg-facility-documents-casework-evidence.ts'
+## Pagination, BReg reads, Actions, and idempotency
 
-const client = createRegistryServerClient({ baseUrl: 'https://registry.example.org', token: () => session.currentAccessToken() })
-const guardLabels = { 'operator-inactive': 'Only an active operator can register a facility.' }
+### Pages
 
-try {
-  await client.invoke('register-facility', input, { accessProfile: 'facility-registrar' })
-} catch (error) {
-  showMessage(describeError(error, { guardLabels }))
-}
-```
-
-Each call makes one exchange.
-The client never retries.
-
-{/* Evidence: clients/typescript/core.ts RegistryError, ErrorKind, ErrorReason, Transport, describeError;
-    clients/typescript/tests/core.test.ts; clients/typescript/tests/screens.test.ts. */}
-
-## Pages
-
-List operations have a generated `…Page` method that returns `{ items, nextCursor }`.
-Two helpers walk the cursor.
+Generated `…Page` methods on read operations work with `pages` (async generator) and `allPages` (collects all items).
+Both cap at 100 pages by default (configurable as the second argument) and throw `RangeError` on a repeated cursor or exceeded cap.
+A failed `next()` keeps the walk at the same cursor without counting toward the cap, so a "Next" button can retry safely.
 
 ```ts
 import { allPages, pages } from './browser.ts'
@@ -600,429 +230,82 @@ import { allPages, pages } from './browser.ts'
 const contacts = await allPages(cursor => client.records_contact_listPage({
   query: { accessProfile: 'directory-editor', limit: 25 },
 }, cursor))
-
-for await (const page of pages(cursor => client.records_contact_listPage({}, cursor))) {
-  render(page.items)
-}
 ```
 
-Page methods exist only for read operations.
-The `load` function you pass to `pages` or `allPages` must only read a page, because a retry runs it again.
+### Read BReg Records
 
-`pages` yields each page.
-`allPages` collects every item.
-Both stop after 100 pages by default and take a second argument to change that.
-Both throw a `RangeError` if a cursor repeats or if a next cursor remains at the cap.
-Treat cursor values as opaque.
+Use `list(recordType, options)` and `read(recordType, id, options)` for top-level BReg record routes.
+Items have shape `{ id, revision, data }`.
+`list` types `where`, `orderBy`, `select`, `count`, and `limit` from `x-registry-queryProfiles`:
 
-A page that fails to load rejects that one `next()` call and leaves the walk where it was.
-The next call loads the same cursor again, and a failed load does not count toward the cap.
-A "Next" control can therefore call `next()` on one `pages` walk and retry after a failure.
-`pages` never retries by itself, so each attempt is one the caller asked for.
-
-```ts
-const walk = pages(cursor => client.records_contact_listPage({}, cursor))
-
-async function showNext() {
-  try {
-    const { done, value } = await walk.next()
-    if (!done) render(value.items)
-  } catch (error) {
-    showMessage(describeError(error))
-  }
-}
-```
-
-{/* Evidence: clients/typescript/core.ts pages, allPages; clients/typescript/tests/breg.test.ts;
-    clients/typescript/tests/screens.test.ts. */}
-
-## Create a credential offer
-
-Install `evidence-oid4vci` in the service description to get `registry.oid4vci` in the server entry.
-The example service with every product includes it.
-Configure the server token function with a bearer credential authorized to create offers.
-
-```ts
-import { createRegistryServerClient } from './generated/services/breg-facility-all-products.ts'
-
-const registry = createRegistryServerClient({
-  baseUrl: 'https://registry.example.org',
-  token: () => offerBearer(),
-})
-const { data } = await registry.oid4vci.call('createCredentialOffer', {
-  body: { credentialConfigurationId: 'licence', subjects: [{ role: 'holder' }] },
-})
-const offerUri = data.credentialOfferUri
-```
-
-The page entry omits `oid4vci` in its type and at run time.
-The server module also types `createDraft13CredentialOffer`.
-It has no `health` or `readiness`, because every module of a service shares one base URL and those calls would reach whichever module the gateway maps `/health` to.
-Wallet exchanges and discovery metadata use the OID4VCI protocol directly.
-
-{/* Evidence: clients/typescript/generate-all.ts; clients/typescript/generate-service.ts;
-    clients/typescript/generated/evidence-oid4vci.ts; clients/typescript/tests/oid4vci.test.ts;
-    clients/typescript/tests/service.test.ts. */}
-
-## Read BReg Records
-
-A BReg list operation publishes a query profile for each access profile in `x-registry-queryProfiles`, or one in `x-registry-queryProfile`.
-Use `list(recordType, options)` for the register's top-level list of a record type.
-The generated method types its options from those profiles.
-A field the profile does not allow is a type error.
-
-```ts
-const first = await client.list('licence', {
-  accessProfile: 'licence-officer',
-  where: { status: ['active', 'suspended'], region: 'north', holderName: { startsWith: 'Dep' } },
-  orderBy: 'expiresOn',
-  select: ['licenceNumber', 'holderName', 'expiresOn'],
-  limit: 20,
-  count: true,
-})
-if (first.nextCursor !== null) {
-  const second = await client.list('licence', { accessProfile: 'licence-officer', cursor: first.nextCursor })
-}
-```
-
-| Option | What the profile decides |
-| --- | --- |
-| `accessProfile` | One of the operation's profiles. The call's profile takes precedence over the service default. If the route requires a profile or the list has several, the client needs one from either source. |
-| `where` | Each key is a filterable property. The value's form must be one of the property's operators. |
-| `orderBy` | One sortable property, or `'property desc'` where the profile allows descending. |
-| `select` | Selectable properties, each once. |
-| `count` | Allowed only when the profile sets `allowCount`. The answer then carries `count`. |
-| `limit` | A whole number from 1 to the profile's `maximumPageSize`. |
-
-`where` forms and the operators they need:
-
-| Form | Operator | Sent as |
+| `where` form | Required operator | Sent as |
 | --- | --- | --- |
 | `status: 'active'` | `equals` | `status eq 'active'` |
-| `status: ['active', 'suspended']` | `in` | `status in ('active','suspended')` |
+| `status: ['active', 'suspended']` | `in` (1 to 100 items) | `status in ('active','suspended')` |
 | `holderName: { startsWith: 'Dep' }` | `prefix` | `startswith(holderName,'Dep')` |
 | `holderName: { contains: 'ep' }` | `contains` | `contains(holderName,'ep')` |
 | `expiresOn: { ge: '2027-01-01', lt: '2028-01-01' }` | `range` | `expiresOn ge '2027-01-01' and expiresOn lt '2028-01-01'` |
-| `suspendedOn: { isNull: true }` | `is-null` | `suspendedOn eq null` |
-| `suspendedOn: { isNull: false }` | `is-not-null` | `suspendedOn ne null` |
+| `suspendedOn: { isNull: true }` / `false` | `is-null` / `is-not-null` | `suspendedOn eq null` / `ne null` |
 
-All the filters in `where` must hold together.
-Values are strings, booleans or plain decimal numbers, and an `in` list holds 1 to 100 of them.
-The value types come from the record type, so a `status` outside its declared values is a type error.
-Not-equals and `or` need a typed `call` with `$filter`.
+All `where` keys combine with `and`. Use `call` with `$filter` for `ne` or `or`, and for sub-collection, temporal, snapshot, or `bbox` queries.
+If the profile declares `requiredFilters` (`{ fields, minimumLength? }`), the client enforces required equality filters and Unicode scalar `minimumLength` before calling `fetch`, throwing a value-free `TypeError` on refusal.
+When passing `cursor` for the next page, omit `where`, `orderBy`, `select`, `count`, and `limit` (the cursor carries them).
 
-A profile can publish `requiredFilters` as a list of `{ fields, minimumLength? }` alternatives.
-When a profile omits `requiredFilters` or publishes an empty list, it requires no filter.
-Otherwise, that profile lists only when `where` holds an equality filter on every property in one alternative's `fields`.
-An `in` list does not count.
-When an alternative sets `minimumLength` (1 to 1024), each equality value in `fields` must hold at least that many Unicode scalar characters.
-The client counts Unicode scalar characters on the raw value before OData quoting or escaping.
-When the call names its profile, TypeScript requires an equality filter on every property of one alternative.
-TypeScript enforces field presence only, not `minimumLength`.
+### Actions, preconditions, and credential offers
 
-The client checks the resolved profile's rules, including `minimumLength`, at run time before calling `fetch`.
-A refusal is a `TypeError` that names the property and profile, for example ``Profile `licence-holder` lists only with an equality filter on `holderId`, or on `licenceNumber` and `status` (at least 3 characters)``.
-It never repeats a filter value, and it names a property only when the contract declares it.
+- **Immediate Actions vs Proposals:** call `invoke(action, input, options)` for immediate Actions and `registry.<member>.proposals.start` for reviewed Actions. Build forms from exported `actionInputs` (copied from `x-registry-action`).
+- **Availability:** call `available(action, input, options)` (pass `targetInput` when multiple reference inputs exist) to inspect `available` (`true`, `false` with `reason`/`guardReason`, or `null` with `missingInputs` or undisclosed).
+- **Preconditions:** fetch `ifMatch` tokens with `conditions(action, input)` and pass `{ preconditions }` to `invoke`. `invoke` never fetches conditions automatically.
+- **Idempotency keys:** keyed operations generate a fresh UUID if you omit `idempotencyKey` and return it on both the answer and `RegistryError`. To retry safely (or survive a restart), store and pass the original `idempotencyKey`. Receipt lookups (`readMessageReceipt`, `readAppointmentReceipt`) require an explicit key and throw `TypeError` without one.
+- **OID4VCI offers:** with `evidence-oid4vci` installed, server clients expose `registry.oid4vci.call('createCredentialOffer', ...)` and `createDraft13CredentialOffer` (omitted from page clients).
+- **Signature-authenticated routes:** operations such as Coordinator `admitEvent` and `receiveReviewCompletion` take exact `Uint8Array` body bytes and send no `Authorization` header.
 
-From 0.60, the generator accepts only `{ fields, minimumLength? }` alternatives and refuses the pre-0.60 array-of-arrays shape.
-When upgrading an application with `requiredFilters` to 0.60, regenerate its client from the 0.60 BReg project using [Generate a service for your BReg projects](#generate-a-service-for-your-breg-projects).
-Then run your application's type-check and tests.
-For repository maintenance of the committed example clients, use [Regenerate and check](#regenerate-and-check).
-
-`list` returns `{ items, nextCursor }`, plus `count` when the answer carries it.
-Pass `nextCursor` as `cursor` for the next page. If the first page used the default, omit `accessProfile` again. If it named a profile, repeat that profile.
-A null cursor ends the list.
-The cursor carries the query, so the continuation sends only the access profile and the cursor.
-The client refuses `where`, `orderBy`, `select`, `count` and `limit` alongside `cursor` before sending a request, because the cursor carries them.
-`list` takes the same `signal` and `maxResponseBytes` as any call, and works with `pages` and `allPages`.
-
-Sub-collection lists use `call` by operation ID or their generated page method.
-As-of, current and snapshot queries, and bounding-box filters, use `call`.
-
-Each item has the shape `{ id, revision, data }`, from `recordId`, `revisionId` and `domainData`.
-Use the row ID to load the detail page in the same shape.
-
-```ts
-const row = await registry.facility.read('facility', item.id, { accessProfile: 'facility-reader' })
-console.log(row.data.name ?? 'Not shared')
-```
-
-The record type determines the fields of `data`.
-The access profile may omit fields it does not disclose.
-A `$select` query also omits fields you leave out.
-A read that takes a profile uses the service default unless the call names its own.
-If the route requires a profile and neither is set, the client refuses before sending.
-A profile mistake produces a fixed local message without repeating the supplied value.
-The client still reports a valid 404 problem as a refusal.
-
-{/* Evidence: clients/typescript/generate.ts queryProfiles, maxRequiredFilterMinimumLength;
-    clients/typescript/core.ts listQuery, listPage, Filter, FieldValue, RequiredFilterAlternative, scalarLength;
-    clients/typescript/tests/list.test.ts; clients/typescript/tests/core.test.ts;
-    clients/typescript/tests/fixtures/breg-list.openapi.json. */}
-
-## Action availability and input metadata
-
-Use `invoke` for an Action that applies at once.
-Use `registry.facility.proposals.start` with the Action input to start a Proposal.
-An untyped `invoke` of a reviewed Action fails before dispatch with a message pointing to proposals.
-
-{/* Evidence: clients/typescript/generate.ts; clients/typescript/tests/breg.test.ts. */}
-
-Use `registry.facility.available(action, input)` for an Action that declares an availability route.
-Supply the target input and any other answers you have.
-For an Action with multiple reference inputs, supply `targetInput` in the options to choose the target.
-Show the returned `reason` and offer the Action when `available` is `true`.
-A `null` means availability is unknown.
-Use `missingInputs` to mark fields the person needs to fill in.
-If the register reports a `guardReason`, the helper returns it and uses a matching label from your `guardLabels`.
-Use `clientSentences` with keys such as `availability.input-required` to replace the default sentences.
-
-{/* Evidence: clients/typescript/generate.ts; clients/typescript/tests/acceptance.test.ts. */}
-
-The underlying typed operation is `actions.<id>.availability`.
-Its answer is a union on `availability.available`:
-
-- `true`.
-- `false` with `reason` and `recovery`, and an optional `guardReason` with an optional `guardLabel` beside it.
-- `null` with `missingInputs` for inputs the Action still needs.
-- `null` when the caller may not know.
-Every answer carries `observedRevision`, except the one that is not disclosed.
-
-```ts
-const check = await registry.facility.available('register-facility', { operatorId })
-if (check.missingInputs) highlight(check.missingInputs)
-```
-
-Each BReg module also exports `actionInputs`, a constant keyed by Action ID.
-It is empty for a project without Actions that declare inputs.
-Each entry holds the Action's `display` text, its `inputMode` and its `inputs`, copied from the `x-registry-action` member of the OpenAPI document without change.
-Each input has the members the document declares, such as `apiName`, `label`, `fieldType`, `required`, `nullable`, `classification` and `schema`.
-Build a form from it directly.
-
-```ts
-import { actionInputs } from './generated/breg-facility.ts'
-
-for (const input of actionInputs['register-facility'].inputs) {
-  addField(input.apiName, input.label, input.required)
-}
-```
-
-{/* Evidence: clients/typescript/generate.ts; clients/typescript/tests/screens.test.ts;
+{/* Evidence: clients/typescript/core.ts pages, allPages, listQuery, listPage, Filter, FieldValue,
+    RequiredFilterAlternative, scalarLength, Transport, requiresExistingKey, signed;
+    clients/typescript/generate.ts queryProfiles, maxRequiredFilterMinimumLength, targetConditions,
+    receiptLookups, signatureOnly;
+    clients/typescript/tests/breg.test.ts; clients/typescript/tests/list.test.ts;
+    clients/typescript/tests/media.test.ts; clients/typescript/tests/oid4vci.test.ts;
+    clients/typescript/tests/acceptance.test.ts;
     products/breg/generated/facility/generated/openapi.json x-registry-action. */}
-
-## Preconditions
-
-A BReg Action that changes a target needs that target's current `ifMatch`.
-Ask for the conditions first, then send them with the call.
-
-```ts
-const preconditions = await client.conditions('update-contact-email', { contactId })
-const receipt = await client.invoke('update-contact-email', { contactId, email }, { preconditions })
-```
-
-`conditions` returns the `ifMatch` for each target the Action names.
-The generated types require `preconditions` for an Action that declares them.
-They refuse `preconditions` for an Action that does not.
-`invoke` never reads target conditions by itself.
-The `ifMatch` it sends is the one the person saw, so a change made since then is refused rather than overwritten.
-
-{/* Evidence: clients/typescript/generate.ts targetConditions;
-    clients/typescript/tests/breg.test.ts. */}
-
-## Idempotency keys
-
-Operations that declare an `Idempotency-Key` header send one.
-The client generates a UUID when you pass none.
-The key comes back as `idempotencyKey` on the answer and on a `RegistryError`.
-
-The client does not remember keys.
-Each call without a key generates a new one.
-To retry a write, pass the key from the first attempt as `idempotencyKey`.
-BReg then replays the retained receipt for the same request.
-It refuses a changed request under the same key with `409` and the code `idempotency.key-reused`.
-
-```ts
-const first = await client.invoke('update-contact-email', input, { preconditions })
-const again = await client.invoke('update-contact-email', input, {
-  preconditions,
-  idempotencyKey: first.idempotencyKey,
-})
-```
-
-A caller that restarts loses the key and sends a new one.
-If a write must survive a restart, generate a key yourself, store it before the first attempt, and pass it on every attempt.
-
-The receipt lookups are the only calls that require the original key: Messaging `readMessageReceipt` and Scheduling `readAppointmentReceipt`.
-Without it they throw a `TypeError` and send nothing.
-The generator lists them by contract and route, not by operation name.
-It stops with an error when a keyed operation that looks like a read is not on that list.
-
-{/* Evidence: clients/typescript/core.ts Transport requiresExistingKey;
-    clients/typescript/generate.ts receiptLookups;
-    clients/typescript/tests/breg.test.ts; clients/typescript/tests/media.test.ts;
-    clients/typescript/tests/generator.test.ts. */}
-
-## Operations authenticated by a signature
-
-Some operations are authenticated by a Standard Webhooks signature rather than a bearer token.
-Examples are Coordinator `admitEvent` and the `receiveReviewCompletion` routes.
-The generator finds them from the document's security schemes.
-They take the exact signed body as a `Uint8Array`, and the client sends those bytes unchanged.
-The client does not call `token` for them and sends no `Authorization` header.
-
-{/* Evidence: clients/typescript/generate.ts signatureOnly; clients/typescript/core.ts Transport signed;
-    clients/typescript/tests/media.test.ts; clients/typescript/tests/generator.test.ts. */}
 
 ## Verify a signed delivery
 
-`verifyRequest` takes a Fetch `Request` and the options, and returns the parsed event.
-
-```ts
-import { DeliveryError, verifyRequest } from './webhook.ts'
-
-const event = await verifyRequest(request, { currentKey, previousKey })
-```
-
-It checks the headers first, so a refused delivery is never read.
-It then reads the body stream once, so do not clone the request.
-It reads at most 1 MiB (1,048,576 bytes), the bound every Registry Stack verifier shares, and refuses a larger body.
-A body that cannot be read gives `invalid-body`, with nothing from the read error.
-`verifyDelivery(headers, body, options)` does the same from header pairs and body bytes.
-Pass the original bytes, and keep duplicate header instances.
-The headers must hold exactly one each of `webhook-id`, `webhook-timestamp`, `webhook-signature` and `content-type`.
-The content type must be exactly `application/json`.
-
-Options:
+Import `verifyRequest` or `verifyDelivery` from `webhook.ts` to verify Standard Webhooks deliveries in edge functions.
+`verifyRequest` checks headers before reading the body stream once (1 MiB cap, never clone the request).
+`verifyDelivery(headers, body, options)` verifies raw header pairs and body bytes directly.
 
 | Option | Behaviour |
 | --- | --- |
-| `currentKey` | Required. 32 to 64 bytes that do not start with `whsec_`. |
-| `previousKey` | Optional. A delivery signed with either key verifies. Use it while you rotate. |
-| `eventIdMember` | Member of the body that must equal `webhook-id`. Default `id`. Pass `'eventId'` for Casework completion wakes, or `null` to skip the check. |
-| `now` | A function that returns Unix seconds. Default is the system clock. |
-
-A delivery whose timestamp is more than 300 seconds from the clock is refused.
-The function checks the headers, the content type and the timestamp, then the body size, the signature and the body.
-A repeated delivery verifies again.
-Handle repeats as [Duplicates](../delivery-signing/#duplicates) describes: store `webhook-id` with a digest of the body, and refuse a different body under a stored ID.
-
-A failed check throws `DeliveryError`.
-Its `code` is one of these:
-
-- `missing-header`
-- `duplicate-header`
-- `invalid-content-type`
-- `invalid-id`
-- `invalid-timestamp`
-- `stale-delivery`
-- `invalid-key`
-- `unsupported-version`
-- `malformed-signature`
-- `signature-mismatch`
-- `id-mismatch`
-- `invalid-envelope`
-- `invalid-body`
-- `body-too-large`
-
-The signing contract, key rules and rotation steps are in
-[Receive signed deliveries](../delivery-signing/).
-
-{/* Evidence: clients/typescript/webhook.ts verifyDelivery, verifyRequest, DeliveryError,
-    DeliveryOptions; clients/typescript/tests/webhook.test.ts. */}
-
-## Example: a function that receives a BReg hook
-
-A Deno function receives events from a BReg hook destination.
-The same function runs on Supabase Edge Functions.
-
-On the BReg side, bind the destination in the runtime file.
-The key reference points at a file in the runtime's secret directory.
-
-```yaml title="runtime.yaml"
-destinations:
-  hooks:
-    contact-events:
-      origin: https://receiver.example.org
-      path: /events
-      networkProfile: production-https
-      dnsFamily: dual-stack-strict
-      allowedPrivateCidrs: []
-      hmacSha256KeyRef: secret:file/contact-events-key
-      classificationCeiling: internal
-```
-
-Create the key file with 64 hexadecimal characters and no trailing newline.
-
-```sh test-skip="writes into the deployment host's secret directory"
-(umask 077; openssl rand -hex 32 | tr -d '\n' > /var/lib/breg/secrets/contact-events-key)
-```
-
-On the function side, set `REGISTRY_WEBHOOK_KEY` to those same 64 characters.
-BReg signs with the file's bytes exactly as written, so the function must use the same bytes.
-It must not decode them.
+| `currentKey` | Required 32 to 64 byte `Uint8Array` (must not start with `whsec_`) |
+| `previousKey` | Optional second key accepted during rotation |
+| `eventIdMember` | JSON body field matched against `webhook-id` (default `'id'`, `'eventId'` for Casework wakes, `null` to skip) |
+| `now` | Optional clock function returning Unix seconds |
 
 ```ts
 import { DeliveryError, verifyRequest } from './webhook.ts'
 
-const keyText = Deno.env.get('REGISTRY_WEBHOOK_KEY')
-const currentKey = new TextEncoder().encode(keyText ?? '')
+const currentKey = new TextEncoder().encode(Deno.env.get('REGISTRY_WEBHOOK_KEY') ?? '')
 if (currentKey.length < 32 || currentKey.length > 64) {
   throw new Error('Set REGISTRY_WEBHOOK_KEY to the 32 to 64 byte delivery key.')
 }
 
 Deno.serve(async request => {
-  let event: Record<string, unknown>
   try {
-    event = await verifyRequest(request, { currentKey })
+    const event = await verifyRequest(request, { currentKey })
+    // Act after verification and deduplicate on (source, webhook-id). Log ID and type only.
+    console.log('verified delivery', request.headers.get('webhook-id'), event.type)
+    return new Response(null, { status: 204 })
   } catch (error) {
     if (error instanceof DeliveryError) return new Response(null, { status: 400 })
     throw error
   }
-  // Act only after verification. Log the delivery ID and event type, nothing else.
-  console.log('verified delivery', request.headers.get('webhook-id'), event.type)
-  return new Response(null, { status: 204 })
 })
 ```
 
-The function stops at startup unless the key is 32 to 64 bytes.
-So it never runs with a key it cannot use.
-Both sides must hold the same key bytes.
-A key that differs by one byte fails with `signature-mismatch`.
-The 64 characters followed by a newline make 65 bytes.
-BReg refuses that key file at startup, and the function above stops at startup with it.
-The log line holds the delivery ID and event type only, because the body can carry personal data.
-Use a separate key for each destination.
+A failed check throws `DeliveryError` with `code` in `missing-header`, `duplicate-header`, `invalid-content-type`, `invalid-id`, `invalid-timestamp`, `stale-delivery`, `invalid-key`, `unsupported-version`, `malformed-signature`, `signature-mismatch`, `id-mismatch`, `invalid-envelope`, `invalid-body`, or `body-too-large`.
+See [Receive signed deliveries](../delivery-signing/) for key generation, 300-second freshness rules, duplicate handling, and rotation, and [Bind webhook receivers](../../operate/breg-webhooks/#bind-each-destination) for BReg destination configuration.
 
-See [Bind webhook receivers](../../operate/breg-webhooks/#bind-each-destination) for the destination
-settings and [Receive signed deliveries](../delivery-signing/) for key rotation.
-
-{/* Evidence: crates/registry-platform-crypto/src/delivery_signature.rs DELIVERY_TOLERANCE;
-    docs/site/src/content/docs/operate/breg-webhooks.mdx hmacSha256KeyRef. */}
-
-{/* Evidence: clients/typescript/README.md;
-    clients/typescript/tests/deno/webhook.deno.test.ts; clients/typescript/webhook.ts verifyRequest;
-    docs/site/src/content/docs/operate/breg-webhooks.mdx hmacSha256KeyRef. */}
-
-## Regenerate and check
-
-Run these from the repository root.
-
-```sh test-skip="runs in a Registry Stack checkout"
-npm --prefix clients/typescript ci
-npm --prefix clients/typescript run generate
-npm --prefix clients/typescript run check:generated
-npm --prefix clients/typescript run check:types
-npm --prefix clients/typescript test
-npm --prefix clients/typescript run test:deno
-npm --prefix clients/typescript run build
-```
-
-- `generate` rewrites every committed client from the product OpenAPI documents under `products/`.
-- `check:generated` regenerates each client in memory and fails when a committed file differs.
-  A changed product contract therefore fails the check until you run `generate` and commit the result.
-- `check:types` type-checks the sources and the browser build.
-- `test` runs the Node tests, including the Standard Webhooks vectors.
-- `test:deno` runs the transport and delivery tests under Deno. It needs Deno installed.
-- `build` emits the browser ES modules and declarations to `dist/`.
-
-{/* Evidence: clients/typescript/package.json scripts; clients/typescript/generate-all.ts. */}
+{/* Evidence: clients/typescript/webhook.ts verifyDelivery, verifyRequest, DeliveryError, DeliveryOptions;
+    clients/typescript/tests/webhook.test.ts; clients/typescript/tests/deno/webhook.deno.test.ts;
+    crates/registry-platform-crypto/src/delivery_signature.rs DELIVERY_TOLERANCE. */}

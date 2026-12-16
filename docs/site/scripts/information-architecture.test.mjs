@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { test } from 'node:test';
+import { headingSlugs } from './check-draft-links.mjs';
 
 import { cliReferenceSidebar } from '../src/lib/cli-reference-sidebar.mjs';
 import { omittedCliBinaries, productRoutes } from '../src/lib/docset-products.mjs';
@@ -841,7 +842,7 @@ test('publishes one overview route for every section that has one', () => {
     ['Registry Messaging', "slug: 'start/messaging'"],
     ['Registry Coordinator', "slug: 'start/coordinator'"],
     ['Registry Document Store', "slug: 'start/documents'"],
-    ['Operations', "slug: 'operate/advanced'"],
+    ['Operations', "slug: 'operate'"],
     ['Reference', "slug: 'reference'"],
   ]) {
     const section = topLevelSection(sidebarSource, label);
@@ -920,15 +921,6 @@ test('opens Evidence and BReg with one decision and one exercise each', () => {
     assert.ok(start.includes('](../../' + exercise + '/)'));
     assert.ok(start.includes('](../../tutorials/' + followUp + '/)'));
     const first = readFileSync(resolve(siteRoot, 'src/content/docs/' + exercise + '.mdx'), 'utf8');
-    const component = label === 'Registry Evidence' ? 'evidence' : 'breg';
-    const install = first.split('## Install Registry Stack')[1].split('\n## ')[0];
-    assert.ok(install.includes('rstack install ' + component), 'keep existing components');
-    assertOrdered(install, [
-      'curl -fsSLO https://github.com/registrystack/registry-stack/releases/latest/download/rstack-install.sh &&',
-      'bash rstack-install.sh ' + component,
-      'rstack ' + component + ' --version',
-    ], component + ' install');
-    assert.ok(install.includes('/release/VERIFY.md'), 'offer independent verification');
     assert.match(first, /^next: false$/m, 'avoid sending readers to a competing sidebar destination');
   }
 });
@@ -947,25 +939,62 @@ test('avoids competing next steps in Evidence and BReg tutorials', () => {
   }
 });
 
-for (const [slug, product] of [['first-breg', 'breg'], ['first-evidence-assertion', 'evidence']]) {
-  test(`${slug} checks the version after either install path before starting`, () => {
+const devGuide = readFileSync(
+  resolve(siteRoot, 'src/content/docs/configure/run-a-project-with-rstack-dev.mdx'), 'utf8',
+);
+
+test('one product runs from an installed starter through the first read and stop', () => {
+  const first = devGuide.split('\n## ')[1];
+  const commands = [...first.matchAll(/^```sh[^\n]*\n([\s\S]*?)\n```$/gm)]
+    .map(([, body]) => body).join('\n');
+  const project = commands.match(/^rstack breg init (\S+)$/m)?.[1];
+  assert.ok(project);
+  assertOrdered(commands, [
+    'rstack breg init ' + project, 'cd ' + project, 'rstack dev check .',
+    'rstack dev start .', 'rstack breg list contacts --as editor', 'rstack dev stop',
+  ], 'local register');
+  assert.doesNotMatch(commands, /path\/to\/registry-stack|\b(?:awk|jq)\b/);
+  assert.match(first, /--clean/);
+});
+
+test('the shared installer guide authenticates assets and previews exact updates before activation', () => {
+  const managedSetup = devGuide.split('## Install or update rstack\n')[1]?.split('\n## ')[0];
+  assert.ok(managedSetup);
+  assertOrdered(managedSetup, [
+    '/release/VERIFY.md',
+    'SHA256SUMS',
+    '--asset-dir "$PWD" breg',
+    'rstack components list',
+    'rstack update --release <tag> --preview',
+    'rstack update --release <tag>`',
+    'rstack install breg',
+  ], 'managed installation');
+});
+
+for (const [slug, product] of [
+  ['first-breg', 'breg'],
+  ['first-evidence-assertion', 'evidence'],
+  ['first-casework', 'casework'],
+  ['first-messaging', 'messaging'],
+  ['publish-and-consume-discovery-index', 'discovery'],
+]) {
+  test(`${slug} offers verification before download and checks the installed component`, () => {
     const source = readFileSync(resolve(siteRoot, 'src/content/docs/tutorials/' + slug + '.mdx'), 'utf8');
     const [setup] = source.split(`rstack ${product} init`);
     assert.doesNotMatch(setup, /\]\(#start-/);
+    assert.match(setup, /0\.\d+ or later/);
+    if (['breg', 'evidence'].includes(product)) {
+      const before = setup.split('curl -fsSLO')[0];
+      assert.match(before, /0\.60 or later/);
+      assert.match(before, /\/releases\/latest\)/);
+      assert.match(before, /version (?:picker|selector)/i);
+    }
     assertOrdered(setup, [
-      'rstack components list',
-      '0.60',
-      '/crates/registry-rstack/README.md',
-      '`rstack update --release <tag> --preview`',
-      '`rstack update --release <tag>`',
-      `rstack install ${product}`,
-      `rstack ${product} --version`,
-    ], product + ' exact release update');
-    assertOrdered(setup, [
-      '/release/VERIFY.md',
-      `--asset-dir "$PWD" ${product}`,
-      'curl -fsSLO',
+      '/configure/run-a-project-with-rstack-dev/#install-or-update-rstack',
+      'curl -fsSLO https://github.com/registrystack/registry-stack/releases/latest/download/rstack-install.sh &&',
       `bash rstack-install.sh ${product}`,
+      `rstack install ${product}`,
+      'PATH',
       `rstack ${product} --version`,
     ], product + ' first install');
   });
@@ -1088,14 +1117,42 @@ test('keeps operating requirements in each product Deploy group, not in Start', 
   assert.equal(bregRewriteRedirects((path) => path)['/operate/breg-requirements/'], '/operate/breg/');
 });
 
-test('retired examples take web and Markdown readers to a live task in the selected docset', () => {
+test('links from client guides and product contracts reach their sections', () => {
+  for (const file of [
+    'crates/registry-stack-client-node/README.md',
+    'crates/registry-stack-client-py/README.md',
+    'products/evidence/reference/request-adapter/deployment-projects/CONFIG.md',
+    'crates/registry-scheduling/src/auth.rs',
+    'products/scheduling/contracts/security-invariant-matrix.yaml',
+  ]) {
+    const source = readFileSync(resolve(siteRoot, '../..', file), 'utf8');
+    for (const [, slug, id] of source.matchAll(/https:\/\/docs\.registrystack\.org\/([\w/-]+)\/#([\w-]+)/g)) {
+      const page = readFileSync(resolve(siteRoot, 'src/content/docs/' + slug + '.mdx'), 'utf8');
+      assert.ok(headingSlugs(page).has(id) || page.includes('id="' + id + '"'), file + ' links to ' + slug + '#' + id);
+    }
+  }
+});
+
+test('retired pages take web and Markdown readers to a live task in the selected docset', () => {
   const rules = configSource.match(/const foldedPageMoves = \[([\s\S]*?)\n\];/)?.[0];
   const helper = configSource.match(/export function foldedPageRedirects[\s\S]*?^}/m)?.[0];
   assert.ok(rules && helper);
   const redirects = new Function(rules + '\n' + helper.replace(/^export /, '') +
     '\nreturn foldedPageRedirects((path) => "/dev" + path);')();
   assert.ok(configSource.includes('...foldedPageRedirects(internalRedirect)'));
+  const consolidated = {
+    'operate/advanced': 'operate/',
+    'configure/casework-directory': 'operate/casework/#establish-directory-authority',
+    'reference/apis': 'reference/#product-apis',
+    'reference/itb-semic-evidence': 'reference/standards/#manifest-validation',
+    'configure/module-conventions': 'start/adopt/#run-your-own-service',
+    'explanation/where-authority-lives': 'security/#who-can-act',
+  };
+  for (const [slug, target] of Object.entries(consolidated)) {
+    assert.equal(redirects['/' + slug + '/'], '/dev/' + target, slug);
+  }
   for (const slug of [
+    ...Object.keys(consolidated),
     'tutorials/return-a-governed-value',
     'tutorials/assert-a-role-bound-relationship',
     'tutorials/request-evidence-as-sd-jwt-vc',
@@ -1267,7 +1324,6 @@ test('keeps the Casework journey in one product lane', () => {
     'start/casework',
     'tutorials/first-casework',
     'configure/casework',
-    'configure/casework-directory',
     'configure/casework-completion-receivers',
     'operate/casework',
     'operate/change-a-casework-package',
@@ -1370,9 +1426,9 @@ test('ends Reference with the glossary', () => {
   const start = section('Start');
   assert.deepEqual(start.items.map((item) => item.slug ?? item.link), ['/', 'start/adopt', 'start/concepts']);
   assert.equal(
-    reference.items.filter((item) => item.slug === 'configure/module-conventions').length,
+    reference.items.filter((item) => item.slug === 'reference/delivery-signing').length,
     1,
-    'module conventions belongs in Reference',
+    'service authors can find the delivery contract in Reference',
   );
 });
 

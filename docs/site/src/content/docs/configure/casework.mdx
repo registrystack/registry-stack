@@ -19,21 +19,20 @@ import ConfigurationFormatChecks from '../../../components/ConfigurationFormatCh
 import ConfigurationReference from '../../../components/ConfigurationReference.astro';
 import reference from '../../../data/generated/casework-configuration.json';
 
-If you are writing the policy a Registry Casework deployment will run, you edit a project
-directory and check it offline, with no database and no network. You continue in
-`tutorial-work/casework`, the project from
+Edit and check a Registry Casework project offline, with no database and no network. This guide
+continues in `tutorial-work/casework` from
 [Decide your first ReviewRequest](../../tutorials/first-casework/), with its `rstack dev` run
-still going.
+still running.
 
 ## Read the project files
 
-`casework.yaml` is the policy. The generated `dev.yaml` and `dev-journeys.yaml` describe the
-local run for `rstack dev`. `fixtures/` holds the cases `test` proves, and
-`runtime.example.yaml` is a starting runtime configuration for a deployment. `.casework/schemas/` holds the JSON Schemas your
-editor reads through each file's first-line comment. Check the project as it stands:
+`casework.yaml` declares the policy, `dev.yaml` and `dev-journeys.yaml` describe the local
+`rstack dev` run, `fixtures/` holds offline proof cases, `runtime.example.yaml` templates a
+deployment runtime file, and `.casework/schemas/` supplies editor JSON Schemas. Check the project
+and any `holiday-sets/` offline:
 
 ```sh test-cwd="tutorial-work/casework"
-caseworkctl check .
+rstack casework check .
 ```
 
 ```json test-excerpt
@@ -45,10 +44,8 @@ caseworkctl check .
 }
 ```
 
-Check reads the project's configuration files and any `holiday-sets/`, and prints one binding for each
-[ReviewPolicy](../../reference/glossary/#review-policy). When a file is wrong, it prints a refusal
-with a code such as `casework.review-policy.unknown-queue`, the file, line, and JSON pointer, and
-the next step to take.
+Invalid files fail with a problem code (such as `casework.review-policy.unknown-queue`), file,
+line, JSON pointer, and next step.
 
 {/* Evidence: crates/registry-caseworkctl/src/project.rs, init(), check(), check_holiday_sets();
     products/casework/examples/standalone-decision/casework.yaml;
@@ -56,13 +53,12 @@ the next step to take.
 
 ## Name the queue for its reviewers
 
-Each [access profile](../../reference/glossary/#access-profile) admits a token that carries its `requiredScopes`, takes the caller's identity
-from `principalClaim`, and gives the caller one `actsAs` value: `staff`, `supervisor`, `administrator`, or
-`requester`. You configure trusted issuers under `authentication.oidc.issuers.<id>`. Every profile
-a person uses must name the same `principalClaim` across the issuer set. Otherwise one person
-would appear as two principals and Casework refuses the project with `casework.access-profile.mixed-principal-claims`. Profiles a trusted producer uses are
-services and share one claim among themselves, which may differ from the people's. The project
-declares one of each:
+Each [access profile](../../reference/glossary/#access-profile) matches `requiredScopes`, reads
+identity from `principalClaim`, and assigns `actsAs` (`staff`, `supervisor`, `administrator`, or
+`requester`). Every human profile must share one `principalClaim` across all issuers under
+`authentication.oidc.issuers.<id>` (otherwise `check` refuses with
+`casework.access-profile.mixed-principal-claims`). Service producer profiles share their own
+claim.
 
 ```yaml title="casework.yaml" test-excerpt="casework.yaml"
 accessProfiles:
@@ -72,8 +68,8 @@ accessProfiles:
     actsAs: staff
 ```
 
-A [queue](../../reference/glossary/#queue) is where a stage's ReviewTasks wait. Its label is what
-reviewers see, so give it the name your team uses:
+Rename the [queue](../../reference/glossary/#queue) label reviewers see (labels are excluded from
+the policy digest):
 
 ```diff test-edit title="casework.yaml"
  queues:
@@ -81,8 +77,6 @@ reviewers see, so give it the name your team uses:
 -    label: Decisions awaiting review
 +    label: Licence decisions
 ```
-
-Labels are excluded from the policy digest, so `check` still prints the same binding.
 
 ## Read the review policy and its producer
 
@@ -100,47 +94,30 @@ reviewPolicies:
         requiredApprovals: 1
 ```
 
-A ReviewPolicy fixes the purpose, the stages in order, the profiles that decide each stage, the
-`displaySchema` reviewers see, and the outcomes a decision may record. Each outcome sets its
-`settlement`, whether a reason is required, and whether a public reason is `required`,
-`optional`, or `none`. A larger policy adds `routing` rules that send a task to another queue by its
-fields, and `teams` that state which profiles a queue's staff must hold.
+A [ReviewPolicy](../../reference/glossary/#review-policy) sets `purpose`, ordered `stages`,
+`displaySchema`, `outcomes` (`settlement`, private reason requirement, and `publicReason`:
+`required`, `optional`, or `none`), and optional `routing` and `teams`. For approval templates,
+run `rstack casework init --template` with `single-reviewer-approval`, `two-peer-approval`, or
+`technical-check-then-authorization`. All three exclude the initiator. The technical template sets
+`negativeDecisions: advise` on its first stage (instead of default immediate veto `settle`),
+requires a later settling stage, and excludes earlier reviewers from authorisation. Authorised
+reviewers read advisory reasons in history while the producer receives only the settling outcome
+and public reason.
 
-For an approval policy, you can start with `caseworkctl init --template
-single-reviewer-approval`, `two-peer-approval`, or
-`technical-check-then-authorization`. The two-peer pattern supplies two local people on one
-Staff profile. The technical pattern gives its first stage `negativeDecisions: advise`:
-each completed decision counts toward its threshold, including a rejection or request for
-changes, then a separate authoriser decides. The default, `settle`, retains the immediate
-negative veto. An advisory stage must have a later stage; `check` refuses an advisory final
-stage. `explain` reports the effective mode.
+`context: {mode: submitted}` reviews the producer's snapshot. `mode: current-source` reads live
+state through a [context provider](../../reference/glossary/#context-provider).
+`trustedProducers` binds each caller's profile, issuer, subject, namespaces, and allowed policies.
+When a policy excludes its initiator, the producer must set `trustedInitiatorIssuer` and
+`trustedInitiatorPrincipalClaim` matching every human profile's `principalClaim`.
 
-Earlier advisory reasons remain available to authorised reviewers in decision history.
-The producer receives only the settling outcome and its public reason. All three patterns
-exclude the initiator; the technical pattern also excludes earlier reviewers from authorisation.
+A policy's digest closes over all behaviour it depends on: stages, context, outcomes, access
+profiles, queues, teams, inbox, producers, clocks, and calendars. A producer naming only `id`
+binds to the active version and digest on acceptance. Pinning `version` and `digest` refuses
+submissions with `review.policy-mismatch` once the digest changes.
 
 {/* Evidence: crates/registry-caseworkctl/src/templates.rs, approval_project;
-    crates/registry-casework-core/src/review.rs, ReviewNegativeDecisionMode and record_review_decision;
-    crates/registry-caseworkctl/src/report.rs, ExplainStage. */}
-
-`context: {mode: submitted}` reviews the snapshot the producer sent. A policy whose reviewers
-must see the source's current record sets `mode: current-source` and names a
-[context provider](../../reference/glossary/#context-provider), as
-[Review a Proposal in Casework](../../tutorials/review-breg-changes-in-casework/) does.
-`trustedProducers` names each calling system: its access profile, issuer, subject, source
-namespaces, and the policies it may request. When one of those policies excludes its initiator,
-the producer also sets `trustedInitiatorIssuer` and `trustedInitiatorPrincipalClaim`. The latter
-must equal the `principalClaim` on every human Casework profile.
-Base Registry Engine (BReg) sends that claim name with the initiator's value.
-Casework refuses the request if either pin differs.
-
-The digest covers the policy's behaviour and everything it depends on: stages, context, outcomes,
-access profiles, queues, teams, producers, and the clocks and calendars it uses. A producer that
-names only the policy ID is bound to the active version and digest when Casework accepts its
-request. A producer that pins `version` and `digest` is refused with `review.policy-mismatch` once
-the active digest changes.
-
-{/* Evidence: crates/registry-casework-core/src/review.rs, digest_with();
+    crates/registry-casework-core/src/review.rs, ReviewNegativeDecisionMode, record_review_decision,
+    digest_with(); crates/registry-caseworkctl/src/report.rs, ExplainStage;
     crates/registry-casework-core/src/config.rs, policy_dependencies(), ReviewProducerPolicy;
     crates/registry-review-protocol/src/lib.rs, PolicySelection::matches, HumanIdentity;
     crates/registry-casework-core/src/http.rs, REVIEW_POLICY_MISMATCH_PROBLEM;
@@ -148,10 +125,10 @@ the active digest changes.
 
 ## Give the stage a deadline
 
-A [clock](../../reference/glossary/#clock) measures a deadline. A stage clock counts working
-days on a [calendar](../../reference/glossary/#calendar). A subject clock counts elapsed minutes,
-hours or days. Add a calendar and a five-day review
-deadline to the end of `casework.yaml`:
+A stage [clock](../../reference/glossary/#clock) counts working days on a
+[calendar](../../reference/glossary/#calendar), while a subject clock counts elapsed time. Add a
+calendar and five-day deadline to `casework.yaml` (clocks may also declare `steps` to reassign a
+due task, never to decide it):
 
 ```yaml title="casework.yaml" test-append
 calendars:
@@ -177,9 +154,7 @@ clocks:
           workingDays: 1
 ```
 
-The task is due at 17:00 Bangkok time on the fifth working day after it enters the stage, and is
-at risk one working day before. A clock may also carry `steps` that move a due task to another
-queue; it never decides an outcome. Attach the clock to the policy:
+Attach the clock to the policy:
 
 ```diff test-edit title="casework.yaml"
          requiredApprovals: 1
@@ -187,8 +162,7 @@ queue; it never decides an outcome. Attach the clock to the policy:
      retention:
 ```
 
-The calendar's working days exclude the dates of its holiday set. Write one revision of it, so
-`check` validates it with the project:
+Add a holiday set revision so `check` validates it with the project:
 
 ```sh
 mkdir -p holiday-sets
@@ -202,12 +176,12 @@ revision: 7
 dates: [2026-09-07]
 ```
 
-Check the project and prove its fixture again. The clock changed the policy's behaviour, so its
-digest changes:
+Check and test the project again (the clock changes the policy digest, `offline-synthetic` means
+no PostgreSQL or live runtime ran):
 
 ```sh
-caseworkctl check .
-caseworkctl test .
+rstack casework check .
+rstack casework test .
 ```
 
 ```json test-excerpt
@@ -223,21 +197,18 @@ caseworkctl test .
 {"proofBoundary": "offline-synthetic", "productionClosure": false}
 ```
 
-`offline-synthetic` means no PostgreSQL and no runtime decision took part.
-
 {/* Evidence: products/casework/examples/multi-stage-routing-clocks/casework.yaml and
     holiday-sets/office-holidays-7.yaml; crates/registry-casework-core/src/policy.rs, ClockPolicy,
-    CalendarPolicy, HolidaySetDocument; crates/registry-caseworkctl/src/project.rs, check_holiday_sets(),
-    test(). */}
+    CalendarPolicy, HolidaySetDocument; crates/registry-caseworkctl/src/project.rs,
+    check_holiday_sets(), test(). */}
 
 ## Generate types and plan the package
 
-A producer's client code is written against typed bindings: the policy bindings and the
-TypeScript and Python types for its requests, tasks, and results. Generate them outside the
-project and hand them to the producer's developers:
+Generate typed producer bindings (`casework.ts`, `casework.py`, `contexts.schema.json`) outside
+the project and dry-run the [policy package](../../reference/glossary/#policy-package):
 
 ```sh
-caseworkctl types . --output ../casework-types
+rstack casework types . --output ../casework-types
 ```
 
 ```json test-excerpt
@@ -247,10 +218,8 @@ caseworkctl types . --output ../casework-types
 }
 ```
 
-Then plan the [policy package](../../reference/glossary/#policy-package) without writing it:
-
 ```sh
-caseworkctl package . --dry-run
+rstack casework package . --dry-run
 ```
 
 ```json test-excerpt
@@ -261,9 +230,8 @@ caseworkctl package . --dry-run
 }
 ```
 
-The [package digest](../../reference/glossary/#package-digest) covers the bytes of every packaged
-file, so any edit changes it. The holiday set is not packaged: an administrator publishes its
-revisions to the running service, and until one is published the stage clock cannot compute a due
+Holiday sets are excluded from the package: an administrator publishes revisions to the running
+service, and until one is published a stage clock stays in `source-facts-missing` without a due
 time. [Deploy Registry Casework](../../operate/casework/) activates the package.
 
 {/* Evidence: crates/registry-caseworkctl/src/project_types.rs, generate();
@@ -273,52 +241,63 @@ time. [Deploy Registry Casework](../../operate/casework/) activates the package.
 
 ## Restart the run on the edited project
 
-A run serves the package it built when it started, so stop it and start a fresh one on the edited
-files. This deletes the ReviewRequest you decided earlier and the run's credentials. The journey
-seats the staff team again. Find the run first. The start report you saved in `run.json` names it:
+Restart Casework to load the edited policy. In `tutorial-work/casework`, stop the previous run if
+it is still running. Docker keeps the managed database, including the team you added. If you
+provided your own PostgreSQL server, stopping drops the run's databases and roles.
 
 ```sh
 run_id="$(jq -r .run_id run.json)"
-casework_url="$(jq -r .products.casework run.json)"
-headers_for() {
-  rstack dev token "$run_id" --as "$1" | awk '$1 == "casework" && $2 == "headers" {sub(/^[[:blank:]]*[^[:blank:]]+ headers /, ""); print}'
-}
+rstack dev stop "$run_id"
 ```
 
+Start the project again and save the new address. The starter journey reads the policy. It does
+not create teams.
+
 ```sh
-rstack dev stop "$run_id"
 rstack --format json dev start . --ttl 2h > run.json
 run_id="$(jq -r .run_id run.json)"
 casework_url="$(jq -r .products.casework run.json)"
 ```
 
-The new run has a new ID, a new port and new tokens, so ask for tokens again with `headers_for`
-before your next call. Leave it running.
+Request a fresh administrator header file. Pass its path to curl so the token stays out of shell
+history.
 
-{/* Evidence: crates/registry-rstack-dev/src/lib.rs; crates/registry-rstack/tests/dev_run.rs, casework_alone_runs_end_to_end. */}
+```sh
+headers="$(rstack --format json dev token "$run_id" --as administrator |
+  jq -er '.credentials[] | select(.product == "casework") | .header_file')"
+curl -sS --fail-with-body --header @"$headers" "$casework_url/v1/directory" | jq .
+```
+
+The team still serves the same queue even though its label changed.
+
+```json test-excerpt
+{"revision": 1}
+```
+
+```json test-excerpt
+{"id": "decisions-team", "servedQueues": ["decisions"]}
+```
+
+If the directory is empty, [staff the queue](../../tutorials/first-casework/#staff-the-review-queue)
+with the administrator for this run. Leave Casework running to
+[try a package change](../../operate/change-a-casework-package/). Otherwise, stop it with
+`rstack dev stop "$run_id"`.
+
+{/* Evidence: crates/registry-rstack-dev/src/lib.rs, header_file and retention;
+    crates/registry-caseworkctl/src/project.rs, development_plan;
+    crates/registry-casework/src/http.rs, directory(). */}
 
 ## Enable a delegated staff reader
 
-A separately operated assistant can list its represented staff member's assigned
-ReviewTasks and read context through the default-off delegated-reader routes.
-Enable a named `authentication.oidc.delegatedStaffReaders` policy in the Casework
-runtime, admitting the exact gateway, represented Staff profile, read scope,
-assertion issuer and short token lifetime. The source-built `registry-mcp`
-service selects that policy through `readerPolicy`.
-
-Casework checks the current holder and assignment before release. These
-credentials do not admit ordinary producer, decision or administration routes.
-Submitted context uses the retained task material. Current-source context also
-needs an admitted source profile and `delegatedDisplayExchange` on its provider;
-Casework exchanges to the source resource rather than forwarding its own bearer.
-The institution must approve the source agent profile's disclosure ceiling.
-That service profile does not automatically inherit the staff member's human
-BReg permissions.
-
-Follow [the staff configuration example](https://github.com/registrystack/registry-stack/blob/main/products/platform/examples/mcp-runtime/README.md)
-for settings that must match and issuer requirements. `registry-mcp` is currently
-source-build-only. Its native drill uses a synthetic issuer, so check your IdP's
-exchange support before enabling the policy.
+An assistant gateway (`registry-mcp`, currently source-build-only) can read a represented staff
+member's assigned tasks and context through default-off routes when you configure a named
+`authentication.oidc.delegatedStaffReaders` policy in Casework runtime config admitting the
+gateway, represented staff profile, read scope, assertion issuer, and short token lifetime.
+Casework verifies the current holder and assignment before release and refuses producer, decision,
+and admin routes on these tokens. Current-source context also requires an admitted source profile
+and `delegatedDisplayExchange` on the provider (Casework exchanges tokens rather than forwarding
+its bearer, and the institution must approve the source agent profile's disclosure ceiling). See
+[the staff configuration example](https://github.com/registrystack/registry-stack/blob/main/products/platform/examples/mcp-runtime/README.md).
 
 {/* Evidence: crates/registry-casework/src/auth/delegated.rs, authenticate_staff_read;
     crates/registry-casework/src/config.rs, DelegatedStaffReaderConfig;
@@ -327,276 +306,87 @@ exchange support before enabling the policy.
 
 ## Pin a policy and submit a request
 
-Policy, stage, routing-rule, queue, team and outcome labels are presentation text for people.
-They are single-line values: tabs, line feeds, carriage returns and other control characters are refused.
-Stable references use ids, and labels do not change a policy's behavioural binding digest.
+Labels are single-line presentation text (control characters are refused) and do not affect policy
+digests. Because each policy binding closes over every access profile, queue, team, and inbox in
+the project, adding even an unused queue or team changes every policy digest (`explain` separates
+full `dependencies` from per-policy usage).
 
-A policy binding closes over every access profile, queue, team and the project inbox, even when one policy does not currently name them.
-It also closes over that policy's referenced clocks and calendars, context provider, task templates and trusted producers.
-This whole-project staffing closure means adding an otherwise unused queue or team changes every policy binding.
-`explain` keeps that closure in `dependencies` and reports narrower usage separately.
-It also lists all project clocks, calendars and trusted producers at project level.
-It reports the queues a policy uses, including clock reassignment queues, the union of its deciding profiles, and every Staff or Supervisor profile eligible to be selected.
-
-Each protected API call authenticates with `Authorization: Bearer ...`.
-Omit `accessProfile` to let Casework choose the sole admitting profile for the route (or the `default: true` profile), or pass the `accessProfile` query parameter when several profiles admit the token.
-The producer's Requester profile is separate from the human Staff or Supervisor profile.
-Bootstrap a team serving the policy's queue through the authenticated Directory API before you expect reviewers to see work.
-
-{/* Evidence: crates/registry-casework-core/src/review.rs digest_with;
-    crates/registry-caseworkctl/src/report.rs ExplainStage;
-    crates/registry-casework-core/src/http.rs REVIEW_POLICY_MISMATCH_PROBLEM */}
-
-### Select the policy
-
-The producer normally submits `policy: {"id":"decision"}`.
-Casework selects and freezes its current compiled policy at first acceptance.
-This delegates policy-version governance to the trusted Casework administrator.
-A producer that must approve every policy change instead submits the exact `{id, version, digest}` binding; both pin fields are required together.
-
-For strict mode, read `policyBindings[]` from the checked project's flat report:
+Authenticated calls carry `Authorization: Bearer ...` and optional `accessProfile` query selection
+when multiple profiles admit the token. For strict policy pinning, read `policyBindings[]` from
+`rstack --format json casework check .` or `identity` from `GET /v1/review-policies/{id}` (send
+both `version` and `digest` together, or omit both to delegate version selection to Casework).
 
 ```sh
-caseworkctl --format json check .
+rstack --format json casework check .
 ```
 
-For a deployed service, the authenticated `GET /v1/review-policies/decision` returns a policy closure whose `identity` is the exact binding for strict mode.
-Use that identity, or the generated typed client, rather than inventing a digest.
+Submit work to `POST /v1/review-requests` with `Idempotency-Key`, `policy`, immutable `subject`
+(`source`, `type`, `id`, `version`, real content `digest`), opaque `requesterReference`,
+`context` (`{"mode":"submitted","snapshot":{...}}` or current-source binding), and optional
+qualified `initiator`. Retries with the same key and body recover the accepted request even after
+policy updates. Responses carry `Registry-Review-Producer` to expose producer-ID mismatches.
 
-{/* Evidence: crates/registry-review-protocol/src/lib.rs PolicySelection;
-    crates/registry-casework-core/src/http.rs REVIEW_POLICY_MISMATCH_PROBLEM */}
+- Progress: declare `publicProgressCode` on a stage (part of the digest) and read it via
+  `GET /v1/review-requests/{requestId}?include=progress`. Upgrade clients decoding full policy or
+  context closures before activating `publicProgressCode`.
+- Cancellation: the admitted producer can cancel an open review even when the source conceals the
+  subject, settling tasks and clocks without reading source content.
+- Results: read `GET /v1/review-requests/{requestId}/result` or the resumable result feed. Terminal
+  statuses (`approved`, `rejected`, `answered`, `cancelled`, `superseded`) repeat the subject,
+  policy, and submission digest (only decided results carry `outcome` and optional `publicReason`).
+  Completion destinations receive at-least-once Standard Webhooks wakes with IDs only (never
+  decisions). See [Receive Casework completion wakes](../casework-completion-receivers/).
 
-### Submit the request
-
-A request to `POST /v1/review-requests` carries:
-
-- `policy`.
-- An immutable `subject` with `source`, `type`, `id`, `version` and a real content `digest`.
-- An opaque `requesterReference`.
-- `context: {"mode":"submitted","snapshot":{...}}` that validates against the pinned display schema.
-- An optional qualified `initiator`, which supports reviewer exclusion.
-
-Send `Idempotency-Key`.
-A retry with the same key and original body recovers the accepted request before consulting current policy, even after policy updates.
-Acceptance, polling and results retain the concrete accepted policy; never fill that binding into the original selector or change its submission digest.
-New review work requires a new submission.
-
-Current producer authority and context compatibility remain required.
-The admitted producer identity, namespace, policy, subject binding and submission digest govern later cancellation and result access.
-Creation and recovery responses include `Registry-Review-Producer`, naming the admitted producer explicitly, so a source can diagnose a producer-ID configuration mismatch without guessing from a digest.
-
-{/* Evidence: crates/registry-casework/tests/review_http.rs;
-    crates/registry-review-client/tests/http_boundary.rs registry-review-producer */}
-
-### Show applicant progress
-
-A stage can declare `publicProgressCode`, a lowercase local identifier such as `identity-check`.
-The code is part of the frozen policy digest.
-The admitted producer can request the current mapped code with `GET /v1/review-requests/{requestId}?include=progress`.
-Casework includes `progressCode` only when a reviewing request's active stage declares one.
-Producers map the code to applicant-facing language and verify the exact accepted request, subject, policy and submission digest before displaying it.
-
-Upgrade clients that decode full policy or task-context closures before you activate a policy that sets progress codes.
-Older Casework clients can reject the added stage field.
-Policies that omit the field keep the earlier closure shape and digest.
-
-{/* Evidence: crates/registry-casework-core/src/review.rs public_progress_code;
-    crates/registry-casework/tests/review_http.rs include=progress */}
-
-### Cancel a request
-
-The same admitted producer can cancel an open Review even when its current source conceals the item.
-Cancellation uses the retained exact subject binding, settles its tasks and clocks, and retains the terminal evidence without reading source content.
-This does not expand reviewer or supervisor visibility or cancellation authority.
-A source package activation can use this operation to close a round that requires Rebase and fresh Review.
-
-{/* Evidence: crates/registry-casework/tests/breg_review_journey.rs */}
-{/* TODO[evidence]: name the test that cancels a review whose source conceals the item */}
-
-### Read the result
-
-The same producer reads `GET /v1/review-requests/{requestId}/result` or its resumable result feed.
-A `ReviewResult` repeats the subject, policy and submission digest, and carries a terminal status such as `approved`, `rejected`, `answered`, `cancelled` or `superseded`.
-A decided result names its `outcome` and any `publicReason`; a cancelled or superseded one carries neither.
-
-A completion destination, when configured, receives a Standard Webhooks-signed wake with event, request and result identifiers.
-Delivery is at-least-once.
-A wake carries no decision payload; the producer fetches the result and authorises any later mutation independently.
-[Receive Casework completion wakes](../casework-completion-receivers/) defines the wake.
+{/* Evidence: crates/registry-casework-core/src/review.rs, digest_with, public_progress_code;
+    crates/registry-caseworkctl/src/report.rs, ExplainStage;
+    crates/registry-review-protocol/src/lib.rs, PolicySelection;
+    crates/registry-casework-core/src/http.rs, REVIEW_POLICY_MISMATCH_PROBLEM;
+    crates/registry-casework/tests/review_http.rs;
+    crates/registry-review-client/tests/http_boundary.rs, registry-review-producer;
+    crates/registry-casework/tests/breg_review_journey.rs. */}
 
 ## Record decisions
 
-Human reviewers read `GET /v1/review-tasks`, then claim, assign, delegate, release, draft privately, or decide a task under its current revision.
-Send `If-Match` and `Idempotency-Key` on the documented mutations.
-Decisions and task holdings are revision-fenced; an old response cannot authorise a later state.
+Reviewers claim, assign, delegate, release, draft privately, or decide tasks under `If-Match` and
+`Idempotency-Key` revision fencing. Every decision names a declared outcome (`approve`, `reject`,
+`changes-requested`, or `answer`). Missing or mismatched approval outcomes fail at `$.outcome`
+with `Registry-Casework-Validation-Allowed`.
 
-The decision vocabulary belongs to the policy: `approve`, `reject`, `changes-requested` or `answer`, each naming one of the policy's declared outcomes.
-A reason or structured result is required when the selected outcome requires one.
-An approval names an outcome too; one without it is refused at `$.outcome`, and the `Registry-Casework-Validation-Allowed` header lists the current stage's approval outcomes.
+- Public and private reasons: `publicReason` (max 2000 UTF-8 bytes) reaches the producer on
+  `ReviewResult`, while private `reason` stays in accountability. Approvals accept no private
+  `reason` (sending one returns `422 request.unprocessable` with
+  `Registry-Casework-Validation-Path: $.decision.reason`, without echoing the value).
+- Thresholds and distinct approvers: every approval in a stage must come from a distinct eligible
+  person (repeat claims return `403 review.distinct-approver-required`) and choose the same outcome
+  (conflicts return `approval-outcome-differs`). The final stage settles the request with the
+  threshold-meeting approval's public reason. `insufficient-distinct-approvers` and
+  `caseworkctl doctor` warn when live Directory membership cannot fill a stage.
+- Stage outcomes and resubmission: set `outcomes` on a stage to offer a subset of policy outcomes
+  (every stage must offer an advancing/settling approval or answer outcome). Setting
+  `resubmission: resume-at-returning-stage` resumes a producer's new request at the stage that
+  returned `changes-requested` when the subject (`source`, `type`, `id`), policy ID, and stage IDs
+  through the returning stage all match, within result retention, and no later request for that
+  producer and policy was erased. Earlier approvals do not carry over, earlier stages do not see
+  changed resubmitted inputs (so use the default first-stage start whenever two-person control
+  requires every stage to review final content), the subject clock starts fresh, and
+  `excludePreviousStageReviewers` still excludes reviewers from earlier rounds up to the returning
+  stage even after erasure (tested via HTTP 403 `operation.not-authorized` on claim).
 
-{/* Evidence: crates/registry-casework/src/http.rs approval-outcome-differs;
-    crates/registry-casework-core/src/http.rs registry-casework-validation-allowed */}
-
-### Public and private reasons
-
-Each outcome declares `publicReason: required`, `optional` or `none`.
-A public reason of at most 2000 UTF-8 bytes reaches the producer on the ReviewResult.
-The private `reason` stays in the accountability record, and the audit journal records only that a public reason was given.
-
-An approval carries no private `reason`: only `outcome` and `publicReason`.
-A member the request type does not declare, such as `reason` on an approval, is refused with 422 `request.unprocessable`.
-The `Registry-Casework-Validation-Path` header names it (`$.decision.reason`) with reason `schema-mismatch`; the submitted value is never echoed.
-
-{/* Evidence: crates/registry-casework-core/src/review.rs PUBLIC_REASON_PATH;
-    crates/registry-casework-core/src/http.rs registry-casework-validation-path */}
-
-### Thresholds and settlement
-
-Stage thresholds count independent eligible reviewers.
-Every approval in one stage names the same outcome.
-One naming another outcome than the stage already chose is refused at `$.outcome` with `approval-outcome-differs`, and the `Registry-Casework-Validation-Allowed` header names the chosen outcome.
-
-The final stage settles the request with that outcome and the public reason of the approval that meets its threshold.
-Earlier stages' outcomes and reasons, and other approvers' public reasons, are kept for accountability and not released.
-
-{/* Evidence: crates/registry-casework/src/http.rs approval-outcome-differs */}
-
-### Offer different outcomes per stage
-
-Each stage can set `outcomes` to the non-empty subset of policy outcome ids it offers.
-Omitting the field offers every policy outcome.
-`caseworkctl check` refuses an unknown outcome id and a stage with no available path to advance or settle the review: every stage must offer an outcome whose settlement is `approved` (`answered` for an answer policy).
-`caseworkctl explain` always reports the effective outcomes for each stage, including the all-policy default.
-
-A `changes-requested` result ends that review version.
-A resubmission creates a new request and starts at the first stage by default.
-Set `resubmission: resume-at-returning-stage` on the review policy to start at the stage that requested changes.
-Casework finds the same producer's latest earlier request, and resumes only if that request settled as `changes-requested`.
-If the latest round was approved, rejected, cancelled, or is still open, the new request starts at the first stage.
-The subject source, type, and ID must match.
-Casework also requires the same policy ID.
-Casework reads the stage of the decision that settled the earlier request.
-Casework resumes only when the new policy revision has the same stage IDs, in the same order, as the earlier round for every stage up to and including the returning stage.
-Otherwise, for example when a stage was removed or reordered at or below the returning stage, Casework starts at the first stage.
-A revision that only adds or reorders stages above the returning stage still resumes.
-Casework resumes within the earlier request's result retention, and starts a resubmission at the first stage after that.
-Once any later request of the same producer and policy ID has been erased, Casework also starts at the first stage, because erasure removes the subject that would show whether that request was a later round. A later request whose records are already deleted cannot be detected.
-The `review-resumed-at-stage` history detail carries only `stageId`, without linking to the earlier request.
-Earlier approvals are not carried over.
-The earlier stages do not see content that the resubmission changed: the producer may change any input on resubmission, and only the stages from the returning stage on review it.
-A two-person control that needs every stage to see the final content must use the default, which starts at the first stage.
-Use `resume-at-returning-stage` only where the earlier stages do not depend on what the applicant can change.
-The staff who decided a stage of an earlier round, up to and including the returning stage, count as reviewers of that stage, so a later stage with `excludePreviousStageReviewers` keeps them out, as within one request, even after the earlier request is erased.
-A reviewer of the returning stage may review that stage again.
-The subject clock starts with a fresh budget.
-Omitting `resubmission` preserves the policy digest.
-
-{/* Evidence: crates/registry-casework-core/src/review.rs ReviewNegativeDecisionMode;
-    products/casework/examples/stage-outcomes/casework.yaml outcomes */}
-
-### Distinct approvals
-
-Each approval in a stage must come from a different eligible person.
-A development clients file can bind several clients to the same access profile.
-Each client has its own identity and token, and two clients on a team's staff list that resolve to the same principal are refused.
-Use two clients on one Staff profile to exercise `requiredApprovals: 2` locally; separate profile names are not a substitute for independent people.
-
-A repeat claim after that person's decision returns `403 review.distinct-approver-required`.
-The bounded `insufficient-distinct-approvers` task notice identifies a staffing shortfall without listing team members.
-`caseworkctl doctor` warns when current serving-team membership cannot staff a configured stage; offline `check` cannot inspect live Directory membership.
-
-{/* Evidence: crates/registry-casework/src/problem.rs distinct-approver-required;
-    crates/registry-casework/tests/support/distinct_approvers.rs;
-    crates/registry-casework/src/review.rs insufficient-distinct-approvers */}
-
-### Check who can claim a later stage
-
-The inbox shows tasks under the caller's queue and disclosure rules.
-Claim, assignment and decision also check eligibility for the stage.
-To exercise `excludePreviousStageReviewers`, staff two distinct reviewers on the same profile and queue, and set it to `true` on the second stage.
-
-1. Have the first reviewer approve the first stage. Both reviewers can see the open second-stage task if the queue and disclosure rules admit them.
-2. Claim that task as the first reviewer. Casework returns HTTP 403 with `operation.not-authorized`.
-3. Claim the same task as the second reviewer. The claim succeeds when that reviewer meets the other stage rules.
-
-Use the two claim responses to check distinct-person eligibility. Queue or disclosure rules can also produce an empty inbox.
-When a review resumes at a returning stage, the exclusion also applies to the relevant earlier-round decisions.
-
-{/* Evidence: crates/registry-casework/src/review.rs claim_review_task, assign_review_task;
-    crates/registry-casework/src/http.rs claim_review_task;
-    crates/registry-casework/tests/review_postgres.rs c2_sod2_returning_stage_reviewers_stay_out_of_later_stages_across_rounds;
-    products/casework/contracts/security-invariant-matrix.yaml CASEWORK-SEC-44. */}
-
-### Matching versions
-
-Deploy the BReg context provider and BReg at exactly the same Registry Stack version.
-The provider checks `Registry-Engine-Version` before reading subjects, including when incompatible metadata cannot decode.
-`source.version-mismatch` names an incompatible peer; `source.version-unavailable` means the peer did not supply a usable version.
-Neither refusal echoes the peer's header or source data.
-
-{/* Evidence: crates/registry-casework-breg/tests/support/peer_version.rs;
-    crates/registry-casework/src/problem.rs source.version-mismatch */}
+{/* Evidence: crates/registry-casework/src/http.rs, approval-outcome-differs, claim_review_task;
+    crates/registry-casework-core/src/http.rs, registry-casework-validation-allowed,
+    registry-casework-validation-path; crates/registry-casework-core/src/review.rs,
+    PUBLIC_REASON_PATH, ReviewNegativeDecisionMode;
+    products/casework/examples/stage-outcomes/casework.yaml;
+    crates/registry-casework/src/problem.rs, distinct-approver-required;
+    crates/registry-casework/src/review.rs, insufficient-distinct-approvers, claim_review_task,
+    assign_review_task; crates/registry-casework/tests/review_postgres.rs,
+    c2_sod2_returning_stage_reviewers_stay_out_of_later_stages_across_rounds;
+    products/casework/contracts/security-invariant-matrix.yaml, CASEWORK-SEC-44. */}
 
 ### Ask the applicant
 
-A reviewer who holds a task can ask the applicant for more before deciding.
-Casework keeps the ask, and the producer shows it to the applicant and reports the answer.
-
-A stage opts in with `asks: {}`.
-Only an approval policy can declare it, and a stage without `asks` behaves as before, with the same policy bytes and digest.
-The producer must say it reads asks, with `readsAsks: true` on its `trustedProducers` entry.
-`caseworkctl check` reports a policy with `asks` that a listed producer does not read.
-
-```yaml title="products/casework/examples/applicant-asks/casework.yaml"
-trustedProducers:
-  licensing-registry:
-    profile: requester
-    issuer: https://identity.example.test
-    subject: licensing-registry
-    sourceNamespaces: [licence-register]
-    reviewPolicies: [licence-renewal]
-    retention:
-      receiptRetentionDays: 30
-    readsAsks: true
-reviewPolicies:
-  licence-renewal:
-    version: "1"
-    purpose: approval
-    context:
-      mode: submitted
-    stages:
-      - id: review
-        queue: licensing
-        decidingProfiles: [licensing-officer]
-        requiredApprovals: 1
-        asks: {}
-```
-
-The holder sends `POST /v1/review-tasks/{taskId}/asks` with `If-Match`, `Idempotency-Key` and a body of `text` and `wants`.
-The text is plain, bounded like a public reason, and has no control characters.
-`wants` lists what the applicant should give, from `answer`, `document` and `form`. A `form` want names a form the source declares, as `{"kind":"form","form":"<formId>"}`; Casework checks it through your own source authorization before it stores the ask and refuses an undeclared form with `422 review.ask-form-unknown`.
-Casework refuses the ask when the caller does not hold the task, the request is no longer under review, the task is not at the active stage, the stage declares no `asks`, the producer does not read asks, or the request already has an open ask.
-Each refusal has its own problem code: `review.ask-task-inactive`, `review.ask-not-offered`, `review.ask-producer-unsupported` and `review.ask-already-open`, besides `review.task-not-held` and the usual precondition failure.
-Each review request allows at most 50 asks across all tasks and stages, including answered, expired and closed asks, and further attempts return `409 review.ask-limit-reached` without changing the request, task or clocks.
-The task stays claimed by the same holder.
-
-The producer reads the ask on `GET /v1/review-asks`, a resumable feed of announcements, and then on `GET /v1/review-requests/{requestId}/asks/{askId}`.
-It reports the answer with `POST /v1/review-requests/{requestId}/asks/{askId}/answer`, which carries the subject binding and the time the answer was committed.
-It carries no text.
-Only the producer that created the request can answer.
-Casework returns an empty `404` for an unknown or foreign ask.
-Casework returns `409 review.ask-not-open` for answered or closed asks and for answers given after `dueAt`.
-The answer time must not precede the ask or lie more than five minutes ahead of Casework's clock, or Casework answers `review.ask-answer-time-invalid`.
-
-A task with an open ask carries the marker `waiting`, and the marker becomes `answered` when the producer reports the answer.
-The marker stays with the task if the holder releases it or a supervisor reassigns it, so the next holder sees it.
-`GET /v1/review-tasks` and the holdings list accept `marker=waiting`, `marker=answered`, or `marker=expired`.
-The task context lists the request's asks with their text, wants, times, state and the task that asked.
-
-An ask closes when the task that holds it is decided, and every open ask closes when the request settles or is cancelled.
-Asks and their feed announcements are erased with the request's history.
-
-Set `answerWithin`, `pauseClocks`, and `requireAnswerBeforeApproval` under `asks` to give the applicant an elapsed-time budget, pause clocks while waiting, and guard approval:
+On an approval policy, a stage opts in with `asks: {}` (and its `trustedProducers` entry sets
+`readsAsks: true`). Optional ask controls:
 
 ```yaml title="products/casework/examples/applicant-asks/casework.yaml"
         asks:
@@ -607,122 +397,54 @@ Set `answerWithin`, `pauseClocks`, and `requireAnswerBeforeApproval` under `asks
           requireAnswerBeforeApproval: true
 ```
 
-`answerWithin` accepts one unit: `minutes`, `hours`, or `days`, as elapsed clocks do.
-Casework calculates the absolute `dueAt` from its own `askedAt` time.
-Without `answerWithin`, the ask has no due date.
-`onDue` defaults to `return-to-reviewer`, its only supported value.
-After `dueAt`, clock maintenance expires an open ask and records `closedAt`.
-Casework sets the task marker to `expired` and leaves the task with its holder.
-Casework writes an `ask-expired` history row, an audit record, and a producer feed announcement.
+The task holder posts `text` and `wants` (`answer`, `document`, or `{"kind":"form","form":"<formId>"}`,
+verified against the source's declared forms, unknown forms fail with `422 review.ask-form-unknown`)
+to `POST /v1/review-tasks/{taskId}/asks` with `If-Match` and `Idempotency-Key`. Each request allows
+at most 50 asks total (`409 review.ask-limit-reached`) and one open ask at a time
+(`review.ask-already-open`, `review.ask-task-inactive`, `review.ask-not-offered`,
+`review.ask-producer-unsupported`, `review.task-not-held`). The producer polls `GET /v1/review-asks`
+and reports answers via `POST /v1/review-requests/{requestId}/asks/{askId}/answer` with the subject
+binding and `answeredAt` (no text, timestamps before `askedAt` or >5 minutes ahead return
+`review.ask-answer-time-invalid`, foreign/unknown asks return `404`).
 
-The producer learns of asks by polling, so delivery can lag.
-Casework judges timeliness by `answeredAt`, the time the applicant answered, rather than when the report arrives.
-Casework accepts an answer at or before `dueAt` even after maintenance marks the ask expired.
-Delivery lag therefore never makes an on-time answer late.
-The ask becomes `answered`.
-The task marker follows its newest ask: `waiting` while open, `expired` after expiry, or `answered` after its answer.
-Closing a task or request preserves an already expired ask's state and expiry time.
-An expired ask can receive an on-time answer only while its request is still under review.
-The `ask-answered` history detail records `arrivedAfterDue` when the report arrives after the deadline.
-An answer after `dueAt` receives `409 review.ask-not-open` and changes nothing.
+Task markers track the newest ask (`waiting`, `answered`, `expired`, filterable on task lists) and
+survive release or reassignment. When `answerWithin` expires, maintenance sets `expired` (keeping
+the task with its holder), while on-time answers judged by `answeredAt <= dueAt` are still accepted
+while the request remains open (`409 review.ask-not-open` after `dueAt`). `pauseClocks: true`
+(requires `answerWithin`) pauses subject and active stage clocks by elapsed wall-clock duration,
+including weekends and holidays. `requireAnswerBeforeApproval: true` blocks `approve` with
+`409 review.ask-answer-required` while the latest ask is `waiting` or `expired`, while still
+allowing `reject` and `changes-requested`. Open asks close when the task is decided or the request
+settles or cancels, and erase with request history.
 
-`pauseClocks` defaults to `false`.
-When `true`, Casework pauses the subject clock and current stage activity clocks while the ask is open.
-Setting `pauseClocks: true` requires `answerWithin` on the same stage's asks.
-Otherwise validation reports `casework.review-policy.ask-pause-requires-answer-within`.
-Paused clocks produce no reminders, steps, or task deadlines.
-`GET /v1/review-requests/{requestId}/clocks` shows their state as `paused`.
-An answer, expiry, or close resumes those clocks.
-Casework moves pending instants later by the elapsed wall-clock pause duration for both elapsed-time and working-day clocks.
-Casework uses wall time for working-day clocks too, including weekends and holidays.
-Clock recomputation retains the accumulated pause duration.
-Reviewers see each ask's absolute `dueAt` in the task context.
-The `clock-paused` and `clock-resumed` history rows identify each clock.
-The resume row records `pausedSeconds`.
-Casework audits both transitions.
-
-`requireAnswerBeforeApproval` defaults to `false`.
-When `true`, Casework refuses an `approve` decision on a task with `409 review.ask-answer-required` while its latest ask is `waiting` or `expired`, without writing the decision.
-Answering the ask changes the task marker to `answered` and allows a revision-fenced approval.
-A newer ask supersedes an older expired ask, so an expired ask blocks approval only while it is the latest.
-Rejection and `changes-requested` decisions remain available so a reviewer can end or return work when the applicant cannot supply the reply.
-Omitting `requireAnswerBeforeApproval`, or setting it to `false`, keeps the earlier approval behaviour and policy bytes.
-
-{/* Evidence: products/casework/examples/applicant-asks/casework.yaml,
-    requireAnswerBeforeApproval;
-    crates/registry-casework-core/src/review.rs,
-    require_answer_before_approval;
-    crates/registry-casework/src/problem.rs,
-    ReviewAskAnswerRequired;
-    crates/registry-casework/tests/review_postgres.rs,
-    an_answer_required_stage_refuses_approval_until_the_ask_is_answered,
-    an_answer_required_stage_refuses_expired_approval_but_allows_negative_decisions,
-    c2_ask_due_date_is_absolute_and_delivery_lag_does_not_make_an_answer_late,
-    c2_a_late_answer_is_refused_before_the_expiry_runner_runs,
-    c2_fix_old_answer_preserves_the_newest_expired_asks_marker,
-    c2_ask_pause_shifts_the_clock_and_resumes_on_answer,
-    c2_resubmission_resumes_at_the_returning_stage_with_a_fresh_clock,
-    c2_resubmission_starts_at_first_stage_after_result_retention;
-    crates/registry-casework/tests/review_http.rs,
-    an_unanswered_required_ask_refuses_approval_over_http,
-    an_unanswered_ask_allows_approval_by_default_over_http */}
-
-{/* Evidence: crates/registry-casework/tests/review_postgres.rs,
-    the_holder_asks_the_applicant_and_the_producer_reads_the_ask;
-    an_ask_is_refused_unless_every_condition_holds;
-    the_producer_answer_marks_the_task_answered_and_obeys_its_rules;
-    deciding_the_task_closes_its_ask_and_clears_the_marker;
-    staff_list_tasks_that_wait_for_an_applicant_or_were_answered;
-    crates/registry-casework/tests/review_http.rs,
-    the_ask_command_and_the_producer_ask_routes_follow_the_contract_over_http */}
+{/* Evidence: products/casework/examples/applicant-asks/casework.yaml;
+    crates/registry-casework-core/src/review.rs, require_answer_before_approval;
+    crates/registry-casework/src/problem.rs, ReviewAskAnswerRequired;
+    crates/registry-casework/tests/review_postgres.rs;
+    crates/registry-casework/tests/review_http.rs. */}
 
 ## Pair a current-source provider
 
-A current-source review adds one read-only context provider.
-The canonical review example project contains a submitted-context policy and a BReg Proposal policy.
-Its vendored schema and `context.contract` pin the exact native `correct-address` review-context export.
-The compiled policy checks the schema offline; an open review never silently adopts a later producer contract.
-The `facility-address-review` policy has `purpose: approval` and `context.mode: current-source`, one provider and exact contract, and a vendored bounded display schema.
-Casework keeps the request binding and derived task metadata, not the current-source business projection.
+A `mode: current-source` policy binds one read-only context provider and pins its exact contract
+and vendored bounded display schema offline. Casework never stores current-source business
+projections or synchronises source records. Human display, service status, routing, and optional
+`task-grant-context` (requiring a distinct Base Registry Engine (BReg) `get-task-grant-context` service profile) are
+separate capabilities with no fallback between them. Deploy Casework's BReg provider and BReg at
+the exact same Registry Stack version (`Registry-Engine-Version` mismatches fail closed with
+`source.version-mismatch` or `source.version-unavailable`).
 
-The provider exposes only the capabilities a compiled policy uses.
-Human display, service status and task-grant context are separate purpose-bound reads; routing context remains a separate capability.
-A BReg provider can expose task-grant context only when the paired package declares a distinct `get-task-grant-context` service profile with the exact source fields.
-`caseworkctl check` and the runtime refuse a task template with `subjects` when the provider or runtime binding omits that capability.
-There is no fallback to human display or service status.
+Declare `staff`, `supervisor`, `administrator`, and `requester` access profiles in `casework.yaml`
+before pairing.
 
-{/* Evidence: products/casework/examples/canonical-review/casework.yaml facility-address-review;
-    crates/registry-casework-breg/src/served.rs task-grant-context */}
-
-### Declare the profiles
-
-Before pairing, declare access profiles with `actsAs: staff`, `actsAs: supervisor` and `actsAs: administrator` in `casework.yaml`.
-Casework requires all three even when only Staff decide the review.
-Use a separate `actsAs: requester` profile for the trusted producer that submits the review.
-The canonical project gives each role its own scope.
-
-For local development, give the plan one person bound to the Administrator profile, whose authority seeds the directory through a journey step that calls `POST /v1/directory/bootstrap`.
-Use a separate Staff person for claims and decisions, and list that person under `staff` in the bootstrap body for the review queue's team.
-In the standalone decision plan, `people` entries refer to roles in the sibling `service.yaml`.
-
-```yaml title="products/casework/examples/standalone-decision/dev.yaml"
-people:
-  administrator:
-    subject: administrator
-    client: standalone-workbench
-    roles: [administrator]
-  staff:
-    subject: staff
-    client: standalone-workbench
-    roles: [staff]
-```
-
-{/* Evidence: products/casework/examples/standalone-decision/dev.yaml administrator, staff;
-    products/casework/examples/standalone-decision/dev-journeys.yaml */}
+{/* Evidence: products/casework/examples/canonical-review/casework.yaml, facility-address-review;
+    crates/registry-casework-breg/src/served.rs, task-grant-context;
+    crates/registry-casework-breg/tests/support/peer_version.rs;
+    crates/registry-casework/src/problem.rs, source.version-mismatch. */}
 
 ### Generate the policy from a BReg Action
 
-To generate one of the approval patterns for an existing Proposal-mode Action, use `caseworkctl provider add`:
+Generate an approval project from an existing BReg Proposal-mode Action via the matching `bregctl`
+on `PATH` (never edits BReg or creates credentials):
 
 ```sh test-skip="needs a BReg project with a Proposal-mode Action and its package"
 caseworkctl provider add ./review --posture development --breg-project ./facility \
@@ -730,60 +452,23 @@ caseworkctl provider add ./review --posture development --breg-project ./facilit
   --breg-package ./facility-package
 ```
 
-The command generates a runtime example for development, and production requires an explicit list of admitted OAuth clients.
+- Missing BReg grants or context return `casework.provider-add.breg-changes-needed` with proposed
+  YAML (apply and rerun). Default contexts exceeding 64 fields stop rather than dropping fields, so
+  author a minimised `reviewContext`.
+- Proposal-mode Actions writing encrypted fields are refused by `bregctl check` even with
+  inputs-only context.
+- Bind the generated human reviewer client ID before applying, keep the status service limited to
+  `get-review-status` for that Action, and replace `.test` placeholders for production (where
+  explicit admitted OAuth clients are required). Pass `--package-output` to package immediately.
 
-{/* Evidence: crates/registry-caseworkctl/src/provider_add.rs, write_yaml;
-    crates/registry-casework/src/config.rs, UNRESTRICTED_CLIENTS. */}
-
-The command reads BReg through the matching `bregctl` public CLI.
-Missing review requirements, context or reader grants produce `casework.provider-add.breg-changes-needed`, proposed YAML and no project.
-The flat JSON report names the command result in `outcome`, such as `changes-needed`, `created` or `in-agreement`; `status` remains the process result class.
-Review and apply those source changes, then rerun.
-Existing context, policy IDs and authority names are retained.
-
-The suggested context contains the Plan's used inputs and changed fields.
-A changes projection needs ordinary Record read authority over those fields and rows, and an inputs-only alternative is printed beside that grant.
-Bypass writes are warnings for an operator to assess, and documents are never added to the proposed context.
-
-{/* Evidence: crates/registry-caseworkctl/src/provider_add.rs breg-changes-needed;
-    crates/registry-caseworkctl/src/report.rs breg-changes-needed */}
-
-`bregctl check` rejects a Proposal-mode Action that writes an encrypted field, even with an inputs-only review context.
-The error names the Action and field.
-Keep the field encrypted and remove the write from the Proposal.
-Leave any required review in place.
-
-{/* Evidence: crates/registry-breg/src/immediate_actions.rs refuse_proposal_encrypted_field;
-    crates/registry-caseworkctl/tests/provider_add.rs encrypted_proposal_writes_block_provider_add_even_with_inputs_only_context */}
-
-If the default context exceeds 64 context fields or 64 selected fields in one changes projection, `caseworkctl provider add` stops without dropping fields.
-Write a minimised `reviewContext` and rerun the command.
-
-{/* Evidence: crates/registry-caseworkctl/src/provider_add.rs ReviewContextBounds;
-    crates/registry-caseworkctl/tests/provider_add.rs oversized_default_contexts_require_explicit_minimized_contexts */}
-
-If the Action's start profiles use different row boundaries, author the human reviewer's Proposal and Record grants explicitly, then rerun.
-The command preserves a complete reviewer grant bound to `actorKind: human` and explicit `requesterClients`.
-Existing profiles without a human binding remain unchanged, and the proposed profile uses a separate ID.
-Bind its suggested reviewer client ID to the intended UI clients before you apply it.
-Its status service must have only the selected Action's Review status authority, with no Record, Action, other Proposal or statistical dataset authority.
-
-When BReg is ready, Casework writes the pattern with exact current-source pins and the native exported schema.
-With `--breg-package`, its compiled registry revision must match the inspected project before pairing and schema comparison.
-The selected policy ID must fit Casework's local identifier format.
-An exact BReg policy selection must match the compiled Casework policy's version and digest; matching exact selections and ID-only selections are both supported.
-
-`--package-output` writes a package when creating the project and sets the runtime example's package root to that destination.
-Without a package it checks the generated project and prints the pairing step.
-A repeat invocation compares effective policy values and the source status profile, accepts explicitly written defaults, and rechecks agreement without rewriting files.
-When `runtime.example.yaml` is present, its status profile must match and its scopes must include every scope currently required by BReg; additional operator-configured scopes are preserved.
-To write a package for an existing project, use `caseworkctl package --output`.
-Generated producer identities use reserved `.test` placeholders, and runtime examples contain secret references only.
-The command never edits BReg or creates credentials.
+{/* Evidence: crates/registry-caseworkctl/src/provider_add.rs, write_yaml, breg-changes-needed,
+    ReviewContextBounds; crates/registry-casework/src/config.rs, UNRESTRICTED_CLIENTS;
+    crates/registry-breg/src/immediate_actions.rs, refuse_proposal_encrypted_field;
+    crates/registry-caseworkctl/tests/provider_add.rs. */}
 
 ### Pair and verify the export
 
-Build the matching BReg package, then pair and verify its native export:
+Pair against the built BReg package and check exact agreement:
 
 ```sh test-skip="needs a BReg project with a Proposal-mode Action and its package"
 caseworkctl provider pair ./review \
@@ -794,307 +479,135 @@ caseworkctl check ./review \
   --against-breg-package /absolute/path/to/breg-package
 ```
 
-Pairing writes the provider export under `context-providers/` and records its path in `casework.yaml`.
-It changes no BReg package, runtime permissions or lifecycle hooks.
-The agreement check verifies the native package and compares its exact source, action, context contract and schema bytes with the imported export.
-Pairing checks the profile when the package has one eligible human grant.
-`check --runtime-config` can instead select the session profile from the runtime file.
-Both commands refuse the selected profile unless it can read every required review-context field.
-Grant the approved fields to that profile or change the BReg review context.
-Then rebuild the BReg package and pair again.
-A Casework-only schema change still fails the pinned digest.
-The registry revision is diagnostic metadata; unrelated package changes do not alter the accepted context binding.
-If the BReg package declares a distinct `get-task-grant-context` profile, the export also declares the `task-grant-context` capability and that exact service profile.
-Regenerate and re-pair if the producer contract changes.
+Pairing writes under `context-providers/` and updates `casework.yaml` without touching BReg. Both
+`provider pair` and `check --against-breg-package` (or `--runtime-config`) verify exact source,
+action, contract, schema bytes, and that the selected human profile can read every required context
+field (`casework.provider-pair.contract-mismatch`, `unserved-capability`, `version-mismatch`, or
+`required-context-fields-unreadable`). Rebuild BReg and re-pair whenever the producer contract
+changes.
 
-Pairing refusals retain `casework.provider-pair.contract-mismatch`, `casework.provider-pair.unserved-capability` or `casework.provider-pair.version-mismatch`.
-A known profile with incomplete display authority uses
-`casework.provider-pair.required-context-fields-unreadable`.
-Each diagnostic names its relevant authored path and gives a specific corrective action.
-Peer command output and secret values are excluded.
+Bind the provider's `deploymentRef` under `contextProviders` in `runtime.yaml` with a distinct
+`humanSourceAuthentication.audience`, BReg URL, token endpoint, `statusProfile` (matching
+`serviceProfiles.service-status`, holding only `get-review-status`), optional `taskGrantProfile`
+(matching `serviceProfiles.task-grant-context`), and secret refs. See the
+[context provider runtime keys](../../reference/casework-configuration/#context-providers). For
+local pairing in one `rstack dev` run, see `products/platform/examples/licensing/dev.yaml` and
+[Bind an existing Casework producer](../run-a-project-with-rstack-dev/#bind-an-existing-casework-producer-to-a-run).
 
-{/* Evidence: crates/registry-caseworkctl/src/provider_pair.rs contract-mismatch, unserved-capability, version-mismatch;
-    crates/registry-caseworkctl/src/lib.rs against_breg_package,
-    crates/registry-caseworkctl/tests/provider_projection.rs. */}
+{/* Evidence: crates/registry-caseworkctl/src/provider_pair.rs;
+    crates/registry-caseworkctl/src/lib.rs, against_breg_package;
+    crates/registry-caseworkctl/tests/provider_projection.rs;
+    products/platform/examples/licensing/dev.yaml; crates/registry-rstack-dev/src/bindings.rs. */}
 
-### Bind the provider at runtime
+### Human reads and live source disclosure
 
-Bind the provider's `deploymentRef` in `runtime.yaml` under `contextProviders`, as `contextProviders.facility-registry` does in the canonical runtime example.
-The binding carries `humanSourceAuthentication.audience` (the BReg audience verified for human source tokens, distinct from every Casework issuer entry's audience), the BReg URL, the token endpoint, `statusProfile`, the exact audience, resource and scopes, and secret references for a purpose-specific service reader.
-The status profile must equal `serviceProfiles.service-status` in `casework.yaml`, and BReg must grant that service client `get-review-status` for the action.
-The status reader needs only that purpose; it never supplies fields displayed to a person.
+Reviewers send their Casework bearer in `Authorization`, a separate BReg-audience bearer for the
+same human in `Registry-Source-Authorization`, and their BReg profile in `Registry-Source-Profile`.
+Casework never forwards its own bearer or substitutes its service credential for a human read. For
+`record` and `changes` projections, also grant ordinary Record Get on those fields and rows (see
+[BReg Proposal context grants](../breg-proposals/#show-the-frozen-changes)). Live source ask answers
+join onto asks by ID per read without being stored in Casework (delegated institutional readers
+receive neither asks nor answers).
 
-When the provider declares `task-grant-context`, set `taskGrantProfile` to the distinct `serviceProfiles.task-grant-context` value.
-Grant that service client `get-task-grant-context` for the exact subject fields.
-Neither service profile needs generic Proposal `get`.
-Configure the exact issuer audience, resource and scopes that BReg accepts, and use `caseworkctl check PROJECT --runtime-config FILE` before packaging and applying.
-[Registry Casework runtime configuration reference](../../reference/casework-configuration/#context-providers) lists every key.
+- Concealed, changed, or non-reviewable Proposals are omitted from lists or refused on open task
+  operations. Once a request is terminal, only the reviewer who authored a retained task's decision
+  can still read that task's `/context` while the exact source binding stays disclosed and retained
+  (other reviewers receive `404`).
+- Inbox pages that omit current-source work log a value-free summary: `INFO` for expected
+  concealment or filtering (including BReg 401/403/404, which BReg maps to concealment) and `WARN`
+  for provable provider or contract faults.
+- Applying an approved Proposal remains an independent BReg operation by a BReg-authorised
+  principal.
 
-### Run it locally against BReg
-
-For a local run with BReg, list both products in one `rstack dev` plan.
-The run gives them one issuer and one PostgreSQL server, and `rstack dev` registers the Casework people and their exact scopes and claims.
-The licensing example plan, `products/platform/examples/licensing/dev.yaml`, runs BReg and Casework as a pair.
-Bind an existing producer as [Run a project with rstack dev](../run-a-project-with-rstack-dev/#bind-an-existing-casework-producer-to-a-run) describes.
-Casework does not start BReg or modify its access profiles.
-
-{/* Evidence: products/platform/examples/licensing/dev.yaml;
-    crates/registry-rstack-dev/src/bindings.rs */}
-
-### How a human read reaches the source
-
-The reviewer sends their Casework token in `Authorization`, a separate BReg-audience token for the same human in `Registry-Source-Authorization`, and an authorised BReg source profile in `Registry-Source-Profile` for open Casework work, source context, lists, decisions, asks, clocks and new notes.
-Only the verified source token reaches BReg; Casework never forwards its own bearer token and never substitutes its service credential for a human display read.
-BReg must trust that issuer and audience, authorise the selected profile and subject, and grant `get-review-context` with the intended field disclosure.
-It applies that profile's disclosure and checks the exact Proposal binding.
-
-For `record` and `changes` projections, also grant ordinary Record Get to the selected BReg profile.
-Limit the grant to the projected fields and intended rows.
-To show only `currentAddressLine` from a facility, grant that context field and Record Get for `address-line` within the reviewer's jurisdiction.
-See [BReg Proposal context grants](../breg-proposals/#show-the-frozen-changes).
-
-{/* Evidence: products/breg/examples/facility/registry.yaml, currentAddressLine and same-jurisdiction;
-    crates/registry-casework/tests/breg_review_journey.rs, native_current_source_approval_patterns_preserve_independence_and_breg_authority. */}
-
-Casework joins live source answers onto the request's asks by ask ID.
-Your task context shows each matching answer beside its question.
-Casework reads those answers again for every context request and never stores their text or file descriptors.
-The source controls their retention and file downloads.
-Casework drops answers for unknown ask IDs and counts them in a value-free operational warning.
-Delegated institutional readers receive neither asks nor answers.
-
-{/* Evidence: crates/registry-casework/tests/support/source_ask_answers.rs,
-    source_answers_join_known_asks_live_without_entering_the_display_schema_or_store;
-    crates/registry-casework/tests/review_http.rs,
-    delegated_institutional_reads_carry_neither_asks_nor_markers. */}
-
-Casework selects the action and purpose from current caller-visible metadata, then checks the observed Proposal binding and exact context contract at visibility and decision boundaries.
-Context meaning, field semantics and schema bytes stay pinned while profile and row disclosure remain current.
-A concealed, changed or non-reviewable Proposal is refused or omitted from the visible task list.
-Open work must still be reviewable at the source: claim, decide, `next` and reads of an open task refuse or omit it once it is not.
-
-The service credential uses only its separate status and optional task-grant profiles.
-A task-grant read sends Casework's request and task correlation plus the frozen Proposal identity, contract, accepted policy, purpose and exact requested fields.
-Those values bind the read; they do not grant authority or prove BReg verified a Casework task exists.
-BReg can match the request ID and exact policy against its accepted review binding; the task ID and purpose remain Casework correlation.
-There is no generic Proposal read or source synchronisation in this integration.
-
-{/* Evidence: crates/registry-casework-breg/tests/context_provider.rs;
-    crates/registry-casework-core/src/http.rs registry-source-authorization */}
+{/* Evidence: products/breg/examples/facility/registry.yaml;
+    crates/registry-casework/tests/breg_review_journey.rs;
+    crates/registry-casework/tests/support/source_ask_answers.rs;
+    crates/registry-casework/tests/review_http.rs;
+    crates/registry-casework-breg/tests/context_provider.rs;
+    crates/registry-casework-core/src/http.rs, registry-source-authorization. */}
 
 ### Connect a provider to the session review door
 
-Set the provider's `humanSourceReads.mode` to `session` and set its `accessProfile` to the BReg reviewer's profile.
-Point `humanSourceReads.readUrl` to one of these destinations.
+For reviewer pages behind Registry Session (see
+[configure Casework source reads](../session/#configure-casework-source-reads)), set
+`humanSourceReads.mode: session`, keep `accessProfile` aligned with Session's sign-in profile, keep
+`baseUrl` for service status reads, and point `humanSourceReads.readUrl` (different origin from
+`baseUrl`) to a loopback HTTP(S) URL, a private-network relay (RFC 1918, `100.64.0.0/10`, or IPv6
+ULA only, public, link-local, and cloud metadata addresses are refused at startup and reconnect),
+or a Unix socket (`unix:/run/registry/review.sock`). Restrict the review door to Casework because
+it receives the reviewer's Casework bearer.
 
-- A loopback HTTP(S) URL such as `http://127.0.0.1:8601/source/`.
-- An HTTP(S) URL for a private relay. You can use a private address or a hostname that resolves only to private or loopback addresses.
-- A Unix socket such as `unix:/run/registry/review.sock`. Casework sends requests to `/source/` on that socket.
-
-Restrict the review door to Casework because the relay receives the reviewer's Casework token.
-Use a different scheme, host or port from `baseUrl` when you configure an HTTP(S) relay.
-Private addresses include RFC 1918, shared IPv4 space (`100.64.0.0/10`) and IPv6 unique-local addresses.
-Casework refuses public, link-local and cloud metadata addresses.
-Casework checks all DNS answers at startup and refuses to start if any address is outside the allowed ranges.
-If DNS is unavailable at startup, Casework logs a warning and starts.
-On a new connection, Casework checks DNS again and refuses the read if any address falls outside the allowed ranges.
-
-{/* Evidence: crates/registry-casework-breg/src/config.rs, check_read_url_at_startup, session_read_url_uses_a_distinct_origin;
-    crates/registry-platform-httputil/src/client/private_relay.rs, startup_requires_all_answers_to_be_private_if_dns_is_available,
-    a_public_dns_answer_at_connect_refuses_before_sending_to_any_address, unix_relay_uses_the_socket_and_retains_the_http_prefix. */}
-
-### Reviewer pages behind the session service
-
-For a deployed reviewer page, [configure Casework source reads](../session/#configure-casework-source-reads).
-The ordinary Casework route carries the reviewer's Casework bearer.
-For live reads, the provider presents that bearer at Session's review door.
-The gateway sends the authorised read to BReg with the reviewer's BReg bearer.
-
-Set `humanSourceReads.mode` to `session`. Give the provider its own `readUrl` for the review door and keep `baseUrl` for service status reads.
-Keep the provider's `accessProfile` in sync with the sign-in kind's source profile in Session.
-
-The local `rstack dev` preview configures session mode and starts a loopback review door for current source reads.
-A submitted-context-only project can use the ordinary Casework route.
-
-{/* Evidence: crates/registry-session/src/check/review_door.rs decide_review;
-    crates/registry-session/src/gateway.rs review_listener;
-    deploy/examples/business-registration/reviewed-source/{session.yaml,casework-runtime.yaml};
-    clients/typescript/preview/review-door.mjs. */}
-
-### Read decided and settled work
-
-Decided tasks and settled requests release their retained Casework-owned task, decision, history and existing notes under current Casework authority and retention.
-Their `/context` read still requires current source disclosure.
-New notes still require current source disclosure.
-
-Once the request has left review (it is terminal) and the exact source binding remains disclosed but is no longer reviewable, the reviewer who recorded a task's retained decision can read that task's context, and only that task's.
-Other eligible reviewers, including the authors of other tasks on the same request, receive not found.
-An earlier stage's author receives not found while the request is still in review.
-The author reads the source's current projection, still authorised by the source with the caller's own token and source profile, until the result's retention ends.
-Casework checks authorship and the reviewer's current membership, profile and retention before the provider read, and checks them again after it.
-
-{/* TODO[evidence]: name the test that proves the retained-decision author context read and the not-found cases for other reviewers */}
-
-### Read the operator summary
-
-An inbox page that omits current-source work emits one value-free operator summary.
-Expected concealment, source authorisation filtering or binding movement is `INFO`.
-An explicit provider denial, contract mismatch or missing source-profile selection is `WARN`.
-The summary carries refusal classes but no task count, profile value, subject, reference or credential.
-
-BReg deliberately maps its 401, 403 and 404 responses to concealment.
-Its wrong-profile and missing-grant cases therefore appear in the `INFO` summary and remain indistinguishable from ordinary concealment.
-Check the selected BReg profile and its `get-review-context` fields.
-If the display projects a Record or its changes, check the ordinary Record Get grant and current row access for each projected field.
-See [BReg Proposal context grants](../breg-proposals/#show-the-frozen-changes).
-A `WARN` summary identifies a refusal that Casework can prove is a provider or configuration fault, not merely expected filtering.
-
-{/* TODO[evidence]: name the test that asserts the INFO and WARN classification of the inbox summary */}
-
-### Who does what
-
-The trusted BReg producer creates or recovers the ReviewRequest and later fetches the immutable ReviewResult.
-An apply principal authorised by BReg independently rechecks and applies the Proposal, with a separate BReg principal and BReg's own fresh authority check.
-Casework neither synchronises source records nor executes a source action.
-Use submitted context when the producer is authorised to give Casework a stable minimised snapshot and source availability or revocable disclosure is unnecessary.
+{/* Evidence: crates/registry-casework-breg/src/config.rs, check_read_url_at_startup,
+    session_read_url_uses_a_distinct_origin;
+    crates/registry-platform-httputil/src/client/private_relay.rs;
+    crates/registry-session/src/check/review_door.rs, decide_review;
+    crates/registry-session/src/gateway.rs, review_listener. */}
 
 ## Staff and account for review work
 
-All staffing operates on `ReviewTask`.
-Six supported outcomes share the same current Directory, policy, task and source-disclosure checks:
+All staffing routes enforce current Directory membership, absence cover, policy, and live source
+disclosure (opaque task IDs and cursors grant no access):
 
-1. `GET /v1/review-tasks/next` returns the earliest due visible eligible task; it ignores `sort`, `limit` and `cursor`.
-2. `GET /v1/review-tasks/holdings` returns the caller's claimed or assigned tasks.
-3. `POST /v1/directory/caseload/preview` and `/apply` move an exact, revision-fenced set atomically.
-4. `GET /v1/review-tasks` filters by an exact five-part SubjectBinding or a visible reference and sorts by due date, subject or reference.
-5. `POST /v1/directory/clocks/recompute/preview` and `/apply` recompute deadlines against the request's pinned policy closure.
-6. Authored routing evaluates only declared fields at task or stage creation.
+- `GET /v1/review-tasks/next`: earliest due visible eligible task (ignores `sort`, `limit`, `cursor`).
+- `GET /v1/review-tasks/holdings`: caller's claimed or assigned tasks.
+- `GET /v1/review-tasks`: filter by exact five-part `SubjectBinding` or visible reference (for
+  BReg, `breg:{registry}:{action}:{proposal}:{version}`, not business numbers) and sort by due
+  date, subject, or reference.
+- `POST /v1/directory/caseload/preview` and `/apply`: atomically move up to 100 of one officer's
+  claimed tasks (apply preview within 15 minutes, applied retries replay for 24 hours). Use
+  individual assignments for subsets.
+- `POST /v1/directory/clocks/recompute/preview` and `/apply`: recompute deadlines against pinned
+  policy closures.
+- `GET /v1/review-tasks/own-decisions`, `/v1/review-tasks/supervision`, and
+  `/v1/review-accountability/{eventId}`: receipt recovery and supervisory accountability (omits
+  private reasons, holder identities, due dates, and source context, `staffingDiagnostic:
+  no-cover-available` appears on open tasks when absence cover finds no eligible reviewer).
 
-{/* Evidence: crates/registry-casework/src/http.rs review-tasks/next, review-tasks/holdings, caseload/preview, clocks/recompute */}
-
-### Find tasks
-
-Selection never discovers arbitrary source records.
-Follow `nextCursor` unchanged; restart the walk when a live source change makes a cursor stale.
-The reference filter and sort match the exact reference the producer or provider supplies.
-A BReg producer supplies its machine string `breg:{registry}:{action}:{proposal}:{version}`, so staff cannot find a BReg review by a business number such as a licence number.
-
-A subject clock covers one request, and a resubmission starts a new budget.
-Submitted routing reads the admitted snapshot; current-source routing uses the provider's minimised routing capability and retains derived metadata.
-
-### Recover and supervise
-
-`GET /v1/review-tasks/own-decisions` lets an eligible reviewer recover their own retained decision receipts.
-Supervisors can inspect their serving queues through `/v1/review-tasks/supervision` and the independently authorised, audited `/v1/review-accountability/{eventId}`.
-Own receipts omit private reasons and producer results; accountability does not release review context.
-
-Directory teams, absence cover, membership and queue service remain current authority.
-An opaque task reference or cursor grants no access.
-A decided row in either list still asks the current source whether the caller can see the subject, with the caller's bearer and source profile.
-A concealed subject is omitted and any source error fails closed.
-
-A decided task read and the history, including notes, of a settled request instead release retained Casework-owned records under current Casework authority until terminal retention expires.
-They do not release source context: `/v1/review-tasks/{taskId}/context` still asks the source and answers not found when the source conceals the subject.
-Adding a new note also retains the current source-visibility check.
-
-Supervisory discovery deliberately omits holder identities and due dates.
-It is an accountability view, not a team holdings board.
-Use the Directory to choose the source officer and an authorised caseload preview to inspect the proposed move.
-Reviewer eligibility is not a substitute for supervisor authority.
-
-{/* Evidence: crates/registry-casework/src/http.rs own-decisions, review-tasks/supervision, review-accountability */}
+{/* Evidence: crates/registry-casework/src/http.rs, review-tasks/next, review-tasks/holdings,
+    caseload/preview, clocks/recompute, own-decisions, review-tasks/supervision,
+    review-accountability; crates/registry-casework/src/review.rs, no-cover-available. */}
 
 ### Bound the list reads
 
-List, next-task and holdings reads ordered by due date or subject select a bounded SQL page before current-source reads.
-Their opaque continuation binds the caller, profiles and query, and rechecks the anchor's current authority.
-Live-reference filtering or sorting still completes a bounded scan before returning globally ordered results, so a smaller page cannot reduce that scan.
+Configure `inbox` in `casework.yaml` to bound candidate scans and live source reads:
 
-Five `inbox` settings in `casework.yaml` bound the work:
+| Key | Range | Default |
+| --- | ----- | ------- |
+| `defaultPageSize` | 1 to 100 (`<= maximumCandidateScan`) | 25 |
+| `maximumCandidateScan` | 2 to 10,000 | 100 |
+| `maximumSourceReads` | 2 to 10,000 (`<= maximumCandidateScan`) | 25 |
+| `maximumConcurrentSourceReads` | 1 to 32 | 4 |
+| `pageDeadlineMilliseconds` | 100 to 30,000 | 2000 |
 
-- `defaultPageSize` accepts 1 to 100 and defaults to 25.
-- `maximumCandidateScan` accepts 2 to 10,000 and defaults to 100.
-- `maximumSourceReads` accepts 2 to 10,000 and defaults to 25.
-- `maximumConcurrentSourceReads` accepts 1 to 32 and defaults to 4.
-- `pageDeadlineMilliseconds` accepts 100 to 30,000 and defaults to 2000.
+Ordinary list, next-task, and holdings reads reserve at least one source read for continuation
+anchor validation and refuse budget exhaustion with `review.query-too-broad` (no partial pages,
+live-reference filtering still runs a bounded global scan). The
+[supervisory list](../../reference/apis/registry-casework/#filter-supervisory-tasks) can return a
+short `budget-exhausted` page: pass `state=open` and follow `nextCursor` unchanged.
 
-`maximumSourceReads` cannot exceed `maximumCandidateScan`, and `defaultPageSize` cannot exceed `maximumCandidateScan`.
-Source observations are shared by task slots belonging to the same request for this invocation only.
-Continuation anchor validation consumes the same source-observation budget as candidates.
-Both `maximumSourceReads` and `maximumCandidateScan` require at least 2, reserving one source read to re-observe a current-source continuation anchor and at least one for a candidate.
-Exceeding a scan, source-observation or deadline budget refuses the whole ordinary read with `review.query-too-broad`, while a provider timeout reports source unavailability.
-Narrow the queue or exact subject, reduce an ordinary page size, or size the budgets for the candidate page and measured source latency.
-These three reads do not return partial budget-exhausted pages.
+Both offline commands and runtime startup refuse `maximumSourceReads: 1` or
+`maximumCandidateScan: 1`, including retained sealed packages from v0.52: update `inbox` to a valid
+combination (minimum 2, with `defaultPageSize <= maximumCandidateScan`) and repackage. If active
+reviews block activation, follow
+[refuse a package that strands pinned work](../../operate/casework/#refuse-a-package-that-strands-pinned-work).
 
-The [supervisory list](../../reference/apis/registry-casework/#filter-supervisory-tasks) can return a short or empty page with `status` of `budget-exhausted`.
-To find open tasks, send `state=open` so Casework filters before it applies the scan limit.
-Keep following `nextCursor` unchanged with the same filters, even when no tasks appear on a page.
-
-{/* Evidence: crates/registry-casework/src/review.rs, review_task_page, review_tasks;
-    crates/registry-casework/tests/review_http.rs, supervisory_state_filter_preserves_partial_page_continuations_and_refuses_state_changes_over_http. */}
-
-`caseworkctl check` and `caseworkctl package` refuse authored projects that set `maximumSourceReads: 1` or `maximumCandidateScan: 1`.
-`caseworkctl plan`, `apply`, `doctor` and service startup read the sealed package and refuse already sealed packages, including retained v0.52 packages, that declare either value.
-Update affected projects to a valid combination such as `defaultPageSize: 1`, `maximumSourceReads: 2` and `maximumCandidateScan: 2` (at `maximumCandidateScan: 2`, leaving `defaultPageSize` or `maximumSourceReads` at the default 25 is invalid), or remove the `inbox` overrides to keep the compatible defaults, then repackage and activate the replacement package.
-If active reviews block activation, keep the previous compatible Casework binary and package running and follow the [pinned-work recovery steps](../../operate/casework/#refuse-a-package-that-strands-pinned-work).
-
-{/* Evidence: crates/registry-casework-core/src/config.rs InboxPolicy, default_page_size, maximum_candidate_scan,
-    maximum_source_reads, maximum_concurrent_source_reads, page_deadline_milliseconds;
-    crates/registry-caseworkctl/src/project.rs check_impl, plan, apply, doctor, load_package;
-    crates/registry-casework/src/config.rs read_sealed_with_schemas;
-    crates/registry-casework/src/review/staffing.rs review_staffing_tasks_with_delegation;
-    crates/registry-casework/src/problem.rs query-too-broad */}
-
-### Move caseloads
-
-Caseload preview selects all of the source officer's claimed tasks, optionally restricted to one queue, with a maximum of 100 tasks.
-It has no subset, limit or continuation parameter.
-Apply moves that exact revision-fenced set atomically.
-Use individual authorised task assignments for a selected subset; those assignments are independent transactions.
-
-Apply a caseload or clock recompute preview within 15 minutes.
-Once applied, a retry with the same preview answers the same result for 24 hours, even if the Directory changed since, so a lost response can be recovered.
-
-### Staffing notices
-
-An authorised ReviewTask read or supervisory row can include `staffingDiagnostic: no-cover-available` when assignment or absence recompute finds no eligible cover.
-This notice reveals no holder or source context.
-Successful assignment, claim, caseload transfer, release or task closure clears it; a closed task does not display an old staffing notice.
-
-{/* Evidence: crates/registry-casework/src/review.rs no-cover-available */}
-{/* TODO[evidence]: the 100 task caseload limit, 15 minute preview window and 24 hour replay are not named by a symbol found in review.rs or http.rs */}
+{/* Evidence: crates/registry-casework-core/src/config.rs, InboxPolicy;
+    crates/registry-caseworkctl/src/project.rs; crates/registry-casework/src/config.rs;
+    crates/registry-casework/src/review/staffing.rs; crates/registry-casework/src/problem.rs;
+    crates/registry-casework/tests/review_http.rs. */}
 
 ## Check a deployment before activation
 
-`caseworkctl check ./casework --posture production --require-package-closure` reads the exact package input closure and points an unpaired context provider back to its authored `description` with the `provider pair` recovery command.
-It writes no package and contacts no runtime dependency.
-`plan` reads the configured database, and `doctor` also checks the audit destination.
-[Deploy Registry Casework](../../operate/casework/) covers activation.
+Run `caseworkctl check ./casework --posture production --require-package-closure` offline to verify
+the package closure and paired providers without touching databases or runtime services (exit 1
+domain refusal, exit 2 invalid usage, exit 3 unavailable resource). For synthetic browser runs,
+declare `runIssuerBinding` in `dev.yaml` so `rstack dev` binds a private copy to its loopback run
+issuer without modifying source files (see
+[Bind an existing Casework producer](../run-a-project-with-rstack-dev/#bind-an-existing-casework-producer-to-a-run)).
 
-JSON CLI reports use one versioned typed envelope with machine-readable codes and suggested actions.
-A domain refusal exits 1, invalid usage exits 2, and unavailable local or remote resources exit 3.
-
-{/* Evidence: crates/registry-caseworkctl/src/lib.rs production, CheckArgs */}
-{/* TODO[evidence]: the exit codes 1, 2 and 3 are not named by a symbol found in the caseworkctl crate */}
-
-### Prepare a synthetic browser run
-
-For an explicitly declared synthetic browser run, `rstack dev` binds the run issuer; Casework has no separate source-preparation command.
-A closed `runIssuerBinding` in `dev.yaml` selects one existing producer and asserts its exact old issuer, profile and subject, matched to the plan's person and Casework role.
-The runner refuses a binding that does not match, at its `dev.yaml` pointer, before any product starts.
-
-- It never edits the source project: the run works on a private copy taken at start.
-- In the copy it replaces only the selected producer's issuer with the allocated loopback run issuer and, when the binding separately opts in, an existing `trustedInitiatorIssuer`. It never fills an absent pin.
-- It then runs the ordinary `caseworkctl check`, provider pairing, packaging, apply and doctor on the copy, which refuse every other policy error.
-
-Subjects and grants never change.
-Initiator opt-in acknowledges issuer trust under the existing producer, not an enforced subject allowlist.
-A fresh run uses a new issuer, key and package, never a mutated old package.
-[Run a project with rstack dev](../run-a-project-with-rstack-dev/#bind-an-existing-casework-producer-to-a-run) describes the declaration.
-
-{/* Evidence: crates/registry-rstack-dev/src/plan.rs runIssuerBinding;
-    crates/registry-rstack/tests/dev_run.rs casework_run_issuer_mismatch_names_the_dev_yaml_pointer,
-    normal_check_uses_owning_casework_tool_for_exact_run_producer_chain */}
+{/* Evidence: crates/registry-caseworkctl/src/lib.rs, production, CheckArgs;
+    crates/registry-rstack-dev/src/plan.rs, runIssuerBinding;
+    crates/registry-rstack/tests/dev_run.rs. */}
 
 ## Configuration reference
 
@@ -1108,7 +621,8 @@ A fresh run uses a new issuer, key and package, never a mutated old package.
 
 ## Next
 
-- [staff the directory](../casework-directory/)
-- [receive casework completion wakes](../casework-completion-receivers/)
-- [deploy registry casework](../../operate/casework/)
-- [registry casework task grants](../../reference/casework-task-grants/)
+- [Change the active package in this run](../../operate/change-a-casework-package/)
+- [Staff a deployed directory](../../operate/casework/#establish-directory-authority)
+- [Receive Casework completion wakes](../casework-completion-receivers/)
+- [Deploy Registry Casework](../../operate/casework/)
+- [Registry Casework task grants](../../reference/casework-task-grants/)

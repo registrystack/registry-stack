@@ -1,6 +1,6 @@
 ---
-title: Registry Messaging overview
-description: What Registry Messaging sends and records on a caller's behalf, and which parts of a notification, why, when, and to whom, stay with the caller's source of record.
+title: Registry Messaging
+description: Send one reviewed email or SMS per request through an operator-configured provider and track dispatch, delivery reports, and uncertain sends.
 status: draft
 owner: registry-docs
 source_repos:
@@ -11,112 +11,43 @@ locale: en
 standards_referenced: []
 ---
 
-[Registry Messaging](../../reference/glossary/#registry-messaging) sends one message to one destination over one channel for an authorised
-caller. It renders the message from a reviewed template, hands it to a provider the operator
-configured, and reports what is known about delivery.
+A permit is ready for collection. Your application needs to text the applicant.
+
+[Registry Messaging](../../reference/glossary/#registry-messaging) fills in a reviewed template and sends one message through your provider.
+You can try it locally with a simulated SMS gateway or a test mailbox.
+
+[Send your first message →](../../tutorials/first-messaging/)
+
+## Has the applicant received the notice?
+
+Your application decides when to send, checks consent and supplies the address.
+Messaging records each attempt. A provider accepting the message does not prove delivery.
+Only an HTTP provider configured to report delivery can confirm it. SMTP email stays marked as submitted.
+
+Messaging erases the content and contact details when retention ends, except for messages still waiting or held for investigation.
 
 {/* Evidence: products/messaging/README.md;
-    crates/registry-messaging-core/src/access.rs, AccessProfile. */}
-
-## What you work with
-
-You define a package, and an operator defines a runtime file. A package is the reviewed
-configuration a deployment serves unchanged. Three of its parts carry most of the work:
-
-- A template renders the message from the data a request carries, in each locale it declares. It
-  has a JSON Schema for that data, and it can carry a sample that `messagingctl check` renders.
-- A sender profile fixes a channel, email or SMS, to one provider and one sender identity. It says
-  how a failed send is retried, how long a message may wait, and what happens when a send may have
-  reached the provider.
-- An access profile names the OAuth clients it admits, the scopes their tokens carry, the sender
-  profiles and templates a sender may use, and the rate limits that apply.
-
-The package declares each provider's type, `smtp` or `http`, and whether the provider deduplicates
-a repeated send. For an `http` provider it also holds the request scripts and says whether the
-provider reports delivery. The endpoint, credentials, and callback secret belong to the runtime
-file, together with the database, the token issuer, the audit journal, and retention.
-
-A caller picks a sender profile and a template, and sends the recipient and the data. Messaging
-answers `202` once the message is queued. A caller that lost that answer sends the same body under
-the same `Idempotency-Key`. It gets the original answer back while Messaging keeps the receipt, 7
-days by default, and never a second message. An access profile can also let a caller send its own
-content with no template (`allowDirectContent`).
-
-{/* Evidence: crates/registry-messaging-core/src/package.rs, MessagingProject, SenderProfile,
-    Channel and RetryPolicy; crates/registry-messaging/src/config.rs, RuntimeConfig;
-    crates/registry-messaging-core/src/wire.rs, MessageDispatch and MessageReport;
-    products/messaging/generated/registry-messaging.openapi.json, the Idempotency-Key header on
-    the submit operation. */}
-
-## What a message is once accepted
-
-Before it answers `202`, Messaging resolves the caller's access profile, checks the data against
-the template's schema, renders every part, and stores the message with its recipient and rendered
-content. Nothing renders later, so a package change never alters a message already accepted.
-
-A worker then sends it. The message carries two separate facts. Dispatch is what Messaging did, and
-`submitted` means the provider accepted the message. Report is what the provider said afterwards.
-`status` reads `delivered` only when the provider reported it.
-
-Whether a message can reach `delivered` depends on the provider, not the channel. An `http`
-provider whose `provider.yaml` sets `capabilities.receipts: callback` posts reports that move the
-status on, for SMS or email. Any other provider reports nothing, so an email sent through SMTP stays `submitted`. A
-send that failed in a way a later attempt may overcome is retried with growing delays. It stops
-when it succeeds, runs out of attempts, or expires. A permanent refusal is not retried. The
-[message status](../../reference/apis/registry-messaging/#message-status) and the
-[dispatch policy](../../reference/messaging-configuration/#dispatch-policy) hold the states and the
-defaults.
-
-{/* Evidence: crates/registry-messaging/src/messages.rs, prepare_submission();
+    crates/registry-messaging-core/src/access.rs, AccessProfile;
     crates/registry-messaging-core/src/wire.rs, MessageDispatch, MessageReport, derive_status();
-    crates/registry-messaging-core/src/package.rs, RetryPolicy, DEFAULT_MAXIMUM_ATTEMPTS and
-    DEFAULT_EXPIRY_SECONDS; crates/registry-messaging/src/callbacks.rs. */}
-
-## Who owns each answer
-
-Three parties own three different answers:
-
-- The caller's source of record owns why and when to send, the recipient, and whether the person
-  agreed to be contacted. Messaging decides none of them.
-- Messaging owns rendering, the queue, attempts, receipts, retention, and its audit journal.
-- The provider owns delivery. Messaging repeats what the provider reported and never more.
-
-One state belongs to nobody yet. `unknown` means a send may have reached the provider and nobody can
-tell. Under the sender profile's default `onUncertain: hold`, the worker sends nothing more until an
-operator who has asked the provider settles it.
-
-{/* Evidence: products/messaging/README.md; crates/registry-messaging-core/src/access.rs,
-    AccessProfile; crates/registry-messaging/src/dispatch.rs; products/messaging/contracts/;
-    products/messaging/generated/registry-messaging.openapi.json, getMessage. */}
-
-## What it is not
-
-Messaging is not a contact directory, a consent registry, or a scheduler. It holds no recipient
-beyond what a request carries. It erases rendered content and contact details when the retention
-period ends, counted from when the message finishes. A message still waiting or held as `unknown`
-keeps them.
-
-Being allowed to act on a record elsewhere does not let a caller send. Every product reaches
-Messaging over its public HTTP contract, and Messaging's own access profile decides. An
-authorisation the caller holds in another product does not carry over. Messaging never writes to
-another product's database.
-
-{/* Evidence: products/messaging/README.md; crates/registry-messaging/src/retention.rs;
+    crates/registry-messaging/src/messages.rs, prepare_submission();
+    crates/registry-messaging/src/callbacks.rs;
+    crates/registry-messaging/src/retention.rs;
+    crates/registry-rstack-dev/src/messaging.rs, start_sinks;
     products/messaging/scripts/check_dependency_direction.py. */}
 
-## Try it locally
+## Avoid sending twice
 
-`rstack dev` runs a package, such as the starter, on your machine, with Mailpit to catch email and
-a mock SMS gateway that reports delivery.
+If your application loses the reply, repeat the same request with the same idempotency key while the receipt is available.
+The default window is seven days.
 
-{/* Evidence: crates/registry-rstack-dev/src/messaging.rs, start_sinks and config. */}
+If Messaging loses the provider's reply, it marks the outcome `unknown`.
+By default it pauses retries until an operator [checks with the provider](../../operate/messaging/#settle-an-unknown-outcome).
 
-## Next
+{/* Evidence: crates/registry-messaging/src/dispatch.rs;
+    products/messaging/generated/registry-messaging.openapi.json, getMessage. */}
 
-- [Send your first message](../../tutorials/first-messaging/) to send one SMS and one email
-  locally.
-- [Author a Messaging package](../../configure/messaging/) to add a locale and package your change.
-- [Deploy Registry Messaging](../../operate/messaging/) to run it against PostgreSQL and your own
-  providers, inspect messages, and recover them.
-- [Registry Messaging API](../../reference/apis/registry-messaging/) for routes, limits, and problem
-  codes.
+## Go further
+
+- [Author a Messaging package](../../configure/messaging/) for templates, locales, sender profiles, and access profiles.
+- [Deploy Registry Messaging](../../operate/messaging/) against PostgreSQL and real providers, and recover `unknown` sends.
+- [Registry Messaging API](../../reference/apis/registry-messaging/) and [security model](../../security/messaging/).

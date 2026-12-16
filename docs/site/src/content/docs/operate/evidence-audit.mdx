@@ -13,27 +13,17 @@ locale: en
 standards_referenced: []
 ---
 
-You run a deployed Registry Evidence service and answer for what it disclosed. For every admitted
-operation, Evidence writes one entry before any source read and one with its outcome, and refuses
-the request when an entry cannot be written. An authenticated request refused at authorisation
-writes one refusal entry and no access attempt. Authentication failures, malformed requests,
-invalid selectors, and rate-limited requests write nothing. The log
-is tamper-evident only once it reaches the append-only storage you ship it to.
+For every admitted operation, Registry Evidence writes one audit entry before any source read and
+one outcome entry before releasing bytes, refusing the request fail-closed if an entry cannot be
+written. Authenticated authorisation refusals write one refusal entry without touching sources.
+Authentication failures, malformed requests, invalid selectors, and rate-limited requests write
+nothing. Tamper evidence comes from the append-only storage you ship entries to.
 
-{/* Evidence: crates/registry-evidence/src/audit.rs, EvidenceAuditLog;
-    crates/registry-evidence/src/runtime.rs, map_request_limit and append_authorization_refusal;
-    crates/registry-evidence/src/runtime_tests.rs, "authentication failures are not audited" and
-    "pre-material selector failures are not audited";
-    products/evidence/OPERATOR-CONTRACT.md, "Audit destinations, rotation, and retention". */}
+## Choose and preflight the audit destination
 
-Audit records include a `posture` member. Credential-free source bindings and the local
-signing key file are available in the development posture.
-
-## Choose where the audit log is written
-
-You author the `audit` block in the deployment target, not in the runtime file. The
-[production example target](https://github.com/registrystack/registry-stack/blob/main/products/evidence/reference/deployment-targets/environments/production/evidence/target.yaml)
-declares:
+Author the `audit` block in your deployment target (`evidencectl package` puts `hashKeyRef` and
+`hashKeyVersion` into the governed package and `destination`, `path`, `rotateBytes`, and
+`retentionDays` into `runtime.yaml`):
 
 ```yaml
 audit:
@@ -42,39 +32,22 @@ audit:
   path: /var/lib/registry-evidence/production/evidence.jsonl
 ```
 
-`evidencectl package` splits the block. `audit.hashKeyRef` and `audit.hashKeyVersion` name the
-audit master and its version, and go into the governed package. `audit.destination`,
-`audit.path`, `audit.rotateBytes`, and `audit.retentionDays` go into the candidate's
-`runtime.yaml`:
-
-- `destination: file`, the default, appends to `path` and acknowledges an entry only after it is
-  synced to disk. It rotates the active file at `rotateBytes` (100 MiB by default) and deletes
-  sealed files older than `retentionDays` (90 by default).
-- `destination: stdout` writes one flushed line per entry on standard output, and refuses `path`,
-  `rotateBytes`, and `retentionDays`: durability, rotation, and retention belong to your
-  collector. Operational records go to standard error.
-
-One process writes one file. The writer holds `<path>.lock` for its whole life, so give each
-replica its own `path` or use `stdout`. The directory must belong to the service user and be
-unwritable by group or others.
+- `destination: file` (default): fsyncs each entry, rotates at `rotateBytes` (default 100 MiB) to
+  `<path>.<8-digit-seq>` (tracked in `<path>.seq`), and deletes sealed segments after
+  `retentionDays` (default 90). Each replica requires its own `path` (`<path>.lock` enforces one
+  writer) in a service-user-owned directory unwritable by group or others.
+- `destination: stdout`: flushes one JSON line per entry to stdout (refuses `path`, `rotateBytes`,
+  `retentionDays`, operational logs go to stderr).
 
 :::caution[Archive chained logs before the first start]
-A runtime that wrote the older chained format left `<path>.<sequence>` segments and an active file
-behind. The writer refuses to start on a chained active file, and retention deletes old sealed
-segments under the same names. Archive them to append-only storage and point `path` at a
-directory that holds no old segments.
+The writer refuses to start on an older chained active file, and retention deletes old sealed
+segments sharing the same naming pattern. Archive chained logs to append-only storage and point
+`path` at a clean directory.
 :::
 
-{/* Evidence: crates/registry-evidence-authoring/src/target_binding.rs, TargetAudit,
-    TargetAuditDestination, and target_audit_fields_are_partitioned_by_ownership;
-    products/evidence/contracts/runtime.schema.yaml, rotateBytes and retentionDays;
-    products/evidence/contracts/bundle.schema.yaml, hashKeyVersion;
-    crates/registry-platform-audit/src/writer.rs, DEFAULT_AUDIT_ROTATE_BYTES,
-    DEFAULT_AUDIT_RETAIN_DAYS, and require_current_entry_format. */}
-
-## Preflight the audit path
-
-Before you start a candidate, prove its audit file sits on your persistent storage:
+Preflight a candidate on the host before starting (add `--without-audit-lock` when staging beside
+a running replica, `--require-audit-under` refuses `stdout` and exits 3 with
+`evidence.deployment.audit-outside-root` outside the root):
 
 ```sh
 evidencectl doctor \
@@ -82,251 +55,71 @@ evidencectl doctor \
   --require-audit-under /var/lib/registry-evidence
 ```
 
-When every dependency is reachable, doctor prints `Dependency preflight passed for` the runtime
-file and a `Proof:` line. When the audit path resolves outside the root, cannot be
-resolved, or the root does not exist on the host, it refuses with
-`evidence.deployment.audit-outside-root` and exits 3. A `stdout` destination is refused here,
-because it has no local file.
+Inspect on-disk package digest and target-authority activations offline via
+`evidencectl status --runtime-config FILE` (exit 0 complete, 1 domain refusal, 2 usage error, 3
+operational failure, `activeBindsPackage: false` warns that `serve` will refuse startup until an
+authority is activated for this package, use `evidence authority history --runtime-config FILE`
+if `package.root` has been removed).
 
-A candidate staged beside the instance it replaces meets the running writer's lock:
-
-```text
-Evidence runtime dependency preflight refused <runtime-file>
-error[evidence.deployment.audit-unavailable] <runtime-file>
-  runtime audit initialization failed: another process holds the single-writer lock beside the audit file; stop it before starting this one
-  next: Make the audit destination writable by this user and free of another writer, as the message says.
-1 error, 0 warnings in <count> files
-Next: Another Evidence instance holds this audit destination's writer lock. To check a candidate staged beside it, rerun doctor with --without-audit-lock; otherwise stop the other writer first.
-```
-
-Rerun with `--without-audit-lock`. Doctor still checks the destination's ownership, modes, write
-access, and final entry, and its `Proof:` line says a second writer is not detected.
-When the declared posture conflicts with the package's assurance profile, doctor reports
-the conflict and checks the local audit destination. It exits 1 and leaves live dependencies
-unchecked. Change the posture or select a matching package, then rerun doctor.
-
-See [`evidencectl doctor`](../../reference/cli/evidencectl/doctor/) for every option.
-
-{/* Evidence: crates/registry-evidencectl/src/runtime.rs, HELD_LOCK_ACTION, proof_boundary, and
-    LOCK_FREE_PROOF_BOUNDARY; crates/registry-evidence/src/main.rs, run_check. */}
+{/* Evidence: crates/registry-evidence/src/audit.rs; crates/registry-evidence/src/runtime.rs;
+    crates/registry-evidence-authoring/src/target_binding.rs;
+    crates/registry-platform-audit/src/writer.rs; crates/registry-evidencectl/src/runtime.rs;
+    crates/registry-evidencectl/src/status.rs; crates/registry-evidence/src/main.rs. */}
 
 ## Ship audit to append-only storage
 
-Tamper evidence comes from where entries end up, not from the file the service writes. Once the
-service runs:
+1. Choose storage the Evidence host cannot rewrite (object-locked bucket, write-once archive, or
+   restricted log pipeline).
+2. In `file` mode, ship every sealed `<path>.<sequence>` file before `audit.retentionDays` deletes
+   it, keying archives by host or replica (numbering restarts if `<path>.seq` is lost).
+3. If a crash leaves `<path>.torn` (unacknowledged partial tail), inspect, archive, and remove it:
+   the writer refuses a later torn tail while `<path>.torn` remains.
+4. In `stdout` mode, point your collector at the append-only store.
+5. Verify delivery in backup and incident drills by finding an operation's paired entries via
+   `correlation`. Restore audit history into the archive store, never into the live directory.
 
-1. Pick a store the Evidence host cannot rewrite: object storage with an object lock, a
-   write-once archive, or a log pipeline whose retention the Evidence operator account cannot
-   change.
-2. With `destination: file`, ship every sealed file. Rotation renames the active file to
-   `<path>.<sequence>`, an ascending eight-digit number, and the next number is kept in
-   `<path>.seq`. Copying a sealed file is safe at any time. Ship each one before
-   `audit.retentionDays` deletes it, so set that key in the target's `audit` block longer than
-   your shipper can fall behind. Key archived files by host or replica as well as by name: two
-   replicas use the same names, and numbering restarts when `<path>.seq` is lost.
-3. If a crash left `<path>.torn`, the bytes of an unfinished entry that belongs to no
-   acknowledged entry, inspect it, archive it with the sealed files, and then remove it. The
-   writer refuses a later torn line while the side file is still there.
-4. With `destination: stdout`, point your collector at the store; each line on standard output
-   is one entry.
-5. Verify, as part of your backup, restore, and incident procedures, that entries reach the
-   store: pick an operation and find its entries there by their shared `correlation`.
+Never rename, edit, or truncate the active audit file while running: the writer treats that as
+tampering and fails closed until restart. If a `stdout` collector stalls past 5 seconds, Evidence
+refuses audited requests and fails `/ready` (logging `audit stream has held one entry past the
+write deadline`): restore the collector rather than restarting to avoid losing queued entries.
 
-Restore audit history into that store, never into the live audit directory. The
-[operator contract](https://github.com/registrystack/registry-stack/blob/main/products/evidence/OPERATOR-CONTRACT.md#audit-destinations-rotation-and-retention)
-is the authority for these rules.
-
-Never rename, edit, or truncate the active file while the service runs: the writer treats that as
-tampering, and every later audited request fails closed until a restart. A `stdout` destination
-stalls when its collector stops reading. After the writer has held one entry for 5 seconds,
-audited requests are refused and readiness fails; standard error carries
-`audit stream has held one entry past the write deadline`, and later
-`audit stream took the entry it was holding` once the collector reads again. Restore the collector
-rather than restarting, which can lose queued entries.
-
-{/* Evidence: crates/registry-platform-audit/src/writer.rs, write_next_sequence,
-    recover_torn_tail, STREAM_WRITE_DEADLINE, StreamEvent::StallStarted, and
-    StreamEvent::StallEnded;
-    products/evidence/OPERATOR-CONTRACT.md, "Audit destinations, rotation, and retention" and
-    "Ship audit to append-only storage". */}
-
-## Check runtime status
-
-Run `evidencectl status` to inspect the verified package digest a runtime file binds and its
-committed target-authority activation history:
-
-```sh
-evidencectl status --runtime-config FILE
-```
-
-`--runtime-config` accepts a relative or absolute path.
-Pass `--posture development` or `--posture production` to declare a posture explicitly.
-When you omit `--posture`, `evidencectl` reads `REGISTRY_STACK_POSTURE` and defaults to
-`production`.
-Pass global `--format json` for a machine-readable report envelope.
-Run `evidencectl status --help` for the full option list.
-
-`evidencectl status` is read-only and offline.
-It delegates to the version-matched `evidence` binary, resolved the same way as `doctor`.
-Unmanaged installations search `EVIDENCE_BIN`, a sibling binary, and `PATH`, while `rstack` uses
-only its selected generation.
-It reads the runtime file under the declared posture and verifies the package at `package.root`
-to report its actual `packageDigest`.
-It never infers `packageDigest` from activation history or from `package.expectedDigest` alone.
-When the runtime file binds `authority`, it reads `authority-state.json` under the store's
-integrity and ownership checks.
-It performs no dependency probe, takes no locks, writes no audit entry, reads no secrets, and
-opens no network connection.
-Successful reports omit paths, identity values, timestamps (`activatedAt`), and authority
-documents.
-
-The reported shape depends on whether the runtime file binds target authority:
-
-- Unbound runtime: `status` exits `0`, reports `packageDigest` and `authority` as `unbound`, and
-  omits `activations` and `activeBindsPackage`.
-- Bound runtime: `status` exits `0`, reports `packageDigest` and `authority` as `bound`, sets
-  `activeBindsPackage`, and lists `activations` oldest first (ascending `sequence`, newest last)
-  with `sequence`, `revision`, `digest`, and `packageDigest`.
-
-When the runtime is bound, `activeBindsPackage` reports whether the newest committed activation
-passes the startup binding check for the verified package and `authority.target`.
-A `false` result still exits `0`.
-In text output, `status` prints a warning that the newest activation is for another package or
-target and the runtime will not start until an authority is activated for this package.
-
-An activation takes effect at the next start of `evidence serve`, because a running process keeps
-the authority snapshot it loaded at startup.
-`evidencectl status` reads on-disk deployment state offline and never contacts a running process.
-Use `GET /ready` to check whether a running process serves traffic.
-`GET /ready` reports readiness and posture without the active package digest or activation history.
-
-| Exit code | Class | Meaning and next step |
-|---|---|---|
-| `0` | `complete` | Runtime and package verified, and if `activeBindsPackage` is `false`, activate an authority for this package and target before starting `evidence serve`. |
-| `1` | `domain-refusal` | Fix the reported `package.expectedDigest` mismatch, posture refusal, invalid runtime file, corrupt state, or unsafe authority store permissions, then rerun `status`. |
-| `2` | `usage-error` | Fix the invalid arguments, unsupported `--format`, invalid `--posture`, or `REGISTRY_STACK_POSTURE` conflict, which `evidencectl` refuses before running `evidence`. |
-| `3` | `operational-failure` | Restore a missing runtime file or `package.root`, activate or repair an unreadable authority store, verify the matching `evidence` binary, or clear delegated run bounds, then rerun `status`. |
-
-If `package.root` is missing, `status` exits `3` and tells you that
-`evidence authority history --runtime-config FILE` still reads committed history.
-When a bound runtime has no active authority or an unreadable store, `status` exits `3` and
-advises activating an authority and rerunning `status`.
-
-{/* Evidence: crates/registry-evidencectl/src/lib.rs, Command::Status;
-    crates/registry-evidencectl/src/status.rs, StatusArgs, StatusReport, StatusActivation,
-    AuthorityState, ACTIVE_MISMATCH_WARNING, StatusOperationalDiagnostic, and render_human;
-    crates/registry-evidencectl/src/evidence_binary.rs, resolve_matching_within and
-    run_bounded_capture;
-    crates/registry-evidence/src/bundle.rs, preflight_runtime_package and
-    activation_binds_package;
-    crates/registry-evidence/src/authority.rs, history() and AuthorityError;
-    crates/registry-evidence/src/server.rs, ready();
-    crates/registry-evidencectl/tests/status.rs,
-    status_renders_unbound_and_bound_authority_shapes_in_json_and_text,
-    status_fails_operationally_on_missing_or_mismatched_evidence_binary,
-    status_never_leaks_paths_child_identity_or_arbitrary_payload_on_success, and
-    status_distinguishes_runtime_domain_refusals_from_operational_failures_and_preserves_guidance;
-    crates/registry-evidencectl/tests/production_handoff.rs, assert_readonly_status. */}
-
-## Inspect target authority history
-
-`evidence authority history --runtime-config FILE` validates the runtime configuration and
-its posture, then reads the activation records from the configured authority store.
-Because `evidencectl status` requires the package at `package.root` to verify `packageDigest`,
-use `evidence authority history --runtime-config FILE` (or the unchanged passthrough
-`evidencectl runtime -- authority history --runtime-config FILE`) when you need to inspect
-committed activations after their packages have been removed.
-For a new activation, `evidence authority activate` checks the pinned package and its posture
-before opening the audit destination or writing authority state.
-
-{/* Evidence: crates/registry-evidence/src/main.rs, AuthorityCommand::History;
-    crates/registry-evidence/src/bundle.rs, preflight_runtime_package;
-    crates/registry-evidence/tests/cli.rs,
-    authority_history_preserves_exact_text_columns_before_and_after_package_removal and
-    authority_activation_requires_development_for_a_local_bundle. */}
+{/* Evidence: crates/registry-platform-audit/src/writer.rs;
+    products/evidence/OPERATOR-CONTRACT.md. */}
 
 ## Read what an entry establishes
 
-Each entry is one JSON line. New lines include a `posture` of `development` or `production`.
-Retained lines can omit this member. New authorised operations use
-`registry.evidence.audit/v3` or `registry.evidence.audit.request-batch/v3`;
-authorisation refusals keep `registry.evidence.audit.authorization-refusal/v2`.
-Retained authorised `/v2` entries remain readable history. Entries are not chained. The
-[`audit-event.schema.yaml`](https://github.com/registrystack/registry-stack/blob/main/products/evidence/contracts/audit-event.schema.yaml)
-and
-[`request-batch-audit-event.schema.yaml`](https://github.com/registrystack/registry-stack/blob/main/products/evidence/contracts/request-batch-audit-event.schema.yaml)
-contracts define the members and each phase's closed decision values. The record's `phase` says
-what the entry establishes:
+Each JSON line carries `posture` (`development` or `production`, retained older entries may omit
+it) and its schema: `registry.evidence.audit/v3`, `registry.evidence.audit.request-batch/v3`,
+`registry.evidence.audit.authorization-refusal/v2`, or `registry.evidence.audit.public-check/v1`.
+Requester and subject handles are keyed pseudonyms (`hmac-sha256:v<version>:`). Entries never
+carry raw selectors, source or released values, or tokens.
 
 | Record phase | What it establishes | What it does not establish |
 |---|---|---|
-| `access-attempt` | Authentication and the complete authority path were accepted before source credentials or data were touched. In a current `/v3` record, `executionBounds` captures the positive operation, deadline, and response-byte limits that govern the acquisition. | That the source returned a record or that anything was released. The bounds carry no endpoint, credential, secret, or source value. |
-| `disclosure-release` | The named concepts were serialised and durably recorded before the response bytes left the service. | That the source fact was true or that the caller used it correctly. |
-| `denial` | The operation was refused, either as an authenticated authorisation refusal or as an evaluation that decided no answer. | The rejected requirement, selector, or source value behind it. |
-| `transient-failure` | An admitted operation failed in one closed, value-free class a retry may clear. | The selector, source value, or credential that triggered it. |
+| `access-attempt` | Authentication and full authority path passed before touching source credentials or data. `/v3` records include closed `executionBounds` (`maximumDataOperations`, `acquisitionDeadlineMilliseconds`, `maximumResponseBytes`, defaults `5`, `30000`, `1048576`). | That the source returned a record or released anything. |
+| `disclosure-release` | Named concepts were serialised and durably recorded before response bytes left the service. | That the source fact was true or used properly. |
+| `denial` | Operation refused at authorisation or evaluation decided no answer. | The rejected requirement, selector, or source value. |
+| `transient-failure` | Admitted operation failed in a closed, value-free retryable class. | The selector, source value, or credential involved. |
 
-Requester and subject handles are keyed pseudonyms prefixed `hmac-sha256:v<version>:`, derived
-from the audit master: protected correlators, not anonymous values. A record never
-carries a raw selector, a released or source value, or an access token. No supported tool turns a
-person's identifier into their access history, so do not expose the audit master or raw records
-to build one. Read audit entries from the configured destination.
+The acquisition deadline gates admission to the terminal release append (once admitted, the append
+completes and may return after expiry, a signed source's `validUntil` stays an independent bound).
 
-The closed `executionBounds` object appears only on current `/v3` access attempts. Its members are
-`maximumDataOperations`, `acquisitionDeadlineMilliseconds`, and `maximumResponseBytes`. Evidence captures the
-effective values from the immutable runtime configuration before credential resolution or source
-effects. When `sourceAcquisition` is omitted, the values are `5`, `30000`, and `1048576`.
-Terminal `/v3` records and retained `/v2` records omit the object. The deadline gates admission to
-the terminal release append, the disclosure-begin boundary. If that append is admitted before expiry,
-it completes without cancellation and the exact audited bytes may return after expiry; this is not
-a hard wall-clock response cutoff.
-A signed source's verified `validUntil` remains an independent data-validity bound.
-
-{/* Evidence: crates/registry-evidence/src/audit.rs, AUDIT_SCHEMA, REQUEST_BATCH_AUDIT_SCHEMA,
-    AUTHORIZATION_REFUSAL_AUDIT_SCHEMA, AuditPhase, AuditDecision, and requester_pseudonym;
-    crates/registry-evidence/src/runtime.rs, execute_source_stage, evaluate, and
-    evaluate_request_batch;
-    crates/registry-platform-audit/src/writer.rs, AuditEntry;
-    products/evidence/OPERATOR-CONTRACT.md, "Audit and operational data". */}
+{/* Evidence: crates/registry-evidence/src/audit.rs; crates/registry-evidence/src/runtime.rs;
+    products/evidence/contracts/audit-event.schema.yaml;
+    products/evidence/contracts/request-batch-audit-event.schema.yaml. */}
 
 ## Expose the public check route
 
-`POST /v1/public-check` is experimental (`v1alpha1`) and unauthenticated, and it reads registry data.
-A holder, or anyone the holder shows a certificate to, scans a QR code and a static page calls the
-route to learn whether the certificate is `valid`, `suspended`, `revoked` or `expired`.
-Declaring `publicCheck` in the package does nothing until a target authority activates it; until
-then the route is not registered and answers like any unknown route.
-The synthetic public check example project in the repository carries the package sources, a pack and a page.
+`POST /v1/public-check` is experimental (`v1alpha1`) and unauthenticated, returning only `valid`,
+`suspended`, `revoked`, or `expired` after target-authority activation (unactivated routes return
+404). Source or pack failures before check-code comparison return `503 source.unavailable`. Run it
+on a dedicated Evidence instance with its own keys so institutional signing keys stay off the
+internet-reachable process and public floods cannot exhaust relying-service slots.
 
-Source failure before the check code is compared (transport, timeout, budget, an error status from
-the Source, or protocol, which includes a facts-schema refusal and an extract-script failure) answers
-`503 source.unavailable`.
-The only statuses are `valid`, `suspended`, `revoked` and `expired`; anything else fails closed.
-
-{/* Evidence: crates/registry-evidence/src/public_check_tests.rs
-    an_unactivated_check_answers_exactly_as_an_unknown_route,
-    a_failing_source_is_a_dependency_failure_not_a_miss,
-    public_check_facts_schema_failure_answers_unavailable_after_the_access_audit,
-    public_check_status_values_outside_the_four_statuses_are_refused_at_load;
-    crates/registry-evidence/src/public_check.rs PUBLIC_CHECK_ROUTE. */}
-
-### The proxy rule
-
-Run Evidence bound privately and put a path-restricted proxy in front of it.
-The proxy must:
-
-1. Forward exactly `POST` and `OPTIONS` on `/v1/public-check`.
-   The proxy refuses everything else: the fragment below answers 403 to other methods on that path,
-   and any other path matches no location and answers 404.
-2. Apply a per-client request limit and a cap on the whole path, and answer 429 when either is
-   exceeded.
-   Evidence has no rate limiter on this route and never reads a client address.
-3. Keep no log with client addresses for that location, access or error.
-   Nginx writes the client address into error-log lines, including `limit_req` refusals and upstream
-   errors.
-4. Terminate TLS on the check origin that is printed on the certificate.
-
-The following nginx fragment illustrates the rule.
-It is not shipped configuration; adapt it to your proxy.
+Place a TLS-terminating, path-restricted proxy in front (Evidence applies no rate limiter and
+reads no client IP here): forward only `POST` and `OPTIONS` on `/v1/public-check`, apply
+per-client and global rate limits returning `429`, and disable client-IP access and error logging
+for that location:
 
 ```nginx
 limit_req_zone $binary_remote_addr zone=check:1m rate=10r/m;
@@ -343,60 +136,30 @@ location = /v1/public-check {
 }
 ```
 
-The location-level `error_log /dev/null crit;` keeps `limit_req` refusals (logged at `warn` in the
-fragment) and upstream errors out of any file.
-The operator gives up the proxy-side upstream error lines for this path; Evidence still audits and
-logs its own failures.
+Pack and static-page rules:
 
-Run the check on its own Evidence instance, with only this definition and its own keys.
-That keeps institutional signing keys out of an internet-reachable process and stops a flood on the
-public path from using admission slots that relying services need.
-A shared instance works but is not recommended.
-
-{/* Evidence: crates/registry-evidence/src/public_check_tests.rs
-    only_the_check_route_is_readable_cross_origin, the_check_reads_no_header_but_its_content_type,
-    a_check_only_authority_serves_the_check. */}
-{/* TODO[evidence]: the proxy requirements and the nginx fragment are operator guidance with no
-    code or test proof; Evidence's lack of a rate limiter and of any client-address read is
-    shown only by the absence of such code on this route. */}
-
-### Write a pack for a public check
-
-The runtime compares the check code only after the Source returns a record, and a number with no
-record never reaches a record-content failure.
-If a pack refused one record's content before that comparison (a facts-schema refusal, a script
-throw), the resulting 503 would show that the record exists.
-A register that answers an error status for one record but not for an unknown number has the same
-effect.
-The example pack therefore keeps its facts schema to member types, declares a record whose number
-does not exactly match the requested number as no-match, and checks record content in the
-derivation, which runs after the comparison.
-There only a caller holding the right check code sees a failure.
-
-Give the Source's inputs schema a pattern for the number, as the example pack does.
-A number the inputs schema refuses answers `400`, and the page says the number or code is not in the
-expected format.
-A number it admits but that the route cannot place in a request path segment (a `/`, a `%`, a dot
-segment) answers `503` instead, and the page says the service is unavailable.
-If your certificate numbers can contain `/`, bind the number to a query parameter rather than a path
-segment.
-
-{/* Evidence: crates/registry-evidence/src/public_check_tests.rs
-    public_check_facts_schema_failure_answers_unavailable_after_the_access_audit,
-    a_number_the_source_path_cannot_carry_is_refused_before_the_source_is_read,
-    public_check_input_schema_refusal_answers_the_malformed_request,
-    every_miss_is_one_identical_not_found. */}
+- Avoid existence leaks in the pack: keep facts schemas to member types, treat mismatched document
+  numbers as no-match, and run content checks in derivation (after check-code comparison). Put a
+  pattern on the Source inputs schema, and bind numbers containing `/` to a query parameter rather
+  than a path segment (unplaceable path segments fail with `503`).
+- Print QR URLs with the number and code in the URL `#` fragment
+  (`https://check.example.org/#n=<url-encoded number>&c=<code>`) plus the check origin in text so
+  browsers never send codes to static host logs, and have the static page clear the fragment,
+  set `check-endpoint` and CSP `connect-src`, and render with `textContent` (`OPTIONS` returns
+  `Access-Control-Allow-Origin: *`).
+- Public check entries (`registry.evidence.audit.public-check/v1`, `reason: public-check.activated`,
+  no requester/signing fields) distinguish all five `404` misses (`no-match`, `ambiguous`,
+  `unresolved`, `fact-missing`, `code-mismatch`) via `decision` and keyed `selectorBundlePseudonym`
+  without logging check codes, document numbers, client IPs, or headers.
 
 ### Generate check codes
 
-The system that issues the certificate generates the code and stores it on the record; Evidence does
-not.
-Issue exactly 24 RFC 4648 base32 characters (`A` to `Z` and `2` to `7`).
-If you issue from Base Registry Engine (BReg), configure
-[a generated string field](../../configure/breg/#generate-business-identifiers)
-with `type: random`, `alphabet: base32`, and `length: 24`. Omit the prefix.
-For other issuers, encode 15 bytes from the operating system's random source as base32 without padding.
-Both methods give 120 random bits.
+The issuing system generates and stores the check code (never derive it from the certificate number
+or a key): exactly 24 unpadded RFC 4648 base32 characters (`A` to `Z`, `2` to `7`, 120 random bits). In
+Base Registry Engine (BReg), configure a
+[generated string field](../../configure/breg/#generate-business-identifiers) with `type: random`,
+`alphabet: base32`, `length: 24`, and no prefix (BReg's default alphabet emits `8` and `9`, which
+Evidence refuses). In Python:
 
 ```python
 import base64
@@ -406,337 +169,76 @@ check_code = base64.b32encode(secrets.token_bytes(15)).decode("ascii")
 assert len(check_code) == 24 and "=" not in check_code
 ```
 
-Do not derive the code from the certificate number or from any key.
-It is a capability the holder hands to the checker.
-A record issued before codes existed has no code and can never match.
-About four in five 24-character codes from BReg's default alphabet contain `8` or `9`.
-Evidence refuses these codes as malformed before lookup.
-If you already printed such a code on a document, issue a new code for it or check the record with
-an authenticated request.
-
-{/* Evidence: products/evidence/contracts/public-check-request.schema.yaml pattern;
-    crates/registry-breg/src/contract.rs, RandomIdentifierAlphabet;
-    crates/registry-evidence/src/public_check_tests.rs a_wrong_code_is_a_miss_the_operator_sees_as_code_mismatch. */}
-
-### Print the QR URL
-
-Print this URL in the QR code, and print the check origin as text beside it so a reader can tell a
-genuine paper from one pointing at a look-alike page:
-
-```text
-https://check.example.org/#n=<url-encoded number>&c=<code>
-```
-
-The number and code are in the URL fragment (after `#`).
-Browsers do not send the fragment to the static host, so the host's access log never holds a code.
-The page removes the fragment from the address bar and the history entry once it has read it.
-The page always shows a two-field form, which a fragment fills in and submits.
-The page strips spaces and hyphens from the code before sending it.
-
-{/* Evidence: products/evidence/examples/public-check/page/check.js parseFragment, normalizeCode,
-    clearFragment;
-    products/evidence/examples/public-check/page/check.test.mjs
-    start removes the fragment from the address bar after reading it. */}
-
-### Serve the page
-
-Serve the example page from any static host on the check origin, or from the same origin as the
-proxy.
-Then:
-
-- Set the `check-endpoint` meta value in `index.html` to your route, for example
-  `https://check.example.org/v1/public-check`.
-- Set `connect-src` in the page's Content-Security-Policy meta to that origin.
-- Evidence answers `OPTIONS` on the route and sends `Access-Control-Allow-Origin: *`, so the page can
-  live on a different origin from the proxy.
-  The route carries no cookie or token, so the wildcard grants nothing a plain HTTP client lacks.
-
-The page has no dependencies and no build step.
-It writes every value from the network with `textContent`, stores nothing, and loads nothing from a
-third party.
-
-{/* Evidence: crates/registry-evidence/src/public_check_tests.rs only_the_check_route_is_readable_cross_origin;
-    products/evidence/examples/public-check/page/check.js textContent. */}
-
-## Read a public check entry
-
-The unauthenticated public check route, `POST /v1/public-check`, writes its own entries. Each one
-is a platform audit entry with the schema `registry.evidence.audit.public-check/v1`, and the
-[`public-check-audit-event.schema.yaml`](https://github.com/registrystack/registry-stack/blob/main/products/evidence/contracts/public-check-audit-event.schema.yaml)
-contract defines it. The route has no requester, actor, client, or grant, so no record names one,
-and none carries a response protection, an Evidence identifier, or a signing key, because the
-public answer is never signed. A check refused before admission (a malformed body, a document
-number that fails the lookup or the Source inputs schema, or a rejected request limit) writes nothing. The entry
-phase is `request` for the access attempt and `response` for every other phase, and the entry
-`correlation` is the record's `operation`.
-
-| Record phase | Decision | What it establishes |
-|---|---|---|
-| `access-attempt` | `authorized` | The subject resolved and the record was durably accepted before the Source was read. `executionBounds` carries the effective acquisition budget. |
-| `disclosure-release` | `released` | The exact answer bytes were serialised and durably recorded before they were returned. `disclosedConcepts` names exactly the status and fields concepts. |
-| `denial` | `no-match`, `ambiguous`, `unresolved`, `fact-missing`, or `code-mismatch` | The check ended in a miss, with a `safeErrorCategory`. |
-| `transient-failure` | `dependency-failure` or `evaluation-failure` | An admitted check failed in a value-free class, with a `safeErrorCategory`. A retry may clear a `dependency-failure`. An `evaluation-failure` can be a package fault that a retry does not clear. |
-
-All five miss decisions are answered to the caller with one identical `404 resource.not-found`
-problem. The log is where you tell them apart: `code-mismatch` also covers a stored check code that
-is absent or malformed, and it is visible to you only. A document number that passes the selector
-profile and the inputs schema but that the Source binds to a path segment it cannot occupy is admitted, so it leaves an `access-attempt` record
-and a `transient-failure` record with `dependency-failure`, and the caller gets
-`503 source.unavailable`; the Source is never contacted.
-
-Every record carries `assuranceProfile`, `eventId`, `occurredAt`, `operation`, `phase`,
-`requirement`, `bundleRevision`, `authorityRevision`, `effectiveGrantDigest`, `purpose`,
-`subjects`, `sourceId`, `adapterId`, `decision`, `reason`, and `durationMilliseconds`. `reason` is
-always `public-check.activated`. `subjects` holds the one presented selector bundle as `role`, `lookup`,
-and a keyed `selectorBundlePseudonym`. Repeated checks of one document number
-share that pseudonym, so you can see one number tried repeatedly without the log holding the number.
-
-A record never carries the presented or stored check code, the document number or any selector
-value, request headers, a client address, an inbound trace context, a source value or fact, or a
-credential. An audit append failure answers `503 service.unavailable` and releases nothing.
-
-{/* Evidence: crates/registry-evidence/src/audit.rs, PUBLIC_CHECK_AUDIT_SCHEMA and the public-check
-    record builders;
-    products/evidence/contracts/public-check-audit-event.schema.yaml, audit_rules. */}
+{/* Evidence: crates/registry-evidence/src/public_check.rs;
+    crates/registry-evidence/src/public_check_tests.rs;
+    products/evidence/examples/public-check/page/check.js;
+    products/evidence/contracts/public-check-request.schema.yaml;
+    products/evidence/contracts/public-check-audit-event.schema.yaml. */}
 
 ## Rotate the audit master
 
-Every pseudonym carries `audit.hashKeyVersion` in its prefix, so entries under different masters
-stay distinguishable in one log and rotation needs no fresh audit path.
+Every pseudonym carries `audit.hashKeyVersion`, so rotation uses the same audit path. Keep the
+audit master distinct from the subject-binding secret and signing key.
 
 :::danger[Raise the version with the master]
 The runtime cannot tell a replacement master from the one it replaces. New bytes under an
 unchanged `hashKeyVersion` silently change every pseudonym under the same prefix.
 :::
 
-1. Generate a fresh, independent master into a new secret file (written `0600`):
+1. Generate a new independent secret (`0600`):
 
    ```sh
    evidencectl keygen secret --output /run/registry-evidence/secrets/evidence-audit-hmac-2
    ```
 
-2. In the deployment target, set `audit.hashKeyRef` to `secret:file/evidence-audit-hmac-2` and
-   raise `audit.hashKeyVersion` by one. Record both versions in your change record.
-3. Repackage the deployment target into a new candidate and install it with the target-host steps
-   in [Build and deploy a Registry Evidence project](../../tutorials/build-and-deploy-evidence-project/).
-   Route traffic only after readiness succeeds.
-4. Keep the previous master under its secret controls for as long as pseudonyms from its version
-   must stay recomputable for an investigation.
+2. Point `audit.hashKeyRef` at the new file and increment `audit.hashKeyVersion` in the deployment
+   target. Record both versions in your change record.
+3. Repackage and deploy the new candidate. Shift traffic after `/ready` passes.
+4. Retain the previous master under secret controls as long as older pseudonyms must stay
+   recomputable.
 
-The audit master must differ from the subject-binding secret and the signing key.
+{/* Evidence: crates/registry-evidence-authoring/src/target_binding.rs;
+    crates/registry-evidence/src/audit.rs; products/evidence/OPERATOR-CONTRACT.md. */}
 
-{/* Evidence: crates/registry-evidence-authoring/src/target_binding.rs, TargetAudit;
-    crates/registry-evidence/src/audit.rs, valid_pseudonym;
-    products/evidence/contracts/bundle.schema.yaml, hashKeyRef and hashKeyVersion;
-    products/evidence/OPERATOR-CONTRACT.md, "Audit key rotation". */}
+## Production configuration decisions
 
-## Production decisions
+Key rules beyond the
+[Registry Evidence configuration reference](../../reference/evidence-configuration/):
 
-Besides where the audit log is written, a production deployment settles the choices below in its
-deployment target, its Adapter packs, and its runtime file. None of them changes Evidence's public
-schemas. Each key and its bounds are in the
-[Registry Evidence configuration reference](../../reference/evidence-configuration/).
+- Caller OIDC (`authentication.oidc.issuers`): exact `iss`/`aud`, `accessTokenType` defaults to
+  `at+jwt` (`JWT` is an explicit production setting), `algorithms` from `EdDSA`/`ES256`/`RS256`,
+  exact `principalClaim` (no fallback), and `allowedClients`/`requiredScopes` (`unrestricted`
+  still refuses identity-only tokens lacking non-OIDC scopes unless `actorKind` or
+  `clientActorKinds` is declared).
+- Subject authority and lookups: grants never combine across profiles (zero or multiple matching
+  paths deny). `authenticated-grant` requires `requesterClients` and `grantSourceIssuer`. Lookups
+  cap at 16 exact-match fields (max 8,192 bytes, no normalisation/fuzzy matching) with value origin
+  `request`, `authenticated-context`, or `authenticated-grant` capped by `grantCeiling`.
+  `existenceDisclosure` is fixed to `collapse-unresolved`.
+- Sources and SQLite extracts: pin Adapter pack ID, version, digest, route, and acquisition
+  posture (`source-derived`, `field-projected`, or `record-transformed`, source projections require
+  `record-transformed`). Outside `local`, `none` auth requires `mtlsIdentity`, plain HTTP is
+  refused, and `oauth2-private-key-jwt` requires `clientAssertionAudience`. For SQLite extracts,
+  bind every `sourceExtracts` profile to an absolute immutable file path: age is checked against
+  the extract's internal metadata table (1s to 30 days, allowing at most 10 minutes future clock
+  skew before returning `extract-unavailable`).
+- Requirements, time zone, signing, and trust: each enabled requirement needs a unique CCCEV
+  Evidence Type URI (1 to 16 concepts) and an IANA `observationTimezone` when using
+  `legal_local_date`/`legal_local_time`. `production` and `evidence-grade` require Vault/OpenBao
+  Transit over a local Unix socket pinned to one `keyVersion` with no unsigned fallback (`local-jwk`
+  is `local` only). Relying parties pin keys out-of-band (`/.well-known/evidence/jwks.json` is not
+  a trust anchor). Keep retired public keys in `signing.publishedPublicJwkFiles` for at least max
+  assertion validity plus verifier skew. See
+  [Rotate credentials and trust](../advanced/rotate-credentials-and-trust/#rotate-registry-evidence-signing-material).
 
-### Caller authentication
-
-`authentication.oidc.issuers` declares one or more named issuer entries. Each entry names one exact
-issuer and one exact audience, and every inbound token matches the entry its `iss` names.
-
-- `accessTokenType` (per issuer entry) defaults to `at+jwt`, admitting both `at+jwt` and
-  `application/at+jwt`. Writing `JWT` is an explicit production setting that admits `JWT`-typed
-  access tokens while refusing ID-token markers.
-- `algorithms` (per issuer entry) admits one to three of `EdDSA`, `ES256`, and `RS256`. A token
-  signed with any other algorithm is refused.
-- `principalClaim` names the claim that identifies the caller. A token without that claim is
-  refused, and no other claim stands in for it.
-- `allowedClients` (per issuer entry) is `unrestricted`, which admits every client the issuer
-  vouches for (reported as an explicit production setting), or a list that admits exactly those
-  clients.
-- `requiredScopes` is `unrestricted`, which applies no scope gate, or a list of scopes every token
-  must carry. Even under `unrestricted`, an identity-only token carrying no non-OIDC scope is
-  refused unless the issuer entry declares `actorKind` or a matching `clientActorKinds` entry.
-
-{/* Evidence: crates/registry-evidence/src/config.rs, OidcAuthenticationConfig and
-    ADMITTED_ALGORITHM_NAMES; crates/registry-evidence/src/auth.rs, principal extraction in
-    extract_context and claim_paths_are_exact_and_do_not_fallback;
-    products/evidence/contracts/bundle.schema.yaml, oidc-authentication. */}
-
-### Subject authority
-
-Each authority profile declares its basis as `statutory`, `organizational`, `consent`, `delegated`,
-or `explicit-request`, and lists the requester tags a caller's token must carry. Adding a tag
-narrows a profile. A token that carries an actor claim matches only a `delegated` profile, and
-`actorKind` can restrict a profile to `human`, `agent`, or `service` callers.
-
-A grant binds one requirement, one purpose, an audience origin, and the requirement's whole
-subject-role set. Permissions are never combined across grants, so one grant must cover a whole
-request. A request that matches no path, or more than one, is denied. A profile whose subjects use
-`authenticated-grant` must also name its `requesterClients` and the `grantSourceIssuer` it trusts.
-
-{/* Evidence: products/evidence/contracts/bundle.schema.yaml, authority-profile (kind, actorKind,
-    requesterTags, requesterClients, grantSourceIssuer, grants). The deny on zero or multiple paths
-    is stated with its evidence in security/evidence. */}
-
-### Lookups and value origins
-
-A lookup is a closed set of up to 16 fields with a combined size cap of at most 8,192
-bytes. Each field is a `string`, `date`, `uuid`, `integer`, `boolean`, or `controlled-code`. Evidence applies
-no case folding, normalisation, transliteration, or fuzzy matching to a supplied value.
-
-Each grant fixes where a subject role's selector values come from:
-
-- `request` takes them from the caller's request.
-- `authenticated-context` refuses caller values and reads them from the verified token claims the
-  grant names in `valueClaims`.
-- `authenticated-grant` reads the same claims and also requires a verified task grant from the
-  trusted issuer that matches exactly one authority profile.
-
-A requirement's `grantCeiling` caps the origins any deployment target may grant. Every subject role
-has cardinality `one` in Version 1, so a requirement resolves exactly one subject per role.
-
-{/* Evidence: products/evidence/contracts/bundle.schema.yaml, selector-profile, selector-field,
-    grants[].subjects[].valueOrigin, grantCeiling, and subjectRoles[].cardinality. */}
-
-### Source contract and acquisition posture
-
-Each source pins an Adapter pack by id, version, and digest, and names one route. Its acquisition
-posture is the reviewed minimisation claim: `source-derived`, `field-projected`, or
-`record-transformed`, from strongest to weakest. A source cannot claim a stronger posture than the
-pinned route's contract. A source that applies its own projection must claim `record-transformed`.
-
-{/* Evidence: products/evidence/contracts/bundle.schema.yaml, source (pack, route, posture,
-    projection); crates/registry-evidence/src/bundle.rs, source_posture_covers_route and
-    captured_pack_refuses_a_stronger_posture_than_the_selected_route;
-    crates/registry-evidence/src/config.rs, AcquisitionPosture::weakest and SourceConfig validation
-    ("a source projection requires record-transformed posture"). */}
-
-### Source authentication
-
-Each source connection names one authentication kind: `none`, `basic`, `static-authorization`,
-`static-api-key`, `oauth2-client-credentials`, or `oauth2-private-key-jwt`.
-
-- Every secret is a reference, never a value in the bundle.
-- Client credentials travel in the Authorization header or the token request body, never in a
-  query string.
-- `oauth2-private-key-jwt` signs a client assertion with a private key instead of sending a shared
-  secret, and requires `clientAssertionAudience`.
-- The runtime file can bind a client certificate and key to a source endpoint as `mtlsIdentity`.
-- Outside the local assurance profile, a source endpoint with `none` authentication needs an
-  `mtlsIdentity`. Plain HTTP is admitted only under the local profile, at a canonical numeric
-  loopback origin.
-
-[Rotate credentials and trust](../advanced/rotate-credentials-and-trust/#rotate-source-credentials-or-trust)
-covers changing them.
-
-{/* Evidence: products/evidence/contracts/bundle.schema.yaml, source-authentication-policy and
-    secret_policy (prohibited, oauth_placement_rule);
-    crates/registry-adapter-engine/src/auth/token.rs, ClientAuthentication::PrivateKeyJwt and
-    sign_client_assertion; products/evidence/contracts/runtime.schema.yaml, mtlsIdentity;
-    crates/registry-evidence/src/pack_source.rs, SourceBindingReason::Unauthenticated;
-    crates/registry-evidence/src/config.rs, validate_local_unauthenticated_source_origin. */}
-
-### Requirements and Evidence Types
-
-Each enabled requirement names one Evidence Type URI, which every assertion issued for it carries,
-and one to 16 concepts. Two requirements in one bundle cannot share an Evidence Type: a duplicate
-refuses the bundle at startup. The mapping of assertion fields to CCCEV is frozen, so a deployment
-chooses which requirements to enable, not how they map.
-
-{/* Evidence: products/evidence/contracts/bundle.schema.yaml, requirements[].evidenceType;
-    crates/registry-evidence/src/config.rs, RequirementConfig validation and the unique Evidence
-    Type check in check_rules_with_named_map_collisions;
-    products/evidence/contracts/cccev-field-mapping.yaml, status frozen and Evidence.isConformantTo. */}
-
-### Observation time zone
-
-A requirement whose derivation uses `legal_local_date` or `legal_local_time` resolves them from the
-evaluation instant in its `observationTimezone`, an IANA time zone name. Omitting the key resolves
-both in UTC, so near midnight the derived date can differ from the local legal date. An
-unrecognised name refuses the bundle.
-
-{/* Evidence: products/evidence/contracts/bundle.schema.yaml, requirements[].observationTimezone;
-    crates/registry-evidence/src/config.rs, observation timezone check in RequirementConfig
-    validation; crates/registry-evidence/src/kernel.rs, evaluation_context. */}
-
-### Signing key custody
-
-The runtime file's `signer` binds the process to its private key. `local-jwk` reads the key from a
-file secret and is accepted only under the `local` assurance profile. `production` and
-`evidence-grade` require `transit`, which calls a Vault or OpenBao Transit signing proxy over a
-local Unix socket. The runtime passes the proxy no provider token, so token custody and renewal stay
-with the proxy.
-
-A Transit signer pins one exact `keyVersion`, so a provider-side rotation cannot replace the key
-behind an unchanged key id. It keeps no fallback key: a call that exceeds
-`attemptTimeoutMilliseconds` fails the request, and no unsigned assertion is issued.
-[Rotate credentials and trust](../advanced/rotate-credentials-and-trust/#rotate-registry-evidence-signing-material)
-covers key rotation.
-
-{/* Evidence: products/evidence/contracts/runtime.schema.yaml, signer and the signer deployment rule;
-    products/evidence/contracts/bundle.schema.yaml, signing ("no unsigned fallback exists");
-    products/evidence/contracts/jws-profile.yaml, Vault/OpenBao Transit key path;
-    crates/registry-platform-crypto/src/lib.rs,
-    transit_signer_uses_the_common_vault_openbao_es256_wire_contract. */}
-
-### Relying-party trust
-
-Evidence serves its public key set at `/.well-known/evidence/jwks.json`, but that route is not a
-trust anchor. A relying party pins the provider's keys through its own configuration. The
-`evidence verify` command takes the pinned key set as its complete trust set and opens no network
-connection. A deployment may add `signing.certificateChainFile`, a PEM chain certifying the active
-key, so relying parties can validate it against their own trust anchors. Without it, credentials and
-the served key set carry no `x5c`.
-
-After a rotation, keep the previous public key in `signing.publishedPublicJwkFiles` for at least
-the maximum assertion validity plus the verifier clock skew. Evidence does not enforce that period. Relying parties must add the new key to their pinned set to
-verify assertions it signs.
-
-{/* Evidence: products/evidence/contracts/bundle.schema.yaml, signing.jwksPath,
-    signing.certificateChainFile, and signing.publishedPublicJwkFiles;
-    products/evidence/contracts/verification-policy.schema.yaml, command (jwks, network). */}
-
-### Existence disclosure is fixed
-
-`existenceDisclosure` accepts only `collapse-unresolved` in Version 1. A subject that is absent,
-ambiguous, or found with inconsistent inputs returns one identical public problem, so no
-requirement can be configured to reveal which. The
-[Registry Evidence security model](../../security/evidence/) states the timing limit that remains.
-
-{/* Evidence: products/evidence/contracts/bundle.schema.yaml, requirements[].existenceDisclosure. */}
-
-### SQLite extract publication
-
-A source that reads a SQLite extract declares, in its Adapter pack, a logical extract profile and
-`maximumExtractAgeSeconds`, from one second to 30 days. The runtime file's `sourceExtracts` binds
-each profile to one absolute file path, and startup refuses a missing or unused binding. The extract
-states its own publication time and publisher in a one-row metadata table. Its age is measured from
-that publication time, not from the file's modification time. Evidence allows a publication time up
-to and including 10 minutes after the evaluation instant. Evidence refuses a later time as
-`extract-unavailable` before reading any data rows. An extract older than the maximum age also fails
-the request as a dependency failure.
-
-Request failures carry no profile, path, or publisher metadata. For a future extract, deployment
-preflight names only the extract profile and the 10-minute allowance. Check the publisher's clock
-or the extract's publication time, then republish the extract and restart Evidence.
-
-The deployment decides who publishes each extract, how often, and to which path, so that
-publication stays inside that age. It must also ensure that no process changes a mounted extract
-while the source is live.
-
-{/* Evidence: crates/registry-adapter-core/src/pack.rs, SqliteExtractDeclaration (extract_profile,
-    maximum_extract_age_seconds bounded 1 to 2,592,000); crates/registry-evidence/src/bundle.rs,
-    runtime_binding_findings (source-extract-unbound, source-extract-unused);
-    crates/registry-adapter-engine/src/component/sqlite_extract.rs, the one-row metadata query and
-    validate_age; crates/registry-evidence/src/runtime.rs, source_freshness_issues;
-    crates/registry-evidence/tests/statement_source.rs,
-    future_extract_skew_is_inclusive_and_checked_before_reading_rows and
-    a_stale_extract_names_only_its_governed_profile;
-    crates/registry-platform-sqlite/src/capture.rs, same_file;
-    products/evidence/contracts/runtime.schema.yaml, sourceExtracts;
-    products/evidence/contracts/sqlite-extract-source-contract.yaml,
-    maximum_extract_age_seconds.future_dated and diagnostics.conformance_requirement. */}
+{/* Evidence: crates/registry-evidence/src/config.rs; crates/registry-evidence/src/auth.rs;
+    crates/registry-evidence/src/bundle.rs; crates/registry-evidence/src/pack_source.rs;
+    crates/registry-adapter-engine/src/component/sqlite_extract.rs;
+    crates/registry-evidence/tests/statement_source.rs;
+    products/evidence/contracts/bundle.schema.yaml;
+    products/evidence/contracts/runtime.schema.yaml. */}
 
 ## Next
 
-- [Registry Evidence configuration reference](../../reference/evidence-configuration/) for every `audit` key and
-  its bounds.
+- [Registry Evidence configuration reference](../../reference/evidence-configuration/)
+- [Registry Evidence security model](../../security/evidence/)

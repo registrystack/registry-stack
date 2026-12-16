@@ -11,35 +11,36 @@ locale: en
 standards_referenced: []
 ---
 
-An author has handed you a Registry Messaging package and its digest, as
-[Author a Messaging package](../../configure/messaging/) produces. Here you serve it against
-PostgreSQL behind your TLS edge, then operate its messages and retention.
+Serve a Registry Messaging package (built in [Author a Messaging package](../../configure/messaging/))
+against PostgreSQL 17+ behind your TLS proxy, then operate messages and retention.
 
 ## What you provide
 
-- **PostgreSQL 17 or newer** over TLS: one database, a migration role, and a runtime role.
-- **An OpenID Connect issuer** that issues RFC 9068 access tokens to the clients the access
-  profiles name. Messaging verifies tokens and issues none.
-- **A TLS proxy** in front of the listener, which serves plain HTTP on a private address.
-- **A connection for each provider:** an SMTP relay, and each HTTP provider's base URL, credential,
-  and callback secret.
-- **Secret files** the runtime user owns, and a directory for the audit journal.
+- PostgreSQL 17 or newer over verified TLS, with separate migration and runtime roles (Messaging
+  uses no broker, cache, or other database).
+- An OpenID Connect issuer issuing RFC 9068 access tokens for the profiles' clients.
+- A TLS-terminating proxy in front of the plain-HTTP private listener.
+- Provider connections: SMTP relay (built-in email), Twilio SMS (`form-sms-gateway` example with
+  signed callbacks), AWS End User Messaging SMS (`aws-sms` example, SigV4 acceptance only, no
+  delivery callbacks), or reviewed HTTP scripts.
+- Owner-only secret files and a writable audit directory.
 
-Messaging needs no broker or cache, and connects to no database but its own.
+A `202` from `POST /v1/messages` means only that Messaging queued the message (it can still become
+`failed`, `expired`, `cancelled`, or `unknown`). `submitted` means provider acceptance, not
+recipient delivery or legal service.
 
-{/* Evidence: crates/registry-messaging/src/store.rs, connect_runtime() and connect_migration(),
-    the only database connections the runtime opens. */}
+{/* Evidence: crates/registry-messaging/src/store.rs;
+    products/messaging/examples/providers/form-sms-gateway/provider.yaml;
+    products/messaging/examples/providers/aws-sms/provider.yaml. */}
 
 ## Install the binaries
 
-From v0.44.0, each release publishes `messaging` and `messagingctl` for Linux amd64, Linux arm64,
-and macOS arm64, with an installer. Choose a tag, normally the
-[latest release](https://github.com/registrystack/registry-stack/releases/latest), and
-authenticate the assets with
-[Verify a release](https://github.com/registrystack/registry-stack/blob/main/release/VERIFY.md).
-Linux assets are executables named `<binary>-<tag>-linux-<arch>`. macOS assets are `.tar.gz`
-bundles that carry the executable, its AWS-LC-FIPS libraries, and notices.
-Install the pair from one tag with the release-pinned installer:
+Releases from v0.44.0 publish `messaging` and `messagingctl` for Linux amd64, Linux arm64, and
+macOS arm64, plus `ghcr.io/registrystack/messaging:<tag>` (`linux/amd64`, UID/GID 65532, runs
+`messaging --runtime-config /etc/registry-messaging/runtime.yaml serve`). Verify your chosen
+[numbered release](https://github.com/registrystack/registry-stack/releases/latest) tag with
+[Verify a release](https://github.com/registrystack/registry-stack/blob/main/release/VERIFY.md)
+and install into `~/.local/bin` (`MESSAGING_INSTALL_DIR` overrides):
 
 ```sh test-skip="installs release assets; the runner serves the binaries under test"
 tag="vX.Y.Z"
@@ -48,89 +49,41 @@ bash "messaging-${tag:?set tag to the release tag}-install.sh"
 "${MESSAGING_INSTALL_DIR:-$HOME/.local/bin}/messagingctl" --version
 ```
 
-The installer puts both binaries in `~/.local/bin`. Set `MESSAGING_INSTALL_DIR` to change that.
-The version checks run the binaries by that path, so they work before the directory is on your
-`PATH`. Neither path needs a Rust toolchain.
+Deploy the container image by digest, mounting package, runtime file, and secrets read-only and
+the audit path writable.
 
-{/* Evidence: release/scripts/release_roster.py ADDITIONAL_PLATFORM_BUILDS and ADDITIONAL_INSTALLERS;
-    crates/registry-messaging/install.sh MESSAGING_INSTALL_DIR. */}
-
-The image `ghcr.io/registrystack/messaging:<tag>` carries both binaries and runs
-`messaging --runtime-config /etc/registry-messaging/runtime.yaml serve`. Mount the package, runtime
-file, and secrets read-only, give the audit path writable storage, and deploy by digest.
-
-{/* Evidence: release/docker/Dockerfile.messaging; release/scripts/build-release-image.sh. */}
-
-The container image is published for linux/amd64 only. The unified clients carry
-a `messaging` namespace: `@registrystack/client-node` on npm (Linux x64 and arm64 with glibc, macOS
-arm64) and `registry-stack-client` on PyPI (manylinux x86_64 and aarch64, macOS arm64).
-
-{/* Evidence: release/docker/Dockerfile.messaging; crates/registry-messaging-client-node;
+{/* Evidence: release/scripts/release_roster.py; crates/registry-messaging/install.sh;
+    release/docker/Dockerfile.messaging; crates/registry-messaging-client-node;
     crates/registry-messaging-client-py. */}
-{/* TODO[evidence]: the per-release asset and wheel platform matrix is recorded only in release workflow files; cite the workflow job that builds them. */}
-
-### Supported providers
-
-- An SMTP relay is the built-in email transport.
-- Twilio SMS uses the `form-sms-gateway` provider example, with signed callbacks.
-- AWS End User Messaging SMS uses the `aws-sms` provider example, with SigV4-authenticated
-  `SendTextMessage`; it records acceptance only and ingests no delivery events.
-- Other HTTP gateways use reviewed request and response scripts over configured HTTP connections.
-- Mailpit and a mock SMS gateway are local development transports.
-
-The AWS example has offline and local wire-contract tests. Verifying actual carrier delivery needs
-a configured AWS account, an approved origination identity, and a real destination.
-
-{/* Evidence: products/messaging/examples/providers/form-sms-gateway/provider.yaml;
-    products/messaging/examples/providers/aws-sms/provider.yaml;
-    products/messaging/examples/providers/mock. */}
-
-### What acceptance means
-
-The `202` from `POST /v1/messages` means Registry Messaging admitted the message to its dispatch
-queue and nothing more: the message can still become `failed`, `expired`, `cancelled`, or
-`unknown`. `submitted` means the provider accepted the message, never that it was delivered.
-Neither acceptance nor `submitted` is proof of delivery to the recipient or of legal service.
-
-{/* TODO[evidence]: cite a test that shows a message moving from accepted to failed or unknown after the 202. */}
 
 ## Declare the deployment posture
 
-The runtime and ctl read `REGISTRY_STACK_POSTURE` or `--posture`.
-The default is `production`.
-For a laptop deployment that uses development settings, run with `rstack dev` or declare `development` explicitly.
-Use the same posture for the entire deployment. Production peers refuse development responses.
+Both `messaging` and `messagingctl` read `--posture` or `REGISTRY_STACK_POSTURE`, defaulting to
+`production`. Keep one posture across the deployment (production peers refuse development
+responses). `plan`, `apply`, and startup refuse a database activated under another posture
+(`status` reports the mismatch). Switch postures only on a fresh database. `/ready` returns
+`status`, `posture`, and `developmentSettings`, and development responses carry
+`Registry-Posture: development`.
 
-`plan`, `apply`, and startup refuse a database activated under a different posture.
-`status` reports the mismatch alongside the ledger and schema information.
-To change posture, apply to a fresh database.
-
-A successful `/ready` returns `status`, `posture`, and `developmentSettings`.
-Each development setting lists its code and configuration pointer.
-In development, the public and metrics listeners add `Registry-Posture: development`.
-
-{/* Evidence: crates/registry-messaging/src/config.rs finish_load;
-    crates/registry-messaging/src/http.rs ready, http_edge;
-    crates/registry-messaging/src/activation.rs posture_mismatch. */}
+{/* Evidence: crates/registry-messaging/src/config.rs; crates/registry-messaging/src/http.rs;
+    crates/registry-messaging/src/activation.rs. */}
 
 ## Write the runtime file
 
-The package carries no runtime file. `messagingctl init <directory>` writes a starter project with
-`runtime.example.yaml` at its root; copy that file to `/etc/registry-messaging/runtime.yaml` and set
-it for this host.
+Copy `runtime.example.yaml` from `messagingctl init` to `/etc/registry-messaging/runtime.yaml` and
+configure:
 
-Set `package.root` to the absolute path of the package directory. Optionally set
-`package.expectedDigest` to the digest the author reported, which pins the runtime to that package.
-
-Set `listener.bind` to the private address your proxy reaches, and `tlsTermination` to
-`operator-controlled-upstream`: the example's `loopback-plaintext` is refused on any non-loopback
-bind, and a public unicast address is refused under every setting. Set an entry under `authentication.oidc.issuers` to
-your issuer and audience. Write `allowedClients: from-package` to admit exactly the clients the
-package's access profiles name, so the clients are written once, in `messaging.yaml`. A list is also
-accepted, and it must include every client an access profile names. Clients in the list that no
-profile names are admitted by the verifier but reach no profile.
-
-Each provider the package declares gets a connection with the same id and `type`:
+- `package.root` (absolute path) and optional `package.expectedDigest` (mismatches fail with
+  `messaging.package.digest-mismatch` before DB contact).
+- `listener.bind` on a private address with `tlsTermination: operator-controlled-upstream`
+  (`loopback-plaintext` is refused off loopback, public unicast binds are always refused).
+- `authentication.oidc.issuers`: issuer, audience, and `allowedClients: from-package` (or an
+  explicit list covering every profile's clients).
+- Database URLs following `database.transport`: default `verified-tls` verifies cert chain and
+  hostname against `database.caBundleRef` or system roots (omitted `sslmode`, `require`, or
+  `verify-full`, refuses `verify-ca`), while `loopback-plaintext` accepts loopback hosts with
+  omitted `sslmode` or `disable` (refuses `require` and `verify-full`).
+- Provider bindings matching every package provider ID and `type`:
 
 ```yaml title="runtime.yaml" test-excerpt="tutorial-work/notices/runtime.example.yaml"
   sms-gateway:
@@ -152,42 +105,33 @@ Each provider the package declares gets a connection with the same id and `type`
       secretRef: secret:file/sms-gateway-callback-key
 ```
 
-Give the provider the callback URL `/v1/provider-callbacks/sms-gateway` on your public edge. A
-`path-token` verifier takes `/v1/provider-callbacks/<id>/<token>` instead, with the secret token as
-the last segment. A provider host on a private address is refused unless `allowedPrivateCidrs`
-names its network.
+Expose `/v1/provider-callbacks/<id>` (or `/v1/provider-callbacks/<id>/<token>` for `path-token`)
+at your public edge. Private provider hosts require `allowedPrivateCidrs`. For
+`hmac-sha1-url-form`, set `url` to the exact external URL without query string and preserve query
+strings through your proxy.
 
-An `hmac-sha1-url-form` verifier takes `url`, the external callback URL exactly as the provider was
-given it, without a query. The runtime computes the signature over that configured URL and the
-query string it received, never over the path the request arrived on, so a proxy in front of the
-callback route may rewrite the path but must pass the query string through unchanged.
+Under `retention`, payloads erase `payloadRetentionDays` after terminal state (default 7), records
+erase `recordRetentionDays` after terminal state (default 90), and `receiptRetentionDays` bounds
+idempotency replay from acceptance (default 7, expired retries return `410 idempotency.expired`,
+reused keys with changed bodies return `409 idempotency.key-reused`). Queued, sending, and
+`unknown` messages are never erased. See the
+[configuration reference](../../reference/messaging-configuration/) for every key.
 
-Under `retention`, the payload (rendered parts and recipient contact) is erased
-`payloadRetentionDays` after the message reaches a terminal state; the record, with its attempts
-and receipts, `recordRetentionDays` after it. `receiptRetentionDays` counts from acceptance and is
-the idempotency window: after it, an exact repeat is refused with `410 idempotency.expired`. A
-different request under a used key is refused with `409 idempotency.key-reused` at any age. A
-message that is queued, sending, or `unknown` is never erased. The example's 7, 90, and 7 days are
-defaults, not a jurisdictional recommendation; the audit journal's start record carries the values
-a runtime enforces.
+Check offline before provisioning or deploying:
 
-[Registry Messaging configuration](../../reference/messaging-configuration/) lists every key with
-its default and bounds.
+```sh
+messagingctl check --runtime-config /etc/registry-messaging/runtime.yaml
+```
 
 {/* Evidence: products/messaging/generated/runtime/runtime.schema.json;
-    crates/registry-messaging/src/config.rs;
-    crates/registry-platform-config/src/blocks.rs, PrivateListenerConfig;
-    crates/registry-messaging/src/providers.rs, CallbackReceiver::request_url();
-    crates/registry-messaging/src/retention.rs,
-    SWEEP_INTERVAL and erase_expired(); crates/registry-messaging/src/messages.rs, module
-    comment on idempotency; products/messaging/generated/registry-messaging.openapi.json,
-    provider-callbacks routes; products/messaging/examples/starter/runtime.example.yaml. */}
+    crates/registry-messaging/src/config.rs; crates/registry-messaging/src/providers.rs;
+    crates/registry-messaging/src/retention.rs; crates/registry-messaging/src/messages.rs;
+    crates/registry-messagingctl/src/lib.rs; crates/registry-platform-postgres/src/lib.rs. */}
 
 ## Create the secret files
 
-Create each file as the user that runs `messaging`, with no trailing newline. `read -rs` takes a
-value without echoing it or keeping it in shell history; paste
-`postgresql://messaging_runtime:<password>@db.example.org:5432/messaging` at its prompt:
+Create single-link regular files owned by the runtime user (`0400`/`0600`, no trailing newline,
+see [secret file rule](../../security/hardening-checklist/#secret-files)):
 
 ```bash
 install -d -m 0700 /run/secrets/registry-messaging
@@ -198,28 +142,22 @@ read -rs value
 unset value
 ```
 
-Write `smtp-username`, `smtp-password`, `sms-gateway-token`, and `sms-gateway-callback-key` the same
-way. Each must meet the [secret file rule](../../security/hardening-checklist/#secret-files), for example a regular file owned by the runtime user, mode `0400` or `0600`, with one link.
-
-`serve` never reads the migration credential; only `provision`, `apply`, and
-`retention erase-expired` read it. Write `migration-database-url`, the URL for
-`messaging_migration`, only on the host that runs those commands.
+Write `smtp-username`, `smtp-password`, `sms-gateway-token`, and `sms-gateway-callback-key` the
+same way. Keep `migration-database-url` only on the operator host (`serve` never reads it, only
+`provision`, `apply`, and `retention erase-expired` do).
 
 :::caution[Keep the audit key]
 The audit key derives the pseudonyms the journal uses for callers and recipients. Rotating it
 breaks the join between records written before and after.
 :::
 
-{/* Evidence: crates/registry-messaging/src/audit.rs; products/messaging/contracts/recorded-decisions.yaml,
-    MESSAGING-DEC-17; crates/registry-messaging/src/runtime.rs, assemble() connects with the runtime
-    credential only, apply_activation() and erase_expired_as_operator() with the migration one. */}
-
 ### Mount secret files with Docker Compose
 
-Compose's native file secrets are the shortest route. Compose ignores the `uid`, `gid`, and
-`mode` you declare for a file-backed secret, and on some hosts the container sees each file
-owned by root at mode `0444`. The default secret rule refuses that shape. Accept it explicitly in
-the runtime file:
+Docker Compose native file secrets mount as root-owned mode `0444` at `/run/secrets/<name>`,
+which default secret checks refuse (`platform.secret-file.world-readable`). Either:
+
+- Opt in explicitly (logs `platform.posture.compose-native-secret-mount`, run Messaging alone in
+  its container, omitting `migration-database-url`):
 
 ```yaml
 secretProviders:
@@ -228,376 +166,108 @@ secretProviders:
     mountPolicy: compose-native
 ```
 
-The setting admits only a regular file owned by root, with one hard link and mode exactly `0444`,
-under the declared root. Every user in the container can read those files, so run Messaging alone
-in its container under one runtime identity. Group or world write access, another owner, a
-second link, and a path outside the root are still refused. A static JWKS or a CA bundle is a
-public document and needs no setting.
-
-Compose mounts each secret at `/run/secrets/<name>`. Declare each serving credential as a
-Compose secret whose name matches its `secret:file/<name>` reference:
-
-```yaml
-services:
-  messaging:
-    read_only: true
-    secrets:
-      - smtp-password
-secrets:
-  smtp-password:
-    file: ${MESSAGING_SMTP_PASSWORD_FILE:?set MESSAGING_SMTP_PASSWORD_FILE}
-```
-
-Declare `runtime-database-url`, `messaging-audit-key`, `smtp-username`, `sms-gateway-token`, and
-`sms-gateway-callback-key` the same way. Keep the migration credential out of the serving service.
-
-`messagingctl check --production` prints
-`Explicit production setting platform.posture.compose-native-secret-mount at /secretProviders/file/mountPolicy`,
-and startup logs `explicit production setting in use` with the same code. Without the setting,
-startup refuses the first secret file with `platform.secret-file.world-readable`.
+- Or omit `mountPolicy` and bind-mount a custodian-owned directory (`root:65532` mode `0750`,
+  files `root:65532` mode `0440`, single link, `read_only: true`, `create_host_path: false`) via
+  `MESSAGING_SECRET_ROOT`. To rotate credentials, stage a complete new directory keeping
+  `messaging-audit-key` unchanged, inspect with `stat -c '%F %u:%g %a %h %n'`, preflight with
+  `docker compose run --rm --no-deps --pull never -T --entrypoint /usr/local/bin/messagingctl
+  messaging check --production --runtime-config /etc/registry-messaging/runtime.yaml`, update
+  `MESSAGING_SECRET_ROOT`, recreate with `docker compose up -d --no-deps --no-build --pull never
+  --force-recreate messaging`, verify `/health`, `/ready`, and affected sends/callbacks before
+  revoking old credentials, and roll back to the prior directory if checks fail.
 
 {/* Evidence: crates/registry-platform-config/src/blocks.rs, COMPOSE_NATIVE_SECRET_MOUNT;
-    crates/registry-platform-config/src/secrets.rs, judge and resolve_public_document;
-    crates/registry-platform-config/src/posture.rs, log_startup. */}
-
-#### Use a hardened secret directory
-
-Omit `mountPolicy` to keep the stricter rule. Use the release image's default UID and GID `65532:65532` on a Linux Docker host.
-Have the secret custodian create a dedicated directory owned by root, group `65532`, mode
-`0750`. Use regular files owned by root, group `65532`, mode `0440`, with exactly one hard link
-each. On the host, grant group `65532` only to the secret custodian. Restrict ACLs to the
-custodian and the container's runtime identity.
-Verify the numeric IDs as seen inside the container if the Docker host remaps users or groups.
-
-Set `secretProviders.file.root` to `/run/secrets/registry-messaging` and use
-`secret:file/<name>` references. Add the bind to the `messaging` service alongside its runtime,
-package, and writable audit mounts. For the runtime file bind, use a root-owned file at
-mode `0644`. Set `MESSAGING_SECRET_ROOT` to the absolute path of the host secret directory in
-the deployment's Compose interpolation file (`.env` or the file you pass with `--env-file`).
-If you use `--env-file`, pass the same file to every Compose command below.
-
-```yaml
-services:
-  messaging:
-    read_only: true
-    volumes:
-      - type: bind
-        source: ${MESSAGING_SECRET_ROOT:?set MESSAGING_SECRET_ROOT}
-        target: /run/secrets/registry-messaging
-        read_only: true
-        bind:
-          create_host_path: false
-```
-
-#### Stage a replacement
-
-Messaging reads the serving secret files at startup. Recreate the container to load files from
-the staged directory.
-
-Have the custodian prepare a complete directory at a distinct host path. Install the replacement
-as a fresh file with the same name, owner, group, and mode. Copy the other serving inputs with
-the same permissions. Keep the contents of `messaging-audit-key` unchanged so the journal's
-pseudonyms still match. Keep migration credentials in the operator's secret directory.
-
-Have the custodian inspect the staged directory and its files with
-`stat -c '%F %u:%g %a %h %n' -- "$MESSAGING_SECRET_ROOT" "$MESSAGING_SECRET_ROOT"/*` after
-exporting the staged path. Check for the expected files and the directory and file permissions
-above, including one link per file. Check that the bind gives the container the same metadata
-and that the runtime user can read the files and search the directory.
-
-Point `MESSAGING_SECRET_ROOT` at the staged directory in your deployment shell and check the
-runtime file and package in a one-off container:
-
-```sh test-skip="requires a Compose service and staged host bind mounts"
-docker compose run --rm --no-deps --pull never -T --entrypoint /usr/local/bin/messagingctl messaging check --production --runtime-config /etc/registry-messaging/runtime.yaml
-```
-
-The check runs offline. It validates the runtime configuration and package, so use the separate
-file checks above to verify staged custody. Clear the shell override with
-`unset MESSAGING_SECRET_ROOT` when preflight ends. If either check fails, leave the running
-service on its active directory.
-
-After both checks pass, save the previous directory path and keep its credentials valid. Set
-`MESSAGING_SECRET_ROOT` to the staged path in the deployment's Compose interpolation file.
-Recreate Messaging with the persisted path.
-
-```sh test-skip="requires an activated PostgreSQL database and the deployment Compose project"
-docker compose up -d --no-deps --no-build --pull never --force-recreate messaging
-```
-
-From a probe that can reach the private listener, verify that `GET /health` and `GET /ready`
-both return `200` and that the readiness body reports `posture: production`. This checks
-startup. When rotating a credential, verify the affected operation before revoking the old
-value or removing the previous directory:
-
-- For a provider sending credential, send a test message through each affected provider and
-  confirm provider acceptance.
-- For a callback verifier, coordinate the signing change with the provider. Confirm Messaging
-  accepts a test callback the provider signs with the replacement key.
-
-If startup or the credential check fails, restore the previous path in the Compose
-interpolation file. Clear any shell override and run the same recreate command. Restore the
-provider's previous configuration as needed and repeat the applicable checks.
-
-{/* Evidence: release/docker/Dockerfile.messaging;
-    crates/registry-platform-config/src/secrets.rs, judge and open_secret_file;
-    crates/registry-platform-config/src/loader.rs, require_trusted_entry;
-    crates/registry-messaging/src/config.rs, check_runtime_file;
-    crates/registry-messaging/src/runtime.rs, assemble and resolve_audit_secret;
-    crates/registry-messaging/src/http.rs, ready(). */}
-
-## Check the runtime file
-
-`check --runtime-config` checks the file and the package at `package.root` offline:
-
-```sh
-messagingctl check --runtime-config /etc/registry-messaging/runtime.yaml
-```
-
-```text
-ok: /etc/registry-messaging/runtime.yaml
-package digest: sha256:a77193bf48a8fdcc09a4576991fbd0441307cd23e34c550d27a740b66cd0dfce
-listener: 10.42.0.7:8107
-metrics listener: 10.42.0.7:9107
-template: appointment-reminder 1 (email)
-  sample en: renders
-  sample fr: renders
-template: appointment-reminder-sms 1 (sms)
-  sample en: 1 segment(s), gsm7 85 units
-  sample fr: 1 segment(s), gsm7 85 units
-access profile: case-notices (sender)
-access profile: operations (operator)
-retention: payload 7 days, record 90 days, submission receipt 7 days
-0 errors, 0 warnings in 20 files
-```
-
-The digest must be the one the author gave you. When `package.expectedDigest` names another
-package, `check`, `plan`, and `apply` refuse with `error[messaging.package.digest-mismatch]`, and
-`serve` with `messaging: package.expectedDigest does not pin the package at package.root`, before
-reaching a database.
-
-{/* Evidence: crates/registry-messagingctl/src/lib.rs, check(); observed with messagingctl
-    0.42.0-dev on 2026-10-19, paths replaced. */}
-
-The URLs in `database.runtimeUrlRef` and `database.migrationUrlRef` follow the
-transport in the runtime file.
-With `database.transport: verified-tls` (the default), these URLs can omit `sslmode` or
-set it to `verify-full` or `require`. The runtime verifies the server certificate chain and
-hostname and refuses `verify-ca`. A plaintext transport refuses `require` and `verify-full`.
-Set the transport to `verified-tls` to use TLS, or remove `sslmode` from the URL to keep
-the configured plaintext transport.
-
-{/* Evidence: crates/registry-platform-postgres/src/lib.rs parse_runtime_url. */}
+    crates/registry-platform-config/src/secrets.rs; crates/registry-messaging/src/audit.rs;
+    crates/registry-messaging/src/runtime.rs. */}
 
 ## Provision PostgreSQL
 
-Your runtime file already names the roles, their passwords, and the database. They are the URLs in
-`database.migrationUrlRef` and `database.runtimeUrlRef`. `provision` reads the runtime file and the
-package it names, so write the file and build the package first. Put both database URLs in their
-secret files, then run `messagingctl provision` once as a PostgreSQL role that can create roles and
-databases:
+Write `runtime.yaml`, build the package, put both database URLs in secret files, and run
+`messagingctl provision` once as a PostgreSQL role with `CREATEROLE` and `CREATEDB`:
 
 ```sh
 messagingctl provision --runtime-config /etc/registry-messaging/runtime.yaml --admin-url-file admin-url
 ```
 
-The `admin-url` file holds one PostgreSQL URL for that administrator, for example
-`postgresql://admin:PASSWORD@db.example.org:5432/postgres`. The administrator needs `CREATEROLE` and
-`CREATEDB` and does not need to be a superuser. To pass the URL in an environment variable instead,
-use `--admin-url-env NAME`. By default the connection requires TLS and verifies the server
-certificate against `database.caBundleRef` or the platform roots.
-For the administrator URL with verified TLS, omit `sslmode` or set it to `verify-full` or
-`require`. Both check the server
-certificate chain and hostname. The URL parser refuses `sslmode=verify-ca`.
-When the runtime file sets
-`database.transport: loopback-plaintext`, `provision` connects in plaintext to a loopback host
-(`127.0.0.1`, `::1`, or `localhost` resolving only to loopback) with `sslmode` omitted or `disable`.
-The command never prints the administrator URL or a password.
-
-The administrator URL must name the same host and port as the two product URLs, or `provision`
-refuses it as `platform.provision.target-mismatch`. It must also name a database other than the
-product database, such as `postgres`, or `provision` refuses it as `platform.provision.target-invalid`.
-Where the administrator may connect only to the product database, `provision` cannot run: add
-`--print-sql` and give the script to the person who administers the server.
-
-The command:
-
-- Creates the migration role and the runtime role, each with `LOGIN` and no other privilege.
-- Creates the database and closes it to `PUBLIC`.
-- Grants both roles `CONNECT` on the database.
-- Gives the migration role `USAGE` and `CREATE` on the `public` schema and the runtime role `USAGE`
-  on it, and takes `CREATE` on it from `PUBLIC`.
-
-Run it again at any time. It creates only what is missing. It refuses a role that exists with a
-different password than its URL holds, and tells you which role.
-
-If a database administrator must run the SQL, add `--print-sql` and leave out the administrator
-flags. The command connects to nothing and prints the script. Each `CREATE ROLE` is followed by a
-`\password` line that prompts for the password in `psql`, so the script holds no password:
-
-```sql
--- provision script, product messaging. Nothing was run.
--- For a server where these objects do not exist yet. Review, then run with psql as an
--- administrator that has CREATEROLE and CREATEDB. It stops at the first error.
-\set ON_ERROR_STOP on
-SET createrole_self_grant = 'set,inherit';
-CREATE ROLE "messaging_migration" LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOBYPASSRLS;
-\password "messaging_migration"
-CREATE ROLE "messaging_runtime" LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOBYPASSRLS;
-\password "messaging_runtime"
-CREATE DATABASE "messaging" WITH ALLOW_CONNECTIONS false;
-REVOKE ALL ON DATABASE "messaging" FROM PUBLIC;
-GRANT CONNECT ON DATABASE "messaging" TO "messaging_migration", "messaging_runtime";
-ALTER DATABASE "messaging" ALLOW_CONNECTIONS true;
-\connect "messaging"
-REVOKE CREATE ON SCHEMA public FROM PUBLIC; GRANT USAGE, CREATE ON SCHEMA public TO "messaging_migration"; GRANT USAGE ON SCHEMA public TO "messaging_runtime";
-```
-
-The names come from your URLs. Add `--format json` for a report of each statement and its outcome.
-
-`provision` grants the runtime role `CONNECT` on the database and `USAGE` on the `public` schema,
-and running `provision` again restores that grant. `apply`, in the next section, grants it its
-access to the Messaging tables and sequences. It does not restore `USAGE` on `public`. The runtime requires TLS on
-its database connection and refuses one it cannot verify; `database.caBundleRef` names the CA
-bundle when a private CA fronts PostgreSQL.
+Pass `--admin-url-env NAME` if preferred, `--format json` for a report, or `--print-sql` (without
+admin flags) for a password-free `psql` script with `\password` prompts. Admin URLs must match the
+product host/port, name another database such as `postgres` (`platform.provision.target-mismatch`
+or `target-invalid`), and follow `database.transport`. `provision` is idempotent: it creates
+`LOGIN`-only migration and runtime roles, creates the database closed to `PUBLIC`, grants
+`CONNECT`, revokes `CREATE` on `public` from `PUBLIC`, and grants `USAGE, CREATE` to migration and
+`USAGE` to runtime (`provision` restores `USAGE` on `public`, `apply` grants tables and sequences).
 
 {/* Evidence: crates/registry-messagingctl/src/provision.rs;
     crates/registry-messaging/migrations; crates/registry-messaging/src/store.rs. */}
 
 ## Record and serve the package
 
-Review what activation would change. `plan` connects with the runtime credential and writes
-nothing:
+Preview with `plan` (runtime credential, read-only), activate with `apply` (migration credential,
+transactional schema migration + `identity.databaseId` binding + runtime grants), check `status`,
+and start `serve`:
 
 ```sh
 messagingctl plan --runtime-config /etc/registry-messaging/runtime.yaml
-```
-
-Then record the package. `apply` reads the migration credential, the runtime credential (to name
-the role it grants access to), and the audit key, and journals the activation:
-
-```sh
 messagingctl apply --runtime-config /etc/registry-messaging/runtime.yaml
-```
-
-In one transaction, `apply` migrates the schema, binds the database to `identity.databaseId`,
-records the verified package as active, and grants the runtime role its access. Applying the
-active package again changes nothing and reports `change: none`. `messagingctl status` shows the
-active package and the activation history.
-
-`plan` reports `appliesUnattended: true` exactly when `change` is `none`. Messaging does not
-classify a change inside a package, and templates and access profiles decide what is sent and who
-may send it, so any other plan needs a person. `unattendedReasons` names why:
-`messaging.unattended.initial-activation`, `package-changed`, `schema-migration-pending`,
-`apply-refused`, `role-mode-change`, `grants-stale`, `runtime-role-unobserved`, or
-`runtime-role-authority`, each with the plan member that shows it as its `path`.
-`runtime-role-authority` means the runtime role can write the activation ledger but is not the
-migration role, so apply would reissue its grants and then record split-role mode or refuse.
-`plan` refuses the runtime role's stray authority, and a default TRIGGER privilege that reaches
-it, as `messagingctl.activation.role-mode-weakened` with the corrections apply names. A deploy job that applies without a person applies only
-when `appliesUnattended` is `true`, which after an image upgrade means there is nothing to apply.
-The answer covers the package and the database, not the runtime file.
-`plan` reads only the runtime credential. It assumes the migration credential still connects as the
-role that owns the activation ledger, not as a superuser or another role. Check that before an apply
-with no person.
-
-{/* Evidence: crates/registry-messaging/src/activation.rs, plan() and unattended_reasons();
-    crates/registry-messaging/src/runtime.rs, activation_plan() connects with the runtime credential only;
-    crates/registry-messagingctl/tests/postgres_messages_cli.rs,
-    plan_apply_and_status_are_one_operator_journey. */}
-
-Start the runtime:
-
-```sh
+messagingctl status --runtime-config /etc/registry-messaging/runtime.yaml
 messaging --runtime-config /etc/registry-messaging/runtime.yaml serve
 ```
 
-It logs JSON lines on standard error; `MESSAGING_LOG` selects `error`, `warn`, or `info`, and any
-other value exits 2. `GET /health` answers
-`200` while the process serves. `GET /ready` answers `200` once the database carries every
-migration, the ledger names this package active, and the audit writer is healthy, and `503`
-otherwise.
+`plan` reports `appliesUnattended: true` only when `change: none`. Any other plan names why a
+person must review (`messaging.unattended.initial-activation`, `package-changed`,
+`schema-migration-pending`, `apply-refused`, `role-mode-change`, `grants-stale`,
+`runtime-role-unobserved`, or `runtime-role-authority`, stray runtime grants or default triggers
+fail with `messagingctl.activation.role-mode-weakened`).
 
-On `SIGTERM` the worker finishes the sends in flight and claims nothing more. Give it time, because
-a send cut short can leave its message `unknown`.
+`MESSAGING_LOG` accepts `error`, `warn`, or `info` (other values exit 2). `GET /health` returns
+`200` while running. `GET /ready` returns `200` only when migrations, active package, and audit
+writer are healthy (`503` otherwise). On `SIGTERM`, give the worker time to finish in-flight sends
+so interrupted attempts do not become `unknown`.
 
-{/* Evidence: crates/registry-messagingctl/src/lib.rs, plan(), apply(), and status();
-    crates/registry-messaging/src/runtime.rs, apply_activation() and open_audit();
-    crates/registry-messaging/src/main.rs, MESSAGING_LOG;
-    crates/registry-messaging/src/activation.rs, apply(), one transaction from migration to grant;
-    crates/registry-messaging/src/http.rs, ready(); crates/registry-messaging/src/runtime.rs,
-    shutdown_signal() and Listeners::serve_until(). */}
+To change the active package, stage the new directory on every host, update
+`package.expectedDigest`, stop affected senders if narrowing permissions (preventing duplicate
+resubmissions while in-flight retries fail with 403/422), run `plan` and `apply`, and restart all
+replicas together (old replicas return `503` on `/ready` after `apply`).
 
-## Change the active package
-
-`serve` refuses a package other than the one the ledger names active. To roll out a new one, put the
-new package directory in place, update `package.expectedDigest` if you set it, then run `plan`,
-`apply`, and `status`, and restart.
-
-Once `apply` records a new digest, a runtime restarting on the old directory refuses to start, and
-one still serving it answers `/ready` with `503`. Record a package only when every host has the
-new directory, and restart them together.
-
-After a change that narrows what a caller may send, an exact retry of a message the old package
-accepted can be refused with `403` or `422` while the first attempt is already sending, and a caller
-that resubmits under a new key sends twice. Stop the affected senders and let them finish their
-retries before you run `apply`.
-
-{/* Evidence: crates/registry-messaging/src/messages.rs, prepare_submission() and lookup_key();
-    products/messaging/contracts/recorded-decisions.yaml, MESSAGING-DEC-07;
-    crates/registry-messaging/src/http.rs, is_ready(). */}
+{/* Evidence: crates/registry-messaging/src/activation.rs;
+    crates/registry-messaging/src/runtime.rs; crates/registry-messaging/src/messages.rs;
+    crates/registry-messaging/src/http.rs; crates/registry-messaging/src/main.rs;
+    crates/registry-messagingctl/tests/postgres_messages_cli.rs. */}
 
 ## Operate messages
 
-Each replica's worker runs eight send lanes, and each lane claims, sends, and records one message at
-a time. Per-replica throughput is therefore about 8 divided by the provider's response time (a
-200 ms provider caps one replica at 40 SMS per second); add replicas to go faster.
-
-{/* Evidence: crates/registry-messaging/src/runtime.rs, WORKER_CONCURRENCY. */}
-
-`messages list` prints the newest first, narrowed by `--status` and `--limit`, and `show` prints one
-message with each attempt. Neither shows a recipient:
+Each replica runs 8 send lanes (add replicas for higher throughput). List and inspect messages on
+the host without revealing recipient details:
 
 ```sh
 messagingctl messages list --runtime-config /etc/registry-messaging/runtime.yaml
 messagingctl messages show --runtime-config /etc/registry-messaging/runtime.yaml "$MESSAGE_ID"
 ```
 
-Each action applies to one dispatch state, previews without `--apply`, and is journaled:
+State transitions preview by default, require `--apply`, and refuse ineligible states with
+`message.not-eligible`:
 
-| Command | Dispatch state | Effect |
+| Command | Eligible state | Effect |
 | --- | --- | --- |
-| `messages retry` | `failed` | Queues the message again under a new generation |
-| `messages settle --outcome sent` | `unknown` | Marks it `submitted` |
-| `messages settle --outcome not-sent` | `unknown` | Queues it again under a new generation |
-| `messages cancel` | `queued` | Cancels it |
+| `messages retry` | `failed` | Re-queues under a new generation |
+| `messages settle --outcome sent` | `unknown` | Marks `submitted` |
+| `messages settle --outcome not-sent` | `unknown` | Re-queues under a new generation |
+| `messages cancel` | `queued` | Cancels before dispatch |
 
-An action on another state is refused with `message.not-eligible`.
+Incomplete operator outcomes (`apply`, message actions, `retention erase-expired`):
 
-When an applied operation does not finish, the code says whether anything changed. These apply to
-`apply`, the message actions, and `retention erase-expired`:
-
-| Code | Exit | Meaning |
+| Code | Exit | Meaning and next step |
 | --- | --- | --- |
-| `message.changed` | 1 | The message changed between the read and the write. Nothing was applied; run `messages show` and decide again |
-| `audit.unavailable` | 3 | `apply` or a message action found the audit destination refusing its request record. Nothing was changed; restore it and retry |
-| `audit.unconfirmed` | 3 | The change was applied and its audit outcome record could not be written. Do not apply it again; restore the audit destination |
-| `message.outcome-unknown` | 3 | The action may have been applied. Run `messages show` before acting again |
-| `package.outcome-unknown` | 3 | The activation may have been recorded. Run `messagingctl status` before applying again |
-| `retention.outcome-unknown` | 3 | The last batch may have been erased. Preview with the same `--before` to see what is still due |
-| `database.unavailable` | 3 | The database could not be reached or refused the write |
-
-A command that finds the database not yet prepared for this package refuses with
-`messagingctl.activation.not-activated`, `messagingctl.activation.package-not-active`, or
-`messagingctl.activation.grants-stale`, each of which says to run `plan`, then `apply` with the
-migration credential.
+| `message.changed` | 1 | State moved before write (unchanged). Re-run `messages show` |
+| `audit.unavailable` | 3 | Pre-write audit failed (unchanged). Repair audit destination and retry |
+| `audit.unconfirmed` | 3 | Change committed, outcome audit failed. Do not retry. Repair audit destination |
+| `message.outcome-unknown` / `package.outcome-unknown` / `retention.outcome-unknown` | 3 | May have committed. Check `messages show`, `status`, or preview with same `--before` first |
+| `database.unavailable` | 3 | Database unreachable or write refused |
 
 ### Settle an unknown outcome
 
-A message is `unknown` when a send may have reached the provider and nobody can tell: the
-connection broke after the request left, the attempt timed out, or the answer could not be read.
-Under the default `onUncertain: hold` it waits for you. Ask the provider, by its console or logs at
-the attempt time `messages show` lists, whether it took the message, then settle `sent` or
+Under default `onUncertain: hold`, a timed-out or broken send waits as `unknown`. Check the
+provider's console or logs at the attempt timestamp from `messages show`, then settle `sent` or
 `not-sent`.
 
 :::caution[Settling not-sent can send the message twice]
@@ -605,27 +275,18 @@ the attempt time `messages show` lists, whether it took the message, then settle
 receives it twice. When you cannot find out, weigh a duplicate against a missed message.
 :::
 
-{/* Evidence: crates/registry-messaging/src/messages.rs, OperatorAction and SettleOutcome;
-    crates/registry-messaging/src/dispatch.rs; crates/registry-messagingctl/src/lib.rs,
-    action_failure(), apply_failure(), retention_failure(), audit_unconfirmed(), and guidance();
-    crates/registry-messagingctl/src/report.rs, DOMAIN_REFUSAL_EXIT and OPERATIONAL_FAILURE_EXIT. */}
+{/* Evidence: crates/registry-messaging/src/messages.rs; crates/registry-messaging/src/dispatch.rs;
+    crates/registry-messagingctl/src/lib.rs; crates/registry-messagingctl/src/report.rs. */}
 
 ## Erase expired data on demand
 
-`retention erase-expired` runs the retention sweep from the operator host with the migration
-credential, counting every period back from `--before`. Preview first:
+Preview due counts against a past `--before` timestamp using the migration credential, then pass
+`--apply` (each batch commits and audits as `messaging.retention.erased`, future cutoffs are
+refused):
 
 ```sh
 messagingctl retention erase-expired --runtime-config /etc/registry-messaging/runtime.yaml \
   --before 2026-09-25T00:00:00Z
-```
-
-```text
-before: 2026-09-25T00:00:00.000Z
-payloads due: 0
-records due: 0
-submission receipts due: 0
-run again with --apply to erase
 ```
 
 :::danger[Erasing cannot be undone]
@@ -638,115 +299,46 @@ messagingctl retention erase-expired --runtime-config /etc/registry-messaging/ru
   --before 2026-09-25T00:00:00Z --apply
 ```
 
-Each batch commits and is journaled as `messaging.retention.erased`, so a run that fails partway
-keeps what it erased. A cutoff in the future is refused.
-
-{/* Evidence: crates/registry-messagingctl/src/lib.rs, EraseExpiredArgs;
-    crates/registry-messaging/src/retention.rs, erase_expired_in_batches(); preview observed with
-    messagingctl 0.42.0-dev on 2026-10-19 against a local development run, path replaced. */}
+{/* Evidence: crates/registry-messagingctl/src/lib.rs; crates/registry-messaging/src/retention.rs. */}
 
 ## Watch the journal and metrics
 
-Each process writes a JSON Lines audit stream to `audit.path`, naming callers and recipients only by
-keyed pseudonyms. It is not signed; ship it to append-only storage if you need tamper evidence.
+File audit logs (`audit.path`) fsync every accepted entry, rotate at `audit.rotateBytes`, and
+delete sealed segments after `audit.retentionDays` (ship off-host before deletion, `stdout` mode
+is best-effort). `messagingctl` writes to a sibling `<stem>.messagingctl<ext>` file (or stderr in
+`stdout` mode), so operators need write permission in the audit directory. A failed audit writer
+stays unhealthy (`503` on `/ready`) until restart. If an outcome entry fails after DB commit, the
+DB write stands. Audited operations write a `*.requested` entry first (incomplete runs end as
+`unfinished`), covering `messaging.runtime.started`, `package.activation.finished`,
+`message.{accepted,refused,replayed,quarantined,settled,receipt-read}`,
+`attempt.{started,finished}`, `dispatch.transition`, `receipt.recorded`, `retention.erased`, and
+`template.previewed`.
 
-In file mode, every accepted write is fsynced; stdout mode is best-effort. The active file rotates
-at `audit.rotateBytes`, and sealed files older than `audit.retentionDays` are deleted. An applied
-`messagingctl` operation writes its records to a sibling file beside `audit.path`, named
-`<stem>.messagingctl<ext>` and rotated and retained the same way, or to standard error when the
-runtime audits to stdout, so command stdout stays free for JSON results. The operator who runs
-`messagingctl` therefore needs write access to the audit directory.
+With `metricsListener` configured (use `networkExposure: container-private` in containers, see
+[Scrape metrics from a container](../stuck-work/#scrape-metrics-from-a-container)), `GET /metrics`
+serves:
 
-A writer that fails stays unhealthy until the process restarts, and `/ready` answers 503 until
-then. If the response record fails after a database commit, the effect still stands: inspect the
-operation's stored result, or follow its retry contract in the code table above, and never assume a
-rollback. Expiry of local segments is not proof that they reached off-host storage; arrange
-shipping before `retentionDays` removes sealed segments.
-
-| Event | Recorded when |
-| --- | --- |
-| `messaging.runtime.started` | The runtime starts, with the package digest, runtime version, and retention in force |
-| `messaging.package.activation.finished` | `messagingctl apply` records, or refuses, a package |
-| `messaging.message.accepted`, `.refused`, `.replayed` | A submission is accepted, refused, or answered again from its idempotency key |
-| `messaging.attempt.started`, `messaging.attempt.finished` | The worker starts and finishes a send attempt |
-| `messaging.message.quarantined` | A send may have happened and the message is held as `unknown` |
-| `messaging.dispatch.transition` | The dispatch state changes, naming the worker, a caller, or the operator tool |
-| `messaging.message.settled` | An operator settles an unknown outcome |
-| `messaging.receipt.recorded` | A verified provider callback moves a delivery report |
-| `messaging.message.receipt-read` | A sender reads a retained submission receipt back by its idempotency key |
-| `messaging.retention.erased` | A retention batch erases data |
-| `messaging.template.previewed` | A sender previews a template |
-
-The table lists outcome records. Each audited request writes a request record first:
-`messaging.message.requested`, `messaging.message.settle.requested`, `messaging.receipt.requested`,
-`messaging.retention.requested`, `messaging.template.preview.requested`, or
-`messaging.package.activation.requested`. An operation that stops before its outcome is written
-leaves a record with outcome `unfinished`, under its request event or `messaging.operation`.
-
-With `metricsListener` set, `GET /metrics` on that socket answers Prometheus text. In a container whose private address is not known when you write the file, set `metricsListener.networkExposure: container-private` to bind `0.0.0.0`: see [Scrape metrics from a container](../stuck-work/#scrape-metrics-from-a-container).
-
-The series are:
-
-| Series | Labels | Counts |
+| Series | Labels | Meaning |
 | --- | --- | --- |
-| `messaging_http_requests_total` | `route`, `method`, `status` | Answered HTTP requests, by route template and status class |
-| `messaging_authentication_refusals_total` | `reason`: `refused`, `claims`, `profile`, `unavailable` | Bearer credentials refused before a caller was resolved |
-| `messaging_provider_attempts_total` | `outcome`: `accepted`, `transient`, `permanent`, `maybe-sent` | Provider attempts, by class |
-| `messaging_provider_callbacks_total` | `outcome`: `unverified`, `unreadable`, `ignored`, `applied`, `unchanged`, `unmatched`, `ambiguous`, `unavailable` | Provider callbacks, by what became of them |
-| `messaging_limit_refusals_total` | `limit`: `rate`, `daily`, `pacing`, `callback` | Submissions, attempts, and callbacks a limit refused |
-| `messaging_request_refusals_total` | `check`: the closed set of 45 failed checks, every value published at zero | Requests refused, by the check that failed. Each refusal also writes one `request refused` log line with `failed_check`, at most five per check per minute, with `suppressed` counting what a window held back. Neither carries a token, claim, client, subject or identifier |
-| `messaging_retention_runs_total` | `outcome`: `erased`, `idle`, `failed` | Retention sweeps this process ran |
-| `messaging_metrics_sample_failures_total` | `sample`: `dispatch-queue` | Scrapes in which the database read failed, since the process started |
-| `messaging_dispatch_jobs` | `state`: `pending`, `leased`, `unknown` | Gauge read from the database at each scrape |
+| `messaging_http_requests_total` | `route`, `method`, `status` | Answered HTTP requests |
+| `messaging_authentication_refusals_total` | `reason` (`refused`, `claims`, `profile`, `unavailable`) | Unresolved bearer refusals |
+| `messaging_provider_attempts_total` | `outcome` (`accepted`, `transient`, `permanent`, `maybe-sent`) | Provider send outcomes |
+| `messaging_provider_callbacks_total` | `outcome` (`unverified`, `unreadable`, `ignored`, `applied`, `unchanged`, `unmatched`, `ambiguous`, `unavailable`) | Provider callback outcomes (watch `unverified` for secret/URL mismatch) |
+| `messaging_limit_refusals_total` | `limit` (`rate`, `daily`, `pacing`, `callback`) | Rate, daily, pacing, and callback limit refusals |
+| `messaging_request_refusals_total` | `check` (45 closed checks, initialised at zero) | Refused requests (also logged up to 5/min per check without caller values) |
+| `messaging_retention_runs_total` | `outcome` (`erased`, `idle`, `failed`) | In-process retention sweeps |
+| `messaging_metrics_sample_failures_total` | `sample: dispatch-queue` | Failed DB scrapes |
+| `messaging_dispatch_jobs` | `state` (`pending`, `leased`, `unknown`) | DB gauge (5s scrape timeout, omitted on read failure, never zero) |
 
-The database read runs in a read-only transaction inside a 5 second scrape deadline, and the server
-cancels a query that outlasts it. A failed read is logged with its error class (`sqlstate-<code>`, `connection-closed`, `query`, `timeout`, `no-time-left` or `pool`) and leaves the gauge without samples for that scrape.
+Startup troubleshooting: `MESSAGING_LOG` validation exits 2. Package tamper (`SHA256SUMS`),
+`package.expectedDigest` mismatch, missing/unsafe secret files (see
+[secret file codes](../../reference/errors/#secret-file-codes)), TLS/DB connection failures,
+unactivated packages, `identity.databaseId` mismatch, or unreadable OIDC JWKS exit 1 on stderr.
 
-Counters are per process and restart at zero. Watch `messaging_dispatch_jobs{state="unknown"}`, the
-messages waiting for you to settle, and `messaging_provider_callbacks_total{outcome="unverified"}`,
-which usually means the callback secret or URL differs between the provider and the runtime file.
-A `messagingctl retention erase-expired` run is a separate process: the journal records it, these
-counters do not.
-
-{/* Evidence: crates/registry-messaging/src/audit.rs; crates/registry-messaging/src/runtime.rs,
-    RUNTIME_STARTED_EVENT; crates/registry-messaging/src/activation.rs, activation.finished records;
-    crates/registry-messaging/src/messages.rs, MESSAGE_*_EVENT; crates/registry-messaging/src/dispatch.rs,
-    ATTEMPT_STARTED_EVENT, DISPATCH_TRANSITION_EVENT, MESSAGE_QUARANTINED_EVENT;
-    crates/registry-messaging/src/receipts.rs, RECEIPT_RECORDED_EVENT;
-    crates/registry-messaging/src/retention.rs, RETENTION_ERASED_EVENT;
-    crates/registry-messaging/src/http.rs, TEMPLATE_PREVIEWED_EVENT;
-    crates/registry-messaging/src/metrics.rs, AttemptOutcome, LimitKind, RetentionRun, CallbackOutcome,
-    and the authentication reason labels. */}
-
-## Troubleshooting
-
-Each of these is the whole standard-error output of `serve`, with nothing on standard output. The
-first exits 2 and the others exit 1:
-
-| Output | Cause |
-| --- | --- |
-| `messaging: MESSAGING_LOG must be one of error, warn, or info` | `MESSAGING_LOG` holds another value |
-| ``messaging: the Messaging package at package.root does not satisfy the shared package envelope: the package at <package.root> does not match its SHA256SUMS; changed: messaging.yaml; rebuild the package with `messagingctl package` and deploy the whole directory`` | A package file was changed in place. Deploy the directory `messagingctl package` wrote, unchanged. A missing directory is reported the same way, as `does not exist or cannot be read` |
-| `messaging: package.expectedDigest does not pin the package at package.root, whose digest is sha256:<digest>; deploy the pinned package or update package.expectedDigest` | The package on disk is not the one `package.expectedDigest` names |
-| `messaging: the Messaging runtime database configuration failed: the Messaging database secret could not be resolved: the secret reference configured at database.runtimeUrlRef could not be resolved: no readable secret of that name exists under the configured provider` | No file of that name exists under `secretProviders.file.root`, or the runtime user cannot read it |
-| `messaging: the Messaging runtime database configuration failed: the Messaging database secret could not be resolved: the secret reference configured at database.runtimeUrlRef could not be resolved: the secret file has more than one hard link (platform.secret-file.hard-linked). Replace it with a copy that has one link.` | The file exists but fails a [secret file check](../../reference/errors/#secret-file-codes). The refusal names the check: here a second hard link, and other files report a link that leaves the root, another owner, or a loose mode |
-| `messaging: the Messaging database connection could not be established: Error occurred while creating a new object: error connecting to server` | Nothing answers at the URL's host and port. `error performing TLS handshake` in its place means the server certificate is not trusted; name the CA bundle in `database.caBundleRef` |
-| `messaging: the Messaging query failed: db error` | The database has no schema yet. Run `messagingctl plan`, then `apply`, with the migration credential |
-| `messaging: identity.databaseId does not match the database activation ledger` | The runtime file names another deployment's `identity.databaseId`, or its URL reaches another deployment's database |
-| ``messaging: the configured package is not active; run `messagingctl plan --runtime-config FILE` then `messagingctl apply --runtime-config FILE` `` | `package.root` holds a package the ledger has not activated. Run `plan`, then `apply`, then start again |
-| `messaging: the OIDC issuer could not be initialized` | The issuer's discovery document could not be fetched, or a static `jwksSource` document holds no usable key |
-
-{/* Evidence: each row observed with messaging 0.42.0-dev on 2026-10-20, the database rows against
-    PostgreSQL 18 over TLS: its standard error, empty standard output, and exit status. crates/registry-messaging/src/main.rs;
-    crates/registry-messaging/src/runtime.rs, RuntimeError, assemble(), and database_step();
-    crates/registry-messaging/src/package.rs; crates/registry-messaging/src/store.rs, StoreError;
-    crates/registry-platform-config/src/blocks.rs, describe_secret_failure();
-    crates/registry-messaging/src/activation.rs, ActivationError and check_runtime();
-    crates/registry-messaging/src/config.rs, RuntimeConfigError::Oidc. */}
+{/* Evidence: crates/registry-messaging/src/audit.rs; crates/registry-messaging/src/metrics.rs;
+    crates/registry-messaging/src/runtime.rs; crates/registry-messaging/src/main.rs. */}
 
 ## Next
 
-- [Registry Messaging API](../../reference/apis/registry-messaging/) for the caller contract and
-  every problem code.
-- [Registry Messaging overview](../../start/messaging/) for what a message goes through between
-  acceptance and its report.
+- [Registry Messaging API](../../reference/apis/registry-messaging/)
+- [Registry Messaging overview](../../start/messaging/)

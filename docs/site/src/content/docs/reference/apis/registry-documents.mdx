@@ -12,13 +12,9 @@ standards_referenced:
   - openapi
 ---
 
-Use the Document Store API to place document bytes in custody, release a verified version to a
-named recipient, and remove content from custody.
-The API is in [Beta](../../api-stability/#experimental-surfaces) from v0.57.0 and pre-1.0, so it
-may change in any minor release without deprecation. Document
-routes use `/v1/`, and the probes use `/health` and `/ready`.
-The [generated API operations](../documents/) define every route, field, response, and reachable
-problem code for this development version.
+Use the Document Store API to hold document bytes in custody, release an exact verified version under a grant, and remove bytes from custody.
+The API is in [Beta](../../api-stability/#experimental-surfaces) (pre-1.0) and may change in any minor release.
+Open the [generated API operations](../documents/) for every route, field, response, and reachable problem code.
 
 {/* Manually maintained integration reference. The generated contract is
     products/documents/generated/registry-documents.openapi.json. */}
@@ -27,20 +23,12 @@ problem code for this development version.
 
 ## Authentication and authority
 
-Every document request carries `Authorization: Bearer <token>` with an access token from the
-configured issuer, for this deployment's audience and an admitted client.
-The token must match one access profile's client, scopes, actor kind, and principal claim.
-Use the principal selected by that claim when naming a custodian or recipient; it is the token's
-`sub` only when the profile uses `principalClaim: sub`.
-[Access tokens](../../../operate/documents/#access-tokens) gives the exact header and claim rules.
-The probes take no token.
+Every route except `/health` and `/ready` requires `Authorization: Bearer <token>` matching an access profile's issuer, audience, client, scopes, actor kind, and `principalClaim` (see [access tokens](../../../operate/documents/#access-tokens)).
+Name custodians and recipients using the principal selected by that profile's `principalClaim` (not necessarily `sub`).
 
-A document's custodian can read its verified bytes and request erasure.
-The system that reserved it for another custodian keeps metadata and status access only: it cannot
-read the bytes, manage grants, or list them.
-Use the returned document's `actions` to present available operations, and handle refusal when an
-operation runs: authority and verification state can change after a read.
-An unknown document and one you may not see both return `404 resource.not-found`.
+- **Custodian:** reads verified bytes, manages and lists grants, and requests erasure.
+- **Reserving system (non-custodian):** keeps metadata and status access only. It cannot read bytes or list/manage grants (`403 profile.not-authorized`).
+- **Concealment:** unknown and unauthorised documents both return `404 resource.not-found`. Read returned `actions` for UI hints, and handle refusals because authority and verification state can change.
 
 {/* Evidence: crates/registry-documents/src/auth.rs, authenticate;
     crates/registry-documents-core/src/access.rs, resolve, standing, allowed_actions;
@@ -48,230 +36,82 @@ An unknown document and one you may not see both return `404 resource.not-found`
     crates/registry-documents/tests/postgres_documents.rs,
     the_owning_system_that_is_not_the_custodian_is_refused_the_content_as_unauthorized. */}
 
-## Reserve, upload, and read a version
+## Reserve, upload, and download
 
-Before reserving, read `GET /v1/document-policies` for the policies your profile may use and their
-limits on size, media types, and grant expiry.
-`POST /v1/documents` reserves one document and its single immutable version.
-Send the policy ID, custodian subject, exact byte length, media type, and expected SHA-256 digest
-(`sha256:` followed by 64 lowercase hexadecimal characters), with an `Idempotency-Key`.
-A service must name the custodian subject: a body without one is `422 request.unprocessable`.
-A person may leave `custodian` out, and the document is held in that person's own custody, as if
-the body had named the caller's own subject. A person naming any other subject is
-`403 custody.not-permitted`.
-A retry is matched on the body as sent, so an omitted `custodian` and an explicit own subject are
-different bodies under one `Idempotency-Key`.
-A successful `201` response carries the document, `uploadPath`, and `uploadExpiresAt`.
-Keep the document ID and version ID separately: a grant and a download name the exact version.
-
-Send the complete raw bytes with `PUT` to the returned upload path,
-`/v1/uploads/{uploadId}/content`, using the reserving principal's token and the exact reserved
-`Content-Type`.
-The Store checks length and digest before finalising the version.
-An incomplete or mismatched upload keeps no finalised content; send the reserved bytes again
-within the upload window.
-Sending identical bytes again to a finalised upload returns its document view; different bytes
-return `409 upload.finalized`.
-An expired reservation returns `410 upload.expired` and requires a new reservation.
+1. Read `GET /v1/document-policies` for permitted policies, size caps, media types, and grant expiry ceilings.
+2. Reserve a [document](../../glossary/#document) with `POST /v1/documents` and `Idempotency-Key`: pass policy ID, exact byte length, media type, expected `sha256:<64 hex>` digest, and `custodian` (required for services, `422 request.unprocessable` if omitted, or optional for persons to self-custody with `403 custody.not-permitted` for any other subject). Returns `201` with `documentId`, `versionId`, `uploadPath`, and `uploadExpiresAt`.
+3. Upload complete raw bytes with `PUT /v1/uploads/{uploadId}/content` using the reserving principal's token and reserved `Content-Type`. Mismatched or incomplete uploads are not finalised (retry within window). Repeating identical bytes returns the [document version](../../glossary/#document-version) view, different bytes return `409 upload.finalized`, and expired reservations return `410 upload.expired`.
+4. Poll `GET /v1/documents/{documentId}` until status reaches `ready` (approved under the current verifier binding). Pending, suspended, and rejected versions cannot be downloaded. No route supplies a verdict.
+5. Download verified bytes with `GET /v1/documents/{documentId}/versions/{versionId}/content` (`Content-Disposition: attachment`, digest-checked on every read, because storage URLs are never grants).
 
 {/* Evidence: crates/registry-documents-core/src/wire.rs, ReserveDocumentRequest, ReservationView;
-    crates/registry-documents/src/http.rs, upload;
-    crates/registry-documents/src/service.rs, reserve, reservation, accept_content;
-    crates/registry-documents-core/src/access.rs, place_custody;
-    crates/registry-documents/tests/postgres_documents.rs,
-    a_person_omitting_the_custodian_holds_the_document_and_a_service_may_not_omit_it,
-    an_expired_or_unknown_upload_is_refused. */}
+    crates/registry-documents/src/http.rs, upload, download;
+    crates/registry-documents/src/service.rs, reserve, accept_content, releasable_digest, download;
+    crates/registry-documents-core/src/custody.rs, DocumentStatus, is_releasable. */}
 
-Upload success records the bytes and schedules content verification; it does not authorise a
-download.
-Read `GET /v1/documents/{documentId}` to observe the version's status.
-Only `ready` content approved under the current verifier binding can be released.
-A pending or suspended version remains unavailable, and a rejected version cannot be downloaded.
-Verifier outages retry in the background, and an exhausted job waits for an operator to replay
-or discard it through the [operator routes](#operator-routes).
-No route supplies a verdict.
+## Grants, retries, and pagination
 
-Download the full bytes with
-`GET /v1/documents/{documentId}/versions/{versionId}/content`.
-The response uses the reserved media type, a content length, and `Content-Disposition: attachment`.
-Every download passes through the Store and is checked against the stored digest and length.
-A storage URL is never the access grant.
-
-{/* Evidence: crates/registry-documents-core/src/custody.rs, DocumentStatus, is_releasable;
-    crates/registry-documents/src/service.rs, releasable_digest, download;
-    crates/registry-documents/src/http.rs, download;
-    crates/registry-documents/src/verification.rs, verification_policy;
-    crates/registry-documents/src/schema.rs, OPERATIONS. */}
-
-## Issue and revoke a grant
-
-`POST /v1/documents/{documentId}/grants` takes a `versionId`, a grantee's `subject` and `kind`
-(`human` or `service`), and an `Idempotency-Key`.
-The recipient belongs to the configured issuer.
-Only a caller with grant authority under the policy may issue a grant (the custodian, under a profile the policy lists or as the represented principal when the policy permits it), and the version must be releasable.
-A successful response is `201` with the grant and its fixed `expiresAt`.
-
-Omit `expiryHours` to use the policy default, or choose an integer from one through the policy's
-`maximumGrantExpiryHours`.
-Zero or a value above that maximum returns `422 document-grant.expiry-out-of-range`.
-A grant's issued expiry never slides or changes when the policy default changes.
-At each later read, the recipient must still match the grant's principal and actor kind, and its
-current access profile must remain one of the policy's recipient profiles.
-Issuing a grant does not check which profile a recipient's future token will select.
-
-`GET /v1/document-grants` lists only grants you can redeem now.
-`GET /v1/documents/{documentId}/grants` gives the custodian the document's grant history, including
-revoked and expired grants. The reserving system that is not the custodian gets
-`403 profile.not-authorized`, so it never learns whom the custodian shared with.
-An authorised `DELETE /v1/document-grants/{grantId}` revokes a grant; repeating it returns its
-current view without another change.
-Revocation and expiry stop new downloads, while a download already admitted can finish within
-its transfer deadline.
-Your application must revoke grants when its own entitlement changes; the Store does not consult
-live case assignments or organizational membership.
+- **Issue (`POST /v1/documents/{documentId}/grants` with `Idempotency-Key`):** requires custodian/grant authority and a `ready` version. Takes `versionId`, grantee `subject` and `kind` (`human` or `service`), and optional `expiryHours` (`1` to `maximumGrantExpiryHours`, `422 document-grant.expiry-out-of-range` otherwise). Fixed `expiresAt` never changes when policy defaults change. At download time, the recipient must still match a policy recipient profile.
+- **List and revoke:** `GET /v1/document-grants` lists redeemable received grants, `GET /v1/documents/{documentId}/grants` lists a document's grant history (custodian only), and `DELETE /v1/document-grants/{grantId}` revokes idempotently (in-flight downloads may finish within transfer deadline). Revoke grants when your application's entitlement changes: the Document Store never checks live case assignments.
+- **Idempotency (`Idempotency-Key`, 1 to 128 visible ASCII chars):** scoped per `(issuer, actorKind, subject, operation)` (and document for grants). Retry lost responses or `503` with the exact key and body (omitting vs naming own `custodian` are distinct bodies). Exact retries recheck current authority (a refusal after a policy change does not prove the first call failed). Mismatches return `409 idempotency.key-reused`, and expired receipts return `410 idempotency.expired` (reconcile before picking a new key).
+- **Pagination:** `GET /v1/documents` and grant lists default to `limit=50` (1 to 100) and page with `cursor`/`nextCursor`. Continue until `nextCursor` is absent, even across short or empty pages caused by live access filtering.
 
 {/* Evidence: crates/registry-documents-core/src/access.rs, grant_expiry_hours, is_recipient;
-    crates/registry-documents-core/src/problem.rs, DocumentGrantExpiryOutOfRange;
-    crates/registry-documents/src/service/grants.rs, issue_inner, revoke_inner, document_grants,
-    received_grants;
+    crates/registry-documents/src/service/grants.rs, issue_inner, revoke_inner, document_grants, received_grants;
+    crates/registry-documents/src/service.rs, key_digest, request_digest, replay, PageRequest, list;
     crates/registry-documents/tests/postgres_documents.rs,
     a_grant_releases_one_exact_version_to_its_named_recipient_until_expiry_or_revocation,
-    an_idempotent_grant_retry_after_revocation_releases_nothing,
-    a_transfer_admitted_before_a_revocation_completes. */}
-
-## Retry an uncertain result
-
-The two creation routes require an `Idempotency-Key` of 1 to 128 visible ASCII characters,
-without spaces.
-A key belongs to the verified issuer, actor kind, and subject and to its operation; a grant key is also
-scoped to its document.
-Retry with the same key and request body if the response is lost or returns `503`.
-A failure after commit can leave the resource created, so choosing a new key could duplicate it.
-
-An exact retry rechecks current authority and, if still permitted, returns the existing resource
-as it stands with `201`, without creating another resource or extending a grant.
-A refusal after a policy change does not prove the first attempt failed.
-A different parsed request body under the same key returns `409 idempotency.key-reused`.
-After the configured receipt-retention period, the key stays spent and returns
-`410 idempotency.expired`; reconcile the original resource before choosing a new key.
-There is no separate receipt-lookup route.
-For an uncertain upload, resend the same bytes to the same upload path.
-
-{/* Evidence: crates/registry-documents/src/http.rs, idempotency_key;
-    crates/registry-documents/src/service.rs, key_digest, request_digest, replay, record_key;
-    crates/registry-documents/src/service/grants.rs, issue_operation, issue_inner;
-    crates/registry-documents/tests/postgres_documents.rs,
     a_response_audit_failure_after_commit_answers_unavailable_and_the_retry_answers_the_commit. */}
-
-## Lists and pagination
-
-`GET /v1/documents` lists documents you hold in custody or reserved.
-Use the received-grants route for documents shared with you.
-Document and grant lists return `items` and, when more results remain, `nextCursor`.
-Pass that value unchanged as `cursor` to the same list route.
-Lists order documents by creation time and grants by issue time, with the ID breaking ties.
-They default to 50 results and accept `limit` from 1 through 100.
-Continue until `nextCursor` is absent, even when a document page is short or empty: current
-access filtering can omit records within a page.
-The policy list is unpaged.
-
-{/* Evidence: crates/registry-documents-core/src/wire.rs, DEFAULT_PAGE_SIZE, MAXIMUM_PAGE_SIZE;
-    crates/registry-documents/src/service.rs, PageRequest, list, placeable_policies;
-    crates/registry-documents/src/service/grants.rs, document_grants, received_grants;
-    crates/registry-documents/tests/postgres_documents.rs,
-    grant_and_document_lists_page_in_a_stable_order. */}
 
 ## Expiry and erasure
 
-Grant expiry or revocation removes access and erases no held bytes.
-Only the custodian may request removal with `POST /v1/documents/{documentId}/erasure`, which takes
-no idempotency key.
-It suspends release, revokes active grants, cancels pending verification, and schedules erasure
-after the policy's cleanup grace.
-Repeating the request changes nothing and returns the current document view.
+Grant expiry or revocation removes access without erasing bytes.
+Only the custodian may request removal with `POST /v1/documents/{documentId}/erasure` (no idempotency key, idempotent on repeat), which suspends release, revokes active grants, cancels pending verification, and schedules erasure after the policy's cleanup grace.
 
 :::danger
-Requesting erasure removes the held content after the cleanup grace, which is at least one hour.
-There is no API to undo removal.
-The Store cannot recall copies a recipient already downloaded.
+Requesting erasure removes the held content after the cleanup grace (at least one hour).
+There is no API to undo removal, and the Document Store cannot recall copies a recipient already downloaded.
 :::
 
-Rejection also schedules the rejected bytes for erasure.
-`erased` means the Store can no longer serve the bytes; document and grant records remain.
-Backups, database archives, and provider copies have separate retention obligations.
-[Removal and erasure](../../../operate/documents/#removal-and-erasure) covers operator recovery
-and those storage limits.
+Rejected uploads are also scheduled for erasure.
+`erased` leaves metadata and grant records intact while stopping byte release.
+Backups and storage archives carry separate retention rules: see [removal and erasure](../../../operate/documents/#removal-and-erasure).
 
 {/* Evidence: crates/registry-documents/src/service/erasure.rs, request_erasure_inner;
     crates/registry-documents-core/src/project.rs, cleanup_grace_hours;
     crates/registry-documents/tests/postgres_documents.rs,
-    a_custodian_erasure_request_stops_release_and_the_sweep_erases_the_bytes,
-    grant_expiry_and_revocation_erase_nothing_held_in_custody,
-    no_delete_cascades_through_custody_records;
-    products/documents/README.md, Retention and erasure. */}
+    a_custodian_erasure_request_stops_release_and_the_sweep_erases_the_bytes. */}
 
 ## Operator routes
 
-An access profile with `actsAs: operator` reads the stuck work of the policies that list it in
-`operatorProfiles`:
+Profiles with `actsAs: operator` in a policy's `operatorProfiles` list and read stuck [outbox](../../glossary/#outbox) work (filtered by optional `state` in `pending`, `leased`, `delivered`, `dead-lettered`, `expired`, `unknown`, `cancelled`, with out-of-scope or unknown items returning `404 resource.not-found`):
 
-- `GET /v1/operator/verification-jobs` and `GET /v1/operator/verification-jobs/{versionId}`
-- `GET /v1/operator/erasure-jobs` and `GET /v1/operator/erasure-jobs/{versionId}`
-- `GET /v1/operator/hook-deliveries` and
-  `GET /v1/operator/hook-deliveries/{eventId}/{deliveryId}`
+- `GET /v1/operator/verification-jobs[/{versionId}]`
+- `GET /v1/operator/erasure-jobs[/{versionId}]`
+- `GET /v1/operator/hook-deliveries[/{eventId}/{deliveryId}]`
 
-The lists page like the document lists and also take `state`, one of `pending`, `leased`,
-`delivered`, `dead-lettered`, `expired`, `unknown`, or `cancelled`.
-A caller that operates no policy, an item under another policy, and an unknown item answer
-`404 resource.not-found`.
+Profiles also listed in `recoveryProfiles` can `POST .../replay` or `.../discard` on a dead-lettered item with `Idempotency-Key` and `{"expectedGeneration", "reasonCode", "operatorReference"}` (`reasonCode` in `dependency-restored`, `receiver-recovered`, `configuration-corrected`, `destination-retired`, `reupload-required`, `incident`, `other`, with `operatorReference` required for `incident` and `other`).
+Erasure jobs cannot be discarded (`409 operator.erasure-discard-refused`).
+See [recover stuck work](../../../operate/documents/#recover-stuck-work).
 
-A profile the policy also lists in `recoveryProfiles` acts on one dead-lettered item with `POST`
-to the item's path followed by `/replay` or `/discard`.
-Each action needs an `Idempotency-Key` and the body `{"expectedGeneration": <generation>,
-"reasonCode": "<code>", "operatorReference": "<reference>"}`.
-The reason code is one of `dependency-restored`, `receiver-recovered`, `configuration-corrected`,
-`destination-retired`, `reupload-required`, `incident`, and `other`.
-`operatorReference` is optional except with `incident` and `other`.
-The response is the item as it stands after the action.
-An erasure job is never discarded: its discard route answers `409 operator.erasure-discard-refused`.
-[Recover stuck work](../../../operate/documents/#recover-stuck-work) describes each action, its
-consequences, and its refusals.
-
-{/* Evidence: crates/registry-documents-core/src/naming.rs, OPERATOR_VERIFICATION_JOBS_PATH,
-    OPERATOR_HOOK_DELIVERY_REPLAY_PATH;
-    crates/registry-documents-core/src/wire.rs, WorkState and OperatorActionRequest;
-    crates/registry-documents/src/http.rs, WorkQuery and operator_action;
-    crates/registry-documents/src/schema.rs, OPERATIONS. */}
+{/* Evidence: crates/registry-documents-core/src/naming.rs, OPERATOR_VERIFICATION_JOBS_PATH, OPERATOR_HOOK_DELIVERY_REPLAY_PATH;
+    crates/registry-documents-core/src/wire.rs, WorkState, OperatorActionRequest;
+    crates/registry-documents/src/http.rs, WorkQuery, operator_action. */}
 
 ## Errors and current limits
 
-Failures use `application/problem+json` with `type`, `title`, `status`, `detail`, `code`, and
-`traceId`.
-Branch on `code` and retain the trace ID for support; the fixed title and detail do not echo your
-request values.
-`401 authentication.refused` requires a valid access token; `403 profile.not-authorized` means the
-resolved profile cannot perform the operation.
-For `422`, correct the request according to the named problem, including the grant-expiry bounds.
-`503 service.unavailable` carries `Retry-After: 5`; creation retries must still retain their key.
-`409 operator.generation-mismatch` alone also carries `currentGeneration`, the generation the
-item has reached.
-The generated operations list the complete closed problem vocabulary for each route.
+Refusals use the [shared RFC 9457 problem envelope](../../errors/#problem-envelope).
+Branch on `code` and quote `traceId`.
+`503 service.unavailable` carries `Retry-After: 5`, and `409 operator.generation-mismatch` adds `currentGeneration`.
+The [generated API operations](../documents/) list the closed problem vocabulary per route.
 
-The runtime defaults to 16 MiB per document.
-PostgreSQL storage allows at most 16 MiB; S3 storage allows a configured ceiling up to 64 MiB.
-A policy may impose a lower ceiling and a total custody quota.
-Labels hold at most 256 bytes and are untrusted display text.
-The current API reserves one version per document, accepts whole uploads, and grants one named
-recipient access to one version.
-Version replacement, resumable uploads, organizational grants, and batch operations are not
-supported.
+- **Size caps:** 16 MiB default and PostgreSQL ceiling, up to 64 MiB on S3, and policies may set lower per-document and custody ceilings. Labels are untrusted display text of at most 256 bytes.
+- **Not supported:** version replacement, resumable uploads, organisational grants, and batch operations.
 
 {/* Evidence: crates/registry-documents-core/src/problem.rs, ProblemCode;
     crates/registry-documents-core/src/wire.rs, ProblemDocument, MAXIMUM_LABEL_BYTES;
     crates/registry-documents/src/http.rs, problem_response;
-    crates/registry-documents/src/config.rs, DATABASE_MAXIMUM_DOCUMENT_BYTES,
-    S3_MAXIMUM_DOCUMENT_BYTES;
-    crates/registry-documents/src/schema.rs, OPERATIONS;
+    crates/registry-documents/src/config.rs, DATABASE_MAXIMUM_DOCUMENT_BYTES, S3_MAXIMUM_DOCUMENT_BYTES;
     crates/registry-documents-core/src/project.rs, MandatoryRestrictions. */}
 
 ## Next

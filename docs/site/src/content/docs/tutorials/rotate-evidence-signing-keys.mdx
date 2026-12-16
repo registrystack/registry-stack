@@ -38,9 +38,9 @@ jq -r '.data.keys["<successor-version>"].public_key' "<operator-review-path>/evi
 wrote <target>/public-keys/<successor-thumbprint>.jwk.json (kid <successor-thumbprint>)
 ```
 
-Keep the predecessor's file. A deployment target cannot author a published-key overlap or a
-signing-key denylist (the bundle carries `publishedPublicJwkFiles: []` and `revokedKeyIds: []`), so
-consumers must trust both keys during the switch. Give them both keys as one set.
+Keep the predecessor's file.
+Because a deployment target cannot publish key overlap or a denylist (`publishedPublicJwkFiles: []`, `revokedKeyIds: []`), consumers must trust both keys during the switch.
+Give them both keys as one set:
 
 ```sh
 rstack evidence jwks --output "<overlap.jwks.json>" \
@@ -61,10 +61,9 @@ Confirm every consumer trusts the successor before you switch the signer.
 
 ## Build and activate the successor
 
-In `target.yaml`, set `signer.keyVersion` to the successor key version and `signer.publicJwkFile`
-to the successor's file. Allow both versions in the proxy policy, for example
-`"key_version" = ["12", "13"]`, and keep `min_encryption_version` at or below the predecessor while
-replicas still sign with it. Then package; `package` runs the fixtures:
+In `target.yaml`, update `signer.keyVersion` and `signer.publicJwkFile` to the successor.
+Allow both versions in the proxy policy, for example `"key_version" = ["12", "13"]`, and keep `min_encryption_version` at or below the predecessor while replicas still sign with it.
+Package the successor (this runs fixtures):
 
 ```sh
 rstack evidence package "<project>" --target "<target>/target.yaml" --output "<successor-candidate>"
@@ -89,9 +88,9 @@ ACTIVATED sha256:<authority-revision> sha256:<authority-digest> sequence=<n>
 Evidence package sha256:<package-digest> passed check (<count> requirements)
 ```
 
-The successor's public key is part of the package, so the activation records a new history entry.
-Running it again for the same candidate, for example after fixing a refused check, fails and
-reports that this authority revision is already active; continue with the check.
+The successor's public key is part of the package, so activation records a new history entry.
+If you repeat activation for the same candidate (for example after fixing a refused check), it reports that the revision is already active.
+Continue with the check.
 
 Restart every replica, confirm readiness, and verify one synthetic response against the overlap
 trust set. Missing or mismatched signing material refuses startup.
@@ -100,9 +99,8 @@ trust set. Missing or mismatched signing material refuses startup.
 
 ## Retire the predecessor
 
-Wait for the longest assertion validity plus verifier clock skew after the last instant any replica
-could sign with the predecessor. Then remove the old version from the proxy policy and raise the
-key's `min_encryption_version` to the successor; the runtime refuses a pinned version below it:
+Wait for the longest assertion validity plus verifier clock skew after the last instant any replica could sign with the predecessor.
+Remove the old version from the proxy policy and raise `min_encryption_version` to the successor so the runtime refuses any older pinned version:
 
 ```sh test-skip="needs an authenticated Vault or OpenBao operator session"
 vault write transit/keys/evidence-signing/config min_encryption_version=<successor-version>

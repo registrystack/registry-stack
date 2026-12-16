@@ -14,315 +14,93 @@ standards_referenced:
 
 import ApiReferenceTable from '../../../../components/ApiReferenceTable.astro';
 
-Registry Coordinator serves one HTTP surface for starting a run of a served workflow, following and
-recovering that run, operating the deployment, and taking Casework completion wake-ups.
-Every route except `/health`, `/ready`, `/v1/review-completions`, and
-`/v1/events/{workflowId}/{triggerId}` takes a caller access token, and the access profile that token
-resolves to decides what the caller may do. A Casework completion authenticates with its
-Standard Webhooks signature, as does a product event.
+Registry Coordinator serves one HTTP API for starting, observing, and recovering durable workflow runs, administering deployments, and accepting signed event triggers and Casework completion wakes.
+Open the [generated Coordinator API operations](../coordinator/) for full request and response schemas, or run `coordinatorctl openapi` offline (`/metrics` serves only on the separate metrics listener).
 [API stability](../../api-stability/) states the versioning contract.
 
-[Open the Registry Coordinator API operations](../coordinator/) for every route, parameter, schema,
-and reachable problem code.
-
 {/* Evidence: products/coordinator/generated/openapi/coordinator.openapi.json, security,
-    securitySchemes bearer, eventSource, reviewCompletion. */}
+    securitySchemes bearer, eventSource, reviewCompletion;
+    crates/registry-coordinator/src/cli.rs, Openapi;
+    crates/registry-coordinator/src/deployment.rs, metrics_listener. */}
 
 ## Contract boundary
 
-Every caller request presents `Authorization: Bearer <token>` holding an RFC 9068 access token,
-`typ: at+jwt`, signed with RS256 or ES256 by a configured issuer for that entry's audience.
-The token names a client listed in an access profile's `requesterClients` and has a lifetime of at most one hour.
-Coordinator reads scopes from `scope` unless that issuer entry sets `scopeClaim`.
-A missing, malformed or unverified token answers `401 authentication.refused` with `WWW-Authenticate: Bearer`.
+Caller routes require `Authorization: Bearer <token>` with an RFC 9068 `at+jwt` (RS256 or ES256, lifetime at most 1 hour, no `act` claim) from a configured issuer for its audience and an admitted client (`401 authentication.refused` with `WWW-Authenticate: Bearer` otherwise).
+Each client resolves one access profile declaring `actsAs` (`requester` or `operator`), exact allowed `subjects`, and `requiredScopes` (from `scope` or `scopeClaim`):
 
-{/* Evidence: crates/registry-coordinator/src/access.rs, AccessTokenType, scopeClaim and
-    with_max_token_lifetime. */}
+- **Workflow requester (`deployment.workflows.<id>.startingProfiles`):** read workflow contract, start runs, read/list own runs. Owners cannot inspect, cancel, retry, or reconcile their own runs.
+- **Workflow operator (`operatorProfiles` / `recoveryProfiles` subset):** read, list, and inspect any owner's runs in that workflow. `recoveryProfiles` adds `retry-same`, `cancel`, and `reconcile` (operators outside `operatorProfiles` receive `404 run.not-visible`, while read-only operators outside `recoveryProfiles` receive `403 operation.not-authorized`).
+- **Deployment operator (`deployment.operatorProfiles` / `recoveryProfiles` subset):** `doctor`, plus `restore-hold`, `release-restore-hold`, `release-admission-hold`, `complete-execution-recovery`, and `retain` for `recoveryProfiles`.
 
-Each exact verified client identity resolves one access profile, which declares `actsAs`
-(`requester` or `operator`), the token subjects it admits in `subjects`, and the scopes it requires
-in `requiredScopes`. A token whose exact `sub` is absent from the profile's `subjects` receives
-`403 operation.not-authorized`. A token carrying an `act` claim receives
-`401 authentication.refused`. Permissions are declared on each served workflow and on the
-deployment:
+Run ownership and idempotency bind to verified `(iss, sub, client)`.
+Coordinator never compares workflow input IDs against the caller's subject: the calling backend must authorise those inputs before starting a run.
+Starting a run grants no authority over downstream products (each connection uses its own operator-configured credential).
 
-- Under `deployment.workflows.<workflowId>`, `startingProfiles` (`actsAs: requester`) grants
-  starting runs, reading the workflow contract, and reading or listing the caller's own runs.
-  `operatorProfiles` (`actsAs: operator`) grants reading, listing, inspecting, and checking any
-  owner's runs in that workflow. `recoveryProfiles` (`actsAs: operator`, a subset of
-  `operatorProfiles`) grants `retry-same`, `cancel`, and `reconcile` on that workflow's runs.
-- Under `deployment`, `operatorProfiles` (`actsAs: operator`) grants `doctor`, and
-  `recoveryProfiles` (`actsAs: operator`, a subset of `deployment.operatorProfiles`) grants
-  `restore-hold`, `release-restore-hold`, `release-admission-hold`,
-  `complete-execution-recovery`, and `retain`.
-
-A run's owner cannot inspect, cancel, retry, or reconcile its own run. For `retry-same`, `cancel`,
-and `reconcile`, Coordinator checks workflow operator visibility before recovery permission: an
-operator outside the workflow's `operatorProfiles` receives `404 run.not-visible`, while a
-read-only operator in `operatorProfiles` but not `recoveryProfiles` receives
-`403 operation.not-authorized`. Any other resolved caller refused an operation answers
-`403 operation.not-authorized`.
-Run ownership and the idempotency scope bind to the exact verified issuer (`iss`), subject (`sub`),
-and client identifier. Input identifiers and grant references confer no caller authority. Coordinator does not
-compare input identifiers with the caller's subject, so the calling backend must already have
-authorised them for the person the run concerns. A caller allowed to start
-a run gains no authority over the products its workflow calls: each call uses the identity the operator
-configured for that connection, and the receiving product decides it.
-
-{/* Evidence: crates/registry-coordinator/src/access.rs, AccessProfile, ActsAs, subjects and
-    deployment_wide_actions_need_an_operator_profile_named_in_deployment_lists;
+{/* Evidence: crates/registry-coordinator/src/access.rs, AccessTokenType, scopeClaim, with_max_token_lifetime, AccessProfile, ActsAs, subjects;
     crates/registry-coordinator/src/deployment.rs, DeploymentConfig, WorkflowDeploymentConfig;
     crates/registry-coordinator/src/http.rs, run_recovery_caller;
-    crates/registry-coordinator/src/store/recovery.rs, owner;
-    products/coordinator/README.md, Package and deploy. */}
+    crates/registry-coordinator/src/store/recovery.rs, owner. */}
 
-## Discover a workflow
+## Discover and start a run
 
-`GET /v1/workflows/{workflowId}` returns the active permitted contract, including `workflowRevision`,
-input, and declared outcomes. It requires a `requester` profile named in that workflow's
-`startingProfiles`.
-Use that revision for fresh starts or a generated revision-pinned TypeScript/Python wrapper.
-Generated wrappers provide typed `start`, `get`, and `cancel` over the maintained public generic
-clients, where `cancel` requires an operator token and a structured reason. They validate returned
-workflow identity and declared outcome names and add no authority.
+- **Discover (`GET /v1/workflows/{workflowId}`):** returns the active `workflowRevision`, input schema, and declared outcomes for a workflow's `startingProfiles`. Revision-pinned generated wrappers (`start`, `get`, `cancel`) validate workflow identity and outcomes over the public clients without adding authority.
+- **Start (`POST /v1/runs`):** requires `Idempotency-Key` (1 to 256 bytes) and JSON with exactly `workflow` (1 to 128 chars), `workflowRevision`, and `input`. Returns `200` with `RunStatus`.
+  Reusing the key with identical `(iss, sub, client, workflowRevision, input)` replays the original run (keep the original `workflowRevision` during recovery even after activation changes). Conflicting payloads return `409 idempotency.key-reused`.
+  Refusals before admission: unserved/ungranted workflow (`403 operation.not-authorized`), stale revision (`409 workflow.revision-mismatch`), invalid input (`400 input.invalid`), recovery-only mode (`409 admission.recovery-only`), or restore hold (`409 admission.held`).
+- **Event trigger (`POST /v1/events/{workflowId}/{triggerId}`):** admits a run from a Standard Webhooks signed platform hook envelope (at most 1 MiB body or `413 request.body-too-large`, at most 128 KiB event value or `413 event.too-large`, `webhook-id` equal to envelope ID, timestamp within +/- 300 s). Returns `204` with `X-Coordinator-Run-Id`. Retries deduplicate by `(source, eventId, trigger)`. Unknown workflow/trigger or bad signature returns `401 event.unauthenticated`, while a malformed authenticated envelope returns `400 event.invalid`. Events confer no downstream product authority.
 
-{/* Evidence: crates/registry-coordinator/src/http.rs, workflow_contract;
+{/* Evidence: crates/registry-coordinator/src/http.rs, workflow_contract, start-key-invalid, router;
     crates/registry-coordinator/src/sdk.rs;
-    crates/registry-coordinator/tests/sdk_generation.rs. */}
-
-## Start a run
-
-`POST /v1/runs` takes a `Start` body with exactly three members: `workflow`, its name of 1 to 128 characters;
-`workflowRevision`, the expected computed revision; and `input`, checked against the declared schema. It requires an
-`Idempotency-Key` header of 1 to 256 bytes. An admitted start answers `200` with the run's status,
-admitted under the named workflow's active definition only when its revision matches.
-
-Reusing the key with the same verified issuer, subject, client identifier, workflow revision and
-input returns the original run. A conflicting revision or input answers
-`409 idempotency.key-reused`. Retain the exact original revision during unknown-admission recovery,
-even if activation changes. A new workflow version
-cannot reinterpret a repeated key. A fresh key is a fresh run, so a client that does not know
-whether a start was admitted resends it under its original key.
-
-{/* Evidence: crates/registry-coordinator/src/http.rs, start-key-invalid;
     crates/registry-coordinator/src/problem.rs, IDEMPOTENCY_KEY_REUSED_PROBLEM;
-    products/coordinator/generated/openapi/coordinator.openapi.json;
-    products/coordinator/README.md, Package and deploy. */}
-
-A start is refused before admission when:
-
-- the named workflow is not served by this deployment or its `startingProfiles` does not list the caller's `requester` profile, with `403 operation.not-authorized`.
-- the expected revision differs from the active revision, with `409 workflow.revision-mismatch`.
-- the input does not satisfy the workflow's input schema and value bounds, with `400 input.invalid`.
-- the instance runs in recovery-only mode, with `409 admission.recovery-only`.
-- a restore left admissions held, with `409 admission.held`.
-
-## Start a run from a product event
-
-`POST /v1/events/{workflowId}/{triggerId}` admits a run from a signed product event, when the workflow
-declares that trigger and the runtime file lists its source under `eventSources`. The body is the
-platform hook envelope, at most 1,048,576 canonical JSON bytes, above which it answers
-`413 request.body-too-large`; the admitted event value must then fit the 131,072-byte value
-profile, or it answers `413 event.too-large`. Send exactly one each of `webhook-id`,
-`webhook-timestamp`, and `webhook-signature`. Standard Webhooks signs the webhook ID, the Unix timestamp,
-and the exact body using the key for that trigger URL. The webhook ID must equal the envelope ID.
-The envelope must match the configured producer URI and the trigger's event type and data schema.
-The signed timestamp must be within 300 seconds of the receiver's clock in either direction.
-
-The exact source, event identity, and trigger bind admission across retries: a redelivered event
-returns the run it already admitted, and the run belongs to the authenticated source, not to a
-caller. An admitted event answers `204` with an empty body and an `X-Coordinator-Run-Id` header.
-An unknown workflow or trigger or a refused delivery answers `401 event.unauthenticated`.
-An authenticated malformed envelope answers `400 event.invalid`.
-The event grants no authority for the calls the run then makes.
-
-{/* Evidence: crates/registry-coordinator/src/event_trigger.rs, MAXIMUM_EVENT_BYTES,
-    verify_hook_delivery, verify_delivery, receive;
-    crates/registry-coordinator/src/http/admission_contracts.rs, event_path;
-    crates/registry-coordinator/src/http.rs, router, http_edge. */}
+    crates/registry-coordinator/src/event_trigger.rs, MAXIMUM_EVENT_BYTES, verify_hook_delivery, receive. */}
 
 ## Read and inspect runs
 
-`GET /v1/runs/{runId}` answers the run's `RunStatus`: its `workflow`, computed `workflowRevision`,
-`bindingDigest`, its current step and state, when it was admitted and when
-its deadline falls, whether an effect is `uncertain`, and whether it needs restore review.
-`stepLabel` is the label the workflow author gave the current step, as packaged in the workflow
-definition the run was admitted on. A later package that relabels the step does not change it. It
-is `null` when that step has no label, and after retention erases the run's stored payload.
-`cancelRequested` records ordinary stop cancellation. `authoredCancelRequested` records cancellation
-that took an adjacent completion wait's authored cleanup path, or recorded deferred intent after
-dispatch intent on the directly preceding call. A finished run adds its `outcome` and the reviewed `output` its
-workflow declares. A failed run adds its `failureCode`, and `failurePath` when the failure concerns a
-call input: an RFC 6901 pointer into that input, never the value.
+- **`GET /v1/runs/{runId}`:** returns `RunStatus` (`workflow`, `workflowRevision`, `bindingDigest`, current step, `stepLabel` frozen at admission and `null` after retention erasure, deadline, `uncertain`, restore-review flag, `cancelRequested`, `authoredCancelRequested`, terminal `outcome`/`output`, or `failureCode`/`failurePath` RFC 6901 pointer without values). Absent, other-owner (for requesters), or out-of-scope runs all return `404 run.not-visible`.
+- **`GET /v1/runs`:** newest first, `limit` 1 to 100 (default 20, `400 request.limit-out-of-range`), composable `state` (`running`, `finished`, `failed`, `cancelled`, `cancelled-after-effect`, `expired`, `attention`, `cancel-requested`) and `attention` (`true` selects `attention` and `failed`), and `cursor`/`nextCursor` bound to caller and filters (`400 request.invalid` on mismatch).
+- **`GET /v1/runs/{runId}/inspect`:** returns step statuses, `recovery` (`retryAllowed`, `reason`, pinned `operation` identity and `readReceipt` capability), `effects`, and `waits` (omitting original inputs, raw responses, prepared commands, and matching identifiers unless `requestLink` is configured: see [link an active review wait](../../../operate/coordinator/#link-an-active-review-wait-to-casework)). Blocked or uncertain wait evidence never becomes a business-failure outcome.
 
-A run that does not exist, a run another caller owns when the caller is a `requester`, and a run in
-a workflow outside the caller's `startingProfiles` or `operatorProfiles` all answer the same
-`404 run.not-visible`. An operator profile named in a workflow's `operatorProfiles` reaches every
-owner's runs in that workflow.
+{/* Evidence: products/coordinator/generated/openapi/coordinator.openapi.json, RunStatus, RunInspection, StepStatus, OperationIdentity;
+    crates/registry-coordinator/src/store.rs, status_from_row, EffectStatus, WaitStatus;
+    crates/registry-coordinator/src/http.rs, run_caller, run-absent. */}
 
-{/* Evidence: products/coordinator/generated/openapi/coordinator.openapi.json, RunStatus;
-    crates/registry-coordinator/src/store.rs, status_from_row;
-    crates/registry-coordinator/src/http.rs, run_caller, run-absent;
-    products/coordinator/README.md, Observe and recover. */}
+## Recovery, retention, and operator requests
 
-`GET /v1/runs` answers at most 100 of the most recently admitted runs the caller may see, newest
-first. `limit` takes 1 to 100 and defaults to 20; any other value answers
-`400 request.limit-out-of-range`. Optional `state` accepts `running`, `finished`, `failed`,
-`cancelled`, `cancelled-after-effect`, `expired`, `attention`, or `cancel-requested`.
-`attention=true` selects effective states `attention` and `failed`; `attention=false` excludes both.
-Filters compose. Results are ordered by admission time and run ID, newest first. When the response
-includes `nextCursor`, pass it as `cursor` with the same filters to continue. Every page reapplies
-current caller and workflow permissions. An invalid cursor or one from a different caller or filter
-answers `400 request.invalid`. Keep the run ID a start returns for direct status lookup.
+Operator `POST` routes authenticate and authorise before body parsing, accept JSON media types (`415 request.unsupported-media-type` otherwise), cap bodies at 65,536 bytes, and reject duplicate or unknown keys:
 
-`GET /v1/runs/{runId}/inspect` answers the run, one entry per step with its state, attempt count,
-whether its command is prepared, whether its effect is uncertain, and whether its receipt expired,
-and a `recovery` block. `recovery.retryAllowed` and `recovery.reason` describe whether the run can
-be scheduled again. For a compatible current call, `recovery.operation` names the pinned operation's
-ID, version, product, effect, key and preparation requirements, recovery semantics, and
-`readReceipt` capability. Neither proves current product authority or that an original-key receipt
-exists. No status, list, or inspection answer carries original inputs, raw product responses, or prepared
-commands. Terminal output is only the authored outcome projection.
+- **`cancel`, `reconcile`, `retry-same`, `restore-hold`:** take `Reason` (`reasonCode` in `receiver-recovered`, `response-lost`, `settled-out-of-band`, `request-withdrawn`, `superseded`, `database-restore`, `incident`, `other`, with `operatorReference` optional except with `other`).
+- **`/v1/release-restore-hold`:** takes `ReferencedReason` (both `reasonCode` and `operatorReference` required).
+- **`/v1/release-admission-hold` and `/v1/complete-execution-recovery`:** require `reasonCode`, `operatorReference`, and audited boolean attestations (`priorDeploymentFenced` plus `admissionHistoryComplete` or `executionHistoryComplete`). False or omitted attestations refuse the release.
+- **`/v1/retention`:** requires `deployment.recoveryProfiles`, `before` (past RFC 3339 cutoff), `limit` (1 to 100), and optional strict boolean `dryRun` (default `false`, where non-boolean or unknown members return `400 request.invalid`). `dryRun: false` erases eligible terminal payloads (`{"erased": N}`, audited as `retention`), while `dryRun: true` counts them read-only (`{"dryRun": true, "eligible": N}`, audited as `retention-preview`).
 
-{/* Evidence: products/coordinator/generated/openapi/coordinator.openapi.json, RunInspection,
-    StepStatus, OperationIdentity; products/coordinator/README.md, Observe and recover. */}
+`operatorReference` matches `^[A-Za-z0-9][A-Za-z0-9._:/#-]{0,63}$` (pass only a change or incident ticket ID, never personal data or prose, because `reasonCode` and `operatorReference` are written in clear to `registry-coordinator/audit/v2`).
+Invalid reasons answer `400 request.reason-invalid` with `pointer` (`/reasonCode` or `/operatorReference`), while bad cutoffs or limits answer `400 request.retention-invalid`.
 
-Inspection also includes `effects` with accepted or unknown state and pinned Operation revisions,
-and `waits` with their accepted step, named completion, completion revision, timeout, next
-observation, durable floor, observation count, and limit.
-Coordinator omits prepared commands.
-By default, it also omits the identifiers it uses to match completions to waits.
-If you configure `requestLink`, `waits[].requestLink` can include a Base Registry Engine Proposal ID or a Casework request ID.
-See how to [link an active review wait to Casework](../../../operate/coordinator/#link-an-active-review-wait-to-casework).
-A wait's blocked or uncertain evidence cannot become a business-failure
-outcome. Persistent read floors and original deadlines survive wake-up, restart, and recovery.
+Ordinary cancellation stops future calls without reversing accepted product effects.
+Cancelling a parked wait with `onCancel` (or its directly preceding call after dispatch intent, setting `authoredCancelRequested: true`) follows the authored cleanup path once any in-flight attempt settles.
+See [Waits and recovery](../../../operate/coordinator/#waits) for the complete state transitions and recovery procedures.
 
-{/* Evidence: crates/registry-coordinator/src/store.rs, EffectStatus, WaitStatus;
-    crates/registry-coordinator/tests/standalone_review_postgres.rs an_active_review_request_link_is_only_in_inspection_with_the_matching_runtime;
-    crates/registry-coordinator/tests/breg_proposal_wait_postgres.rs inspection_offers_the_configured_request_link;
-    crates/registry-coordinator/tests/external_wait_postgres.rs;
-    crates/registry-coordinator/tests/review_wait_postgres.rs. */}
-
-## Recovery and operator requests
-
-Every recovery and operator `POST` carries a JSON body:
-
-- `cancel`, `reconcile`, `retry-same`, and `restore-hold` take a `Reason`: a required `reasonCode`
-  from Coordinator's closed vocabulary (`receiver-recovered`, `response-lost`,
-  `settled-out-of-band`, `request-withdrawn`, `superseded`, `database-restore`, `incident`, or
-  `other`) and an optional `operatorReference` (required when `reasonCode` is `other`).
-- `/v1/release-restore-hold` takes a `ReferencedReason`: both `reasonCode` and `operatorReference`
-  are required.
-- `/v1/retention` takes a `Retention`: a required `before` RFC 3339 cutoff in the past (not after the database transaction timestamp), a required `limit` of `1` to `100`, and an optional strict boolean `dryRun` that defaults to `false`.
-  Both preview and erase require an `actsAs: operator` profile in `deployment.recoveryProfiles`, checked before JSON parsing.
-  When `dryRun` is omitted or `false`, Coordinator erases eligible terminal payloads, audits the call under action `retention`, and answers `200` with `{"erased": N}` (`Erased`).
-  When `dryRun` is `true`, Coordinator counts eligible terminal runs under the same `before` and `limit` in a read-only transaction with no write locks, erases nothing, audits the call under the distinct `retention-preview` action, and answers `200` with `{"dryRun": true, "eligible": N}` (`RetentionPreview`).
-  Because `eligible` is a snapshot taken at one moment, a later erase can differ if runs settle in between.
-- `/v1/release-admission-hold` takes an `AdmissionRelease`: `reasonCode`, `operatorReference`, and
-  the two attestations `admissionHistoryComplete` and `priorDeploymentFenced`. A false or omitted
-  attestation refuses the release.
-- `/v1/complete-execution-recovery` takes an `ExecutionRecovery`: `reasonCode`, `operatorReference`,
-  and the attestations `executionHistoryComplete` and `priorDeploymentFenced`.
-
-`operatorReference` matches `^[A-Za-z0-9][A-Za-z0-9._:/#-]{0,63}$`, such as `INC-1482` or
-`CHG-42`. Coordinator writes `reasonCode` and any supplied `operatorReference` in clear to the
-`registry-coordinator/audit/v2` journal (while existing `registry-coordinator/audit/v1` entries
-remain readable). Tamper evidence for both schemas comes from the deployment's append-only journal
-shipping. Pass only the institution's change or incident tracker identifier,
-never personal data or free prose.
-
-The attestations are audited operator statements, not automated proof. A cancel answers the run's
-status, a reconcile its inspection, and a retry-same the run ID and its scheduled status.
-An authorised cancellation of a parked completion wait with `onCancel` takes that authored path
-durably, with any leased read settling or expiring before cleanup advances. On the directly
-preceding call, cancellation before dispatch takes ordinary stop cancellation and sends nothing
-(pending ends `cancelled`, while leased before the dispatch fence first answers `attention` with
-`cancelRequested: true` and ends `cancelled` after settlement or expiry). After dispatch intent is
-recorded on that call, cancellation records deferred intent (`authoredCancelRequested: true`,
-`cancelRequested: false`), and repeating cancellation preserves it. Accepted correlated settlement
-routes straight to the author's `onCancel` target, no-effect settlement converts to ordinary
-`cancelled`, any other non-wait or uncorrelatable settlement with dispatch risk settles as
-`cancelled-after-effect`, a runnable automatic uncertain-busy retry stays `running`, and an unknown
-outcome with no automatic retry stays held in `attention` for authorised `retry-same` (subject to
-receiver receipt expiry) or supported `reconcile`. Without an adjacent `onCancel` wait, or after the
-wait advanced, ordinary cancellation stops future calls where possible and never implicitly reverses
-an accepted product effect. See [Waits](../../../operate/coordinator/#waits) for the full recovery
-procedure.
-
-{/* Evidence: products/coordinator/generated/openapi/coordinator.openapi.json, ReasonCode,
-    OperatorReference, Reason, ReferencedReason, Retention, RetentionPreview, RetentionResult,
-    Erased, AdmissionRelease, ExecutionRecovery, cancelRun, RunStatus;
-    crates/registry-coordinator/src/reason.rs, CoordinatorReasonCode, OperatorReference,
-    OPERATOR_REFERENCE_PATTERN;
-    crates/registry-coordinator/src/store.rs, AUDIT_SCHEMA, AUDIT_SCHEMA_V1, parse_audit_entry,
-    adjacent_cancellable_wait, apply_success;
-    crates/registry-coordinator/src/store/recovery.rs, audit_begin, cancel_owned, reconcile_owned,
-    preview_terminal_retention, retain_terminal. */}
-
-These routes authenticate and authorise before they report a malformed body. A body is
-`application/json` or another application media type ending in `+json`. Any other media type
-answers `415 request.unsupported-media-type`, after authorisation. Bodies are bounded to 65,536
-bytes, and duplicate or unknown members are refused. On `/v1/retention`, a non-boolean `dryRun`
-value (including `null`), a duplicate `dryRun`, or an unknown member answers `400 request.invalid`
-without erasing. An unknown `reasonCode`, a malformed
-`operatorReference`, or a missing `operatorReference` where one is required answers
-`400 request.reason-invalid`, with `detail` and `pointer` naming `/reasonCode` or
-`/operatorReference` without echoing caller values. An out-of-bounds cutoff or limit answers
-`400 request.retention-invalid`. State and recovery conflicts answer `409`.
-
-{/* Evidence: crates/registry-coordinator/src/http.rs, DefaultBodyLimit,
-    retain_request_body_parses_dry_run_strictly;
-    crates/registry-coordinator/src/reason.rs, parse_wire_reason;
-    crates/registry-coordinator/src/problem.rs, REQUEST_REASON_INVALID_PROBLEM,
-    REQUEST_RETENTION_INVALID_PROBLEM;
-    crates/registry-coordinator/src/store/recovery.rs, retention-invalid;
-    crates/registry-coordinator/tests/deployment_postgres.rs,
-    retention_http_preview_erase_and_strict_dry_run_parsing. */}
+{/* Evidence: products/coordinator/generated/openapi/coordinator.openapi.json, ReasonCode, OperatorReference, Retention, AdmissionRelease, ExecutionRecovery;
+    crates/registry-coordinator/src/reason.rs, CoordinatorReasonCode, OPERATOR_REFERENCE_PATTERN, parse_wire_reason;
+    crates/registry-coordinator/src/store.rs, AUDIT_SCHEMA, adjacent_cancellable_wait;
+    crates/registry-coordinator/src/store/recovery.rs, cancel_owned, reconcile_owned, preview_terminal_retention, retain_terminal;
+    crates/registry-coordinator/src/http.rs, DefaultBodyLimit, retain_request_body_parses_dry_run_strictly. */}
 
 ## Review completions
 
-`POST /v1/review-completions` takes Casework's completion events for a review producer connection.
-Exactly one `Registry-Recipient-Binding` header selects the connection. Its key verifies the
-Standard Webhooks signature over the webhook ID, Unix timestamp, and exact body. Send exactly
-one each of `webhook-id`, `webhook-timestamp`, and `webhook-signature`. The timestamp must be
-within 300 seconds in either direction. An unknown binding or refused signature answers
-`401 authentication.refused`.
+`POST /v1/review-completions` receives Casework completion wakes (no bearer token):
 
-A body larger than 2048 bytes answers `413 request.body-too-large`. An authenticated event uses
-`application/json` and carries `type`, `eventId`, `requestId`, `resultId`, and `completedAt`.
-Its `eventId` equals `webhook-id`. Its `completedAt` can be up to 365 days old or five minutes
-ahead of the Coordinator's clock. An invalid body answers `400 request.invalid` and an
-unsupported media type answers `415 request.unsupported-media-type`.
+- Requires one `Registry-Recipient-Binding` header selecting the connection key, plus Standard Webhooks headers (`webhook-id`, `webhook-timestamp` within +/- 300 s, `webhook-signature`). Unknown bindings or failed signatures answer `401 authentication.refused`.
+- Body at most 2048 bytes (`413 request.body-too-large`), `application/json` (`415`), carrying `type`, `eventId` (= `webhook-id`), `requestId`, `resultId`, and `completedAt` (up to 365 days old or 5 minutes ahead).
+- Valid wakes answer `204` whether or not a run is waiting. Wakes only accelerate polling: Coordinator reads the authoritative result through its own producer credential and never starts a run from a wake. `503 service.unavailable` triggers Casework retry.
 
-Every authentic, well-formed event answers `204`, whether or not a run waits on its request. The
-event only brings forward the next result read of a run already waiting on that request: the run
-reads the result itself through the connection's producer credential. An event starts no run.
-`503 service.unavailable` asks Casework to deliver the event again.
-
-{/* Evidence: crates/registry-coordinator/src/completion.rs, receive_review_completion,
-    MAXIMUM_BODY_BYTES, authenticate; products/coordinator/generated/openapi/coordinator.openapi.json,
-    ReviewCompletion. */}
+{/* Evidence: crates/registry-coordinator/src/completion.rs, receive_review_completion, MAXIMUM_BODY_BYTES, authenticate;
+    products/coordinator/generated/openapi/coordinator.openapi.json, ReviewCompletion. */}
 
 ## Problem documents and codes
 
-Every refusal, including a request refused before its route runs and a refused completion event, is
-an RFC 9457 `application/problem+json` document with `type`, `title`, `status`, `detail`, `code`,
-and `traceId`. The `type` is the code with its dot replaced by a slash under
-`https://id.registrystack.org/problems/registry-coordinator/`. The title and detail are fixed
-sentences that belong to the code, and no member repeats a submitted value. A refusal carries
-`Cache-Control: no-store` and a `traceparent` header whose trace matches `traceId`. A `401`
-challenges with `WWW-Authenticate: Bearer` on caller routes and
-`WWW-Authenticate: Registry-Signature scheme="standard-webhooks", version="v1"` on the event and completion routes.
-A `503` carries `Retry-After`.
-
-{/* Evidence: crates/registry-coordinator/src/problem.rs; products/coordinator/README.md, Observe
-    and recover; products/coordinator/generated/openapi/coordinator.openapi.json, Problem. */}
-
-Every problem response carries one `code` from this closed catalogue, answered with the HTTP status
-listed beside it. `request.not-found` answers a path the contract does not declare, and
-`request.unprocessable` a body the HTTP framework rejects before an operation reads it, so no
-operation lists either. `coordinatorctl` reports its own diagnostics with `coordinator.*` codes,
-which this catalogue does not hold.
+Refusals use the [shared RFC 9457 problem envelope](../../errors/#problem-envelope) under `https://id.registrystack.org/problems/registry-coordinator/` (`401` challenges with `Bearer` on caller routes or `Registry-Signature scheme="standard-webhooks", version="v1"` on event/completion routes, and `503` includes `Retry-After`).
+`request.not-found` and `request.unprocessable` answer undeclared paths and pre-handler rejections. `coordinatorctl` uses separate `coordinator.*` CLI codes.
 
 <ApiReferenceTable id="problem-codes" source="coordinator-api" />
 
@@ -344,20 +122,8 @@ which this catalogue does not hold.
 {/* Evidence: crates/registry-coordinator/src/http.rs, openapi;
     products/coordinator/generated/openapi/coordinator.openapi.json. */}
 
-`GET /metrics` is not part of this surface. When the deployment configures a metrics listener, the
-metrics are served on that separate socket only, and the service listener has no metrics route.
-
-{/* Evidence: crates/registry-coordinator/src/deployment.rs, metrics_listener;
-    crates/registry-coordinator/src/metrics.rs. */}
-
-`coordinatorctl openapi` prints the OpenAPI document offline.
-
-{/* Evidence: crates/registry-coordinator/src/http.rs, openapi;
-    crates/registry-coordinator/src/cli.rs, Openapi. */}
-
 ## Next
 
-- [Registry Coordinator API operations](../coordinator/) for every route, parameter, and schema.
-- [Author a Coordinator workflow](../../../configure/coordinator/) for the workflows a deployment serves.
-- [Deploy Registry Coordinator](../../../operate/coordinator/) for the runtime, its database, its
-  access profiles, and the operator commands.
+- [Registry Coordinator API operations](../coordinator/)
+- [Author a Coordinator workflow](../../../configure/coordinator/)
+- [Deploy Registry Coordinator](../../../operate/coordinator/)

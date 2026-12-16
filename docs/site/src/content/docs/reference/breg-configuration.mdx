@@ -17,11 +17,10 @@ import ConfigurationFormatChecks from '../../../components/ConfigurationFormatCh
 import ConfigurationReference from '../../../components/ConfigurationReference.astro';
 import reference from '../../../data/generated/breg-configuration.json';
 
-Look up any key of a file Base Registry Engine (BReg) reads: `registry.yaml`,
-`modules/<name>/module.yaml`, `runtime.yaml`, and the tooling documents beside a project. To write
-a project, start from [Author a registry project](../../configure/breg/); to deploy one, from
-[Deploy and serve](../../operate/breg/). The grammar is not frozen before `v1.0.0`
-([API stability and versioning](../api-stability/)).
+Look up any key in `registry.yaml`, `modules/<name>/module.yaml`, `runtime.yaml`, and the tooling files beside a Base Registry Engine (BReg) project.
+Start from [Author a registry project](../../configure/breg/) or [Deploy and serve](../../operate/breg/).
+The grammar is pre-1.0 ([API stability and versioning](../api-stability/)).
+For shared YAML, `${VAR}`, and secret-provider rules, see [Configuration files](../configuration-files/).
 
 {/* Evidence: crates/registry-breg/src/schema.rs, documents() and runtime_documents();
     crates/registry-breg/src/contract.rs, RegistryProject and RegistryModule;
@@ -29,44 +28,24 @@ a project, start from [Author a registry project](../../configure/breg/); to dep
 
 ## How to read the tables
 
-`fields[]` is an array item; `destinations.hooks.*` is a map entry whose name you choose. A required
-key inside an optional object is required only when that object is present. Constraints joined
-by `or` are alternatives. `Not specified` does not mean any value is accepted: the compiler and the
-runtime also check cross-field rules and references that no table can show.
+`fields[]` marks an array item and `destinations.hooks.*` marks a user-chosen map key.
+Required keys inside an optional object apply only when that object is present.
+`Not specified` still obeys cross-field compiler and runtime checks.
 
 {/* Evidence: docs/site/scripts/configuration-reference.mjs, collectFields(). */}
 
 {/* Generated from src/data/generated/breg-configuration.json by
     docs/site/scripts/generate-breg-configuration.mjs. Run npm run generate from docs/site.
     The source schemas are products/breg/generated/authoring/, products/breg/generated/runtime/,
-    products/breg/generated/tools/ and products/platform/generated/dev/. The authoring-schema and
-    runtime-schema examples of registry-breg, the tool-schema example of registry-bregctl and the
-    dev-schema example of registry-rstack-dev regenerate them, and
-    products/breg/scripts/check-generated.sh, check-tool-schemas.sh and
-    products/platform/scripts/check-dev-schemas.sh hold them to the Rust types. */}
+    products/breg/generated/tools/ and products/platform/generated/dev/. */}
 
 <ConfigurationReference contracts={reference.contracts} prefix="server" />
 
-The build posture never enters the package. A development-only property of a package must be derivable from its content and refused by production load, as the placeholder identity is.
+## Posture, transport, and cross-cutting grants
 
-BReg takes its deployment posture from `REGISTRY_STACK_POSTURE` or `--posture`.
-The accepted values are `development` and `production`. Omission selects
-`production`. Both declarations must agree when both are set.
-`identity.environment` is a label recorded in the activation audit.
-Delete the retired `identity.databaseInitializationEnvironment` key.
-
-Production uses Transit for field encryption. `fieldEncryption.provider.type: local-file`
-requires development. PostgreSQL uses `database.transport: verified-tls` by default.
-Use `loopback-plaintext` for a Unix socket, a numeric loopback address, or `localhost`.
-`private-network-plaintext` requires development.
-Under a plaintext transport, a host name such as `localhost` is looked up once when the runtime starts, and each connection goes to the addresses that lookup returned.
-With `load_balance_hosts=random`, the random choice is over each checked TCP address and each Unix socket entry, not over the hosts as written.
-Event destinations use `networkProfile: production-https` for verified HTTPS.
-Use `networkProfile: loopback-http` for HTTP over loopback in either posture and omit `tls`.
-See [Configure webhook destinations](../../operate/breg-webhooks/) for receiver settings.
-
-A successful `GET /ready` includes `status`, `posture` and `developmentSettings`.
-Each listed setting includes a diagnostic `code` and its authored `pointer`.
+- **Posture:** set `REGISTRY_STACK_POSTURE` or `--posture` (`production` default, `development` allowed, and both must agree). Packages never carry build posture: production load refuses development-only package content directly. `GET /ready` returns `status`, `posture`, and `developmentSettings` (`code`, `pointer`).
+- **Identity and transports:** `identity.environment` is an activation-audit label (delete retired `identity.databaseInitializationEnvironment`). Production requires Transit for field encryption (`fieldEncryption.provider.type: local-file` is development-only). PostgreSQL defaults to `database.transport: verified-tls` (`loopback-plaintext` for Unix sockets or loopback/`localhost`, resolved once at startup, while `private-network-plaintext` is development-only). Event destinations use `networkProfile: production-https` or `loopback-http` (omit `tls`).
+- **Cross-cutting access keys:** `requiredFilters` on a record grant blocks export and statistical `read-live`, `disclosureConditions` withholds records, history, or fields dynamically, and `requireAccessReason` requires `Registry-Access-Reason`. See [Control access](../../configure/breg-access/).
 
 {/* Evidence: crates/registry-platform-posture/src/lib.rs, declared_from;
     crates/registry-platform-config/src/blocks.rs, DatabaseTransport;
@@ -76,258 +55,92 @@ Each listed setting includes a diagnostic `code` and its authored `pointer`.
     crates/registry-breg/src/event_destination.rs, EventDestinationNetworkProfile;
     crates/registry-breg/src/api/mod.rs, ready. */}
 
-Three keys carry authority that cuts across a Record type's grants. `requiredFilters` on a record
-permission makes a list pin search criteria, and the profile then cannot export the Record type or
-hold `read-live` on a statistical dataset over it. `disclosureConditions` on a Record type withholds a
-record, its history or named fields while its values match. `requireAccessReason` on an access
-profile demands a `Registry-Access-Reason` header. [Control access](../../configure/breg-access/)
-explains each, and the tables above give their bounds.
+## Authored values, display, and indexes
 
-## Authored values and display
-
-Use `bregctl --format json explain model <project>` when a tool needs to distinguish an authored
-value from a compiled default. `authoring.documents` lists the project and each module file,
-with the RFC 6901 JSON Pointers present before defaults and module composition. Each document's `bindings` links an `explanationPointer` in the explanation to a
-`sourcePointer` in that file, including members contributed by module extensions. Find the
-object's binding, append `/label` to its source pointer, and check that exact path in
-that document's `authoredPaths`. An absent path means the source omitted the label. The same
-rule applies to unchanged source members such as a stored field's `required`; generated
-fields and other derived output are not necessarily defaults.
-
-`label` and `description` describe authored objects without changing their
-IDs or permissions. Keep IDs visible alongside labels in selection and approval interfaces.
-An Action input without an authored `label` uses `apiName` for display. Check its source
-binding and `authoredPaths` when you need to distinguish the fallback.
-`check` warns when two access profiles in the same namespace have equivalent labels,
-naming both IDs. Use `check --deny-warnings` when that warning must block a review.
-
-Take labels and refusal wording from the law and the forms your programme already uses, not from
-product terms. Keep a short table of the programme's terms; author the labels from a table a programme officer
-agrees is a good source. BReg labels are a single string each; for documents in more
-than one language, put the translations in the per-locale label tables of the
-[Render bundle](../render-configuration/).
+- **Inspect defaults:** `bregctl --format json explain model <project>` emits `authoring.documents` with `bindings` (`explanationPointer` to `sourcePointer`) and `authoredPaths` so tools can distinguish authored values from defaults or fallback `apiName` Action labels.
+- **Labels:** `label` and `description` are display-only single strings (for multilingual documents, use [Render label tables](../render-configuration/)). Keep IDs visible beside labels in approval UIs. Duplicate access-profile labels in one namespace warn in `check` and fail `--deny-warnings`.
+- **Indexes:** the compiler automatically appends record ID to every index under `recordTypes.<id>.indexes` (max 31 authored fields: `breg.index.fields-too-many`) and creates an index on every `reference` field unless a declared index or unconditional unique constraint already leads with it. Unindexed filterable/sortable list fields warn (`breg.record-type.list-unindexed-filter`, `breg.record-type.list-unindexed-sort`) and fail `--deny-warnings`.
 
 {/* Evidence: crates/registry-bregctl/src/check.rs, Authoring and authored_paths();
     crates/registry-bregctl/src/lib.rs, explain();
-    crates/registry-breg/src/artifacts.rs, inspect_registry() and action_input_metadata();
-    crates/registry-breg/tests/native_inspection_inventory.rs,
-    model_retains_authored_display_without_inventing_input_labels();
-    crates/registry-bregctl/tests/cli.rs,
-    duplicate_profile_display_warns_once_and_deny_warnings_refuses_it(). */}
-
-## Indexes
-
-The compiler appends the record id, the last sort key of every list, to each index under
-`recordTypes.<id>.indexes`; do not declare it. An index declares at most 31 fields
-(`breg.index.fields-too-many`). Every `reference` field gets an index of its own unless a declared
-index, or a unique constraint without `when`, already leads with it.
-
-`bregctl check` reports `breg.record-type.list-unindexed-filter` and
-`breg.record-type.list-unindexed-sort` for a filterable or sortable list field that no index leads
-with; they fail a check only under `--deny-warnings`.
-
-{/* Evidence: crates/registry-breg/src/compiler.rs, MAX_AUTHORED_INDEX_FIELDS, validate_indexes(),
-    and unindexed_list_findings();
+    crates/registry-breg/src/artifacts.rs, inspect_registry(), action_input_metadata();
+    crates/registry-breg/src/compiler.rs, MAX_AUTHORED_INDEX_FIELDS, validate_indexes(), unindexed_list_findings();
     crates/registry-breg/src/model.rs, leading_field_indexed();
-    crates/registry-breg/src/generated_ddl.rs, RECORD_ID_COLUMN and REFERENCE_INDEX_PREFIX. */}
+    crates/registry-breg/src/generated_ddl.rs, RECORD_ID_COLUMN, REFERENCE_INDEX_PREFIX. */}
 
 ## Statistical dataset declarations
 
-`recordType` on a `statisticalDatasets` entry names the Record type a dataset aggregates. `measures` is an
-optional map keyed by measure ID. Its values are `{type: count}`, `{type: sum, field}`, `{type: mean, field, scale}`,
-`{type: distinct-count, field}`, `{type: ratio, numerator, denominator, scale}`, and
-`{type: percentile, field, percentile, scale}`. `scale` is an integer from 0 to 38 and `percentile` is an
-integer from 1 to 99. A dataset and its measures may each declare `label` and `description`.
-Omitting `measures` declares one count measure with the ID `count`. BReg refuses an empty map
-(`breg.statistical-dataset.measures-empty`), duplicate mapping keys (`yaml.duplicate-key`), IDs that differ
-only by `-` versus `_` (`breg.statistical-dataset.measure-id-collision`), and more than one `count` measure
-(`breg.statistical-dataset.measure-count-duplicate`). The `field` of a sum,
-a mean, a percentile, or a distinct count must be a declared, unencrypted field of the unit
-(`breg.statistical-dataset.field-unknown`, `breg.statistical-dataset.field-encrypted`) of type `int64` or
-`decimal` for a sum, a mean, or a percentile, and `reference` for a distinct count
-(`breg.statistical-dataset.measure-field-type`). A percentile's field must be readable, not only filterable. Two distinct counts over the same field are refused
-(`breg.statistical-dataset.measure-distinct-count-duplicate`). A distinct count's `value` is a JSON integer,
-0 for an empty cell, and it is not additive: a total is counted over the records, so a reader must not add its
-cells, and neither is a percentile. A dataset that declares a distinct count or a percentile declares at most
-4 dimensions (`breg.statistical-dataset.non-additive-dimensions`). A `ratio` divides its `numerator` measure
-by its `denominator` measure, each the id of a `count`, `distinct-count`, or `sum` measure of the same dataset;
-a ratio, a mean, a percentile, an unknown id, the ratio's own id, or the same measure on both sides is refused
-(`breg.statistical-dataset.ratio-operand`). It is computed from the operands' exact values and rounded half away
-from zero to `scale` digits, and a total's ratio is the ratio of the totals. A `percentile` over the cell's
-values, records with no value being left out, is `(x[j] + x[j+1]) / 2` when `n * percentile / 100` is a whole
-number `j`, and `x[ceil(n * percentile / 100)]` otherwise, with the values sorted as `x[1]` to `x[n]` (Hyndman
-and Fan definition 2), rounded to `scale` digits. A ratio's and a percentile's `value` is a decimal string with
-exactly `scale` digits, or null with status `not-applicable` for a zero denominator or a cell with no values.
-Every profile with `read-live` on the dataset, the publisher, and the `exactReads` profile must
-be able to read that field (`breg.statistical-dataset.measure-field-not-readable`). Every measure type is
-available on `read-live`, `read-exact`, and a release under `exact-public-values`; a dataset with a mean,
-a ratio, or a percentile cannot have a `publish` or `read-releases` grant under `minimum-count-and-rounding`
-(`breg.statistical-dataset.measure-release-unsupported`), because that method releases counts, distinct
-counts, and sums only. A dataset with a sum cannot have a `publish` or `read-releases` grant under that method while the sum rules
-are held for review (`breg.statistical-dataset.sum-release-held`). A distinct count in such a release is thresholded and rounded on its own value, independently of
-the record count of the same cell.
-`disclosure` is a union tagged by a required `type`. `type: minimum-count-and-rounding` takes
-`minimumCount` and `roundingBase`, both required, with no value below 2, and the two members below
-when the dataset releases a sum. `type: exact-public-values`
-takes no other member and releases exact values for every measure type. It compiles only when the unit
-Record type, every field the dataset reads, and every source Record type of a derived field it reads are
-classified `public`; otherwise `bregctl check` reports `breg.statistical-dataset.exact-release-not-public`,
-one diagnostic per item to reclassify. The definition digest covers the disclosure method and its
-parameters, except `dominancePercent`.
+Each `statisticalDatasets` entry aggregates one `recordType` across at most 12 dimensions (`breg.statistical-dataset.dimensions-exceeded`, and `period`, `measure`, `value`, and `status` are reserved: `breg.statistical-dataset.dimension-reserved`).
+See [Publish a statistical series](../../configure/breg-statistics/) for usage.
 
-`disclosure.contributor` names whom a summed value belongs to. `{type: field, field}` names a `reference` field
-of the unit that the publisher can read (`breg.statistical-dataset.disclosure-contributor-field`);
-`{type: each-record}` states that every record is its own contributor. Records with no contributor value count
-as one contributor together. `disclosure.dominancePercent` is the p of the p% rule, an integer from 1 to 100.
-Both are required when a dataset that grants `publish` declares a sum, and there are no defaults:
-`breg.statistical-dataset.disclosure-contributor-missing` and `breg.statistical-dataset.disclosure-dominance-missing`
-refuse a missing member, and `breg.statistical-dataset.disclosure-contributor-unused` and
-`breg.statistical-dataset.disclosure-dominance-unused` refuse a member on a dataset that does not need it. A
-summed `decimal` field must declare a `minimum` of zero or more
-(`breg.statistical-dataset.sum-release-negative-values`). Day periods are refused
-(`breg.statistical-dataset.sum-release-day-granularity`), a dataset that releases a sum declares at most 4
-dimensions (`breg.statistical-dataset.non-additive-dimensions`), and two datasets that release a sum of the
-same field over the same unit are refused, whatever their dimensions, populations, and granularities
-(`breg.statistical-dataset.sum-field-released-twice`). The contributor joins the definition digest, so changing it
-starts a new release series; `dominancePercent` does not. See [Release sums](../../configure/breg-statistics/#release-sums).
-
-`period`, `measure`, `value`, and `status` are reserved column names, so no dimension may use them
-(`breg.statistical-dataset.dimension-reserved`).
-A dataset declares at most 12 dimensions (`breg.statistical-dataset.dimensions-exceeded`). At most one access profile holds `publish`
-on a dataset. Once one does, it and every `read-live` profile must also hold `read-releases`;
-without one, no profile may hold `read-releases`.
-A live value is computed with no `$filter`, so a `read-live` profile whose `list` grant on the unit
-Record type declares `requiredFilters` is refused (`breg.statistical-dataset.read-live-required-filters`).
-`exactReads` is an optional member, `{accessProfile}`, naming the profile an exact read computes under. A
-dataset with a `read-exact` grant needs it (`breg.statistical-dataset.exact-reads-missing`), and `exactReads`
-needs a `read-exact` grant (`breg.statistical-dataset.exact-reads-unused`) and a known profile
-(`breg.statistical-dataset.exact-reads-profile-unknown`). The compiler checks the profile as it checks a
-publisher: its visibility must not depend on the caller, its `list` grant must cover what the dataset filters
-and groups by, and it must be able to read each sum, mean, percentile, or distinct-count field; those checks report codes beginning
-`breg.statistical-dataset.exact-reads-`. A standing agent cannot hold `read-exact`
-(`breg.access-profile.standing-agent-read-exact-forbidden`), and a standing-agent or
-task-grant profile, from the project or contributed by a module, cannot be the `exactReads` profile
-(`breg.statistical-dataset.exact-reads-profile-agent`). `read-exact` works under either disclosure method and
-needs no publisher. `exactReads` and `read-exact` grants do not change the definition digest. See [Publish a statistical
-series](../../configure/breg-statistics/).
+- **Measures:** omit `measures` for one default `count` measure, or declare a non-empty map (`measures-empty`, `measure-id-collision` on `-`/`_`, `measure-count-duplicate`, `measure-distinct-count-duplicate`) of `count`, `sum` (`int64`/`decimal`), `mean` (`field`, `scale` 0..38), `distinct-count` (`reference` field, non-additive), `ratio` (`numerator`/`denominator` from `count`/`distinct-count`/`sum` only, `scale`, rounded half away from zero: `ratio-operand`), or `percentile` (`field`, `percentile` 1..99, `scale`, Hyndman & Fan def. 2, non-additive).
+  Fields must exist, be unencrypted (`field-unknown`, `field-encrypted`, `measure-field-type`), and be readable by every `read-live`, `publish`, and `exactReads` profile (`measure-field-not-readable`).
+  Non-additive measures (`distinct-count`, `percentile`) and released sums cap dimensions at 4 (`non-additive-dimensions`).
+- **Disclosure methods:**
+  - `minimum-count-and-rounding`: requires `minimumCount >= 2` and `roundingBase >= 2`. Releases `count`, `distinct-count`, and `sum` only (`mean`, `ratio`, and `percentile` fail `measure-release-unsupported`, while sums under this method remain held for review with `sum-release-held`).
+    Released sums also require `disclosure.contributor` (`{type: field, field}` readable `reference`, or `{type: each-record}`) and `disclosure.dominancePercent` (1..100), non-negative `decimal` minimum (`sum-release-negative-values`), non-day granularity (`sum-release-day-granularity`), and at most one dataset releasing a sum of a field per unit (`sum-field-released-twice`). The definition digest includes every disclosure parameter except `dominancePercent`.
+  - `exact-public-values`: releases exact values for every measure type only when the unit, every read field, and every derived-field source Record type are classified `public` (`exact-release-not-public`).
+- **Grants and `exactReads`:** at most one profile may hold `publish`. When one does, it and every `read-live` profile must also hold `read-releases` (and `read-live` profiles cannot declare `requiredFilters`: `read-live-required-filters`).
+  `exactReads: {accessProfile}` is required whenever any profile holds `read-exact` (`exact-reads-missing`/`unused`/`profile-unknown`), must satisfy publisher independence and readability checks, and neither `read-exact` nor `exactReads` may use a standing-agent or task-grant profile (`standing-agent-read-exact-forbidden`, `exact-reads-profile-agent`). Neither changes the definition digest.
 
 {/* Evidence: crates/registry-breg/src/compiler/statistics.rs, compile(),
-    validate_publisher_independence() and validate_live_reader_lists_unfiltered();
-    crates/registry-breg/src/contract.rs, StatisticalDisclosureSource and StatisticalMeasureSource. */}
+    validate_publisher_independence(), validate_live_reader_lists_unfiltered();
+    crates/registry-breg/src/contract.rs, StatisticalDisclosureSource, StatisticalMeasureSource. */}
 
 ## Attachment storage
 
-Attachments of Proposal Actions are stored in PostgreSQL unless `runtime.yaml` selects
-`attachmentStorage` of `type: s3`. `breg` checks an S3 binding at startup:
+Proposal attachments default to PostgreSQL unless `runtime.yaml` sets `attachmentStorage.type: s3`:
 
-- `url` is a root HTTPS URL with no path, query, fragment, or user information; plain HTTP
-  is accepted only for a numeric loopback address. A runtime file that still names it `endpoint`
-  is refused: rename `endpoint` to `url` under `attachmentStorage` and `attachmentVerification`,
-  keeping the value.
-- `pathStyle: false` (virtual-host addressing) needs a DNS host name in `url`.
-- `bucket` uses lowercase letters, digits, hyphens, and dots, starts and ends with a letter or
-  digit, and is not an IP address. `region` uses lowercase letters, digits, and hyphens.
-- Every credential is a secret reference resolved through the runtime's secret providers.
-- The bucket must never have had versioning enabled. `breg` reads its versioning state at startup
-  and before each deletion, and refuses it when enabled or suspended, because a delete marker does
-  not erase older object versions.
-
-The runtime needs to read the bucket's versioning state and to get, put, and delete objects.
-Content is stored once per SHA-256 digest within one database and registry, so give each
-independent database its own `identity.databaseId`. Deletion is a retried cleanup
-([Retry external attachment cleanup](../../operate/breg-retention/#retry-external-attachment-cleanup)).
+- `url` must be a root HTTPS URL (plain HTTP allowed only for numeric loopback, rename retired `endpoint` to `url`), with a DNS host if `pathStyle: false`.
+- `bucket` uses lowercase letters, digits, hyphens, and dots (not an IP), and credentials use `secret:` references.
+- The S3 bucket must never have had versioning enabled (`breg` checks at startup and before deletion and refuses enabled or suspended versioning).
+- Deduplication is per SHA-256 within one database and registry: give each database its own `identity.databaseId`. See [retry external attachment cleanup](../../operate/breg-retention/#retry-external-attachment-cleanup).
 
 :::caution
-The first stored attachment pins the storage binding (database, or S3 bucket URL, region, and
-registry) and the verification binding (disabled, or `url` and `policyId`) in the database.
-`breg` then refuses to start with a different binding, even after every attachment is erased.
-Configure both before the first upload; rotating a secret or changing a timeout keeps the binding.
+The first stored attachment permanently pins both the storage binding (database or S3 bucket/region/registry) and the verification binding (`disabled` or `url` + `policyId`) in PostgreSQL.
+`breg` refuses to start under a changed binding even after all attachments are erased.
+Configure both before the first upload (rotating secrets or timeouts preserves the binding).
 :::
 
-{/* Evidence: crates/registry-breg/src/attachment_storage.rs, RawAttachmentStorageConfig and
-    AttachmentStorageConfig; crates/registry-platform-objectstore/src/s3.rs, ensure_unversioned(),
-    validate_unversioned_xml(), and binding_digest();
+{/* Evidence: crates/registry-breg/src/attachment_storage.rs, RawAttachmentStorageConfig, AttachmentStorageConfig;
+    crates/registry-platform-objectstore/src/s3.rs, ensure_unversioned(), validate_unversioned_xml(), binding_digest();
     crates/registry-breg/src/runtime_config.rs, activate_attachment_storage();
-    crates/registry-breg/src/attachment_store.rs, pin_backend() and verify_backend_binding();
+    crates/registry-breg/src/attachment_store.rs, pin_backend(), verify_backend_binding();
     crates/registry-breg/src/startup.rs, AttachmentStorage. */}
 
 ## External attachment verification
 
-`attachmentVerification` of `type: http` holds every uploaded file in quarantine until an external
-verifier approves it; the default, `type: disabled`, needs no verdict. `url` is an HTTPS URL,
-or plain HTTP to a numeric loopback address, and may carry a fixed query but no user information or
-fragment. `policyId` names the verifier's rules generation and is not secret. A background worker
-sends:
+`attachmentVerification.type: http` quarantines uploads until an external HTTP verifier approves them (`type: disabled` needs no verdict).
+A background worker POSTs raw file bytes to `url` (HTTPS or numeric loopback HTTP, no redirects or proxies) with `Authorization: Bearer <token>` (from `authorizationRef`), `Content-Type`, `Accept: application/json`, and `X-Content-SHA256`, expecting HTTP 200 (at most 1,024 bytes) with `{"verdict":"approved"}` or `{"verdict":"rejected"}`.
 
-- `POST` to `url` with the file's raw bytes as the body;
-- `Authorization: Bearer <token>`, the token read from `authorizationRef`;
-- the file's `Content-Type`, `Accept: application/json`, and its lowercase hexadecimal SHA-256
-  digest in `X-Content-SHA256`.
+Any other result leaves the file pending (`attachment_verification.retry_pending`, backing off from 15-30 s up to 1 hour).
+Startup refuses if S3 `attemptTimeoutMilliseconds` plus verifier `attemptTimeoutMilliseconds` exceeds 55,000 ms (leaving headroom inside the 60-second attempt budget).
+Pending or rejected files block downloads and Proposal Submit (including optional slots).
+Verdicts cache by `(digest, contentType, binding)`. Registry erasure does not erase copies logged by the external verifier.
 
-The verifier answers HTTP 200 with at most 1,024 bytes holding exactly one of:
+{/* Evidence: crates/registry-breg/src/attachment_verification.rs, RawAttachmentVerificationConfig, AttachmentVerificationConfig;
+    crates/registry-platform-objectstore/src/verifier.rs, HttpVerifier, VerdictResponse, MAXIMUM_VERDICT_BYTES;
+    crates/registry-breg/src/attachment_verification_worker.rs, AttachmentVerificationRetryPending, verification_policy();
+    crates/registry-breg/src/attachment_store.rs, verification_status(), permits_content(), manifest(). */}
 
-```json
-{"verdict":"approved"}
-```
+## Development plan and tooling files
 
-```json
-{"verdict":"rejected"}
-```
+For `rstack dev` plans (`dev.yaml`, schema `products/platform/generated/dev/dev.v1alpha1.schema.json`), keep journey files outside `tests/` because `bregctl` reads every YAML file under `tests/` as a BReg check ([run a project with rstack dev](../../configure/run-a-project-with-rstack-dev/)).
 
-Anything else, a timeout, or an unreachable verifier leaves the file pending; the worker logs
-`attachment_verification.retry_pending` and retries it. The first retry follows 15 to 30 seconds
-later, and each further delay doubles, to at most one hour with jitter included. Each attempt has 60 seconds for the storage read and the
-verifier call together, so `breg` refuses to start when `attemptTimeoutMilliseconds` under
-`attachmentStorage` (when it is `type: s3`) plus the one under `attachmentVerification` exceeds
-55,000; the rest of the minute is kept for recording the outcome. The request follows no redirect
-and uses no proxy.
+{/* Evidence: crates/registry-rstack-dev/src/lib.rs; products/platform/generated/dev/dev.v1alpha1.schema.json; products/breg/examples/minimal/dev.yaml. */}
 
-A pending or rejected file blocks its download and the submission of its Proposal, optional slots
-included. A verdict is reused for the same digest, content type, and verification binding, so
-re-uploading rejected bytes is rejected again. Registry erasure does not reach the verifier: agree
-its logging and retention separately.
+### Journeys
 
-{/* Evidence: crates/registry-breg/src/attachment_verification.rs,
-    RawAttachmentVerificationConfig and AttachmentVerificationConfig;
-    crates/registry-platform-objectstore/src/verifier.rs, HttpVerifier, VerdictResponse, and
-    MAXIMUM_VERDICT_BYTES;
-    crates/registry-breg/src/attachment_verification_worker.rs, AttachmentVerificationRetryPending
-    and verification_policy();
-    crates/registry-breg/src/startup.rs, AttachmentVerificationRetryPending;
-    crates/registry-breg/src/attachment_store.rs, verification_status(), permits_content(), and
-    manifest();
-    crates/registry-platform-httputil/src/lib.rs, OutboundClientBuilder. */}
+`tests/journeys.yaml` declares permitted and refused calls run by `bregctl test` ([Test with journeys](../../configure/breg-journeys/)).
 
-## Development plan and journeys
-
-`dev.yaml` declares the products, the synthetic people and the journey file that `rstack dev`
-runs for a project. A journey file holds the named requests that `rstack dev start` sends once the
-registry is running, each step as one person and access profile. A BReg project keeps its journey
-file outside `tests/`, because the registry reads every YAML file under `tests/` as one of its own
-checks. [Run a project with rstack dev](../../configure/run-a-project-with-rstack-dev/) describes
-both files, and `products/breg/examples/minimal/` shows a plan and journey file for a BReg
-project. The plan format is `products/platform/generated/dev/dev.v1alpha1.schema.json`.
-
-{/* Evidence: crates/registry-rstack-dev/src/lib.rs;
-    products/platform/generated/dev/dev.v1alpha1.schema.json;
-    products/breg/examples/minimal/dev.yaml. */}
-
-## Journeys
-
-`tests/journeys.yaml` declares the permitted and refused calls a project must keep answering the
-same way; `bregctl test` runs them ([Test with journeys](../../configure/breg-journeys/)).
-
-{/* Evidence: crates/registry-breg/src/fixtures.rs, JOURNEYS_FORMAT and FIXTURE_JOURNEYS_PATH;
+{/* Evidence: crates/registry-breg/src/fixtures.rs, JOURNEYS_FORMAT, FIXTURE_JOURNEYS_PATH;
     crates/registry-bregctl/src/test_lifecycle.rs, load_credentials(). */}
 
 <ConfigurationReference contracts={reference.tools.filter((contract) => contract.id === 'journeys')} prefix="breg-tool" compact />
 
-## Schema test credentials
+### Schema test credentials
 
-`bregctl test --credentials <absolute-file>` reads one binding for every step of the packaged
-journeys, and refuses a file that misses a step or binds one twice. Each credential is a bearer
-token named by a secret reference, never inline
-([Check, test, package](../../operate/breg/#check-test-package)).
+`bregctl test --credentials <absolute-file>` binds every journey step to a `secret:` bearer token reference ([Check, test, package](../../operate/breg/#check-test-package)).
 
 ```yaml
 apiVersion: id.registrystack.org/formats/breg/schema-test-credentials/v1
@@ -338,70 +151,46 @@ bindings:
     credential:
       type: bearer
       tokenRef: secret:file/operator-token
-  - journeyId: asset-and-site-caller-surfaces
-    stepId: planner-gets-asset
-    credential:
-      type: bearer
-      tokenRef: secret:env/PLANNER_TOKEN
 ```
 
-{/* Evidence: crates/registry-bregctl/src/test_lifecycle.rs, CREDENTIALS_FORMAT,
-    CredentialDocument, and load_credentials();
-    products/breg/examples/formats/credentials.yaml (the first two bindings). */}
+{/* Evidence: crates/registry-bregctl/src/test_lifecycle.rs, CREDENTIALS_FORMAT, CredentialDocument, load_credentials();
+    products/breg/examples/formats/credentials.yaml. */}
 
 <ConfigurationReference contracts={reference.tools.filter((contract) => contract.id === 'schema-test-credentials')} prefix="breg-tool" compact />
 
-## Migration descriptor
+### Migration descriptor
 
-A reviewed migration's `descriptor.json` declares the steps and assertions that carry stored
-Records to the successor package
-([Write a reviewed migration descriptor](../../operate/breg-changes/#write-a-reviewed-migration-descriptor)).
+`descriptor.json` declares steps and assertions for a reviewed migration ([write a reviewed migration descriptor](../../operate/breg-changes/#write-a-reviewed-migration-descriptor)).
 
-{/* Evidence: crates/registry-breg/src/migration_plan.rs, MIGRATION_DESCRIPTOR_FORMAT and
-    read_migration_descriptor(). */}
+{/* Evidence: crates/registry-breg/src/migration_plan.rs, MIGRATION_DESCRIPTOR_FORMAT, read_migration_descriptor(). */}
 
 <ConfigurationReference contracts={reference.tools.filter((contract) => contract.id === 'migration-descriptor')} prefix="breg-tool" compact />
 
-## Backup binding
+### Backup binding
 
-A backup binding is the JSON document you write beside a database backup and pass to
-`bregctl plan` and `bregctl apply` as `--backup <backupBindingPath>=<binding file>` for a
-destructive migration. It stays outside the package, because each environment backs up its own
-database ([Activate the successor](../../operate/breg-changes/#activate-the-successor)).
+Pass an environment-specific backup binding JSON file via `--backup <backupBindingPath>=<binding file>` for destructive migrations ([activate the successor](../../operate/breg-changes/#activate-the-successor)).
 
-{/* Evidence: crates/registry-breg/src/migration_plan.rs, BACKUP_BINDING_FORMAT and
-    read_backup_binding_document(). */}
+{/* Evidence: crates/registry-breg/src/migration_plan.rs, BACKUP_BINDING_FORMAT, read_backup_binding_document(). */}
 
 <ConfigurationReference contracts={reference.tools.filter((contract) => contract.id === 'backup-binding')} prefix="breg-tool" compact />
 
-## Model selection
+### Model selection
 
-`bregctl init <destination> --from publicschema --selection <file>` derives a project from a
-selection and keeps a copy as `model/selection.yaml`. The terminal questions
-([choose fields at the prompt](../../tutorials/derive-a-registry-from-publicschema/#choose-fields-at-the-prompt)) and the shipped starters produce the same
-document.
+`bregctl init <destination> --from publicschema --selection <file>` records field choices in `model/selection.yaml` ([choose fields at the prompt](../../tutorials/derive-a-registry-from-publicschema/#choose-fields-at-the-prompt)).
 
-{/* Evidence: crates/registry-bregctl/src/init_from_model/selection.rs, SELECTION_FORMAT and
-    Selection; crates/registry-bregctl/src/init_from_model/render.rs, SELECTION_PATH;
+{/* Evidence: crates/registry-bregctl/src/init_from_model/selection.rs, SELECTION_FORMAT, Selection;
+    crates/registry-bregctl/src/init_from_model/render.rs, SELECTION_PATH;
     crates/registry-bregctl/src/lib.rs, InitArgs. */}
 
 <ConfigurationReference contracts={reference.tools.filter((contract) => contract.id === 'model-selection')} prefix="breg-tool" compact />
 
 ## Check commands
 
-`bregctl check <project>` compiles the project offline. Adding `--runtime-config <file>` also
-checks `runtime.yaml` as `breg` reads it at startup, against the project's access profiles, without
-a database, network, or secret. `bregctl doctor --runtime-config <absolute-file>` then checks the
-deployment: the package, database, audit destination, identity provider, and the other dependencies
-`breg` opens. [Check a file before you deploy
-it](../configuration-files/#check-a-file-before-you-deploy-it) describes diagnostics and exit codes.
+`bregctl check <project>` compiles offline. Adding `--runtime-config <file>` checks `runtime.yaml` against the project without network, database, or secrets. `bregctl doctor --runtime-config <absolute-file>` checks live dependencies.
+In JSON output, warnings carry `rank` (`widens-access`, `performance`, or `hygiene`), while errors omit `rank`.
+See [Check a file before you deploy it](../configuration-files/#check-a-file-before-you-deploy-it).
 
-In JSON check output, every warning has a `rank`. `widens-access` identifies an unrestricted or
-otherwise additional disclosure path that deserves authority review. `performance` identifies an
-unindexed list filter or sort. `hygiene` covers the remaining warnings. Errors omit `rank` because
-they already block the check.
-
-{/* Evidence: crates/registry-bregctl/src/lib.rs, CheckArgs and DoctorArgs;
+{/* Evidence: crates/registry-bregctl/src/lib.rs, CheckArgs, DoctorArgs;
     crates/registry-bregctl/src/check.rs, check_runtime_file();
     crates/registry-breg/src/runtime_config.rs, check_runtime_config();
     crates/registry-bregctl/src/doctor.rs, CHECKED_DEPENDENCIES. */}
@@ -413,4 +202,4 @@ they already block the check.
 - [Author a registry project](../../configure/breg/)
 - [Deploy and serve](../../operate/breg/)
 - [Base Registry Engine API reference](../breg-api/)
-- [Configuration files](../configuration-files/): the YAML rules every product shares
+- [Configuration files](../configuration-files/)

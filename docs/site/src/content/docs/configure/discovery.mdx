@@ -20,25 +20,21 @@ tutorial_test:
 
 import ConfigurationFormatChecks from '../../../components/ConfigurationFormatChecks.astro';
 
-If you run the index that applications search, you maintain one project directory, package each
-revision of it into a new directory, and restart Discovery on that package. You need the
-`discovery-project` directory and the running `discovery` from [Publish and consume a Registry
-Discovery index](../../tutorials/publish-and-consume-discovery-index/), and a second shell at the
-checkout root for the commands that run beside it.
+Package a new revision of a Registry Discovery project, pin its digest, and restart the read-only
+service. Continue with `discovery-project` and the running `discovery` from
+[Publish and consume a Registry Discovery index](../../tutorials/publish-and-consume-discovery-index/),
+using a second shell at the checkout root.
 
-{/* Evidence: products/discovery/README.md, the check, package, deploy, restart loop;
-    crates/registry-discoveryctl/src/lib.rs, Command. */}
+{/* Evidence: products/discovery/README.md; crates/registry-discoveryctl/src/lib.rs. */}
 
 ## Install the binaries
 
-From v0.44.0, each release publishes `discovery` and `discoveryctl` for Linux amd64, Linux arm64,
-and macOS arm64, with an installer. Choose a tag, normally the
-[latest release](https://github.com/registrystack/registry-stack/releases/latest), and
-authenticate the assets with the
-[verification guide](https://github.com/registrystack/registry-stack/blob/main/release/VERIFY.md).
-Linux assets are executables named `<binary>-<tag>-linux-<arch>`. macOS assets are `.tar.gz`
-bundles that carry the executable, its AWS-LC-FIPS libraries, and notices.
-Install the pair from one tag with the release-pinned installer:
+Releases from v0.44.0 publish `discovery` and `discoveryctl` for Linux amd64, Linux arm64, and
+macOS arm64, plus `ghcr.io/registrystack/discovery:<tag>` (`linux/amd64`, nonroot, reads
+`/etc/registry-discovery/runtime.yaml` read-only and writes nothing, deploy by manifest digest).
+Verify your chosen [numbered release](https://github.com/registrystack/registry-stack/releases/latest)
+tag via [Verify a release](https://github.com/registrystack/registry-stack/blob/main/release/VERIFY.md)
+and install into `~/.local/bin` (`DISCOVERY_INSTALL_DIR` overrides):
 
 ```sh test-skip="installs release assets; the runner serves the binaries under test"
 tag="vX.Y.Z"
@@ -47,23 +43,12 @@ bash "discovery-${tag:?set tag to the release tag}-install.sh"
 "${DISCOVERY_INSTALL_DIR:-$HOME/.local/bin}/discoveryctl" --version
 ```
 
-The installer puts both binaries in `~/.local/bin`. Set `DISCOVERY_INSTALL_DIR` to change that.
-The version checks run the binaries by that path, so they work before the directory is on your
-`PATH`. Neither path needs a Rust toolchain.
-
-The release also publishes the image `ghcr.io/registrystack/discovery:<tag>` for linux/amd64.
-Deploy it by the digest the release manifest records, not by the tag. It runs `discovery` as a
-nonroot user and reads `/etc/registry-discovery/runtime.yaml`. Mount that file and the package
-directory read-only. Discovery writes nothing.
-
-{/* Evidence: release/scripts/release_roster.py, ADDITIONAL_PLATFORM_BUILDS and ADDITIONAL_INSTALLERS;
-    crates/registry-discovery/install.sh, DISCOVERY_INSTALL_DIR;
-    release/docker/Dockerfile.discovery, ENTRYPOINT, CMD, and "writes nothing"; release/VERIFY.md. */}
+{/* Evidence: release/scripts/release_roster.py; crates/registry-discovery/install.sh;
+    release/docker/Dockerfile.discovery; release/VERIFY.md. */}
 
 ## Approve HTTPS origins
 
-A provider gives you the HTTPS URL of its public description out of band. Check the project the way
-production does, with `--posture production`:
+Production refuses loopback origins:
 
 ```sh test-exit="1"
 discoveryctl check --project discovery-project --posture production
@@ -77,30 +62,22 @@ error[discovery.posture.loopback-catalog-url] discovery-project/origins.yaml:5:1
 1 error, 0 warnings in 3 files
 ```
 
-In production, write one entry per approved URL with its own origin ID.
-Keep `profile: registry-discovery-v1` for Registry Evidence.
-You can [add a DCAT or DSP catalogue](#add-a-dcat-or-dsp-catalogue) after you restart the local example.
+In production, approve one HTTPS URL per origin (`profile: registry-discovery-v1` for Evidence, or
+[add a DCAT or DSP catalogue](#add-a-dcat-or-dsp-catalogue)) and place requirement mappings under
+`discovery-project/mappings/` (optional `jurisdiction` requires an exact resolve match).
 
-Add a file under `discovery-project/mappings/` for each Evidence requirement applications resolve.
-A mapping may list several alternatives. The application chooses one and must satisfy every type in it.
-If you set `jurisdiction`, the resolve request must match it exactly.
-
-{/* Evidence: crates/registry-discoveryctl/src/project.rs, check_project() and
-    loopback_http_requires_the_explicit_development_switch; crates/registry-discovery/src/query.rs,
-    resolver_preserves_and_within_lists_or_across_alternatives_and_refuses_over_bound. */}
+{/* Evidence: crates/registry-discoveryctl/src/project.rs; crates/registry-discovery/src/query.rs. */}
 
 ## Package a revision
 
-Stop the running `discovery` with `Ctrl+C`. In the second shell, start the publication server
-again:
+Stop `discovery` (`Ctrl+C`) and restart the tutorial publication server in the second shell:
 
 ```sh test-background="http://127.0.0.1:38090/evidence.jsonld"
 python3 products/discovery/tutorial/publication_server.py \
   --descriptions products/discovery/fixtures/descriptions/v1
 ```
 
-A package is never replaced in place. In the shell where `discovery` ran, packaging into the
-existing directory is refused:
+Packaging never overwrites an existing directory:
 
 ```sh test-exit="1"
 discoveryctl package \
@@ -113,7 +90,8 @@ discoveryctl package \
 discovery-project/package already exists; `discoveryctl package` writes a package into a new directory
 ```
 
-Package into a new directory, and record your own revision label with it:
+Package into a new directory with `--revision 2`, stop the publication server (`Ctrl+C`), and
+verify the compiled index:
 
 ```sh
 discoveryctl package \
@@ -133,13 +111,6 @@ warning[discovery.posture.loopback-catalog-url] discovery-project/package-2/disc
   next: Publish HTTPS URLs on non-loopback hosts.
 ```
 
-The two revisions are unchanged, because the descriptions and mappings mean the same. The package
-digest is new: it is the SHA-256 of the package's `SHA256SUMS` file, which covers the index, its
-fetch times, and the `REVISION` file. A failed run leaves no directory behind. Stop the publication
-server with `Ctrl+C`.
-
-Check the index on its own, as Discovery will read it:
-
 ```sh
 discoveryctl check --posture development --index discovery-project/package-2/discovery-index.json
 ```
@@ -155,16 +126,13 @@ warning[discovery.posture.loopback-catalog-url] discovery-project/package-2/disc
 0 errors, 2 warnings in 1 file
 ```
 
-{/* Evidence: crates/registry-discoveryctl/src/build.rs, write_index_package() and
-    packaging_the_same_compiled_index_twice_is_repeatable; crates/registry-discoveryctl/tests/build.rs,
-    package_refuses_an_existing_output_without_changing_it and
-    failed_origin_fetch_leaves_the_previous_output_untouched;
-    crates/registry-discoveryctl/src/index.rs, inspect_index_file(). */}
+{/* Evidence: crates/registry-discoveryctl/src/build.rs; crates/registry-discoveryctl/tests/build.rs;
+    crates/registry-discoveryctl/src/index.rs. */}
 
 ## Pin the package
 
-Pin the package you reviewed, so that Discovery refuses any other. Add the pin to
-`discovery-project/runtime.yaml`:
+Pin `expectedDigest` in `discovery-project/runtime.yaml`, export both paths/digests, and check
+with `--environment`:
 
 ```diff test-edit title="discovery-project/runtime.yaml"
  package:
@@ -172,15 +140,10 @@ Pin the package you reviewed, so that Discovery refuses any other. Add the pin t
 +  expectedDigest: ${DISCOVERY_PACKAGE_DIGEST}
 ```
 
-Set both values. In production, copy the digest from the `packaged` line.
-For this example, compute it from the same file with `shasum -a 256` on macOS or `sha256sum` on Linux.
-
 ```sh
 export DISCOVERY_PACKAGE_ROOT="$PWD/discovery-project/package-2"
 export DISCOVERY_PACKAGE_DIGEST="sha256:$(shasum -a 256 "$DISCOVERY_PACKAGE_ROOT/SHA256SUMS" | cut -d ' ' -f 1)"
 ```
-
-Check the runtime file and its package under development:
 
 ```sh
 discoveryctl check --runtime-config "$PWD/discovery-project/runtime.yaml" --environment --posture development
@@ -196,28 +159,19 @@ warning[discovery.posture.loopback-catalog-url] <package-index> /services/0/orig
 0 errors, 2 warnings in 1 file
 ```
 
-The check verifies the package and reports the loopback catalogue and origin URL warnings. A package that fails verification is reported as `discovery.runtime.package-refused` at `/package/root` and exits 1. A package file the check cannot read exits 3. If the package root lookup fails, both check and startup report `discovery.runtime.package-refused` at `/package/root`. The check also verifies that the unfiltered full catalogue fits `limits.maximumResultRecords` and `limits.maximumResponseBytes` in JSON and JSON-LD. A package that exceeds those bounds fails with `discovery.runtime.export-record-limit-exceeded` or `discovery.runtime.export-response-limit-exceeded`. Offline check skips a missing package directory so you can check the runtime before building the package. Startup requires the package.
+`check --environment` verifies the package (`discovery.runtime.package-refused` exits 1,
+unreadable file exits 3) and confirms the unfiltered full JSON and JSON-LD catalogue exports fit
+`limits.maximumResultRecords` (ceiling 10,000) and `limits.maximumResponseBytes` (ceiling 16 MiB).
+Before upgrading from v0.59, run this v0.60 check against the mounted package even for
+Evidence-only deployments and raise `limits` if the catalogue exceeds the default 100-record cap.
 
-Before upgrading from 0.59, run the 0.60 check with the candidate package mounted. This
-applies even if you serve only Evidence. For example, 101 services exceed the tutorial limit
-of 100 records. Raise the record limit to at least 101 and check the response size too.
-The ceilings are 10,000 records and 16 MiB per response. The JSON catalogue counts services.
-The JSON-LD export counts services and DSP datasets. If either export cannot fit, reduce the
-catalogue, rebuild and check again before stopping the previous deployment.
-
-{/* Evidence: crates/registry-discovery/src/model.rs, MAXIMUM_RESULT_RECORDS and MAXIMUM_HTTP_BODY_BYTES;
-    crates/registry-discovery/tests/catalog.rs, evidence_only_upgrade_checks_the_full_export_before_startup. */}
-Without `--environment`, the check reads the file without filling its `${NAME}` expressions.
-
-{/* Evidence: crates/registry-discovery/src/runtime_config.rs, check_runtime_with_package;
-    crates/registry-discovery/src/dcat.rs, verify_full_directory_export_bounds();
-    crates/registry-discovery/tests/catalog.rs,
-    pre_activation_checks_refuse_packages_exceeding_full_export_record_or_byte_bounds;
-    crates/registry-discoveryctl/src/lib.rs, runtime_config_check_reports_package_posture. */}
+{/* Evidence: crates/registry-discovery/src/model.rs; crates/registry-discovery/src/runtime_config.rs;
+    crates/registry-discovery/src/dcat.rs; crates/registry-discovery/tests/catalog.rs;
+    crates/registry-discoveryctl/src/lib.rs. */}
 
 ## Restart on the new package
 
-Discovery checks the pin before it listens. Started on the old package, it refuses:
+Starting on an unpinned package is refused before binding:
 
 ```sh test-exit="1"
 DISCOVERY_PACKAGE_ROOT="$PWD/discovery-project/package" \
@@ -228,13 +182,11 @@ DISCOVERY_PACKAGE_ROOT="$PWD/discovery-project/package" \
 discovery: package.expectedDigest is sha256:<pinned-digest> but the package at package.root is sha256:<deployed-digest>; deploy the pinned package or update package.expectedDigest
 ```
 
-Start it on the pinned package:
+Start on the pinned package and check `/ready` in the second shell:
 
 ```sh test-background="http://127.0.0.1:38080/ready"
 discovery --runtime-config "$PWD/discovery-project/runtime.yaml" --posture development
 ```
-
-In the second shell:
 
 ```sh
 curl -s http://127.0.0.1:38080/ready
@@ -244,74 +196,27 @@ curl -s http://127.0.0.1:38080/ready
 {"developmentSettings":[{"code":"discovery.posture.loopback-catalog-url","pointer":"/origins/0/catalogUrl"},{"code":"discovery.posture.loopback-catalog-url","pointer":"/services/0/originUrl"}],"posture":"development","status":"ready"}
 ```
 
-Before it listens, Discovery recomputes every `SHA256SUMS` entry and refuses a changed, missing, or
-extra file by name. It also checks that the full catalogue fits `limits.maximumResultRecords` and
-`limits.maximumResponseBytes` in both JSON and JSON-LD. It serves that index until it stops. A
-new revision always means a new package and a restart.
+Discovery defaults to production (refusing loopback URLs), verifies every `SHA256SUMS` entry and
+full-export limit before listening, serves plain unauthenticated HTTP (terminate TLS in front,
+keep paths absolute without symlinks), and loads new revisions only on restart. Discovery has no
+audit journal. Development responses carry `Registry-Posture: development`.
 
-Discovery defaults to production and refuses loopback catalog, endpoint and origin URLs in a production package.
-Choose one posture across your stack. Production peers refuse responses marked as development.
-Discovery has no audit journal. Its declared posture appears in startup logs and `/ready`, and development responses carry `Registry-Posture: development`.
-
-The runtime file is the whole runtime configuration: the listener, the package root and pin, the
-limits, and the log level. It holds no origin, mapping, credential, or trust setting. Discovery
-serves plain HTTP without authentication on whatever address `listener.bind` names, the example
-being `127.0.0.1:38080`, so terminate TLS in front of it. Keep both paths absolute and free of
-symbolic links.
-
-{/* Evidence: crates/registry-discovery/src/startup.rs, load_runtime(),
-    startup_verifies_package_and_refuses_expected_digest_mismatch_with_common_shape,
-    runtime_is_closed_and_contains_no_origin_mapping_trust_or_fetch_configuration, and
-    exact_consumed_index_bytes_remain_bound_to_the_verified_package,
-    startup_refuses_changed_missing_and_extra_package_files_by_name. */}
+{/* Evidence: crates/registry-discovery/src/startup.rs. */}
 
 ## Add a DCAT or DSP catalogue
 
-Alongside `registry-discovery-v1` for Registry Evidence, Discovery ingests two public standards
-profiles: W3C DCAT 3 JSON-LD (`dcat-jsonld`) and Eclipse Dataspace Protocol `2025-1`
-(`dsp-2025-1`). In 0.60, treat these profiles, their `contracts` and `dsp` settings, the four
-public directory routes and `dsp-dataset` as experimental. Pin your minor version and check
-its migration notes before updating these integrations.
+W3C DCAT 3 JSON-LD (`dcat-jsonld`), Eclipse Dataspace Protocol `2025-1` (`dsp-2025-1`), their
+`contracts`/`dsp` settings, the four public directory routes, and `dsp-dataset` are experimental
+in v0.60. Upgrade all Discovery replicas and readers before deploying packages containing these
+profiles. Keep `mappings/` present (may be empty).
 
-A `dcat-jsonld` origin works with `dcat.jsonld` from a
-[Registry Manifest bundle](../../products/registry-manifest/validate-and-render/) or an independent
-publisher that uses the following subset of DCAT 3 JSON-LD. You need no Registry Stack vocabulary.
-
-- Put exactly one `dcat:Catalog` in the default graph. Link each service by IRI with
-  `dcat:service`. Discovery ignores unlinked services and services in named graphs.
-- Give each service a non-empty `dct:title`. The description is optional. Supply at most one
-  `dct:publisher` per catalogue or service. A service publisher takes precedence over the
-  catalogue publisher.
-- Supply at most one `dcat:endpointURL` and one `dcat:endpointDescription` per service.
-  Use IRI nodes such as `{"@id":"https://civil.example.org/api"}` or an equivalent inline
-  context that treats the value as an IRI.
-- Use a DSP origin for a service that declares `https://w3id.org/dspace/2025/1` in
-  `dct:conformsTo`. Packaging fails if you include it as an ordinary DCAT service.
-
-Discovery omits `participantId` for DCAT origins. It lists every DCAT and DSP origin on
-`/v1/participants`, even when that origin publishes zero services.
-
-Anyone who can reach Discovery can read the origin URL, service metadata, and approved operation
-descriptions. Review every public file with the provider before you approve its URL. If you
-publish an API contract alongside a DCAT catalogue,
-[project a public OpenAPI contract](#project-a-public-openapi-contract) before you package the
-index.
-
-Upgrade every Discovery replica and other index reader before you deploy a package with
-`dcat-jsonld` or `dsp-2025-1` origins. Older readers refuse the updated index schema. Keep the
-previous complete package only while its contents remain approved. Control the approved
-digest pins separately from the package archives.
-
-Check that each DCAT publication fits Discovery's limits before you add it:
-
-- Keep each DCAT 3 JSON-LD file within 1 MiB, 64 JSON nesting levels, and 100,000 expanded quads.
-- Inline every `@context` definition. Discovery refuses remote context URLs and `@import`.
-- List up to 1,024 data services (each with a unique IRI) and 4,096 datasets per origin.
-- Keep publisher names, titles, and optional descriptions within 16,384 characters with no control characters.
-- Use HTTPS for origin, endpoint, description, and contract URLs. Omit credentials, query strings, and fragments. Discovery accepts loopback HTTP in development.
-
-Add a `dcat-jsonld` entry under `origins` in `discovery-project/origins.yaml`. Replace the example
-URLs with the exact HTTPS addresses you approved.
+- DCAT 3 (`profile: dcat-jsonld`): single `dcat:Catalog` in the default graph linking services via
+  `dcat:service` (max 1 MiB, 64 nesting levels, 100,000 quads, 1,024 services, 4,096 datasets,
+  inline `@context` only, no `@import` or remote contexts, HTTPS URLs with no credentials, query,
+  or fragment, served as `application/ld+json` or `application/json`, no redirects, total index
+  `<= 64 MiB`). Services conforming to `https://w3id.org/dspace/2025/1` must use a `dsp-2025-1`
+  origin. Add optional `contracts` (up to 64, matching `dcat:endpointDescription`, `<= 4 MiB`, set
+  `contractFile` to pin reviewed local JSON bytes):
 
 ```yaml
   civil:
@@ -321,373 +226,106 @@ URLs with the exact HTTPS addresses you approved.
       - url: https://civil.example.org/metadata/status.openapi.json
 ```
 
-The `contracts` list is optional and holds up to 64 entries. Omit it when you do not need
-operation lookup for that origin. Each `url` must match a service's `dcat:endpointDescription`
-in that origin, and that service must declare `dcat:endpointURL`. Discovery never fetches an
-unapproved `dcat:endpointDescription`.
+  To project a clean public OpenAPI contract (1 to 256 `operationId`s, strips examples, rejects
+  external `$ref`s, so review descriptions and extensions before publishing) and validate DCAT offline:
 
-Approving a URL lets each build use the valid OpenAPI document served there at build time.
-The publisher can change it between builds. If you need to review the exact bytes first,
-save the reviewed JSON in the project and set `contractFile` beside `url` to its project-relative
-path. Discovery reads the local file. Check the resulting operations and `openapiDigest`
-before activating the package. A client that pins the digest needs fresh approval when the
-contract bytes change.
-
-Keep the `mappings/` directory even if you leave it empty. Data services and DSP connectors need
-no Evidence mappings.
-
-[Package the index](#package-a-revision) into a fresh directory. If you kept the tutorial origin,
-restart its publication server first. Use `package-3` in place of `package-2` when you package
-and pin the index. For each `dcat-jsonld` origin, `discoveryctl package` sends one GET request
-without redirects and accepts `application/ld+json` or `application/json` (optional UTF-8
-charset). For each remote approved contract, it sends one GET request without redirects and
-accepts `application/openapi+json` or `application/json` up to 4 MiB. The complete index must fit
-within 64 MiB.
-
-### Project a public OpenAPI contract
-
-If you publish a DCAT 3 catalogue, project a self-contained public OpenAPI file for the
-operations callers may inspect. The
-[OpenSPP, OpenCRVS, and DHIS2 examples](https://github.com/registrystack/registry-stack/blob/main/products/manifest/README.md#project-a-public-openapi-contract-and-validate-dcat-3)
-use [Registry Adapter consultation services](../adapter-consultation/).
-
-Save the service's reviewed OpenAPI JSON locally as `civil.openapi.json`. Project only the
-operations you intend to advertise:
-
-```sh test-skip="requires the provider's local OpenAPI file"
+```sh test-skip="requires the provider's local OpenAPI and Manifest files"
 rstack manifest select-openapi civil.openapi.json \
-  --operation lookupBirthRegistrations \
-  --server https://civil.example.org/api > status.openapi.json
-```
-
-`select-openapi` reads a local OpenAPI 3.0.x or 3.1.x JSON file up to 4 MiB. It refuses duplicate
-keys and external or unresolved `$ref` pointers. It keeps the selected `operationId` entries
-(1 to 256 distinct values), their transitive local `#/components/...` definitions, and referenced
-`securitySchemes`. It removes example annotations. Review the full output for sensitive
-information in literal schema values, response links, descriptions, `x-` extensions,
-parameters and server addresses. If you keep a relative server URL, host the contract
-on the API origin. If you host it elsewhere, use `--server` with the approved absolute
-API URL. Review every retained summary before publishing.
-
-Point your `dcat:DataService` entry's `dcat:endpointDescription` at the hosted
-`status.openapi.json` URL. When rendering from Registry Manifest, render `dcat.jsonld` and check
-it offline before hosting:
-
-```sh test-skip="requires the provider's local Manifest file"
+  --operation lookupBirthRegistrations --server https://civil.example.org/api > status.openapi.json
 rstack manifest render metadata.yaml --artifact-format dcat > dcat.jsonld
-rstack manifest validate-dcat dcat.jsonld \
-  --document-url https://civil.example.org/metadata/dcat.jsonld
+rstack manifest validate-dcat dcat.jsonld --document-url https://civil.example.org/metadata/dcat.jsonld
 ```
 
-`validate-dcat` checks inline `@context` definitions offline and reports service count, dataset
-count, publisher claim, and whether ODRL policy claims appear. Omitting `datasets[].policy` in
-Registry Manifest emits no ODRL offer or policy in `dcat.jsonld`. A missing offer conveys no permission.
-Discovery also checks endpoint and contract URLs when packaging. Remove query strings and
-fragments from both URLs even if the DCAT file validates.
-
-Check the public URL with an anonymous GET before packaging. Some static file servers
-return `application/octet-stream` for `.jsonld`, which Discovery rejects. Configure
-`application/ld+json` or serve the same JSON-LD at a `.json` URL with
-`application/json`. If the URL changes, validate against the final document URL so
-relative identifiers resolve correctly. Update the approved `catalogUrl` too.
-
-{/* Evidence: crates/registry-manifest-cli/tests/cli.rs,
-    openspp_example_selects_lookup_and_renders_policy_free_dcat,
-    select_openapi_projects_operations_and_refuses_invalid_inputs,
-    validate_dcat_checks_standalone_catalogs_and_refuses_unsafe_inputs;
-    crates/registry-manifest-core/src/openapi.rs;
-    crates/registry-discoveryctl/src/build/dcat.rs,
-    dcat_and_openapi_media_type_checks_allow_optional_utf8_only;
-    crates/registry-manifest-core/src/dcat_reader.rs;
-    crates/registry-rstack/README.md. */}
-
-### Add a DSP 2025-1 connector
-
-Discovery can index unauthenticated public Eclipse Dataspace Protocol (DSP) `2025-1` connectors.
-Add a `dsp-2025-1` entry under `origins` in `discovery-project/origins.yaml`:
-
-```yaml
-  partner-dsp:
-    catalogUrl: https://connector.example.org
-    profile: dsp-2025-1
-    dsp:
-      path: /protocol
-```
-
-Set `catalogUrl` to the connector root, including any deployment prefix. Set
-`dsp.path` to the advertised path beginning with `/`. For example, a root of
-`https://connector.example.org/exchange` and a path of `/protocol` give a base of
-`https://connector.example.org/exchange/protocol`. Add `dsp.serviceId` if the connector
-announces multiple `2025-1` entries on that path.
-
-During `discoveryctl package`, Discovery fetches `<root>/.well-known/dspace-version` and sends
-`POST <base>/catalog/request` calls. It follows RFC 8288 `Link` `rel="next"` headers on the same
-origin and protocol base path using `POST` with `CatalogRequestMessage` across up to 64 pages
-(1 MiB per response and 65,536 quads), tolerates `rel="previous"`, and refuses loops or conflicting
-continuation links. Pages load in sequence with a 20-second timeout per fetch. Allow for
-this in the refresh schedule. Multi-page `POST` continuation is verified with local fixtures. It checks every
-response offline against pinned `2025-1-err2` schemas and JSON-LD 1.1 contexts. It refuses
-connectors that return `401` or `403`. Discovery indexes the top-level connector services
-(`dsp-connector`) and datasets on each page, including their distributions. It does not
-traverse nested catalogues. Discovery discards ODRL offers, policies and continuation URLs.
-The source digest covers the response bytes, so a changing offer ID can change the digest
-even when the indexed descriptions stay the same.
-
-To fetch and check one exact public dataset from a DSP `2025-1` connector without packaging a
-full index, run `discoveryctl dsp-dataset`:
-
-```sh test-skip="fetches one public dataset from a live DSP 2025-1 connector"
-discoveryctl dsp-dataset \
-  --root https://connector.example.org \
-  --dsp-path /protocol \
-  --dataset-id urn:uuid:dataset-1 --format json
-```
-
-Pass `--service-id` when multiple `2025-1` version entries share one path, and `--posture
-development` for a loopback test connector. The command calls `GET <base>/catalog/datasets/{id}`,
-verifies the response against the pinned `2025-1-err2` profile, and omits ODRL offers and
-policies. Discovery expands service and dataset identifiers using the JSON-LD context in
-scope. For `--dataset-id`, use the original ID from the connector, even when it uses a compact
-prefix. Exact lookup refuses `.` and `..` before connecting because URL processing would
-change the requested resource.
-
-The default output summarizes the verified dataset. Use `--format json` for a versioned
-`DiscoveryCtlReport` with the metadata under `dataset`. Exit 1 means the command refused
-the input or response, 2 means invalid arguments and 3 means a local runtime, fetch or output
-failure. If the dataset lookup returns HTTP 404, the command exits with 1. Check the dataset
-ID and connector path before trying again.
-
-{/* Evidence: crates/registry-discoveryctl/src/build/dsp.rs, MAX_DSP_PAGES;
-    crates/registry-discoveryctl/src/lib.rs, Command;
-    crates/registry-discoveryctl/tests/dcat_and_dsp.rs,
-    dsp_catalog_empty_inline_referenced_access_service_and_dataset_fetch,
-    dsp_refuses_schema_and_normative_violations,
-    dsp_pagination_two_pages_and_negative_link_cases;
-    products/discovery/dsp/2025-1-err2/PIN.yaml. */}
+- DSP 2025-1 (`profile: dsp-2025-1`, `dsp.path`, optional `dsp.serviceId`): indexes public
+  unauthenticated connectors (`401`/`403` refused) via `.well-known/dspace-version` and sequential
+  `POST <base>/catalog/request` pagination (up to 64 pages, 1 MiB / 65,536 quads, 20s timeout per
+  page, verified against pinned `2025-1-err2` schemas, ODRL offers discarded). Inspect one exact
+  dataset without packaging via `discoveryctl dsp-dataset --root <url> --dsp-path /protocol
+  --dataset-id <id> --format json` (exit 1 refusal/404, 2 usage, 3 runtime/fetch).
 
 ### Find a data service
 
-[Pin the package](#pin-the-package) and [restart Discovery](#restart-on-the-new-package).
-Find the publication you approved on the local listener.
+Query `/v1/participants` (lists every `dcat` and `dsp` origin, even with zero services, only `dsp`
+carries `participantId`) and `/v1/catalog` (all three `serviceKind` values: `evidence`,
+`data-service`, `dsp-connector`, filterable by `originId`, `participantId`, `serviceKind`,
+`recordId`, `serviceId`, `conformsTo`, where repeated keys OR and distinct keys AND):
 
 ```sh test-skip="requires a package with an approved DCAT or DSP origin"
 curl --fail 'http://127.0.0.1:38080/v1/participants?originId=civil'
-```
-
-Check `catalogRevision` against the revision you packaged. In `items`, look for `originId` set to
-`civil`. Each row reports `sourceKind` (`dcat` or `dsp`), `serviceCount`, `datasetCount`, and any
-published publisher claims (`publisher`, `publisherId`, and `publisherLanguage`). Each `dcat` and
-`dsp` origin has its own row, even when two origins publish the same publisher claim or list zero
-services. Only `dsp` origins carry `participantId` (from `dspace:participantId`). An identifier
-alone cannot verify a publisher's identity. Discovery derives no participant rows from Evidence.
-
-List the services from that origin.
-
-```sh test-skip="requires a package with an approved DCAT or DSP origin"
 curl --fail 'http://127.0.0.1:38080/v1/catalog?originId=civil&serviceKind=data-service'
 ```
 
-`/v1/catalog` lists all three service kinds: `evidence`, `data-service`, and `dsp-connector`.
-Discovery uses each service's IRI as its `serviceId`. For data services and DSP connectors,
-Discovery hashes `originId` and `serviceId` to produce `recordId`. Two origins can list the same
-service under different `recordId` values. The same record can change publisher or endpoint.
-Check both before you call the service. Fields such as `description`, `publisher`, `endpointUrl`,
-`endpointDescription`, and `servesDatasets` appear only when the origin published them.
-`participantId` appears only on `dsp-connector` records. Your application decides which endpoint
-to trust and contacts the provider directly.
-
-Use `originId` or `participantId` on `/v1/participants` and both catalogue routes. An absent
-`participantId` never matches a `participantId` filter, so filtering by `participantId` excludes
-Evidence and DCAT records. Omit all filters to browse every service kind on the catalogue routes.
-Use `serviceKind=evidence`, `serviceKind=data-service`, or `serviceKind=dsp-connector` to narrow
-by kind. Filter by `recordId` for one publication or `serviceId` across origins. Use `conformsTo`
-to find services that claim a particular profile. Discovery matches values exactly. Repeat a
-filter with different values to accept any of them. Each different filter must match. If you
-exceed the result limit, narrow the search.
-
-### Inspect a published operation
-
-Copy the chosen `data-service` record's `recordId` from `/v1/catalog` into this request.
-
-```sh test-skip="requires the record ID from a data service with an approved OpenAPI contract"
-curl --fail --get 'http://127.0.0.1:38080/v1/operations' \
-  --data-urlencode 'recordId=<recordId>'
-```
-
-Compare `catalogRevision` and `originContentDigest` with the catalogue response. During a rollout,
-replicas can serve different packages. If either value differs, repeat both reads once. Stop if
-they still disagree. Check `builtAt` for the package age and `originFetchedAt` on the catalogue
-item for the publication's fetch time. Neither timestamp proves the service is still available.
-
-When the operator approved an OpenAPI contract for that record, the response includes
-`contractUrl`, `openapiDigest`, and `items`. Each item carries `method`, `path`, optional
-`operationId`, and optional `summary`. Discovery returns `404` for an unknown `recordId`. A known
-record without an approved contract (including Evidence, DSP connectors, and DCAT services without
-approved contracts) returns `200` with empty `items` and no `contractUrl` or `openapiDigest`. If
-Discovery returns `422`, check that the complete list fits `limits.maximumResultRecords` and
-`limits.maximumResponseBytes`. You cannot infer access from either result or a missing route.
-
-Before you configure a connection, compare the following with the provider's approved description:
-
-- The origin and service identifiers (plus `participantId` for a DSP connector)
-- The service endpoint
-- The SHA-256 digests of the publication and the approved OpenAPI contract, plus `contractUrl`
-- Each HTTP method, path relative to the endpoint, and optional `operationId`
-
-Pin these values in your application. Review any change before sending credentials. Even a single
-changed byte in the publication or the approved OpenAPI file changes a digest. If only an
-unrelated origin changes, read the catalogue again. You can keep your approval when every pinned
-value matches. Treat path templates as descriptions. Discovery neither runs the operation nor
-checks your access. The provider authorises each business request.
-
-{/* Evidence: crates/registry-discovery/src/query/directory.rs;
-    crates/registry-discovery/src/query.rs;
-    crates/registry-discovery/src/server.rs;
-    crates/registry-discovery/tests/catalog.rs,
-    participants_preserve_empty_origins_distinct_claims_and_absent_participant_id,
-    operation_lookup_distinguishes_missing_records_optional_operation_id_and_contract_url,
-    catalog_filters_all_three_service_kinds_with_one_shared_result_budget. */}
-
-### Share descriptions with a partner
-
-Use the same filters to export a
-[W3C DCAT 3](https://www.w3.org/TR/vocab-dcat-3/) JSON-LD 1.1 dataset.
+Export matching records as W3C DCAT 3 JSON-LD 1.1 named graphs (one named graph per record, no
+ODRL offers or operation lists, not valid as a `dcat-jsonld` input because default graph uses
+`dcat:record` rather than `dcat:service`):
 
 ```sh test-skip="requires a package with an approved DCAT or DSP origin"
 curl --fail 'http://127.0.0.1:38080/v1/catalog.jsonld?serviceKind=data-service'
 ```
 
-The default graph holds a `dcat:Catalog` whose `dcat:record` list contains one
-`dcat:CatalogRecord` per matching record. Match each `dcat:CatalogRecord` to its subject using
-`foaf:primaryTopic`, and follow `dct:source` for the origin URL, origin ID, and SHA-256 checksum.
-`prov:wasAttributedTo` appears on `dct:source` only when a DSP connector published
-`participantId`.
+### Inspect a published operation
 
-Each record lives in its own named graph under `@graph`. Named graphs keep original service and
-dataset IRIs intact while isolating claims from distinct origins, even when two origins describe
-the same service IRI. `dcat:endpointURL`, `dcat:endpointDescription`, and `dcat:accessService`
-serialise as IRI nodes (`@id`). DSP connectors carry `dct:conformsTo` set to
-`https://w3id.org/dspace/2025/1`. DSP dataset named graphs carry `dcat:distribution` entries and
-their referenced connector `dcat:DataService` nodes.
+Fetch approved OpenAPI operations for a `recordId` and verify `catalogRevision` and
+`originContentDigest` match `/v1/catalog` (repeat once if rolling out across replicas, `404` for
+unknown record, `200` empty `items` if no contract was approved, `422` if export limits exceeded):
 
-Read the export with an RDF dataset reader that preserves named graphs. To build a second
-Discovery index, configure the original origins. Using this export as a `dcat-jsonld` input
-yields no services because the default graph links records with `dcat:record` and has no
-`dcat:service` links.
+```sh test-skip="requires the record ID from a data service with an approved OpenAPI contract"
+curl --fail --get 'http://127.0.0.1:38080/v1/operations' --data-urlencode 'recordId=<recordId>'
+```
 
-The export emits zero ODRL offers or policies, and omits operation lists and origins without
-matching records. It claims no DCAT-AP or BRegDCAT-AP conformance and implements no Dataspace
-Protocol negotiation or transfer. Use the
-[Evidence search](../../tutorials/publish-and-consume-discovery-index/#resolve-a-requirement)
-only for Evidence services.
+Pin origin/service IDs, `participantId` (DSP), endpoint URL, `originContentDigest`, `contractUrl`,
+`openapiDigest`, and HTTP method/path/`operationId` in your client, and review any digest change
+before sending credentials. Discovery grants no provider access.
 
-{/* Evidence: crates/registry-discoveryctl/src/project.rs, read_mappings();
-    crates/registry-discoveryctl/src/build.rs;
-    crates/registry-discoveryctl/src/build/dcat.rs;
+{/* Evidence: crates/registry-discoveryctl/src/build/dcat.rs;
     crates/registry-discoveryctl/src/build/dsp.rs;
-    crates/registry-discovery/src/model.rs, validate_data_service(), validate_dsp_dataset();
     crates/registry-discoveryctl/tests/dcat_and_dsp.rs;
-    crates/registry-discovery/tests/catalog.rs,
-    dcat_export_uses_named_graphs_isolates_duplicate_iris_and_omits_offers;
-    crates/registry-discovery/src/dcat.rs;
-    crates/registry-discovery/openapi.json. */}
+    crates/registry-discovery/src/query/directory.rs; crates/registry-discovery/tests/catalog.rs;
+    crates/registry-manifest-cli/tests/cli.rs. */}
 
 ## Maintain the index
 
-Use a package from an operator you trust. A matching digest cannot establish who built it.
-If any enabled origin fails, the build stops. For a failed fetch or invalid publication,
-check the origin ID reported by `discoveryctl package` in `origins.yaml`.
-Your running index keeps serving its previous contents.
-This delays all updates, including withdrawals from other origins.
+If any enabled origin fails during `package`, the build stops while the live index keeps serving
+its previous package. To withdraw an origin immediately, retire every deployment and rollback pin
+containing it, set `enabled: false`, build and pin a fresh package, take affected replicas offline
+until ready (even if another origin fails to refresh), restart all replicas, invalidate caches,
+and have the provider revoke access separately.
 
-When publication approval is withdrawn, retire every deployment and rollback pin
-containing the listing. Set `enabled: false` under the origin in `origins.yaml`.
-Build, verify and pin a fresh package immediately. Take affected replicas offline until
-the replacement is ready, including when a different origin fails to refresh.
-Restart every replica, check the listing is absent and invalidate cached copies.
-The provider must revoke access separately.
+For rollback, select only an approved package, set `package.expectedDigest` from current approvals
+(never restore an archived pin without confirming nothing in it was withdrawn), run
+`discoveryctl check --runtime-config ... --environment`, and restart.
 
-For rollback, choose a package whose entire contents are still approved.
-Set `package.expectedDigest` from the current deployment approvals and point
-`package.root` at that package. Mount the package and confirm that its `SHA256SUMS`
-file is present. Run
-`discoveryctl check --runtime-config discovery-project/runtime.yaml --environment`
-with the deployment's variables before restarting every replica. Without
-`--environment`, the check defers the placeholders in this guide. If the package
-directory is absent, the check skips package verification. Startup requires the
-package and rejects a digest mismatch.
-Never restore the pin from the archive. Discovery has no withdrawal history and would
-accept a withdrawn package if you also restored its old pin.
+| Party | Owns | Acts when |
+| --- | --- | --- |
+| Provider | Public description | Endpoint, profile, or types change |
+| Operator | `origins.yaml`, mappings, `runtime.yaml`, package pins | Origin/mapping changes or withdrawal |
+| Application | Saved selections and pinned digests | Any pinned endpoint, trust input, or digest changes |
 
-{/* Evidence: crates/registry-discovery/src/runtime_config.rs, package_fields_resolved and
-    package_root_exists; crates/registry-discovery/src/startup.rs, prepare();
-    crates/registry-discoveryctl/tests/dcat_and_dsp.rs,
-    dcat_rejects_remote_context_redirect_oversized_and_supports_withdraw_rollback. */}
-
-| Who | Keeps | Acts when | By |
-| --- | --- | --- | --- |
-| Provider | Its public description | Its endpoint, profile, or Evidence types change | Publishing the new bytes at the approved URL |
-| Operator | `origins.yaml`, mappings, `runtime.yaml`, the deployed package | An origin or mapping changes, or a provider republishes | Check, package into a new directory, pin, restart |
-| Evidence application | Its saved selections and its own Evidence trust | A selection's service, endpoint, roles, jurisdictions, capability, mapping or origin changes | Reassessing trust before calling the provider directly |
-| Data service application | Its approved connection and [pinned values](#inspect-a-published-operation) | Any pinned value changes | Reviewing the changed publication or connection before use |
-
-For a native Evidence selection alone, a new `catalogRevision` or `originContentDigest` does not require fresh approval if all trust inputs still match.
-
-Reformatting a DCAT 3 JSON-LD file into an equivalent RDF serialisation changes
-`originContentDigest` but leaves `catalogRevision` and every record identity alone.
-`catalogRevision` covers Evidence services, data services, DSP connectors, DSP datasets, origin
-publisher and participant claims, and approved operation sets (including `contractUrl` and
-`openapiDigest`).
-A change to an Evidence endpoint or type changes its binding. `originContentDigest`
-is the SHA-256 of the exact bytes the package build fetched, so it lets anyone compare the index with
-what the provider publishes now. It is not a signature: it records which bytes were fetched, not who
-wrote them. An index that changed in place would be one nobody reviewed, so a revision always means a
-new package.
-
-{/* Evidence: crates/registry-discoveryctl/src/build.rs, fetch loop and sha256_digest();
-    crates/registry-discoveryctl/tests/dcat_and_dsp.rs,
-    dcat_equivalent_serializations_produce_identical_catalog_revision;
-    crates/registry-discovery/src/model.rs, index_catalog_revision() and
-    build_time_provenance_does_not_change_semantic_revisions;
-    crates/registry-discovery/tests/catalog.rs,
-    directory_revision_binds_claims_datasets_and_operation_contract_url;
-    crates/registry-discovery-client/src/selection.rs, same_acceptance_subject(). */}
-
-Discovery never trusts a provider for the application. The [Registry Discovery
-overview](../../start/discovery/#what-a-selection-holds-and-what-it-does-not-do) explains that boundary.
+{/* Evidence: crates/registry-discovery/src/runtime_config.rs;
+    crates/registry-discovery/src/model.rs; crates/registry-discovery-client/src/selection.rs;
+    crates/registry-discoveryctl/tests/dcat_and_dsp.rs. */}
 
 ## Troubleshooting
 
 | Symptom | Cause | Fix |
 | --- | --- | --- |
-| `discoveryctl check` refuses a file | It does not match its closed format | Make the edit each finding names at its line and column |
-| Packaging cannot fetch an origin | The description is unavailable or the URL breaks the fetch policy | Restore the approved publication, then package into a new directory |
-| Packaging refuses a DCAT or DSP origin | Remote `@context`, redirect, size limit, `401` or `403` auth challenge, unmatched contract, or schema error | Check the reported origin ID and the upstream HTTP status without credentials. A missing page, rate limit or server error can also appear as an invalid description. Inline contexts and match approved contracts. |
-| Check or startup refuses full-export bounds | The unfiltered catalogue exceeds `limits.maximumResultRecords` or `limits.maximumResponseBytes` | Raise the runtime limits or reduce indexed origins, then check and restart |
-| Startup reports a digest mismatch | The package is incomplete, changed, or not the pinned one | Deploy the complete pinned package, or update `package.expectedDigest` |
-| Startup reports an older index format | The package predates the v1 index or its header | Remove any Relay origins, configure v1 Evidence publications, then build a fresh package and update the pin |
-| Search returns no items | No indexed description matches every filter | Review the indexed descriptions and the identifiers you sent |
+| `discoveryctl check` refuses a file | Invalid closed-format key or posture | Fix at the reported line and column |
+| Packaging cannot fetch or refuses origin | Outage, redirect, remote `@context`, size limit, `401`/`403`, unmatched contract, or schema error | Check reported origin ID and upstream status without credentials. Inline contexts and match contracts |
+| Full-export limit refused | Unfiltered JSON/JSON-LD exceeds `limits.maximumResultRecords` or `maximumResponseBytes` | Raise limits (up to 10,000 / 16 MiB) or reduce origins |
+| Startup digest mismatch | Modified, incomplete, or unpinned package | Deploy the exact pinned package or update `expectedDigest` |
+| Startup reports older index format | Pre-v1 or Relay index | Remove Relay origins, rebuild fresh v1 package, and update pin |
+| Search returns no items | No record matches all filters | Verify indexed descriptions and filter values |
 
-{/* Evidence: crates/registry-discoveryctl/src/build.rs, BuildError;
-    crates/registry-discovery/src/startup.rs,
-    startup_refuses_an_index_with_the_retired_header_with_rebuild_guidance;
-    startup_refuses_a_pre_retirement_mixed_package_with_rebuild_guidance;
-    crates/registry-discovery/src/package.rs, PackageIndexRetiredHeader;
-    products/discovery/README.md;
-    crates/registry-discovery/src/query.rs, service_matches_filters. */}
+{/* Evidence: crates/registry-discoveryctl/src/build.rs; crates/registry-discovery/src/startup.rs;
+    crates/registry-discovery/src/package.rs; crates/registry-discovery/src/query.rs. */}
 
 ## Check commands
-
-Every file Registry Discovery reads has a command that checks it offline. Each prints the
-diagnostics, JSON output, and exit codes that
-[Check a file before you deploy it](../../reference/configuration-files/#check-a-file-before-you-deploy-it)
-describes.
 
 <ConfigurationFormatChecks product="discovery" />
 
 ## Clean up
 
-Stop Discovery with `Ctrl+C`, then remove the project and its packages:
+Stop Discovery (`Ctrl+C`), then remove the tutorial directory:
 
 ```sh
 rm -r discovery-project

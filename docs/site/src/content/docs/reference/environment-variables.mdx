@@ -12,236 +12,66 @@ locale: en
 standards_referenced: []
 ---
 
-This page lists Registry Stack's supported fixed environment-variable interfaces for runtimes,
-adopter tooling, and installers.
-
-The stack's other kind of environment variable is operator-named. Secret material is not read
-from a fixed variable name: a configuration field carries a reference that names the variable,
-and the operator chooses the name. Base Registry Engine and Registry Evidence work that way, and
-the reference grammar is closed rather than free-form. Each reads a secret from an operator-named
-variable only when its runtime file opts in to the environment provider, as its section records.
+This page lists every fixed environment variable read by Registry Stack runtimes, CLIs, and installers, plus the secret reference grammar for operator-named variables.
+For `${NAME}` string substitution in `runtime.yaml` (and why authored files and `*Ref` keys refuse it), see [Values from the environment](../configuration-files/#values-from-the-environment).
 
 ## Deployment posture
 
-`REGISTRY_STACK_POSTURE` declares `development` or `production` for every product and its
-posture-aware tools. If you supply neither the variable nor `--posture`, the posture is
-`production`. If you use both, their values must match.
+`REGISTRY_STACK_POSTURE` declares `development` or `production` for every posture-aware product and tool.
+Omitting both `REGISTRY_STACK_POSTURE` and `--posture` selects `production`.
+If both are supplied, they must match.
 
 {/* Evidence: crates/registry-platform-posture/src/lib.rs, declared_from. */}
 
-## Configuration expansion
+## Secret references
 
-Registry Evidence substitutes `${NAME}`, `${NAME:-fallback}`, and `${NAME:?message}` in string
-values of its runtime file while the shared configuration reader builds the document, so a
-substituted value is always text: it fills a string member and never a number or boolean. A bare
-`${NAME}` refuses the file when the variable is unset or empty, `${NAME:-fallback}` substitutes the
-fallback in that case, and `${NAME:?message}` refuses the file with a diagnostic that names `NAME` and withholds the
-message, because the message is configuration, which a diagnostic does not repeat. It
-refuses an expression in `apiVersion` and `kind`, in a member whose key ends in `Ref` or `Refs`, and
-under `secretProviders`, so the environment cannot choose which secret is read or where it comes
-from. It refuses any `${...}` expression in the governed bundle, so the reviewed bundle is the one
-that runs, and in a verification policy, which states every expectation literally. `evidence check`
-checks an expression by its syntax and position only, unless `--environment` substitutes from its
-own environment as startup does; an expression in a number or boolean member is refused either way.
-
-{/* Evidence: crates/registry-platform-config/src/loader.rs, RuntimeConfigLoader;
-crates/registry-evidence/src/config.rs, RuntimeConfig::loader, BundleExpressions;
-crates/registry-evidence/src/verification_policy.rs, PolicyExpressions;
-crates/registry-evidence/src/cli.rs, environment. */}
-
-Base Registry
-Engine substitutes `${VAR}`, `${VAR:-default}`, and `${VAR:?message}` in string values of its
-runtime file after parsing, through the shared configuration loader, and refuses any `${...}`
-expression in the authored project or module files, as [its section](#base-registry-engine) records.
-
-There is no escape for a literal `${` in a runtime file that substitutes. Put the literal text in a variable and reference that variable: a substituted value is not expanded again.
-
-## Registry Evidence
-
-`evidence` reads one fixed variable, `EVIDENCE_LOG`, and only in `evidence serve`.
-
-| Name | Purpose | Default or required |
-| --- | --- | --- |
-| `EVIDENCE_LOG` | Tracing filter for the operational records the serving process writes as line-delimited JSON on standard error. | Defaults to `info`. Read by `evidence serve` only; offline commands install no log subscriber. |
-
-Registry Evidence reads no variable for the runtime path. Every subcommand that reads the runtime
-file takes it as the required `--runtime-config <FILE>` flag after the subcommand, for example
-`evidence check --runtime-config /etc/registry-evidence/runtime.yaml`. The global `--runtime` flag
-and the `REGISTRY_EVIDENCE_RUNTIME` variable are removed: `evidence` refuses either one at startup
-and names `--runtime-config` as the replacement, rather than silently ignoring it.
-
-### Secret references
-
-Registry Evidence resolves secrets through the providers `runtime.yaml` declares under
-`secretProviders`: `file: {root: <absolute directory>}` enables `secret:file/<name>` references,
-which resolve to a regular file under that directory that meets the
-[secret file rule](../../security/hardening-checklist/#secret-files), and `environment: {}` enables
-`secret:env/<NAME>` references, which resolve to the operator-named environment variable.
+Runtimes never read secrets from fixed environment variable names.
+Declare providers under `secretProviders` in `runtime.yaml` (`file: {root: <absolute-dir>}` and/or `environment: {}`, with no fallback between providers) and write literal references in `*Ref` fields:
 
 | Grammar | Resolves to | Accepted name |
 | --- | --- | --- |
-| `secret:env/<NAME>` | The value of the environment variable `<NAME>`, when `secretProviders.environment` is declared | Starts with an uppercase ASCII letter, then uppercase ASCII letters, digits, or `_`, up to 128 characters |
-| `secret:file/<name>` | A file named `<name>` under `secretProviders.file.root` | Starts with a lowercase ASCII letter, then lowercase ASCII letters, digits, `.`, `_`, or `-`, up to 128 characters |
+| `secret:env/<NAME>` | Environment variable `<NAME>` (requires `secretProviders.environment`) | Leading uppercase ASCII letter, then `A-Z`, `0-9`, `_` (at most 128 chars) |
+| `secret:file/<name>` | Regular file `<name>` under `secretProviders.file.root` meeting the [secret file rule](../../security/hardening-checklist/#secret-files) | Leading lowercase ASCII letter, then `a-z`, `0-9`, `.`, `_`, `-` (at most 128 chars) |
 
-A reference in the runtime file or the governed bundle that names a provider the runtime file does
-not declare is refused at startup, so an environment-backed secret is always an explicit operator
-choice. See the [Registry Evidence configuration reference](../evidence-configuration/) for the runtime
-file and the bundle it binds.
+{/* Evidence: crates/registry-platform-config/src/secrets.rs, SecretReference;
+    crates/registry-evidence/src/config.rs, RuntimeConfig::loader;
+    crates/registry-breg/src/runtime_config.rs. */}
 
-## Evidencectl
+## Runtime and CLI variables
 
-| Name | Purpose | Default or required |
+Most binaries take `--runtime-config <FILE>` explicitly and read no path variable (`evidence` refuses the removed `REGISTRY_EVIDENCE_RUNTIME` variable and `--runtime` flag).
+The closed JSON log variables (`BREG_LOG`, `CASEWORK_LOG`<DocsetProduct product="registry-messaging">, `MESSAGING_LOG`</DocsetProduct><DocsetProduct product="registry-documents">, `DOCUMENTS_LOG`</DocsetProduct><DocsetProduct product="registry-breg-services">, `BREG_MCP_LOG`, `BREG_REVIEW_LOG`</DocsetProduct>) accept only `error`, `warn`, or `info` (default `info`), cover their product crates only, and exit with status `2` on any other value (including `debug` or tracing directives).
+
+| Binary | Variable | Purpose and default |
 | --- | --- | --- |
-| `EVIDENCE_BIN` | Path to the `evidence` binary used by commands that delegate runtime validation or evaluation. An explicit `--evidence-bin` takes precedence, then this variable, then PATH lookup. | Optional. |
-
-### Registry Evidence toolset installer
-
-The Registry Evidence toolset installer stages `evidence`, `evidencectl`, and
-`evidence-oid4vci`, then verifies every binary against `SHA256SUMS` before anything reaches the
-install directory. The commands switch version together through a single toolset-pointer rename,
-and a failed switch leaves the previously installed toolset active. Checksum verification does
-not authenticate `SHA256SUMS`; follow the `release/VERIFY.md` procedure at the tag you install when authenticity
-matters. The installer reads these variables; the installed binaries do not.
-
-| Name | Purpose | Default or required |
-| --- | --- | --- |
-| `EVIDENCECTL_VERSION` | Registry Stack tag whose Registry Evidence toolset assets are installed. A published installer pins its own tag. | Defaults to the installer's pinned tag. |
-| `EVIDENCECTL_INSTALL_DIR` | Directory that receives the toolset and the `evidence`, `evidencectl`, and `evidence-oid4vci` command symlinks. | Defaults to `~/.local/bin`. |
-| `EVIDENCECTL_ASSET_DIR` | Directory of already-downloaded release assets to use instead of downloading. | Optional. |
-
-## Evidence OID4VCI supporting service
-
-| Name | Purpose | Default or required |
-| --- | --- | --- |
-| `EVIDENCE_OID4VCI_RUNTIME_CONFIG` | YAML configuration path for `evidence-oid4vci check`, `inspect`, and `serve`. Equivalent to `--runtime-config`. | Required for those three subcommands, by flag or by variable. |
-| `RUST_LOG` | Tracing filter installed for every subcommand. | Defaults to `info`. |
-
-## Base Registry Engine
-
-The `breg` binary reads one fixed variable.
-
-| Name | Purpose | Default or required |
-| --- | --- | --- |
-| `BREG_LOG` | Level for the JSON operational records the process writes on standard output. | Defaults to `info`. |
-
-`BREG_LOG` is a closed enumeration, not a tracing filter directive. It accepts exactly `error`, `warn`, and `info`, and the level applies to the `registry_breg` target only. Any other value is refused: the process reports that the operational log level was refused and exits with status 2 instead of falling back to `info`.
-
-### Expansion and secret references in `runtime.yaml`
-
-`breg` substitutes `${NAME}` expressions in the string values of `runtime.yaml` after parsing it, so a substituted value is always text: it cannot add a key, change a number or boolean, or carry YAML structure, and a line break inside it stays part of the string. A bare `${NAME}` refuses the file when the variable is unset or empty, `${NAME:-fallback}` substitutes the fallback in that case, and `${NAME:?message}` refuses the file with a diagnostic that names `NAME` and withholds the message, because the message is configuration, which a diagnostic does not repeat. A field whose name ends in `Ref` and every value under `secretProviders` refuse an expression, so the environment cannot choose which secret is read or where it comes from. The authored project and module files refuse any `${...}` expression, so the reviewed package is the one that runs. A refused substitution stops the process at startup.
-
-Secret references use two grammars: `secret:env/<NAME>` names an operator-chosen environment
-variable and `secret:file/<name>` names a file under the `secretProviders.file.root` directory.
-`secret:env/<NAME>` resolves only when `runtime.yaml` declares `secretProviders.environment`;
-without that declaration the reference is refused. See
-[Deploy a registry](../../operate/breg/#write-the-runtime-configuration) for the fields that take a
-reference.
-
-### Bregctl
-
-`bregctl` reads no fixed environment variable. Projects, runtime files, credentials, and packages
-arrive through positional paths and explicit flags. Every command that takes `--runtime-config`
-loads the runtime file the way `breg` does, so the `${NAME}` expressions in that file resolve from
-the environment of the `bregctl` process.
-
-### Base Registry Engine installer
-
-The install script reads these variables. They are read by the script, not by the installed binaries.
-
-| Name | Purpose | Default or required |
-| --- | --- | --- |
-| `BREG_VERSION` | Base Registry Engine tag to install. A published installer asset embeds its own tag and refuses an override that does not match it. | Defaults to the installer's pinned tag. |
-| `BREG_INSTALL_DIR` | Directory the script installs into. | Defaults to `~/.local/bin`. |
-| `BREG_ASSET_DIR` | Directory of already-downloaded release assets to read instead of downloading. Use it after verifying a release with `release/VERIFY.md` at that release's tag. | Optional. |
-
-The script verifies the downloaded `breg` and `bregctl` binaries against the release
-`SHA256SUMS` before anything reaches the install directory. It installs both together or
-preserves the previous set. It does not verify release authenticity.
-
-{/* Evidence: crates/registry-breg/install.sh; crates/registry-breg/src/main.rs; crates/registry-breg/src/runtime_config.rs. */}
-
-## Registry Casework
-
-`CASEWORK_LOG` selects `error`, `warn`, or `info` for JSON operational records on standard
-output, with `info` as the default.
-Other values, including tracing directives and `debug`, stop startup with exit status 2.
-The filter covers Casework and its Base Registry Engine context provider.
-
-Pass the runtime file explicitly with `casework --runtime-config <FILE> serve` or
-`caseworkctl doctor --runtime-config <FILE>`.
-Casework has no fixed environment variable for that path.
-Enable `secretProviders.environment` explicitly before using an operator-chosen
-`secret:env/NAME`; file-backed secrets require `secretProviders.file.root`.
-`caseworkctl` uses command arguments and the runtime's declared secret providers rather than a
-fixed logging or runtime-path variable.
-
-{/* Evidence: crates/registry-casework/src/main.rs;
-    crates/registry-casework/src/runtime.rs, operational_log_level();
-    crates/registry-caseworkctl/src/lib.rs;
-    crates/registry-casework/src/config.rs. */}
+| `evidence serve` | `EVIDENCE_LOG` | Tracing filter for JSON logs on stderr (default `info`, ignored by offline subcommands) |
+| `evidencectl` | `EVIDENCE_BIN` | Optional path to `evidence` binary (`--evidence-bin` takes precedence, then `EVIDENCE_BIN`, then `PATH`) |
+| `evidence-oid4vci` | `EVIDENCE_OID4VCI_RUNTIME_CONFIG` | YAML config path for `check`, `inspect`, and `serve` (equivalent to `--runtime-config`) |
+| `evidence-oid4vci`, `scheduling` | `RUST_LOG` | Tracing filter (default `info`) |
+| `breg` | `BREG_LOG` | Closed enum (`error`, `warn`, `info`) for JSON logs on stdout |
+| `casework` | `CASEWORK_LOG` | Closed enum (`error`, `warn`, `info`) for JSON logs on stdout (covers Casework and its Base Registry Engine (BReg) provider) |
 
 <DocsetProduct product="registry-messaging">
 
-## Registry Messaging
+- **`messaging` (`MESSAGING_LOG`):** closed enum (`error`, `warn`, `info`) for JSON logs on stderr (`rstack dev` inherits it, and `--version` and `--help` ignore invalid values).
 
-`MESSAGING_LOG` selects `error`, `warn`, or `info` for JSON operational records on standard
-error, with `info` as the default.
-Other values, including an empty value, tracing directives, and `debug`, stop `messaging serve`
-with exit status 2 before it reads its runtime configuration; `messaging --version` and
-`--help` answer whatever the variable holds.
-The level covers the Messaging crates only; a dependency's log lines never reach the stream.
-An `rstack dev` run starts `messaging serve` with the environment it inherits, so the run's
-Messaging runtime reads the same variable.
-
-Pass the runtime file explicitly with `messaging --runtime-config <FILE> serve`.
-Messaging has no fixed environment variable for that path.
-
-{/* Evidence: crates/registry-messaging/src/main.rs;
-    crates/registry-messaging/src/runtime.rs, operational_log_level();
+{/* Evidence: crates/registry-messaging/src/main.rs; crates/registry-messaging/src/runtime.rs, operational_log_level();
     crates/registry-rstack-dev/src/products.rs, product runtime start. */}
 
 </DocsetProduct>
 
 <DocsetProduct product="registry-documents">
 
-## Registry Document Store
+- **`documents` (`DOCUMENTS_LOG`):** closed enum (`error`, `warn`, `info`) for JSON logs on stderr (`--version` and `--help` ignore invalid values, and `documentsctl` reads no log variable).
 
-`DOCUMENTS_LOG` selects `error`, `warn`, or `info` for JSON operational records on standard
-error, with `info` as the default.
-Other values, including an empty value, tracing directives, and `debug`, stop `documents serve`
-with exit status 2 before it reads its runtime configuration; `documents --version` and
-`--help` answer whatever the variable holds.
-The level covers the Document Store crates only; a dependency's log lines never reach the stream.
-
-Pass the runtime file explicitly with `documents --runtime-config <FILE> serve` or
-`documentsctl plan --runtime-config <FILE>`.
-The Document Store has no fixed environment variable for that path, and `documentsctl` reads no
-logging variable.
-
-{/* Evidence: crates/registry-documents/src/main.rs;
-    crates/registry-documents/src/runtime.rs, operational_log_level();
+{/* Evidence: crates/registry-documents/src/main.rs; crates/registry-documents/src/runtime.rs, operational_log_level();
     crates/registry-documents/src/config.rs. */}
 
 </DocsetProduct>
 
 <DocsetProduct product="registry-breg-services">
 
-## Base Registry Engine citizen gateway
-
-`breg-mcp` and `breg-review` are supporting services beside the Base Registry Engine: an MCP gateway a chat host uses to read a citizen's own data and prepare a native Proposal draft, and a review page the citizen submits it from. Each reads one fixed variable for its operational log level.
-
-| Name | Purpose | Default or required |
-| --- | --- | --- |
-| `BREG_MCP_LOG` | Level for the JSON operational records `breg-mcp` writes on standard output. | Defaults to `info`. |
-| `BREG_REVIEW_LOG` | Level for the JSON operational records `breg-review` writes on standard output. | Defaults to `info`. |
-
-Both are closed enumerations, not tracing filter directives. Each accepts exactly `error`, `warn`, and `info`; any other value is refused, and the process reports the error on standard error and exits with status 2 instead of falling back to `info`. `BREG_REVIEW_LOG` applies to the `breg_review` and `registry_breg_review` targets. A runtime configuration that cannot be loaded stops either process with status 1, reported on standard error. [Citizen chat assistant](../../configure/breg-mcp/) names the records worth watching.
-
-Both services use the shared runtime loader for `${VAR}`, `${VAR:-default}`, and
-`${VAR:?message}` in ordinary string values. Fields ending in `Ref` or `Refs` and
-all of `secretProviders` refuse environment expressions. Credential values come
-from their declared `secret:env/` or `secret:file/` provider. See
-[configure the citizen chat assistant](../../configure/breg-mcp/#handle-secrets).
+- **`breg-mcp` (`BREG_MCP_LOG`) and `breg-review` (`BREG_REVIEW_LOG`):** closed enums (`error`, `warn`, `info`) for JSON logs on stdout. Runtime load errors exit `1` on stderr. See [citizen chat assistant](../../configure/breg-mcp/#handle-secrets).
 
 {/* Evidence: crates/registry-breg-mcp/src/config.rs, RuntimeConfigLoader;
     crates/registry-breg-review/src/config.rs, RuntimeConfigLoader;
@@ -249,9 +79,21 @@ from their declared `secret:env/` or `secret:file/` provider. See
 
 </DocsetProduct>
 
-## Source
+`bregctl`, `caseworkctl`, and `documentsctl` read no fixed path or logging variables (commands accepting `--runtime-config` expand `${NAME}` expressions in that file from the CLI process environment).
 
-The fixed names above are transcribed from the retained binary entry points, runtime loaders, and
-install scripts. Registry Evidence definitions live in `crates/registry-evidence`, Evidence tooling
-in `crates/registry-evidencectl`, and Base Registry Engine definitions in `crates/registry-breg` and
-`crates/registry-bregctl`.
+{/* Evidence: crates/registry-evidence/src/cli.rs, environment;
+    crates/registry-breg/src/main.rs;
+    crates/registry-casework/src/main.rs; crates/registry-casework/src/runtime.rs, operational_log_level();
+    crates/registry-caseworkctl/src/lib.rs. */}
+
+## Installer scripts
+
+Installer scripts read these variables during installation (installed binaries do not).
+Both scripts verify downloaded binaries against `SHA256SUMS` and swap the toolset atomically, but do not authenticate `SHA256SUMS`: follow `release/VERIFY.md` at the tag you install when authenticity matters.
+
+| Installer | Variables | Defaults and notes |
+| --- | --- | --- |
+| Registry Evidence (`evidence`, `evidencectl`, `evidence-oid4vci`) | `EVIDENCECTL_VERSION`, `EVIDENCECTL_INSTALL_DIR`, `EVIDENCECTL_ASSET_DIR` | Version defaults to pinned tag, install dir defaults to `~/.local/bin`, plus optional offline asset directory |
+| Base Registry Engine (`breg`, `bregctl`) | `BREG_VERSION`, `BREG_INSTALL_DIR`, `BREG_ASSET_DIR` | Published installer embeds its tag and refuses mismatched `BREG_VERSION`, install dir defaults to `~/.local/bin`, plus optional offline asset directory |
+
+{/* Evidence: crates/registry-breg/install.sh. */}

@@ -129,17 +129,11 @@ test('the gate executes the local journey and names the hosted fences it omits',
   assert.deepEqual(firstRunUnexecuted, [], output);
 
   const hostedUnexecuted = (reportBlocks(output).get('operate/messaging') ?? [])
-    .map((line) => line.match(/not executed: fence \d+ under "([^"]+)"/u)?.[1])
-    .filter(Boolean);
+    .filter((line) => line.includes('not executed: fence'))
+    .map((line) => line.match(/under "[^"]+": messagingctl (.+?) --runtime-config /u)?.[1] ?? line);
   assert.deepEqual(
     [...new Set(hostedUnexecuted)],
-    [
-      'Check the runtime file',
-      'Provision PostgreSQL',
-      'Record and serve the package',
-      'Operate messages',
-      'Erase expired data on demand',
-    ],
+    ['check', 'provision', 'plan', 'messages list', 'retention erase-expired'],
     output,
   );
 });
@@ -152,6 +146,15 @@ test('the registered journey starts the run and stops it last', async () => {
   assert.equal(steps[0], 'run:Create a package');
   assert.ok(steps.includes('run:Start the run'), steps.join(', '));
   assert.equal(steps.at(-1), 'run:Stop the run');
+});
+
+test('the local sender uses the private header path and stops without erasing managed data', async () => {
+  const page = await readFile(join(docsRoot, 'tutorials/first-messaging.mdx'), 'utf8');
+  const commands = [...page.matchAll(/^```sh\n([\s\S]*?)\n```$/gm)].map(([, body]) => body).join('\n');
+  assert.match(commands, /rstack --format json dev token "\$run_id" --as case-system/);
+  assert.match(commands, /\.header_file/);
+  assert.doesNotMatch(commands, /Authorization: Bearer|--clean/);
+  assert.match(page.split('## Stop the run')[1], /managed PostgreSQL/i);
 });
 
 test('the registered journey sends both messages the page teaches', async () => {

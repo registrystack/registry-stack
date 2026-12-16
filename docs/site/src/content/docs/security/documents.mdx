@@ -11,269 +11,60 @@ locale: en
 standards_referenced: []
 ---
 
-This page states what the Document Store guarantees, what it does not, and what you must do for the
-guarantees to hold.
-The enforced invariants, with threats, enforcement points and test names, are rows
-`DOCUMENTS-SEC-01` to `DOCUMENTS-SEC-59` in the
-[security invariant matrix](https://github.com/registrystack/registry-stack/blob/main/products/documents/contracts/security-invariant-matrix.yaml).
-This page does not repeat them.
-Configuration is in the [Document Store configuration reference](../../reference/documents-configuration/),
-and the restore drill is in
-[Deploy and operate the Document Store](../../operate/documents/#restore-from-a-backup).
+This page states Document Store's trust boundaries, operator obligations (1 to 16), and accepted residuals (`DOCUMENTS-RES-01` to `DOCUMENTS-RES-23`). Enforced invariants (`DOCUMENTS-SEC-01` to `DOCUMENTS-SEC-71`) live in the [security invariant matrix](https://github.com/registrystack/registry-stack/blob/main/products/documents/contracts/security-invariant-matrix.yaml). See [configuration reference](../../reference/documents-configuration/) and [restore drill](../../operate/documents/#restore-from-a-backup).
 
 ## Scope and trust boundaries
 
-- The unauthenticated surface is only `GET /health` and `GET /ready`.
-  Readiness answers `200` or `503` with no cause; the cause goes to the operational log.
-- The issuer: every document route verifies the bearer token (issuer, audience, configured token type, allowed
-  clients, signature from the configured key set) and resolves exactly one access profile before it
-  reads a body or the store.
-  An unreachable key set answers 503, never 401.
-  Document Store selects the exact match in `authentication.oidc.issuers`.
-  Each profile requires a human or service kind. Use `actorKind` or `clientActorKinds` in the issuer
-  entry to declare the kind. A caller without the required kind receives 403.
-  The Document Store declares no delegation, so it refuses a token that carries `act` or `may_act`
-  with 401. It also refuses a token that carries `cnf` with 401, because it checks no proof of
-  possession.
-  See [Diagnose a refused call](../../operate/advanced/connect-an-oidc-issuer/#diagnose-a-refused-call).
-  {/* Evidence: crates/registry-documents/src/config.rs, IssuerConfig;
-      crates/registry-documents/src/http/token_characterisation.rs;
-      crates/registry-documents/tests/refusal_golden.rs;
-      crates/registry-documents/src/auth.rs,
-      a_delegated_or_sender_constrained_token_is_refused_as_a_credential. */}
-  Each issuer entry requires `allowedClients`, and each client can belong to only one entry.
-  If you use explicit lists, they must together cover every client named by an access profile.
-  An uncovered client triggers `documents.runtime.profile-client-not-allowed` at startup.
-  Use `allowedClients: from-package` on one entry to admit the full union of the profiles'
-  `requesterClients` on that entry. The runtime refuses `unrestricted` and empty lists in every posture.
-  {/* Evidence: crates/registry-documents/src/config.rs, resolve_clients, uncovered_package_clients,
-      every_conflict_of_a_package_client_beside_from_package_is_reported and
-      a_profile_client_no_entry_admits_is_reported_at_the_entry_or_at_the_list. */}
-  Declared issuer and key addresses are trusted on the operator's word (DOCUMENTS-RES-17).
-  A static key set (`jwksSource: static`) holds public keys only.
-  The runtime refuses to start on a set that carries a private member (`d`, `p`, `q`, `dp`, `dq`,
-  `qi`, `oth` or `k`), a symmetric key, a repeated member name, or a key without a unique `kid`.
-  The startup error names the rule it broke, and the key's position for a rule about one key, never a key value.
-  Members it does not know, such as `x5c` or `ext`, are ignored.
-  In this release, the Document Store accepts access tokens signed by an issuer listed under
-  `authentication.oidc.issuers`, for clients and subjects at that issuer.
-  The Document Store does not yet support a person who signs in to an application through
-  another identity provider that the issuer brokers.
-  The [access token rules](../../operate/documents/#access-tokens) describe each issuer entry.
-- The Document Store counts every refused request by the check that refused it, in
-  `documents_request_refusals_total{check}` on the private metrics listener.
-  The `check` label is a closed set of 45 names such as `credential-missing`, `token-signature`,
-  `scope`, `actor-kind`, `access-profile`, `operation`, `ownership` and `visibility`, every one
-  published at zero, and no caller value becomes a label.
-  The counter covers a missing or refused credential, a token that resolves to no access profile, a
-  refused custody placement, a caller that sees a document but may not act on it, a document or
-  upload the caller may not see, and a verifier that cannot reach or use its key source
-  (`key-source-unavailable`). A key set the verifier cannot fetch, read or use and a key endpoint
-  the verifier refuses to contact both produce `503 service.unavailable` and are counted under
-  `key-source-unavailable`.
-  {/* Evidence: crates/registry-platform-oidc/src/diagnostics.rs, EndpointRefused,
-      InsecureHttpRequiresOptIn and KeySourceUnavailable;
-      crates/registry-documents/src/http.rs, config_refused_key_sources_answer_503_service_unavailable. */}
-  Each refusal also writes one `request refused` log line with `failed_check`, at most five lines per
-  check per minute, with `suppressed` counting what a window held back.
-  A scope refusal's line also carries `scope_claim`, `required_scope` and `access_profile`, the
-  values the deployment configured, never the token's own scope, and a fixed remedy that names
-  the issuer entry's `scopeClaim`.
-  Neither the counter nor the line holds a token, claim, client, subject, scope or identifier.
-  In production the caller receives the problem code and you can distinguish checks using private
-  metrics and logs. In development a JSON refusal body also carries `failedCheck`.
-  {/* Evidence: crates/registry-documents/src/http.rs, name_failed_check;
-      crates/registry-documents/tests/refusal_golden.rs, failedCheck. */}
-- The custodian alone removes a document and issues, lists and revokes its grants.
-  Under citizen delivery the citizen is the custodian and the reserving system keeps metadata and
-  status only.
-  Under institutional custody the institution stays custodian and a named person is only the
-  represented principal, with no standing until granted.
-- A grant holder: a grant names one exact version and one recipient by issuer, subject and actor
-  kind.
-  Release reads the stored grant row only.
-  A caller with no standing gets the same 404 as for an unknown identifier.
-- The content verifier: a version is released only after a verifier approved those exact bytes
-  under the binding currently recorded for it.
-  An unavailable verifier never releases.
-- The migration credential holder holds authority over the schema.
-  `documentsctl apply` is the only path that changes it or records an activation; the serving
-  process never does.
-  Package authority is checked against the activation ledger on every authenticated request.
-- The runtime credential holder serves requests and, through `documentsctl`, lists and replays
-  dead-lettered jobs.
-- An operator profile (`actsAs: operator`) reads the stuck work of the policies that list it in
-  `operatorProfiles`, and replays or discards it only where `recoveryProfiles` also lists it.
-  It never reads content and holds no custody, grant, or release authority.
-  [Operator routes](#operator-routes) states the threats and invariants.
-- The database superuser and object storage are trusted completely.
-  The storage binding is pinned at the first write; a start under another backend, bucket or scope
-  is refused.
-- Hook observers are untrusted.
-  They receive closed, content-free events for the policies a hook names, at destinations the
-  operator binds, and cannot change a document, version or grant.
-- Host users who can write audit files are trusted; the journal is only as strong as the storage it
-  is written to.
+- **Unauthenticated routes**: only `GET /health` and `GET /ready` (`200` or `503` without cause, details in logs).
+- **OIDC authentication**: every protected route verifies the bearer token against `authentication.oidc.issuers` and resolves one access profile before reading a body or the store (unreachable key source answers `503`, `act`/`may_act`/`cnf` answer `401`, wrong actor kind answers `403`, brokered external IdPs are not yet supported). Each issuer requires explicit `allowedClients` (or single-issuer `from-package`, refusing `unrestricted` and empty lists, `documents.runtime.profile-client-not-allowed` on uncovered profile clients). Static JWKS enforces public keys with unique `kid` only ([Public configuration files](../hardening-checklist/#public-configuration-files)). Refusals increment private `documents_request_refusals_total{check}` across 45 closed checks ([Refused requests](../#refused-requests)).
+- **Custody, grants, and verification**: only the custodian (`represented-principal` under citizen delivery, or `institution` under institutional custody where the named person has no standing without a grant) removes documents or manages grants. Grants bind one exact version to `(issuer, subject, actorKind)`. Callers without standing get concealed `404`. Versions release only after content verification approves the exact bytes under the current verifier binding (unavailable verifiers never release).
+- **Database, storage, hooks, and audit**: `documentsctl apply` (migration credential) is the sole schema/activation writer, and every protected request rechecks the activation ledger. Storage backend, bucket, and scope pin at first upload. Database superusers, object storage, and audit-file host writers are fully trusted. Hook observers are untrusted, receive closed content-free events, and cannot alter state.
+- **Posture and transport**: run one posture stack-wide (development marks `Registry-Posture: development` and allows `contentVerification.type: disabled` and private plaintext PostgreSQL, whereas production refuses both and rejects development-marked observer replies). Storage and verifier URLs require HTTPS or loopback HTTP in both postures. Private-network HTTP observer hooks require `transport: private-network-plaintext` with canonical `allowedPrivateCidrs` (use only on trusted private paths because HTTP exposes IDs/timing and accepts unsigned 2xx acknowledgements, after which final delivery can erase the payload).
 
-Production refuses a disabled verifier and private-network plaintext
-PostgreSQL before binding. Both postures refuse non-loopback HTTP storage and
-verifier URLs. Signed observer hooks require an explicit private transport and
-admitted ranges to use HTTP beyond loopback. Both postures refuse environment
-expressions in secret references and undeclared secret providers.
-Findings name the member and rule.
-
-{/* Evidence: products/documents/contracts/security-invariant-matrix.yaml DOCUMENTS-SEC-01,
-    DOCUMENTS-SEC-03, DOCUMENTS-SEC-04, DOCUMENTS-SEC-05, DOCUMENTS-SEC-06, DOCUMENTS-SEC-08,
-    DOCUMENTS-SEC-10, DOCUMENTS-SEC-11, DOCUMENTS-SEC-21, DOCUMENTS-SEC-24, DOCUMENTS-SEC-26,
-    DOCUMENTS-SEC-32, DOCUMENTS-SEC-34, DOCUMENTS-SEC-48, DOCUMENTS-SEC-56;
-    crates/registry-documents/src/http.rs ready, readiness_router, refusal_response;
-    crates/registry-documents/src/metrics.rs, Metrics, count_requests,
-    the_refusal_counter_lists_every_check_from_zero_and_counts_by_check;
-    crates/registry-documents/tests/refusal_golden.rs,
-    every_refusal_is_counted_and_logged_under_the_check_it_failed,
+{/* Evidence: products/documents/contracts/security-invariant-matrix.yaml DOCUMENTS-SEC-01, DOCUMENTS-SEC-03, DOCUMENTS-SEC-04,
+    DOCUMENTS-SEC-05, DOCUMENTS-SEC-06, DOCUMENTS-SEC-08, DOCUMENTS-SEC-10, DOCUMENTS-SEC-11, DOCUMENTS-SEC-21, DOCUMENTS-SEC-24,
+    DOCUMENTS-SEC-26, DOCUMENTS-SEC-32, DOCUMENTS-SEC-34, DOCUMENTS-SEC-48, DOCUMENTS-SEC-56;
+    crates/registry-documents/src/config.rs, IssuerConfig, resolve_clients, uncovered_package_clients,
+    every_conflict_of_a_package_client_beside_from_package_is_reported, a_profile_client_no_entry_admits_is_reported_at_the_entry_or_at_the_list,
+    check_secret_providers, unrestricted_clients_are_refused, runtime_refuses_the_retired_plaintext_key,
+    disabled_content_verification_requires_declared_development, a_non_loopback_plaintext_hook_destination_is_refused_in_both_postures,
+    explicit_private_signed_hook_loads_in_both_postures, production_requires_each_private_hook_destination_to_opt_in,
+    private_hook_settings_have_positioned_offline_diagnostics, signed_hook_configuration_refuses_bearer_and_custom_headers,
+    shared_runtime_loader_refuses_environment_expressions_in_secret_references, hook_destination_findings;
+    crates/registry-documents/src/http/token_characterisation.rs;
+    crates/registry-documents/src/auth.rs, a_delegated_or_sender_constrained_token_is_refused_as_a_credential;
+    crates/registry-documents/src/http.rs, ready, readiness_router, refusal_response, name_failed_check,
+    config_refused_key_sources_answer_503_service_unavailable;
+    crates/registry-documents/src/metrics.rs, Metrics, count_requests, the_refusal_counter_lists_every_check_from_zero_and_counts_by_check;
+    crates/registry-documents/tests/refusal_golden.rs, failedCheck, every_refusal_is_counted_and_logged_under_the_check_it_failed,
     every_refusal_answers_the_bytes_the_golden_file_holds;
+    crates/registry-platform-oidc/src/diagnostics.rs, EndpointRefused, InsecureHttpRequiresOptIn and KeySourceUnavailable;
     crates/registry-platform-oidc/src/static_jwks.rs, StaticJwksError;
-    crates/registry-documents/src/config.rs check_secret_providers, unrestricted_clients_are_refused,
-    runtime_refuses_the_retired_plaintext_key,
-    disabled_content_verification_requires_declared_development,
-    a_non_loopback_plaintext_hook_destination_is_refused_in_both_postures,
-    explicit_private_signed_hook_loads_in_both_postures,
-    production_requires_each_private_hook_destination_to_opt_in,
-    private_hook_settings_have_positioned_offline_diagnostics,
-    signed_hook_configuration_refuses_bearer_and_custom_headers,
-    shared_runtime_loader_refuses_environment_expressions_in_secret_references;
     crates/registry-documents/tests/postgres_documents.rs the_storage_binding_is_pinned_at_the_first_write,
     under_institutional_custody_the_named_person_has_no_standing_without_a_grant,
     grant_authority_and_unknown_ids_answer_without_disclosing_a_document;
-    crates/registry-documents/tests/postgres_startup.rs
-    a_prepared_runtime_serves_documents_only_to_a_verified_caller. */}
-
-Use one posture across a deployment. Development responses carry
-`Registry-Posture: development`, which the Document Store Rust client refuses. Development can
-approve finalized versions with `contentVerification: {type: disabled}`.
-Loopback HTTP storage, verifier and hook URLs are valid in either posture.
-For each signed observer destination that needs HTTP beyond loopback, set
-`transport: private-network-plaintext` and list the receiver's canonical RFC 1918, RFC 6598, or
-IPv6 unique local ranges in `allowedPrivateCidrs` under that destination's own
-`destinations.hooks` entry. The worker checks every resolved address against those ranges and
-pins the connection to a checked address.
-
-Custody identifiers and event times can identify or reveal activity about a person when linked
-with other records. Private HTTP provides neither confidentiality nor receiver authentication.
-Standard Webhooks authenticates the request to the receiver. An empty successful HTTP response
-counts as an unsigned acknowledgement. A successful delivery can erase the retained event
-payload once its sibling deliveries have drained.
-Production refuses development-marked observer responses before accepting an acknowledgement.
-Prefer verified HTTPS to the receiver or to a trusted TLS termination point with a protected
-downstream path. Use private HTTP only when you trust the receiver, intermediaries, and
-network path in both directions to keep the event confidential and the acknowledgement intact.
-Configure the receiver to acknowledge only
-after the acceptance you rely on, such as durably queuing the event.
-
-Signed hook deliveries use the same canonical envelope in both postures.
-The worker checks the stored envelope before signing or sending those same bytes.
-
-{/* Evidence: crates/registry-documents/tests/postgres_hooks.rs
-    both_postures_capture_the_original_envelope_bytes,
+    crates/registry-documents/tests/postgres_startup.rs a_prepared_runtime_serves_documents_only_to_a_verified_caller;
+    crates/registry-documents/tests/postgres_hooks.rs both_postures_capture_the_original_envelope_bytes,
     production_restart_delivers_a_development_capture_unchanged,
     a_verdict_captures_one_delivery_per_matching_observer_with_the_closed_projection,
     a_failing_destination_is_retried_then_dead_lettered_without_touching_the_transition;
-    crates/registry-platform-hooks/src/receiver.rs
-    verify_hook_delivery_refuses_a_signed_envelope_with_a_posture_member. */}
-
-{/* Evidence: crates/registry-documents/src/config.rs
-    disabled_content_verification_requires_declared_development, hook_destination_findings;
-    crates/registry-platform-hooks/src/delivery/destination.rs
-    url_address_accepts_https_and_loopback_http_only, url_address_selects_the_declared_transport_and_ranges;
+    crates/registry-platform-hooks/src/receiver.rs verify_hook_delivery_refuses_a_signed_envelope_with_a_posture_member;
+    crates/registry-platform-hooks/src/delivery/destination.rs url_address_accepts_https_and_loopback_http_only, url_address_selects_the_declared_transport_and_ranges;
     crates/registry-platform-hooks/src/delivery/service.rs accept_handler_answer;
-    crates/registry-platform-hooks/src/delivery/store.rs after_finished;
-    crates/registry-documents/tests/postgres_startup.rs
-    a_prepared_runtime_serves_documents_only_to_a_verified_caller. */}
+    crates/registry-platform-hooks/src/delivery/store.rs after_finished. */}
 
-## Operator routes
+### Operator routes (`/v1/operator`)
 
-The `/v1/operator` routes let an operator token list, read, replay, and discard dead-lettered
-verification jobs, erasure jobs, and hook deliveries.
-Rows `DOCUMENTS-SEC-57` to `DOCUMENTS-SEC-71` hold the enforcement points and tests.
+Covers `DOCUMENTS-SEC-57` to `DOCUMENTS-SEC-71` for dead-lettered verification jobs, erasure jobs, and hook deliveries:
 
-**Reads** (`GET` on the three lists and their one-item paths).
+- **Reads (`operatorProfiles`)**: scoped strictly to the profile's policies before pagination, returning identical `404 resource.not-found` for hidden, unknown, or malformed IDs. Views contain IDs, states, generations, attempt counts, failure classes, and timestamps only (never content, labels, custodians, recipients, digests, payloads, or URLs).
+- **Actions (`recoveryProfiles`, `/replay` and `/discard`)**: require matching generation (monotonically increasing across verifier bindings), caller/action/item-scoped `Idempotency-Key`, closed reason code, optional 1-to-64-byte token `operatorReference` (required on `incident`/`other`, recorded in clear, `DOCUMENTS-RES-23`), and durable pre-change audit (`503` if unwritable). Runs in a detached task so client disconnects do not drop post-commit audit/keys, recording commit uncertainty as `unfinished` rather than `refused` (with read-back verification for discard commit errors).
+- **Safety invariants**: discarded verification jobs never release their version (even under a new verifier binding), erasure discards are always refused, discarded hook deliveries never resend, and verification replays respect removal/erasure blocks.
 
-- Threat: an operator token, or a stolen one, maps who holds which documents.
-  It could list another policy's work or read content or personal data from a view.
-  It could also infer that an item exists from a page length or a status code.
-- Invariant: the caller's policies come from its access profile alone, never from the request.
-  Every query filters on them before the page is cut, so a page never carries, counts, or skips
-  another policy's item.
-  A hook delivery belongs to the policy of the document its event is about.
-- Invariant: a caller that operates no policy, an item under another policy, an unknown item, and
-  a malformed id all answer the same `404 resource.not-found`.
-- Invariant: a view holds identifiers, states, generations, attempt counts, failure classes, and
-  times.
-  It never holds content, a label, a custodian, a grant recipient, a digest, an event payload, or
-  a URL.
-  Reads change nothing and are not audited, like every other metadata read.
-
-**Actions** (`POST` to `/replay` or `/discard` on an item's path).
-
-- Threat: an operator acts on work it may only read, or an action leaves no journal entry.
-  A stale or racing command acts twice, or a retried command repeats its effect.
-- Invariant: only a profile the item's policy lists in `recoveryProfiles` acts.
-  An item the caller cannot read answers like a missing one.
-- Invariant: the request names the generation the operator read, and the change applies only at
-  that generation, so of two racing commands exactly one commits.
-- Invariant: the `Idempotency-Key` is scoped to the caller, the action, and the item.
-  A repeat with the same body changes nothing, and another body under the key is refused.
-- Invariant: the journal request entry is written before anything changes.
-  It names the operator's keyed reference, the action, the item, the expected generation, the
-  reason code, and the operator reference when one is given.
-  When it cannot be written, the action answers `503 service.unavailable` and changes nothing.
-- Invariant: the action has no free-text field.
-  The reason code comes from a closed list, and an operator reference is a bounded token of 1 to
-  64 ASCII letters, digits, and `.` `_` `:` `/` `#` `-`, with no whitespace.
-  That refuses a sentence written with spaces, but not words joined by separators or an
-  identifier, so a reference can still name a person
-  (DOCUMENTS-RES-23).
-  The codes `incident` and `other` require an operator reference.
-  The journal records both in clear, so an auditor reads why each action was taken.
-  A refused operator reference is never repeated in the answer or the journal.
-- Invariant: the response entry records what committed, not the answer.
-  A change that committed before its idempotency key, the job dispatcher's or hook delivery's own
-  audit response, or the read after it failed is journaled with its own outcome, its generation,
-  and the problem the caller was answered with, never as refused.
-  Its key is recorded unless recording it failed, so a repeat answers the item as it stands.
-  The action runs as its own task, so a caller that goes away does not stop it between a committed
-  change and its response entry and key.
-  A change whose commit the database did not confirm is journaled `unfinished`.
-  After a commit error on replay, only a rollback the database reported at error severity counts
-  as refused, and any other read is `unfinished`, because a commit whose session ended may become
-  visible after the read.
-  After a commit error on a verification-job discard, read-back checks first whether the job is
-  expired at the next generation and journals `discarded` when it is (including under a concurrent
-  authorized operator's discard), otherwise journaling `refused` on an error-severity rollback or
-  `unfinished`.
-  After a commit error on a hook-delivery discard, an error-severity rollback is journaled
-  `refused` without read-back, while any other commit error reads back and journals `discarded` if
-  the delivery is expired at the next generation (including under a concurrent authorized
-  operator's discard) or `unfinished` otherwise.
-  Erasure discards are always refused.
-- Invariant: a version's verification job generations only grow, including across verifier
-  bindings, so an action at a generation read under an earlier binding is refused against the job
-  that replaced it.
-- Threat: a discard is used to release an unverified version, abandon an owed erasure, or stop a
-  delivery that is then sent anyway.
-- Invariant: a discarded verification job never releases its version, including under a later
-  verifier binding.
-  An erasure discard is always refused.
-  A discarded hook delivery is never sent again and keeps its attempt count.
-  A verification replay keeps every refusal of the `documentsctl` replay, including removal
-  requested and erasure begun.
-
-{/* Evidence: products/documents/contracts/security-invariant-matrix.yaml DOCUMENTS-SEC-57,
-    DOCUMENTS-SEC-58, DOCUMENTS-SEC-59;
+{/* Evidence: products/documents/contracts/security-invariant-matrix.yaml DOCUMENTS-SEC-57, DOCUMENTS-SEC-58, DOCUMENTS-SEC-59;
     crates/registry-documents/src/service/operator.rs, OperatorScope;
     crates/registry-documents/src/service/recovery.rs, act and act_inner;
-    crates/registry-documents/tests/postgres_operator_reads.rs,
-    an_operator_of_one_policy_never_sees_another_policy_s_jobs_on_any_page;
+    crates/registry-documents/tests/postgres_operator_reads.rs, an_operator_of_one_policy_never_sees_another_policy_s_jobs_on_any_page;
     crates/registry-documents/tests/postgres_operator_actions.rs,
     an_action_whose_audit_request_cannot_be_written_is_refused_and_changes_nothing,
     a_discarded_verification_never_releases_its_version, an_owed_erasure_is_never_discarded,
@@ -289,55 +80,30 @@ Rows `DOCUMENTS-SEC-57` to `DOCUMENTS-SEC-71` hold the enforcement points and te
     a_discarded_verification_job_is_never_armed_again;
     crates/registry-documents-core/src/wire.rs, OperatorReasonCode;
     crates/registry-platform-audit/src/operator_reason.rs, OperatorReference and OperatorReason;
-    products/documents/contracts/recorded-decisions.yaml, DOCUMENTS-DEC-38, DOCUMENTS-DEC-40
-    to DOCUMENTS-DEC-44, and DOCUMENTS-DEC-46. */}
+    products/documents/contracts/recorded-decisions.yaml, DOCUMENTS-DEC-38, DOCUMENTS-DEC-40 to DOCUMENTS-DEC-44, and DOCUMENTS-DEC-46. */}
 
 ## Operator obligations
 
-The guarantees hold only when you meet these obligations.
+Secret files follow [Secret files](../hardening-checklist/#secret-files) (use `mountPolicy: compose-native` only in dedicated single-identity containers).
 
-1. Treat a database restore as a security event.
-   Restore the audit file written since the backup with the database, re-apply every revocation and
-   repeat every erasure request it records (DOCUMENTS-RES-01, DOCUMENTS-RES-02).
-   Follow the restore drill: serving stopped, `cleanup.erasure: paused`, compare restored state with
-   the audit file.
-2. Keep the migration credential off the serving host and use split roles in production.
-   With one role for both, the runtime keeps schema authority.
-3. Collect both journals.
-   `documentsctl` apply and replay write to a companion journal on the host where they run.
-   Ship it and the runtime journal to append-only storage.
-4. Finish a verifier change by restarting every instance (DOCUMENTS-RES-05).
-5. Drain before activating a changed package.
-   Apply waits at most five seconds for the activation lock; busy old workers may need draining.
-6. Replay dead letters deliberately.
-   A dead-lettered verification leaves the version pending and unservable; a dead-lettered erasure
-   leaves it pending; the sweep re-arms neither.
-   Use the operator routes or `documentsctl verification`, `erasure`, and `hook`, as
-   [Recover stuck work](../../operate/documents/#recover-stuck-work) describes.
-7. Alarm on `storage-integrity` audit entries (digest or length mismatch, 503, no byte sent).
-   Outages write `storage-unavailable` instead.
-8. Bind hook destinations only for observers entitled to the timing of document and grant events
-   (DOCUMENTS-RES-12).
-9. Provision memory for the transfer budget shared by uploads, downloads and verification;
-   [Deploy and operate the Document Store](../../operate/documents/) states the figure.
-10. Resume erasure after a pause.
-    `cleanup.erasure: paused` stops the erasure worker, arming and the orphan sweep; serving,
-    removal requests and upload expiry continue.
-11. Render labels as untrusted text (DOCUMENTS-RES-08).
-12. Do not reuse a subject for another person at the issuer (DOCUMENTS-RES-07).
-13. Use an HTTPS issuer and leave `allowInsecureHttp` unset.
-    Declare only issuer and JWKS addresses you intend the Store to reach (DOCUMENTS-RES-17).
-14. List in `recoveryProfiles` only the operators who must replay or discard.
-    A profile in `operatorProfiles` alone reads stuck work and cannot change it.
-15. Give each operator action the reason code that fits, and an operator reference from your own
-    tracker that names a ticket or a change, never a person. Keep any description in the tracker's
-    record, never in the reference: the journal records the code and the reference in clear
-    (DOCUMENTS-RES-23).
-16. Tell the owning system when you discard a verification job, so it can upload the document
-    again (DOCUMENTS-RES-22).
+1. **Treat database restores as security events**: stop serving, set `cleanup.erasure: paused`, restore post-backup audit, and re-apply recorded revocations and erasures (`DOCUMENTS-RES-01`, `DOCUMENTS-RES-02`).
+2. **Use split database roles** and keep the migration credential off serving hosts.
+3. **Ship both journals** (runtime and `documentsctl` companion) to append-only off-host storage.
+4. **Restart every instance after changing content verifiers** (`DOCUMENTS-RES-05`).
+5. **Drain busy workers before `documentsctl apply`** (activation lock waits at most 5 seconds).
+6. **Replay dead letters deliberately** via `/v1/operator` or `documentsctl` ([Recover stuck work](../../operate/documents/#recover-stuck-work)).
+7. **Alert on `storage-integrity` audit entries** (digest/length mismatch, 503, distinct from `storage-unavailable`).
+8. **Bind hooks only for observers entitled to document/grant timing** (`DOCUMENTS-RES-12`).
+9. **Size memory for the shared transfer budget** ([Deploy and operate](../../operate/documents/)).
+10. **Resume erasure after maintenance pauses** (`cleanup.erasure: paused` halts erasure and orphan sweeps).
+11. **Render document labels as untrusted text** (`DOCUMENTS-RES-08`).
+12. **Never reuse issuer subjects across people** (`DOCUMENTS-RES-07`).
+13. **Use HTTPS issuers without `allowInsecureHttp`** and declare only intended issuer/JWKS addresses (`DOCUMENTS-RES-17`).
+14. **Restrict `recoveryProfiles`** to operators who must replay or discard (`operatorProfiles` is read-only).
+15. **Pass only ticket/change IDs in `operatorReference`**, never personal data (`DOCUMENTS-RES-23`).
+16. **Notify owning systems out of band after discarding a verification job** (`DOCUMENTS-RES-22`).
 
-{/* Evidence: crates/registry-documents/tests/postgres_operator.rs
-    apply_requires_the_migration_credential,
+{/* Evidence: crates/registry-documents/tests/postgres_operator.rs apply_requires_the_migration_credential,
     replay_refuses_an_unknown_version_and_an_unactivated_database;
     crates/registry-documents/src/runtime.rs OPERATOR_PROCESS;
     crates/registry-documents/src/activation.rs lock_timeout;
@@ -345,345 +111,65 @@ The guarantees hold only when you meet these obligations.
     crates/registry-documents/src/service.rs storage-integrity, storage-unavailable;
     crates/registry-documents/tests/postgres_documents.rs a_paused_deployment_erases_nothing,
     an_exhausted_transfer_budget_refuses_uploads_and_downloads;
-    crates/registry-documents/src/config.rs allow_insecure_http. */}
-
-Secret files follow the [hardening checklist](../hardening-checklist/#secret-files). The
-explicit `secretProviders.file.mountPolicy: compose-native` setting lets every user in the
-container read root-owned `0444` secret mounts. Write it only for a container that runs this
-service alone under one runtime identity.
-
-{/* Evidence: crates/registry-platform-config/src/blocks.rs, COMPOSE_NATIVE_SECRET_MOUNT. */}
+    crates/registry-documents/src/config.rs allow_insecure_http;
+    crates/registry-platform-config/src/blocks.rs, COMPOSE_NATIVE_SECRET_MOUNT. */}
 
 ## Accepted residuals
 
-Related rows are the neighbouring enforced behaviour, not the residual itself.
+- **`DOCUMENTS-RES-01` (restore resurrects revoked grants)**: restoring older backups reactivates revoked grants until re-applied from post-backup audit (obligation 1). Related: `DOCUMENTS-SEC-24` to `26`.
+- **`DOCUMENTS-RES-02` (restore restores erased bytes)**: restoring older backups restores removed versions until re-erased from audit (obligation 1). Related: `DOCUMENTS-SEC-37` to `46`.
+- **`DOCUMENTS-RES-03` (bytes persist in pages, WAL, backups, S3 versions)**: erasure stops serving only. Align backup/WAL/bucket-version retention with erasure schedules and run `VACUUM FULL` when on-disk removal is required. Related: `DOCUMENTS-SEC-37` to `46`.
+- **`DOCUMENTS-RES-04` (in-flight download finishes after revocation/removal)**: admitted downloads finish within their transfer deadline (`transfers.minimumDeadlineSeconds` + `mebibyteAllowanceSeconds`). Related: `DOCUMENTS-SEC-28`, `37` to `46`.
+- **`DOCUMENTS-RES-05` (mixed verifier rollout)**: old instances can finalise and release versions until restarted (obligation 4). Related: `DOCUMENTS-SEC-14` to `20`.
+- **`DOCUMENTS-RES-06` (runtime credential replays dead letters)**: `documentsctl` under the runtime role can re-queue already-armed verification or erasure jobs (no content disclosure or new erasure targets). Protect the serving host. Related: `DOCUMENTS-SEC-34` to `36`, `58`.
+- **`DOCUMENTS-RES-07` (grants follow subject)**: reused issuer subjects receive prior grants (obligation 12). Related: `DOCUMENTS-SEC-24`, `54`.
+- **`DOCUMENTS-RES-08` (untrusted caller label)**: labels are returned verbatim (obligation 11). Related: `DOCUMENTS-SEC-21` to `33`.
+- **`DOCUMENTS-RES-09` (dropped policy locks documents)**: removing a policy with live documents hides them from custodians until restored. Related: `DOCUMENTS-SEC-21` to `33`.
+- **`DOCUMENTS-RES-10` (short list pages)**: standing filters can return fewer rows than `limit` while `nextCursor` remains (not applicable to received-grants list). Clients follow cursors until absent. Related: `DOCUMENTS-SEC-21` to `33`.
+- **`DOCUMENTS-RES-11` (grants after rejection)**: rejection blocks release without revoking grants until expiry, explicit revoke, or document removal. Related: `DOCUMENTS-SEC-37` to `46`.
+- **`DOCUMENTS-RES-12` (observers learn timing)**: content-free events still expose document/grant IDs and timing (obligation 8). Related: `DOCUMENTS-SEC-48` to `53`.
+- **`DOCUMENTS-RES-13` (grant expiry emits no event)**: observers must retain `expiresAt` from the `issued` event (release still enforces expiry). Related: `DOCUMENTS-SEC-49`.
+- **`DOCUMENTS-RES-14` (terminal hook metadata retention)**: delivery rows remain until `max(receiptRetentionDays, hookPayloadRetentionDays)`. Set both from your retention schedule. Related: `DOCUMENTS-SEC-48` to `53`.
+- **`DOCUMENTS-RES-15` (paused erasure accumulates bytes)**: due bytes and orphan S3 objects stay while `cleanup.erasure: paused` (obligation 10). Related: `DOCUMENTS-SEC-37` to `46`.
+- **`DOCUMENTS-RES-16` (`documentsctl init` empty-dir race)**: local dev race if another process creates an empty directory before atomic rename (loses no content).
+- **`DOCUMENTS-RES-17` (trusted declared OIDC)**: declared issuer/JWKS URIs are trusted, and development `allowInsecureHttp: true` enables key substitution (obligation 13, [Token issuer and key endpoints](../#token-issuer-and-key-endpoints)). Related: `DOCUMENTS-SEC-10`.
+- **`DOCUMENTS-RES-18` (read-only operator sees `403`)**: attempting replay/discard on a readable item outside `recoveryProfiles` returns `403 profile.not-authorized` (item already visible). Related: `DOCUMENTS-SEC-57`, `58`.
+- **`DOCUMENTS-RES-19` (replayed hook reflects capture time)**: receivers must deduplicate by event ID and fetch current API state. Related: `DOCUMENTS-SEC-48` to `53`, `58`.
+- **`DOCUMENTS-RES-20` (dead letter pins destination binding)**: startup refuses changed/removed destinations while dead-lettered payloads remain ([Move a hook](../../operate/documents/#move-a-hook)). Related: `DOCUMENTS-SEC-48` to `53`.
+- **`DOCUMENTS-RES-21` (unindexed operator list scans)**: cost grows with policy history. Use `state`/`limit` and watch queue gauges. Related: `DOCUMENTS-SEC-57`.
+- **`DOCUMENTS-RES-22` (discarded verification is silent)**: no event fires on discard. Notify owning systems out of band (obligation 16). Related: `DOCUMENTS-SEC-58`, `59`.
+- **`DOCUMENTS-RES-23` (cleartext `operatorReference`)**: grammar permits short personal IDs that enter immutable audit in clear (obligation 15). Related: `DOCUMENTS-SEC-58`.
 
-### DOCUMENTS-RES-01: restoring a backup resurrects revoked grants
-
-- Condition: a backup older than a grant revocation is restored.
-- Consequence: the revoked grant is active again unless the audit journal written since the backup
-  is restored and its revocations are re-applied.
-- Mitigation: obligation 1.
-- Related: DOCUMENTS-SEC-24 to DOCUMENTS-SEC-26.
-
-### DOCUMENTS-RES-02: restoring a backup loses newer erasures
-
-- Condition: a backup older than an erasure request or erasure is restored.
-- Consequence: the version is servable again and its bytes are back.
-- Mitigation: obligation 1; repeat the requests from the audit file.
-- Related: DOCUMENTS-SEC-37 to DOCUMENTS-SEC-46.
-
-### DOCUMENTS-RES-03: "erased" bytes persist in PostgreSQL pages, WAL and backups
-
-- Condition: erasure of content held in PostgreSQL or S3.
-- Consequence: "erased" means the Store can no longer serve the bytes.
-  Vacuum only marks space reusable, so bytes stay on their pages until overwritten or `VACUUM FULL`
-  rewrites the table.
-  Backups, WAL archives, replicas, and S3 versioning or replication outside the Store's key keep
-  them as long as those copies are retained.
-- Mitigation: match backup, WAL and bucket-version retention to the erasure promise made to
-  custodians; run `VACUUM FULL` where on-disk removal is required.
-- Related: DOCUMENTS-SEC-37 to DOCUMENTS-SEC-46.
-
-{/* Evidence: products/documents/contracts/security-invariant-matrix.yaml DOCUMENTS-SEC-24,
-    DOCUMENTS-SEC-26, DOCUMENTS-SEC-37, DOCUMENTS-SEC-46;
-    crates/registry-documents/tests/postgres_documents.rs
-    a_custodian_erasure_request_stops_release_and_the_sweep_erases_the_bytes. */}
-
-### DOCUMENTS-RES-04: an admitted transfer finishes after revocation or removal
-
-- Condition: a download is admitted, then its grant is revoked or removal is requested.
-- Consequence: the download is not interrupted; it finishes within its transfer deadline.
-  No release that starts after the commit serves the version.
-- Mitigation: size `transfers.minimumDeadlineSeconds` and `transfers.mebibyteAllowanceSeconds` to
-  bound the window.
-- Related: DOCUMENTS-SEC-28, DOCUMENTS-SEC-37 to DOCUMENTS-SEC-46.
-
-{/* Evidence: crates/registry-documents/src/config.rs minimum_deadline_seconds,
-    mebibyte_allowance_seconds;
-    crates/registry-documents/tests/postgres_operator.rs
-    successor_activation_fences_every_old_route_and_preserves_an_admitted_download;
-    products/documents/contracts/security-invariant-matrix.yaml DOCUMENTS-SEC-28. */}
-
-### DOCUMENTS-RES-05: a verifier rollout leaves an older instance releasing
-
-- Condition: instances run different verifier bindings during a rollout.
-- Consequence: an older instance can finalise a version after a newer one swept, and release it
-  under the older binding until the next restart sweeps it.
-  A worker under the newer binding only retries its job.
-- Mitigation: obligation 4.
-- Related: DOCUMENTS-SEC-14 to DOCUMENTS-SEC-20.
-
-{/* Evidence: crates/registry-documents/tests/postgres_documents.rs
-    a_verifier_binding_change_at_restart_suspends_and_verifies_again;
-    products/documents/contracts/security-invariant-matrix.yaml DOCUMENTS-SEC-14,
-    DOCUMENTS-SEC-20. */}
-
-### DOCUMENTS-RES-06: the runtime credential can replay dead-lettered jobs
-
-- Condition: a holder of the runtime credential runs `documentsctl`.
-- Consequence: a verification replay only re-queues verification and releases nothing (verifier
-  load, no disclosure).
-  An erasure replay re-queues an erasure already armed by a custodian or a rejection; it cannot
-  choose what is erased.
-  Over HTTP, the same replays need an operator token under a recovery profile.
-- Mitigation: keep the runtime credential on the serving host.
-- Related: DOCUMENTS-SEC-34 to DOCUMENTS-SEC-36, DOCUMENTS-SEC-58.
-
-{/* Evidence: crates/registry-documents/tests/postgres_operator.rs
-    replay_refuses_an_unknown_version_and_an_unactivated_database;
-    crates/registry-documentsctl/src/lib.rs VerificationCommand, ErasureCommand;
-    products/documents/contracts/security-invariant-matrix.yaml DOCUMENTS-SEC-34,
-    DOCUMENTS-SEC-36. */}
-
-### DOCUMENTS-RES-07: a grant follows the subject
-
-- Condition: the issuer reuses a subject for another person.
-- Consequence: the new holder receives what the grant releases.
-  A grant names its recipient only by issuer, subject and actor kind; the recipient resolver and
-  display names are out of scope.
-- Mitigation: obligation 12.
-- Related: DOCUMENTS-SEC-24, DOCUMENTS-SEC-54.
-
-{/* Evidence: crates/registry-documents/tests/postgres_documents.rs
-    a_grant_releases_one_exact_version_to_its_named_recipient_until_expiry_or_revocation;
-    crates/registry-documents-core/src/project.rs
-    profiles_of_one_actor_kind_reading_different_principal_claims_are_refused;
-    products/documents/contracts/security-invariant-matrix.yaml DOCUMENTS-SEC-24,
-    DOCUMENTS-SEC-54. */}
-
-### DOCUMENTS-RES-08: the label is caller text
-
-- Condition: a client renders the label as markup or trusts it to describe the bytes.
-- Consequence: the client can mislead its user.
-  The Store returns the label as written and makes no claim about it.
-- Mitigation: obligation 11.
-- Related: DOCUMENTS-SEC-21 to DOCUMENTS-SEC-33.
-
-{/* Evidence: crates/registry-documents/tests/postgres_documents.rs
-    a_label_is_bounded_and_returned_untouched;
-    products/documents/contracts/security-invariant-matrix.yaml DOCUMENTS-SEC-21,
-    DOCUMENTS-SEC-33. */}
-
-### DOCUMENTS-RES-09: a document whose policy is no longer declared is inaccessible
-
-- Condition: the deployed package no longer declares a document's policy.
-- Consequence: the document is shown to nobody, custodian included, each access logs a warning, and
-  the custodian cannot remove it.
-  It stays in custody until the policy is declared again.
-- Mitigation: do not drop policies that still have documents in custody.
-- Related: DOCUMENTS-SEC-21 to DOCUMENTS-SEC-33.
-
-{/* Evidence: crates/registry-documents/tests/postgres_documents.rs
-    a_document_under_an_undeclared_policy_cannot_be_removed. */}
-
-### DOCUMENTS-RES-10: lists can return short pages
-
-- Condition: a caller lists documents under standing rules.
-- Consequence: the list filters each fetched row, so a page can be shorter than its limit while a
-  next cursor remains.
-  The received-grants list selects only redeemable grants before its limit and is not affected.
-- Mitigation: clients follow the cursor until it is absent.
-- Related: DOCUMENTS-SEC-21 to DOCUMENTS-SEC-33.
-
-{/* Evidence: crates/registry-documents/src/service.rs next_cursor,
-    the_next_cursor_is_set_only_when_a_further_row_exists. */}
-
-### DOCUMENTS-RES-11: grants after rejection and removal
-
-- Condition: a version is rejected, or removal follows a rejection.
-- Consequence: a rejection alone revokes no grant; a grant on a rejected version releases nothing
-  and stays listed as active until it expires or is revoked.
-  A removal after a rejection is a first removal: it revokes every active grant on the document,
-  and the version keeps the rejection's due time.
-  Only a repeat of a recorded removal changes nothing.
-- Mitigation: none needed for release.
-- Related: DOCUMENTS-SEC-37 to DOCUMENTS-SEC-46.
-
-{/* Evidence: crates/registry-documents/tests/postgres_documents.rs
+{/* Evidence: crates/registry-documents/tests/postgres_documents.rs a_custodian_erasure_request_stops_release_and_the_sweep_erases_the_bytes,
+    a_verifier_binding_change_at_restart_suspends_and_verifies_again,
+    a_grant_releases_one_exact_version_to_its_named_recipient_until_expiry_or_revocation,
+    a_label_is_bounded_and_returned_untouched, a_document_under_an_undeclared_policy_cannot_be_removed,
     a_rejected_version_is_never_released, a_rejected_version_is_erased_after_its_grace;
-    crates/registry-documents-core/src/custody.rs
-    erasure_outranks_every_other_dimension_but_a_rejection. */}
-
-### DOCUMENTS-RES-12: observers learn timing
-
-- Condition: a hook destination is bound for a policy.
-- Consequence: the observer learns that a document exists, when it became ready or was rejected,
-  and when grants on it change, keyed by stable ids.
-  No event carries content, label, media type, name or subject.
-  Those identifiers and event times can still be linked to a person using other records.
-- Mitigation: obligation 8.
-- Related: DOCUMENTS-SEC-48 to DOCUMENTS-SEC-53.
-
-{/* Evidence: crates/registry-documents/src/hooks_tests.rs no_forbidden_field_can_be_projected;
-    crates/registry-documents/tests/postgres_hooks.rs
-    a_verdict_captures_one_delivery_per_matching_observer_with_the_closed_projection;
-    products/documents/contracts/security-invariant-matrix.yaml DOCUMENTS-SEC-48,
-    DOCUMENTS-SEC-53. */}
-
-### DOCUMENTS-RES-13: grant expiry emits no event
-
-- Condition: a grant reaches its expiry.
-- Consequence: expiry is not a recorded transition.
-  A receiver that forgets the `expiresAt` an `issued` event carried treats an expired grant as live
-  until it is revoked.
-  Release checks expiry and is unaffected.
-- Mitigation: receivers keep `expiresAt` from the `issued` event.
-- Related: DOCUMENTS-SEC-49.
-
-{/* Evidence: crates/registry-documents/src/hooks.rs expiresAt, Issued;
-    crates/registry-documents/tests/postgres_hooks.rs
-    grant_issue_and_revoke_each_capture_one_event_and_repeats_capture_none;
-    products/documents/contracts/security-invariant-matrix.yaml DOCUMENTS-SEC-49. */}
-
-### DOCUMENTS-RES-14: terminal delivery metadata is kept for a retention horizon
-
-- Condition: a hook delivery reaches a terminal state.
-- Consequence: a captured payload stops being sent after `retention.hookPayloadRetentionDays`.
-  A delivered payload is erased once no delivery of its event still needs it, and an expired or
-  dead-lettered payload when its retention ends. The delivery row stays in the database until the
-  cleanup pass prunes it, one metadata horizon after the delivery finished or was dead-lettered.
-  The horizon is the longer of `retention.receiptRetentionDays` and
-  `retention.hookPayloadRetentionDays`. Rows and payloads hold ids and timing, no content, and
-  pruning never removes audit journal entries.
-- Mitigation: set both retention values from your retention schedule, and include database backups
-  in it.
-- Related: DOCUMENTS-SEC-48 to DOCUMENTS-SEC-53.
-
-{/* Evidence: crates/registry-documents/src/config.rs hook_payload_retention_days;
-    crates/registry-documents/src/hooks.rs payload_expires_at;
+    crates/registry-documents/src/config.rs minimum_deadline_seconds, mebibyte_allowance_seconds, hook_payload_retention_days;
+    crates/registry-documents/tests/postgres_operator.rs successor_activation_fences_every_old_route_and_preserves_an_admitted_download;
+    crates/registry-documents-core/src/project.rs profiles_of_one_actor_kind_reading_different_principal_claims_are_refused;
+    crates/registry-documents/src/service.rs next_cursor, the_next_cursor_is_set_only_when_a_further_row_exists;
+    crates/registry-documents-core/src/custody.rs erasure_outranks_every_other_dimension_but_a_rejection;
+    crates/registry-documents/src/hooks_tests.rs no_forbidden_field_can_be_projected;
+    crates/registry-documents/src/hooks.rs expiresAt, Issued, payload_expires_at;
+    crates/registry-documents/tests/postgres_hooks.rs grant_issue_and_revoke_each_capture_one_event_and_repeats_capture_none,
+    the_cleanup_pass_prunes_terminal_hook_metadata_only_past_the_retention_horizon,
+    a_destination_changed_under_a_pending_delivery_refuses_startup_until_it_drains;
     crates/registry-documents/src/erasure.rs prune_hook_deliveries;
-    crates/registry-documents/tests/postgres_hooks.rs,
-    the_cleanup_pass_prunes_terminal_hook_metadata_only_past_the_retention_horizon;
-    products/documents/contracts/security-invariant-matrix.yaml DOCUMENTS-SEC-48,
-    DOCUMENTS-SEC-53. */}
-
-### DOCUMENTS-RES-15: a paused deployment keeps due bytes
-
-- Condition: `cleanup.erasure: paused`.
-- Consequence: due bytes remain while paused, and orphan S3 objects accumulate.
-- Mitigation: obligation 10.
-- Related: DOCUMENTS-SEC-37 to DOCUMENTS-SEC-46.
-
-{/* Evidence: crates/registry-documents/tests/postgres_documents.rs a_paused_deployment_erases_nothing;
-    crates/registry-documents/tests/postgres_s3.rs
-    the_orphan_sweep_erases_only_old_uncommitted_objects. */}
-
-### DOCUMENTS-RES-16: an empty directory created during `documentsctl init` is replaced
-
-This residual concerns development tooling.
-`documentsctl init` refuses an existing path, stages the starter and publishes it with one rename.
-An empty directory another local process creates at that path before the rename is replaced by the
-starter.
-The window needs write access to the parent directory and loses no content.
-
-{/* Evidence: crates/registry-documentsctl/src/lib.rs
-    init_reports_the_files_it_wrote_and_refuses_an_existing_directory. */}
-
-### DOCUMENTS-RES-17: declared issuer and key endpoints are trusted
-
-- Condition: the runtime file names an issuer or JWKS URI, or an issuer entry sets
-  `allowInsecureHttp: true`.
-- Consequence: The Store trusts a declared issuer or JWKS URI on the operator's word.
-  Under `allowInsecureHttp: true`, an attacker on the network path to the issuer can substitute
-  keys and mint tokens the Store accepts.
-  Startup logs a fixed warning when the setting is on.
-  The residual is shared across products and set out in [Token issuer and key endpoints](../#token-issuer-and-key-endpoints).
-- Mitigation: obligation 13; or pin keys with a static `jwksSource`.
-- Related: DOCUMENTS-SEC-10.
-
-{/* Evidence: crates/registry-documents/src/config.rs allow_insecure_http;
-    crates/registry-platform-oidc/src/lib.rs
-    a_cross_origin_jwks_must_use_https_even_under_the_http_opt_in,
+    crates/registry-documents/tests/postgres_s3.rs the_orphan_sweep_erases_only_old_uncommitted_objects;
+    crates/registry-documentsctl/src/lib.rs init_reports_the_files_it_wrote_and_refuses_an_existing_directory;
+    crates/registry-platform-oidc/src/lib.rs a_cross_origin_jwks_must_use_https_even_under_the_http_opt_in,
     cloud_metadata_is_refused_for_declared_and_discovered_key_endpoints;
-    products/documents/contracts/security-invariant-matrix.yaml DOCUMENTS-SEC-10. */}
-
-### DOCUMENTS-RES-18: an operator learns that it may not act
-
-- Condition: an operator profile that reads an item, but is not in its policy's
-  `recoveryProfiles`, replays or discards it.
-- Consequence: the action answers `403 profile.not-authorized`, not `404`.
-  The operator already reads the item, so the answer discloses nothing it could not list.
-- Mitigation: none needed.
-- Related: DOCUMENTS-SEC-57, DOCUMENTS-SEC-58.
-
-{/* Evidence: crates/registry-documents/src/service/recovery.rs, act_inner (recovery_profiles);
-    products/documents/contracts/security-invariant-matrix.yaml DOCUMENTS-SEC-58. */}
-
-### DOCUMENTS-RES-19: a replayed event reports the state at capture
-
-- Condition: an operator replays a dead-lettered hook delivery.
-- Consequence: the receiver gets the event exactly as it was captured, with the same id.
-  The document or grant may have changed since.
-- Mitigation: receivers deduplicate by event id and read current state through the API on every
-  event.
-- Related: DOCUMENTS-SEC-48 to DOCUMENTS-SEC-53, DOCUMENTS-SEC-58.
-
-{/* Evidence: crates/registry-documents/src/service/recovery.rs, act_inner (hook replay);
-    crates/registry-documents/tests/postgres_operator_actions.rs,
-    a_replay_returns_each_family_to_pending_under_the_next_generation_and_it_completes. */}
-
-### DOCUMENTS-RES-20: a dead letter pins its destination binding
-
-- Condition: a hook delivery is dead-lettered while its payload is retained, and its destination
-  entry is then removed or changed.
-- Consequence: the runtime refuses to start until the delivery is replayed, discarded, or its
-  payload retention ends, because an operator may still replay it.
-- Mitigation: move a destination as
-  [Move a hook](../../operate/documents/#move-a-hook) describes.
-- Related: DOCUMENTS-SEC-48 to DOCUMENTS-SEC-53.
-
-{/* Evidence: products/documents/contracts/recorded-decisions.yaml, DOCUMENTS-DEC-42;
-    crates/registry-platform-hooks/src/delivery/service.rs, verify_retained_bindings;
-    crates/registry-documents/tests/postgres_hooks.rs,
-    a_destination_changed_under_a_pending_delivery_refuses_startup_until_it_drains. */}
-
-### DOCUMENTS-RES-21: operator lists scan a policy's history
-
-- Condition: an operator lists stuck work on a deployment that holds many documents.
-- Consequence: the list queries filter on the operator's policies without a dedicated index.
-  Their cost grows with the documents and deliveries those policies hold.
-- Mitigation: use `state` and `limit`, and watch the queue gauges rather than polling the lists.
-- Related: DOCUMENTS-SEC-57.
-
-{/* Evidence: crates/registry-documents/src/service/operator.rs, verification_jobs and
-    hook_deliveries; crates/registry-documents/migrations/0100_documents.sql. */}
-
-### DOCUMENTS-RES-22: a discarded verification is silent to the owning system
-
-- Condition: an operator discards a dead-lettered verification job.
-- Consequence: the version is never released, but no event fires and the document view does not
-  change. The owning system cannot tell a version whose verification an operator ended from one
-  still being verified.
-- Mitigation: the operator tells the owning system out of band, so it can upload the document
-  again, as [Replay or discard an item](../../operate/documents/#replay-or-discard-an-item)
-  describes.
-- Related: DOCUMENTS-SEC-58, DOCUMENTS-SEC-59.
-
-{/* Evidence: crates/registry-documents/src/verification.rs, discard;
-    crates/registry-documents/tests/postgres_operator_actions.rs,
-    a_discarded_verification_never_releases_its_version. */}
-
-### DOCUMENTS-RES-23: an operator reference can hold a person's identifier
-
-- Condition: an operator gives an identifier of a person, such as a national number, a phone
-  number, or a name joined with `.` or `_`, as the operator reference of an action.
-- Consequence: the grammar admits it, because it refuses only whitespace, other punctuation, and
-  more than 64 characters.
-  The journal records it in clear in the action's request and response entries and in the job
-  dispatcher's replay entries, and the journal has no erasure path.
-- Mitigation: the operator reference names a ticket or a change in the operator's own tracker,
-  never a person (operator obligation 15). Review the references the journal records.
-- Related: DOCUMENTS-SEC-58.
-
-{/* Evidence: crates/registry-platform-audit/src/operator_reason.rs, OperatorReference and
-    OPERATOR_REFERENCE_PATTERN; products/documents/contracts/recorded-decisions.yaml,
-    DOCUMENTS-DEC-46. */}
+    crates/registry-documents/tests/postgres_operator_actions.rs a_replay_returns_each_family_to_pending_under_the_next_generation_and_it_completes;
+    crates/registry-platform-hooks/src/delivery/service.rs verify_retained_bindings;
+    crates/registry-documents/src/service/operator.rs verification_jobs and hook_deliveries;
+    crates/registry-documents/migrations/0100_documents.sql;
+    crates/registry-documents/src/verification.rs discard;
+    crates/registry-platform-audit/src/operator_reason.rs OPERATOR_REFERENCE_PATTERN. */}
 
 ## Report a vulnerability
 
-Report a suspected vulnerability through the process in
-[Report a vulnerability](../report-a-vulnerability/).
+Report suspected vulnerabilities through [Report a vulnerability](../report-a-vulnerability/).
 
 ## Next
 
@@ -691,4 +177,3 @@ Report a suspected vulnerability through the process in
 - [Deploy and operate the Document Store](../../operate/documents/)
 - [Document Store configuration reference](../../reference/documents-configuration/)
 - [Registry Document Store overview](../../start/documents/)
-- [Report a vulnerability](../report-a-vulnerability/)

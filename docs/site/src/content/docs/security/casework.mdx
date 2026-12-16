@@ -11,613 +11,145 @@ locale: en
 standards_referenced: []
 ---
 
-This page states what Registry Casework's security boundaries hold, what they do not, and what
-you must do as the operator.
-The operator obligations are numbered 1 to 10, and each accepted residual risk carries a stable
-identifier from `CASEWORK-RES-01` to `CASEWORK-RES-10`.
-The row-per-invariant contract is the machine-checked Casework security invariant matrix in the
-registry-stack repository, and each row names its executable negative test.
-This page names those rows by identifier (`CASEWORK-SEC-NN`).
-Deployment is in [Deploy Registry Casework](../../operate/casework/), with settings in the
-[Registry Casework runtime configuration reference](../../reference/casework-configuration/) and
-grants in [Registry Casework task grants](../../reference/casework-task-grants/).
+This page states Registry Casework's trust boundaries, operator obligations (1 to 11), and accepted residuals (`CASEWORK-RES-01` to `CASEWORK-RES-10`). Machine-checked invariant rows (`CASEWORK-SEC-NN`) live in `products/casework/contracts/security-invariant-matrix.yaml`. See [Deploy Registry Casework](../../operate/casework/), [configuration reference](../../reference/casework-configuration/), and [task grants](../../reference/casework-task-grants/).
 
 {/* Evidence: products/casework/contracts/security-invariant-matrix.yaml, invariants. */}
 
 ## Scope and trust boundaries
 
-- Token verification and the issuer: every authenticated request carries a bearer access token
-  verified against the matching entry in `authentication.oidc.issuers.<id>`. That entry supplies
-  the issuer, audience, token type, allowed clients and signing-key source.
-  List the admitted clients in production. Use `actorKind` or `clientActorKinds` to declare
-  the caller kind when the entry needs it. Staff routes that require a person refuse a service
-  caller with 403. See [Diagnose a refused call](../../operate/advanced/connect-an-oidc-issuer/#diagnose-a-refused-call).
-  Casework declares delegation only for a delegated staff reader: on that read, a token's `act`
-  must name the actor the reader policy binds to the token's client. Every other route, and any
-  other actor, a nested `act` or any `may_act`, is refused with 401. A token that carries `cnf` is
-  refused with 401 on every route, because Casework checks no proof of possession.
-  {/* Evidence: crates/registry-casework/src/config/issuers.rs;
-      crates/registry-casework/src/http/token_characterisation.rs;
-      crates/registry-casework/tests/access_profile_selection.rs;
-      crates/registry-casework/src/auth/delegated.rs, matches_bound_actor;
-      crates/registry-casework/src/auth.rs,
-      delegated_reader_admits_only_the_bound_actor;
-      crates/registry-casework/tests/human_identity_auth.rs,
-      delegated_tokens_are_refused_on_ordinary_profiles_and_grants_on_officer_profiles. */}
-  Declared issuer and key addresses are trusted on the operator's word (`CASEWORK-RES-08`).
-  A key listed in `revokedKeyIds` is refused locally and revoked nowhere else (`CASEWORK-RES-09`).
-  {/* Evidence: crates/registry-casework/src/config.rs, allow_insecure_http, revoked_key_ids,
-      a_token_signed_by_a_revoked_key_id_is_refused_like_any_other_verification_failure. */}
-- Producer versus reviewer: a producer submits review requests and reads results; it cannot record
-  human decisions.
-  A reviewer decides under a human assertion and a single selected profile; profile scopes are
-  never unioned (`CASEWORK-SEC-01`, `CASEWORK-SEC-02`).
-  {/* Evidence: crates/registry-casework/tests/human_identity_auth.rs,
-      same_role_profiles_on_one_principal_claim_are_selected_by_their_own_scope and
-      same_role_profiles_require_distinct_scopes;
-      crates/registry-casework/tests/review_acceptance_postgres.rs,
-      exact_policy_admission_and_independent_producer_authority. */}
-- Applicant progress projection: the ordinary producer request read omits progress.
-  An explicit `include=progress` read may return only the current stage's optional
-  `publicProgressCode` from the accepted, digest-pinned policy closure, and only while the request
-  is reviewing.
-  It never returns a raw stage, queue, task, reviewer or decision detail as the applicant progress
-  code.
-  The client accepts the code only when the complete accepted request, subject, policy and
-  submission digest still match (`CASEWORK-SEC-35`).
-  {/* Evidence: crates/registry-review-client/tests/http_boundary.rs,
-      request_progress_rejects_each_substituted_binding_member;
-      crates/registry-casework/tests/review_http.rs, producer_progress_omits_an_unmapped_active_stage. */}
-- Applicant answer disclosure: displayed task context reads validated source answers live and joins them only to known ask IDs.
-  Claim, ask and decide preflight, and inbox hydration, request no answers.
-  The Base Registry Engine (BReg) provider adds `include=answers` only for displayed context, under the reviewer's verified source bearer.
-  Delegated institutional reads receive neither asks nor answers nor task markers.
-  Casework stores no source answer text or file descriptors (`CASEWORK-SEC-46`, `CASEWORK-SEC-48`).
-  {/* Evidence: crates/registry-casework/tests/support/source_ask_answers.rs,
-      source_answers_join_known_asks_live_without_entering_the_display_schema_or_store;
-      crates/registry-casework/tests/review_http.rs,
-      delegated_institutional_reads_carry_neither_asks_nor_markers;
-      crates/registry-casework-breg/tests/context_provider.rs,
-      preflight_omits_answers_and_only_display_opts_in_under_the_same_human_bearer. */}
-- A stage with `asks.requireAnswerBeforeApproval` refuses approval on a task while its latest ask is waiting or expired.
-  Casework checks the frozen policy and the task marker inside the decision transaction, after checking the caller holds the task.
-  The refusal writes no decision. The holder can still reject the request or return it for changes (`CASEWORK-SEC-49`).
-  {/* Evidence: crates/registry-casework/tests/review_postgres.rs,
-      an_answer_required_stage_refuses_approval_until_the_ask_is_answered;
-      crates/registry-casework/tests/review_http.rs, an_unanswered_required_ask_refuses_approval_over_http. */}
-- Form asks: Casework confirms the form ID through the reviewer's current
-  source authorization before it stores an ask. It stores the form name
-  in the want. The reviewer's task context reads cited form values live.
-  {/* Evidence: crates/registry-casework/src/review/asks.rs, ask_applicant;
-      crates/registry-casework/tests/support/ask_form_http.rs,
-      an_unknown_source_form_is_refused_without_recording_an_ask. */}
-- Proposal messages: the BReg provider requests the live thread for the
-  reviewer's task display. Claim, ask and decision preflight omit the
-  thread. Casework stores no message text.
-  The inbox's `unreadMessages` count shows only what the reviewer's own BReg
-  review-context read already returns for that list, computed live and never
-  stored. It is not a new disclosure. Delegated institutional reads carry no
-  thread and no count.
-  {/* Evidence: crates/registry-casework-breg/tests/context_provider.rs;
-      crates/registry-casework/src/review.rs;
-      crates/registry-casework/src/review/inbox.rs, unread_messages;
-      crates/registry-casework/tests/review_http.rs,
-      the_inbox_marks_a_task_whose_source_thread_has_unread_party_messages,
-      delegated_institutional_reads_carry_neither_asks_nor_markers. */}
-- Private reason versus public reason: every decision names an outcome declared by the pinned
-  policy and offered at the current stage.
-  The reviewer's private reason stays in the accountability record.
-  Only the outcome and an optional `publicReason` (at most 2000 UTF-8 bytes) reach the producer
-  result, and the audit journal records only that a public reason was given (`CASEWORK-SEC-31`).
-  {/* Evidence: crates/registry-casework/tests/review_postgres.rs,
-      advisory_rejection_advances_to_final_approval_without_releasing_its_reason;
-      crates/registry-review-protocol/src/lib.rs, MAXIMUM_PUBLIC_REASON_BYTES. */}
-- Source concealment: lists, counts, ordering and exact request selection evaluate the caller's
-  live source visibility before releasing anything.
-  An unknown, out-of-team, concealed or expired request returns the neutral empty result.
-  Retained decision receipts go only to their recorded author (`CASEWORK-SEC-03`, `CASEWORK-SEC-12`,
-  `CASEWORK-SEC-32`).
-  {/* Evidence: crates/registry-casework/tests/review_acceptance_postgres.rs,
-      reference_selection_conceals_before_sort_and_rejects_stale_continuation;
-      crates/registry-casework/tests/review_http.rs,
-      decision_receipts_disclose_only_the_callers_retained_pinned_outcome_over_http;
-      crates/registry-casework/tests/review_postgres.rs,
-      decided_current_source_context_is_retained_only_for_its_author. */}
-- Task titles and holder equality: configure the BReg Action label as static text suitable for
-  every eligible reviewer. BReg submits the Proposal's stored label as its optional title.
-  Casework validates the title, binds it to the submission digest and erases it with the retained
-  result. Eligible task and own-decision answers read the title from Casework storage and follow
-  the existing source disclosure rules. A task's `heldByCaller` compares the stored holder's
-  issuer and subject with the authenticated human. For a delegated read, Casework uses the
-  represented human's identity. Holder visibility remains subject to each route's authorization.
-  {/* Evidence: crates/registry-casework/tests/breg_review_journey.rs,
-      native_proposal_requires_pinned_casework_approval_before_breg_apply;
-      crates/registry-casework/tests/review_http.rs,
-      delegated_cursor_is_partitioned_by_reader_policy_during_client_rotation. */}
-- Supervisory reads: supervisory discovery omits holder identities and due dates and grants no
-  reviewer content access.
-  The audited accountability read is released only after its audit entry is accepted
-  (`CASEWORK-SEC-21`).
-  {/* Evidence: crates/registry-casework/tests/review_http.rs,
-      supervisors_discover_operational_reviews_without_decision_eligibility_over_http;
-      crates/registry-casework/tests/review_postgres.rs,
-      accountability_read_requires_live_retention_and_a_committed_audit. */}
-- Policy inspection: any caller allowed to read a review policy, including the trusted producers
-  that submit to it, receives its full closure from `GET /v1/review-policies`: every access
-  profile in the project (id, label, description, principal claim name, required scopes and role),
-  the queues, teams and inbox, and the policy's clocks, calendars, context provider, task templates
-  (each with its client, scopes, resource and agent identity) and trusted producers (each with its
-  issuer, subject and profile).
-  The policy digest a producer pins covers the behavioural part of that closure; labels,
-  descriptions and `because` texts are served but not hashed.
-  The closure holds no secrets or credentials.
-  It does name service identities and the scopes their profiles and templates require, and it
-  carries token issuer URLs and the resource and audience identifiers that templates declare,
-  which are free text.
-  Keep anything confidential out of labels, descriptions and those identifiers.
-  {/* Evidence: crates/registry-casework/src/http.rs, review_policy_descriptions. */}
-- Task grants: a grant is bounded: 900 seconds for an immediate grant, at most 604800 seconds
-  (seven days) for a `deferred` one.
-  Responsibility changes, release, a decision on the review task, a changed subject, template
-  deactivation and revocation end a grant, and it cannot be revived by reassigning back.
-  Deferred grants cannot carry Evidence bounds (`CASEWORK-SEC-18`, `CASEWORK-SEC-27`).
-  {/* Evidence: crates/registry-casework/src/task_grants/http_tests.rs,
-      deferred_review_grants_ignore_drafts_but_never_revive_after_responsibility_changes;
-      crates/registry-casework/src/task_grants.rs, task_assertion_refuses_a_deferred_evidence_grant. */}
-- Completion signals: the completion wake-up carries no result and no destination authority.
-  The authenticated result fetch and result feed are the source of truth (`CASEWORK-SEC-08`).
-  {/* Evidence: crates/registry-review-protocol/src/lib.rs,
-      completion_envelope_contains_no_result_or_destination. */}
-- Activation: all database writes of a package activation run in `caseworkctl apply` and are
-  recorded in an activation ledger.
-  The runtime refuses to start on a weakened role boundary until apply records it
-  (`CASEWORK-SEC-23`, `CASEWORK-SEC-24`, `CASEWORK-SEC-25`).
-  {/* Evidence: crates/registry-casework/tests/review_migration_postgres.rs,
-      a_runtime_role_that_gained_ledger_authority_is_refused_at_startup_until_apply_records_it,
-      a_refused_audit_request_leaves_the_database_untouched,
-      retired_schema_refusal_preserves_data_before_any_ledger_write. */}
-- Local tooling: `caseworkctl api PATH --url URL --header @FILE` sends the bearer and profile
-  headers that `rstack dev token RUN --as PERSON` wrote to the header file and adds no authority;
-  Casework still authenticates and authorises every route.
-  Remote connections follow the same boundary: selecting a connection creates no product
-  authority, and the receiving product still authenticates and authorises every protected request
-  ([Call an API with rstack](../../configure/api-connections/)).
-  `rstack dev` uses a loopback listener and a private static key pin for each development run.
-  The shared issuer gives a named synthetic person one single-audience token per granted product,
-  with only the scopes and additional claims declared in that grant.
-  When a reviewer reads a current source through Casework, `rstack dev` sends the BReg-audience
-  token in `Registry-Source-Authorization` and writes a `casework-source` companion header file
-  alongside the `casework` header file.
-  Casework applies its usual client, profile, and human-identity checks
-  ([run isolation](../../configure/run-a-project-with-rstack-dev/#run-isolation)).
-  A development binding may rewrite one named trusted producer's issuer to the run issuer, in a
-  private copy of the project and only when its pinned issuer, profile and subject match exact
-  guards. The source project and production Casework are unchanged.
-  {/* Evidence: crates/registry-cli-api/README.md, Security boundary. */}
-- **Session source reads.** When you select session mode for a provider, Casework
-  verifies the person's Casework token and sends it to the configured gateway read URL.
-  The gateway accepts the three reviewer reads and swaps the token for the live session's BReg token.
-  The session binds the BReg access profile to the person's sign-in kind.
-  BReg applies its own rules before disclosing any context.
-  Casework refuses a separate source bearer on a session-mode review route.
-  Casework uses the provider's configured read profile.
-  Restrict access to the relay because Casework sends the person's token to it.
-  Casework confines every new connection to the configured Unix socket or a loopback or private address.
-  Use a gateway that strips its answer marker from every BReg reply.
-  Casework uses the direct BReg URL and its own service credential for service reads.
-  A marked expiry from the gateway tells the caller to sign in again.
-  See [session source reads](../../reference/casework-configuration/#session-source-reads).
-  {/* Evidence: crates/registry-casework/tests/review_http.rs,
-      session_source_routes_use_one_casework_bearer_and_refuse_the_pair;
-      crates/registry-platform-httputil/src/client/private_relay.rs,
-      a_public_dns_answer_at_connect_refuses_before_sending_to_any_address;
-      crates/registry-casework-breg/src/lib.rs,
-      session_display_uses_only_the_allowed_reads_and_maps_marked_answers. */}
-- Separate credentials for the same human: every pair-mode provider binding requires
-  `humanSourceAuthentication.audience`, distinct from every Casework issuer entry's audience, and
-  every human read in pair mode requires `Registry-Source-Authorization` alongside
-  `Registry-Source-Profile` in both development and production postures.
-  A human request to a current-source target without `Registry-Source-Authorization` is refused
-  before source I/O with 401 `source-authorization.required` on the `credential-missing` check,
-  while preserving 404 concealment for unknown or invisible single targets.
-  A `HEAD` on one of those routes gets the same refusal, because it runs the `GET` handler.
-  A source credential is admitted on the `GET` alone.
-  Casework-retained reads that make no source call (a decided task on `GET /v1/review-tasks/{taskId}`
-  and terminal history on `GET /v1/review-requests/{requestId}/history`) do not require
-  `Registry-Source-Authorization`, though a supplied source header is still validated.
-  Collection authentication resolves one immutable provider before filtering or output, including
-  empty pages; missing or ambiguous providers and invalid pairs fail the invocation.
-  A single submitted-context task or request reads no source, so Casework ignores a well-formed
-  pair from a staff caller there: it neither verifies nor forwards the source bearer, and the call
-  is decided as without the pair, by the primary bearer, profile and ordinary authorisation.
-  Before looking up the target's policy, Casework refuses malformed source bearers and repeated
-  authorisation or source profile headers. It also refuses a source bearer without a valid
-  `Registry-Source-Profile` and requests from a requester.
-  Casework refuses the retired `Registry-Casework-Profile` and `Registry-Review-Profile` headers,
-  even if one appears only once.
-  A repeated `accessProfile` query parameter or an invalid selector value is a separate refusal.
-  Both selector checks return `400` `request.invalid`.
-  Source-free routes still reject the source header.
-  Source authentication refusal on a single current-source task or request, and an unknown task or
-  request id, use the same not-found response body as an absent or concealed row; normal header and
-  primary admission and collection-wide failures retain their own classes.
-  Response timing is not equalised, and an authenticated caller who knows a task or request id can
-  still tell an existing target from a missing one through refusals that run before row access,
-  such as request-shape checks on a target that admission let through.
-  For a submitted-context target this needs no valid source credential: a staff caller who sends a
-  well-formed but worthless source token can tell an existing submitted-context target (the
-  handler's own answer) from a missing or current-source one (not found), so the target's context
-  mode is observable to an authenticated staff caller.
-  This is accepted: the caller is authenticated staff, ids are random UUIDs, and the response
-  reveals the context mode only.
-  Casework sends the verified source bearer to BReg for each pair-mode human read.
-  Credentials are redacted, zeroised and dropped with the request, with no cross-call cache or
-  durable recovery capture.
-  This is two independently authorised credentials for one existing human, not delegation,
-  authority transfer or a grant union
-  ([separate source credential](../../reference/casework-configuration/#separate-source-credential)).
-  {/* Evidence: crates/registry-casework/tests/review_http.rs,
-      separate_human_source_credentials_bind_before_empty_inbox_and_guard_mutations,
-      current_source_targets_without_source_token_refuse_before_io_in_both_postures,
-      source_pair_refusals_before_policy_lookup_apply_to_submitted_context_targets,
-      missing_source_token_conceals_unknown_and_invisible_targets_byte_identically_in_development;
-      crates/registry-casework/src/http/source_credentials.rs, admit, guarded_target,
-      a_head_is_held_to_source_authorization_as_its_get_is,
-      verified_provider_handles_do_not_forward_casework_or_mix_invocations;
-      crates/registry-casework/src/http.rs, reject_retired_profile_headers, split_access_profile_query,
-      crates/registry-casework/tests/access_profile_selection.rs,
-      a_retired_profile_header_answers_400_request_invalid. */}
-- Casework checks required fields against the selected BReg profile metadata only when it has a
-  candidate task to read.
-  This check applies to pair-mode, session-mode, and delegated display reads.
-  If the metadata shows a mismatch, Casework logs one warning per policy/profile pair during
-  the process lifetime. The warning names the review policy, BReg access profile, Action, and
-  missing required fields. It includes no field values, task IDs, or record IDs.
-  This profile-level warning is a live backstop.
-  Use the offline provider check as the guarantee when its inputs identify one reviewer profile.
-  {/* Evidence: crates/registry-casework/src/review/inbox.rs,
-      crates/registry-casework/src/runtime.rs, build_context_providers,
-      crates/registry-casework-breg/src/lib.rs, read_binding, warn_on_source_projection_mismatch,
-      human_display_batch, delegated_display_batch,
-      crates/registry-casework-breg/tests/context_provider.rs,
-      display_projection_mismatch_warns_once_without_changing_reads_or_disclosure,
-      crates/registry-casework/tests/review_http.rs,
-      source_projection_warning_changes_no_inbox_response_or_source_read_count. */}
-- Casework counts every refused request by the check that refused it, in
-  `casework_request_refusals_total{check}` on the private metrics listener
-  ([metrics](../../operate/casework/#scrape-metrics-and-the-running-version)).
-  The `check` label is a closed set of 45 names, every one published at zero, and no caller value
-  becomes a label.
-  Refusals the caller cannot tell apart are told apart there.
-  A review or administration request refused for its role, its profile's stage eligibility, an
-  earlier decision by the same person (separation of duties), moving or reading a task the caller
-  does not hold, a task grant that is expired, invalidated or bound to another client, or a source
-  that says the subject is not reviewable, counts once under its own check.
-  A source that declines to disclose a subject counts under `visibility`.
-  Deciding, drafting or releasing a task the caller does not hold answers 409
-  `review.task-not-held` and is not counted.
-  A target concealed as not found counts under `visibility`, or under the check that hid it.
-  An absence that conceals nothing, such as the task grant key set route when task grants are not
-  configured, an unknown holiday revision, or an unknown absence id, is not counted.
-  Each refusal also writes one `request refused` log line with `failed_check` and the request's
-  trace id when it has one, at most five lines per check per minute, with `suppressed` counting what
-  a window held back.
-  A refusal on the `scope` check also names the claim that carries scopes, the scope the operation
-  needs and the access profile, each as the configuration or package declares it.
-  Neither the counter nor the line holds a token, claim, client, subject, scope or identifier from
-  the request. In production recording a refusal changes nothing the caller receives: the answer is
-  the same `operation.not-authorized`, `request.not-found`, `review.distinct-approver-required` or
-  `review.initiator-excluded` body as before. In development a JSON refusal body also carries
-  `failedCheck`.
-  {/* Evidence: crates/registry-casework/src/http.rs, the ReviewRuntimeError conversion into HttpError;
-      crates/registry-platform-httpsec/src/refusal_detail.rs, name_failed_check;
-      crates/registry-casework/src/review.rs,
-      a_reviewer_who_already_acted_is_refused_for_separation_of_duties,
-      only_staff_and_supervisors_pass_the_human_reviewer_check;
-      crates/registry-casework/tests/refusal_golden.rs. */}
+- **Authentication and delegation**: every authenticated route verifies the bearer token against `authentication.oidc.issuers.<id>` (use explicit `allowedClients` in production). `cnf` is refused (`401`), and `act` is admitted only for a delegated staff reader bound to its client's actor (nested `act` and `may_act` always `401`). Local `revokedKeyIds` blocks listed `kid` values at startup (`CASEWORK-RES-09`), and declared issuer/JWKS URIs are operator-trusted (`CASEWORK-RES-08`). Refusals increment private `casework_request_refusals_total{check}` across 45 closed checks (`409 review.task-not-held` and non-concealing absences are uncounted, see [Refused requests](../#refused-requests)).
+- **Role separation and concealment**: producers submit requests and read results, never deciding. Reviewers decide under one human profile without unioning scopes (`CASEWORK-SEC-01`, `CASEWORK-SEC-02`). Lists, counts, ordering, and exact lookups enforce live source visibility first, concealing invisible or missing targets neutrally (`CASEWORK-SEC-03`, `CASEWORK-SEC-12`, `CASEWORK-SEC-32`). Decision receipts return only to their author. Supervisory discovery omits holder IDs and due dates, and accountability reads release only after durable audit (`CASEWORK-SEC-21`).
+- **Source disclosure (pair mode vs session mode)**:
+  - **Pair mode** ([separate source credential](../../reference/casework-configuration/#separate-source-credential)): requires distinct `humanSourceAuthentication.audience`, `Registry-Source-Authorization`, and `Registry-Source-Profile` on current-source `GET`/`HEAD` reads (`401 source-authorization.required` or concealed `404` on single targets, while retired `Registry-Casework-Profile`/`Registry-Review-Profile` and repeated `accessProfile` return `400 request.invalid`). Source tokens are zeroised after the request and never cached. Note: on a single submitted-context target, sending a well-formed worthless source token lets authenticated staff distinguish submitted-context from current-source/missing targets (accepted residual over random UUIDs).
+  - **Session mode** ([session source reads](../../reference/casework-configuration/#session-source-reads)): sends the verified Casework token over a private/loopback relay (refusing pair headers and public DNS answers) where Session swaps in the person's Base Registry Engine (BReg) token for allow-listed reads.
+  - Casework logs a one-time process warning (value-free) if live BReg metadata lacks required display fields.
+- **Progress, asks, forms, messages, and reasons**:
+  - `include=progress` exposes only the pinned policy's optional `publicProgressCode` while reviewing (`CASEWORK-SEC-35`).
+  - Displayed task context reads live BReg answers (`include=answers`), form values, and Proposal message threads (`unreadMessages` computed live) under the reviewer's own bearer without persisting them (`CASEWORK-SEC-46`, `CASEWORK-SEC-48`). Preflight, inbox hydration, and delegated reads omit asks, answers, and threads. Stages with `asks.requireAnswerBeforeApproval` block approval inside the decision transaction while the latest ask is open or expired (`CASEWORK-SEC-49`). Form asks verify the form ID against the source before storing.
+  - Private decision reasons stay in accountability records. Only the outcome and optional `publicReason` (max 2,000 UTF-8 bytes) reach producers (`CASEWORK-SEC-31`). Static task titles bind to the submission digest and erase with results.
+- **Policy inspection, task grants, completions, and activation**: `GET /v1/review-policies` returns the full closure (profiles, queues, teams, templates, issuers, audiences, without secrets) so keep confidential text out of labels/descriptions. Task grants cap at 900 s immediate / 7 days deferred (never Evidence deferred, invalidated permanently on assignment/decision/subject/template changes, `CASEWORK-SEC-18`, `CASEWORK-SEC-27`). Completion wakes carry no result or authority (`CASEWORK-SEC-08`). Only `caseworkctl apply` mutates schema/activation, and startup refuses weakened role boundaries (`CASEWORK-SEC-23` to `25`). CLI/dev helpers (`caseworkctl api`, `rstack dev`) add no product authority.
+- **Posture**: run one posture stack-wide. Development adds `Registry-Posture: development`, `posture` audit fields, and `registry_posture: "development"` on task assertions. Production refuses development-marked primary/source tokens (`401`, or `404` on single-target pair reads) and development-marked completion responses.
+
+{/* Evidence: crates/registry-casework/src/config/issuers.rs; crates/registry-casework/src/http/token_characterisation.rs;
+    crates/registry-casework/tests/access_profile_selection.rs, a_retired_profile_header_answers_400_request_invalid;
+    crates/registry-casework/src/auth/delegated.rs, matches_bound_actor;
+    crates/registry-casework/src/auth.rs, delegated_reader_admits_only_the_bound_actor, check_peer_posture,
+    production_refuses_development_access_tokens_on_every_oidc_path;
+    crates/registry-casework/tests/human_identity_auth.rs,
+    delegated_tokens_are_refused_on_ordinary_profiles_and_grants_on_officer_profiles,
+    same_role_profiles_on_one_principal_claim_are_selected_by_their_own_scope,
+    same_role_profiles_require_distinct_scopes;
+    crates/registry-casework/src/config.rs, allow_insecure_http, revoked_key_ids,
+    a_token_signed_by_a_revoked_key_id_is_refused_like_any_other_verification_failure;
+    crates/registry-casework/tests/review_acceptance_postgres.rs, exact_policy_admission_and_independent_producer_authority,
+    reference_selection_conceals_before_sort_and_rejects_stale_continuation;
+    crates/registry-review-client/tests/http_boundary.rs, request_progress_rejects_each_substituted_binding_member;
+    crates/registry-casework/tests/review_http.rs, producer_progress_omits_an_unmapped_active_stage,
+    delegated_institutional_reads_carry_neither_asks_nor_markers, an_unanswered_required_ask_refuses_approval_over_http,
+    the_inbox_marks_a_task_whose_source_thread_has_unread_party_messages,
+    decision_receipts_disclose_only_the_callers_retained_pinned_outcome_over_http,
+    delegated_cursor_is_partitioned_by_reader_policy_during_client_rotation,
+    supervisors_discover_operational_reviews_without_decision_eligibility_over_http,
+    session_source_routes_use_one_casework_bearer_and_refuse_the_pair,
+    separate_human_source_credentials_bind_before_empty_inbox_and_guard_mutations,
+    current_source_targets_without_source_token_refuse_before_io_in_both_postures,
+    source_pair_refusals_before_policy_lookup_apply_to_submitted_context_targets,
+    missing_source_token_conceals_unknown_and_invisible_targets_byte_identically_in_development,
+    source_projection_warning_changes_no_inbox_response_or_source_read_count;
+    crates/registry-casework/tests/support/source_ask_answers.rs,
+    source_answers_join_known_asks_live_without_entering_the_display_schema_or_store;
+    crates/registry-casework-breg/tests/context_provider.rs,
+    preflight_omits_answers_and_only_display_opts_in_under_the_same_human_bearer,
+    display_projection_mismatch_warns_once_without_changing_reads_or_disclosure;
+    crates/registry-casework/tests/review_postgres.rs,
+    an_answer_required_stage_refuses_approval_until_the_ask_is_answered,
+    advisory_rejection_advances_to_final_approval_without_releasing_its_reason,
+    decided_current_source_context_is_retained_only_for_its_author,
+    accountability_read_requires_live_retention_and_a_committed_audit;
+    crates/registry-casework/src/review/asks.rs, ask_applicant;
+    crates/registry-casework/tests/support/ask_form_http.rs, an_unknown_source_form_is_refused_without_recording_an_ask;
+    crates/registry-casework/src/review.rs, a_reviewer_who_already_acted_is_refused_for_separation_of_duties,
+    only_staff_and_supervisors_pass_the_human_reviewer_check;
+    crates/registry-casework/src/review/inbox.rs, unread_messages;
+    crates/registry-review-protocol/src/lib.rs, MAXIMUM_PUBLIC_REASON_BYTES, completion_envelope_contains_no_result_or_destination;
+    crates/registry-casework/tests/breg_review_journey.rs, native_proposal_requires_pinned_casework_approval_before_breg_apply;
+    crates/registry-casework/src/http.rs, review_policy_descriptions, reject_retired_profile_headers, split_access_profile_query, security_headers;
+    crates/registry-casework/src/task_grants/http_tests.rs, deferred_review_grants_ignore_drafts_but_never_revive_after_responsibility_changes;
+    crates/registry-casework/src/task_grants.rs, task_assertion_refuses_a_deferred_evidence_grant, POSTURE_CLAIM;
+    crates/registry-casework/tests/review_migration_postgres.rs,
+    a_runtime_role_that_gained_ledger_authority_is_refused_at_startup_until_apply_records_it,
+    a_refused_audit_request_leaves_the_database_untouched, retired_schema_refusal_preserves_data_before_any_ledger_write;
+    crates/registry-cli-api/README.md, Security boundary;
+    crates/registry-platform-httputil/src/client/private_relay.rs, a_public_dns_answer_at_connect_refuses_before_sending_to_any_address;
+    crates/registry-casework-breg/src/lib.rs, session_display_uses_only_the_allowed_reads_and_maps_marked_answers,
+    read_binding, warn_on_source_projection_mismatch, human_display_batch, delegated_display_batch;
+    crates/registry-casework/src/http/source_credentials.rs, admit, guarded_target,
+    a_head_is_held_to_source_authorization_as_its_get_is, verified_provider_handles_do_not_forward_casework_or_mix_invocations;
+    crates/registry-casework/src/runtime.rs, build_context_providers, open_audit;
+    crates/registry-casework/src/service.rs verify_and_wrap;
+    crates/registry-platform-httputil/src/lib.rs RefuseDevelopmentPeer;
+    crates/registry-platform-httpsec/src/refusal_detail.rs, name_failed_check;
+    crates/registry-casework/tests/refusal_golden.rs. */}
 
 ## Operator obligations
 
-A deployment must do the following.
-The residuals refer to these obligations by number.
+Secret files follow [Secret files](../hardening-checklist/#secret-files) (use `mountPolicy: compose-native` only in dedicated single-identity containers).
 
-1. Use a fresh Casework database on PostgreSQL 17 or newer.
-   Casework does not upgrade a retired schema in place, and its activation boundary refuses an
-   older server.
-   {/* Evidence: crates/registry-casework/src/store.rs, UnsupportedPostgres, RetiredSchema;
-       crates/registry-casework/tests/review_migration_postgres.rs,
-       retired_schema_refusal_preserves_data_before_any_ledger_write. */}
-2. Run split roles: a distinct migration role for `caseworkctl apply` and a runtime role for the
-   service.
-   In single-role mode the runtime logs that the ledger check catches a wrong package but not
-   someone holding the credential.
-   {/* Evidence: crates/registry-casework/src/activation.rs, SINGLE_ROLE_STATEMENT, RoleMode. */}
-3. Hold the migration credential as the authority to activate packages.
-   Pin `package.expectedDigest` and keep operator references for each apply.
-   {/* Evidence: crates/registry-casework/src/config.rs, expected_digest;
-       crates/registry-casework/src/activation.rs, MAX_OPERATOR_REFERENCE_BYTES. */}
-4. Protect the runtime credential as write access to Casework state (see `CASEWORK-RES-02` and
-   `CASEWORK-RES-03`).
-   {/* Evidence: crates/registry-casework/tests/review_migration_postgres.rs,
-       a_runtime_role_that_gained_ledger_authority_is_refused_at_startup_until_apply_records_it. */}
-5. When an officer's source access is withdrawn, revoke their live task grants or remove their
-   Casework eligibility.
-   Keep deferred lifetimes no longer than the work needs.
-   {/* Evidence: crates/registry-casework/src/task_grants/http_tests.rs,
-       deferred_review_grants_ignore_drafts_but_never_revive_after_responsibility_changes. */}
-6. Give each completion destination distinct signing keys.
-   Select the verification keys by the unsigned `registry-recipient-binding` and authenticate the
-   exact body, event ID and timestamp with Standard Webhooks HMAC-SHA256.
-   Require a timestamp within 300 seconds of the receiver's clock in either direction.
-   Persist the verified `webhook-id` and payload before acknowledging, and deduplicate by that ID.
-   Fall back to `GET /v1/review-results` when a wake-up is missed.
-   See [Receive Casework completion wakes](../../configure/casework-completion-receivers/).
-   {/* Evidence: crates/registry-casework/src/runtime.rs, review_completion_targets, review_completion_signs_the_exact_bytes_it_sends;
-       crates/registry-casework/tests/review_postgres.rs, at_least_once_completion_durably_deduplicates_after_lost_ack_and_exhausts_bounded_retries;
-       crates/registry-casework/src/http.rs, review_result_feed. */}
-7. Treat reviewer-written public reasons as released text (`CASEWORK-RES-06`).
-   An ask of the applicant is released text too: its text goes to the producer, which shows it to
-   the applicant. The history row and audit record of an ask name only its identifier, and the
-   producer's answer call carries a subject binding and a time and no applicant text.
-   {/* Evidence: crates/registry-casework/tests/review_postgres.rs,
-       the_holder_asks_the_applicant_and_the_producer_reads_the_ask;
-       the_producer_answer_marks_the_task_answered_and_obeys_its_rules. */}
+1. **Deploy on a fresh PostgreSQL 17+ database** (retired schemas and older servers are refused).
+2. **Run split migration and runtime database roles** in production (`CASEWORK-RES-02`).
+3. **Protect the migration credential, pin `package.expectedDigest`, and record operator references** on apply.
+4. **Treat the runtime credential as write access to Casework state** (`CASEWORK-RES-02`, `CASEWORK-RES-03`).
+5. **Revoke live task grants or Casework eligibility when an officer loses source access**, and keep deferred lifetimes short (`CASEWORK-RES-04`).
+6. **Assign distinct Standard Webhooks keys per completion destination**, verify 300-second timestamps, persist `webhook-id` before acknowledging, and fall back to `GET /v1/review-results` ([Receive completion wakes](../../configure/casework-completion-receivers/)).
+7. **Treat `publicReason` and applicant ask text as released text** (`CASEWORK-RES-06`).
+8. **Use HTTPS issuers with explicit `allowedClients`** (production refuses `allowInsecureHttp: true` and `allowedClients: unrestricted`, `CASEWORK-RES-08`).
+9. **Add compromised or retiring `kid` values to `revokedKeyIds`, restart all instances, and revoke at the issuer** and other relying parties (`CASEWORK-RES-09`).
+10. **Standardise human `principalClaim` across all human profiles and pin `trustedInitiatorPrincipalClaim`** beside `trustedInitiatorIssuer` (`CASEWORK-SEC-16`, required on successor packages over sealed v0.52 packages).
+11. **Verify the migration credential owns the activation ledger** before unattended `caseworkctl apply` (`plan` reads only the runtime role).
 
-   {/* Evidence: crates/registry-review-protocol/src/lib.rs, check_public_reason. */}
-8. Use an HTTPS issuer and list the admitted OAuth clients. Production refuses `allowInsecureHttp: true` and `allowedClients: unrestricted` in any issuer entry.
-   Declare only issuer and JWKS addresses you intend Casework to reach (`CASEWORK-RES-08`).
-   {/* Evidence: crates/registry-casework/src/config.rs, allow_insecure_http,
-       unrestricted_clients_settings;
-       crates/registry-platform-config/src/posture.rs, log_startup;
-       crates/registry-casework/tests/startup_refusal.rs,
-       development_startup_logs_the_settings_before_opening_dependencies. */}
-9. When a signing key is compromised or retiring, list its `kid` in
-   `authentication.oidc.issuers.ISSUER_ID.revokedKeyIds`, and list the `kid` of any republished copy of that key too.
-   Restart every instance, because the list is read at startup.
-   Revoke the key at the issuer and at every other relying party (`CASEWORK-RES-09`).
-   {/* Evidence: crates/registry-casework/src/config.rs, revoked_key_ids,
-       a_token_signed_by_a_revoked_key_id_is_refused_like_any_other_verification_failure. */}
-10. Issue every person's tokens with the same principal claim, and pin that claim on each producer
-    trusted to name an initiator.
-    Casework applies the same principal claim rule across the trusted issuer set. It refuses a
-    `casework.yaml` whose reviewer, initiator and requester
-    access profiles name different `principalClaim` values, because one person would then appear as
-    two principals and separation-of-duties and one-seat checks would compare the wrong identities
-    (`CASEWORK-SEC-16`).
-    Set `trustedInitiatorPrincipalClaim` beside `trustedInitiatorIssuer` to that same claim. Casework
-    refuses a producer's initiator when the submitted issuer or claim name differs.
-    Producer profiles, which are services, share one claim among themselves.
-    Casework can read an issuer-only producer in a sealed v0.52 package after verifying the package pin and checksums.
-    Pin both the issuer and claim in a successor package before the producer names an initiator in a new Review.
-    {/* Evidence: crates/registry-casework/src/config.rs, sealed_v052_context_preserves_contract_and_v1_requires_a_current_export;
-        crates/registry-casework/src/review.rs, create_review. */}
-11. Before a deploy job runs `caseworkctl apply` with no person, confirm that the migration
-    credential connects as the role that owns the activation ledger.
-    `caseworkctl plan` reads only the runtime credential, so its `appliesUnattended` answer assumes
-    this and cannot check it.
-    {/* Evidence: crates/registry-caseworkctl/src/project.rs, plan();
-        crates/registry-casework/src/activation.rs, unattended_reasons(). */}
-
-Secret files follow the [hardening checklist](../hardening-checklist/#secret-files). The
-explicit `secretProviders.file.mountPolicy: compose-native` setting lets every user in the
-container read root-owned `0444` secret mounts. Write it only for a container that runs this
-service alone under one runtime identity.
-
-{/* Evidence: crates/registry-platform-config/src/blocks.rs, COMPOSE_NATIVE_SECRET_MOUNT. */}
+{/* Evidence: crates/registry-casework/src/store.rs, UnsupportedPostgres, RetiredSchema;
+    crates/registry-casework/src/activation.rs, SINGLE_ROLE_STATEMENT, RoleMode, MAX_OPERATOR_REFERENCE_BYTES, unattended_reasons();
+    crates/registry-casework/src/config.rs, expected_digest, allow_insecure_http, unrestricted_clients_settings,
+    revoked_key_ids, sealed_v052_context_preserves_contract_and_v1_requires_a_current_export;
+    crates/registry-casework/src/runtime.rs, review_completion_targets, review_completion_signs_the_exact_bytes_it_sends;
+    crates/registry-casework/tests/review_postgres.rs,
+    at_least_once_completion_durably_deduplicates_after_lost_ack_and_exhausts_bounded_retries,
+    the_holder_asks_the_applicant_and_the_producer_reads_the_ask,
+    the_producer_answer_marks_the_task_answered_and_obeys_its_rules;
+    crates/registry-casework/src/http.rs, review_result_feed;
+    crates/registry-review-protocol/src/lib.rs, check_public_reason;
+    crates/registry-platform-config/src/posture.rs, log_startup;
+    crates/registry-casework/tests/startup_refusal.rs, development_startup_logs_the_settings_before_opening_dependencies;
+    crates/registry-casework/src/review.rs, create_review;
+    crates/registry-caseworkctl/src/project.rs, plan();
+    crates/registry-platform-config/src/blocks.rs, COMPOSE_NATIVE_SECRET_MOUNT. */}
 
 ## Accepted residuals
 
-Each residual lists the condition, the consequence, the mitigation, and the related matrix
-identifiers.
-
-### `CASEWORK-RES-01`: activation is not signed
-
-- Condition: a package activation carries no signature.
-- Consequence: anyone holding the migration credential can activate any package that verifies; the
-  ledger and audit trail record it afterward.
-- Mitigation: restrict and rotate the migration credential; pin the expected package digest; review
-  the ledger with `caseworkctl status`.
-- Related: `CASEWORK-SEC-23`, `CASEWORK-SEC-24`.
-
-{/* Evidence: crates/registry-casework/tests/review_migration_postgres.rs,
-    a_runtime_role_that_gained_ledger_authority_is_refused_at_startup_until_apply_records_it,
-    a_refused_audit_request_leaves_the_database_untouched. */}
-
-### `CASEWORK-RES-02`: single-role mode does not protect the ledger
-
-- Condition: one database role serves both apply and runtime.
-- Consequence: the runtime credential can rewrite the activation ledger.
-- Mitigation: use split roles (obligation 2).
-- Related: `CASEWORK-SEC-23`.
-
-{/* Evidence: crates/registry-casework/src/activation.rs, SINGLE_ROLE_STATEMENT;
-    crates/registry-casework/tests/review_migration_postgres.rs,
-    a_runtime_role_that_gained_ledger_authority_is_refused_at_startup_until_apply_records_it. */}
-
-### `CASEWORK-RES-03`: task-template state is writable by the runtime role
-
-- Condition: in split mode the runtime role keeps `SELECT, INSERT, UPDATE, DELETE` on
-  `casework_task_templates`; only the two ledgers are read-only to it.
-- Consequence: a runtime credential holder can activate or retire a task template without
-  `caseworkctl apply`, a ledger row or an activation audit entry.
-  Split mode protects the ledgers and the schema, not that state.
-- Mitigation: treat the runtime credential as privileged; compare stored templates with the package
-  at each plan.
-- Related: `CASEWORK-SEC-23`, `CASEWORK-SEC-18`, `CASEWORK-SEC-27`.
+- **`CASEWORK-RES-01` (unsigned activations)**: any migration credential holder can activate verified packages. Restrict the credential, pin digests, and inspect `caseworkctl status`. Related: `CASEWORK-SEC-23`, `24`.
+- **`CASEWORK-RES-02` (single-role mode)**: runtime can rewrite activation ledgers. Use split roles (obligation 2). Related: `CASEWORK-SEC-23`.
+- **`CASEWORK-RES-03` (runtime writes `casework_task_templates`)**: even in split mode, the runtime role can activate or retire task templates outside `apply`. Protect the runtime credential and check templates in `plan`. Related: `CASEWORK-SEC-18`, `23`, `27`.
+- **`CASEWORK-RES-04` (approval-time source access on deferred grants)**: later checks use the service reader, so withdrawing officer source access alone leaves a grant live up to 7 days (900 s immediate). Revoke explicitly or remove Casework eligibility (obligation 5, [Source access after approval](../../reference/casework-task-grants/#source-access-after-approval)). Related: `CASEWORK-SEC-18`, `27`, `33`.
+- **`CASEWORK-RES-05` (no distributed transaction on grant status)**: revocations after status check can race commits, and transient directory removals reversed between checks are unseen. Revoke explicitly. Related: `CASEWORK-SEC-18`.
+- **`CASEWORK-RES-06` (free-text `publicReason`)**: bounded and control-char checked only, and the threshold-meeting approver's reason is released. Train reviewers or configure `none` (obligation 7). Related: `CASEWORK-SEC-31`.
+- **`CASEWORK-RES-07` (at-least-once completions)**: lost replies retry under the same `webhook-id`, and interrupted final attempts dead-letter. Deduplicate by `webhook-id` and recover from the result feed (obligation 6). Related: `CASEWORK-SEC-08`.
+- **`CASEWORK-RES-08` (trusted declared OIDC)**: declared issuer/JWKS URIs are trusted, and development `allowInsecureHttp: true` enables key substitution (obligation 8, [issuer network rules](../../reference/casework-configuration/#issuer-network-rules)). Related: `CASEWORK-SEC-01`.
+- **`CASEWORK-RES-09` (local `kid` refusal at startup)**: `revokedKeyIds` matches `kid` locally only after restart, and `maximumTokenLifetimeSeconds` checks `exp - iat` rather than mint time. List every `kid`, restart, and revoke at the issuer (obligation 9, [revoked keys](../../reference/casework-configuration/#revoked-keys-and-token-lifetime)). Related: `CASEWORK-SEC-01`.
+- **`CASEWORK-RES-10` (mixed-context empty inbox bit)**: omitting both source headers on a pair-mode mixed-context inbox returns `401 source-authorization.required` instead of an empty page when a source-backed candidate was skipped (revealing one bit within the caller's already-admitted queues). Related: `CASEWORK-SEC-03`.
 
 {/* Evidence: crates/registry-casework/src/task_grants.rs, casework_task_templates;
-    crates/registry-casework/src/activation.rs, activation_layout, casework_activations,
-    casework_schema_migrations. */}
-
-### `CASEWORK-RES-04`: deferred grants rely on approval-time source access
-
-- Condition: the approver's own source access is observed only at approval, with that officer's
-  ephemeral credential.
-  Later observations read the source through the service reader and recheck Casework eligibility,
-  Proposal identity and subject facts.
-- Consequence: a source-side withdrawal of the officer's access alone does not end a grant before
-  its deadline, which is at most seven days for a deferred grant (900 seconds for an immediate
-  one).
-  Repeating the read would need Casework to retain a credential it must not keep.
-- Mitigation: revoke the grant or remove Casework eligibility (obligation 5); keep deferred
-  lifetimes short.
-  [Source access after approval](../../reference/casework-task-grants/#source-access-after-approval)
-  describes the observation.
-- Related: `CASEWORK-SEC-18`, `CASEWORK-SEC-27`, `CASEWORK-SEC-33`.
-
-{/* Evidence: crates/registry-casework/src/task_grants/http_tests.rs,
-    deferred_review_grants_ignore_drafts_but_never_revive_after_responsibility_changes;
-    crates/registry-casework/src/task_grants.rs, task_assertion_refuses_a_deferred_evidence_grant;
-    crates/registry-casework-breg/tests/context_provider.rs,
-    task_context_uses_only_its_distinct_profile_and_echoes_the_exact_request. */}
-
-### `CASEWORK-RES-05`: no transaction spans grant status and resource commit
-
-- Condition: scheduling observes grant status, then the resource server commits its own mutation;
-  there is no distributed transaction between them.
-- Consequence: a temporary status or source failure refuses the current attempt, and review
-  membership is checked only when observed.
-  A withdrawal that is reversed before the next observation is not seen.
-- Mitigation: revoke explicitly when a withdrawal must stay effective after eligibility is restored.
-  Resource servers keep their own duplicate and business limits.
-- Related: `CASEWORK-SEC-18`.
-
-{/* Evidence: crates/registry-casework/src/task_grants/http_tests.rs,
-    deferred_review_grants_ignore_drafts_but_never_revive_after_responsibility_changes. */}
-
-### `CASEWORK-RES-06`: public reasons are free text
-
-- Condition: `publicReason` is reviewer-written text released to the producer.
-  Casework bounds its size and rejects blank or control-character text but cannot judge content.
-- Consequence: approvers who agree on an outcome may write different public reasons; only the one
-  from the approval meeting the stage threshold is released.
-  The producer decides how long it retains the text.
-- Mitigation: train reviewers on what a public reason may contain; choose `none` for outcomes that
-  need no explanation.
-- Related: `CASEWORK-SEC-31`.
-
-{/* Evidence: crates/registry-review-protocol/src/lib.rs, check_public_reason,
-    MAXIMUM_PUBLIC_REASON_BYTES;
-    crates/registry-casework/tests/review_postgres.rs,
-    advisory_rejection_advances_to_final_approval_without_releasing_its_reason. */}
-
-### `CASEWORK-RES-07`: completion delivery is at-least-once
-
-- Condition: a send whose response is lost is retried under the same `webhook-id` with a fresh signature timestamp. An attempt
-  interrupted by a crash or restart counts as a failed attempt, so an interrupted final attempt ends
-  `dead-lettered` and is not retried.
-  One worker serves each runtime process with a one-second idle poll.
-- Consequence: a producer that ignores the key may see a wake-up twice, and a dead-lettered wake-up
-  is never delivered.
-  A settled review's wake-up can wait up to the poll interval after its retry time.
-- Mitigation: deduplicate on the key and recover through the result feed (obligation 6), as
-  [at-least-once delivery](../../configure/casework-completion-receivers/#at-least-once-delivery)
-  describes.
-- Related: `CASEWORK-SEC-08`.
-
-{/* Evidence: crates/registry-casework/tests/review_postgres.rs,
-    at_least_once_completion_durably_deduplicates_after_lost_ack_and_exhausts_bounded_retries;
+    crates/registry-casework/src/activation.rs, activation_layout, casework_activations, casework_schema_migrations;
+    crates/registry-casework-breg/tests/context_provider.rs, task_context_uses_only_its_distinct_profile_and_echoes_the_exact_request;
     crates/registry-casework/src/runtime/completion.rs, quarantine;
     crates/registry-casework/src/runtime.rs, idle_poll;
-    crates/registry-review-protocol/src/lib.rs,
-    completion_envelope_contains_no_result_or_destination. */}
-
-### `CASEWORK-RES-08`: declared issuer and key endpoints are trusted
-
-- Condition: the runtime file names an issuer or a JWKS URI, or an issuer entry sets
-  `allowInsecureHttp: true` in development.
-- Consequence: Casework trusts a declared issuer or JWKS URI on the operator's word.
-  Under `allowInsecureHttp: true`, an attacker on the network path to the issuer can substitute
-  keys and mint tokens Casework accepts.
-  Startup logs a fixed warning when the setting is on.
-  The residual is shared across products and set out in [Token issuer and key endpoints](../#token-issuer-and-key-endpoints).
-- Mitigation: use an HTTPS issuer; leave `allowInsecureHttp` unset; or pin keys with a static
-  `jwksSource`
-  ([issuer network rules](../../reference/casework-configuration/#issuer-network-rules)).
-- Related: `CASEWORK-SEC-01`.
-
-{/* Evidence: crates/registry-casework/src/config.rs, allow_insecure_http,
-    unrestricted_clients_settings;
-    crates/registry-platform-config/src/posture.rs, log_startup;
-    crates/registry-casework/tests/startup_refusal.rs,
-    development_startup_logs_the_settings_before_opening_dependencies;
-    crates/registry-casework/tests/human_identity_auth.rs,
-    same_role_profiles_on_one_principal_claim_are_selected_by_their_own_scope and
-    same_role_profiles_require_distinct_scopes. */}
-
-### `CASEWORK-RES-09`: key refusal is by `kid`, locally, at startup
-
-- Condition: `authentication.oidc.issuers.ISSUER_ID.revokedKeyIds` lists a compromised or retiring key, or
-  `maximumTokenLifetimeSeconds` is set.
-- Consequence: refusal matches the `kid` the issuer assigns, so a compromised key republished under
-  another `kid` is accepted until that `kid` is listed too.
-  The list refuses keys in Casework only and revokes nothing at the issuer, so every other relying
-  party must be changed separately.
-  The list is runtime configuration read at startup, so a running process keeps authorising a
-  listed key until it restarts.
-  The lifetime bound compares the token's own `exp` and `iat`, so it limits the lifetime the issuer
-  declared, not how long ago the token was minted.
-- Mitigation: obligation 9: list every `kid`, restart, and revoke at the issuer
-  ([revoked keys and token lifetime](../../reference/casework-configuration/#revoked-keys-and-token-lifetime)).
-- Related: `CASEWORK-SEC-01`.
-
-{/* Evidence: crates/registry-casework/src/config.rs, revoked_key_ids,
-    maximum_token_lifetime_seconds,
-    a_token_signed_by_a_revoked_key_id_is_refused_like_any_other_verification_failure,
-    a_token_outliving_the_maximum_token_lifetime_is_refused. */}
-
-### `CASEWORK-RES-10`: an empty inbox without source headers discloses one bit
-
-- Condition: a caller lists review tasks in a pair-mode project with mixed context without `Registry-Source-Authorization`
-  and `Registry-Source-Profile`, and the page would be empty with no continuation because at least
-  one candidate was skipped only for the missing source credential.
-  (Sending `Registry-Source-Authorization` without `Registry-Source-Profile` is refused
-  unconditionally with 400 `source-profile.required` before reading rows, and sending
-  `Registry-Source-Profile` without `Registry-Source-Authorization` is refused unconditionally with
-  401 `source-authorization.required` before reading rows. In a statically source-only project,
-  omitting both headers is also refused unconditionally with 401 `source-authorization.required`
-  before reading rows. A `HEAD` on the list without a source credential is refused as its `GET`
-  is.)
-- Consequence: the caller receives 401 `source-authorization.required` instead of an empty page,
-  which tells it that its queues hold at least one source-backed candidate.
-  The problem body names no task, request, subject, count, queue or source.
-  A page that lists anything, or an empty page cut short by its source-read budget, candidate scan
-  or deadline, is unchanged.
-- Mitigation: none needed; the candidates are already limited to the caller's current membership
-  and served queues.
-- Related: `CASEWORK-SEC-03`.
-
-{/* Evidence: crates/registry-casework/tests/review_http.rs,
-    a_statically_source_only_inbox_requires_a_source_profile,
-    mixed_project_staffing_pages_and_clocks_preview_enforce_visibility_before_source_challenge;
-    crates/registry-casework/tests/review_acceptance_postgres.rs,
-    reference_selection_conceals_before_sort_and_rejects_stale_continuation. */}
-
-## Development posture
-
-Development Casework marks HTTP responses with `Registry-Posture: development`,
-audit lines with `posture`, and signed task assertions with `registry_posture`.
-Production peers refuse development responses or assertions when they check
-the corresponding mark. Production Casework refuses development-marked completion responses
-before acknowledging delivery. It also refuses access tokens carrying the development mark.
-Casework checks the primary bearer on every OIDC path and the separate source bearer in pair mode.
-Casework returns `401 authentication.refused` for a development-marked token.
-On a single-target pair-mode read, Casework conceals a refused source credential with `404 request.not-found`.
-Run the stack in one posture. A stack that signs
-Evidence or Render output with a local key file runs in development.
-Production signing uses Transit.
-
-{/* Evidence: crates/registry-casework/src/http.rs security_headers;
-    crates/registry-casework/src/runtime.rs open_audit;
-    crates/registry-casework/src/auth.rs check_peer_posture, production_refuses_development_access_tokens_on_every_oidc_path;
-    crates/registry-casework/src/service.rs verify_and_wrap;
-    crates/registry-casework/src/task_grants.rs POSTURE_CLAIM;
-    crates/registry-platform-httputil/src/lib.rs RefuseDevelopmentPeer */}
+    crates/registry-casework/src/config.rs, maximum_token_lifetime_seconds,
+    a_token_outliving_the_maximum_token_lifetime_is_refused;
+    crates/registry-casework/tests/review_http.rs, a_statically_source_only_inbox_requires_a_source_profile,
+    mixed_project_staffing_pages_and_clocks_preview_enforce_visibility_before_source_challenge. */}
 
 ## Report a vulnerability
 
-Report a suspected vulnerability through the process in
-[Report a vulnerability](../report-a-vulnerability/).
+Report suspected vulnerabilities through [Report a vulnerability](../report-a-vulnerability/).
 
 ## Next
 
@@ -625,4 +157,3 @@ Report a suspected vulnerability through the process in
 - [Deploy Registry Casework](../../operate/casework/)
 - [Registry Casework runtime configuration reference](../../reference/casework-configuration/)
 - [Registry Casework task grants](../../reference/casework-task-grants/)
-- [Report a vulnerability](../report-a-vulnerability/)

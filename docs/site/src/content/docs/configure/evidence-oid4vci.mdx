@@ -21,17 +21,11 @@ tutorial_test:
 import ConfigurationReference from '../../../components/ConfigurationReference.astro';
 import reference from '../../../data/generated/evidence-configuration.json';
 
-If you run Registry Evidence and a wallet must receive its holder-bound
+Run `rstack evidence oid4vci serve` beside Registry Evidence when a [wallet](../../reference/glossary/#wallet) needs holder-bound
 [SD-JWT VC](../../reference/glossary/#sd-jwt-vc) responses over
-[OID4VCI](../../reference/glossary/#oid4vci), run `rstack evidence oid4vci serve` beside it. The
-wallet-delivery service speaks the protocol Registry Evidence does not, and turns each response
-into the credential the wallet stores.
-It never signs, never holds a holder private key, and adds no Evidence semantics, so
-[how Evidence works](../../explanation/how-evidence-works/) still describes every decision.
-It passes each [holder](../../reference/glossary/#holder) public key from the
-[wallet](../../reference/glossary/#wallet)'s proof to Registry Evidence, copying only the key's public
-members. The dependency runs one way: Registry Evidence does not depend on the
-front end and runs without it.
+[OID4VCI](../../reference/glossary/#oid4vci).
+The delivery service never signs, never holds a holder private key, copies only public key members from wallet proofs to Evidence, and adds no Evidence semantics ([how Evidence works](../../explanation/how-evidence-works/) still owns every decision).
+Registry Evidence does not depend on it.
 
 {/* Evidence: crates/registry-evidence-oid4vci/src/lib.rs; AGENTS.md;
     crates/registry-evidence-oid4vci/src/service.rs, holder_public_key;
@@ -40,27 +34,11 @@ front end and runs without it.
 
 ## What you need
 
-- A [holder-bound](../../reference/glossary/#holder-bound) definition and matching grants for
-  the delivery service's Evidence client. Set `subjectBinding: holder-bound` on both.
-  Include `sd-jwt-vc-batch` in the definition's `representations` in `evidence.yaml`
-  and in each matching grant's `representations` in the target authority file.
-  If you followed [Enable SD-JWT VC](../enable-sd-jwt-vc/), both lists become
-  `representations: [sd-jwt-vc, sd-jwt-vc-batch]`.
-  The service requests the batch response even for one holder key.
-- A running Registry Evidence, as
-  [Build and deploy an Evidence project](../../tutorials/build-and-deploy-evidence-project/) leaves
-  you.
-- A TLS proxy that publishes the front end's public HTTPS origin.
-- The Evidence component selected by `rstack`, installed through
-  [Install Registry Stack](../../tutorials/first-evidence-assertion/#install-registry-stack).
-  `rstack evidence oid4vci` selects its matching managed wallet-delivery helper. You can instead use
-  the image `ghcr.io/registrystack/evidence-oid4vci:<tag>` from the
-  [latest release](https://github.com/registrystack/registry-stack/releases/latest). The image runs
-  as the distroless `nonroot` user (uid 65532), exposes port 8090, and runs
-  `serve --runtime-config /etc/registry-evidence-oid4vci/runtime.yaml`. Mount the runtime file and
-  the token client and audit hash keys read-only. Mount persistent writable storage at
-  `/var/lib/registry-evidence-oid4vci` for the adapter's audit journal. The image has no shell, so
-  your platform owns the probes.
+- A [holder-bound](../../reference/glossary/#holder-bound) definition (`subjectBinding: holder-bound`) and matching grants for the delivery client, both listing `sd-jwt-vc-batch` in `representations` (for example `[sd-jwt-vc, sd-jwt-vc-batch]` after [Enable SD-JWT VC](../enable-sd-jwt-vc/)).
+  The service requests batch issuance even for one holder key.
+- A running Registry Evidence ([Build and deploy an Evidence project](../../tutorials/build-and-deploy-evidence-project/)) and a TLS proxy publishing the front end's public HTTPS origin.
+- The Evidence component via [Install Registry Stack](../../tutorials/first-evidence-assertion/#install-registry-stack), or the distroless image `ghcr.io/registrystack/evidence-oid4vci:<tag>` (uid 65532, port 8090, no shell) from the
+  [latest release](https://github.com/registrystack/registry-stack/releases/latest) with runtime file and keys mounted read-only and `/var/lib/registry-evidence-oid4vci` writable for audit.
 
 {/* Evidence: crates/registry-evidence-oid4vci/src/metadata.rs, HolderBound,
     a_holder_bound_requirement_without_batch_issuance_is_never_published;
@@ -72,22 +50,17 @@ front end and runs without it.
 
 ## Name the credential for holders
 
-A label helps the holder read a field. It does not hide the field.
-The delivery service gets names from Evidence through authenticated discovery.
-You can leave the display settings out of your project and target.
+Display settings are optional.
+The delivery service reads them from Evidence through authenticated discovery.
 
 :::caution
-Review existing labels before you package or repackage the project.
-Anyone can read the wallet metadata, including definition and output labels, concept
-identifiers, and any branding.
-Without a label, the service turns the definition identifier or output name into a public name.
-It replaces hyphens and underscores with spaces and capitalises the first letter.
-For example, `market-permit` becomes `Market permit`, without a language tag.
-Keep reviewer notes in `description`, which stays out of wallet metadata.
+Review labels before packaging.
+Wallet metadata is public, including definition and output labels, concept identifiers, and branding.
+Without a label, the service turns the identifier into public text (for example `market-permit` becomes `Market permit`).
+Keep internal reviewer notes in `description`, which stays out of wallet metadata.
 :::
 
-In `evidence.yaml`, set the card name on the definition and each fact's label under `outputs`.
-This excerpt shows only the display settings for a permit. Keep the existing output types and concepts.
+In `evidence.yaml`, add `label`, `display`, and output `label` entries, and optionally add `service.issuerDisplay` in the target file (omitting `issuerDisplay` publishes no issuer display name):
 
 ```yaml
 assertionDefinitions:
@@ -113,44 +86,17 @@ assertionDefinitions:
         label: Renewable
 ```
 
-List each preferred output name once in `display.order`.
-The service lists those facts first, then the rest in output name order.
-Without `display.order`, all facts follow output name order.
+Display rules:
 
-To name the issuing organisation, add `issuerDisplay` beside `service.issuer` in your target file.
-The block requires a label. Omit the block and the service publishes no issuer display name.
+- `display.order` lists preferred output names first, followed by remaining outputs in name order.
+- Each `label` is plain text or a map of up to 32 unique language tags (1 to 256 characters each, tags up to 35 bytes).
+  Missing translations are omitted rather than copied so the wallet can pick a fallback.
+- Optional `logo.uri` must be public HTTPS up to 2,048 characters without credentials (note that the image host sees wallet fetches).
+  Translate `altText` only for languages present in the matching label.
+- Supply `backgroundColor` and `textColor` together as `#RRGGBB`.
 
-```yaml
-service:
-  issuerDisplay:
-    label:
-      en: Markets Office
-      fr: Bureau des marchés
-    logo:
-      uri: https://example.org/seal.png
-      altText: Markets Office
-```
-
-Write each `label` as plain text or a map of language tags to text.
-Use 1 to 256 characters per label or translation and up to 32 languages.
-Use each tag once, ignoring case. Tags such as `en` or `pt-BR` can be up to 35 bytes long.
-Plain text has no language tag. Translations keep their tags and appear in tag order.
-The service leaves missing translations out so the wallet can choose a fallback.
-
-Both logos are optional. Use a public HTTPS `logo.uri` of at most 2,048 characters
-without a username or password. A query is allowed.
-The image host can tell when a wallet fetches the logo.
-Plain `altText` applies to every version of that logo.
-Translate `altText` only for languages in the corresponding label.
-A language without alternative text still gets the logo.
-For card colours, supply `backgroundColor` and `textColor` together, each as `#` followed by
-six hexadecimal digits. The service supplies no default colours or logos.
-
-Run `rstack evidence check . --target <target-file>` from the project directory.
-Correct any errors before you [package the project](../../tutorials/build-and-deploy-evidence-project/#check-and-package).
-A display-only change leaves the definition's `configurationRevision` intact but changes
-the bundle digest.
-For a running service, follow the [coordinated restart](#serve).
+Run `rstack evidence check . --target <target-file>` and [repackage](../../tutorials/build-and-deploy-evidence-project/#check-and-package).
+A display-only change keeps `configurationRevision` unchanged, updates the bundle digest, and still requires a [coordinated restart](#serve).
 
 {/* Evidence: crates/registry-evidence-authoring/src/project.rs, AssertionDefinition, Output;
     crates/registry-platform-yaml/src/types.rs, localized_text_checks_character_and_language_counts;
@@ -164,9 +110,7 @@ For a running service, follow the [coordinated restart](#serve).
 
 ## Write the runtime file
 
-The runtime file names the front end's public origin, the Registry Evidence it fronts, the token
-client it calls that gateway with, and who may create a credential offer. Start from this one and
-replace every origin with your own:
+Start from this file and replace every origin with your own:
 
 ```yaml title="runtime.yaml" test-file
 # yaml-language-server: $schema=https://id.registrystack.org/schemas/evidence/oid4vci-runtime/oid4vci-runtime.v1alpha1.schema.json
@@ -204,79 +148,38 @@ store:
   maximumOffers: 4096
 ```
 
-`credentialIssuer` is the public origin your TLS proxy publishes, which wallets see.
-`listener.bind` is the private address the proxy forwards to: keep a loopback or private address
-on a non-zero port such as `8090`, not the public origin's `443`. The listener speaks plain HTTP.
+Key boundaries and posture rules:
 
-Use explicit lists for `offers.issuers.<id>.allowedClients` and `offers.requiredScopes` in
-production. Development also accepts `unrestricted` for either gate, independently of
-`validationMode`.
+- `credentialIssuer` is the public HTTPS origin behind your TLS proxy, while `listener.bind` is a private or loopback plain-HTTP address on a non-zero port.
+- Every client in `offers.issuers.<id>.allowedClients` can create an offer for any subject selector in the request body.
+  Treat listed clients as trusted issuing back offices only, never citizen-facing or self-service clients.
+  Task-grant tokens cannot create offers in either posture.
+- In production, list explicit `allowedClients` and `requiredScopes`, keep strict validation, and use HTTPS for non-loopback offer issuers and client assertion audiences.
+  Production refuses Evidence responses carrying `Registry-Posture: development` and offer tokens with a development mark.
+  Development allows `unrestricted` gates, `offers.issuers.<id>.allowInsecureHttp: true`, and `validationMode: supervised-local-development` (binding `http://127.0.0.1:<port>` to match `listener.bind`).
+- `privateKeyRef` and `audit.hashKeyRef` use [secret references](../../reference/environment-variables/#secret-references) under an absolute `secretProviders.file.root` meeting the [secret file rule](../../security/hardening-checklist/#secret-files).
+  Preserve `audit.hashKeyRef` while audit pseudonyms must correlate.
+  Use `destination: file` for durability, or `stdout` only with a durable collector.
+- `check` also rejects `store.nonceLifetimeSeconds` exceeding `store.accessTokenLifetimeSeconds`, zero listener ports, and `metricsListener.bind` sharing the listener binding or using public, link-local, or IPv4-mapped addresses (use `metricsListener.networkExposure: container-private` for `0.0.0.0` or `::`).
 
-Strict validation requires HTTPS for the client assertion audience. Supervised local
-development also accepts an HTTP audience on `127.0.0.1` with an explicit port.
-
-Called origins may use HTTPS or loopback HTTP in either posture. For an offer issuer or key set
-beyond loopback, HTTP requires the development posture and
-`offers.issuers.<id>.allowInsecureHttp: true`.
-In production, the delivery service refuses Evidence responses marked
-`Registry-Posture: development` and offer tokens with a signed development mark.
-Task-grant tokens cannot create wallet offers in either posture.
+To prepare a PostgreSQL store for qualification, follow
+[Provision a PostgreSQL store for qualification](../../products/registry-evidence/operator-contract/#provision-a-postgresql-store-for-qualification)
+with `store: oid4vci`.
+`evidence-oid4vci serve` itself runs with the bounded in-memory store.
 
 {/* Evidence: crates/registry-evidence-oid4vci/src/issuer.rs, response_posture_follows_the_delivery_declaration;
     crates/registry-evidence-oid4vci/tests/offer_authorization.rs, ordinary_offer_token_posture_refuses_development_in_production,
-    task_bound_and_partial_grants_cannot_create_deferred_wallet_offers. */}
-Use `validationMode: supervised-local-development` only in development. If you publish an HTTP
-credential issuer in this mode, write `http://127.0.0.1:<port>` and bind the listener to that address
-and port. Strict mode requires an HTTPS credential issuer.
+    task_bound_and_partial_grants_cannot_create_deferred_wallet_offers;
+    crates/registry-evidence-oid4vci/src/config.rs, evidence.posture.unrestricted-offer-gate,
+    evidence.oid4vci.nonce-lifetime, evidence.oid4vci.listener-port, evidence.oid4vci.metrics-address,
+    evidence.oid4vci.metrics-shared-binding, evidence.oid4vci.secret-provider-disabled, evidence.oid4vci.secret-file-root;
+    crates/registry-evidence-oid4vci/src/offer.rs, SelectorValueOrigin::Request;
+    crates/registry-platform-config/src/secrets.rs, judge_file;
+    crates/registry-evidencectl/src/store_provision.rs; crates/registry-evidence-oid4vci/src/storage/postgres.rs, migrate(). */}
 
-The subject of an offer comes from the request body, not from the access token: the service
-trusts the selector values the caller sends. Any client listed in `allowedClients` can therefore
-request an offer for any subject, and the credential is then issued for that subject. Treat every
-listed client as a trusted issuing back office, and do not list a self-service or citizen-facing
-client; a flow where people request their own credential must not be given offer authority.
+## Check offline and inspect metadata
 
-{/* Evidence: crates/registry-evidence-oid4vci/src/config.rs,
-    evidence.posture.unrestricted-offer-gate;
-    crates/registry-evidence-oid4vci/src/offer.rs, SelectorValueOrigin::Request. */}
-
-`privateKeyRef` and `audit.hashKeyRef` follow the [secret reference grammar](../../reference/environment-variables/#secret-references).
-Both key files must meet the [secret file rule](../../security/hardening-checklist/#secret-files),
-for example regular files owned by the service user, mode `0400` or `0600`, with a single link. The audit key produces stable pseudonyms for the authenticated offer client, subject,
-or both without storing their raw identities. Preserve it for as long as those records must remain
-correlatable. A file destination is the durable journal; use `stdout` only when the deployment
-collector durably accepts and preserves every line. Every key has the bounds and default its
-schema gives it, and `check` also enforces the rules a schema cannot hold:
-
-- `store.nonceLifetimeSeconds` must not exceed `store.accessTokenLifetimeSeconds`.
-- The listener port must be non-zero.
-- `metricsListener.bind` must be a loopback or private address on a non-zero port the delivery
-  listener does not use. Link-local and IPv4-mapped addresses are refused.
-  `metricsListener.networkExposure: container-private` also permits `0.0.0.0` or `::`.
-- A reference must name a provider the file enables, and `secretProviders.file.root` must be
-  absolute.
-
-{/* Evidence: crates/registry-platform-config/src/secrets.rs, judge_file;
-    crates/registry-evidence-oid4vci/src/config.rs, evidence.oid4vci.nonce-lifetime,
-    evidence.oid4vci.listener-port, evidence.oid4vci.metrics-address,
-    evidence.oid4vci.metrics-shared-binding, evidence.oid4vci.secret-provider-disabled,
-    evidence.oid4vci.secret-file-root;
-    products/evidence/examples/oid4vci-runtime/runtime.yaml. */}
-
-## Prepare a PostgreSQL store for qualification
-
-To prepare a database for the OID4VCI store, follow
-[Provision a PostgreSQL store for qualification](../../products/registry-evidence/operator-contract/#provision-a-postgresql-store-for-qualification)
-and set `store: oid4vci` in the provisioning file. Provisioning prepares the
-database and logins for a separate migration. `evidence-oid4vci serve` uses the
-bounded in-memory store.
-
-{/* Evidence: crates/registry-evidencectl/src/store_provision.rs;
-    crates/registry-evidence-oid4vci/src/lib.rs;
-    crates/registry-evidence-oid4vci/src/storage/postgres.rs, migrate(). */}
-
-## Check offline
-
-Check the file before the service reads it:
+Validate the runtime file offline (reads no keys, network, or audit destination):
 
 ```sh
 rstack evidence oid4vci check --runtime-config runtime.yaml
@@ -286,66 +189,29 @@ rstack evidence oid4vci check --runtime-config runtime.yaml
 0 errors, 0 warnings in 1 file
 ```
 
-`check` reads that one file and nothing else, so it does not prove that either key resolves, that
-the client key parses, or that the audit destination can open. `inspect` resolves and parses the
-client key to read Registry Evidence metadata, but it does not read the audit key or open the audit
-destination. `serve` resolves both keys, parses the client key, and opens the audit destination
-when it starts. See
-[`evidence-oid4vci check`](../../reference/cli/evidence-oid4vci/check/).
-
-{/* Evidence: crates/registry-evidence-oid4vci/src/main.rs, check. */}
-
-## Inspect what wallets will read
-
-With the client key in place, `inspect` reads the Registry Evidence's definitions and prints the
-metadata the service would publish. It can run beside the serving process because it does not open
-or lock the audit destination:
+With the client key in place, inspect the published wallet metadata (safe beside a running server because it does not touch the audit file):
 
 ```sh test-skip="needs a reachable Registry Evidence and token issuer"
 rstack evidence oid4vci inspect --runtime-config runtime.yaml
 ```
 
-In the JSON document, open `credentialIssuerMetadata`.
-Check the issuer's optional `display`, then find your requirement identifier under
-`credential_configurations_supported`.
-Each OID4VCI 1.0 Final configuration has a `credential_metadata` object.
+Confirm `credentialIssuerMetadata` (`display`, `credential_configurations_supported`, `credential_metadata.display`, and `credential_metadata.claims`), `authorizationServerMetadata`, the `registry.evidence.oid4vci-profile/v1` marker, and `deployment`.
+Each output has one single-element claim `path` (projected structured values use their configured claim name, internal fields and technical claims are omitted).
+Evidence publishes no SD-JWT VC type metadata, and an enabled `draft13Profile` publishes `draft13CredentialIssuerMetadata` without display data.
+See the [frozen OID4VCI profile](https://github.com/registrystack/registry-stack/blob/main/products/evidence/contracts/oid4vci-profile.yaml) for wire bounds and unsupported features, and [`evidence-oid4vci check`](../../reference/cli/evidence-oid4vci/check/) for CLI flags.
 
-- Check the card names, languages, and any branding in `credential_metadata.display`.
-- Check the fact labels and their order in `credential_metadata.claims`.
-  Each output has one entry with a `display` and a single-element `path`.
-  The path names the signed claim, usually the concept identifier.
-  A projected structured value uses its configured claim name.
-  Individual fields inside it and technical claims have no separate entries.
-
-Evidence publishes no SD-JWT VC type metadata.
-A wallet that retrieves type metadata from an HTTPS `vct` gives its display settings
-precedence over these labels.
-If you enable `draft13Profile`, `inspect` also prints `draft13CredentialIssuerMetadata`.
-Display settings leave that separate Draft 13 document unchanged. It carries no display data.
-
-The same JSON document includes the profile marker `registry.evidence.oid4vci-profile/v1`
-and `authorizationServerMetadata`.
-The `deployment` block states that one replica runs, that a restart invalidates outstanding
-exchanges, and whether metrics are enabled.
-If the gateway cannot be reached, `inspect` exits 1 and logs that the credential source is unavailable.
-The wire behaviour follows the
-[frozen OID4VCI profile](https://github.com/registrystack/registry-stack/blob/main/products/evidence/contracts/oid4vci-profile.yaml),
-which also lists what the front end does not support.
-
-{/* Evidence: crates/registry-evidence-oid4vci/src/service.rs, inspect_with,
-    credentialIssuerMetadata, draft13CredentialIssuerMetadata;
+{/* Evidence: crates/registry-evidence-oid4vci/src/main.rs, check;
+    crates/registry-evidence-oid4vci/src/service.rs, inspect_with, credentialIssuerMetadata, draft13CredentialIssuerMetadata;
     crates/registry-evidence-oid4vci/src/metadata.rs, credential_metadata,
-    a_projected_structured_value_is_described_under_its_claim_name,
-    technical_members_are_never_described_as_claims;
+    a_projected_structured_value_is_described_under_its_claim_name, technical_members_are_never_described_as_claims;
     crates/registry-evidence-oid4vci/tests/draft13_profile.rs, draft13_metadata_is_unchanged_by_display,
     inspect_shows_the_draft13_metadata_only_when_the_profile_is_on;
     products/evidence/contracts/oid4vci-profile.yaml, credential_configurations_supported;
-    crates/registry-evidence-oid4vci/src/issuer.rs, IssuanceError, Unavailable;
-    crates/registry-evidence-oid4vci/src/main.rs, the service metadata is unavailable. */}
+    crates/registry-evidence-oid4vci/src/issuer.rs, IssuanceError, Unavailable. */}
 
 ## Serve
 
-Render the HTTP contract your own front end and the wallet will call, then start the service:
+Export the OpenAPI document (also rendered in the [wallet delivery API reference](../../reference/apis/evidence-oid4vci/)) and start the service:
 
 ```sh
 rstack evidence oid4vci openapi --output evidence-oid4vci.openapi.json
@@ -355,28 +221,21 @@ rstack evidence oid4vci openapi --output evidence-oid4vci.openapi.json
 rstack evidence oid4vci serve --runtime-config runtime.yaml
 ```
 
-Your front end creates a credential offer at `/offers` with an access token the `offers` block
-admits; the wallet calls the two `/.well-known` metadata routes, `/token`, `/nonce`, and
-`/credential`. The [wallet delivery API reference](../../reference/apis/evidence-oid4vci/) renders
-the same document. `/health` answers `{"status":"ok"}` while the process runs, and `/ready`
-answers with `status: ready`, `posture`, and `developmentSettings` while the required local audit destination can accept entries. It
-answers `503` after that destination stops or stalls. Readiness does not depend on the state of the
-gateway or token issuer.
+Your back office calls `/offers`, and wallets call the `/.well-known` metadata routes, `/token`, `/nonce`, and `/credential`.
+`/health` returns `{"status":"ok"}` while running.
+`/ready` returns `status: ready`, `posture`, and `developmentSettings` while the local audit writer accepts entries, and `503` if audit stalls (it does not probe Evidence or the token issuer).
 
-Run exactly one replica: offers, codes, and tokens live in process memory, and a restart
-invalidates every outstanding exchange. An independent process has a different tagging key and no
-matching live state, so it refuses another process's codes and tokens as unknown. One replica keeps
-every later request routed to the process that created the exchange.
+Run exactly one replica.
+Offers, codes, and tokens live in process memory with a process-local tagging key, so restarts invalidate outstanding exchanges and a second replica rejects the first replica's tokens.
 
 :::caution
-Every Evidence bundle or batch ceiling change requires a coordinated restart, even for a label correction.
+Every Evidence bundle or batch ceiling change requires a coordinated restart, even for a label edit.
 Waiting for the catalogue cache to expire cannot replace this cutover.
 
-1. Stop `evidence-oid4vci` and discard outstanding offers and other exchanges.
+1. Stop `evidence-oid4vci`, discarding outstanding exchanges.
 2. Update or restart Evidence and wait until it is ready.
-3. [Inspect the metadata](#inspect-what-wallets-will-read) before restarting the adapter.
-   Check the public names, including defaults, and the claim paths.
-4. Restart the adapter only when the metadata is correct. Issue replacement offers as needed.
+3. [Inspect the metadata](#check-offline-and-inspect-metadata) and verify public names, defaults, and claim paths.
+4. Start `evidence-oid4vci` only once the metadata is right, then issue replacement offers as needed.
 
 :::
 
@@ -387,38 +246,36 @@ Waiting for the catalogue cache to expire cannot replace this cutover.
     crates/registry-evidence-oid4vci/src/issuer.rs, CATALOG_LIFETIME;
     products/evidence/contracts/oid4vci-profile.yaml, honest_limits. */}
 
-## Limits and refusals
+## Limits, proofs, and signed payload
 
-The service bounds what a caller can make it do. Every response carries the shared security
-headers, and a request body over `listener.maximumRequestBytes` (16384 bytes by default, 1024 to
-1048576) is refused before it is parsed. A request the web framework refuses, for a malformed body,
-an oversize body, or an unsupported content type, is answered in the service's
-`{"error", "error_description"}` JSON shape and not in plain text.
+Requests larger than `listener.maximumRequestBytes` (default 16,384, range 1,024 to 1,048,576) or malformed requests return `{"error", "error_description"}` JSON rather than plain text.
+Token-bucket defaults under optional `rateLimits` (returning `429` with `Retry-After` and `temporarily_unavailable` when spent):
 
-The optional `rateLimits` block sets request budgets as token buckets. A runtime file without it is
-valid and takes the defaults below. A request over its budget is answered `429` with a `Retry-After`
-header and `{"error": "temporarily_unavailable"}`.
-
-| Key | Default | What it budgets |
+| Key | Default | Budget |
 | --- | --- | --- |
-| `offersPerPrincipalPerMinute` | 600 | Offers one authorised principal (the token's client, else its subject) may create per minute |
-| `offerBurst` | 60 | The most offers one principal may create in a burst |
-| `walletRequestsPerMinute` | 3000 | Requests per minute each of the token, nonce, and credential endpoints takes from all wallets together |
-| `walletRequestBurst` | 300 | The most requests each of those endpoints admits in a burst |
+| `offersPerPrincipalPerMinute` | 600 | Offers per authorised client (or subject) per minute |
+| `offerBurst` | 60 | Offer burst per principal |
+| `walletRequestsPerMinute` | 3000 | Shared requests per minute on each of `/token`, `/nonce`, and `/credential` |
+| `walletRequestBurst` | 300 | Shared burst on each wallet endpoint |
 
-The token, nonce, and credential endpoints each have one budget shared by every wallet, so a busy
-deployment spends it quickly. These budgets use one key for all wallets, so they bound the service as
-a whole and cannot tell one client from another: a single source can spend a shared budget and lock
-every wallet out of that endpoint until it refills. Rate limit per source address at your ingress in
-front of those three paths as well. Check that the defaults suit your wallet traffic before you
-upgrade a busy deployment, and raise them in `rateLimits` rather than behind the proxy alone.
+Because the wallet endpoint buckets are shared across all callers, one abusive source can exhaust them for every wallet.
+Enforce per-source rate limits at your ingress as well, and tune `rateLimits` for busy deployments.
+
+On `/credential`, each `jwt` proof is checked for `typ: openid4vci-proof+jwt`, one key nomination (inline public `jwk` or local `did:jwk` `kid`), matching ES256 `alg`, valid signature, exact `aud` matching `credentialIssuer`, fresh `iat`, current `nonce`, unexpired optional `exp`, and absent `iss`.
+Unknown payload claims (such as `jti`) are ignored, while header parameters remain a closed set.
+Refusals answer `invalid_proof` with the failed rule name and never echo values.
+
+The signed credential carries Evidence's exact bytes: every disclosure goes to the holder (selective disclosure hides values from verifiers, not from the holder's wallet), alongside 19 visible top-level members (`iss`, `issuedBy`, `vct`, `supportsRequirement`, `purpose`, `assuranceProfile`, `configurationRevision`, `observedAt`, `iat`, `exp`, `subjectBinding`, `subjects`, `cnf`, `id`/`jti`, `providedBy`, `sub`, `_sd_alg`, `_sd`, plus `structuredValues` when projected, whole projected objects must be disclosed together).
+Holder-bound credentials omit `audience`, `requestNonce`, `status`, `nbf`, and `aud`.
 
 {/* Evidence: crates/registry-evidence-oid4vci/src/service.rs, Limits, admit, limiter_refusal, offer_limiter_key, wallet_endpoint,
-    build_app, normalize_rejections, security_headers;
+    build_app, normalize_rejections, security_headers, ProofRefusal;
     crates/registry-evidence-oid4vci/src/config.rs, RateLimitsConfig, maximum_request_bytes;
-    products/evidence/generated/oid4vci-runtime/oid4vci-runtime.schema.json, rateLimits,
-    offersPerPrincipalPerMinute, walletRequestsPerMinute;
-    products/evidence/CHANGELOG.md, Unreleased. */}
+    crates/registry-platform-sdjwt/src/lib.rs, validate_oid4vci_proof_jwt, Oid4vciProofCheck, SdJwtIssuanceInput;
+    products/evidence/contracts/sd-jwt-vc-profile.yaml, protected_header, claims, verifier_rules;
+    products/evidence/contracts/holder-bound-profile.yaml, binding_derivation, trust_chain;
+    crates/registry-evidence-verifier/src/sdjwt_vc.rs, issuance_input, evidence_payload_from_claims,
+    a_holder_bound_projection_carries_no_audience_and_no_request_nonce. */}
 
 ## Metrics
 
@@ -436,183 +293,56 @@ Set `metricsListener.bind` to serve Prometheus text at `/metrics` on a private a
 
 {/* Evidence: crates/registry-evidence-oid4vci/src/observability.rs, Outcome, ALL, render_metrics. */}
 
-## What a wallet proof must carry
-
-The `/credential` request carries one `jwt` proof for each holder key. The service checks, in this
-order, a bare `openid4vci-proof+jwt` header `typ`, one key nomination (an inline public `jwk` or a
-local `did:jwk` `kid`), an ES256 `alg` that agrees with the key, the signature, and then the
-payload claims it uses: `aud` must be the credential issuer identifier as one string, `iat` must be
-fresh, `nonce` must be the current challenge, and an optional `exp` must not have passed. `iss`
-must be absent, because a pre-authorized code flow has no authenticated client.
-
-Every other payload claim is ignored, as RFC 7519 section 4 directs for claims an implementation
-does not understand, so a wallet library that adds `jti` still receives its credential. Header
-parameters stay a closed set.
-
-A refused proof answers `invalid_proof` with an `error_description` that names the failed rule, for
-example "the proof was not accepted: required claim `nonce` is missing". The same wording goes to
-the service log. Neither repeats a nonce, a key, or any value the proof carried.
-
-{/* Evidence: crates/registry-platform-sdjwt/src/lib.rs, validate_oid4vci_proof_jwt,
-    Oid4vciProofCheck; crates/registry-evidence-oid4vci/src/service.rs, ProofRefusal;
-    products/evidence/contracts/oid4vci-profile.yaml, proof_rules. */}
-
-## What stays in the signed credential
-
-The delivery service passes on the exact bytes Evidence signed.
-The holder receives every disclosure. Selective disclosure lets the holder withhold values
-from a verifier. It cannot shorten the list of fields a wallet chooses to show the holder.
-
-Before any structured projections, the holder-bound payload has 19 visible top-level members.
-These stay visible to a verifier even when the holder withholds a fact.
-
-- The verifier uses `iss` to identify the technical provider that signed the credential.
-  `issuedBy` identifies the legal issuer.
-- The verifier checks the credential type (`vct`), requirement (`supportsRequirement`),
-  `purpose`, `assuranceProfile`, and `configurationRevision` against its policy.
-- `observedAt` records when Evidence read the fact.
-  The verifier checks this against the signing time (`iat`) and checks expiry (`exp`).
-- `subjectBinding` declares the binding mode.
-  The verifier checks every role and holder-derived binding in `subjects`.
-  The holder proves possession of the key identified by `cnf` at presentation.
-- The verifier checks three repeated values when it reconstructs the assertion.
-  `id` repeats the Evidence identifier in `jti`, `providedBy` repeats `iss`, and
-  `sub` repeats `subjects[0].binding`.
-- `_sd_alg` names the digest algorithm. The verifier checks disclosures against the digests
-  in `_sd`. Each unprojected output has one disclosure named by its concept identifier.
-
-For a projected structured value, `structuredValues` describes the mapping without source values.
-The named object has its own `_sd` with a digest for each direct field's disclosure.
-The Evidence verifier requires the whole structured value if you present it.
-
-The signed credential omits `audience` and `requestNonce` in holder-bound mode.
-The profile also omits `status`, `nbf`, and `aud`.
-The protected header identifies the format (`typ`), signature algorithm (`alg`), and signing
-key (`kid`). When configured, `x5c` carries the certificate chain.
-
-{/* Evidence: products/evidence/contracts/sd-jwt-vc-profile.yaml, protected_header, claims, verifier_rules;
-    products/evidence/contracts/holder-bound-profile.yaml, binding_derivation, trust_chain;
-    crates/registry-platform-sdjwt/src/lib.rs, SdJwtIssuanceInput;
-    crates/registry-evidence-verifier/src/sdjwt_vc.rs, issuance_input, evidence_payload_from_claims,
-    a_holder_bound_projection_carries_no_audience_and_no_request_nonce;
-    crates/registry-evidence-verifier/src/verifier.rs, HolderBoundPresentationPolicyDocument. */}
-
 ## Check wallet interoperability
 
-### Local protocol checks
+Local interoperability tests verify `evidence-oid4vci` against pinned Inji Wallet request shapes and 12 refusal cases in the pre-authorized code flow (`did:jwk`, ES256, `dc+sd-jwt`), recorded in the
+[pinned profile](https://github.com/registrystack/registry-stack/blob/main/products/evidence/fixtures/interoperability/inji-oid4vci/profile.json),
+[receipt](https://github.com/registrystack/registry-stack/blob/main/products/evidence/fixtures/interoperability/inji-oid4vci/receipt.json), and
+[check scripts](https://github.com/registrystack/registry-stack/tree/main/products/evidence/scripts/compat).
+Those checks apply only to the pinned revisions, do not certify general Inji compatibility, and exclude PAR/DPoP, deferred or encrypted issuance, and multi-replica operation.
+Always confirm your real wallet end to end against `/offers` and compare the saved card title, labels, and field order with `inspect`.
 
-The local protocol check uses the Inji Wallet request and response shapes from the
-[pinned profile](https://github.com/registrystack/registry-stack/blob/main/products/evidence/fixtures/interoperability/inji-oid4vci/profile.json)
-for specific wallet, Kotlin client, and Swift client revisions.
-The check drives the `evidence-oid4vci` binary through the pre-authorized code flow of OID4VCI 1.0 Final.
-It uses a `did:jwk` holder key and an ES256 proof and verifies the returned `dc+sd-jwt` as holder-bound Evidence.
-The profile lists twelve refusal cases, including a wrong proof audience, an expired nonce,
-and a replayed access token.
-An adapter test checks that a client can collect and present a credential while ignoring
-display metadata.
-These checks do not exercise a device or wallet interface.
-They exclude authorization code with PAR and DPoP, deferred or encrypted issuance, and more than one replica.
-The
-[receipt](https://github.com/registrystack/registry-stack/blob/main/products/evidence/fixtures/interoperability/inji-oid4vci/receipt.json)
-records the environment and upstream client tests that passed on 2026-08-09.
-That result applies only to the pinned revisions.
-It establishes neither certification nor general Inji compatibility.
-The
-[check scripts](https://github.com/registrystack/registry-stack/tree/main/products/evidence/scripts/compat)
-live in the repository for contributors.
+### Display on an Android emulator
+
+A display probe on a modified build of Inji Mobile `v1.0.0-rc.1` (keystore capability check adjusted only to boot on an emulator) observed that:
+
+- Labelled facts whose claim name contained a dot vanished from the details view (prefer dot-free concept URNs such as `urn:example:permit:valid` if targeting that build).
+- Language tags matched exactly (`fil` did not match `fil-PH`), falling back to the first tag in sort order.
+- Structured value labels and `logo.uri` images were not rendered.
 
 {/* Evidence: products/evidence/fixtures/interoperability/inji-oid4vci/profile.json, upstream,
     metadata, wire, negativeCases, exclusions, testedOn;
     products/evidence/fixtures/interoperability/inji-oid4vci/receipt.json, results, claimBoundary;
+    products/evidence/fixtures/interoperability/inji-oid4vci/display-receipt.json, runs, remainingWalletBehaviour;
     crates/registry-evidence-oid4vci/tests/inji_interoperability.rs,
-    a_client_that_ignores_display_metadata_still_collects_and_presents;
-    products/evidence/contracts/oid4vci-profile.yaml, claim_rule. */}
-
-### Display on an Android emulator
-
-A separate display probe used a modified build of Inji Mobile `v1.0.0-rc.1` on an Android emulator.
-Only one line in the keystore capability check changed to let the app start.
-The metadata and display code stayed unchanged.
-The probe served edited copies of issuer metadata in place of the adapter's own document.
-Two observations apply to that build and setup.
-
-- A labelled fact disappeared from the details view when its claim name contained a dot.
-  For this build, choose concept identifiers without dots, such as `urn:example:permit:valid` (a URN).
-- The wallet matched language tags exactly. A device set to `fil` did not select `fil-PH` as a match.
-  For fact labels, this build fell back to the first language published in tag order, so you
-  cannot choose the fallback.
-
-With the adapter's own metadata, this build omitted the label for a structured value and
-showed its fields after the wallet's own rows.
-This build did not request or show either logo published as `logo.uri`.
-
-{/* Evidence: products/evidence/fixtures/interoperability/inji-oid4vci/display-receipt.json,
-    runs, remainingWalletBehaviour;
-    crates/registry-evidence-oid4vci/src/metadata.rs, display_entries. */}
-
-### Check your deployment
-
-Have your front end create a credential offer at `/offers` for a holder-bound definition.
-Open the offer in the wallet your holders use.
-The wallet reads the metadata, redeems the pre-authorized code at `/token`, fetches a nonce,
-and calls `/credential`. It stores the Evidence response bound to the wallet's key.
-Compare the saved card's title and the labels and order of its facts with the
-[metadata you inspected](#inspect-what-wallets-will-read).
+    a_client_that_ignores_display_metadata_still_collects_and_presents. */}
 
 ## Troubleshooting
 
-### Inspection reports that the service metadata is unavailable
-
-If Evidence is reachable, check the size of the definitions response for the adapter's client identity.
-The adapter reads at most 256 KiB for the entire document before filtering for wallet delivery.
-Definitions the adapter cannot offer to wallets count too.
-Adding translations can put the catalogue over the limit. The adapter has no setting to raise it.
-
-If the response is too large, shorten translations or narrow the client's Evidence grants to the definitions it needs.
-During the [coordinated restart](#serve), confirm that `inspect` lists the expected configurations.
-
-{/* Evidence: crates/registry-evidence-client/src/config.rs, DEFAULT_MAX_METADATA_BYTES;
-    crates/registry-evidence-client/src/client.rs, discover, get_json,
-    the_metadata_bound_is_not_the_signed_response_bound;
-    crates/registry-evidence-oid4vci/src/issuer.rs, EvidenceIssuer, catalog, IssuanceError;
-    crates/registry-evidence-oid4vci/src/metadata.rs, CredentialCatalog, configuration_for;
-    crates/registry-evidence-oid4vci/src/main.rs, the service metadata is unavailable. */}
-
-### The credential is missing from the metadata
-
-If `inspect` omits your requirement, check the definition and the matching grants for
-the delivery service's Evidence client.
-Both must be holder-bound and include `sd-jwt-vc-batch` in `representations`.
-With only `sd-jwt-vc`, the service silently skips the definition even for one key.
-Check that only one eligible definition uses that requirement identifier.
-Deploy the corrected project or authority with a [coordinated restart](#serve) and run
-[`inspect`](#inspect-what-wallets-will-read) again.
-
-{/* Evidence: crates/registry-evidence-oid4vci/src/metadata.rs,
-    a_holder_bound_requirement_without_batch_issuance_is_never_published,
-    a_requirement_carried_by_two_definitions_is_dropped_rather_than_chosen_between;
-    crates/registry-evidence/src/runtime.rs, discovery_definition. */}
-
-### Configuration and proof errors
+- Metadata unavailable when Evidence is reachable: the adapter caps the full Evidence definitions response at 256 KiB (not configurable) before filtering, including non-wallet definitions and translations.
+  Shorten translations or narrow the delivery client's Evidence grants, then perform a [coordinated restart](#serve).
+- Requirement missing from `inspect`: verify both the definition and the delivery client's grants set `subjectBinding: holder-bound` and include `sd-jwt-vc-batch` (definitions with only `sd-jwt-vc` or duplicate requirement identifiers are silently skipped), then run a [coordinated restart](#serve).
 
 | Code | Meaning | Recovery |
 | --- | --- | --- |
-| `platform.runtime-config.unavailable` | The runtime file could not be read. | Check that the file exists and that the runtime user can read it. |
-| `evidence.oid4vci.https-required` | A called origin requires HTTPS or loopback HTTP, or an issuer identifier or assertion audience requires HTTPS. | Use HTTPS, or use loopback HTTP for a called origin. |
-| `evidence.oid4vci.listener-port` | The listener port is zero. | Bind the listener to a non-zero private port your TLS proxy forwards to. |
-| `evidence.oid4vci.nonce-lifetime` | The nonce outlives the access token. | Lower `store.nonceLifetimeSeconds` to at most `store.accessTokenLifetimeSeconds`. |
-| `evidence.oid4vci.secret-file-root` | The file provider root is relative. | Write `secretProviders.file.root` as an absolute directory path. |
-| `evidence.oid4vci.secret-provider-disabled` | The key reference names a provider the file does not enable. | Declare that provider under `secretProviders`, or reference the key through an enabled one. |
-| `evidence.oid4vci.audit-secret-provider-disabled` | The audit hash key reference names a provider the file does not enable. | Declare that provider under `secretProviders`, or reference the audit key through an enabled one. |
-| `evidence.oid4vci.invalid-audit` | The audit destination settings do not describe a usable file or stdout destination. | Use an absolute file path with valid rotation and retention settings, or select stdout with no file-only settings. |
-| `evidence.oid4vci.metrics-shared-binding` | The metrics listener shares the delivery binding. | Bind the metrics listener to a port the delivery listener does not use. |
-| `evidence.posture.unrestricted-offer-gate` | An unrestricted offer gate requires development. | List the clients and scopes for production. |
-| `evidence.posture.insecure-offer-issuer-http` | The offer issuer HTTP opt-in requires development. | Use HTTPS beyond loopback. |
-| `evidence.posture.supervised-validation` | Supervised validation requires development. | Use strict validation and publish an HTTPS issuer in production. |
-| `evidence.oid4vci.wildcard-spelled-item` | An `offers` list item spells `*` or `unrestricted`, which matches only itself (a warning). | Remove the item and list the real client or scope names. |
-| `invalid_proof` (wallet response) | The proof failed a named check. | Read the check in `error_description`, then correct that header parameter or claim in the wallet's proof. |
+| `platform.runtime-config.unavailable` | Runtime file unreadable | Confirm path and file permissions for the service user |
+| `evidence.oid4vci.https-required` | Non-HTTPS origin, issuer, or audience | Use HTTPS (or loopback HTTP for a called origin) |
+| `evidence.oid4vci.listener-port` | Listener port is zero | Bind a non-zero private port behind your TLS proxy |
+| `evidence.oid4vci.nonce-lifetime` | Nonce outlives access token | Set `store.nonceLifetimeSeconds` at most `store.accessTokenLifetimeSeconds` |
+| `evidence.oid4vci.secret-file-root` | Relative secret root | Use an absolute `secretProviders.file.root` |
+| `evidence.oid4vci.secret-provider-disabled` / `audit-secret-provider-disabled` | Key references disabled provider | Enable that provider under `secretProviders` or switch reference |
+| `evidence.oid4vci.invalid-audit` | Unusable audit destination settings | Set an absolute file path with valid rotation/retention, or `stdout` without file-only keys |
+| `evidence.oid4vci.metrics-shared-binding` | Metrics shares delivery socket | Move `metricsListener.bind` to a separate port |
+| `evidence.posture.unrestricted-offer-gate` / `insecure-offer-issuer-http` / `supervised-validation` | Development-only setting in production | Use explicit lists, HTTPS beyond loopback, and strict validation in production |
+| `evidence.oid4vci.wildcard-spelled-item` | Literal `*` or `unrestricted` in list (warning) | Replace with real client or scope names |
+| `invalid_proof` (wallet response) | Proof failed a named check | Fix the header or claim named in `error_description` |
 
-{/* Evidence: crates/registry-platform-config/src/loader.rs, UNAVAILABLE_CODE;
+{/* Evidence: crates/registry-evidence-client/src/config.rs, DEFAULT_MAX_METADATA_BYTES;
+    crates/registry-evidence-client/src/client.rs, discover, get_json;
+    crates/registry-evidence-oid4vci/src/metadata.rs,
+    a_holder_bound_requirement_without_batch_issuance_is_never_published,
+    a_requirement_carried_by_two_definitions_is_dropped_rather_than_chosen_between;
+    crates/registry-platform-config/src/loader.rs, UNAVAILABLE_CODE;
     crates/registry-evidence-oid4vci/src/config.rs, HTTPS_REQUIRED, evidence.oid4vci.listener-port,
     evidence.oid4vci.nonce-lifetime, evidence.oid4vci.secret-file-root,
     evidence.oid4vci.secret-provider-disabled, evidence.oid4vci.audit-secret-provider-disabled,

@@ -11,171 +11,74 @@ locale: en
 standards_referenced: []
 ---
 
-Use this page to decide which Registry Stack surfaces you can build on across releases. It names
-the promised products and surfaces, the experimental ones, the rules a change to a covered surface
-follows, and how state moves from one release to the next. The promise takes effect at Registry
-Stack `1.0.0`, when all six promised products reach 1.0 together.
+Use this page to decide which Registry Stack surfaces you can build on across releases. The 1.0 compatibility promise takes effect at `1.0.0`, when the six promised products reach 1.0 together.
 
 ## Versioning
 
-Registry Stack 1.0 is one release with one Stack version and the tag `vMAJOR.MINOR.PATCH`.
-Base Registry Engine, Registry Evidence, Registry Casework, Registry Coordinator, Registry
-Discovery and Registry Manifest reach 1.0 together. Discovery remains on the Stack release train
-through 1.0; independent product releases are deferred until after that cut.
+Registry Stack 1.0 ships as one release under `vMAJOR.MINOR.PATCH` covering Base Registry Engine (BReg), Registry Evidence, Registry Casework, Registry Coordinator, Registry Discovery, and Registry Manifest (independent Discovery releases wait until after 1.0).
 
-Across Stack 1.x, patches do not break covered surface. A minor may remove HTTP or configuration
-surface deprecated in an earlier minor; removing deprecated SDK methods requires a major.
-Before 1.0, breaking changes require a minor release, a `BREAKING:` note and concrete migration
-steps. Patches remain compatible.
-
-The Node and Python SDKs have one package version each. Compatibility is specified per product
-namespace. A breaking change to any promised SDK namespace requires a major version of the whole
-package, even if other namespaces are unchanged.
+- **Across 1.x**: patches never break covered surfaces. Minors may remove HTTP or configuration surfaces deprecated in an earlier minor. Removing deprecated SDK methods requires a major release (Node and Python SDKs version one package per language, so breaking any promised namespace requires a major bump).
+- **Before 1.0**: breaking changes require a minor release, a `BREAKING:` note, and concrete migration steps. Patches stay compatible.
 
 {/* Evidence: release/units.yaml; release/scripts/release_distribution.py;
     crates/registry-discovery/Cargo.toml; crates/registry-discoveryctl/Cargo.toml. */}
 
 ## Promised products
 
-The promise covers six products: Base Registry Engine, Registry Evidence, Registry Casework,
-Registry Coordinator, Registry Discovery, and Registry Manifest. For each, it covers the
-configuration files, identified by their `apiVersion` or schema version, and the HTTP API with its
-OpenAPI document and its problem `code` values. The linked references define each surface; if this page and a reference disagree,
-the reference wins.
+For each promised product, the promise covers its configuration (`apiVersion`/schema), HTTP API, OpenAPI document, problem `code` values, and its namespace in `@registrystack/client-node`, `registry-stack-client` (Python), and `registry-stack-client` (Rust, from release tag). If this page disagrees with a linked reference, the reference wins.
 
 | Product | Configuration | HTTP API |
 | --- | --- | --- |
-| Base Registry Engine | [`registry.yaml`, `module.yaml`, and `runtime.yaml`](../breg-configuration/), including the Rhai action handler ABI `registry.action-plan/v1` | [Base Registry Engine API](../breg-api/) |
-| Registry Evidence | [Bundle and runtime files](../evidence-configuration/) | [Registry Evidence API](../apis/registry-evidence/) and [problem types](../evidence-problems/), including the signed JWS, unsigned JSON envelope, SD-JWT VC, and holder-bound issuance envelope response formats |
+| Base Registry Engine | [`registry.yaml`, `module.yaml`, `runtime.yaml`](../breg-configuration/), Rhai ABI `registry.action-plan/v1`, WASM ABI below | [Base Registry Engine API](../breg-api/), plus the `v1` [event record view](../../configure/breg-event-records/#project-the-client-event-record-view) |
+| Registry Evidence | Compiled [bundle and runtime files](../evidence-configuration/) (`EvidenceProject`, `EvidenceTarget`, `EvidenceTargetAuthority` authoring files stay outside the promise) | [Evidence API](../apis/registry-evidence/), [problem types](../evidence-problems/), versioned `/v1/evidence`, `/v1/evidence/batch`, `/v1/evidence-definitions`, and operational `/health`, `/ready`, `/openapi.json`, `/catalog.jsonld`, `/.well-known/*` (JWS, unsigned JSON, SD-JWT VC, holder-bound issuance) |
 | Registry Casework | [Casework policy](../../configure/casework/) and [runtime file](../../operate/casework/#write-the-runtime-file) | [Casework API](../apis/registry-casework/) |
-| Registry Coordinator | [`workflow.yaml`, `runtime.yaml`, and `fixtures/*.yaml`](../coordinator-configuration/) | [Coordinator API](../apis/registry-coordinator/) |
-| Registry Discovery | [Origins, evidence-type mappings, and runtime file](../../configure/discovery/) | [`GET /v1/participants`, `GET /v1/catalog` and `GET /v1/catalog.jsonld`](../../configure/discovery/#find-a-data-service), [`GET /v1/operations`](../../configure/discovery/#inspect-a-published-operation), [`GET /v1/services` and `POST /v1/evidence-types/resolve`](../../tutorials/publish-and-consume-discovery-index/#resolve-a-requirement) |
+| Registry Coordinator | `v1` [`workflow.yaml`, `runtime.yaml`, `fixtures/*.yaml`](../coordinator-configuration/) and 5-step workflow model | [Coordinator API](../apis/registry-coordinator/) (generated OpenAPI file, versioned run/event/completion routes, operator routes, `/health`, `/ready`) |
+| Registry Discovery | [Origins, evidence-type mappings, runtime file](../../configure/discovery/) (in 0.60, DCAT/DSP routes and origins are experimental) | [`GET /v1/services` and `POST /v1/evidence-types/resolve`](../../tutorials/publish-and-consume-discovery-index/#resolve-a-requirement) (planned 1.0 adds `/v1/participants`, `/v1/catalog`, `/v1/catalog.jsonld`, `/v1/operations`) |
 | Registry Manifest | [`registry-manifest/v1` metadata documents](../../products/registry-manifest/reference/) | None |
 
-For Registry Discovery in 0.60, treat the `dcat-jsonld` and `dsp-2025-1` origins,
-their `contracts` and `dsp` settings, the participants, catalogue, JSON-LD and operations
-routes, and `discoveryctl dsp-dataset` as experimental. The table describes the planned
-1.0 scope. Follow the [catalogue guide](../../configure/discovery/#add-a-dcat-or-dsp-catalogue)
-for the current limits.
+A member of a promised SDK namespace that calls an [experimental surface](#experimental-surfaces) (such as BReg statistics, Casework `scheduling` bounds, or Coordinator Scheduling/Messaging operations) stays experimental with that surface. See [Client API reference](../client-api/).
 
-Registry Evidence's promised configuration is the compiled bundle and its runtime file. The
-authored files `evidencectl` compiles into a bundle, `EvidenceProject`, `EvidenceTarget`, and
-`EvidenceTargetAuthority`, are tooling formats outside the promise and may change in any minor
-release. The bundle they compile to stays covered.
+### Registry Evidence Version 1 and BReg WASM handlers
 
-{/* Evidence: products/platform/config-formats.yaml, the stability of evidence/project,
-    evidence/target and evidence/target-authority;
-    crates/registry-breg/src/contract.rs, evidence_providers. */}
+- **Evidence frozen contracts**: `products/evidence/contracts/` defines the configuration and HTTP surfaces and follows the same promise and deprecation rules as the other promised products.
+- **BReg WASM action handlers** ([guide](../../configure/breg-wasm-action-handlers/)): promised for `handler.type: wasm`, `module`, ABI `registry.action-plan/v1`, zero-import wasm32 core module exports (`alloc`, `handle`, `result_ptr`, `result_len`, `memory`), status codes (`0`, `1`, `2`), `{"inputs": ...}` / outcome JSON, and `wasmExecution` keys (`maximumModuleBytes`, `maximumGuestMemoryBytes`, `backend`). Raising limits is additive, lowering them is breaking. Fuel budgets, speed, Wasmtime version, WASM hook handlers, and the WASM handler SDK are outside the promise.
 
-Registry Evidence's versioned routes are `POST /v1/evidence`, `POST /v1/evidence/batch`, and
-`GET /v1/evidence-definitions`. Its operational routes are `/health`, `/ready`, `/openapi.json`,
-`/catalog.jsonld`, `/.well-known/evidence/jwks.json`, `/.well-known/jwt-vc-issuer`, and
-`/.well-known/oauth-protected-resource`. The public certificate check,
-`POST /v1/public-check`, is a versioned route that stays outside the promise: see
-[experimental surfaces](#experimental-surfaces).
-
-Registry Coordinator's promise covers its workflow model of five step types, its run API, and
-the `coordinator` SDK namespace. Its versioned routes are `GET /v1/workflows/{workflowId}`,
-`POST /v1/runs`, `GET /v1/runs`, `GET /v1/runs/{runId}`, `GET /v1/runs/{runId}/inspect`,
-`POST /v1/runs/{runId}/retry-same`, `POST /v1/runs/{runId}/cancel`, `POST /v1/runs/{runId}/reconcile`,
-`POST /v1/runs/{runId}/check`, `POST /v1/events/{workflowId}/{triggerId}`, and
-`POST /v1/review-completions`. Its deployment-wide operator routes are `GET /v1/doctor`,
-`POST /v1/restore-hold`, `POST /v1/release-restore-hold`, `POST /v1/release-admission-hold`,
-`POST /v1/complete-execution-recovery`, and `POST /v1/retention`. Its operational routes are
-`/health` and `/ready`. The runtime serves no OpenAPI document: the promised document is the
-generated file the API reference renders. Its project, runtime and fixture formats use `v1`.
-The Coordinator operations that call Registry Scheduling or Registry Messaging remain
-[experimental](#experimental-surfaces) with those products. Stack releases ship the Coordinator
-binaries and installer from `v0.44.0`.
-They include the Coordinator container image from `v0.52.0`.
-
-{/* Evidence: products/coordinator/generated/openapi/coordinator.openapi.json, paths;
+{/* Evidence: products/platform/config-formats.yaml, the stability of evidence/project, evidence/target and evidence/target-authority;
+    crates/registry-breg/src/contract.rs, evidence_providers, ACTION_PLAN_ABI_V1;
+    products/coordinator/generated/openapi/coordinator.openapi.json, paths;
     crates/registry-coordinator/src/http.rs, router;
     crates/registry-review-protocol/src/lib.rs, REVIEW_COMPLETIONS_PATH;
     crates/registry-coordinator/src/authoring.rs, AuthoredStep;
     crates/registry-coordinator/src/runtime.rs;
     crates/registry-coordinator/src/definition.rs;
     crates/registry-coordinator/src/scenarios.rs;
-    release/scripts/release_roster.py, COORDINATOR_BINARY_FIRST_RELEASE and
-    COORDINATOR_FIRST_RELEASE; release/manifests/registry-stack-beta-64.yaml. */}
-
-{/* Evidence: products/evidence/examples/public-check/README.md;
-    crates/registry-evidence/src/public_check_tests.rs,
-    an_unactivated_check_answers_exactly_as_an_unknown_route. */}
-
-{/* Evidence: crates/registry-discovery/src/server.rs, SERVICES_ROUTE and EVIDENCE_TYPES_ROUTE;
-    crates/registry-breg/src/contract.rs, ACTION_PLAN_ABI_V1;
+    release/scripts/release_roster.py, COORDINATOR_BINARY_FIRST_RELEASE and COORDINATOR_FIRST_RELEASE;
+    release/manifests/registry-stack-beta-64.yaml;
+    products/evidence/examples/public-check/README.md;
+    crates/registry-evidence/src/public_check_tests.rs, an_unactivated_check_answers_exactly_as_an_unknown_route;
+    crates/registry-discovery/src/server.rs, SERVICES_ROUTE and EVIDENCE_TYPES_ROUTE;
     products/evidence/contracts/bundle.schema.yaml, the response-formats enum;
     crates/registry-stack-client-node/breg/client.d.ts, statisticsLive and statisticsPublish;
-    crates/registry-stack-client/src/lib.rs, TaskGrantBounds and SchedulingTaskPermission. */}
-
-The promise also covers the client SDKs: the Node.js package `@registrystack/client-node`, the Python
-package `registry-stack-client`, and the Rust crate `registry-stack-client` taken from the release
-tag. In each, the `breg`, `evidence`, `casework`, `coordinator`, and `discovery` namespaces are
-promised. The SDKs are additive-only across 1.x, because a version range on a published package, such as npm `^1.2.0`
-or pip `~=1.2`, picks up minor releases automatically: a minor release may deprecate an SDK method,
-and its removal waits for `2.0`. A member of a promised namespace that reaches an
-[experimental surface](#experimental-surfaces) is experimental with that surface: for example, the
-statistics methods of the `breg` namespace, and the `scheduling` variant of task grant bounds in
-the `casework` namespace, and the `coordinator` operations listed under
-[experimental surfaces](#experimental-surfaces). See the [client API reference](../client-api/).
-
-The Base Registry Engine SDK promise includes the read-only [event record view](../../configure/breg-event-records/#project-the-client-event-record-view)
-and its `v1` output contract.
-
-{/* Evidence: crates/registry-breg-client/src/event_record.rs, EVENT_RECORD_VIEW_CONTRACT;
-    products/breg/contracts/event-record-view/EventRecordView.schema.json, contract. */}
+    crates/registry-stack-client/src/lib.rs, TaskGrantBounds and SchedulingTaskPermission;
+    crates/registry-breg-client/src/event_record.rs, EVENT_RECORD_VIEW_CONTRACT;
+    products/breg/contracts/event-record-view/EventRecordView.schema.json, contract;
+    crates/registry-breg/src/wasm_handler.rs, structural_violation() and admission_violation();
+    crates/registry-platform-script/src/wasm.rs, GuestMalformedRequest and GuestInternalError. */}
 
 ## Experimental surfaces
 
-These surfaces stay outside the promise, including those whose release packaging is still held.
-Those with a `v1alpha1` version string keep it, and each may change or be removed in any minor
-release without deprecation:
+These surfaces stay outside the 1.0 promise, keep `v1alpha1` format identifiers where versioned, and may change or be removed in any minor release without deprecation (Beta surfaces ship in numbered releases and follow the pre-1.0 `BREAKING:` note rule, nothing further):
 
-- In Discovery 0.60, the `dcat-jsonld` and `dsp-2025-1` profiles, their `contracts` and
-  `dsp` settings, `discoveryctl dsp-dataset`, and the GET routes `/v1/participants`,
-  `/v1/catalog`, `/v1/catalog.jsonld` and `/v1/operations`
-- Registry Scheduling, and the `scheduling` namespace of the client packages
-- Registry Messaging, and the `messaging` namespace the client packages carry from `v0.38.0`
-- Registry Render, and the `render` SDK namespace. Render client packages are held out of releases
-- Registry Document Store, in Beta from v0.57.0: its API, its project and runtime files, its
-  events, and the `registry-documents-client` Rust crate
-- the shared `record` and `auth` SDK namespaces
-- `breg-mcp` and `breg-review`, the citizen services beside Base Registry Engine
-- `evidence-oid4vci`, the wallet-facing delivery service beside Registry Evidence, including its
-  configuration, routes, and command-line flags
-- the Registry Stack `service.yaml`, `dev.yaml`, and `dev-journeys.yaml` authoring formats
-- the Base Registry Engine statistics routes under `/v1/statistics/`, and the
-  `statisticalDatasets` declarations behind them
-- the Base Registry Engine spatial adapter routes under `/v1/gis`
-- the Registry Evidence public certificate check: the `POST /v1/public-check` route, its
-  `registry.evidence.public-check/v1alpha1` answer, and the `publicCheck` members of an Evidence
-  project and of a target authority
-- calling Evidence from a Base Registry Engine governed action handler: the project's
-  `evidenceProviders`, the action's `evidence` declaration, and `evidence::resolve` inside the
-  handler
-- the `scheduling` variant of a Casework task grant's bounds
-- the Registry Coordinator operations that call an experimental product:
-  `messaging.submit-message/v1`, and the Scheduling operations `scheduling.read-service/v1`, `scheduling.read-availability/v1`,
-  `scheduling.preview-availability/v1`, `scheduling.create-hold/v1`, `scheduling.confirm-hold/v1`,
-  `scheduling.release-hold/v1`, `scheduling.create-appointment/v1`,
-  `scheduling.read-appointment/v1`, `scheduling.reschedule-appointment/v1`, and
-  `scheduling.cancel-appointment/v1`. The other fourteen catalogue operations call Base Registry
-  Engine, Casework, an external HTTP service, or the evaluation host, and are promised
+- **Products and services**: Registry Scheduling, Registry Messaging, Registry Render (client packages held out of releases), Registry Document Store (Beta from `v0.57.0`), `registry-session` (binary from `v0.51.0`, image from `v0.52.0`), `breg-mcp`, `breg-review`, and `evidence-oid4vci`.
+- **SDK and authoring**: `scheduling`, `messaging`, `render`, `record`, and `auth` SDK namespaces, plus `service.yaml`, `dev.yaml`, and `dev-journeys.yaml`.
+- **Product extensions**:
+  - Discovery 0.60 `dcat-jsonld` and `dsp-2025-1` profiles, `contracts`/`dsp` settings, `discoveryctl dsp-dataset`, and `/v1/participants`, `/v1/catalog`, `/v1/catalog.jsonld`, `/v1/operations`.
+  - BReg `/v1/statistics/` and `statisticalDatasets`, `/v1/gis`, and `evidence::resolve` in governed Actions (`evidenceProviders`, action `evidence`).
+  - Evidence `POST /v1/public-check` (`registry.evidence.public-check/v1alpha1`, `publicCheck` config).
+  - Casework `scheduling` task-grant bounds.
+  - Coordinator operations calling Messaging (`messaging.submit-message/v1`) or Scheduling (all 10 `scheduling.*` operations). The other 14 catalogue operations (BReg, Casework, external HTTP, evaluation) are promised.
 
-A product marked Beta is an experimental surface that numbered releases ship. Like every surface
-on this list, it may change or be removed in any minor release without deprecation. A breaking
-change still follows the pre-1.0 rule in [Versioning](#versioning): it comes in a minor release,
-with a `BREAKING:` note and concrete migration steps, and patches stay compatible. Beta promises
-nothing further.
-
-Numbered releases ship the session service binary, `registry-session`, from v0.51.0.
-The Session container image joins numbered releases from v0.52.0.
-
-In a 1.x release, a `v1alpha1` version string in current configuration, an API or a schema marks
-an experimental surface. Follow the [stable format migration](../../operate/advanced/upgrade-and-retire/#move-to-stable-format-identifiers)
-when upgrading a deployment that uses an earlier format. The published `registry-discovery-v1alpha1`
-profile resources remain available for offline validation of historical descriptions.
+Follow the [stable format migration](../../operate/advanced/upgrade-and-retire/#move-to-stable-format-identifiers) when upgrading from earlier `v1alpha1` formats. Historical `registry-discovery-v1alpha1` profile resources stay available for offline validation.
 
 {/* Evidence: crates/registry-breg/src/api/statistics.rs; crates/registry-breg/src/api/gis.rs;
     products/platform/config-formats.yaml, rstack/service, rstack/dev and rstack/journeys;
@@ -185,274 +88,88 @@ profile resources remain available for offline validation of historical descript
     products/breg/contracts/definition-of-done.yaml, BREG-V1-ACTION-EVIDENCE-TRIAL;
     products/discovery/README.md, the published registry-discovery-v1alpha1 profile resources;
     crates/registry-discovery-profile/src/lib.rs, PROFILE_ID;
-    release/scripts/release_roster.py, RENDER_CLIENT_FIRST_RELEASE, DOCUMENTS_FIRST_RELEASE,
-    SESSION_FIRST_RELEASE;
+    release/scripts/release_roster.py, RENDER_CLIENT_FIRST_RELEASE, DOCUMENTS_FIRST_RELEASE, SESSION_FIRST_RELEASE;
     crates/registry-stack-client/src/lib.rs, record, auth and render;
     products/coordinator/generated/operations/catalog.json, the product of each operation. */}
 
 ## Outside the promise
 
-Two surfaces get best effort: ctl JSON output and audit record schemas. They may change in a minor
-release with a release note and no deprecation window.
-
-These surfaces are not covered:
-
-- Rust library crates. Every workspace crate is `publish = false`, and nothing is published to
-  crates.io. A crate other than the `registry-stack-client` SDK may change in any release; pinning
-  the repository by tag or commit gets exactly what you pinned.
-- Database internals.
-- Human-readable CLI text.
-- Log lines.
-
-A surface this page does not name is outside the promise.
+- **Best effort** (may change in a minor release with a release note and no deprecation window): `*ctl` JSON output and audit record schemas.
+- **Uncovered**: workspace Rust library crates (`publish = false`, pin by tag or commit), database internals, human-readable CLI text, log lines, and any surface not named on this page.
 
 {/* Evidence: crates/registry-stack-client/Cargo.toml, publish = false. */}
 
-## What counts as a breaking change
+## Breaking changes, deprecation, and compatibility
 
-For an HTTP API:
+### What counts as a breaking change
 
-- removing or renaming a route, parameter, request field, or response field
-- changing the type, meaning, or optionality of an existing field
-- changing the status code or the media type of an existing response
-- removing or renaming a problem `code`, changing the stack-wide meaning of a released code, or
-  changing an existing product-and-operation HTTP mapping for it
-- tightening authentication or scope requirements on an existing route, except as a security fix
-  announced in the release notes
+- **HTTP API**: removing or renaming a route, parameter, request/response field, or problem `code`. Changing a field's type, meaning, or optionality, a response status or media type, or a released problem code's meaning or HTTP mapping. Tightening auth or scopes (except announced security fixes).
+- **Configuration**: removing or renaming a key, narrowing accepted values, or changing a key's meaning or default.
+- **SDK**: removing or renaming a method, type, or member, or changing parameters or results incompatibly.
 
-For configuration:
+New routes, optional request fields, response members, optional config keys, problem codes, and SDK methods are additive. OpenAPI prose, ordering, and problem `detail` text are not part of the contract.
 
-- removing or renaming a key
-- narrowing the accepted values of an existing key
-- changing the meaning or the default of an existing key
+### Deprecation and removal
 
-For an SDK:
+Replacements ship before deprecation (for configuration, a new `apiVersion` runs alongside the old one). Deprecations last at least one minor release with no time floor (security fixes may shorten the window to prevent exploitation). During the window:
 
-- removing or renaming a method, type, or member
-- changing a method's parameters or result incompatibly
+- Product `check` commands (and `registry-manifest validate`) warn on deprecated versions.
+- HTTP responses send `Deprecation` and `Sunset` headers (RFC 9745 and RFC 8594) and OpenAPI marks them `deprecated: true`.
+- Release notes and docs name the replacement, earliest removal release, and upgrade steps.
 
-New routes, optional request fields, response members, optional configuration keys, problem codes,
-and SDK methods are additive. Descriptions, summaries, and ordering inside an OpenAPI document,
-and problem `detail` strings, are not part of the contract.
+Removed configuration keys become refusals, never silently ignored. Pre-`1.0.0` changes (including the [Registry Relay retirement](../../decisions/registry-relay-retirement-2026-10-03/)) predate these rules.
 
-## Deprecation and removal
+### Clients and servers
 
-Nothing changes meaning in place. The replacement ships first, then the old form is deprecated,
-then removed. For configuration, the replacement is a new `apiVersion` accepted alongside the old
-one.
+- **Tolerant clients**: ignore unrecognised response members (even where published schemas are closed snapshots for one release) and handle unrecognised problem `code` values by HTTP status. Signed payloads and digest-verified artifacts (such as Casework policy closures) remain closed.
+- **BReg `requiredCapabilities`**: additive changes that alter semantics add a new capability token. Clients disable only operations naming unknown capabilities while BReg continues authorising every call.
+- **Strict servers**: servers refuse unknown request members and configuration keys. Pin configuration to the deployed release.
 
-A deprecation lasts at least one minor release. There is no time floor; a later revision of this
-policy may lengthen the window and never shortens it. During the window:
-
-- the product's `check` command, or `registry-manifest validate` for Registry Manifest, reports
-  the deprecated version as a warning
-- HTTP responses carry `Deprecation` and `Sunset` headers (RFC 9745 and RFC 8594), and the OpenAPI
-  document marks the route or field `deprecated: true`
-- the release note carries a `Deprecated` entry naming the surface, its replacement, the earliest
-  release that may remove it, and copyable upgrade steps
-- the docs page for the surface notes `since vX.Y` and names the replacement
-
-A removal turns a retired configuration key into a refusal, never a silently ignored key, and its
-release note repeats the migration steps.
-
-A security fix may tighten or remove surface without the full window when keeping the surface
-would leave deployments exploitable. The release notes document the removal, the shortened window,
-and the migration steps without details that put unpatched deployments at more risk.
-
-Changes made before `v1.0.0`, including the
-[Registry Relay retirement](../../decisions/registry-relay-retirement-2026-10-03/), predate these
-rules. A docs page with `status: deprecated` frontmatter is a superseded page, not a scheduled
-removal.
-
-## Clients and servers
-
-A client must ignore response members it does not recognise, and must not fail on a problem `code`
-it does not recognise; it handles that problem by its HTTP status. That rule is what lets a minor
-release add members and codes.
-
-Where a published response schema is closed, it describes the members emitted by a given release.
-This applies to closed schemas in OpenAPI documents and in published JSON Schema files.
-Several response schemas are open by design.
-If you validate responses against a closed schema, have your client ignore unknown members so it
-can accept responses with members added in later minor releases.
-
-{/* Evidence: crates/registry-evidence/src/contracts.rs, RESPONSE_EMISSION_NOTE and
-    RESPONSE_SCHEMA_FILES; products/evidence/generated/jwks-v1.schema.json, $comment;
-    products/coordinator/generated/openapi/coordinator.openapi.json. */}
-
-Signed payloads and governed, digest-verified artifacts keep their own closed formats. Casework clients
-keep review policy closures and their dependencies intact for digest verification before use.
-
-{/* Evidence: crates/registry-breg-client/src/client.rs, breg_problem and valid_unrecognized_problem;
-    crates/registry-breg-client/tests/http_boundary.rs,
-    unknown_problem_codes_fall_back_to_http_status_without_retaining_service_values;
-    crates/registry-breg-client-node/__test__/binding.test.js;
+{/* Evidence: crates/registry-evidence/src/contracts.rs, RESPONSE_EMISSION_NOTE and RESPONSE_SCHEMA_FILES;
+    products/evidence/generated/jwks-v1.schema.json, $comment;
+    products/coordinator/generated/openapi/coordinator.openapi.json;
+    crates/registry-breg-client/src/client.rs, breg_problem and valid_unrecognized_problem;
+    crates/registry-breg-client/tests/http_boundary.rs, unknown_problem_codes_fall_back_to_http_status_without_retaining_service_values;
+    `crates/registry-breg-client-node/__test__/binding.test.js`;
     crates/registry-breg-client-py/tests/python/test_errors.py;
     crates/registry-discovery-client/src/wire.rs;
     crates/registry-discovery-client/src/client.rs;
-    crates/registry-casework-core/src/review.rs, ReviewPolicyClosure, verify, and digest_with. */}
-
-For Base Registry Engine metadata, `requiredCapabilities` is the must-understand gate. An engine
-addition that changes how an existing member must be interpreted or executed must add a new
-`requiredCapabilities` value; every other additive member is ignorable. A client disables only the
-operation that names a capability it does not understand. The engine still authorises every request
-at execution time.
-
-{/* Evidence: crates/registry-breg-client/src/metadata.rs,
-    operation_capabilities_are_understood and BRegMetadata::select_action. */}
-
-Servers stay strict on requests and configuration: an unknown request member or configuration key
-is refused, not ignored. A configuration file that uses a key a later release introduced fails to
-load on an earlier binary, so pin configuration to the release you deploy.
-
-{/* Evidence: crates/registry-evidence/src/config.rs, deny_unknown_fields;
+    crates/registry-casework-core/src/review.rs, ReviewPolicyClosure, verify, and digest_with;
+    crates/registry-breg-client/src/metadata.rs, operation_capabilities_are_understood and BRegMetadata::select_action;
+    crates/registry-evidence/src/config.rs, deny_unknown_fields;
     crates/registry-casework-core/src/task_grant.rs, deny_unknown_fields. */}
-
-## Registry Evidence Version 1 contracts
-
-Registry Evidence's frozen Version 1 contracts under `products/evidence/contracts/` are the
-artifacts that define its configuration and HTTP surfaces. Frozen means they change only under the
-rules on this page: Registry Evidence has the same promise and the same deprecation rule as the
-other promised products.
-
-## Base Registry Engine WASM action handlers
-
-A WASM action handler is promised within the limits the
-[WASM action handler guide](../../configure/breg-wasm-action-handlers/)
-states:
-
-- the project keys `handler.type: wasm`, the `module` path, and handler ABI
-  `registry.action-plan/v1`
-- the guest byte ABI: a wasm32 core module with zero imports; the exports `alloc`, `handle`,
-  `result_ptr`, `result_len`, and `memory`; the `handle` status codes `0` (success), `1` (malformed
-  request), and `2` (internal error); the `{"inputs": ...}` request document; and the one JSON
-  outcome document
-- the runtime `wasmExecution` keys `maximumModuleBytes`, `maximumGuestMemoryBytes`, and `backend`, with
-  their documented ranges and defaults
-
-Raising a limit is additive; lowering one is breaking. The fuel budget, which limit stops a call
-first, performance, backend speed, and the Wasmtime version are not promised. WASM hook handlers
-and the WASM handler SDK are outside the promise.
-
-{/* Evidence: crates/registry-breg/src/wasm_handler.rs, structural_violation() and admission_violation();
-    crates/registry-platform-script/src/wasm.rs, GuestMalformedRequest and GuestInternalError. */}
 
 ## Upgrades and state
 
-The native Base Registry Engine (BReg) Record type, Action, and Proposal replacement is a fresh-install
-boundary. It provides no conversion of state recorded by earlier Base Registry Engine
-releases. Normal package evolution applies within the native model.
+Upgrades are forward-only and one release at a time: each release reads the state its immediate predecessor wrote (the last release of the previous minor line, or the previous patch on the same line), except at fresh-install baselines. **`v1.0.0` is a fresh install with no upgrade from `v0.x`.** To roll back an in-place migration, restore the pre-upgrade backup and run the previous release ([Roll back](../../operate/advanced/upgrade-and-retire/#roll-back)).
 
-For retained state contracts, each release reads the state its immediate
-predecessor wrote, except for the fresh baselines described in this section and
-`v1.0.0`. `v1.0.0` is a fresh install, and no upgrade from a `v0.x` release to it
-is supported. For
-a minor release, the immediate predecessor is the last release of the previous line. For a patch
-release, it is the previous release of its own line; a patch release promises no direct path from a
-release before its line. Upgrade one release at a time, and complete each release's upgrade steps
-before you start the next.
+- **Stateless products**: Evidence, Discovery, and Manifest carry no migrated database state (Evidence authority/audit files continue forward from `v0.49.0`).
+- **PostgreSQL-backed products**: BReg, Casework, Scheduling, Messaging, and Coordinator each migrate via `<product>ctl apply` (BReg skips rebuild/apply on releases that rebuild its sealed package to the same bytes and change no engine tables, checked by `bregctl plan` and `bregctl doctor`). Experimental surfaces keep a forward state path while shipped.
+- **Pre-1.0 fresh-install baselines (retain prior database and audit for reconciliation, deploy to a fresh database)**:
+  - `v0.40.0`: stack-wide fresh baseline from `v0.39.0`.
+  - `v0.42.0`: Evidence normalised project baseline, plus Messaging and Scheduling fresh schemas.
+  - `v0.44.0`: Casework and Scheduling schema v200 baseline, and BReg fresh baseline (refuses `v0.43.0` attachment tables as `startup.database.pre-1-0-schema` / `apply.database.pre-1-0-schema`).
+  - `v0.45.0`: Evidence retired tagged Source forms (`evidence.project.source-acquisition-retired`, migrate via [retired Source steps](https://github.com/registrystack/registry-stack/blob/main/products/evidence/reference/authoring-projects/CONFIG.md#migrate-a-retired-source-project)).
+  - `v0.49.0`: Evidence fresh authority root and audit stream cutover from `v0.48.0`.
+  - `v0.55.0`: BReg accepts `v0.54.0` and (one-time exception) `v0.53.0` packages directly ([v0.55.0 BReg upgrade](../../operate/advanced/upgrade-and-retire/#retain-breg-state-when-upgrading-to-v0550)).
+  - Coordinator schema v8: replaces v7 and earlier without conversion (`coordinator.command.schema-version` refusal).
+  - Casework review-only replacement and BReg native Record/Action/Proposal replacement: fresh databases without in-place conversion.
 
-A BReg package is the running release's own package when that release rebuilds the package's
-sealed sources to the same bytes, whatever release sealed it. Serving checks this at every start,
-and `bregctl plan` and `bregctl apply` then accept the active package as a predecessor. The package
-keeps the release it records, so a successor whose schema fingerprint differs from it needs a person
-until a rebuild with no change seals the package with the running release. A release step that changes nothing BReg compiles or owns is a new image: the package,
-its digest and the approvals that name it stay as they are. A package the release does not
-rebuild to the same bytes is read only when the immediate predecessor sealed it, and a package
-sealed by a later release is refused. A release that changes the tables BReg's engine owns, or
-that no longer rebuilds the active package to the same bytes, still needs a successor rebuilt
-against the active package and an apply. The target release's `bregctl plan` and
-`bregctl doctor` with the active package name both cases while the current release still serves.
+See [Upgrade and retire](../../operate/advanced/upgrade-and-retire/#upgrade-in-this-order) for exact cutover procedures and [What you need](../../operate/breg/#what-you-need) for BReg deployment prerequisites.
 
-BReg v0.55.0 accepts sealed v0.54.0 packages as predecessors and accepts sealed v0.53.0 packages
-as a one-time exception. If a v0.53.0 deployment retains BReg state, use one maintenance window
-and move BReg directly to v0.55.0. Apply the other products' v0.54.0 and v0.55.0 steps in that
-window, then resume serving at v0.55.0. Follow
-[Retain BReg state when upgrading to v0.55.0](../../operate/advanced/upgrade-and-retire/#retain-breg-state-when-upgrading-to-v0550).
+### Automated enforcement
 
-`v0.40.0` does not upgrade state `v0.39.0` wrote in place. Rewrite the
-configuration you carry over, rebuild packages, and apply them to new databases as the
-[upgrade runbook](../../operate/advanced/upgrade-and-retire/#upgrade-in-this-order) describes.
-The forward state path starts at `v0.40.0`; subsequent pre-1.0 releases read the state their
-immediate predecessor wrote, subject to the documented state boundaries below. The predecessor
-rehearsal starts at the release that [Enforcement](#enforcement) names.
-
-Evidence's normalised `v0.42.0` model starts a new baseline. Retired split
-question/source projects and targets with bundled authority have no in-place conversion.
-Retain the previous deployment and audit, author `evidence.yaml`, a target, and complete target
-authority with the current tooling, then package and verify a fresh synthetic assertion before
-cutover. `v0.43.0` continued this forward path from `v0.42.0`. `v0.45.0` retired the tagged
-Source form (`http-json`, `sqlite-extract`) for Adapter packs: it refuses a `v0.44.0` project with
-`evidence.project.source-acquisition-retired`, and the project moves forward only by the
-[retired Source project steps](https://github.com/registrystack/registry-stack/blob/main/products/evidence/reference/authoring-projects/CONFIG.md#migrate-a-retired-source-project).
-For the transition from `v0.48.0` to `v0.49.0`, retain the previous Evidence authority store
-and the active and sealed files for both the service and activation audit streams byte-intact.
-Read authority history with the matching binary and inspect the JSON Lines against that release's audit contracts.
-Migrate a copy of the authored project and target, rebuild the bundle, activate regenerated authority
-in a fresh root, and start fresh audit streams as [the upgrade runbook](../../operate/advanced/upgrade-and-retire/#upgrade-in-this-order)
-describes. From `v0.49.0`, Evidence continues the installed deployment, authority, and audit.
-Bring older retained state through each intervening release first.
-
-Casework's review-only replacement requires a fresh database. It refuses the retired
-database containing WorkItem tables without converting or deleting its state. Drain or cancel old reviews,
-retain the old deployment and audit journal for reconciliation, and install the current model in
-a fresh database as [the Casework upgrade step](../../operate/advanced/upgrade-and-retire/#upgrade-in-this-order)
-describes. The forward-state rehearsal does not claim that this replacement preserves old
-Casework work in place.
-
-Messaging's and Scheduling's `v0.42.0` schemas start new baselines. Each installs its complete
-schema as one baseline, and its `plan`, `apply`, and startup refuse a database whose ledger holds a
-pre-1.0 version, naming the fresh-install recovery. Retain the previous database and audit journal
-for reconciliation, and apply the current package to a fresh database as
-[the upgrade runbook](../../operate/advanced/upgrade-and-retire/#upgrade-in-this-order) describes.
-Messages still queued, and Scheduling holds and appointments, in the previous database are not
-carried forward.
-
-`v0.44.0` starts Casework and Scheduling at a fresh baseline again. Each installs schema version
-200, and its `plan`, `apply`, and startup refuse a ledger below version 200 as a pre-1.0 schema.
-BReg in `v0.44.0` refuses a database holding the `v0.43.0` attachment verification tables, at
-startup and in `bregctl doctor` with the code `startup.database.pre-1-0-schema`, and in
-`bregctl plan` and `apply` with `apply.database.pre-1-0-schema`. For each, retain the previous
-database and audit journal, and apply the current package to a fresh database; for BReg, rebuild
-the package with the `v0.44.0` `bregctl test` and `bregctl package`
-([Check, test, package](../../operate/breg/#check-test-package)), then run
-`bregctl apply --package DIR --initial`. Casework reviews, Scheduling holds
-and appointments, and BReg records in the previous database are not carried forward. Messaging
-keeps its baseline: `messagingctl apply` migrates a `v0.43.0` database forward in place.
-
-Registry Coordinator's protected state schema version 8 is a fresh baseline in the same way. Each
-earlier layout, version 7 and below, was replaced without conversion. `coordinatorctl apply`
-creates the namespace at version 8 on a fresh database identity, and `apply` and startup refuse a
-namespace at any other version (`apply` reports `coordinator.command.schema-version`). Settle
-the retained runs with the matching binary, then apply the current package to a fresh namespace and
-database identity, as [Deploy Registry Coordinator](../../operate/coordinator/#apply-and-start)
-describes.
-
-Upgrades are forward-only: no release reads state a later release wrote. An ordinary release's
-`apply` migrates the database in place, so to roll back, restore the backup taken before the
-upgrade and run the previous release. A fresh-baseline release such as `v0.42.0` leaves the
-previous database untouched: run the previous release against it, and restore a backup only when
-it is damaged, as [Roll back](../../operate/advanced/upgrade-and-retire/#roll-back) describes.
-
-Registry Evidence, Registry Discovery, and Registry Manifest have no migrated state. Base Registry
-Engine, Casework, Scheduling, and Messaging each own migrated PostgreSQL state, and Registry
-Coordinator owns the protected state described above:
-[`bregctl apply`](../../operate/breg-changes/#activate-the-successor) activates a package and runs
-its migration, [`caseworkctl apply`](../../operate/casework/#plan-apply-and-serve) activates a
-Casework package and runs its migrations, and `schedulingctl apply` activates a Scheduling package
-and runs its migrations. `messagingctl apply` activates a Messaging package and runs its migrations.
-Read each release's notes for the migration steps it needs. The `v0.40.0` exception above applies to
-the first four.
-The forward state path holds for an [experimental surface](#experimental-surfaces), such as
-Scheduling or Messaging, while a release ships it, and a release that removes one says in its
-release notes what happens to the state that surface wrote.
-Base Registry Engine's deployment conditions are under
-[What you need](../../operate/breg/#what-you-need) on its deployment page.
+- **Evidence contracts**: `products/evidence/scripts/check-contracts.sh` and `check-config-key-paths.sh` enforce byte-level parity on frozen artifacts and config docs.
+- **Manifest**: schema and renderer tests pin deterministic artifacts.
+- **Forward state rehearsal**: `release/scripts/rehearse-upgrade.py` (floor `v0.59.0`) rehearses Evidence, Messaging, and BReg upgrades from the newest published predecessor on every release-manifest PR (or same-build when no predecessor from the floor is published). Casework, Scheduling, and Coordinator state transitions require separate verification.
 
 {/* Evidence: CONTRIBUTING.md, predecessor readability and the v0.40.0 exception;
-    release/scripts/rehearse-upgrade.py, FORWARD_PATH_FLOOR, check_forward_path(),
-    select_from_tag(), check_floor_is_current(), and select_products();
-    products/evidence/CHANGELOG.md, Unreleased; products/messaging/CHANGELOG.md, Unreleased;
+    .github/workflows/release-upgrade-rehearsal.yml;
+    release/scripts/rehearse-upgrade.py, FORWARD_PATH_FLOOR, check_forward_path(), select_from_tag(),
+    check_floor_is_current(), select_products(), main(), fetch_release(), rehearse_evidence(),
+    evidence_snapshot(), evidence_history(), verify_evidence_audit(), verify_evidence_jws(),
+    rehearse_messaging(), view_differences(), row_count_losses(), audit_stream_losses(), rehearse_breg();
+    products/evidence/CHANGELOG.md, Unreleased; products/messaging/CHANGELOG.md, Unreleased, 0.46.0;
     crates/registry-messaging/src/store.rs; products/scheduling/CHANGELOG.md, Unreleased;
     crates/registry-scheduling/src/store.rs; crates/registry-discovery/Cargo.toml;
     crates/registry-casework/src/store.rs; crates/registry-casework/migrations/0200_reviews.sql;
@@ -463,56 +180,7 @@ Base Registry Engine's deployment conditions are under
     crates/registry-messaging/migrations/0101_dispatch_lease_expiry.sql;
     crates/registry-breg/src/startup.rs, StartupError::Pre1_0Schema;
     crates/registry-bregctl/src/doctor.rs, startup.database.pre-1-0-schema;
-    products/casework/CHANGELOG.md, products/scheduling/CHANGELOG.md, products/breg/CHANGELOG.md,
-    and products/messaging/CHANGELOG.md, Unreleased (v0.44.0). */}
-
-## Enforcement
-
-The promise is machine-checked where a checker exists:
-
-- Registry Evidence: root CI's `evidence-contracts` job runs
-  `products/evidence/scripts/check-contracts.sh`, which regenerates every contract artifact and
-  fails on any byte difference from the committed copies. `products/evidence/scripts/check-config-key-paths.sh`
-  holds the configuration reference in exact parity with the frozen schemas.
-- Registry Manifest: schema and renderer tests pin accepted inputs and deterministic artifacts.
-- Forward state path: the release upgrade rehearsal workflow runs
-  `release/scripts/rehearse-upgrade.py` on every pull request that changes a release manifest, and
-  on manual dispatch. It verifies the previous release's binaries against the signed `SHA256SUMS`,
-  then rehearses with the binaries built from the pull request. For Evidence, it compares the
-  predecessor's authority and audit, reads the retained authority history with the current
-  binary, and verifies a fresh signed assertion and its appended disclosure audit. For Messaging,
-  it uses disposable PostgreSQL and fails when views differ, retained tables lose rows, or either
-  continued audit stream has too few entries. For BReg, it seals and activates a predecessor package
-  on disposable PostgreSQL, writes a Record, and applies a successor built against the sealed
-  predecessor. It checks the active successor digest and reads the retained Record after restart.
-  Across compiler releases it uses the original registry model.
-  It starts from the newest published release at or below the workspace version, so it rehearses
-  the immediate predecessor. It refuses to start from a release before `v0.59.0`.
-  `v0.43.0` continued the path from the `v0.42.0` Evidence, Messaging, and Scheduling baselines;
-  `v0.44.0` retained Evidence and Messaging state while starting the product baselines above;
-  `v0.45.0` retained Messaging state and moved Evidence projects to Adapter packs.
-  `v0.46.0` retained Evidence and Messaging state and renamed Messaging's `role` to `actsAs`, so
-  Messaging projects from `v0.45.0` are re-authored as the Messaging changelog describes.
-  `v0.47.0` retained both products' state and moved Messaging's keyed collections to mappings.
-  `v0.48.0` retained both products' state without a migration.
-  `v0.50.0` retained both products' state without a migration.
-  While no release from that floor onward is published, the rehearsal uses the binaries under test
-  on both sides and reports that it has no published predecessor. This exercises the scenarios with
-  the same build; it does not demonstrate compatibility between releases. Once a release on the
-  forward state path is published, the default run downloads eligible product binaries from it.
-  Default omissions record the unsupported transition; a focused unsupported product request
-  refuses. Casework, Scheduling, and Coordinator state require separate verification.
-  Casework and Scheduling have current-schema operator checks.
-
-{/* Evidence: .github/workflows/release-upgrade-rehearsal.yml;
-    release/scripts/rehearse-upgrade.py, main(), fetch_release(), rehearse_evidence(),
-    evidence_snapshot(), evidence_history(), verify_evidence_audit(), verify_evidence_jws(),
-    rehearse_messaging(), view_differences(), row_count_losses(), audit_stream_losses(), rehearse_breg(),
-    select_from_tag(), check_forward_path(); products/evidence/CHANGELOG.md, Unreleased;
-    products/messaging/CHANGELOG.md, 0.46.0 (`role` renamed to `actsAs`). */}
-
-A change that a gate flags as breaking lands only in a release whose version permits it, with the
-deprecation and migration steps this page requires.
+    products/casework/CHANGELOG.md, products/breg/CHANGELOG.md. */}
 
 ## Next
 

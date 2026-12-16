@@ -15,511 +15,144 @@ wide: true
 import ConfigurationReference from '../../../components/ConfigurationReference.astro';
 import reference from '../../../data/generated/casework-configuration.json';
 
-Registry Casework reads one versioned operator document, `runtime.yaml`.
-Select it with `casework --runtime-config ABSOLUTE_FILE serve`.
-`caseworkctl plan`, `apply`, `status` and `doctor` read the same file with `--runtime-config`.
-[Deploy Registry Casework](../../operate/casework/) shows the steps; this page is the contract.
-
-## How the file is read
-
-The selected file path and every operated resource path are absolute, and the selected file may not pass through a symbolic link.
-Local development tooling may resolve paths before it writes the file.
-
-The shared Registry Stack runtime configuration loader reads the file.
-It must be a YAML mapping of at most 1 MiB, and unknown keys are refused with the path of the offending field.
-Every problem is reported at its line and column.
-A member written as `null`, `~` or an empty value is refused; omit the key to take its default.
-A secret reference, URL or digest that is not written in its form is refused at its position with `config.invalid-value`.
-A number outside its bounds is refused with `config.out-of-range`.
-Neither refusal repeats the value.
+Registry Casework reads one versioned operator file, `runtime.yaml` (`apiVersion: id.registrystack.org/formats/casework/runtime/v1`, `kind: CaseworkRuntimeConfig`), selected with `--runtime-config ABSOLUTE_FILE` on `casework serve` and `caseworkctl plan`/`apply`/`status`/`doctor`.
+Check offline with `caseworkctl check PROJECT --runtime-config FILE` (add `--environment` to validate `${VAR}` values).
+For shared YAML, `${VAR}`, and secret-provider rules, see [Configuration files](../configuration-files/).
+For deployment steps, see [Deploy Registry Casework](../../operate/casework/).
 
 {/* Evidence: crates/registry-casework/src/config.rs RuntimeConfig, RuntimeConfigError;
-    crates/registry-platform-config/src/offline.rs config.out-of-range */}
+    crates/registry-caseworkctl/src/project.rs check_runtime_config;
+    crates/registry-caseworkctl/src/lib.rs CheckArgs. */}
 
-### Check the file offline
+## Package, identity, and pinned work
 
-`caseworkctl check PROJECT --runtime-config FILE` reads the file the same way, offline and against the authored project.
-It opens no package, database, issuer, context provider or secret.
-It reports every problem in the file at its position, as the runtime does when it refuses the file at startup.
-A `${VAR}` expression, and every rule that reads its value, stays unchecked unless `--environment` fills the expressions from the current environment.
+- **`identity.databaseId` (required, 1 to 256 bytes):** logical database identity pinned in the activation ledger on first `caseworkctl apply`. Later applies and starts refuse any mismatched database without echoing either value.
+- **`package.root` and `package.expectedDigest`:** `package.root` must be a packaged directory with `SHA256SUMS` built by `caseworkctl package` (authored directories are refused, while `rstack dev` packages automatically). Set `package.expectedDigest` (`sha256:<64 hex>`, replacing retired `package.expectedPolicyDigest`) to pin the exact verified package across restarts.
+- **Pinned work:** `caseworkctl apply` refuses packages that remove a policy, profile, team, producer, provider, or contract needed by active reviews, alter pinned policy content under the same version, or change the pinned human principal claim while named-initiator reviews remain retained (no override: see [refuse a package that strands pinned work](../../operate/casework/#refuse-a-package-that-strands-pinned-work)).
 
-{/* Evidence: crates/registry-caseworkctl/src/project.rs check_runtime_config;
-    crates/registry-caseworkctl/src/lib.rs CheckArgs */}
-
-### Environment substitution
-
-String values in `runtime.yaml` can take a deployment value from the environment when the runtime starts:
-
-- `${VAR}` requires `VAR`.
-- `${VAR:-default}` falls back to `default`.
-- `${VAR:?message}` refuses to start with `message` when `VAR` is unset.
-
-Substitution never applies to a field whose name ends in `Ref` or `Refs`, or to any value beneath one.
-A secret reference must be written literally and resolved by a declared provider.
-Substitution never applies to the authored `casework.yaml` either.
-An environment expression there is refused, by the runtime and by `caseworkctl check`, with the path of the field that holds it.
-
-{/* Evidence: crates/registry-casework/src/config.rs RuntimeConfig;
-    crates/registry-platform-config/src/blocks_tests.rs allow_insecure_http */}
-{/* TODO[evidence]: no Casework test names the Ref and Refs substitution exclusion or the casework.yaml refusal directly */}
-
-## Envelope and identity
-
-The closed envelope is:
-
-```yaml
-apiVersion: id.registrystack.org/formats/casework/runtime/v1
-kind: CaseworkRuntimeConfig
-```
-
-`identity.databaseId` is required.
-It is the logical name of the database this deployment activates packages in, such as `casework-production`.
-You choose it.
-It is 1 to 256 bytes with no surrounding whitespace or control character, and it is never derived from a URL or a PostgreSQL database name.
-The first `caseworkctl apply` records it in the activation ledger.
-Every later apply, and every start of the runtime, refuses a database that recorded a different identity, without naming either value.
-A file that omits the block is refused with the key to add.
-
-{/* Evidence: crates/registry-casework/src/config.rs IdentityConfig, valid_database_id;
-    crates/registry-casework/tests/review_migration_postgres.rs DatabaseIdCheck */}
-
-## Package
-
-`package.root` selects one directory.
-The runtime always loads `package.root/casework.yaml`; no second project selector can override it.
-In every listener mode, with or without `package.expectedDigest`, the directory must be a package that `caseworkctl package` wrote.
-Its `SHA256SUMS` file lists exactly `casework.yaml`, its referenced display schemas and the context provider exports it names, each matching its digest.
-A directory without `SHA256SUMS`, such as an authored project, is refused and the refusal names `caseworkctl package`.
-`rstack dev` packages the authored project on every start and serves that package.
-
-`package.expectedDigest` is optional.
-When set, it is `sha256:` followed by 64 lowercase hexadecimal digits.
-The runtime then starts only on the verified package whose package digest, the SHA-256 digest of its `SHA256SUMS`, is that value.
-Any other package, or a directory without `SHA256SUMS`, is refused before the runtime starts, and the refusal names the expected digest and the one found.
-The retired `package.expectedPolicyDigest` is refused with `package.expectedDigest` named as its replacement.
-Set it to the digest that `caseworkctl package` printed for the package you reviewed, so that replacing the files under `package.root` cannot change the policy a restart loads.
-
-{/* Evidence: crates/registry-casework/src/config.rs RuntimePackageConfig, expected_digest, verify_casework_package;
-    crates/registry-casework/tests/support/creation_audit_regressions.rs expected_digest */}
-
-### Pinned work
-
-Before activation, `caseworkctl plan` checks the candidate package against work retained in the database.
-`caseworkctl apply` refuses a package that removes a policy, profile, team, producer, provider or contract that an active review needs.
-It also refuses a change to pinned policy content under the same version.
-Casework also checks the pinned principal claim of a retained initiator after the review settles.
-If Casework refuses the candidate, follow the [pinned-work recovery steps](../../operate/casework/#refuse-a-package-that-strands-pinned-work) before retrying.
-`caseworkctl doctor` repeats the check for the active package.
-There is no override for orphaned work.
-
-{/* Evidence: crates/registry-casework/src/pinned_work.rs compare_pinned_work, stranded_work_refusal;
-    crates/registry-casework/tests/review_postgres.rs casework.activation.stranded-work */}
+{/* Evidence: crates/registry-casework/src/config.rs IdentityConfig, valid_database_id, RuntimePackageConfig, expected_digest, verify_casework_package;
+    crates/registry-casework/src/pinned_work.rs compare_pinned_work, stranded_work_refusal;
+    crates/registry-casework/tests/review_postgres.rs casework.activation.stranded-work. */}
 
 ## Deployment posture
 
-Casework uses `--posture` or `REGISTRY_STACK_POSTURE` to declare `development`
-or `production`. The default is `production`. When you use both, their values
-must match. Production refuses all development settings in the runtime file.
-For local work, run `rstack dev`, set `REGISTRY_STACK_POSTURE=development`,
-or pass `--posture development`.
+Declare `production` (default) or `development` with `REGISTRY_STACK_POSTURE` or `--posture` (both must match).
+Production refuses every development setting (`rstack dev` declares development).
+`caseworkctl provider add` writes a placeholder OAuth client (`casework-client`) that passes default checks: replace it with your real client IDs.
 
 {/* Evidence: crates/registry-casework/src/main.rs declared;
-    crates/registry-casework/src/config.rs RuntimeConfigLoader */}
-
-`caseworkctl provider add` generates a runtime example listing a placeholder OAuth client (`casework-client`) that passes the default production check. Replace it with the OAuth client IDs your deployment admits. On a repeat run, `provider add` checks the existing runtime example under the declared posture.
-
-{/* Evidence: crates/registry-caseworkctl/src/lib.rs, posture_flag;
+    crates/registry-casework/src/config.rs RuntimeConfigLoader;
     crates/registry-caseworkctl/src/provider_add.rs, fake_bregctl_creates_atomically_and_rerun_is_read_only. */}
 
-## Listener
+## Listener, database, and audit
 
-`listener` is required.
-`listener.bind` is required and is one numeric socket address, including bracketed IPv6 forms.
-`listener.tlsTermination` is required:
-
-- `operator-controlled-upstream` sits behind an operator-managed TLS edge.
-- `loopback-plaintext` binds only to loopback. The older `development-loopback` value has the same placement rule. Both apply in either posture.
-
-`listener.networkExposure` defaults to `private-address`.
-`container-private` permits an unspecified bind only for a listener kept on a private container network.
+- **Listeners:** `listener.bind` (numeric socket), `listener.tlsTermination` (`operator-controlled-upstream` or loopback-only `loopback-plaintext` / older `development-loopback`), and `listener.networkExposure` (`private-address` default, or `container-private`). Optional `metricsListener` serves `/metrics` and `/version` on a separate non-overlapping loopback or private socket.
+- **Database roles:** `database.runtimeUrlRef` serves `casework`, `plan`, `status`, and `doctor`, while only `caseworkctl apply` uses `database.migrationUrlRef`. Distinct roles run in `split` mode (runtime gets read-only ledger access), and a shared or privileged role is recorded as `single`.
+- **Database transport and timeouts:** `database.transport` defaults to `verified-tls` (`loopback-plaintext` for sockets/loopback/`localhost`, resolved once at startup, while `private-network-plaintext` is development-only). Default URL timeouts (all in seconds as Casework parses them, including Linux `tcp_user_timeout`): `connect_timeout=5`, `keepalives_idle=15`, `keepalives_interval=5`, `keepalives_retries=3`, `tcp_user_timeout=30`.
+- **Audit (`registry-casework-audit/v1`):** `audit.hashKeyRef` pseudonymises principals and identifiers. `audit.destination` is `file` (default, requiring `audit.path`, rotating at `rotateBytes` default 100 MiB and pruning after `retentionDays` default 90) or `stdout` (refuses file keys). `caseworkctl` writes to a sibling `<stem>.caseworkctl.<ext>` file or stderr. Audit is fail-closed: refused request entries open no transaction, and refused response entries return `503 service.unavailable` (leaving a committed change in place). The database holds no audit state.
 
 {/* Evidence: crates/registry-platform-config/src/blocks.rs network_exposure;
-    crates/registry-casework/src/config.rs operator-controlled-upstream */}
-
-### Metrics listener
-
-`metricsListener` is optional and absent by default.
-`metricsListener.bind` is one numeric socket address with a nonzero port.
-It is loopback or private (IPv4 private range or IPv6 unique local), and never shares a socket with the API listener (a wildcard on the listener's port counts as shared).
-`metricsListener.networkExposure` defaults to `private-address`, which refuses a wildcard.
-`container-private` also permits `0.0.0.0` or `::`, for a container whose private address is not known when the file is written, and every other refusal still applies.
-An IPv6 wildcard API listener counts as occupying that port on both families.
-When set, the runtime serves `/metrics` and `/version` there and nowhere else.
-
-{/* Evidence: crates/registry-casework/src/config.rs MetricsListenerConfig */}
-
-## Secret providers
-
-`secretProviders` explicitly enables each accepted reference form:
-
-- Declare `file: {root: ABSOLUTE_DIRECTORY}` before you use `secret:file/name`.
-- Declare `environment: {}` before you use `secret:env/NAME`.
-
-The runtime does not fall back from one provider to another.
-The maintained example uses mounted files.
-
-{/* Evidence: crates/registry-platform-config/src/secrets.rs judge_file;
-    crates/registry-casework/src/config.rs RuntimeConfig */}
-
-## Database
-
-`database.runtimeUrlRef` supplies the least-privilege service connection.
-`database.migrationUrlRef` supplies the operator-run migration connection.
-The runtime, `caseworkctl plan`, `status` and `doctor` connect only with the runtime credential.
-Only `caseworkctl apply` resolves the migration credential.
-
-When the two name different PostgreSQL roles, apply grants the runtime role the privileges it serves with and records the deployment as `split`.
-Those privileges are schema usage, read and write on the Casework tables, and read-only on the activation ledger and the schema migration table.
-When they name one role, or the runtime role can still write the ledger, apply records `single`, and `status` and `doctor` say that the runtime credential can activate packages.
-
-`database.caBundleRef` is optional.
-`database.transport` defaults to `verified-tls`. Use `loopback-plaintext`
-when every database host is a Unix socket, a numeric loopback address, or
-`localhost`. Development also permits `private-network-plaintext` for private
-database hosts.
-Under a plaintext transport, a host name such as `localhost` is looked up once when the runtime starts, and each connection goes to the addresses that lookup returned.
-With `load_balance_hosts=random`, the random choice is over each checked TCP address and each Unix socket entry, not over the hosts as written.
-
-Unless a database URL sets them, every Casework connection uses these values, all in seconds as Casework reads the URL:
-
-- `connect_timeout=5`
-- `keepalives_idle=15`
-- `keepalives_interval=5`
-- `keepalives_retries=3`
-- `tcp_user_timeout=30`
-
-Libpq reads `tcp_user_timeout` in milliseconds; Casework reads it in seconds.
-A connection to a server that stopped answering therefore fails within seconds.
-The TCP user timeout applies on Linux only.
-
-{/* Evidence: crates/registry-casework/src/activation.rs grant_runtime_role, observe_role;
+    crates/registry-casework/src/config.rs MetricsListenerConfig, check_database, AuditConfig;
+    crates/registry-casework/src/activation.rs grant_runtime_role, observe_role;
     crates/registry-casework/src/store.rs tcp_user_timeout, driver_config;
-    crates/registry-casework/src/config.rs check_database */}
+    crates/registry-casework/src/audit.rs registry-casework-audit/v1;
+    crates/registry-platform-audit/src/writer.rs for_process. */}
 
 ## Authentication
 
-Each entry under `authentication.oidc.issuers` requires `issuer` and `audience`.
-The issuer is an exact `https` URL without credentials, query or fragment.
-The audience is at most 512 characters.
-For the shared access-token profile (algorithms, token type, audience, scope and actor separation, issuer-network policy, lifetime and safe diagnostics), see [Request an access token from your own code](../../configure/request-an-access-token/).
-
-{/* Evidence: crates/registry-casework/src/config.rs OidcConfig */}
+Each `authentication.oidc.issuers.<id>` entry requires an exact `https` `issuer` and `audience` (at most 512 chars).
+See [Request an access token](../../configure/request-an-access-token/) for shared token rules.
 
 ### Issuer network rules
 
-The issuer's declared origin may resolve to a private address.
-A discovery document may name a same-origin private `jwks_uri`.
-A cross-origin private `jwks_uri` named by discovery is refused, and cloud metadata and link-local addresses are always refused.
+Declared issuer origins and `jwksSource.type: uri` endpoints may resolve to private addresses (cloud metadata and link-local addresses are always refused).
+Discovery documents may name a same-origin private `jwks_uri`, never a cross-origin private one.
+Loopback HTTP needs no opt-in, while `allowInsecureHttp: true` is development-only and never permits HTTP on a cross-origin discovery `jwks_uri`.
 
-Plain `http` to a loopback issuer needs no additional setting in either posture.
-Only development accepts `allowInsecureHttp: true`, which permits HTTP to other issuer addresses.
-The setting covers the issuer's origin and a `type: uri` key set.
-It never covers a cross-origin `jwks_uri` named by discovery, which must use `https`.
+`jwksSource` defaults to `type: discovery` (replacing removed `jwksUri`), or accepts `type: uri`, `type: static` (`documentRef`, manual rotation), or development-only `type: test-issuer`.
 
-{/* Evidence: crates/registry-platform-config/src/blocks.rs allow_insecure_http;
-    crates/registry-platform-config/src/blocks_tests.rs allow_insecure_http */}
-
-### Key set source
-
-`jwksSource` defaults to `type: discovery`.
-
-- `type: uri` with `uri` fetches the key set from a fixed address instead of the one discovery names.
-  As an endpoint you declare, it inherits the declared issuer's allowance and can resolve to a private or loopback address on any origin.
-- `type: static` with `documentRef` reads a pinned key set, which does no rotation of its own.
-- `type: test-issuer` reads the same kind of key set and requires development.
-
-The removed `jwksUri` key is refused with a diagnostic naming `jwksSource` `type: uri` as its replacement.
-
-{/* Evidence: crates/registry-casework/src/config.rs jwks_source; crates/registry-platform-config/src/loader.rs REMOVED_OIDC_JWKS_URI */}
+{/* Evidence: crates/registry-casework/src/config.rs OidcConfig, jwks_source;
+    crates/registry-platform-config/src/blocks.rs allow_insecure_http;
+    crates/registry-platform-config/src/loader.rs REMOVED_OIDC_JWKS_URI. */}
 
 ### Admitted clients and claims
 
-`allowedClients` lists the client identifiers whose tokens the runtime admits.
-Each is matched against the token's `azp` claim or, when it has none, its `client_id` claim.
-Every file writes the member: a list of at least one distinct client, or `unrestricted`, which admits every client the issuer verifies.
-An omitted member, an empty list and a repeated client are refused when the file is read.
-Only development accepts `unrestricted`. Production requires a list on every listener.
-Under `operator-controlled-upstream`, development requires a list too (`casework.runtime.allowed-clients-required`).
-A configured `taskAuthority` requires a list in either mode, and its `issuer` is an absolute `http` or `https` URL with a host and no user information.
-
-`scopeClaim` defaults to `scope`.
-Set `scopeClaim: registry_scopes` on the issuer entry if your access tokens carry scopes in `registry_scopes`.
-A person is a caller whose actor kind resolves to `human`: the kind the issuer entry's `actorKind` declares, or its `clientActorKinds` declares for the token's client, else the token's `registry_actor_kind` claim.
-The removed field `authentication.oidc.humanIdentity` is refused with that replacement.
-Principal selection belongs exclusively to each authored `accessProfiles.PROFILE_ID.principalClaim` in `casework.yaml`.
-The removed runtime field `authentication.oidc.principalClaim` is refused with that replacement.
-You configure the trusted issuers under `authentication.oidc.issuers.<id>`. Across that set, every access profile a person uses must name the same `principalClaim`. Casework refuses a project with mixed human principal claims with `casework.access-profile.mixed-principal-claims`.
-Profiles a trusted producer uses are services and share one claim among themselves, which may differ from the people's.
-A service requester profile must be named by a trusted producer's `profile` to be compared apart from people; no Casework route serves a service through any other requester profile.
-A producer that sets `trustedInitiatorIssuer` also sets `trustedInitiatorPrincipalClaim`. The claim must match the one every human Casework profile reads. Casework refuses an initiator-excluding policy without both pins, and refuses a submitted initiator whose issuer or claim name differs.
-Do not change that human claim while Casework retains reviews with named initiators. Package activation refuses the change until retention removes those reviews. A retained review admitted before its producer claim pin was recorded also blocks activation, because Casework cannot prove the stored value's identity meaning without rewriting history.
+- **`allowedClients` (required):** distinct client list matched against `azp` or `client_id`. `unrestricted` is refused in production, under `operator-controlled-upstream` (`casework.runtime.allowed-clients-required`), and whenever `taskAuthority` is configured.
+- **Claims:** `scopeClaim` defaults to `scope`. Human actor kind resolves from issuer `actorKind`, `clientActorKinds`, or token `registry_actor_kind` (removed `humanIdentity` is refused).
+- **Principal claims:** authored per profile in `casework.yaml` (removed runtime `principalClaim` is refused). Every human profile across all issuers must share one `principalClaim` (`casework.access-profile.mixed-principal-claims`). Trusted service producers share their own claim and must set both `trustedInitiatorIssuer` and `trustedInitiatorPrincipalClaim` (matching the human claim) when excluding initiators.
 
 {/* Evidence: crates/registry-casework/src/config.rs OidcConfig, TaskAuthorityConfig;
     crates/registry-casework-core/src/config.rs ReviewProducerPolicy, trusted_producer_findings;
-    crates/registry-casework/src/review.rs create_review_request;
-    crates/registry-casework/src/pinned_work.rs compare_pinned_work;
-    crates/registry-platform-config/src/caller_issuers.rs default_scope_claim;
-    crates/registry-casework/src/task_grants/native_exchange_tests.rs unrestricted */}
+    crates/registry-platform-config/src/caller_issuers.rs default_scope_claim. */}
 
 ### Revoked keys and token lifetime
 
-`revokedKeyIds` is an optional list of at most 128 distinct nonempty key identifiers.
-Casework refuses a token whose protected `kid` appears in the list even while the key remains in the issuer's key set.
-The list refuses those keys in Casework only; it does not revoke them at the issuer.
-
-`maximumTokenLifetimeSeconds` optionally limits the interval from `iat` to `exp` to 1 through 7200 seconds.
-Omitting either setting preserves the existing acceptance rule.
-
-During key rotation, publish the replacement key first and confirm that Casework accepts a test token signed by it.
-Add the retiring key identifier to `revokedKeyIds` when it must stop authorising immediately, apply the runtime configuration, and confirm that a token signed by the retired key is refused.
-Remove the old public key from the issuer after all services have applied the change.
-A static `jwksSource` also requires atomically replacing its referenced document and restarting Casework.
+- **`revokedKeyIds` (optional, at most 128 IDs):** refuses matching JWT `kid` values locally in Casework even while present in the issuer JWKS. During rotation, publish the new key first, add the retiring `kid` to `revokedKeyIds` and apply, then remove the old key from the issuer (static JWKS also requires atomic replacement and restart).
+- **`maximumTokenLifetimeSeconds` (optional, 1 to 7200):** caps `exp - iat`.
 
 {/* Evidence: crates/registry-casework/src/config.rs RevokedKeyIds, revoked_key_ids;
-    crates/registry-casework/src/auth.rs maximum_token_lifetime_seconds */}
+    crates/registry-casework/src/auth.rs maximum_token_lifetime_seconds. */}
 
 ## Delegated staff readers
 
-`delegatedStaffReaders` is absent by default.
-When present, it is a non-empty map keyed by an operator-owned reader policy identifier, such as `assistant-reader`.
-Each entry names:
+Optional `delegatedStaffReaders.<readerId>` admits a delegated reader on `GET /v1/delegated-staff/review-tasks` and `GET /v1/delegated-staff/review-tasks/{taskId}/context` (selected by `Registry-Casework-Delegated-Reader`, refusing `accessProfile`, offering read-only assigned work and no mutations or unclaimed/supervisory/admin access).
+Each entry binds one `Staff` profile, one OAuth client, exact `act.sub`, exact subject-token issuer, one dedicated read scope, a lifetime cap of 1 to 300 seconds, optional `sourceProfiles` allowlist, and `representedHuman` (`{claim, value}`, for example `registry_subject_actor_kind: human`, where missing or mismatched values return `403 profile.not-human`).
+Ordinary routes refuse tokens carrying `act` or the delegated-read scope.
 
-- one existing `Staff` access profile;
-- one explicitly allowed OAuth client;
-- the exact trusted `act.sub`;
-- the exact subject-token issuer recorded by the exchange;
-- one scope used only for delegated staff reads;
-- a token lifetime ceiling of 1 through 300 seconds;
-- `representedHuman`, the claim and value that say the represented person is human.
+For current-source Base Registry Engine (BReg) providers, optional `delegatedDisplayExchange` configures a separate OAuth client (distinct from the unattended status client) that performs a per-call exchange and sends only the exchanged bearer to BReg without forwarding the Casework bearer.
 
-The delegated token must carry every Staff profile scope plus that one read scope; unrelated extra scopes grant no authority on these dedicated routes.
-It also carries one Casework audience, the binding's `representedHuman` claim with its value, no grant claims and no nested actor.
-An `act.iss` is optional, and when present it must equal the verified token issuer.
-The ordinary authentication path continues to refuse a configured delegated-reader client's token when it has `act` or the delegated-read scope.
-
-Set `representedHuman` to an issuer-verified claim about the represented person, for example `representedHuman: {claim: registry_subject_actor_kind, value: human}`, and preserve it through both exchanges.
-The token's own actor kind is the gateway's and can be `service` while the subject is human, so it is not read as the represented person's.
-A delegated staff read whose token does not carry the binding's value is refused with 403 `profile.not-human`.
-The issuer, rather than tool arguments, supplies the subject, purpose and jurisdiction claims used downstream.
-
-{/* Evidence: crates/registry-casework/src/config.rs DelegatedStaffReaderConfig;
-    crates/registry-casework/src/auth/delegated.rs maximum_token_lifetime_seconds */}
-
-### Routes
-
-The dedicated routes are `GET /v1/delegated-staff/review-tasks` and `GET /v1/delegated-staff/review-tasks/{taskId}/context`.
-A client selects the map entry with `registry-casework-delegated-reader`; it does not send `accessProfile`.
-The list is always due-ordered work assigned to the represented Staff principal.
-The context route checks the current holder and revision before source I/O and again before release.
-Neither route offers a mutation, unclaimed-work, supervisor, administrator or general human operation.
-An optional `sourceProfiles` list is the complete set accepted from `registry-source-profile`; source authorisation remains separate.
-
-{/* Evidence: crates/registry-casework/src/http.rs registry-casework-delegated-reader, delegated-staff/review-tasks;
-    crates/registry-casework/tests/review_http.rs registry-casework-delegated-reader;
-    crates/registry-casework/src/config.rs source_profiles */}
-
-### Delegated display exchange
-
-For a current-source Base Registry Engine (BReg) provider, `delegatedDisplayExchange` is an optional provider binding dedicated to these reads.
-It names the token endpoint, separate client and assertion-key secret references, the required assertion audience (`clientAssertionAudience`, the authorization server's issuer identifier), the exact downstream resource, non-empty scopes and a credential generation.
-Casework passes only verified subject-token metadata and the invocation credential to this provider boundary.
-The provider performs a fresh per-call exchange and sends only the exchanged bearer to BReg.
-It never forwards the Casework bearer and never falls back to the human-display credential.
-
-The delegated OAuth client must differ from the provider's unattended status client, so the authorization server can grant subject-delegation authority without granting it to the status identity.
-This separates OAuth policy; key material is separate only when the deployment configures separate keys.
-
-{/* Evidence: crates/registry-casework/src/config.rs delegated_display_exchange */}
-
-## Audit
-
-`audit` selects where Casework writes its audit entries and the key that pseudonymises the principals and identifiers they name.
-
-- `audit.hashKeyRef` is that key's secret reference and must be an exact `secret:env/NAME` or `secret:file/name` reference.
-- `audit.destination` is `file` (the default) or `stdout`.
-- A `file` destination requires the absolute `audit.path` of the active file.
-- A `file` destination accepts `audit.rotateBytes` (default 104857600, at least 1048576, at most 4294967295) and `audit.retentionDays` (default 90, at least 1, at most 36500).
-- `stdout` refuses `path`, `rotateBytes` and `retentionDays`.
-
-A `caseworkctl` command that writes audit, such as an applied erasure or settlement, writes to a sibling file named for its process role beside `audit.path`: `audit.caseworkctl.ndjson` for `audit.ndjson`.
-With a `stdout` destination it writes to standard error, so the command's own report keeps standard output.
-
-{/* Evidence: crates/registry-casework/src/config.rs AuditConfig, MAXIMUM_AUDIT_ROTATE_BYTES, retention_days;
-    crates/registry-platform-audit/src/writer.rs for_process */}
-{/* TODO[evidence]: no test names the caseworkctl.ndjson sibling file directly; the naming rule is audit with the role before the extension in the shared writer */}
-
-### Entry shape and failure behaviour
-
-Every entry carries the schema `registry-casework-audit/v1`, a phase, a posture, and a correlation shared by an operation's request entry and its response entries.
-
-- A requested operation writes one request entry before it opens the operation's transaction.
-- It writes one response entry for each domain event it records, after that transaction commits.
-- A destination that refuses either entry fails the request with `service.unavailable`, and a refused response leaves the committed change in place.
-- A requested operation that records no domain event, such as an idempotent replay, writes one response entry whose `outcome` is `replayed` or `unchanged`, and returns its result only after that entry is accepted.
-- Background work no caller requested, such as a review clock or retention pass, writes no request entry.
-  It opens its transaction only while the writer reports ready, and its response entries share a correlation that identifies the run.
-
-The database holds no audit state.
-
-{/* Evidence: crates/registry-casework/src/audit.rs registry-casework-audit/v1;
-    crates/registry-casework/tests/review_postgres.rs registry-casework-audit/v1 */}
+{/* Evidence: crates/registry-casework/src/config.rs DelegatedStaffReaderConfig, source_profiles, delegated_display_exchange;
+    crates/registry-casework/src/auth/delegated.rs maximum_token_lifetime_seconds;
+    crates/registry-casework/src/http.rs registry-casework-delegated-reader, delegated-staff/review-tasks. */}
 
 ## Context providers
 
-`contextProviders` binds declared `deploymentRef` values under `casework.yaml:contextProviders`.
-Unknown keys are refused.
-An omitted provider leaves only its current-source operations unavailable, while submitted-context reviews continue to work.
+`contextProviders` binds each `deploymentRef` from `casework.yaml` (omitting a provider leaves only its current-source operations unavailable).
+Each entry sets the BReg `baseUrl`, `tokenEndpoint`, `clientIdRef`, `clientAssertionKeyRef`, `clientAssertionAudience` (exact issuer identifier, no default), `statusProfile` (must match authored `serviceProfiles.service-status`), optional `taskGrantProfile` (must match `serviceProfiles.task-grant-context`, with no fallback), and optional `resource` and `scopes`.
+Use `caseworkctl check --against-breg-package` to verify context exports against a compiled BReg package offline.
 
-Each binding provides the BReg base URL, `tokenEndpoint`, `clientIdRef`, `clientAssertionKeyRef`, `clientAssertionAudience` and `statusProfile`.
-The status profile must equal the authored `serviceProfiles.service-status` for that provider.
-Optional `taskGrantProfile` must equal the provider's separately authored `serviceProfiles.task-grant-context` profile.
-Its absence disables current-source task-grant context; the runtime never falls back to `statusProfile` or to the human display profile.
-This selection does not require the source access profile to be a singleton permission.
-The configured service client must be authorised for each selected profile at BReg.
-
-`clientAssertionAudience` is the authorization server's issuer identifier, exactly as its metadata publishes it: the client assertion's sole audience, with no default.
-Optional `resource` and `scopes` configure the token request for the service reader.
-Use the exact values registered by the issuer and BReg deployment.
-The status credential reads only the operations and fields its source profiles grant.
-It does not supply fields shown to a human reviewer.
-
-{/* Evidence: crates/registry-casework/src/runtime.rs build_context_providers;
-    crates/registry-casework-breg/src/config.rs */}
-
-### Current-source reads
-
-Use `humanSourceReads.mode` to choose how each provider authenticates human reads.
-Omit `humanSourceReads` to use pair mode, or set its `mode` to `pair` explicitly.
-BReg authorises the profile, subject and disclosure in both modes.
-
-The compiled Casework policy pins the producer's context contract and vendored schema; the verified package also includes the provider's exported description.
-`caseworkctl check --against-breg-package` compares that export with a checked native BReg package offline.
-When the offline inputs identify one reviewer profile, the check refuses that profile unless it can
-read every required review-context field.
-Rotate transport credentials by updating their secret references without changing the policy.
-A changed BReg context contract needs a new export, schema pin and Casework package.
-
-{/* Evidence: crates/registry-caseworkctl/src/lib.rs against_breg_package;
-    crates/registry-caseworkctl/tests/provider_projection.rs,
-    crates/registry-casework-core/src/http.rs registry-source-profile;
-    crates/registry-casework/src/http/source_credentials.rs boundary;
-    crates/registry-casework-breg/src/lib.rs human_display */}
+Choose human read authentication via `humanSourceReads.mode`: `pair` (default) or `session`. BReg enforces profile, subject, and disclosure in both modes.
 
 ### Session source reads
 
-Set `humanSourceReads.mode: session` to use a gateway that exchanges the verified Casework bearer for the person's BReg bearer.
-Set `readUrl` inside `humanSourceReads` to the [private review door](../../configure/casework/#connect-a-provider-to-the-session-review-door).
-Set `accessProfile` inside `humanSourceReads` to the BReg profile that the session assigns to the reviewer's sign-in kind.
-Casework refuses `humanSourceAuthentication` in this mode.
+Set `humanSourceReads.mode: session` with `readUrl` pointing at the [Session private review door](../../configure/casework/#connect-a-provider-to-the-session-review-door) and `accessProfile` naming the BReg profile (`humanSourceAuthentication` and `Registry-Source-Authorization` are refused in session mode).
+Casework forwards the verified single-audience Casework bearer to `readUrl` and uses `baseUrl` for service-status and task-grant reads.
+Marked gateway `401` answers become `source-authorization.required`, and marked `403`/`503` answers become `service.unavailable`.
 
-Send the person's Casework bearer in `Authorization`.
-Casework verifies a direct person token with one audience.
-The `aud` claim can be a string or a one-element array.
-Casework refuses `Registry-Source-Authorization` on session-mode routes.
-Casework sends the verified token and the configured access profile to `readUrl`.
-Casework uses `baseUrl` for service-status and task-grant reads.
-When the gateway marks a 401, Casework returns `source-authorization.required`. The caller can check its session and sign in again.
-Casework returns `service.unavailable` for a marked 403 or 503.
-
-{/* Evidence: crates/registry-casework-breg/src/config.rs, human_source_mode_is_explicit_and_validated_at_the_member;
+{/* Evidence: crates/registry-casework/src/runtime.rs build_context_providers;
+    crates/registry-casework-breg/src/config.rs, human_source_mode_is_explicit_and_validated_at_the_member;
     crates/registry-casework-breg/src/lib.rs, session_display_uses_only_the_allowed_reads_and_maps_marked_answers;
     crates/registry-casework/tests/review_http.rs, session_source_routes_use_one_casework_bearer_and_refuse_the_pair. */}
 
 ### Separate source credential
 
-In pair mode you must declare `humanSourceAuthentication: {audience: urn:example:breg}` naming the audience BReg accepts for human reads.
-`caseworkctl check --runtime-config` and startup refuse a binding without `humanSourceAuthentication.audience` or with an audience equal to any Casework issuer entry's audience.
-Casework uses its existing issuer, signing-key trust, algorithms, access-token type, revocation and token lifetime policy to verify this source credential independently.
-It does not apply or combine Casework's `allowedClients` or `assertionIssuers` for source-client admission.
-BReg independently enforces its source client, profile, scope, purpose and disclosure before any field release.
-This creates no new issuer or client trust.
+Pair mode requires `humanSourceAuthentication: {audience: <breg-audience>}` (distinct from every Casework issuer audience).
+Human current-source calls must send `Registry-Source-Authorization: Bearer <source-token>` and `Registry-Source-Profile` alongside `Authorization`:
 
-An ordinary human request to a current-source target must supply exactly one `Registry-Source-Authorization: Bearer <source-access-token>` alongside its Casework `Authorization` and an explicit `Registry-Source-Profile`.
-Both verified tokens must meet all of these conditions:
-
-- The Casework token names one audience as a string or a one-element array. The source token names one audience as a string.
-- They carry the same nonempty issuer and `sub`.
-- They resolve to the human actor kind. For each token, Casework uses the issuer entry's `clientActorKinds` declaration for its client when present. For an undeclared client, the issuer can supply `registry_actor_kind: human` in a token that grants an API scope.
-- They carry no delegation (`act` or `may_act`) or task-grant claims.
-
-A custom Casework principal does not replace the verified subject comparison.
-Casework refuses a source audience array and multiple audiences on the Casework token.
-Casework also refuses a wrong key, issuer, time or subject, and a machine identity.
-Casework authority never supplies source authority.
-Duplicate or conflicting headers are refused.
+- Both tokens must verify under Casework's issuer trust, carry the same issuer and `sub`, resolve to `human`, carry one audience (`aud` string on the source token), and contain no `act`, `may_act`, or task-grant claims.
+- Missing `Registry-Source-Authorization` on a current-source route returns `401 source-authorization.required` before source I/O (concealing hidden single targets as `404 request.not-found`). Missing `Registry-Source-Profile` returns `400 source-profile.required`.
+- Retained Casework-only reads (decided task on `GET /v1/review-tasks/{taskId}`, terminal history on `GET /v1/review-requests/{requestId}/history`) do not require a source token. Task context, `own-decisions`, `clocks`, and `notes` require it.
+- Submitted-context tasks ignore a well-formed staff source pair and refuse a lone `Registry-Source-Profile` (`400 source-profile.not-applicable`). Routes outside source admission (release, grant revocation, accountability, policy, requester, directory, delegated) refuse `Registry-Source-Authorization` (`400 request.invalid`).
+- Source credentials stay in a zeroising request handle and never enter stored records, drafts, cursors, or audit. Clients expose `humanSourceCredentialContract()` = `registry.casework.human-source-credential.v1`.
 
 {/* Evidence: crates/registry-casework/src/config.rs human_source_authentication;
     crates/registry-casework/src/auth.rs verify_human_source_pair;
-    crates/registry-platform-oidc/src/caller_kind.rs caller_kind, refuse_identity_only;
-    crates/registry-casework/src/http/source_credentials.rs;
-    crates/registry-casework-core/src/http.rs registry-source-authorization */}
-
-### Which routes accept the source credential
-
-These rules apply to pair mode.
-
-The pinned task and request policy selects the provider.
-A collection invocation requires one unique current-source provider across the active project; zero or multiple providers are refused rather than filtering a bad credential into a partial page.
-Verification precedes source I/O and any output, including empty pages.
-
-A human request to a current-source target without `Registry-Source-Authorization` is refused before source I/O with 401 `source-authorization.required` (in both development and production postures), while concealing unknown and invisible single targets with 404 `request.not-found`.
-Supplying `Registry-Source-Authorization` without `Registry-Source-Profile` is refused with 400 `source-profile.required`.
-Casework-retained reads that make no source call (a decided task on `GET /v1/review-tasks/{taskId}` and terminal history on `GET /v1/review-requests/{requestId}/history`) do not require `Registry-Source-Authorization`, though a supplied source header is still validated.
-`GET /v1/review-tasks/{taskId}/context` (even when decided), `own-decisions`, `clocks`, and `notes` require `Registry-Source-Authorization`.
-
-A submitted-context task or request needs no source token and ignores a well-formed source pair from a staff caller.
-Casework checks the headers' shape without verifying the source token or forwarding it.
-For submitted context, Casework refuses a lone `Registry-Source-Profile` with 400 `source-profile.not-applicable` on the single task read, the draft read (`GET /v1/review-tasks/{taskId}/draft`), task mutations that preflight source context (claim, assign, delegate, decisions, asks, and saving or deleting a draft), and request history, clocks, and notes.
-On the shared history, clocks, and notes routes, a requester who sends a well-formed source pair receives 403 `profile.not-authorized`. A lone source profile receives 400 `source-profile.not-applicable`.
-
-Routes outside source-credential admission refuse `Registry-Source-Authorization` with 400 `request.invalid`. These include release, task-grant revocation, accountability, policy routes, the eight dedicated requester routes, directory routes other than caseload and clock recompute, and delegated-reader routes.
-Release, accountability, policy routes, the eight dedicated requester routes, and directory targets also explicitly refuse a lone `Registry-Source-Profile` with 400 `source-profile.not-applicable`.
-Delegated readers can select an allowed source profile when listing tasks or reading task context.
-Casework uses the verified source token for each pair-mode human read.
-
-Credentials live only in the current request's redacted, zeroising provider handle and its bounded source calls.
-They never enter tasks, decisions, drafts, audit, cursors, receipts or recovery objects.
-Clients borrow an explicit `HumanSourceCredential` per call.
-Language clients expose `humanSourceCredentialContract()` (Python: `human_source_credential_contract`) from the actually loaded native addon; its supported value is `registry.casework.human-source-credential.v1`.
-A facade version or a silently ignored extra argument is not capability evidence.
-
-{/* Evidence: crates/registry-casework/src/http/source_credentials.rs target, admit;
-    crates/registry-casework/src/http.rs reject_source_profile, delegated_review_tasks, delegated_review_task_context;
-    crates/registry-casework/src/review.rs preflight_review_disclosure, preflight_review_request_read_source, review_history, review_clocks, add_review_note;
+    crates/registry-casework/src/http/source_credentials.rs target, admit;
+    crates/registry-casework/src/http.rs reject_source_profile;
     crates/registry-casework-client-node/src/lib.rs human_source_credential_contract;
-    crates/registry-casework-client-py/src/lib.rs human_source_credential_contract;
-    crates/registry-casework-client-node/__test__/source-credential-capability.test.js humanSourceCredentialContract */}
+    crates/registry-casework-client-py/src/lib.rs human_source_credential_contract. */}
 
 ## Review completion destinations
 
-`destinations.hooks` is keyed by the local destination ids a producer's `completion` block names.
-Each entry uses the shared URL hook destination block (`url`, optional `transport` and `allowedPrivateCidrs`, `hmacSha256KeyRef`, optional `previousHmacSha256KeyRef`, `attemptTimeoutMilliseconds`, and `maximumAttempts`).
-Use a secret reference that resolves to 32 through 64 exact bytes.
-During rotation, set `previousHmacSha256KeyRef` to also sign with the previous key.
-Give each destination distinct keys, including any previous key.
-Casework loads these keys at startup, so restart the service to pick up a rotation.
-
-[Receive Casework completion wakes](../../configure/casework-completion-receivers/) defines the POST payload, headers, bounded retries, acknowledgement and durable receiver deduplication.
-Delivery is at-least-once.
+`destinations.hooks.<id>` binds each producer's `completion.destinationId` using the shared URL hook block (`url`, optional `transport` and `allowedPrivateCidrs`, distinct 32 to 64 byte `hmacSha256KeyRef` and optional `previousHmacSha256KeyRef`, `attemptTimeoutMilliseconds`, `maximumAttempts`).
+Keys load at startup (restart after rotation).
+See [Receive Casework completion wakes](../../configure/casework-completion-receivers/) and [Receive signed deliveries](../delivery-signing/).
 
 {/* Evidence: crates/registry-casework/src/config.rs DestinationsConfig;
     crates/registry-platform-config/src/blocks.rs UrlHookDestinationConfig;
-    crates/registry-casework/src/runtime.rs review_completion_targets, completion_acknowledged */}
+    crates/registry-casework/src/runtime.rs review_completion_targets, completion_acknowledged. */}
 
 ## Generated key reference
-
-The table lists every key the runtime schema accepts, with its type, accepted values, defaults and constraints.
-The maintained `runtime.example.yaml` in the canonical-review example project shows a complete file.
 
 {/* Generated from products/casework/generated/runtime/runtime.schema.json through src/data/generated/casework-configuration.json,
     by docs/site/scripts/generate-casework-configuration.mjs. Run npm run generate from docs/site. */}
@@ -528,7 +161,7 @@ The maintained `runtime.example.yaml` in the canonical-review example project sh
 
 ## Next
 
-- [deploy registry casework](../../operate/casework/)
-- [receive casework completion wakes](../../configure/casework-completion-receivers/)
-- [author a casework policy](../../configure/casework/)
-- [environment variable reference](../environment-variables/)
+- [Deploy Registry Casework](../../operate/casework/)
+- [Receive Casework completion wakes](../../configure/casework-completion-receivers/)
+- [Author a Casework policy](../../configure/casework/)
+- [Environment variable reference](../environment-variables/)

@@ -126,6 +126,10 @@ Production refuses this setting.
 
 ## Add a person for each profile
 
+Three files connect a local test identity to its grants.
+`dev.yaml` defines each test caller, `service.yaml` maps its role to an access profile, and `dev-authority.yaml` lists the grants for that profile.
+The local development issuer mints short-lived tokens carrying the caller's requester tag.
+
 Add the two application roles at the end of `service.yaml` under `roles`.
 
 ```yaml title="service.yaml" test-append
@@ -141,8 +145,7 @@ Add the two application roles at the end of `service.yaml` under `roles`.
       evidence: [region-router-service]
 ```
 
-Add one synthetic person per application to `dev.yaml`.
-The issuer derives each person's requester tag from the selected profile.
+Add one test identity per application to `dev.yaml`.
 
 ```diff lang="yaml" title="dev.yaml" test-edit
        evidence:
@@ -178,7 +181,7 @@ Restart the project.
 rstack dev start .
 ```
 
-Keep these details for the client example or the optional API checks.
+Keep these details for the application tutorial or the optional API checks.
 
 ```text test-excerpt test-capture
 Run <run-id> ready
@@ -206,12 +209,8 @@ Now change only the caller.
 rstack evidence ask residence-region --subject adult --as age-checker
 ```
 
-The age checker cannot see this question. Evidence only advertises questions that the caller may ask.
+The age checker cannot see this question because Evidence only advertises questions the caller may ask.
 If both applications get the region, check their roles in `dev.yaml` and grants in `dev-authority.yaml` before continuing.
-
-You can [use the age checker from Python, Node.js or Rust](../request-evidence-from-an-application/) now.
-Leave the project running and keep the run details above.
-If you're finished, run `rstack dev stop`.
 
 {/* Evidence: crates/registry-evidence/src/runtime.rs, discover;
     products/evidence/examples/standalone/mocks/cases/people-adult.json, residence_region;
@@ -220,11 +219,12 @@ If you're finished, run `rstack dev stop`.
 ## Optional checks at the API
 
 Can the age checker get the region by sending a request directly to the API?
-Try two failures. The first happens before sending a request. The second comes from the service.
+Try two failures: one rejected before sending, and one refused by the service.
 
 ### Try the wrong purpose
 
-Get a token for `age-checker`.
+Request a token for `age-checker`.
+`rstack dev token` writes an owner-only header file holding a bearer token that expires after one hour or when the run stops.
 
 ```sh
 rstack dev token "<run-id>" --as age-checker
@@ -234,9 +234,9 @@ rstack dev token "<run-id>" --as age-checker
   evidence headers <age-headers>
 ```
 
-Replace `<age-headers>` with the file path after `evidence headers`.
-Keep the `@` before the path.
-Keep the header files and prepared request directories private because they contain access tokens.
+Replace `<age-headers>` with the file path after `evidence headers`, keeping the `@` prefix.
+The `@` tells `rstack` to read the bearer token from the file instead of putting it on the command line or in shell history.
+Keep header files and prepared request directories private because they hold access tokens.
 
 `adult-status` declares only the purpose `age-check`.
 Try to prepare a request for `residence-check`.
@@ -258,7 +258,7 @@ The command refuses the purpose before you can send the request.
 
 ### Send a valid request without the grant
 
-Get a token for `region-router` so you can prepare a request the age checker cannot discover.
+Request a token for `region-router` so you can prepare a request the age checker cannot discover.
 
 ```sh
 rstack dev token "<run-id>" --as region-router
@@ -268,8 +268,9 @@ rstack dev token "<run-id>" --as region-router
   evidence headers <region-headers>
 ```
 
-Prepare a fresh region request using the second file path.
-Preparation saves the request locally with a [new nonce](../../configure/verify-an-evidence-answer/#send-a-new-request-nonce-with-every-request).
+Prepare a fresh region request using the second header file.
+The directory `.evidence/requests/region-request/` will contain a [single-use nonce](../../configure/verify-an-evidence-answer/#send-a-new-request-nonce-with-every-request) and a copy of the router's token in `authorization.curl`.
+Keep it private.
 
 ```sh
 rstack evidence request prepare --definition residence-region \
@@ -280,7 +281,7 @@ rstack evidence request prepare --definition residence-region \
   --name region-request
 ```
 
-Send it once, using the **age checker's** header file.
+Send that prepared file once using the **age checker's** header file.
 Its profile grants only `adult-status`, so Registry Evidence returns HTTP `403`.
 The command saves the refusal and exits with code `1`.
 
@@ -312,8 +313,7 @@ cat region-by-age-checker.response
 
 Evidence checked the caller's grant when it received the request.
 Knowing the request format gave the age checker no extra access.
-Development names the failed check.
-Production omits `failedCheck` and keeps the same `evidence.denied` code.
+Development names the failed check, while production omits `failedCheck` and keeps `evidence.denied`.
 [Evidence problems](../../reference/evidence-problems/) lists every code.
 
 {/* Evidence: crates/registry-evidencectl/src/request.rs, validate_closed_inputs;
@@ -321,4 +321,11 @@ Production omits `failedCheck` and keeps the same `evidence.denied` code.
     products/evidence/contracts/problem-contract.yaml, development_refusal_member;
     products/evidence/reference/request-adapter/deployment-projects/CONFIG.md, requesterTags. */}
 
-Keep the project running to [check age from your application](../request-evidence-from-an-application/), or run `rstack dev stop`.
+## Next
+
+Leave the project running and keep the run details to [check age from your application in Python, Node.js or Rust](../request-evidence-from-an-application/).
+
+If you are finished, run `rstack dev stop` and continue with:
+
+- [How Evidence works](../../explanation/how-evidence-works/) to review grant ceilings and disclosure modes.
+- [Connect an existing API](../connect-an-institution-source/) to answer questions from your own register.

@@ -18,9 +18,8 @@ tutorial_test:
 
 import QuickstartMeta from '../../../components/QuickstartMeta.astro';
 
-Run one Registry Coordinator **[workflow](../../reference/glossary/#workflow)**, `reviewed-notice`, from an application
-in Base Registry Engine (BReg), through your decision as reviewer in Registry Casework, to an
-approval email from Registry Messaging. Coordinator does the rest, even across a restart.
+Run one Registry Coordinator **[workflow](../../reference/glossary/#workflow)**, `reviewed-notice`, across Base Registry Engine (BReg), Registry Casework and Registry Messaging.
+You will approve an application in Casework so Messaging sends an approval email, even across a Coordinator restart.
 
 <QuickstartMeta
   outcome="One approved, unchanged application produces one finished run and one email in local Mailpit."
@@ -31,34 +30,20 @@ approval email from Registry Messaging. Coordinator does the rest, even across a
 
 ## Prepare verified release assets
 
-Use Registry Stack v0.53.0 or later for the reviewed-notice fixture setup.
-The session helper uses your host's `psql` client to initialise the local
-PostgreSQL databases.
+This tutorial requires Registry Stack 0.53 or later (`rstack dev issuer`) and `psql` on your `PATH`.
+
+Before running the preparation script, choose how to verify the release.
+The script checks every file against `SHA256SUMS`.
+To verify the publisher signature first, follow [Verify a release](https://github.com/registrystack/registry-stack/blob/main/release/VERIFY.md) at your chosen [release](https://github.com/registrystack/registry-stack/releases/latest) tag.
+
+Place the release manifest, `SHA256SUMS`, the unified Python wheel for your platform, and the native `rstack`, `breg`, `bregctl`, `casework`, `caseworkctl`, `coordinator` and `coordinatorctl` assets in one directory.
+Extract the matching source archive into a fresh directory and work from its root.
 
 {/* Evidence: products/coordinator/scripts/test-real-services.py, start_dev_issuer, coordinator_service, messaging_service;
     products/coordinator/examples/reviewed-notice/session.py, serve. */}
 
-Download the source archive for your chosen [release](https://github.com/registrystack/registry-stack/releases)
-and follow `release/VERIFY.md` at that tag to authenticate `SHA256SUMS` and verify
-the manifest and asset checksums. Keep the verified manifest, `SHA256SUMS`,
-the unified Python wheel for your platform, and the native assets named below
-in one directory.
-Extract the source archive in a fresh directory and work from its root.
-
-:::note[Original candidate evaluation]
-The first run used v0.44.0 candidate tools and wheel on macOS arm64 under
-OrbStack with the Linux amd64 Messaging v0.43.0 image at
-`sha256:695b6a6dc2f72ab2f2341510f171d683cc87a19c7d37c253b545198557bd8a2c`.
-:::
-
-Set `REGISTRY_STACK_VERSION` to the release version without the leading `v`
-and `REGISTRY_STACK_ASSETS` to the absolute path of the asset directory.
-Run the preparation block in Bash. It checks the file hashes, gives the Linux binaries their
-command names, and keeps the macOS FIPS libraries beside the executables.
-Each attempt prepares the tools in a fresh private directory under `tutorial-work`.
-The session starts Registry Stack's development issuer through `rstack dev issuer`,
-which serves loopback ES256 keys and issues development-marked tokens for BReg,
-Casework, Coordinator, and the released Messaging container.
+Set `REGISTRY_STACK_VERSION` (without the leading `v`) and `REGISTRY_STACK_ASSETS` (absolute path to your asset directory), then run the preparation block in Bash.
+It verifies checksums against `SHA256SUMS`, unpacks macOS FIPS bundles beside their executables and writes tools into a private directory under `tutorial-work`:
 
 ```sh test-skip="published archive preparation uses downloaded release assets"
 prepare_reviewed_notice() {
@@ -155,6 +140,8 @@ It uses the same local Unix socket and Docker engine for the pull and the rest o
 {/* Evidence: release/VERIFY.md, Verify release identity and image bindings;
     products/coordinator/examples/reviewed-notice/session.py, messaging_image_tools. */}
 
+Export the prepared directory onto your `PATH` and verify every binary is executable:
+
 ```sh
 : "${REGISTRY_STACK_VERSION:?set the verified release version without the leading v}"
 : "${COORDINATOR_TUTORIAL_BIN_DIR:?prepare the verified native tools}"
@@ -167,23 +154,19 @@ done
 export PATH="$COORDINATOR_TUTORIAL_BIN_DIR:$PATH"
 ```
 
-The session's `--released-clients` option reads BReg and admits the run through
-the installed unified Python client. It uses the active workflow revision and
-repeats one identical start key to confirm the same run identity. `rstack dev issuer`
-owns the local ES256 signing key, client credentials, and RFC 8693 token exchange
-for the session, marking every token with `registry_posture: development`. The preparation selects the exact local
-wheel through `REGISTRY_STACK_CLIENT`. When that variable is unset, the start
-command instead selects the named published version. Keep this terminal open.
+Keep this terminal open.
+The session starts `rstack dev issuer` for local development tokens (`registry_posture: development`) and uses the unified Python client (`--released-clients`) to admit the run and confirm idempotent start-key retry.
 
 ## Read the workflow
 
-A workflow is a finite list of named steps. Ask `coordinatorctl` to explain this one:
+A workflow is a finite list of named steps.
+Explain `reviewed-notice`:
 
 ```sh
 coordinatorctl explain products/coordinator/examples/reviewed-notice
 ```
 
-The output ends with the steps from `start`, among them:
+The output ends with the steps from `start`, including:
 
 ```text test-excerpt
   verify-review-subject: choose by review-subject-route(): changed -> changed-before-review, current -> submit-review
@@ -192,22 +175,15 @@ The output ends with the steps from `start`, among them:
   await-review: wait for the result of submit-review, at most 1209600 seconds, then decide; on timeout withdraw-timeout; on cancel withdraw-operator
 ```
 
-Each line is one step. A `call` reaches a product through a named connection, here `review` for
-Casework; a `choose` picks the next step; a `finish` ends with an outcome.
-`await-review` is a **[wait](../../reference/glossary/#wait)**: it holds up to fourteen days for the review result. Later steps read
-the application again before calling Messaging.
+A `call` invokes a product over a named connection (`review` for Casework), `choose` branches to the next step and `finish` ends with an outcome.
+`await-review` is a **[wait](../../reference/glossary/#wait)** holding up to 14 days for the review result.
+After approval, Coordinator reads the application again before calling Messaging.
 
 ## Start the products and the run
 
-The session script starts BReg, Casework, and Coordinator from the selected native directory,
-with Messaging, databases, and the Mailpit mail sink in Docker. It seeds one application for Amina Example and starts one
-**[run](../../reference/glossary/#run)** of the workflow for it with `POST /v1/runs`: one admitted
-execution that Coordinator keeps in its database. The registry project, review policy, and
-notice template it uses are in `products/coordinator/scripts/real_service_fixtures.py`. Docker host networking lets Messaging reach the owned loopback services. This is
-local evaluation configuration. Every service listens on loopback HTTP
-(`tlsTermination: development-loopback`), and Coordinator applies
-its schema as the database superuser and serves as a separate runtime role: a local setup only.
-Declare development for the client commands in this terminal so they accept the local services.
+`session.py` starts BReg, Casework and Coordinator natively alongside Messaging, PostgreSQL and Mailpit in Docker (loopback HTTP only, for local evaluation).
+It seeds one application for Amina Example and starts one **[run](../../reference/glossary/#run)** (`POST /v1/runs`).
+Declare development so the client tools accept the local services:
 
 ```sh
 export REGISTRY_STACK_POSTURE=development
@@ -233,8 +209,8 @@ If startup fails, check `"$reviewed_notice_session/session.json"` for `cleanupSt
 When it is `complete`, correct the reported problem, set `REVIEWED_NOTICE_SESSION_DIR`
 to a fresh path under `tutorial-work`, and repeat the start block.
 
-`session.json` holds service addresses and owner-only token file paths. Keep them in variables,
-and copy the Coordinator operator token out of its header file for `coordinatorctl`:
+`tutorial-work/session.json` holds service URLs and owner-only token file paths for the local test identities (`staff` and the Coordinator operator).
+Read the addresses and extract the operator bearer into an owner-only file for `coordinatorctl`:
 
 ```sh
 session=tutorial-work/session.json
@@ -298,7 +274,7 @@ caseworkctl api "/v1/review-tasks/$task_id/context?accessProfile=staff" \
 }
 ```
 
-Claim the task at the revision you read:
+Claim the task at the revision you read (passing `--idempotency-key` so retrying a timed-out claim is safe):
 
 ```sh
 revision="$(jq -r '.items[] | select(.state == "open") | .revision' tutorial-work/tasks.json)"
@@ -363,9 +339,9 @@ staff_headers="$(jq -r .staffHeaderFile "$session")"
 
 ## See the run finish
 
-Casework tells the restarted Coordinator a result is ready. The workflow reads the application
-again, checks it is unchanged and still allows a notice, and asks Messaging to send to the address
-on that record. Check the run:
+Casework tells the restarted Coordinator a result is ready.
+The workflow reads the application again, confirms it is unchanged and still allows a notice, and calls Messaging.
+Check the run:
 
 ```sh test-retry="120"
 coordinatorctl status --run "$run_id" \

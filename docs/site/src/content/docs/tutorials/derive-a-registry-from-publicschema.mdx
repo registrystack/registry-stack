@@ -18,49 +18,31 @@ tutorial_test:
 
 import QuickstartMeta from '../../../components/QuickstartMeta.astro';
 
-Derive a registry from PublicSchema with Base Registry Engine (BReg) when you want to start from a
-published data model. In about 30 to 45 minutes you will run a registry of people, households, and
-household memberships. Your operator client will create and read one person. You will then edit the
-saved selection and compare the candidate with the running package. You will carry a local field and
-its access policy into the intended successor.
+Derive a registry from PublicSchema with Base Registry Engine (BReg) when you want to start from a published data model.
+You will derive a household registry, add a local field and run it locally with Docker.
+Then you will create a person and reconcile your local field into a newly derived candidate.
 
 <QuickstartMeta
-  outcome="A running registry derived from PublicSchema, plus a checked successor that retains a local customization."
+  outcome="A running registry derived from PublicSchema, plus a checked successor that retains a local customisation."
   time="About 30 to 45 minutes, plus image downloads"
   level="Local evaluation only"
   prerequisites={[
-    { label: 'Registry Stack with the BReg component', href: '/tutorials/first-breg/' },
+    { label: 'Registry Stack with the BReg component', href: '/tutorials/first-breg/#install-registry-stack' },
     { label: 'Running Docker', href: 'https://docs.docker.com/get-started/get-docker/' },
     'A shell and an editor',
   ]}
 />
 
-## Why start from a published model
+## What PublicSchema gives you
 
-PublicSchema is a published vocabulary for social protection and public-service data: people,
-households, memberships, programmes, and the code lists that describe them. The BReg component carries a
-copy of PublicSchema 0.3.0, so deriving from it needs no network.
+The BReg component bundles PublicSchema 0.3.0 (people, households, memberships, programmes and code lists), so derivation runs offline.
+Each selected concept becomes a Record type carrying its PublicSchema `conceptUri` and field `concepts` under `manifestProjection`.
+Short enumerations become closed code lists, and sensitive properties become `restricted` fields.
+BReg also marks subject references in `ServiceApplication` and `AdministrativeDecision` as `restricted` and excludes them from generated reporting profiles.
+If you already derived either concept, compare profiles against a fresh derivation before redeploying.
 
-PublicSchema is a starting vocabulary inside your registry and a contract at its edge. Starting
-from the model gives you field names, types, and code lists that other institutions already use.
-Your registry carries PublicSchema concept URIs (the `conceptUri` of each Record type under
-`manifestProjection`, and `concepts` on each field the catalogue describes), so a mapping to a
-partner starts from shared definitions. Your register may diverge where your mandate needs it. Naming is where the
-programme's language gets settled, with the people who run it; the model gives you a draft to
-settle it from, not a replacement for that conversation. Deriving also settles the mechanical
-choices the same way every time: each concept you
-select becomes a Record type with an identifier the caller supplies, each property becomes a
-bounded field, an enumeration short enough to read becomes a closed list of codes, and a property
-the model marks sensitive becomes a `restricted` field.
-
-BReg treats subject references in `ServiceApplication` and `AdministrativeDecision` as
-`restricted`. The generated reporting profile excludes these subject fields. If you
-already use a project derived from either concept, compare its access profiles with a fresh
-derivation before redeploying.
-
-The derivation is a starting point, not a governance decision. It cannot know who in your country
-may read a person's marital status, or what a record means in law. Those stay with your
-institution: once derived, the project is ordinary source you edit like any other.
+Derivation writes ordinary project source that you own and govern.
+Access rules, legal authority and local fields stay your institution's decisions.
 
 {/* Evidence: crates/registry-linkml/publicschema/PIN.yaml;
     crates/registry-linkml/src/publicschema.rs, sensitivity_in_class();
@@ -69,8 +51,7 @@ institution: once derived, the project is ordinary source you edit like any othe
 
 ## Derive a project
 
-The `household` starter selects three PublicSchema concepts, `Person`, `Household`, and
-`GroupMembership`, with some of their properties:
+The `household` starter selects `Person`, `Household` and `GroupMembership` with a subset of properties:
 
 ```sh
 rstack breg init household-registry --from publicschema --selection-preset household
@@ -90,8 +71,7 @@ Initialized a registry project. 8 artifacts written.
   tests/journeys.yaml
 ```
 
-It then reports two warnings. Each says a profile reads a field that is more sensitive than its
-Record type:
+`init` checks the generated project and prints two warnings because the `operator` [access profile](../../reference/glossary/#access-profile) reads two `restricted` fields (`group-membership.person` and `person.marital-status`):
 
 ```text test-excerpt
 warning[breg.access.profile-higher-classification] recordTypes[id=group-membership].accessProfiles[id=operator].readableFields[field=person]
@@ -99,57 +79,22 @@ warning[breg.access.profile-higher-classification] recordTypes[id=group-membersh
   next: Remove the field from readableFields, or confirm that the profile scopes and purposes admit only callers cleared for this classification.
 ```
 
-The other warning is for a person's marital status. It is followed by the count and the next
-steps:
-
 ```text test-excerpt
 warning[breg.access.profile-higher-classification] recordTypes[id=person].accessProfiles[id=operator].readableFields[field=marital-status]
   this field is more sensitive than its record type's classification; verify the profile's scope and purpose before disclosing it
   next: Remove the field from readableFields, or confirm that the profile scopes and purposes admit only callers cleared for this classification.
 0 errors, 2 warnings
-
-Next:
-  1. read household-registry/README.md, then run 'bregctl check household-registry'
-  2. review the generated access profiles; their required scopes and purposes bound
-     whole-collection access, and household-registry/README.md says where to add row
-     boundaries when callers need row-level separation
-  3. review household-registry/dev.yaml and run 'rstack dev start household-registry' to
-     serve the registry locally
-  4. replace canonicalBaseIri in household-registry/registry.yaml before you build a
-     production package. The derived value is a reserved .invalid name. Package the
-     unchanged project with 'bregctl package --posture development', or set
-     REGISTRY_STACK_POSTURE=development. Serve it locally with 'rstack dev start'
-  5. keep household-registry/model/selection.yaml beside the project: edit it and pass
-     it back with --selection to derive a fresh project
 ```
 
-`household-registry` is a [registry project](../../reference/glossary/#registry-project): the
-files that define your registry. It declares three
-[Record types](../../reference/glossary/#record-type), `person`, `household`, and
-`group-membership`. Its [access profile](../../reference/glossary/#access-profile), `operator`,
-names what its callers may read and change.
-
-The two warnings are about the `operator` profile reading fields PublicSchema marks sensitive.
-The generated README explains why they exist and how to align the Record type classifications.
-Before production, remove fields the operator must not read or confirm that admitted callers are
-cleared for them.
-
-{/* Evidence: crates/registry-bregctl/src/lib.rs, init_from_model::run() and init_from_model::Source::Starter;
-    crates/registry-bregctl/src/init_from_model/{mod,selection}.rs;
-    crates/registry-linkml/src/reader.rs, read_bundle(). */}
-
-## Read what init wrote
-
-Open `household-registry/README.md`. It lists every Record type with the PublicSchema concept it
-came from, its route, and a table of its fields. The `person` table ends with the field the model
-marks sensitive:
+Before production, remove any sensitive field the operator must not read, or confirm admitted callers are cleared for it.
+`household-registry/README.md` maps each generated [Record type](../../reference/glossary/#record-type) (`person`, `household`, `group-membership`) to its PublicSchema concept and fields:
 
 ```text test-excerpt="household-registry/README.md"
 | `phone-number` | `phone_number` | string, up to 255 characters | `internal` |
 | `marital-status` | `marital_status` | vocabulary-code from `marital-status` | `restricted` |
 ```
 
-The README opens with the attribution notice PublicSchema's licence requires:
+Keep the attribution notice from `household-registry/README.md` with the project and every package built from it:
 
 :::note[Keep the attribution notice]
 "The concepts, properties, and code lists in this project are derived from PublicSchema 0.3.0,
@@ -160,30 +105,13 @@ The derivation selects, renames, and retypes definitions, so this project is a m
 the model. Keep this notice with the project and with any package built from it."
 :::
 
-Keep it with the project and with any package you build from it.
+The generated `manifestProjection` in `registry.yaml` uses placeholder authority names (`"{title} Authority"` under `https://<id>.example.invalid`).
+Before production, replace `catalog.publisher`, `authorities`, dataset `owner`, and `publicServices[].competentAuthority` with your mandated body (or write `"not stated"` in the dataset description if unresolved).
+Keep `model/selection.yaml` beside the project so you can derive future candidates from it.
 
-The generated catalogue names a placeholder body. Under `manifestProjection` in `registry.yaml`,
-`catalog.publisher`, the `authorities` entry, and each dataset `owner` are `"{title} Authority"`
-with an IRI under `https://<id>.example.invalid`, and `publicServices[].competentAuthority` points at
-that authority's `id`. Replace them with the body your law names for the register. Where your sources do not say, write "not stated" in the
-dataset description rather than inventing a body; you can fill it in later.
-
-`model/selection.yaml` is the input the project was derived from. You edit it later when you derive
-a candidate.
-
-Check the project:
-
-```sh
-rstack breg check household-registry
-```
-
-```text test-excerpt
-Authoring check passed; registry revision sha256:<digest>.
-```
-
-The same two warnings follow, each pointing at the line of `registry.yaml` it is about.
-
-{/* Evidence: crates/registry-bregctl/src/init_from_model/render.rs, readme();
+{/* Evidence: crates/registry-bregctl/src/lib.rs, init_from_model::run() and init_from_model::Source::Starter;
+    crates/registry-bregctl/src/init_from_model/{mod,selection,render}.rs;
+    crates/registry-linkml/src/reader.rs, read_bundle();
     crates/registry-linkml/src/publicschema.rs, LICENSE_NOTICE. */}
 
 ## Add an institution-specific field
@@ -228,88 +156,37 @@ Check after an ordinary source edit, before the local runtime packages it:
 rstack breg check household-registry
 ```
 
-The check still passes with the two classification warnings. A missing writable grant would instead
-report that the optional stored field has no writer; correct the field or its intended grant before
-you continue.
+The check passes with the same two classification warnings.
+Without a writable grant, `check` reports that the optional stored field has no writer.
+Fix any missing grant before continuing.
 
 {/* Evidence: crates/registry-breg/src/compiler.rs, stored_field_fillability_findings();
     crates/registry-bregctl/src/check.rs. */}
 
-## Describe the test callers
-
-The derivation wrote the `operator` access profile and its corresponding role in
-`household-registry/service.yaml`. The development issuer derives the scope from the product facts
-for that profile. Replace `household-registry/dev.yaml` to choose the person who holds that role.
-
-```yaml title="household-registry/dev.yaml" test-file
-apiVersion: id.registrystack.org/formats/rstack/dev/v1alpha1
-kind: RStackDev
-issuer: https://identity.household.example.test
-products:
-  breg:
-    projects:
-      breg:
-        path: .
-audiences:
-  breg: "urn:example:household-registry"
-people:
-  operator:
-    subject: household-registry-operator
-    client: household-operator
-    roles: [operator]
-journeyFile: dev-journeys.yaml
-```
-
-The plan names a journey file that `rstack dev` runs after the registry starts. Use the generated
-directory and replace its journey file with a request that lists people as `operator`:
-
-```yaml title="household-registry/dev-journeys.yaml" test-file
-apiVersion: id.registrystack.org/formats/rstack/journeys/v1alpha1
-kind: RStackJourneys
-journeys:
-  - id: operator-lists-people
-    steps:
-      - id: list-people
-        product: breg
-        as: operator
-        method: GET
-        path: "/v1/records/persons?accessProfile=operator"
-        expect:
-          status: 200
-```
-
 ## Start the registry
 
+`init` already generated `dev.yaml`, `service.yaml` and `dev-journeys.yaml` with the local test identity `operator` and a read-only startup journey (`read-starter`).
+Start the registry (the first start pulls PostgreSQL's image):
+
 ```sh
-rstack dev start household-registry --ttl 4h | tee household-registry/dev-run.txt
+rstack dev start household-registry --ttl 4h
 ```
 
-```text test-expect
+```text test-excerpt test-capture
 Run <run-id> ready
-  Development data is kept after stop in <data-directory>. In the project directory, use rstack dev start . --clean only if you want to delete this project's retained development data.
-  breg http://127.0.0.1:<port>
-  Created kept key <data-directory>/breg-audit-key
-  Created kept key <data-directory>/breg-cursor-key
+  breg <breg-url>
   Runtime config breg <runtime-config>
-  Journey operator-lists-people passed
-  Logs <logs-directory>
-  rstack dev token <run-id> --as operator
 ```
 
-The first start downloads PostgreSQL's image, so allow a few minutes. Before it reports `ready`,
-`rstack dev` runs the read-only journey in `dev-journeys.yaml` against your local registry.
-Each run gets a free port of its own, so your address differs. The run ends after four hours,
-or when you stop it.
-[Run a project with rstack dev](../../configure/run-a-project-with-rstack-dev/) describes the rest
-of the report, token expiry and recovery.
+Keep `<run-id>`, `<breg-url>` and `<runtime-config>` from the report.
+See [Run a project with rstack dev](../../configure/run-a-project-with-rstack-dev/) for run options, token expiry and recovery.
 
-{/* Evidence: products/breg/examples/minimal/dev.yaml;
+{/* Evidence: crates/registry-bregctl/src/init_from_model/render.rs, development_plan(), service_roles(), development_journeys();
     crates/registry-rstack-dev/src/lib.rs. */}
 
-## Create a person
+## Create and read a person
 
-Save the person you will create. The API takes field names in camel case, `personCode` for the
-`person-code` field:
+Save a person in `person.json` using camel-case API field names (`personCode` for `person-code`):
 
 ```json title="person.json" test-file
 {
@@ -324,17 +201,22 @@ Save the person you will create. The API takes field names in camel case, `perso
 }
 ```
 
-Create it as `operator`. `rstack dev token` writes a short-lived header file for a test caller, and
-`rstack breg api` sends one request with it. Every write carries an idempotency key, so a retry of
-the same request never creates a second person. Tokens last up to one hour and expire with the run, so run the first three
-lines again when a request is refused with status 401:
+Request a short-lived token for `operator` (valid for one hour or until the run stops):
 
 ```sh
-RUN="$(awk '$1 == "Run" {print $2}' household-registry/dev-run.txt)"
-BREG_URL="$(awk '$1 == "breg" {print $2}' household-registry/dev-run.txt)"
-OPERATOR_HEADERS="$(rstack dev token "$RUN" --as operator | awk '$2 == "headers" {sub(/^[[:blank:]]*[^[:blank:]]+ headers /, ""); print}')"
+rstack dev token "<run-id>" --as operator
+```
+
+```text test-excerpt test-capture
+  breg headers <operator-headers>
+```
+
+Create the person with `--header "@<operator-headers>"` so `rstack` reads the private header file.
+`--idempotency-key first-person` ensures retrying the same request never creates a second record:
+
+```sh
 rstack breg api /v1/records/persons \
-  --url "$BREG_URL" --header @"$OPERATOR_HEADERS" \
+  --url "<breg-url>" --header "@<operator-headers>" \
   --idempotency-key first-person \
   --input person.json
 ```
@@ -357,46 +239,30 @@ rstack breg api /v1/records/persons \
 }
 ```
 
-The response carries the [Record](../../reference/glossary/#registry-record) the registry now
-holds: your fields under `domainData`, an identifier the registry assigned, and revision `1`. Fields you
-did not send are `null`, because the derivation makes no PublicSchema property required.
-
-{/* Evidence: crates/registry-cli-api/src/api.rs, run_api();
-    crates/registry-breg/src/api/mod.rs, router();
-    crates/registry-breg/src/logical_names.rs, default_api_name(). */}
-
-## Read it as the operator
-
-List people under the `operator` access profile:
+The response returns the stored [Record](../../reference/glossary/#registry-record).
+Omitted fields are `null` because derivation leaves PublicSchema properties optional.
+List people under the `operator` profile and confirm both `maritalStatus` and your local `registrationNote` come back:
 
 ```sh
 rstack breg api '/v1/records/persons?accessProfile=operator' \
-  --url "$BREG_URL" --header @"$OPERATOR_HEADERS"
+  --url "<breg-url>" --header "@<operator-headers>"
 ```
 
 ```json test-excerpt
 {
-  "domainData": {
-    "dateOfBirth": "1990-04-12",
-    "familyName": "Mensah",
-    "givenName": "Ama",
-    "maritalStatus": "married",
-    "personCode": "P-0001",
-    "phoneNumber": null,
-    "preferredLanguage": null,
-    "registrationNote": "local-ref-17",
-    "sex": null
-  },
-  "recordId": "<uuid>",
-  "revisionId": "1"
+  "maritalStatus": "married",
+  "personCode": "P-0001",
+  "registrationNote": "local-ref-17"
 }
 ```
 
-The same person comes back with the restricted PublicSchema field and your local field. The starter
-creates no general reporting profile. Add one only when you can name its purpose and exact readable
-fields in the saved selection.
+The starter creates no general reporting profile.
+Add one only when you can name its purpose and exact readable fields in `model/selection.yaml`.
 
-{/* Evidence: crates/registry-bregctl/src/init_from_model/render.rs, access_profiles() and readme();
+{/* Evidence: crates/registry-cli-api/src/api.rs, run_api();
+    crates/registry-breg/src/api/mod.rs, router();
+    crates/registry-breg/src/logical_names.rs, default_api_name();
+    crates/registry-bregctl/src/init_from_model/render.rs, access_profiles() and readme();
     crates/registry-breg/src/access.rs. */}
 
 ## Edit the saved selection and derive a candidate
@@ -416,14 +282,13 @@ Open `household-registry/model/selection.yaml` and remove `marital_status` from 
  - concept: Household
 ```
 
-Derive a candidate from the edited file into a fresh directory. Do not derive over the project you
-run: a fresh directory keeps the generated result separate from source you have governed locally.
+Derive a fresh candidate directory so you do not overwrite governed local edits:
 
 ```sh
 rstack breg init household-registry-2 --from publicschema --selection household-registry/model/selection.yaml
 ```
 
-The report has a new revision and one warning, for the membership's link to a person:
+The report prints a new revision and one remaining warning (`group-membership.person`):
 
 ```text test-excerpt
 warning[breg.access.profile-higher-classification] recordTypes[id=group-membership].accessProfiles[id=operator].readableFields[field=person]
@@ -431,15 +296,10 @@ warning[breg.access.profile-higher-classification] recordTypes[id=group-membersh
   next: Remove the field from readableFields, or confirm that the profile scopes and purposes admit only callers cleared for this classification.
 ```
 
-Check the generated candidate, then compare its compiled result with the package the run's runtime
-configuration binds. The run keeps that file, `breg-runtime.yaml`, in the directory that holds its
-`logs` directory. Declare development so the command can read the run's generated audit key
-configuration and synthetic issuer.
+Compare the compiled candidate against the running package using `<runtime-config>` from `rstack dev start`:
 
 ```sh
-rstack breg check household-registry-2
-RUN_DIR="$(dirname "$(sed -n 's/^[[:space:]]*Logs[[:space:]]\{1,\}//p' household-registry/dev-run.txt)")"
-rstack breg diff household-registry-2 --runtime-config "$RUN_DIR/breg-runtime.yaml" --posture development
+rstack breg diff household-registry-2 --runtime-config "<runtime-config>" --posture development
 ```
 
 ```text test-excerpt
@@ -451,37 +311,29 @@ rstack breg diff household-registry-2 --runtime-config "$RUN_DIR/breg-runtime.ya
              changes.person.registration-note
 ```
 
-The check passes with the one warning. The diff says `baseline assurance runtime-bound` and reports
-both the intended PublicSchema removal and the unintended loss of `registration-note` and its
-operator grants. Do not seek migration approval for this result: first compare the source and
-restore the local decision.
+The diff reports both the intended removal of `marital-status` and the unintended loss of `registration-note`.
+Compare the source files and restore your local field before seeking migration approval.
 
 ## Choose fields at the prompt
 
 For your own project, run `rstack breg init my-registry --from publicschema` in an interactive terminal.
-Choose the concepts, relationships and fields your registry needs.
-Check the proposed access profiles and sensitivity of each field before you confirm.
-The wizard writes nothing until you confirm.
-To repeat a reviewed selection in a script, pass `--selection` with the saved selection file.
+Choose concepts, relationships and fields, then inspect the proposed access profiles and sensitivities before confirming (the wizard writes nothing until you confirm).
+Pass `--selection` with a saved file to repeat a reviewed derivation in scripts.
 
 {/* Evidence: crates/registry-bregctl/src/lib.rs, init_from_model::Source::File and init_from_model::Source::Interactive;
     crates/registry-bregctl/src/init_from_model/{selection,resolve,render,wizard}.rs. */}
 
 ## Compare the source and reconcile the customisation
 
-Compare the authored registry files before treating the generated directory as a successor:
+Compare the two authored registry files before treating `household-registry-2` as a successor (`diff` exits `1` when differences exist and `2` on error):
 
 ```sh test-exit="1"
 diff -u household-registry/registry.yaml household-registry-2/registry.yaml
 ```
 
-`diff` exits `1` when it finds differences and `2` when the comparison itself fails. Read the
-whole comparison. It includes the intended removal of `marital-status`, but it also shows that the
-fresh derivation has no `registration-note` field or operator grants. The selection can reproduce
-model-derived choices; it does not own local fields, classifications, grants, Actions, or other
-policy that you added to the project.
-
-Reconcile those decisions manually. Add the field to the candidate:
+`model/selection.yaml` reproduces only model-derived choices.
+It never tracks local fields, classifications, grants or Actions.
+Restore `registration-note` and its `operator` grants in `household-registry-2/registry.yaml` manually (do not use an automatic merge tool):
 
 ```diff lang="yaml" title="household-registry-2/registry.yaml" test-edit
        - id: phone-number
@@ -494,8 +346,6 @@ Reconcile those decisions manually. Add the field to the candidate:
 +        classification: internal
      constraints:
 ```
-
-Restore the field in `readableFields` and `writableFields` on the operator's `person` grant.
 
 ```diff lang="yaml" title="household-registry-2/registry.yaml" test-edit
              - preferred-language
@@ -513,20 +363,10 @@ Restore the field in `readableFields` and `writableFields` on the operator's `pe
            filterableFields:
 ```
 
-Do not use an automatic merge tool for this step. Generated source and governed local source have
-different owners, so review each difference and copy only the intended model and local decisions
-into the candidate.
-
-Recheck the reconciled project:
+Recheck the reconciled candidate and inspect its compiled model and access policy:
 
 ```sh
 rstack breg check household-registry-2
-```
-
-The check passes with one warning, for the operator reading the membership's link to a person.
-Inspect the compiled model and access policy as well as the YAML:
-
-```sh
 rstack breg explain model household-registry-2
 rstack breg explain access household-registry-2
 ```
@@ -540,21 +380,15 @@ rstack breg explain access household-registry-2
       writable fields         ["date-of-birth","family-name","given-name","person-code","phone-number","preferred-language","registration-note","sex"]
 ```
 
-Confirm that `registration-note` remains `internal` and the operator can read and write it. If
-either check disagrees with the policy you intended, edit the candidate and repeat `check` and both
-explanations before comparing packages.
+Confirm `registration-note` stays `internal` and writable by `operator`, then rerun the runtime-bound package diff:
 
 {/* Evidence: crates/registry-bregctl/src/lib.rs, ExplainSubject::{Model, Access};
     crates/registry-breg/src/access_preview.rs. */}
 
 ## Compare the reconciled candidate again
 
-Repeat the package comparison. `rstack breg diff` compares the compiled candidate with a package, not
-with another source directory. Use the run's runtime file so the report verifies the
-runtime configuration and its exact package digest binding:
-
 ```sh
-rstack breg diff household-registry-2 --runtime-config "$RUN_DIR/breg-runtime.yaml" --posture development
+rstack breg diff household-registry-2 --runtime-config "<runtime-config>" --posture development
 ```
 
 ```text test-excerpt
@@ -565,28 +399,12 @@ rstack breg diff household-registry-2 --runtime-config "$RUN_DIR/breg-runtime.ya
   finding  diff.history.removed-values-retained  changes.person.marital-status
 ```
 
-Read all changes and findings again. The report still says `baseline assurance runtime-bound`, but
-the removal of `registration-note` and its operator grants is gone. This candidate removes
-`marital-status` and its grants while retaining `registration-note` and its operator-only policy.
+Now only `marital-status` is removed, while `registration-note` and its grants remain intact.
+With only an active package directory and no runtime file, pass `--package <absolute-directory>` instead (the report prints `integrity-only` because no runtime configuration binds the digest).
 
-If you have the active package directory but no runtime file, use `--package <absolute-directory>`
-instead. That path verifies the package's checksums and re-derives its contents, but the report says
-`integrity-only` because no runtime configuration binds that directory and digest.
-
-The three comparisons answer different questions:
-
-- The source comparison exposes generated and local edits that need manual reconciliation.
-- The package diff classifies the effective candidate against the deployed or otherwise verified
-  package.
-- Migration approval is a later decision. `diff` neither approves a destructive or access change
-  nor authorises activation.
-
-When the package diff matches your intent, continue with [Change an active
-registry](../../operate/breg-changes/). That procedure explains which classifications need a
-reviewed migration, how to test and package the successor with the active package as its baseline,
-and how the migration credential holder reviews and activates it. If the diff contains an
-unexpected removal, disclosure change, or unsupported change, keep the project unchanged,
-correct the candidate, then run `check`, the explanations, and `diff` again.
+`diff -u` exposes source edits to reconcile, while `rstack breg diff` classifies effective changes against the active package.
+Neither command approves a migration or authorises activation.
+When the diff matches your intent, follow [Change an active registry](../../operate/breg-changes/).
 
 {/* Evidence: crates/registry-bregctl/src/lib.rs, DiffArgs and diff();
     crates/registry-breg/src/tooling.rs, classify_registry_diff();
@@ -595,18 +413,17 @@ correct the candidate, then run `check`, the explanations, and `diff` again.
 
 ## Stop the registry
 
-Stopping the run keeps the local development data, including the person you created.
-For operated data, use a registry served with `breg serve`.
+Stopping keeps your local development data and keys.
 
 ```sh
-rstack dev stop "$RUN"
+rstack dev stop "<run-id>"
 ```
 
 ```text test-expect
 Run <run-id> stopped
 ```
 
-To resume with the same data, run `rstack dev start household-registry` from the parent directory.
+Run `rstack dev start household-registry` to resume with the same data.
 
 :::caution[Starting with an empty database]
 Use `rstack dev start household-registry --clean` only if you want to permanently delete the project's retained data and keys.
@@ -616,5 +433,6 @@ Use `rstack dev start household-registry --clean` only if you want to permanentl
 
 ## Next
 
-To [change a registry with an Action](../change-a-registry-with-an-action/), start the [contact directory](../first-breg/) first.
-To add Actions to your household registry, see [Declare Actions and Proposals](../../configure/breg-actions/).
+- [Actions and Proposals](../../configure/breg-actions/) to add governed changes to your household registry.
+- [Check and test a register](../../configure/breg-journeys/) to add automated journey tests.
+- [Change an active registry](../../operate/breg-changes/) and [Deploy and serve](../../operate/breg/) to promote and operate a registry in production.

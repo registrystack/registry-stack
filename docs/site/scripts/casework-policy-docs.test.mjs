@@ -6,6 +6,7 @@ import { dirname, resolve } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { parse } from 'yaml';
+import { readJourney } from './tutorial-runner/page.mjs';
 
 // Holds every YAML fence on the Casework authoring page to the tracked product
 // file it was copied from, so the page's YAML cannot drift from the product.
@@ -23,6 +24,33 @@ const here = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(here, '../../..');
 const pagePath = resolve(here, '../src/content/docs/configure/casework.mdx');
 const page = readFileSync(pagePath, 'utf8');
+const successor = readFileSync(
+  resolve(here, '../src/content/docs/operate/change-a-casework-package.mdx'),
+  'utf8',
+);
+
+test('the managed Casework project carries its team through to package activation', () => {
+  const first = readFileSync(resolve(here, '../src/content/docs/tutorials/first-casework.mdx'), 'utf8');
+  const bootstrap = readJourney(first).steps.find(
+    (step) => step.kind === 'file' && step.path === 'directory-bootstrap.json',
+  );
+  const team = JSON.parse(bootstrap.text);
+  const directory = readJourney(page).steps.find(
+    (step) => step.kind === 'excerpt' && step.text.includes('"servedQueues"'),
+  );
+  assert.deepEqual(JSON.parse(directory.text), { id: team.teamId, servedQueues: [team.queueId] });
+  assert.match(page, /\/v1\/directory\b/);
+  assert.match(successor, /^  after: configure\/casework$/m);
+  assert.match(successor, /\.runtimeConfigs\.casework/);
+  for (const source of [page, successor]) {
+    for (const step of readJourney(source).steps) {
+      if (step.kind === 'run') {
+        assert.doesNotMatch(step.code, /^caseworkctl /m, 'the managed installer puts only rstack on PATH');
+      }
+    }
+  }
+});
+
 const pairedTutorial = readFileSync(
   resolve(here, '../src/content/docs/tutorials/review-breg-changes-in-casework.mdx'),
   'utf8',

@@ -14,103 +14,40 @@ locale: en
 standards_referenced: []
 ---
 
-Registry Stack protects data through product-specific authorisation, closed configuration, bounded
-source access, explicit disclosure, package integrity, and accountable audit.
+Before you expose a service, [check your deployment](hardening-checklist/) and [verify the release](openssf-evidence/).
+Use the [threat model](../explanation/threat-model/) and [known limitations](../explanation/known-limitations/) to decide which risks your institution can accept.
+The [product guides](#product-security-models) list the controls you need to operate, including network isolation, credentials, backups and audit retention.
 
-The [threat model](../explanation/threat-model/), [known limitations](../explanation/known-limitations/),
-and [release trust evidence](openssf-evidence/) provide review context and public evidence.
+## Who can act
 
-For the bearer token settings and status codes used by protected routes, see
-[Bring your own issuer](../operate/advanced/connect-an-oidc-issuer/) and [Diagnose a refused call](../operate/advanced/connect-an-oidc-issuer/#diagnose-a-refused-call).
+For a protected API, check who issued the token, which service it names and what that service allows the caller to do.
+A role in one product gives no rights in another.
 
-## At a glance
+In Base Registry Engine (BReg), an access profile controls which operations and fields a caller can use.
+Choose how to limit the Records they can reach.
 
-| What | Where it stands |
-| --- | --- |
-| Evidence authentication on every assertion or definition route | Built in. Operational, discovery, and metadata routes and the activated public check are the exceptions |
-| Evidence inbound authentication | OIDC bearer with a configured issuer set. No API-key or static-credential mode |
-| Deny-by-default authorisation before source access | Built in |
-| Only public verification material is published | Built in |
-| Evidence person-level access audit | Built in and fail-closed, with no best-effort switch |
-| Evidence disclosure | Fixed by the requirement: only its declared concepts, each in one closed [value form](../explanation/how-evidence-works/). A caller cannot select or widen it |
-| SD-JWT VC assertion serialisation | Built in as an encoding. The assertion format itself is not a credential lifecycle |
-| Holder-bound presentation | Declared per requirement and verified by the relying party |
-| Replay prevention for presentation | Not provided. The relying party owns challenge issuance, retention, and consumption ([replay protection](evidence/#replay-protection)) |
-| Key custody, audit retention, isolation, TLS, and edge quotas | Operator responsibilities |
-| Compliance with cited external standards | Not claimed |
+- A claim [row boundary](../reference/glossary/#row-boundary) compares a field such as district with a verified token claim. A change at the issuer takes effect with a new token. `rowBoundaries: unrestricted` leaves the rows unfiltered.
+- To end access when an affiliation ends, [require a current membership](../configure/breg-access/#require-a-current-membership). BReg checks the active membership inside the transaction and locks it for a write. Give a separate administrator control of the fields that decide membership.
 
-## The Evidence request in one pass
+Casework decides who may review a task. BReg decides which current source data that reviewer may see.
+For a direct read with two tokens, send the Casework token in `Authorization` and the reviewer's BReg token in `Registry-Source-Authorization`.
 
-- **Authenticate.** Evidence verifies the bearer signature, issuer, audience, token type, and
-  algorithm against the matching OIDC issuer entry. It never trusts a proxy identity header or falls
-  back to an alternate principal claim.
-- **Authorise.** One complete grant and authority path must match the requester, requirement,
-  purpose, subject roles, lookups, origin, authority, and audience. Authorisation finishes
-  before source credential resolution or source access.
-- **Serve.** The core runs only the governed source routes, validates typed concepts, and
-  constructs an answer that carries only the requirement's declared concepts, each in its closed
-  value form. Caller input cannot add a source request, expression, disclosure field, or output
-  projection.
-- **Audit.** An access-attempt record is durably accepted before each source acquisition and a
-  disclosure-release record before the response leaves. Audit failure blocks the corresponding
-  action. Entries are minimised and value-free. Tamper evidence depends on shipping them to
-  append-only storage.
-
-Every Evidence route returning an assertion or its protected definition requires a verified access
-token. `/health`, `/ready`, `/openapi.json`, `/catalog.jsonld`, the issuer JWKS, issuer metadata,
-and protected-resource metadata are public because they contain no person-level result or grant
-inventory. The [public certificate check](evidence/#the-public-certificate-check) is
-unauthenticated and reads registry data. It exists only when the operator activates it. An issuer
-publishes only the public half of an assertion-signing key, so a verifier needs no source or
-service credential.
-
-Subject binding, presentation verification, and replay limits are set out in the
-[Registry Evidence security model](evidence/#subject-binding-and-presentation).
-
-{/* Evidence: crates/registry-evidence/src/auth.rs;
-    crates/registry-evidence/src/runtime.rs; crates/registry-evidence/src/audit.rs;
-    crates/registry-evidence/src/server.rs, the route table and public_check_active;
-    crates/registry-evidence/src/public_check.rs;
-    crates/registry-platform-audit/src/writer.rs. */}
-
-## An AI assistant acting for a citizen
-
-A citizen can ask an AI chat assistant to read their own Base Registry Engine (BReg) record and
-prepare a correction to it through the `breg-mcp` gateway. BReg decides what the gateway, acting as
-the citizen's delegated agent, may read or change.
-[What the design guarantees](../configure/breg-mcp/#what-the-design-guarantees) states each
-property with its enforcement point. These points complete it:
-
-- A call the gateway answers or refuses without a registry request, such as `describe_service`,
-  makes no token exchange.
-- BReg refuses an actor it is not configured to trust for that client.
-- A standing agent without a task grant cannot invoke immediate effects or publish a statistical
-  release.
-- The `breg-review` page calls BReg only to read the registry contract, the draft, and the draft's
-  target, and to submit.
-- BReg records an agent's calls with keyed pseudonyms for the agent, the citizen it acts for, and
-  the client.
-- What the assistant says in conversation is outside these controls. The review page shows the
-  canonical draft BReg holds, not the assistant's summary of it.
-- BReg ties a Proposal's target to the requester only through the `targets` row boundaries its
-  access profile declares. A profile that declares no such boundary gets none of this from BReg.
-- A delegated token that leaks stays valid at BReg until it expires, so the authorization server
-  must keep exchanged token lifetimes short.
-
-{/* Evidence: crates/registry-breg-mcp/src/gateway.rs; crates/registry-breg-mcp/src/contract.rs;
-    crates/registry-breg/src/api/proposals.rs; crates/registry-breg/src/compiler.rs;
-    crates/registry-breg/src/postgres/proposal_context.rs, authorizes_snapshot;
-    crates/registry-breg/src/postgres/context.rs, snapshot_matches_boundaries;
-    crates/registry-breg-review/src/registry.rs;
-    crates/registry-breg-mcp/clippy.toml; products/breg/scripts/check-mcp-gateway-boundary.sh. */}
+{/* Evidence: crates/registry-breg/src/access.rs; crates/registry-breg/src/authority.rs;
+    crates/registry-breg/src/contract.rs row_boundaries;
+    crates/registry-breg/src/membership.rs validate(), validate_source_writes;
+    crates/registry-breg/tests/membership_access.rs membership_boundaries_refuse_unenforced_authority_paths;
+    crates/registry-breg/tests/steward_authoring.rs a_member_cannot_write_the_fields_their_membership_probe_reads;
+    crates/registry-casework/src/review.rs; crates/registry-casework-breg/src/lib.rs human_display();
+    crates/registry-casework/src/http/source_credentials.rs;
+    crates/registry-platform-oidc/src/lib.rs. */}
 
 ## Product security models
 
-Each product's security model states what that product guarantees, what the operator must uphold,
-and which limits a deployment of it accepts.
+Each product model states its trust boundaries, operator obligations, and accepted residual risks:
 
-- [Registry Evidence security model](evidence/)
-- [Base Registry Engine security model](breg/)
+- [Base Registry Engine security model](breg/) (record access profiles, row security, Proposals, actions, history, webhooks)
+- [Registry Evidence security model](evidence/) (minimum-disclosure assertions, subject binding, presentation, replay protection, public check)
+- [Session security model](session/) (server-held browser tokens, gateway checks, public functions)
 
 <DocsetProduct product="registry-casework">
 
@@ -154,57 +91,28 @@ and which limits a deployment of it accepts.
 
 </DocsetProduct>
 
-## Maintained boundaries
+Static and read-only surfaces grant no runtime authority: Registry Manifest publishes static metadata, Registry Discovery returns inert public metadata (callers own provider trust), and Registry Platform supplies shared primitives while each product owns policy. Compliance with cited external standards is not claimed.
 
-- BReg authenticates callers and applies compiled access profiles to its own records, changes,
-  history, and events.
-- Registry Evidence authorises before contacting a fixed source and signs only the concepts its
-  reviewed requirement declares.
-- Registry Manifest publishes static metadata and grants no runtime authority.
-- Registry Discovery returns inert public metadata. The application owns provider trust.
-- Registry Platform supplies shared primitives while each product owns policy and configuration.
-- The browser session service ([Session](session/)) keeps signed-in tokens on the server, mediates gateway checks and short-lived function call passes, and confines public functions to a dedicated `asService` role over declared BReg and Scheduling modules with value-free UTC-minute aggregate audit instead of per-visitor records.
-
-{/* Evidence: crates/registry-breg/src/access.rs; crates/registry-evidence/src/auth.rs;
-    crates/registry-platform-oidc/src/lib.rs; crates/registry-platform-audit/src/lib.rs;
+{/* Evidence: crates/registry-evidence/src/auth.rs; crates/registry-evidence/src/runtime.rs;
+    crates/registry-evidence/src/audit.rs; crates/registry-evidence/src/server.rs, the route table and public_check_active;
+    crates/registry-evidence/src/public_check.rs; crates/registry-platform-audit/src/writer.rs;
     crates/registry-session/src/check.rs public_function_call;
     crates/registry-session/src/public_calls.rs PublicCalls, PublicCount. */}
 
-## Token issuer and key endpoints
+## Shared controls across products
 
-Every product that validates access tokens fetches the issuer's keys under one shared issuer
-network policy:
+### Token issuer and key endpoints
 
-- The declared issuer and a declared key set URI may be on a private network or on loopback.
-  Loopback means an address in `127.0.0.0/8`, `::1` or an IPv4-mapped form of a `127.0.0.0/8`
-  address, or the name `localhost` in any letter case, which the product connects to only through
-  the loopback addresses it resolved. `a.localhost` and `localhost.` are ordinary named hosts. Any
-  other name that resolves to a loopback address is refused. The operator who writes the runtime
-  file is trusted to name them.
-- Cloud metadata and link-local addresses are refused for declared and discovered endpoints alike.
-- A key endpoint discovered on the issuer's own origin inherits the issuer's policy. On another
-  origin it must use HTTPS and is refused when it resolves to a private or loopback address.
-- Redirects are not followed.
-- Plain HTTP beyond loopback needs the product's `allowInsecureHttp: true` setting, which is a
-  development-only setting (`platform.posture.insecure-issuer-http`). Production refuses
-  `allowInsecureHttp: true`. Development accepts it and lists it in the startup posture log. The
-  setting never extends plain HTTP to a discovered key endpoint on another origin.
-- `jwksSource` sets where the keys come from: `discovery` (the default), a declared `uri`, or
-  `static` keys read from a secret for a deployment with no network access to the issuer.
+Every product validating OIDC access tokens shares one issuer network policy (see [Bring your own issuer](../operate/advanced/connect-an-oidc-issuer/) for token claims and status codes):
 
-Under `allowInsecureHttp: true` in development, an attacker on the network path to the issuer can
-substitute keys and so mint tokens the product accepts. In production, plain HTTP beyond loopback is
-refused, and an HTTPS issuer or keys pinned with a static `jwksSource` close that path. The security
-models for Base Registry Engine, Casework, Coordinator, Document Store, Messaging and Scheduling
-name their own setting path and any stricter rule, such as Coordinator's loopback rule.
-
-Registry Evidence is stricter. It accepts only a declared `uri` key source, and it refuses
-`allowInsecureHttp` outside the local assurance profile.
+- **Declared endpoints**: issuer and `jwksSource` (`discovery`, declared `uri`, or `static` secret) may use private networks or loopback (`127.0.0.0/8`, `::1`, IPv4-mapped loopback, or exact `localhost` resolving only to loopback). Any other hostname resolving to loopback, link-local, or cloud metadata addresses is refused, and redirects are never followed.
+- **Cross-origin discovered JWKS**: discovered key URIs on another origin must use HTTPS and cannot resolve to private or loopback addresses.
+- **Plain HTTP**: allowed only on loopback in production. Non-loopback HTTP requires development posture and `allowInsecureHttp: true` (`platform.posture.insecure-issuer-http`, never extended to cross-origin discovered JWKS), where a network attacker could substitute keys. Registry Evidence is stricter: it accepts only a declared `uri` JWKS and refuses `allowInsecureHttp` outside `assuranceProfile: local`.
+- **Sender constraints and delegation**: the shared verifier refuses `cnf` claims (`401`, `failedCheck: sender-constraint`) and refuses `act`/`may_act` by default (`401`, `failedCheck: delegation`). Only BReg and Casework's delegated staff reader accept a bound single-hop `act` (nested `act` and `may_act` are always refused).
 
 {/* Evidence: crates/registry-evidence/src/config.rs, jwksSource and allowInsecureHttp validation;
     crates/registry-render/src/auth.rs; crates/registry-evidence-oid4vp/src/auth.rs;
-    crates/registry-platform-oidc/src/lib.rs, IssuerNetworkPolicy,
-    fetch_discovery_for_issuer,
+    crates/registry-platform-oidc/src/lib.rs, IssuerNetworkPolicy, fetch_discovery_for_issuer,
     non_loopback_http_requires_the_named_opt_in_while_loopback_does_not,
     declared_loopback_http_jwks_under_an_https_issuer_is_accepted_without_the_opt_in,
     a_cross_origin_jwks_must_use_https_even_under_the_http_opt_in,
@@ -222,51 +130,19 @@ Registry Evidence is stricter. It accepts only a declared `uri` key source, and 
     runtime_reads_the_explicit_http_issuer_opt_in;
     crates/registry-scheduling/src/config.rs, runtime_reads_the_explicit_http_issuer_opt_in. */}
 
-## Refused requests
+### Refused requests
 
-Services that use the shared refusal recorder count the checks they record in
-`<product>_request_refusals_total{check}`. Its 45 shared check labels start at zero.
-The recorder emits `request refused` logs with `failed_check` and no caller values.
-It writes at most five such lines per check per minute.
-In production, refusals that look the same to the caller can count under different checks.
-In development, instrumented JSON refusal bodies also name the failed check in `failedCheck`.
-Alert on the counter where the service exposes it. Rate limiting can suppress log lines.
-Each product keeps its own boundary between ordinary not-found responses and concealed refusals
-counted under `visibility`.
-The counter names the check and never the caller.
-The labels `ownership` and `visibility` tell apart a target that exists from one that does not, so
-keep metrics to the operator.
-The product pages say what each counter covers:
-[BReg](breg/), [Casework](casework/), [Coordinator](coordinator/),
-[Document Store](documents/), [Evidence](evidence/), [Messaging](messaging/), [Render](render/) and
-[Scheduling](scheduling/).
+Services using the shared refusal recorder increment `<product>_request_refusals_total{check}` across 45 closed check labels (published at zero, never carrying caller values) and log at most 5 value-free `request refused` lines per check per minute. Alert on the counter rather than rate-limited logs, and keep metrics private because `ownership` and `visibility` distinguish existing targets from missing ones. In development, JSON refusal bodies also include `failedCheck`.
+
+- `evidence-oid4vci` and `evidence-oid4vp` expose `evidence_oid4vci_request_refusals_total{check}` and `evidence_oid4vp_request_refusals_total{check}` on private metrics listeners.
+- `registry-mcp` and `breg-mcp` keep `mcp_edge_request_refusals_total{check}` in memory (host, origin, auth, scope, key-source, rate-limit, and `act`/`may_act` delegation checks). Investigate via their rate-limited refusal logs.
+- Read-only `discovery`, browser sign-in (`breg-review`), and [Session](session/) do not use the bearer `FailedCheck` vocabulary.
 
 <DocsetProduct product="registry-adapter">
 
-The facade's private metrics listener exposes recorded facade and co-hosted payment refusals.
-Payment-only deployments use the refusal log. See the
-[Registry Adapter security model](adapter/#audit-and-refusal-monitoring) for job hook metrics.
+- The Adapter facade private metrics listener exposes facade and co-hosted payment refusals (payment-only deployments use refusal logs, and job hook metrics are covered in [Registry Adapter security model](adapter/#audit-and-refusal-monitoring)).
 
 </DocsetProduct>
-
-The shared token verifier refuses sender-constrained access tokens carrying a `cnf` claim with
-HTTP 401 (`failedCheck: sender-constraint`), because no product checks a proof of possession, and
-refuses delegated access tokens carrying an `act` or `may_act` claim by default with HTTP 401
-(`failedCheck: delegation`). Only products that declare delegation (BReg and Casework's delegated
-staff reader) admit an `act` token after matching the bound actor, and nested `act` claims and
-`may_act` claims are always refused.
-
-The shared MCP edge records host and origin refusals. It also records authentication and scope
-refusals, key-source unavailability and rate-limit refusals. The delegation check records rejected
-inbound tokens carrying `act` or `may_act` claims.
-The MCP gateways (`registry-mcp` and `breg-mcp`) keep `mcp_edge_request_refusals_total{check}`
-in memory. Use their rate-limited refusal log to investigate.
-
-Evidence wallet delivery and verification services expose
-`evidence_oid4vci_request_refusals_total{check}` and `evidence_oid4vp_request_refusals_total{check}`
-on their private metrics listeners.
-Public read-only `discovery`, browser sign-in (`breg-review`), and the browser session service
-([Session](session/)) do not use the bearer `FailedCheck` vocabulary.
 
 {/* Evidence: crates/registry-platform-authcommon/src/refusal.rs;
     crates/registry-platform-oidc/src/issuer_set.rs, verify, verify_with_delegation;
@@ -287,21 +163,28 @@ Public read-only `discovery`, browser sign-in (`breg-review`), and the browser s
     crates/registry-evidence-oid4vci/src/observability.rs, RefusalRecorder::new;
     crates/registry-evidence-oid4vci/src/observability/golden-scrape.txt, evidence_oid4vci_request_refusals_total;
     crates/registry-evidence-oid4vp/src/metrics.rs, evidence_oid4vp_request_refusals_total;
-    crates/registry-discovery/src/server.rs;
-    crates/registry-breg-review/src/signin.rs;
+    crates/registry-discovery/src/server.rs; crates/registry-breg-review/src/signin.rs;
     crates/registry-session/src/check.rs. */}
 
-## Operator responsibilities
+### AI assistants acting for a citizen
 
-Operators provide identity issuance, TLS and network controls, secret storage, key rotation, durable
-audit storage, database security, backups, monitoring, and incident response. The software keeps
-secrets out of distributable artifacts and supplies the enforcement primitives that the operator
-provisions and runs.
+`breg-mcp` and `breg-review` let an AI chat assistant read a citizen's BReg record and draft a correction while BReg keeps all access and commit authority ([guarantees and enforcement points](../configure/breg-mcp/#what-the-design-guarantees)):
+
+- Calls answered without touching BReg (such as `describe_service`) trigger no token exchange.
+- BReg refuses untrusted actors, forbids immediate Actions and statistical publication for standing agents, binds Proposal targets only where the profile declares `targets` row boundaries, and audits calls with keyed pseudonyms for agent, citizen, and client.
+- `breg-review` reads the canonical draft and target directly from BReg and submits it (chat conversation text is outside these controls).
+- Keep exchanged token lifetimes short at the authorization server because a leaked delegated token stays valid until expiry.
+
+{/* Evidence: crates/registry-breg-mcp/src/gateway.rs; crates/registry-breg-mcp/src/contract.rs;
+    crates/registry-breg/src/api/proposals.rs; crates/registry-breg/src/compiler.rs;
+    crates/registry-breg/src/postgres/proposal_context.rs, authorizes_snapshot;
+    crates/registry-breg/src/postgres/context.rs, snapshot_matches_boundaries;
+    crates/registry-breg-review/src/registry.rs;
+    crates/registry-breg-mcp/clippy.toml; products/breg/scripts/check-mcp-gateway-boundary.sh. */}
 
 ## Continue
 
 - [Threat model](../explanation/threat-model/)
-- [Where authority lives](../explanation/where-authority-lives/)
 - [Production hardening checklist](hardening-checklist/)
 - [Known limitations](../explanation/known-limitations/)
 - [Report a vulnerability](report-a-vulnerability/)

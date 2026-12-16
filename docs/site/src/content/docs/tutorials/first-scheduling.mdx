@@ -30,23 +30,21 @@ After installation, the exercise runs offline without a database or token issuer
 
 ## Install schedulingctl
 
-[`schedulingctl`](../../reference/cli/schedulingctl/) is the authoring and operator tool for
-Registry Scheduling. Replace `<tag>` with the release tag, including the leading `v`.
-Use the version shown in the docs version selector, or take the tag from the
-[latest numbered release](https://github.com/registrystack/registry-stack/releases/latest)
-when following the development docs.
-On the supported platforms, the installer checks `scheduling` and `schedulingctl` against the selected
-release's `SHA256SUMS` and puts them in `~/.local/bin`.
-Keep that directory on your `PATH`. This exercise uses `schedulingctl`.
+Check that the [latest release](https://github.com/registrystack/registry-stack/releases/latest) is 0.56 or later and supports your platform.
+If it is older, choose its documentation in the version picker.
 
-{/* Evidence: crates/registry-scheduling/install.sh, default_version, SCHEDULING_INSTALL_DIR,
-    binaries and platform selection; release/glibc-floor.env, REGISTRY_GLIBC_FLOOR;
-    release/scripts/release_roster.py, additional_platform_builds(). */}
+To verify the publisher first, follow [Verify a release](https://github.com/registrystack/registry-stack/blob/main/release/VERIFY.md).
+In the verified directory, run `SCHEDULING_ASSET_DIR="$PWD" bash scheduling-install.sh`.
 
-```sh test-skip="downloads a release; the gate uses binaries built from this checkout"
-tag='<tag>'
-curl -fsSL "https://github.com/registrystack/registry-stack/releases/download/${tag}/scheduling-install.sh" | bash
+For a first install with file checksums alone, run this in an empty directory.
+
+```sh test-skip="downloads the latest release installer"
+curl -fsSLO https://github.com/registrystack/registry-stack/releases/latest/download/scheduling-install.sh &&
+  bash scheduling-install.sh
 ```
+
+If your shell cannot find `schedulingctl`, run `export PATH="$HOME/.local/bin:$PATH"`.
+Check the installed version before continuing.
 
 ```sh
 schedulingctl --version
@@ -56,8 +54,11 @@ schedulingctl --version
 schedulingctl <version>
 ```
 
-Check that `<version>` matches the tag you chose without the leading `v`.
-If the command is missing or shows another version, put `~/.local/bin` first on your `PATH` and try again.
+For an upgrade, [install a specific release](../../operate/scheduling/#install-the-runtime).
+
+{/* Evidence: crates/registry-scheduling/install.sh, default_version, SCHEDULING_INSTALL_DIR,
+    SCHEDULING_ASSET_DIR, binaries and platform selection; release/glibc-floor.env, REGISTRY_GLIBC_FLOOR;
+    release/scripts/release_roster.py, additional_platform_builds(). */}
 
 ## Create the project
 
@@ -67,29 +68,10 @@ Create a project from the exact-time template:
 schedulingctl init ./scheduling --template standalone-exact-time --format json
 ```
 
-The `init` report from v0.48.0 includes these five paths.
-
-```json
-{
-  "command": "init",
-  "created": [
-    "scheduling.yaml",
-    "runtime.example.yaml",
-    "records.yaml",
-    "fixtures/counter-stations.yaml",
-    "fixtures/fold-day-rebooking.yaml"
-  ],
-  "template": "standalone-exact-time"
-}
-```
-
-`scheduling.yaml` defines what callers may book and when. `records.yaml` holds the locations and
-staff stations a running deployment loads separately. The two files under `fixtures/` prove the
-policy offline. You use `runtime.example.yaml` when you deploy.
-
-If you use a build from the v0.49.0 source, `init` also creates two files for a local `rstack dev` run.
-The run plan in `dev.yaml` uses `journeyFile` to point to `dev-journeys.yaml`, which defines the steps to run.
-You can leave both files alone for this exercise.
+`scheduling.yaml` defines what callers may book and when.
+`records.yaml` holds the locations and staff stations a deployment loads separately.
+The two files under `fixtures/` prove the policy offline, and `runtime.example.yaml` is a starting deployment file.
+Leave the generated `dev.yaml` and `dev-journeys.yaml` alone for this offline exercise.
 
 {/* Evidence: crates/registry-schedulingctl/src/templates.rs, template_files(),
     the_exact_time_template_carries_the_example_and_both_fixtures();
@@ -115,10 +97,9 @@ schedulingctl check ./scheduling --format json
 }
 ```
 
-The report's `effective` section also prints a `policyDigest`, which changes whenever the booking
-behaviour changes, while `databaseAccess` and `networkAccess` are both `false`: the check touched neither. An
-[offering](../../reference/glossary/#offering) is one thing a caller can book. Ask
-`schedulingctl` what `registry-update-30` means:
+The report prints a `policyDigest` that changes whenever booking behaviour changes, with `databaseAccess` and `networkAccess` both `false`.
+An [offering](../../reference/glossary/#offering) is one thing a caller can book.
+Ask `schedulingctl` what `registry-update-30` means:
 
 ```sh
 schedulingctl explain ./scheduling --format json
@@ -142,11 +123,9 @@ schedulingctl explain ./scheduling --format json
 }
 ```
 
-`registry-update-30` is a 30-minute appointment at `bangkok-counter`, starting on the half hour,
-bookable from two hours to 60 days ahead, with five minutes kept free on each side. Each booking
-takes one station from `update-stations`, a [resource pool](../../reference/glossary/#resource-pool)
-of interchangeable stations. The policy names the pool. In `records.yaml`, each pool and
-member is keyed by its identifier.
+`registry-update-30` is a 30-minute appointment at `bangkok-counter`, starting on the half hour with five minutes free on each side.
+Callers can book from two hours to 60 days ahead.
+Each booking takes one station from `update-stations`, a [resource pool](../../reference/glossary/#resource-pool) keyed by identifier in `records.yaml`:
 
 ```yaml title="scheduling/records.yaml" test-excerpt="scheduling/records.yaml"
 pools:
@@ -262,5 +241,4 @@ you wrote, not against a running deployment's ledger.
 
 ## Next
 
-The [Registry Scheduling overview](../../start/scheduling/) follows a booking through the running
-service: the hold a caller takes, the appointment it confirms, and the grant that allows both.
+The [Registry Scheduling overview](../../start/scheduling/) follows a live booking: the hold, the confirmed appointment and the task grant that authorises both.

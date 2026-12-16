@@ -14,50 +14,25 @@ wide: true
 ---
 
 import ConfigurationFormatChecks from '../../../components/ConfigurationFormatChecks.astro';
-
 import ConfigurationReference from '../../../components/ConfigurationReference.astro';
 import reference from '../../../data/generated/documents-configuration.json';
 
-The Registry Document Store reads two files: the `documents.yaml` project that declares access
-profiles, document policies, and hooks, and the `runtime.yaml` an operator deploys.
+Registry Document Store reads two closed, pre-1.0 YAML files: `documents.yaml` (`kind: DocumentsProject`, schema `products/documents/generated/project/project.schema.json`) and `runtime.yaml` (`kind: DocumentsRuntimeConfig`, schema `products/documents/generated/runtime/runtime.schema.json`). See the [starter runtime example](https://github.com/registrystack/registry-stack/blob/main/products/documents/examples/starter/runtime.example.yaml) and [Configuration files](../configuration-files/) for the shared YAML subset, `${VAR}` substitution, secret-provider rules, listener/metrics rules, and audit rotation defaults.
 
-## Contract status
+## Cross-file checks
 
-| File | Kind | Status | Source |
-| ---- | ---- | ------ | ------ |
-| `documents.yaml` | `DocumentsProject` | Pre-1.0, may change | `products/documents/generated/project/project.schema.json` |
-| `runtime.yaml` | `DocumentsRuntimeConfig` | Pre-1.0, may change | `products/documents/generated/runtime/runtime.schema.json` |
+JSON Schema alone is not the acceptance path. Run `documentsctl check` to verify policy profile references and these rules:
 
-Every mapping is closed: an unknown key is refused with its path. JSON Schema is not the
-acceptance path: a document these schemas accept still has to pass `documentsctl check`, which
-resolves the access profiles each policy names and checks each profile's role against the
-policy that uses it. The check also refuses:
+| Diagnostic | Refusal condition |
+|---|---|
+| `documents.project.shared-requester-client` | One OAuth client appears in `requesterClients` of two profiles. |
+| `documents.project.mixed-principal-claim` | Two profiles with the same `actorKind` use different `principalClaim` values. |
+| `documents.project.profile-without-own-scope` | Every entry in a profile's `requiredScopes` is also required by other profiles (every profile, including service profiles, needs at least one unique scope). |
+| `documents.project.standard-scope-name` | `requiredScopes` contains `openid`, `profile`, `email`, `phone`, `address`, or `roles`. |
+| `documents.project.invalid-scope` | A `requiredScopes` entry contains whitespace, quotes, backslash, non-ASCII bytes, `*`, or exceeds 128 bytes. |
+| `documents.runtime.unbound-hook-destination` | A project hook's `handler.destinationId` is missing from `destinations.hooks` (enforced by `check --project --runtime-config`, `serve` startup before database connection, and `documentsctl verification replay`). |
 
-- an OAuth client listed in `requesterClients` of two profiles
-  (`documents.project.shared-requester-client`);
-- a profile whose `principalClaim` differs from another profile's with the same `actorKind`
-  (`documents.project.mixed-principal-claim`): every profile of one actor kind reads the subject
-  from one claim;
-- a profile whose every `requiredScopes` entry other profiles also require, counted across all
-  other profiles together (`documents.project.profile-without-own-scope`, at the profile's
-  `requiredScopes`). The Document Store selects a profile by client and then checks its scopes.
-  Each profile must require at least one scope of its own, including service profiles.
-- `openid`, `profile`, `email`, `phone`, `address` or `roles` in
-  `requiredScopes` (`documents.project.standard-scope-name`, at the entry).
-- a `requiredScopes` entry that is not an exact scope token, one with a space, a quote, a
-  backslash, a non-ASCII byte or `*`, or longer than 128 bytes
-  (`documents.project.invalid-scope`, at the entry), so `check`, `package` and
-  `generate identity-facts` accept the same spellings;
-- a hook whose `handler.destinationId` the runtime configuration does not bind under
-  `destinations.hooks` (`documents.runtime.unbound-hook-destination`, at `/destinations/hooks`),
-  when the check is given both `--project` and `--runtime-config`. The runtime refuses to start
-  with the same diagnostic at the same position, before it connects to the database, and
-  `documentsctl verification replay`, which activates the same hooks, refuses with it too.
-
-A profile's `requesterClients`, `requiredScopes`, `actorKind`, and `principalClaim` are what an
-access token must match, beside the runtime's `authentication.oidc` block.
-[Access tokens](../../operate/documents/#access-tokens) lists every header and claim a token
-must carry.
+See [Access tokens](../../operate/documents/#access-tokens) for the claims and headers tokens must match.
 
 {/* Evidence: docs/site/scripts/generate-documents-configuration.mjs, CONTRACTS;
     crates/registry-documents-core/src/project.rs, DocumentsProject and reference_findings;
@@ -67,9 +42,7 @@ must carry.
 
 ## Key paths
 
-A key path writes a property as `name`, an array item as `name[]`, and a map entry whose name you
-choose as `name.*`, as in `documentPolicies.*.mandatoryRestrictions.cleanupGraceHours` or
-`destinations.hooks.*.url`.
+`name` is a property, `name[]` an array item, and `name.*` a named map entry (for example `destinations.hooks.*.url`).
 
 {/* Evidence: docs/site/scripts/configuration-reference.mjs, collectFields();
     docs/site/src/components/ConfigurationReference.astro. */}
@@ -79,212 +52,66 @@ choose as `name.*`, as in `documentPolicies.*.mandatoryRestrictions.cleanupGrace
     Run npm run generate from docs/site. */}
 <ConfigurationReference contracts={reference.contracts} prefix="documents" />
 
-## The runtime file
-
-The Document Store reads one versioned operator document, selected with
-`documents --runtime-config ABSOLUTE_FILE serve`.
-The selected file path and every operated resource path are absolute, and the file may not be writable by its group or by others.
-The document is at most one mebibyte.
-
-The closed envelope is:
-
-```yaml
-apiVersion: id.registrystack.org/formats/documents/runtime/v1alpha1
-kind: DocumentsRuntimeConfig
-```
-
-The JSON Schema for editors states the same grammar, and the
-[starter runtime example](https://github.com/registrystack/registry-stack/blob/main/products/documents/examples/starter/runtime.example.yaml)
-is a complete, commented document.
-
-`documentsctl check --runtime-config FILE` checks the same document offline, with no database, network, or secret.
-`--environment` fills each `${VAR}` expression from the environment and checks its value; without it, each expression is checked by its syntax and position.
-The check reports every finding at once, each with its code and member, and never repeats a configured value.
-
-The shared runtime loader parses YAML before it substitutes `${VAR}`, `${VAR:-default}`, or `${VAR:?message}` inside string values.
-Expressions are refused in or under members whose names end in `Ref` and in secret-provider declarations: credentials remain literal `secret:` references to a declared provider.
-
-{/* Evidence: crates/registry-documents/src/config.rs, DOCUMENTS_RUNTIME_KIND;
-    crates/registry-documents/src/runtime.rs, prepare_with;
-    products/documents/generated/runtime/runtime.schema.json. */}
-{/* TODO[evidence]: the one-mebibyte limit and the group-or-other-writable refusal need a cited constant or test. */}
-
 ## Deployment posture
 
-Declare `development` or `production` with `REGISTRY_STACK_POSTURE` or `--posture`.
-An undeclared posture is production. If you set both, use the same value.
-Run `rstack dev` for development, or declare it on the command you run. The
-`check` command reports development settings as warnings in development and
-errors in production. `check --posture production` declares production.
+The default posture is `production` (`--posture` and `REGISTRY_STACK_POSTURE` must agree when both are set). `documentsctl check` reports development settings as warnings in development and errors in production.
 
-Use `listener.tlsTermination: loopback-plaintext` for a loopback bind. Configure
-PostgreSQL separately with `database.transport`. Its default is `verified-tls`.
-Use `loopback-plaintext` for a socket or a loopback host, or
-`private-network-plaintext` in development for a private-network host.
-Under a plaintext transport, a host name such as `localhost` is looked up once when the runtime starts, and each connection goes to the addresses that lookup returned.
-With `load_balance_hosts=random`, the random choice is over each checked TCP address and each Unix socket entry, not over the hosts as written.
-A loopback HTTP issuer needs no exception. `allowInsecureHttp: true` and
-`jwksSource.type: test-issuer` require development.
+- `listener.tlsTermination: loopback-plaintext` binds loopback only.
+- `database.transport` defaults to `verified-tls` (verifies chain and hostname, accepts omitted/`require`/`verify-full` `sslmode`, refuses `verify-ca`). `loopback-plaintext` permits sockets and loopback hosts, and `private-network-plaintext` requires development. Plaintext transports refuse `sslmode=require` and `verify-full`, resolve hostnames once at startup, and spread `load_balance_hosts=random` over resolved TCP addresses and sockets.
+- `contentVerification.type: disabled`, `allowInsecureHttp: true` (for non-loopback issuers), and `jwksSource.type: test-issuer` require development.
 
 {/* Evidence: crates/registry-platform-posture/src/lib.rs declared_from;
     crates/registry-platform-config/src/blocks.rs DatabaseTransport, permitted_transport, OidcIssuerConfig;
-    crates/registry-platform-postgres/src/lib.rs postgres_connection;
+    crates/registry-platform-postgres/src/lib.rs postgres_connection, parse_runtime_url;
     crates/registry-documents/src/config.rs loader_with_posture. */}
 
 ## Runtime keys
 
-The runtime reads and checks every key in the schema.
-It acts on `identity`, `package`, `listener`, `secretProviders`, `database`, `authentication`, `audit`, `storage`, `contentVerification`, `transfers`, `cleanup`, `metricsListener`, and `retention.receiptRetentionDays`.
-The other blocks are checked, so a deployment written now keeps its meaning when the behaviour behind them arrives.
+Run `documents --runtime-config ABSOLUTE_FILE serve` with envelope `apiVersion: id.registrystack.org/formats/documents/runtime/v1alpha1` and `kind: DocumentsRuntimeConfig` (max 1 MiB, absolute paths, not group- or world-writable). Every schema key is validated, even reserved blocks not yet active.
 
-- `identity.databaseId` is the logical identity of the one database this deployment owns, independent of the connection URL.
-  It is required.
-- `package.root` is the directory that holds the deployment's `documents.yaml`.
-  `package.expectedDigest` optionally pins it.
-- `listener.bind` is the socket address the HTTP listener binds.
-  The starter uses `127.0.0.1:8116`.
-- `listener.tlsTermination` is `operator-controlled-upstream` behind a TLS proxy, or `loopback-plaintext` for a loopback bind.
-- `listener.networkExposure` is the shared network exposure declaration for the listener.
-- `metricsListener.bind` is optional and absent by default.
-  When it is present, `/metrics` is served on that socket only, and the document listener never routes it.
-  The address must be a concrete loopback or private address on a non-zero port, unless `metricsListener.networkExposure` is `container-private`, which also permits `0.0.0.0` or `::`.
-  `networkExposure` defaults to `private-address`, and every other refusal still applies under both values.
-  It must not share a socket with the document listener (a wildcard on the listener's port counts as shared).
-  A refused address stops startup with `documents.runtime.invalid-metrics-listener` or `documents.runtime.metrics-listener-overlaps-listener`.
-  `documentsctl check` reports the same codes.
-  When `listener.bind` is a `${VAR}` expression, the overlap comparison waits for `--environment`.
-- `secretProviders` declares the secret providers, such as `file.root`.
-  A reference to an undeclared provider is refused.
-- `database.runtimeUrlRef` is the secret reference to the PostgreSQL URL the runtime connects with.
-- `database.migrationUrlRef` is the secret reference to the PostgreSQL URL that `documentsctl apply` connects with to apply the schema, record the package in the activation ledger, and grant the runtime role.
-  Only the operator commands use this reference.
-- `database.transport` selects the transport for both URLs.
-  With `database.transport: verified-tls` (the default), these URLs can omit `sslmode` or
-  set it to `verify-full` or `require`. The runtime verifies the server certificate chain and
-  hostname and refuses `verify-ca`. Use `loopback-plaintext` for a Unix socket, a numeric
-  loopback address, or `localhost`. Development also permits `private-network-plaintext`
-  for private database hosts. A plaintext transport refuses `require` and `verify-full`.
-  Set the transport to `verified-tls` to use TLS, or remove `sslmode` from the URL to keep
-  the configured plaintext transport.
+- **Metrics listener**: optional `metricsListener.bind` serves `/metrics` separately from the document listener (`documents.runtime.invalid-metrics-listener` or `documents.runtime.metrics-listener-overlaps-listener` on overlap). Overlap checks wait for `--environment` when `listener.bind` uses `${VAR}`.
+- **OIDC `allowedClients`**: required on every issuer entry. Set `from-package` to admit exactly the project's `requesterClients`, or provide a list covering every profile's requester clients (`documents.runtime.profile-client-not-allowed` otherwise). `unrestricted` and empty lists are refused. Every client under `assertionIssuers` must be an admitted client (`documents.runtime.assertion-issuer-client-not-allowed`).
+- **Audit**: `audit.rotateBytes` (default 100 MiB) and `audit.retentionDays` (default 90) apply only to `destination: file` (`documents.runtime.invalid-audit` beside `stdout`). Ship sealed files off-host before `retentionDays` expires.
+- **Storage**: `type: database` (max `maximumDocumentBytes`: 16 MiB) or `type: s3` (max 64 MiB, default 16 MiB). Startup refuses packages whose policy exceeds this cap. The first upload pins the storage backend, bucket, and scope, and later starts under a different binding are refused.
+- **Content verification**: `type: http` (HTTPS or loopback HTTP, `attemptTimeoutMilliseconds` 100 to 60,000) or `type: disabled` (development only).
+- **Transfers and cleanup**: transfer deadline is `transfers.minimumDeadlineSeconds` (default 60) plus `transfers.mebibyteAllowanceSeconds` (default 8) per started MiB. `cleanup.erasure: paused` halts erasure and orphan sweeps while removal requests still stop release and lapsed uploads still expire.
+- **Hook destinations (`destinations.hooks`)**: up to 128 Standard Webhooks entries (`url`, `hmacSha256KeyRef`, optional `previousHmacSha256KeyRef`, `attemptTimeoutMilliseconds` default 5,000, `maximumAttempts` default 8). Bearer tokens and custom headers are refused. HTTPS and loopback HTTP are allowed (`localhost` must resolve only to loopback, names under `localhost`, `localhost.`, and port 0 fail with `config.invalid-value`). For private-network HTTP, set `transport: private-network-plaintext` with canonical `allowedPrivateCidrs` (reported as an explicit production setting). Pending/leased deliveries pin their binding: to move a hook, add a new destination ID, apply, and remove the old entry after deliveries drain or expire.
+- **Retention**: `retention.receiptRetentionDays` (1 to 365, default 7) sets the `Idempotency-Key` replay window before keys collapse to spent-key digests (`idempotency.expired`). `retention.hookPayloadRetentionDays` (1 to 30, default 7) bounds unsent event retention. Seven days is a placeholder, not a jurisdictional recommendation.
 
-{/* Evidence: crates/registry-platform-postgres/src/lib.rs parse_runtime_url. */}
+**Backup erasure boundary**: erasure affects only what Document Store serves. PostgreSQL backups, WAL archives, replicas, un-vacuumed pages (until overwritten or `VACUUM FULL`), and S3 replicas retain bytes until their own retention expires. Align external backup retention with your erasure schedule.
 
-- `database.caBundleRef` is an optional secret reference to a PEM bundle of the CA certificates that sign the database certificate, for a private CA.
-  When it is set, these are the only roots trusted; when it is omitted, the system's trusted roots are used.
-- `authentication.oidc.issuers` holds one shared OIDC issuer entry per issuer id (`issuer`, `audience`, `jwksSource`), with `allowedClients` and `scopeClaim` (default `scope`).
-  `allowedClients` is required. Write `from-package` to admit exactly the `requesterClients` of the package's access profiles, so the clients are written once, in `documents.yaml`. A list is also accepted, and it must include every client an access profile names, or the runtime refuses to start with `documents.runtime.profile-client-not-allowed`. Clients in the list that no profile names are admitted by the verifier but reach no profile. `unrestricted` and an empty list are refused.
-  Each client named under `assertionIssuers` must be one of the admitted clients, or the runtime refuses to start with `documents.runtime.assertion-issuer-client-not-allowed`.
-  `jwksSource` defaults to the key set that the issuer's discovery document names.
-  [Access tokens](../../operate/documents/#access-tokens) states what a token must carry and describes the other key sources.
-- `audit` takes `destination` (`file`, the default, or `stdout`), `path` for a file journal, and `hashKeyRef`.
-  A file journal seals its active file at `rotateBytes` (1048576 to 4294967295, default 104857600, which is 100 MiB) and deletes sealed files older than `retentionDays` (1 to 36500, default 90).
-  The operator commands' companion journal rotates and is kept the same way.
-  Either key beside `destination: stdout` is refused with `documents.runtime.invalid-audit`.
-  Deleting a sealed file is not proof that it reached off-host storage, so ship the records you must keep before `retentionDays` passes.
-- `storage` is `type: database`, or `type: s3` with the shared object storage keys: `url`, `bucket`, `region`, `pathStyle`, `accessKeyIdRef`, `secretAccessKeyRef`, `caBundleRef`, and `attemptTimeoutMilliseconds`.
-  `maximumDocumentBytes` is the deployment ceiling on one document version: 16 MiB when omitted, at most 16 MiB for `database` and 64 MiB for `s3`.
-  Startup refuses a package whose policy asks for more.
-  The storage binding is pinned at the first upload, and a later start under another backend, bucket, or scope is refused.
-- `contentVerification` is `type: http` with `url`, `authorizationRef`, `policyId`, and `attemptTimeoutMilliseconds` (100 to 60000).
-  `type: disabled` is accepted only in the development posture.
-- `transfers.minimumDeadlineSeconds` is 1 to 3600, default 60: the deadline of the smallest upload or download.
-- `transfers.mebibyteAllowanceSeconds` is 1 to 600, default 8: the time added to a transfer's deadline for every started mebibyte of the document.
-- `cleanup.erasure` is `active` or `paused`.
-  `paused` stops every erasure and the sweep of orphaned objects; a removal request still stops release at once, and lapsed uploads are still expired.
-- `destinations.hooks` is the shared URL hook destination block, keyed by the destination id that `documents.yaml` names.
-  Each entry takes `url`, `hmacSha256KeyRef`, `attemptTimeoutMilliseconds` (100 to 10000, 5000 when omitted), and `maximumAttempts` (1 to 20, 8 when omitted), with at most 128 destinations.
-  Set the optional `previousHmacSha256KeyRef` to keep signing with the previous key during rotation.
-  Startup refuses a project hook whose destination is not bound here and any unavailable, invalid, or repeated signing key.
-  S3 and verifier URLs require HTTPS or HTTP over loopback in either posture.
-  Signed observers accept HTTPS and loopback HTTP by default.
-  For a signed observer on a private network, you can set `transport: private-network-plaintext` with a nonempty `allowedPrivateCidrs` list.
-  Use canonical private network prefixes. Every resolved address must be in a listed range before delivery.
-  The check reports this choice as an explicit production setting in either posture.
-  The worker sends a fixed Standard Webhooks request. The binding refuses bearer tokens and custom headers.
-  An `https` URL to a loopback address or the exact name `localhost`, such as `https://localhost:9443/hooks`, is accepted in either posture.
-  `localhost` is delivered to only when every address it resolves to is loopback.
-  A name under `localhost`, the absolute name `localhost.`, or port zero is refused by `documentsctl check` and at startup with `config.invalid-value` at the destination's `url`, for example `/destinations/hooks/owning-system-events/url`.
-  Startup names the same code and pointer as `documentsctl check` for a refused hook destination `url`, `transport` or private range.
-  A pending or leased delivery pins its binding, including the private transport and ranges when configured.
-  Startup refuses while a delivery remains whose binding is no longer configured.
-  To move a hook, bind a new destination id, point the hook at it and apply, and remove the old entry once its deliveries have drained or expired.
-- `retention.receiptRetentionDays` is 1 to 365, default 7: how long a replay of an `Idempotency-Key` on a reservation or a grant is answered with the original outcome.
-  After it the key stays spent: a replay answers `idempotency.expired`, and the row keeps only the key and request digests and the resource id.
-- `retention.hookPayloadRetentionDays` is 1 to 30, default 7: how long a captured event is held for delivery.
-  A delivery not completed by then expires unsent.
-
-Seven days is a placeholder, not a jurisdictional recommendation: a retention schedule approves the deployed values.
-
-Erasure reaches only what the Document Store serves.
-Database backups, WAL archives, replicas, and S3 bucket replicas or provider backups keep erased bytes for as long as the operator retains them.
-A removed document's bytes stay on PostgreSQL pages until they are overwritten or `VACUUM FULL` rewrites the table.
-Set the retention of backups, archived WAL, and bucket replicas to the longest period that the retention schedule allows erased content to survive; no key in this file controls them.
-
-[Deploy and operate the Document Store](../../operate/documents/) describes the transfer memory budget, the operational log, and the access-token checks that these keys feed.
-
-{/* Evidence: crates/registry-documents/src/config.rs, DATABASE_MAXIMUM_DOCUMENT_BYTES,
-    S3_MAXIMUM_DOCUMENT_BYTES, MAXIMUM_HOOK_PAYLOAD_RETENTION_DAYS, AuditConfig and
-    ContentVerificationConfig;
+{/* Evidence: crates/registry-documents/src/config.rs, DOCUMENTS_RUNTIME_KIND, DATABASE_MAXIMUM_DOCUMENT_BYTES,
+    S3_MAXIMUM_DOCUMENT_BYTES, MAXIMUM_HOOK_PAYLOAD_RETENTION_DAYS, AuditConfig and ContentVerificationConfig;
     crates/registry-platform-hooks/src/delivery/url_binding.rs, activate_url_hook_destination and activate_url_hook_destinations;
     crates/registry-platform-audit/src/writer.rs, DEFAULT_AUDIT_ROTATE_BYTES and DEFAULT_AUDIT_RETAIN_DAYS;
     products/documents/generated/runtime/runtime.schema.json. */}
-{/* TODO[evidence]: the transfer deadline bounds, the 128-destination cap, the destination attempt bounds and the erasure-pause semantics need cited constants or tests. */}
+{/* TODO[evidence]: the one-mebibyte limit, group-or-other-writable refusal, transfer deadline bounds, 128-destination cap, destination attempt bounds and erasure-pause semantics need cited constants or tests. */}
 
-## Startup
+## Startup and operator commands
 
-`serve` reads and checks the whole document and stops, naming every finding, before it opens a connection or binds a socket.
-It then does these steps in order:
+`serve` validates the full file before touching the network or database, then executes in order:
 
-1. It reads the package at `package.root`, verifies it, and refuses a digest other than `package.expectedDigest` when one is pinned.
-2. It checks the runtime file against the package's project and refuses it with the report that `documentsctl check --project` gives for the same files.
-   A hook whose destination `destinations.hooks` does not bind is `documents.runtime.unbound-hook-destination` at `/destinations/hooks`, on its line of the file.
-3. It connects with the runtime credential and refuses a runtime role that cannot use the schema or read the activation ledger, and says to restore its grants with `documentsctl apply`.
-   It then reads the activation ledger and refuses a database with no active package, one recorded for another `identity.databaseId`, and one whose active package is not the verified package.
-   It then refuses a database that does not carry exactly this release's schema, or a runtime role that lost its grants or gained authority over the schema.
-   Serving never applies the schema: `documentsctl apply --runtime-config FILE` does, over the migration credential.
-4. It opens the audit journal.
-5. It activates content storage and refuses a storage binding other than the one pinned at the first upload.
-6. It activates the content verifier, then suspends and re-queues every finalised version verified or queued under another verifier binding.
-7. It binds the listener and the metrics listener when one is configured, serves `GET /health`, `GET /ready`, and the document routes, and runs the content verification worker until shutdown.
+1. Verify `package.root` and optional `package.expectedDigest`.
+2. Check `runtime.yaml` against the package (`documents.runtime.unbound-hook-destination` fails here).
+3. Connect with `database.runtimeUrlRef`, check runtime role grants, active package, `identity.databaseId`, and exact release schema. Set both credentials' `search_path` to the ledger schema (fallback schemas are refused). `serve` never migrates, so run `documentsctl apply` under `database.migrationUrlRef`.
+4. Open the audit journal.
+5. Activate storage and verify the pinned storage binding.
+6. Activate content verification, suspending and re-queueing finalised versions verified under a prior verifier binding.
+7. Bind listeners and run the verification worker (woken on finalisation and polled every 5 seconds while idle).
 
-An upload that finalises a version wakes the verification worker of its own process, which claims the job at once.
-The worker also looks for due jobs every five seconds while idle, which picks up a job enqueued by another instance or by an operator command, and one due again after a backoff.
+Every protected request and worker transaction rechecks the active package identity. A successor activation or unreadable ledger returns `503 service.unavailable` and halts background workers. In-flight downloads may finish within their transfer deadline, while uploads recheck activation before finalisation. `documentsctl apply` waits up to 5 seconds per lock, so drain busy old workers before retrying a refused apply. Bearer tokens are verified before reading request bodies (`authentication.refused` on failure, `service.unavailable` if the verifier is unreachable).
 
-The runtime checks the active package identity on each authenticated request and each worker transaction.
-A successor activation or unreadable ledger stops new protected requests with `503 service.unavailable` and stops new verification, erasure, and cleanup work.
-An admitted download may finish within its transfer deadline; an upload still receiving bytes must pass a fresh activation check before finalisation.
-Apply waits at most five seconds for each lock held by a bounded verification attempt or object-storage write or deletion.
-Drain or stop busy old workers before you retry a refused apply.
-Already-materialized hook deliveries may finish their bounded attempt.
-
-Set both database credentials' `search_path` to the schema that contains the activation ledger.
-A ledger resolved through a later schema is refused, so runtime effects and activation always synchronise on the same schema.
-
-Every document route verifies a bearer access token against `authentication.oidc` before it reads a request body.
-A token the verifier refuses answers `authentication.refused` with a `Bearer` challenge; a verifier that cannot be reached answers `service.unavailable`.
+Operator commands (`documentsctl plan`, `apply`, `status`, `verification list|replay`, `erasure status|list|replay`) read `runtime.yaml` and write audit entries to a sibling `documentsctl` journal. `verification` and `erasure` commands fail with `documentsctl.activation.ledger-unreadable` if the runtime role lacks ledger grants (restore with `documentsctl apply`). `verification replay` activates project hooks and enforces destination bindings.
 
 {/* Evidence: crates/registry-documents/src/runtime.rs, prepare_with, check_against_project, drain_until_stopped and WORKER_IDLE_POLL;
     crates/registry-documents/src/activation.rs, LedgerUnreadable;
-    crates/registry-documents/src/verification.rs, activate_verifier. */}
+    crates/registry-documents/src/verification.rs, activate_verifier;
+    crates/registry-documentsctl/src/operate.rs. */}
 {/* TODO[evidence]: the five-second apply lock wait and the search_path requirement need a cited constant or test. */}
-
-## Operator commands
-
-`documentsctl plan`, `apply`, `status`, `verification list` and `replay`, and `erasure status`, `list`, and `replay` read this same document.
-They write their audit records to a companion journal under the `documentsctl` process name, beside the runtime's file journal, so they never contend for the running service's journal.
-The `verification` and `erasure` commands, like `serve`, need an activated database: a runtime role that cannot use the schema or read the activation ledger is refused as `documentsctl.activation.ledger-unreadable` at `/database/runtimeUrlRef`.
-Run `documentsctl apply` with the migration credential, which grants the runtime role what it lacks, then retry.
-`verification replay` also activates the project's hooks, so it refuses a hook whose destination `destinations.hooks` does not bind with the diagnostic that `serve` gives, on its line of the file.
-
-{/* Evidence: crates/registry-documentsctl/src/operate.rs;
-    crates/registry-documents/src/activation.rs, LedgerUnreadable. */}
 
 ## Check commands
 
-Both files have a command that checks them offline, with no service, database, or secret. Each
-prints the diagnostics, JSON output, and exit codes that
-[Check a file before you deploy it](../configuration-files/#check-a-file-before-you-deploy-it)
-describes.
+Offline checks follow [Check a file before you deploy it](../configuration-files/#check-a-file-before-you-deploy-it).
 
 <ConfigurationFormatChecks product="documents" />
 

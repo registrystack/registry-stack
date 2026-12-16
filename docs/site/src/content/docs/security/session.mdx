@@ -11,565 +11,172 @@ locale: en
 standards_referenced: []
 ---
 
-If you operate `registry-session`, its guarantees depend on the gateway, the declared issuer and its private listeners.
-[Configure the session service](../../configure/session/) owns the runtime and gateway procedure.
+`registry-session` keeps OIDC access and refresh tokens on the server behind an opaque browser cookie, mediating Envoy gateway checks and short-lived function call passes. Its guarantees depend on the gateway, declared issuers, and private listeners. See [Configure the session service](../../configure/session/).
 
-{/* Evidence: crates/registry-session/src/runtime.rs Service;
-    crates/registry-session/README.md. */}
+{/* Evidence: crates/registry-session/src/runtime.rs Service; crates/registry-session/README.md. */}
 
 ## Scope and trust boundaries
 
-- The browser holds an opaque session cookie after sign-in.
-  Access and refresh tokens stay in the service.
-  The cookie is host-only, `HttpOnly` and `SameSite=Lax`.
-  It carries `Secure` except in run-namespaced previews on loopback HTTP.
-- The service holds sessions and pending sign-ins in bounded memory.
-  It runs as one replica and issues no tokens.
-- The gateway asks for a check on every call to a signed-in route.
-  For a module call, the gateway attaches the person's token for that module's audience.
-  It strips cookies before forwarding the call.
-  A page upstream receives neither cookies nor bearer tokens.
-- An exact root page applies the page check only to the path `/`.
-  Session endpoints, product modules and function routes keep their own checks.
-  The preview's loopback doors and per-product signing keys require the development listener and a cookie namespace.
-- A Casework module receives its ordinary dedicated bearer from the check.
-  The check attaches no second token, and refuses a call carrying `Registry-Source-Profile` before renewal or credential release.
-  Generated routes strip `Registry-Source-Authorization` from requests and responses.
-- The check listener trusts the gateway's request headers and has no authentication of its own.
-  Anyone reaching it with a valid session cookie can obtain a bearer token.
-  Only the gateway may reach it.
-- Session's own refusals, 503s included, reach callers with their status and `Retry-After`, and only an unreachable or failing check becomes the generic `session.unavailable`.
-  Signed-in page function calls carry `Registry-Call-Id` on admitted answers and on Session's own refusals, and machine or Coordinator calls carry it on admitted answers and audited post-authentication refusals (`session.coordinator-run-headers`, `session.coordinator-timeout`, and capacity `session.rate-limited`).
-  Public pages, public functions, unknown `/api/functions/` paths (`session.not-found`), pre-admission or `session.unavailable` machine refusals, ordinary module or page routes, pass-door answers, and gateway refusals before Session decides carry no external `Registry-Call-Id`.
-- The runtime declares the product token issuer under `issuer`.
-  A kind that signs in at `issuer` verifies ID tokens from that issuer and requires the same subject across sign-in hops.
-  A kind with `identityProvider` verifies the ID token from that provider and uses the pair of provider issuer and subject for Session's person identity.
-  That kind presents the ID token to `issuer.token` for product token exchange, discards it after the exchange and holds only the resulting grants and the allowed identity claims.
-  Session checks each access token's audience before it opens a session.
-  At each sign-in hop, the access token's `sub` must equal the `sub` of that hop's verified ID token.
-  At renewal, the access token and any returned ID token must name the subject the session signed in.
-  A token for another subject, or with none, refuses the sign-in or ends the session.
-  Session then revokes the refresh token the issuer returned.
-  Products retain their own token verification and authorisation.
-- In production the service refuses ID and access tokens marked `registry_posture: development` during sign-in and renewal.
-  In development every listener adds `Registry-Posture: development` to its responses.
-  The service records its posture in the audit journal.
-- A same-origin page script can make calls using the person's session.
-  `HttpOnly` prevents reading the cookie from script, not using the signed-in browser.
+- **Cookies and in-memory state**: the browser holds only a host-only, `HttpOnly`, `SameSite=Lax`, `Secure` cookie (non-`Secure` only in loopback HTTP previews). Sessions and pending sign-ins live in bounded memory on a single replica. Same-origin page scripts can still make calls through the signed-in browser (`SESSION-RES-07`).
+- **Gateway mediation**: on signed-in routes, Envoy queries Session's unauthenticated check listener (reachable only from Envoy), attaches the module's audience-bound bearer token, and strips cookies. Page upstreams receive neither cookies nor bearer tokens. An exact root page applies its check only to `/`. On Casework modules, checks refuse `Registry-Source-Profile` and strip `Registry-Source-Authorization` unless configured under `sourceReads`.
+- **Sign-in, renewal, and posture**: sign-in uses PKCE, state, nonce, single-use callbacks, and audience verification across every required module before opening a session. Access-token and renewed ID-token `sub` must match the signed-in person (mismatches end the session and revoke refresh tokens). Production refuses `registry_posture: development` tokens at sign-in and renewal. Development adds `Registry-Posture: development` on every listener.
+- **Cross-site protection**: module and function requests with `Sec-Fetch-Site: cross-site` or `same-site` (including sibling subdomains) are refused on every method. Writes require the exact page header and same-origin checks.
+- **Call IDs and errors**: Session's own refusals pass through with status and `Retry-After` (unreachable checks return `session.unavailable`). External `Registry-Call-Id` appears only on signed-in page function answers/refusals and post-authentication machine/Coordinator function answers/refusals (`session.coordinator-run-headers`, `session.coordinator-timeout`, capacity `session.rate-limited`), never on public routes, unknown paths, ordinary modules, or gateway refusals.
 
 {/* Evidence: products/platform/generated/session-runtime/session-runtime.schema.json;
     crates/registry-session/src/store.rs Store, PendingSignIn, Session;
     crates/registry-session/src/public.rs cookie;
-    crates/registry-session/src/check.rs Checker, Decision, same_origin_page_call, decide_route, public_function_call;
+    crates/registry-session/src/check.rs Checker, Decision, same_origin_page_call, decide_route, public_function_call,
+    a_request_another_site_started_to_a_module_is_refused_for_every_method, the_entry_rule_holds_for_every_method;
     crates/registry-session/src/check/machine_door.rs machine_admission;
     crates/registry-session/src/gateway.rs routes, service_route_rules, CALL_STRIP_LUA, PUBLIC_ROUTE_LUA;
     crates/registry-session/src/config.rs preview_root, a_hosted_root_page_is_exact_and_keeps_the_other_routes;
     crates/registry-session/src/gateway/verify.rs an_exact_root_page_is_verified_beside_host_routes_and_functions;
     crates/registry-session/src/issuer.rs redeem, refresh, access_token_check, access_token_subject_accepted, renewed_id_token_accepted;
     crates/registry-session/src/runtime.rs build_with_clock;
-    crates/registry-session/tests/issuer_tokens.rs production_refuses_each_development_marked_token_at_sign_in, production_ends_the_session_if_either_renewed_token_is_development_marked, every_bad_id_token_and_incomplete_response_is_refused_and_revoked;
-    crates/registry-session/tests/issuer_subject.rs a_later_hop_whose_access_token_names_another_person_is_refused_and_every_hop_revoked, a_renewal_for_another_person_ends_the_session_and_revokes_its_tokens;
-    crates/registry-session/src/signin.rs complete;
-    crates/registry-session/README.md. */}
-
-The service requests authorization codes with PKCE, state and nonce.
-A kind that signs in at `issuer` also requests a resource in each authorization hop.
-A kind with an identity provider requests each admitted resource at `issuer.token`, using its configured scope list for that audience.
-A callback consumes its pending sign-in once.
-Every audience grant must be available before the service opens a session.
-Writes to modules need the page header and an exact same-origin request.
-Session refuses a module or function request whose `Sec-Fetch-Site` is `cross-site` or `same-site`, on every method, reads included.
-A page on a sibling subdomain of the same registrable domain is `same-site` and is refused like any other site.
-A module read is admitted when `Sec-Fetch-Site` is `same-origin` or `none`, or when the browser sends no `Sec-Fetch-Site` header.
-A module's `signIns` list routes kinds of sessions, but grants no product permission.
-
-{/* Evidence: crates/registry-session/src/signin.rs authorization_location, complete, open_session;
+    crates/registry-session/tests/issuer_tokens.rs production_refuses_each_development_marked_token_at_sign_in,
+    production_ends_the_session_if_either_renewed_token_is_development_marked, every_bad_id_token_and_incomplete_response_is_refused_and_revoked;
+    crates/registry-session/tests/issuer_subject.rs a_later_hop_whose_access_token_names_another_person_is_refused_and_every_hop_revoked,
+    a_renewal_for_another_person_ends_the_session_and_revokes_its_tokens;
+    crates/registry-session/src/signin.rs authorization_location, complete, open_session;
     crates/registry-session/tests/external_identity.rs product_exchange_scopes_follow_the_requested_audience;
-    crates/registry-session/src/check.rs same_origin_page_call, decide_route, a_request_another_site_started_to_a_module_is_refused_for_every_method, the_entry_rule_holds_for_every_method;
-    crates/registry-session/tests/public.rs every_callback_refusal_consumes_the_flow;
-    crates/registry-session/README.md. */}
+    crates/registry-session/tests/public.rs every_callback_refusal_consumes_the_flow. */}
 
-### Development previews behind a proxy
+### External identity providers, Casework source reads, and development previews
 
-The experimental `rstack dev start --public-origin` option lets a TLS proxy expose a shared Session development preview.
-The host running the preview is inside the trust boundary. Use a host you trust as a whole, because any local process or account can reach the loopback gateway without passing the proxy access gate.
-The proxy operator must limit access because any admitted visitor can sign in as any enabled synthetic person.
-Restrict proxy access to your intended collaborators and use synthetic data.
-Preserve the browser's canonical public `Host` and forward only to the loopback gateway.
-The gateway accepts its numeric loopback `Host` for non-browser runner calls and refuses a loopback `Host` (other than the configured public origin) on WebSocket upgrades, on requests that carry browser signals (`Origin`, `Sec-Fetch-*` or `Cookie`) or on requests that target `/_rstack/issuer` or `/session/` paths.
-Keep the Session listeners and issuer back-channel endpoints private.
-Session uses secure host-only cookies on this HTTPS origin.
-Issuer sign-out requires the browser's `Sec-Fetch-Site: same-origin` header.
-If the browser omits the header after you click **Sign out**, your Session has already ended.
-The browser shows a 403 error at the issuer step.
-The issuer's cookie stays in place until it expires or you complete sign-out in a browser that sends the header.
-In a live `ui.dev` preview with more than one sign-in kind, anyone signed in under any kind in the Session file can read unrouted files that the development server serves, including `/@fs/` paths inside Vite's `server.fs.allow` (and anonymous visitors can read them when the Session file declares a public page).
-Keep `server.fs.allow` restricted to the UI project directory. (`--public-origin` refuses services with an authored Session file.)
+- **External identity providers**: give the provider client and product-exchange client separate keys, limit exchange tokens to at most 1 hour, and bind each provider's profile via `requesterClients` to disjoint Records when ownership uses `sub`. Under `rstack identity generate`, scoped product grants come only from `sessionExchangeClients` in `identity-deployment.yaml` (never provider claims), apply to every authenticated person (use `sub` row boundaries), and refuse sign-in if any exchange returns unrequested scopes (held scope-free on ThunderID 1.0.3 via `identity.session.exchange-grant-unenforced`). Issued product tokens outlive sign-out until expiry, and a compromised exchange key plus live ID token yields granted scopes.
+- **Casework `sourceReads`**: Casework sends the person's Casework bearer to a private gateway listener checked by Session over loopback. Session looks up the bearer digest (refusing collisions across sessions, keeping renewed bearers until expiry, removing all on sign-out, leaving idle timeout unchanged) and swaps in the person's Base Registry Engine (BReg) bearer only for `GET`/`HEAD` on allow-listed review paths under the configured profile after auditing.
+- **Proxied development previews (`rstack dev start --public-origin`)**: the whole host is in the trust boundary (local processes can bypass the proxy). Restrict proxy access to collaborators using synthetic data, preserve canonical `Host`, keep `Vite` `server.fs.allow` inside the UI project (signed-in users or public pages can read `/@fs/` files), and expect issuer sign-out to require `Sec-Fetch-Site: same-origin`.
 
-{/* Evidence: crates/registry-session/src/config.rs endpoint_findings;
+{/* Evidence: crates/registry-session/src/config.rs SignInConfig, endpoint_findings;
     crates/registry-session/src/cookies.rs BrowserCookie;
     clients/typescript/preview/gateway.mjs startPreviewGateway, validIssuerSetCookie, isLoopbackHost, hasBrowserSignals;
     crates/registry-rstack-dev/src/preview.rs check_session_ui_pages;
-    crates/registry-rstack-dev/src/browser.rs authorize, discovery, cookie_name. */}
-
-### External identity providers
-
-Give the provider client and product exchange client separate keys.
-Register the provider's exact issuer and JWKS endpoint at the product token issuer and bind the connection to the provider client ID.
-Give the exchange client only the token exchange grant and set its token lifetime to at most one hour.
-Session ends this kind of session at the earliest idle, absolute or product token deadline, and the next sign-in goes through the provider again.
-A person blocked by the provider may keep using a live session until its deadline.
-
-An already-issued product token remains valid until it expires, including after Session signs out.
-A registry-side client with the exchange grant and a live token for the person can obtain another token in its own client name.
-Repeated exchanges can outlast the first product token.
-Bind the people profile to the Session exchange client through `requesterClients` and declare that client's human kind in the issuer entry.
-Limit each provider's client-bound profile to a disjoint set of Records when ownership uses `sub`.
-If profiles reach the same Record, the same subject string can match its owner under either profile.
-
-#### Scoped product token grants
-
-Under `rstack identity generate`, a scoped product token grant for an external sign-in kind is emitted only from a `sessionExchangeClients` grant in `identity-deployment.yaml`, and no claim from the external provider selects or widens that grant. Session itself relies on the generated runtime configuration and refuses any returned scope outside what it requested.
-The grant applies to every person the external provider authenticates through that sign-in kind. Grant only access profiles whose row boundaries bind records to the person's own `sub`.
-Session refuses the whole sign-in if any exchange fails or returns a response `scope` parameter or JWT `scope` or `scp` claim carrying a scope Session did not request for that audience.
-On ThunderID 1.0.3, the identity generator refuses any grant that resolves to non-empty scopes (`identity.session.exchange-grant-unenforced`), and the sign-in kind stays scope-free.
-While that 1.0.3 hold is active, generated receipts keep `roles: []` for external sign-in kinds, and scoped page roles take effect once the issuer enforces exchange grants.
-The existing delegation residual still holds: a registry-side client with the exchange grant and a live person token can obtain another token in its own client name.
-With a scoped grant, a stolen exchange signing key plus a live provider ID token yields the granted scopes. Keep the exchange signing key in Session custody.
-
-{/* Evidence: crates/registry-session/src/config.rs SignInConfig;
-    crates/registry-session/src/issuer.rs redeem, access_token_accepted, exchange_identity, exchange_token_accepted;
-    crates/registry-session/tests/external_identity.rs widened_exchange_response_or_claim_scope_refuses_the_whole_sign_in, invalid_scope_from_one_audience_exchange_refuses_the_whole_sign_in, empty_exchange_scope_request_refuses_any_returned_response_or_claim_scope;
-    crates/registry-session/src/store.rs Session;
+    crates/registry-rstack-dev/src/browser.rs authorize, discovery, cookie_name;
+    crates/registry-session/src/issuer.rs access_token_accepted, exchange_identity, exchange_token_accepted;
+    crates/registry-session/tests/external_identity.rs widened_exchange_response_or_claim_scope_refuses_the_whole_sign_in,
+    invalid_scope_from_one_audience_exchange_refuses_the_whole_sign_in, empty_exchange_scope_request_refuses_any_returned_response_or_claim_scope;
     crates/registry-thunderid-tooling/src/identity_deployment.rs SessionExchangeClient;
     crates/registry-thunderid-tooling/src/identity_generate.rs;
     crates/registry-thunderid-tooling/src/identity_generate/session_exchange.rs PINNED_ISSUER_ENFORCES_EXCHANGE_GRANTS;
     crates/registry-breg/src/api/mod.rs authorize_profile_claims, verified_row_boundaries_from_sources;
-    products/platform/conformance/tokens/expected.yaml. */}
-
-### Casework source reads
-
-With `sourceReads`, Casework receives the person's Casework bearer through its ordinary checked route.
-Session applies the same-origin page entry rule to browser reads.
-For a source read, Casework presents that bearer on a private gateway listener, which checks the call with Session over loopback.
-Keep the gateway listener reachable only from Casework and the loopback check reachable only from the gateway.
-
-Session looks up the bearer's digest in its index of live person sessions and refuses a digest shared by two sessions.
-A renewal keeps the previous Casework bearer usable until its expiry.
-Ending the session removes all of its indexed bearers, and a source read leaves the session's idle deadline unchanged.
-
-An allowed check attaches the person's Base Registry Engine (BReg) bearer. It requires GET or HEAD on an allow-listed review path with the configured access profile for that person's sign-in kind.
-The private gateway route sends the call to the fixed BReg cluster and removes cookies and source credential headers.
-Session records the decision for each indexed bearer before answering the check.
-
-{/* Evidence: crates/registry-session/src/check/review_door.rs decide_review, review_router;
-    crates/registry-session/src/check.rs decide_route;
+    products/platform/conformance/tokens/expected.yaml;
+    crates/registry-session/src/check/review_door.rs decide_review, review_router;
     crates/registry-session/src/store.rs ReviewIndex, review_session, apply_renewed;
     crates/registry-session/src/config/source_reads.rs SourceReadsConfig;
     crates/registry-session/src/gateway.rs review_listener;
     crates/registry-session/src/check/review_door_tests.rs the_review_door_swaps_only_the_three_profile_bound_reads. */}
 
-### Service function calls
+### Signed and machine service function calls
 
-A runtime file with `functions` changes the boundary for calls under `/api/functions/<id>`.
-
-The per-call records and cookie rules in this section apply to signed callers.
-[Public functions and pages](#public-functions-and-pages) use an unsigned admission rule and minute counts.
-
-Declared machine and Coordinator clients use the dedicated machine audience and HTTP route.
-Session verifies the bearer and checks the addressed function's scope and client list.
-The declaration supplies the role. Session sets the deadline and forwards verified run metadata for a Coordinator call.
-Session records the admission before returning a call pass, and the gateway removes the bearer before forwarding to the function host.
+- **Admission**: signed page calls to `/api/functions/<id>` require an active admitted session, exact page header, same-origin `Origin`, and `Sec-Fetch-Site: same-origin` on every method. Machine/Coordinator callers authenticate on the dedicated machine route/audience (`scope` + client list), receiving verified run metadata and deadline while Envoy strips the bearer before forwarding.
+- **Short-lived call passes**: Session never attaches a product token directly to a function host. It issues a 256-bit `rsp1_` pass (stored only by SHA-256 digest, bound to process start ID, session, sign-in kind, function, call ID, a deadline of at most 60 s, and declared products, capped per session, per function, and globally). The function host calls products only via Envoy's internal listener (`/products/<product>`), which swaps the pass at Session's private loopback pass door for the person's product token. Sign-out or refused renewal revokes every pass immediately.
+- **Fail-closed audit and header stripping**: admission, swaps, and post-admission refusals write pseudonymised audit entries before releasing passes or tokens (journal outage returns `503 session.unavailable` for functions while browser module routes keep working, sets `/readyz` `"journal": "unavailable"`, and logs `journal-resumed` on recovery without restart). Envoy strips inbound/outbound `registry-call-*` headers (reattaching `Registry-Call-Id` where allowed) and strips upstream `Set-Cookie` targeting service cookies.
 
 {/* Evidence: crates/registry-session/src/check/machine_door.rs MachineVerifier, machine_admission;
-    crates/registry-session/src/gateway.rs machine_filter;
-    crates/registry-session/tests/machine.rs machine_admission_uses_the_declared_role_and_audits_the_caller. */}
-
-- The check never attaches a token to a function call.
-  It removes the cookie, any `Authorization` and `Registry-Source-Authorization`.
-  It sets a call pass and the call's facts in `registry-call-*` headers instead.
-  It answers only a call from the service's own page, on every method.
-  That call carries the page header exactly, and any `Origin` and `Sec-Fetch-Site` equal the public origin and `same-origin`.
-  It needs a live session of a kind the function names.
-- A pass is 256 random bits behind the prefix `rsp1_` and an id the service draws at each start, so a pass from before a restart is told apart from one that ended.
-  The service holds only its SHA-256 digest, bound to the session, the sign-in kind and the function.
-  The digest also binds the call id, a deadline of at most 60 seconds, and the declared products whose module admits that kind.
-  The number of live passes is bounded per session, per function and in total, and a call over any bound is refused at once.
-- The function's host calls a product only through the gateway's internal listener, at `/products/<product>`, with the pass as its one bearer and `caller` as its one authority.
-  The internal listener routes only the products some function reaches, each to the module the runtime file pairs with it, and asks the pass door on a separate private listener before each call.
-  The door reads only that bearer and refuses a cookie or a source profile.
-  It answers with the person's token for the product's module only while the pass is live and the session lives.
-  The product must be one the pass may reach, and its module must admit the person's sign-in kind.
-  A module's own path is refused there.
-  A sign-out or a refused renewal ends every pass of the session at once.
-  The gateway puts the token in place of the pass, so the incoming bearer never reaches the product.
-- The admission and every swap are recorded in the audit journal before the pass or the token leaves the service.
-  A call the journal cannot record gets no pass, and a swap gets no token.
-  A call refused for a signed-in caller, and a swap refused on a live pass, are recorded before the answer too, and one the journal cannot record is `session.unavailable`.
-  Each pass's end is recorded once, without holding up the request that ended it.
-  While the journal cannot write, function calls and swaps are refused with `session.unavailable` and browser calls to products keep working.
-  The fault shows as `"journal": "unavailable"` in the body of `/readyz`, which stays 200, and as one error log line per failed recovery attempt.
-  When the destination takes entries again, the service resumes without a restart, and its first entry, `journal-resumed`, records when the fault began.
-  The records name pseudonyms, the function, the call id, the module and the route value with every segment that could name a record replaced, never a raw path, query, record id, pass or token.
-- With functions declared, the generated head filter removes every `registry-call-*` header from requests before the check and from every answer, then reattaches the check's `Registry-Call-Id` only on signed-in page function answers and post-authentication machine or Coordinator function answers.
-  On every route but the service's own, the cookie strip removes from the upstream's answer any `Set-Cookie` naming a service cookie.
-
-{/* Evidence: crates/registry-session/src/check.rs function_call, function_entry, Decision::into_response;
+    crates/registry-session/src/gateway.rs machine_filter, internal_listener, call_strip_source, lua_source;
+    crates/registry-session/tests/machine.rs machine_admission_uses_the_declared_role_and_audits_the_caller;
+    crates/registry-session/src/check.rs function_call, function_entry, Decision::into_response, readiness,
+    a_function_call_the_journal_cannot_record_gets_no_pass;
     crates/registry-session/src/pass.rs PassTable, well_formed_pass;
-    crates/registry-session/src/check/pass_door.rs decide_pass, swap_live, refuse_swap, record_swap;
-    crates/registry-session/src/journal.rs record_call, record_end, reopen, record_resumed;
-    crates/registry-session/src/check.rs readiness;
+    crates/registry-session/src/check/pass_door.rs decide_pass, swap_live, refuse_swap, record_swap,
+    a_pass_of_a_signed_out_session_is_refused, a_swap_the_journal_cannot_record_carries_no_token,
+    readiness_names_the_journal_and_health_is_unaffected, each_refused_swap_on_a_live_pass_is_journaled_once,
+    a_released_pass_ends_once_with_its_swaps_and_status;
+    crates/registry-session/src/journal.rs record_call, record_end, reopen, record_resumed,
+    the_first_entry_after_a_recovery_records_when_the_fault_began;
     crates/registry-session/src/call_ends.rs CallEnds;
-    crates/registry-session/src/gateway.rs internal_listener, call_strip_source, lua_source;
     crates/registry-session/src/gateway/verify.rs private_door_rules;
-    crates/registry-session/src/check.rs the_entry_rule_holds_for_every_method, a_function_call_the_journal_cannot_record_gets_no_pass;
-    crates/registry-session/src/check/pass_door.rs a_pass_of_a_signed_out_session_is_refused, a_swap_the_journal_cannot_record_carries_no_token, readiness_names_the_journal_and_health_is_unaffected, each_refused_swap_on_a_live_pass_is_journaled_once, a_released_pass_ends_once_with_its_swaps_and_status;
-    crates/registry-session/src/journal.rs the_first_entry_after_a_recovery_records_when_the_fault_began;
     crates/registry-session/tests/functions.rs. */}
 
 ### Public functions and pages
 
-Declare `callers.public: {}` for a function you want anyone to call.
-When a public function reaches a BReg list grant that has no `requiredFilters` (a browse list), `rstack service check` and `rstack dev` refuse it (`rstack.service.function-public-browse`) unless the owner writes `callers.public.browse: owner-approved` in `service.yaml`.
-Writing `browse: owner-approved` when the function reaches no BReg browse list is also refused (`rstack.service.function-public-browse-unused`).
-Each selected public BReg profile must require at least one scope that no non-selected profile in the project requires, enforced by `rstack service check` (`rstack.service.function-public-authority`), `rstack dev` (`rstack.dev.invalid-role-assignment`), and `rstack identity generate` (`identity.deployment.public-function-authority`).
-Re-run `rstack service check service.yaml` and `rstack service session-functions --service service.yaml --session session.yaml --identity identity-receipt.json --check` (adding `--facts` for Scheduling) on the project revision the package is built from before activating a BReg package whose access changed, after regenerating the deployment identity or changing issuer grants to the public client, and after changing Scheduling identity facts.
-
-A public function cannot declare `page`, `machine`, or `coordinator` callers or `asCaller`, and its `timeoutSeconds` is at most 60.
-Because all visitors share one caller (`public`), a public function runs at most `min(limits.concurrency.perCaller, limits.concurrency.total)` calls at once.
-The function uses its own `asService` role, with an issuer client dedicated to that role.
-Use that role only for public functions.
-Only the function's declared BReg and Scheduling products are eligible for a pass swap.
-The pass binds the function, declaration digest, service role, products, and deadline.
-The pass door checks `Registry-Function-Authority: service`, that declaration digest, the declared product, pass liveness, and audit-journal readiness before it can exchange the pass for a service token.
-BReg and Scheduling enforce the read-only access the owner approved in their product profiles.
-Use `signIns: []` for a module that serves only the public function's service authority.
-That module supplies no browser token audience. Keep it out of `asCaller` declarations.
-
-Set `public: true` on a page you want to serve unsigned through `GET` and `HEAD`.
-Other methods on a public page are refused with `403 session.refused`.
-When `service.yaml` names a `session` file, `rstack service check` reads it as a `PlatformSessionRuntimeConfig` document.
-It refuses files missing the `apiVersion` and `kind` envelope (`config.missing-envelope`), invalid page modes, unknown page keys, duplicate module IDs, route-name collisions, and conflicting route prefixes.
-In JSON output, `publicPages` is present whenever `service.yaml` names a `session` file (`[]` when none are public) and omitted otherwise.
-Each entry reports its longest-prefix `reachable` state (`full` or `partial`), plus `shadowedBy` for any longer module or signed page under that prefix.
-This check validates the envelope, page modes, and route prefixes for declared pages only, and does not replace `registry-session check`.
-Public pages (including HTML, scripts, styles, images, and fonts) and public functions share one unsigned rate-limit bucket sized by `rateLimits.globalPublic` (default 900 requests per minute, burst 300, independent of `rateLimits.globalSignIn`).
-Public page requests and page `429` responses write no Session audit records.
-The function can also be called from a service with only signed pages.
-Use `signIn` for a signed page.
-Browser clients and other HTTP clients call the same function path.
-Clients may omit `Registry-Client` or send `Registry-Client: page`.
-When present, `Origin` must match the service origin and `Sec-Fetch-Site` must be `same-origin`.
-Methods other than `GET` and `HEAD` require the same-origin `Origin` header.
-A sign-in cookie leaves the public function's authority unchanged and is stripped by the gateway.
-
-Public functions write no per-call `function-admit`, `function-swap`, or `function-end` records to `registry-session-audit/v1` and no per-request check or pass operational log lines.
-Instead, Session counts public function requests that reach its check listener in memory and writes one response record under schema `registry-session-public-audit/v1` per non-zero outcome, function, declaration, and completed UTC minute (flushed every 15 seconds and on graceful stop).
-Each record holds only six value-free fields: `windowStart` and `windowEnd` as Unix seconds, `function`, `declarationDigest`, `outcome`, and `count`.
-The outcomes are `served`, `refused-at-admission`, `refused-by-product`, and `failed`.
-
-- Entry-rule refusals (`403 session.refused`), unsigned rate-limit refusals (`429 session.rate-limited`), and pass-table capacity refusals (`503 session.busy`) count as `refused-at-admission`.
-- Admission blocked by an unavailable audit journal (`503 session.unavailable`), a random-source failure, or a pass that expires before admission finishes counts as `failed`.
-- A delivered 2xx or 3xx pass release counts as `served`, including a response from a function that handled a product refusal.
-- A delivered 4xx pass release with `registry-function-product-refused: true` counts as `refused-by-product`.
-- Any other pass completion (a 4xx without the marker, a 5xx, a missing status, a deadline expiry without release, or shutdown while live) counts as `failed`.
-
-At the pass door, public pass exchanges fail closed with `503 session.unavailable` when the audit journal is unavailable, and enforce the declaration digest and product list.
-Individual public pass-exchange allowances and refusals write no `function-swap` record and no separate aggregate count, and the pass door strips visitor headers and omits `traceparent` before forwarding to products.
-Pass-exchange outcomes appear in Session's public audit only through the pass's single completion outcome.
-When Session acquires a new distinct token for the public service role and audience, it writes one non-awaited `service-token` record (`registry-session-audit/v1`) naming `serviceRole`, `audience`, and `expiresAt`.
-Cache hits and byte-identical reissues add no entry.
-Products keep their own read audits under the public service identity.
-
-The generated gateway omits public requests from both the public listener's `access-log.yaml` (by route metadata `public: false`) and the internal pass listener's access log (by the pass door's `registry-public-pass: false` classification, failing closed to omission for public, ended, or unknown passes).
-The reference host also omits public requests from its access logs.
-The assembled configuration check refuses listener-level access logs, router `upstream_log`, extra manager access logs, and request tracing on any manager that serves public routes.
-The gateway and reference host discard visitor trace headers on public requests.
-Public page and public function responses carry `Cache-Control: no-store`, carry no external `Registry-Call-Id` (on either admitted answers or refusals), and omit `Set-Cookie`, `Traceparent`, `X-Envoy-*`, and every `registry-*` response header including `Registry-Session-Answer`.
+- **Authorisation boundaries**: declare `callers.public: {}` (exclusive of `page`/`machine`/`coordinator` and `asCaller`, max 60 s timeout) using a dedicated `asService` role reaching only declared read-only BReg and Scheduling modules (`signIns: []` for service-only modules). `rstack service check`, `rstack dev`, and `rstack identity generate` require every selected public BReg profile to hold a dedicated scope (`rstack.service.function-public-authority`) and refuse unfiltered BReg lists unless `callers.public.browse: owner-approved` is explicit (`rstack.service.function-public-browse`, unused marker refused). Re-run `rstack service check` and `rstack service session-functions --check` whenever BReg access, Scheduling facts, or public client identity changes.
+- **Public pages and entry rules**: `public: true` serves `GET`/`HEAD` only (`403 session.refused` otherwise). `rstack service check` validates `PlatformSessionRuntimeConfig` envelopes, modes, and prefixes (reporting `publicPages` reachability and shadowing in JSON without replacing `registry-session check`). Public pages and functions share `rateLimits.globalPublic` (default 900/min, burst 300, separate from `globalSignIn`). Non-`GET`/`HEAD` public function calls require same-origin `Origin`, cookies are stripped, and concurrent calls cap at `min(perCaller, total)`.
+- **Value-free aggregate audit**: public pages write no Session audit. Public functions write no per-call `registry-session-audit/v1` entries or per-request logs. Instead, Session flushes completed UTC-minute aggregates under `registry-session-public-audit/v1` (6 fields: `windowStart`, `windowEnd`, `function`, `declarationDigest`, `outcome`, `count`) every 15 seconds and on graceful stop across four outcomes:
+  - `served`: delivered 2xx/3xx release.
+  - `refused-at-admission`: entry-rule `403`, rate-limit `429`, or pass-capacity `503`.
+  - `refused-by-product`: 4xx release carrying `registry-function-product-refused: true`.
+  - `failed`: journal/RNG failure, other 4xx/5xx, timeout expiry, or shutdown while live.
+- **Pass swap and log omission**: public pass swaps require `Registry-Function-Authority: service`, matching `declarationDigest`, declared product, and journal readiness (writing `service-token` audit only on new distinct tokens, while products keep their own read audits). Envoy and the reference host omit public traffic from access logs, discard visitor trace headers, disallow listener/router logs and tracing on managers serving public routes, and emit `Cache-Control: no-store` with no `Registry-Call-Id`, `Set-Cookie`, `Traceparent`, `X-Envoy-*`, or `registry-*` headers.
 
 {/* Evidence: crates/registry-platform-config/src/service_compiler/tests.rs public_mode_refuses_other_callers_and_requires_a_dedicated_service_role;
     crates/registry-platform-config/src/public_function_access.rs check_breg_profiles, check_public_browse;
     crates/registry-platform-config/src/session_functions.rs SessionView, PublicPage, PublicPageReachability, PublicPageShadow;
     crates/registry-rstack/src/public_functions.rs check_pages, check_report, print_pages;
     crates/registry-rstack/src/session_functions.rs read_session_view_bytes, check_route_prefixes;
-    crates/registry-rstack/tests/service_plan.rs public_breg_browse_approval_unused_and_dedicated_scope_are_checked_together, checks_public_pages_with_reachability_and_shadowing, reports_empty_public_pages_for_signed_only_session_and_omits_when_session_is_absent, refuses_pages_only_empty_or_invalid_session_files_in_service_check;
-    crates/registry-session/src/config.rs RateLimitsConfig, public_mode_pages_require_exactly_one_mode, kind_findings, global_public_does_not_constrain_pending_sign_ins_and_is_accepted_without_public_routes;
+    crates/registry-rstack/tests/service_plan.rs public_breg_browse_approval_unused_and_dedicated_scope_are_checked_together,
+    checks_public_pages_with_reachability_and_shadowing, reports_empty_public_pages_for_signed_only_session_and_omits_when_session_is_absent,
+    refuses_pages_only_empty_or_invalid_session_files_in_service_check;
+    crates/registry-session/src/config.rs RateLimitsConfig, public_mode_pages_require_exactly_one_mode, kind_findings,
+    global_public_does_not_constrain_pending_sign_ins_and_is_accepted_without_public_routes;
     crates/registry-session/src/config/functions.rs public_findings, MAXIMUM_PAGE_FUNCTION_SECONDS;
-    crates/registry-session/src/check.rs public_function_call, public_limiter, unsigned_public_page_and_function_do_not_inherit_the_cookie, unsigned_public_admission_uses_a_separate_bucket_and_audit_counts;
+    crates/registry-session/src/check.rs public_limiter, unsigned_public_page_and_function_do_not_inherit_the_cookie,
+    unsigned_public_admission_uses_a_separate_bucket_and_audit_counts;
     crates/registry-session/tests/public.rs global_public_and_global_sign_in_rate_limits_are_isolated;
     crates/registry-session/tests/functions.rs a_public_get_needs_no_client_marker_and_reaches_only_its_service_identity;
-    crates/registry-session/src/check/pass_door.rs swap_live, swap_service, refuse_swap, pass_handler, PUBLIC_SWAP_REMOVES, unsigned_public_pass_stays_on_its_service_declaration_and_counts_its_end;
+    crates/registry-session/src/check/pass_door.rs swap_service, pass_handler, PUBLIC_SWAP_REMOVES,
+    unsigned_public_pass_stays_on_its_service_declaration_and_counts_its_end;
     crates/registry-session/src/journal.rs record_public_count, record_service_token, record_holder;
     crates/registry-session/src/public_calls.rs PublicCalls, PublicCount, PublicOutcome, record_end, flush;
     crates/registry-session/src/service_tokens.rs ServiceTokens;
-    crates/registry-session/src/gateway.rs PUBLIC_ROUTE_LUA, PUBLIC_PASS_LUA, LUA_PUBLIC_CALL_ENTRY, public_routes_hide_response_headers_and_are_left_out_of_the_access_logs;
+    crates/registry-session/src/gateway.rs PUBLIC_ROUTE_LUA, PUBLIC_PASS_LUA, LUA_PUBLIC_CALL_ENTRY,
+    public_routes_hide_response_headers_and_are_left_out_of_the_access_logs;
     crates/registry-session/src/gateway/verify.rs verify_manager, public_routes_refuse_listener_access_logs_including_on_the_default_chain;
     crates/registry-session/tests/binary.rs pinned_envoy_enforces_public_audit_and_access_log_policy_beside_signed_routes;
     deploy/examples/business-registration/host.mjs publicAnswer, runFunction. */}
 
 ## Operator obligations
 
-1. Protect client secrets, private signing keys and audit-key files.
-   Give the service only the secret-provider roots it needs.
-   Keep secret values out of the runtime file.
-2. Run one replica.
-   A second replica has a different session store and cannot accept the first replica's cookies.
-3. Keep the public check and the private checks unreachable except from the gateway.
-   The gateway reaches every Session listener over cleartext HTTP, so run them on the same host or in the same pod.
-   A private bind alone does not establish that restriction.
-   The assembled verifier checks only the gateway file.
-   At a private check port, it refuses another cluster's endpoint that is a DNS name or a loopback or unspecified address.
-   It also refuses the listener's own address and `gateway.service.host` there.
-   It compares addresses in canonical form, so an IPv4-mapped IPv6 address counts as its IPv4 address.
-   For a listener bound to every address, it refuses any address at that port. An IPv4-mapped unspecified bind counts as bound to every address.
-   It refuses a listener address still written as an environment expression, since it cannot compare endpoints with it.
-   It refuses `named_port` endpoints everywhere.
-   It cannot tell whether another literal address belongs to the Session host.
-   It cannot see a NAT rule, port mapping or proxy that forwards elsewhere to these listeners, or the network itself.
-   Keeping them unreachable except from the gateway stays your duty.
-4. Regenerate the gateway fragments after every runtime change.
-   Splice them and verify the assembled static configuration before deploying it.
-   The verifier refuses a connection manager that rewrites the path before the generated routes match it.
-   It refuses a local reply mapper or body format that copies a credential header into the answer.
-   It refuses an added response or request header that copies a credential header.
-   That scan for copied credentials and refused format operators covers headers added on the route configuration and on the generated routes' virtual host.
-   On sibling virtual hosts and host routes, it still checks the shape of added headers.
-   There it also refuses a reference to `registry-source-authorization` and adding the answer marker.
-   It refuses any other connection manager that can reach a private Session listener.
-   It also refuses a host filter in the public manager that names a private Session cluster.
-   It holds a host filter's per-route configuration to the rules for the filter itself, and refuses `upstream_http_filters` on any router.
-   With a functions or review door, the verifier refuses extensions that run code and any tap in the assembled file.
-   It reads a `CEL`, `TYPED_CEL` or `COALESCE` format, or an unlisted formatter extension, as one that copies a credential, and refuses `SECRET` and `FILE_CONTENT` formats too.
-   It checks `access_log` and `upstream_log` formats anywhere in the file.
-   In a manager serving the public authority, it checks reply formats and host filter configurations.
-   There it scans added headers for copied credentials and refused format operators on the route configuration and the generated routes' virtual host only.
-   A format on the separate listener that holds a moved local reply mapper or `body_format` is yours to keep free of credentials and secrets.
-   `%ENVIRONMENT(NAME)%` stays allowed and prints a variable of the Envoy process, so keep secrets out of Envoy's environment.
-   Host code and any tap belong in a separate Envoy process.
-   For a checked standalone assembly, regenerate the assembly and re-export the inventory after
-   every runtime change. The inventory describes every configured module and page and names one
-   selected browser binding. Its two digests bind the Envoy JSON bytes and the sign-in projection.
-   Envoy and Session enforce the live routing and sign-in policy.
-5. Terminate TLS in front of the public listener.
-   The service accepts `development-loopback` only in development posture.
-   With default cookies, use a browser that supports `Secure` cookies on loopback HTTP.
-   With `development-loopback`, a development preview can set `cookieNamespace` and use an HTTPS `publicOrigin`.
-   Use a dedicated development host. The host running the preview is inside the trust boundary: use a host you trust as a whole. On HTTP loopback the cookies use per-run names without the `__Host-` prefix.
-   On an HTTPS public origin the per-run session cookies carry the `__Host-` prefix, and the development issuer cookie carries the `__Secure-` prefix (its `Path` is not `/`).
-   All HTTPS cookies are host-only, `Secure`, `HttpOnly` and `SameSite=Lax`.
-   Before exposing the preview, restrict every proxy route to intended collaborators, including the unauthenticated person picker.
-   Use synthetic data, preserve the public `Host` and forward only to the loopback preview gateway.
-   The service refuses `cookieNamespace` with production TLS termination.
-   The development gateway removes those cookies before it forwards calls to functions.
-   For checked browser route export, use the dedicated loopback HTTPS Envoy assembly and deploy
-   the verified configuration. The browser verifies the ingress certificate. The operator
-   controls the gateway namespace, private Session sockets and upstream endpoints.
-   The standalone HTTPS assembly requires TLS 1.2 or later.
-6. Name every host HTTP filter in `gateway.hostFilters`.
-   Retain a filter on a module or page only through `upstream.keepHostFilters`.
-   A retained filter must preserve the path, route cache and authorisation header.
-7. Limit sign-in and public requests per client address in a proxy in front of this gateway.
-   The service's global buckets (`rateLimits.globalSignIn` for sign-in starts and `rateLimits.globalPublic` for public pages and public functions) do not distinguish source addresses.
-   Apply per-client rate limits on each public page prefix and each public function path (especially an availability function a page may poll), set a request timeout of at least the function's `limits.timeoutSeconds` plus a gateway margin, cap request bodies at or below `limits.bodyBytes`, and enforce bot, denial-of-service, and geographic controls at the ingress you operate.
-8. Use a top-level form post for sign-out.
-   Treat local session termination and the provider's browser session as separate outcomes.
-9. Use explicit inline file log formats limited to literals and stream statistics for listener, connection manager, and router logs.
-   This keeps credential headers and callback query values out of those logs.
-   With functions, the generated access log on the function routes and the internal door writes the method, a route value with each record identifier replaced by `{id}`, the call id and stream statistics, and reads no other header, path or query.
-   On a manager serving a public page or function, keep only the generated Session access logs.
-   Disable request tracing and router access logs there.
-   Keep public request details out of application logging in the reviewed function code.
-10. With functions, run the session service and the gateway in one network namespace, and run the function hosts outside it.
-    The runtime file refuses a `passCheckListener` that is not loopback.
-    A function host that reached the pass door directly could keep the person's token it swapped for, until that token's own expiry, instead of using it for at most 60 seconds through the gateway.
-    Put the internal listener, `gateway.internalDoors.functions`, on a Unix socket only the gateway and the function host mount, or on a network only they share, not on loopback beside the pass door.
-    The runtime file refuses a loopback internal door.
-    Add the generated `internal-listener.yaml` whole.
-    The assembled verifier requires it exactly as generated and once, and refuses another listener at its address or socket file.
-    It refuses anything else that names the `registry-session-pass` cluster.
-    By the same rules as for the check listener, it refuses a host cluster endpoint that could be the pass listener or the internal listener, or that names the internal listener's socket file.
-    It cannot see the network or the file system: who else can reach either address stays your duty.
+Secret files follow [Secret files](../hardening-checklist/#secret-files) (use `mountPolicy: compose-native` only in dedicated single-identity containers).
 
-{/* Evidence: crates/registry-session/src/runtime.rs build_with_clock;
-    crates/registry-session/src/config.rs RuntimeConfig, SESSION_COOKIE, DEVELOPMENT_LOOPBACK;
-    crates/registry-session/src/cookies.rs BrowserCookie;
-    crates/registry-rstack-dev/src/browser.rs cookie_name;
-    crates/registry-session/src/gateway/verify.rs verify_assembled, verify_chain, verify_manager, credential_logs,
+1. **Protect secrets and keep them out of `runtime.yaml`** (restrict `secretProviders.file.root` to needed roots).
+2. **Run one replica** (session state is in-memory per process).
+3. **Isolate all private Session check listeners to the gateway**: run Session and Envoy in the same host/pod over cleartext loopback. The assembled verifier rejects colliding host/DNS/loopback/wildcard/`named_port` endpoints in Envoy config, but cannot see NAT, port forwarding, or network policy.
+4. **Regenerate and verify assembled Envoy configuration after every runtime change**: the verifier rejects pre-match path rewrites, credential-copying headers/reply mappers, `CEL`/`TYPED_CEL`/`COALESCE`/`SECRET`/`FILE_CONTENT` formatters, `upstream_http_filters`, extra managers reaching private Session listeners, and code/tap extensions when doors are active (keep secrets out of Envoy's environment because `%ENVIRONMENT(...)%` stays allowed). For standalone assemblies, re-export the inventory.
+5. **Terminate TLS in front of the public listener** (TLS 1.2+ on standalone HTTPS assemblies). `development-loopback` and `cookieNamespace` are development-only.
+6. **Declare every host HTTP filter in `gateway.hostFilters`** (retaining per-route only via `upstream.keepHostFilters` without altering path, route cache, or `Authorization`).
+7. **Apply per-client rate limiting, body caps, timeouts, and bot/DoS controls at ingress** because `globalSignIn` and `globalPublic` do not distinguish client IPs.
+8. **Use a top-level form POST to `/session/sign-out`** and treat local and IdP sign-out as separate outcomes.
+9. **Keep Envoy access logs free of credentials and queries**: use literal + stream-stat formats, disable router logs and tracing on managers serving public routes, and exclude public request details from function logs.
+10. **Run function hosts outside the Session/Envoy network namespace**: `passCheckListener` must stay loopback (unreachable by function hosts), and `gateway.internalDoors.functions` must be a non-loopback Unix socket or isolated network shared only with function hosts.
+
+{/* Evidence: crates/registry-session/src/config.rs RuntimeConfig, SESSION_COOKIE, DEVELOPMENT_LOOPBACK;
+    crates/registry-session/src/gateway/verify.rs verify_assembled, verify_chain, credential_logs,
     verify_path_processing, refused_extensions,
     a_response_header_above_the_routes_that_copies_a_credential_is_refused,
     an_internal_manager_may_not_reach_a_private_listener;
     crates/registry-session/src/public.rs sign_out;
-    crates/registry-session/README.md. */}
-
-Secret files follow the [hardening checklist](../hardening-checklist/#secret-files). The
-explicit `secretProviders.file.mountPolicy: compose-native` setting lets every user in the
-container read root-owned `0444` secret mounts. Write it only for a container that runs this
-service alone under one runtime identity.
-
-{/* Evidence: crates/registry-platform-config/src/blocks.rs, COMPOSE_NATIVE_SECRET_MOUNT. */}
+    crates/registry-platform-config/src/blocks.rs, COMPOSE_NATIVE_SECRET_MOUNT. */}
 
 ## Accepted residuals
 
-### SESSION-RES-01: a restart loses sessions
+- **`SESSION-RES-01` (restart loses sessions)**: in-memory sessions and pending sign-ins clear on restart. Plan restarts as sign-in interruptions.
+- **`SESSION-RES-02` (single replica)**: cookies are valid only on the replica that created them. Run one replica.
+- **`SESSION-RES-03` (unrevoked refresh tokens on stop)**: stopping loses refresh tokens and queued revocations. Bound refresh lifetimes at the issuer.
+- **`SESSION-RES-04` (provider sign-out depends on provider)**: end-session redirect sends client ID and post-logout URI without ID-token hint. Verify provider behaviour.
+- **`SESSION-RES-05` (`fetch` sign-out skips IdP logout)**: cannot navigate top-level browser session. Use a top-level form POST (obligation 8).
+- **`SESSION-RES-06` (trusted declared issuer endpoints)**: access-token audience/subject and renewed ID-token subject checks read token-endpoint payloads without re-verifying signatures. Protect runtime config and TLS.
+- **`SESSION-RES-07` (same-origin XSS acts as signed-in user)**: `HttpOnly` blocks cookie reads, not authenticated browser calls. Control origin scripts and scope product profiles tightly.
+- **`SESSION-RES-08` (`/session/` bypasses host filters)**: host HTTP filters are disabled on `/session/` (built-in CSRF filter still applies).
+- **`SESSION-RES-09` (non-durable revocation queue)**: full queues or issuer outages leave refresh tokens active until expiry. Monitor revocation logs and cap issuer lifetimes.
+- **`SESSION-RES-10` (page checks skip issuer)**: IdP session revocation is not seen on page routes until local lifetime expires or a module renewal fails. Bound local lifetimes.
+- **`SESSION-RES-13` (source audience required at sign-in)**: with Casework `sourceReads`, missing BReg audience fails sign-in. Grant it to admitted staff clients and verify receipts.
+- **`SESSION-RES-15` (signed function pass window)**: a function host (or anyone stealing its pass with internal-door access) acts as the person across declared modules until the pass (at most 60 s) ends. Run trusted code, keep `timeoutSeconds` short, release passes early, and isolate the internal door (obligation 10).
+- **`SESSION-RES-16` (pending public audit counts)**: abrupt stop, shutdown grace over 5 s (`CALL_ENDS_GRACE`), or stalled journal drops in-memory counts (at most two UTC minutes held, while new public calls still fail closed `503`). Stop gracefully, alert on `/readyz` `"journal": "unavailable"`, and inspect downstream BReg and Scheduling audits.
+- **`SESSION-RES-17` (shared public bucket and pass pool)**: all unsigned routes share `rateLimits.globalPublic` (separate from `globalSignIn`), and public passes share `functions.passes.total`. Enforce per-IP ingress limits and keep `passes.perFunction` below `passes.total` (obligation 7).
 
-- Condition: the process restarts.
-- Consequence: signed-in sessions and pending sign-ins disappear.
-  Existing cookies no longer resolve, so people must sign in again.
-- Mitigation: plan restarts as sign-in interruptions.
-
-{/* Evidence: crates/registry-session/src/store.rs Store;
-    crates/registry-session/src/runtime.rs build_with_clock. */}
-
-### SESSION-RES-02: one replica owns the session
-
-- Condition: requests for one browser reach different replicas.
-- Consequence: each replica has its own in-memory store.
-  A cookie opened on one does not establish a session on another.
-- Mitigation: run one replica.
-
-{/* Evidence: crates/registry-session/src/store.rs Store;
-    crates/registry-session/src/runtime.rs build_with_clock. */}
-
-### SESSION-RES-03: restart loses the ability to revoke held refresh tokens
-
-- Condition: the process stops while it holds sessions or queued revocations.
-- Consequence: the service loses those refresh tokens without revoking them.
-  They can remain live at the issuer until their own expiry.
-  Their continued validity does not restore the lost local session.
-- Mitigation: bound refresh-token lifetime at the issuer.
-
-{/* Evidence: crates/registry-session/src/store.rs Session;
-    crates/registry-session/src/revoker.rs Revoker;
-    crates/registry-session/README.md. */}
-
-### SESSION-RES-04: provider sign-out depends on the provider
-
-- Condition: a person signs out of a live local session.
-- Consequence: the service removes that session and redirects to the declared end-session endpoint.
-  The provider's session ends only if the provider honours the request.
-  The service sends a client id and post-logout return URI, without an ID-token hint.
-- Mitigation: verify your provider's end-session behaviour with the deployed client configuration.
-
-{/* Evidence: crates/registry-session/src/public.rs sign_out, end_session_location;
-    crates/registry-session/tests/public.rs sign_out_revokes_every_token_and_ends_the_session. */}
-
-### SESSION-RES-05: fetch sign-out cannot navigate the provider's session away
-
-- Condition: a page sends sign-out with `fetch`.
-- Consequence: the local session ends, but following the redirect as a fetch is not a top-level browser visit.
-  It cannot end the provider's session through that navigation.
-  A later sign-in may use the provider session still open in that browser.
-- Mitigation: pages use a top-level form post to `/session/sign-out`.
-
-{/* Evidence: crates/registry-session/src/public.rs sign_out;
-    crates/registry-session/README.md. */}
-
-### SESSION-RES-06: declared issuer endpoints are trusted
-
-- Condition: the operator declares the issuer, token, revocation and signing-key endpoints.
-- Consequence: the service trusts those destinations and sends client credentials or tokens where the configuration directs.
-  The access-token audience and subject checks read the payload returned by that token endpoint, without verifying its signature.
-  The subject check of an ID token that a renewal returns reads its payload the same way.
-- Mitigation: declare only intended issuer endpoints and protect the runtime file and TLS path.
-
-{/* Evidence: crates/registry-session/src/config.rs IssuerConfig;
-    crates/registry-session/src/issuer.rs HttpIssuer, access_token_check, access_token_subject_accepted, renewed_id_token_accepted;
-    crates/registry-session/README.md. */}
-
-### SESSION-RES-07: page scripts can act through the signed-in browser
-
-- Condition: a script runs on the page's origin while the person is signed in.
-- Consequence: the script can send module calls as that person without reading a token or the HttpOnly cookie.
-  The origin and page-header checks do not distinguish trusted page code from another script on that origin.
-- Mitigation: control scripts served from that origin and keep product permissions limited to the person's intended actions.
-
-{/* Evidence: crates/registry-session/src/check.rs same_origin_page_call;
-    crates/registry-session/src/public.rs cookie. */}
-
-### SESSION-RES-08: session routes bypass host filters
-
-- Condition: the gateway serves any generated `/session/` route.
-- Consequence: every declared host HTTP filter is switched off there, including on the reserved catch-all.
-  A host filter cannot enforce additional policy on these routes.
-  The generated session CSRF filter still protects the public session routes.
-- Mitigation: account for this boundary when exposing the public listener through the gateway.
-
-{/* Evidence: crates/registry-session/src/gateway.rs routes, csrf_on;
-    crates/registry-session/src/gateway.rs public_routes_keep_their_cookies_and_skip_the_check. */}
-
-### SESSION-RES-09: queued revocation can fail
-
-- Condition: the bounded revocation queue fills or the issuer does not confirm a revocation.
-- Consequence: the local session stays ended, but a refresh token can remain live at the issuer.
-  The failure or dropped queue entry is logged and counted.
-  The queue is not durable.
-- Mitigation: monitor the fixed revocation-failure log messages and bound token lifetime at the issuer.
-
-{/* Evidence: crates/registry-session/src/revoker.rs QUEUE_CAPACITY, EndedSessions, Revoker;
-    crates/registry-session/src/public.rs sign_out. */}
-
-### SESSION-RES-10: a page check does not consult the issuer
-
-- Condition: the issuer revokes a session while the local session remains within its idle and absolute lifetimes.
-- Consequence: page routes still pass their session-kind check.
-  A module renewal that the issuer refuses ends the local session.
-- Mitigation: choose local lifetimes that bound this interval.
-
-{/* Evidence: crates/registry-session/src/check.rs decide_route, renew;
-    crates/registry-session/README.md. */}
-
-### SESSION-RES-13: the source audience is required at sign-in
-
-- Condition: a Casework module configures `sourceReads`.
-- Consequence: each admitted sign-in kind needs a source token. Sign-in fails if the issuer cannot supply a token with exactly the requested audience.
-- Mitigation: grant the source audience to every admitted staff application. Compare the runtime configuration with the identity receipt.
-
-{/* Evidence: crates/registry-session/src/config.rs audience_set;
+{/* Evidence: crates/registry-session/src/revoker.rs Revoker, QUEUE_CAPACITY, EndedSessions;
+    crates/registry-session/tests/public.rs sign_out_revokes_every_token_and_ends_the_session;
+    crates/registry-session/src/config.rs IssuerConfig, audience_set;
+    crates/registry-session/src/issuer.rs HttpIssuer;
+    crates/registry-session/src/gateway.rs csrf_on, public_routes_keep_their_cookies_and_skip_the_check;
+    crates/registry-session/src/check.rs renew, admit_unsigned_public;
     crates/registry-session/src/offline.rs the_receipt_holds_the_source_audience_of_a_review_kind;
-    crates/registry-session/src/signin.rs open_session;
-    crates/registry-session/src/issuer.rs access_token_accepted. */}
-
-### SESSION-RES-15: a signed function host acts as the person until the pass's deadline
-
-- Condition: the file declares a function with a signed page caller.
-- Consequence: the host holding a pass reaches the declared modules as the person, within what the session reaches, until the pass's deadline.
-  Anyone who reads a pass from the host, or reaches the internal listener with it, can do the same for that time.
-  The host may keep or pass on what it reads, and its answer to the page is its own.
-- Mitigation: run only trusted code as a function host, keep `timeoutSeconds` short, give passes back early, and keep the internal listener reachable only by the hosts.
-  A sign-out, a refused renewal or any other end of the session removes every pass of that session at once, and a swap whose renewal was under way when the pass or session ended carries no token.
-
-{/* Evidence: crates/registry-session/src/pass.rs PassTable;
-    crates/registry-session/src/check/pass_door.rs decide_pass;
-    crates/registry-session/src/config/functions.rs MAXIMUM_PAGE_FUNCTION_SECONDS;
-    crates/registry-platform-config/src/session_functions.rs MAXIMUM_FUNCTION_SECONDS. */}
-
-### SESSION-RES-16: pending public counts can be lost and carry no per-request trail
-
-- Condition: Session stops abruptly, graceful shutdown exceeds the 5-second `CALL_ENDS_GRACE` window, or the audit destination stalls or fails while minute counts await flushing.
-- Consequence: in-memory counts can be lost.
-  Session retains at most two UTC minute windows in memory and drops older unflushed windows when a stalled destination falls behind.
-  A write failure during a flush drops the remaining unwritten entries of that completed batch rather than re-queuing them, although new public function admissions and pass swaps fail closed with `503 session.unavailable` while the journal is not ready.
-  Public audit records intentionally carry no visitor identifier, `Registry-Call-Id`, or pass-swap breakdown, and pass completion classification relies on the host's release status and product-refusal marker (or deadline expiry).
-- Mitigation: stop Session gracefully, alert on `/readyz` `"journal": "unavailable"` and flush error logs, and use the downstream BReg and Scheduling read audits to inspect activity under the dedicated public service identity.
-
-{/* Evidence: crates/registry-session/src/public_calls.rs PublicCalls, record, record_end, flush;
+    crates/registry-platform-config/src/session_functions.rs MAXIMUM_FUNCTION_SECONDS;
     crates/registry-session/src/call_ends.rs LiveCalls;
     crates/registry-session/src/runtime.rs CALL_ENDS_GRACE, REAP_INTERVAL;
-    crates/registry-session/src/check.rs public_function_call;
-    crates/registry-session/src/check/pass_door.rs swap_service. */}
-
-### SESSION-RES-17: unsigned traffic shares one public bucket and the global pass cap
-
-- Condition: high-volume unsigned traffic reaches a public page or public function.
-- Consequence: Session reads no client address or forwarded header, so all public pages and public functions share one `"public"` rate-limit bucket (configured from `rateLimits.globalPublic`, separate from the `"global"` sign-in bucket sized by `rateLimits.globalSignIn`).
-  One public route can exhaust that bucket for other public pages and functions without affecting sign-in.
-  Live public function passes also share `functions.passes.total` with signed-in and machine function passes, while `functions.serviceCallsPerPerson` applies only to signed-in person passes.
-- Mitigation: size `rateLimits.globalPublic` independently of `rateLimits.globalSignIn`, enforce per-client rate limits, timeouts, body limits, bot controls, and denial-of-service protection at the ingress proxy, and size `functions.passes.perFunction` below `functions.passes.total` so one public function cannot exhaust pass capacity for signed functions.
-
-{/* Evidence: crates/registry-session/src/check.rs admit_unsigned_public, public_limiter, unsigned_public_admission_uses_a_separate_bucket_and_audit_counts;
-    crates/registry-session/tests/public.rs global_public_and_global_sign_in_rate_limits_are_isolated;
     crates/registry-session/src/public.rs GLOBAL_SIGN_IN_KEY, App;
-    crates/registry-session/src/pass.rs PassTable;
     crates/registry-session/src/pass/service_rate.rs charge_service_call. */}
 
 ## Report a vulnerability

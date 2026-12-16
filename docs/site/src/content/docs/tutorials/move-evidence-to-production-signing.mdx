@@ -16,33 +16,24 @@ tutorial_test:
   skip: drift-checked by evidence-production-build-docs.test.mjs; needs a Transit signer
 ---
 
-You have a candidate that serves with a local JWK signer. Move the same Evidence project to a
-Transit signer before it serves real callers: Vault or OpenBao holds the private key and never
-exports it, and Registry Evidence signs through a workload-local proxy socket. The service
-process receives no Vault or OpenBao token.
+You have a candidate that serves with a local JWK signer.
+Move it to a Transit signer before serving real callers.
+Vault or OpenBao holds the private key without exporting it, and Registry Evidence signs through a workload-local proxy socket.
+The service process receives no Vault or OpenBao token.
 
 ## What you need
 
-- A Vault or OpenBao Transit mount administered outside the application workload, and an
-  authenticated operator session for it. The commands use a mount named `transit`.
-- A copy of the release's production example. Download the source archive of your release,
-  `https://github.com/registrystack/registry-stack/archive/refs/tags/v<version>.tar.gz`, where
-  `<version>` is the version `rstack evidence --version` prints. It unpacks to
-  `registry-stack-<version>/`; copy its
-  `products/evidence/reference/deployment-targets/environments/production/` directory to
-  `production/` beside your project. The copy holds the Transit policy, the proxy configuration,
-  and the deployment target `production/evidence/target.yaml`; `<target>` in the commands is
-  `production/evidence`.
+- A Vault or OpenBao Transit mount administered outside the application workload (the commands use `transit`) with an authenticated operator session.
+- The release's production example from `https://github.com/registrystack/registry-stack/archive/refs/tags/v<version>.tar.gz` (matching `rstack evidence --version`). Copy `products/evidence/reference/deployment-targets/environments/production/` to `production/` beside your project. It holds the Transit policy, proxy configuration and target (`<target>` is `production/evidence`).
 - The `evidence` component installed for `rstack`, and [`jq`](https://jqlang.org/).
 
 ## Create the Transit key and its policy
 
 :::caution
-`exportable=false` and `allow_plaintext_backup=false` are one-way in the permissive direction: a
-provider administrator can later set either to `true`, and Vault and OpenBao then refuse to set it
-back. Registry Evidence refuses a Transit key unless both read `false`, so exporting the key retires
-that key name for every version under it. The recovery path is a new key, never an export.
-Confirm the provider's own backup covers this mount before you create it.
+`exportable=false` and `allow_plaintext_backup=false` are one-way in the permissive direction.
+If an administrator later sets either to `true`, Vault and OpenBao refuse to set it back, and Registry Evidence refuses every version under that key name.
+Recovery requires a new key, never an export.
+Confirm your provider backup covers this mount first.
 :::
 
 Create a non-derived, non-exportable P-256 key with plaintext backup disabled:
@@ -61,9 +52,8 @@ Read its metadata to a review file and record the key version you will pin:
 vault read -format=json transit/keys/evidence-signing > "<operator-review-path>/evidence-key.json"
 ```
 
-The proxy identity needs read on the key's metadata and update on its sign endpoint, constrained to
-the pinned key version and the exact JWS request shape. This is
-`production/transit/policies/evidence-signing.hcl`, which pins key version 12:
+The proxy identity needs `read` on key metadata and `update` on the sign endpoint, restricted to the pinned key version and JWS request shape.
+This is `production/transit/policies/evidence-signing.hcl`, which pins key version 12:
 
 ```hcl
 path "transit/keys/evidence-signing" {
@@ -82,13 +72,10 @@ path "transit/sign/evidence-signing/sha2-256" {
 }
 ```
 
-Registry Evidence sends `key_version` as a string because OpenBao matches allowed parameter values
-by string. Keep the policy value quoted. The runtime also refuses a pinned key version below the
-key's `min_encryption_version`;
-[Rotate Registry Evidence signing keys](../rotate-evidence-signing-keys/) uses that control. The
-[Vault Transit API](https://developer.hashicorp.com/vault/api-docs/secret/transit) and the
-[OpenBao Transit API](https://openbao.org/api-docs/secret/transit/) document every other field;
-use the equivalent `bao` commands for OpenBao.
+Registry Evidence sends `key_version` as a string because OpenBao matches allowed parameter values by string.
+Keep the policy value quoted.
+The runtime refuses a pinned key version below `min_encryption_version`, which [Rotate Registry Evidence signing keys](../rotate-evidence-signing-keys/) uses.
+See the [Vault Transit API](https://developer.hashicorp.com/vault/api-docs/secret/transit) or [OpenBao Transit API](https://openbao.org/api-docs/secret/transit/) for all fields (use `bao` commands for OpenBao).
 
 {/* Evidence: crates/registry-platform-crypto/src/lib.rs, TransitSigner, min_encryption_version; products/evidence/reference/deployment-targets/environments/production/transit/policies/evidence-signing.hcl */}
 
@@ -121,14 +108,10 @@ listener "unix" {
 }
 ```
 
-Keep `use_auto_auth_token = "force"`: the proxy replaces any token on an incoming request with its
-own, so the proxy identity is the only one that reaches the provider through this socket. Under
-`true`, a token supplied by whatever reached the socket would be used instead. `num_retries = -1`
-makes one signing attempt one provider request, and the socket group admits only the Registry Evidence
-identity. The
-[Vault API proxy documentation](https://developer.hashicorp.com/vault/docs/agent-and-proxy/proxy/apiproxy)
-and the [OpenBao Agent configuration](https://openbao.org/docs/agent-and-proxy/agent/) describe
-the rest.
+Keep `use_auto_auth_token = "force"` so the proxy replaces any incoming token with its own identity.
+Under `true`, a token from a local caller would be forwarded instead.
+`num_retries = -1` limits each signing attempt to one provider request, and the socket group admits only the Registry Evidence user.
+See the [Vault API proxy docs](https://developer.hashicorp.com/vault/docs/agent-and-proxy/proxy/apiproxy) or [OpenBao Agent docs](https://openbao.org/docs/agent-and-proxy/agent/) for `pid_file` and `auto_auth`.
 
 {/* Evidence: products/evidence/reference/deployment-targets/environments/production/transit/proxy-configs/evidence.hcl; crates/registry-platform-crypto/src/lib.rs, build_transit_client */}
 
@@ -146,9 +129,10 @@ jq -r '.data.keys["<key-version>"].public_key' "<operator-review-path>/evidence-
 wrote <target>/public-keys/<thumbprint>.jwk.json (kid <thumbprint>)
 ```
 
-The `kid` is the RFC 7638 thumbprint, and it names the public JWK file. The command refuses a
-private key. Commit only the public JWK file, then delete the review file; do not commit provider
-responses. Run `rstack evidence jwk from-pem --help` for the command reference.
+The `kid` is the RFC 7638 thumbprint and names the public JWK file.
+The command refuses private keys.
+Commit only the public JWK file, then delete the review file so provider responses stay out of version control.
+Run `rstack evidence jwk from-pem --help` for options.
 
 {/* Evidence: crates/registry-evidencectl/src/jwk.rs, run_from_pem, public_jwk_from_pem */}
 
@@ -223,9 +207,8 @@ Start the proxy first. Then, on the target host, run doctor:
 rstack evidence doctor --runtime-config "<candidate>/runtime.yaml"
 ```
 
-Doctor reads the key's metadata, checks the custody fields and the key version, compares the
-provider's public key with the public JWK file, and signs and verifies a self-test message. When the
-proxy is not answering, it refuses:
+Doctor reads key metadata, checks custody fields and key version, compares the public key against the JWK file, and signs and verifies a self-test.
+When the proxy is unreachable, it refuses:
 
 ```text test-excerpt
 error[evidence.deployment.signing-unavailable] <candidate>/runtime.yaml

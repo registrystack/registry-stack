@@ -14,178 +14,86 @@ locale: en
 standards_referenced: []
 ---
 
-Registry Stack ships versioned `v0.x` releases, each with published release notes. The
-open-source project does not operate deployments and offers no service-level agreement: your
-institution, or the provider it contracts, runs each deployment and agrees hosting, support, and
-response times in that contract. This page lists the limits that apply across products, and where
-each product states its own.
-
-## Product maturity
-
-- Interfaces may change before 1.0. Keep clients and deployments on compatible releases.
-- Operators must supply production identity, networking, transport termination, secret storage,
-  key custody and rotation, edge rate limiting, tenant isolation, monitoring, audit storage,
-  backup, and incident response.
-- Generated checks establish contract consistency. They do not certify legal compliance,
-  accessibility, source correctness, or institutional authority.
+Registry Stack ships pre-1.0 (`v0.x`) releases without a hosted service or SLA: your institution operates each deployment and supplies production identity, TLS/network isolation, secret storage, key custody/rotation, edge quotas, monitoring, off-host audit storage, backups, and incident response. Interfaces may change before 1.0, and automated checks do not certify legal compliance, accessibility, source truth, or institutional authority.
 
 ## Platform support
 
-Open the [release](https://github.com/registrystack/registry-stack/releases) for the version you
-deploy. Its assets list the installers, native binaries, and client packages available for each
-platform. The release manifest records the published container images and their digests.
+Check the [release page](https://github.com/registrystack/registry-stack/releases) for exact per-version installers, binaries, client packages, and image digests:
 
-- The release publishes no Windows, Intel macOS, or musl Linux artifact. Installers refuse
-  unsupported operating systems and architectures before downloading.
-- Standalone Linux binaries, including CLI tools, link the GNU C library dynamically and require
-  glibc 2.34 or newer. Installers reject detected musl hosts, including Alpine, and glibc versions
-  below 2.34. That floor is the one of the release an installer was published with. A release's
-  Linux binaries need the glibc that release was built for, so each installer also starts every
-  Linux binary it verified before it selects the release. A release whose binary does not start on
-  the host is refused, and the installed toolset stays selected. Python client wheels are
-  `manylinux_2_17`; no `musllinux` wheel is published.
-- Each container image is `linux/amd64`; no multi-architecture image index is published. An arm64
-  container host therefore needs amd64 emulation.
-- Published macOS executables target arm64. Registry Manifest ships as a standalone executable.
-  An archive includes the executable, notices, and any shared AWS-LC-FIPS libraries it uses.
-  The release publishes no Homebrew formula, `cargo binstall` target, apt, apk, yum, Nix,
-  winget, or Scoop package.
-- A release publishes no Helm chart, Compose deployment, Kubernetes operator, or hosted offering.
-  The source tree carries an unsupported reference Helm chart for a single-server K3s installation.
-  It is not part of any release.
-  The Base Registry Engine (BReg) quickstart publishes its container ports on loopback only.
+- **Supported binaries and clients**: Linux GNU binaries require glibc 2.34 or newer (installers reject musl/Alpine and older glibc, and test-launch verified binaries before switching active versions). Python wheels target `manylinux_2_17` (no `musllinux`). Container images are `linux/amd64` only (arm64 hosts need emulation). macOS executables target arm64. No Windows, Intel macOS, musl, Homebrew, `cargo binstall`, apt/apk/yum, Nix, winget, or Scoop packages are published.
+- **No released orchestrator packaging**: releases publish no Helm chart, Compose bundle, Kubernetes operator, or hosted service (the repository keeps an unsupported reference K3s Helm chart, and the Base Registry Engine (BReg) quickstart binds loopback only).
 
 {/* Evidence: release/scripts/release_candidate.py, _release_payload_inventory and _candidate_image_names;
     release/scripts/release_roster.py; release/glibc-floor.env;
     crates/registry-breg/install.sh; crates/registry-casework/install.sh;
     crates/registry-evidencectl/install.sh; crates/registry-scheduling/install.sh;
-    crates/registry-adapter/install.sh;
-    release/scripts/macos_fips_packaging.py;
+    crates/registry-adapter/install.sh; release/scripts/macos_fips_packaging.py;
     crates/registry-stack-client-node/npm/linux-arm64-gnu/package.json;
     crates/registry-rstack-dev/src/docker.rs, container_name. */}
 
 ## Where each product states its limits
 
-Each product's security model lists the limits a deployment of it accepts. Registry Manifest,
-Registry Discovery and Registry Adapter have no security model, so their limits are on the pages
-linked here. Configuration and operation pages state the rest next to the setting they concern.
+Each runtime product lists its accepted limits in its security model (Manifest and Discovery are static/read-only and state limits on their own pages):
 
-- Registry Evidence: [limits a deployment accepts](../../security/evidence/#limits-a-deployment-accepts),
-  [subject binding and presentation](../../security/evidence/#subject-binding-and-presentation),
-  and [replay protection](../../security/evidence/#replay-protection).
-- Base Registry Engine: [accepted residuals](../../security/breg/#accepted-residuals),
-  [what a deployment needs](../../operate/breg/#what-you-need),
-  [spatial fields](../../configure/breg/#declare-record-types),
-  [encrypted fields](../../configure/breg-field-encryption/),
-  [history erasure](../../operate/breg-retention/#what-cannot-be-undone),
-  [statistical releases](../../configure/breg-statistics/#review-what-a-release-discloses), and
-  [backups, which you take yourself](../../operate/advanced/back-up-and-restore/#base-registry-engine-state).
-- Registry Manifest: [what metadata does not do](../../products/registry-manifest/#what-metadata-does-not-do)
-  and [what standards validation covers](../../reference/itb-semic-evidence/#what-is-not-covered).
-- Registry Discovery: [when it is not the right product](../../start/discovery/#when-it-is-not-the-right-product)
-  and [startup refusals](../../configure/discovery/#troubleshooting).
-- Registry Adapter: [what the route language does not port](../../configure/adapter-routes/#what-is-not-ported)
-  and the [limits of the KoboToolbox pack](../../configure/adapter-packs/#limits-to-plan-for).
+- **Registry Evidence**: [limits a deployment accepts](../../security/evidence/#limits-a-deployment-accepts), [subject binding and presentation](../../security/evidence/#subject-binding-and-presentation), [replay protection](../../security/evidence/#replay-protection).
+- **Base Registry Engine**: [accepted residuals](../../security/breg/#accepted-residuals), [deployment prerequisites](../../operate/breg/#what-you-need), [spatial fields](../../configure/breg/#declare-record-types), [encrypted fields](../../configure/breg-field-encryption/), [history erasure](../../operate/breg-retention/#what-cannot-be-undone), [statistical releases](../../configure/breg-statistics/#review-what-a-release-discloses), [backups](../../operate/advanced/back-up-and-restore/#base-registry-engine-state).
+- **Registry Manifest**: [what metadata does not do](../../products/registry-manifest/#what-metadata-does-not-do), [manifest validation scope](../../reference/standards/#manifest-validation).
+- **Registry Discovery**: [when it is not the right product](../../start/discovery/#when-it-is-not-the-right-product), [startup refusals](../../configure/discovery/#troubleshooting).
+- **Registry Adapter**: [security model](../../security/adapter/), [what the route language does not port](../../configure/adapter-routes/#what-is-not-ported), [KoboToolbox pack limits](../../configure/adapter-packs/#limits-to-plan-for).
 
 <DocsetProduct product="registry-casework">
 
-- Registry Casework: [accepted residuals](../../security/casework/#accepted-residuals).
+- **Registry Casework**: [accepted residuals](../../security/casework/#accepted-residuals).
 
 </DocsetProduct>
 
 <DocsetProduct product="registry-coordinator">
 
-- Registry Coordinator: [accepted residuals](../../security/coordinator/#accepted-residuals).
+- **Registry Coordinator**: [accepted residuals](../../security/coordinator/#accepted-residuals).
 
 </DocsetProduct>
 
 <DocsetProduct product="registry-messaging">
 
-- Registry Messaging: [accepted residuals](../../security/messaging/#accepted-residuals).
+- **Registry Messaging**: [accepted residuals](../../security/messaging/#accepted-residuals).
 
 </DocsetProduct>
 
 <DocsetProduct product="registry-scheduling">
 
-- Registry Scheduling: [accepted residuals](../../security/scheduling/#accepted-residuals).
+- **Registry Scheduling**: [accepted residuals](../../security/scheduling/#accepted-residuals).
 
 </DocsetProduct>
 
 <DocsetProduct product="registry-render">
 
-- Registry Render: [accepted residuals](../../security/render/#accepted-residuals).
+- **Registry Render**: [accepted residuals](../../security/render/#accepted-residuals).
 
 </DocsetProduct>
 
 <DocsetProduct product="registry-documents">
 
-- Registry Document Store: [accepted residuals](../../security/documents/#accepted-residuals).
+- **Registry Document Store**: [accepted residuals](../../security/documents/#accepted-residuals).
 
 </DocsetProduct>
 
-## Stack-wide boundaries at a glance
+## Stack-wide boundaries and release limits
 
-- No source mutation: Registry Evidence reads its fixed sources read-only, and persists nothing it
-  read.
-- A published manifest grants nothing: Publishing a dataset, policy, or evidence offering in a
-  discovery artifact grants no access, enforces nothing, and asserts no fact about a live record.
-  Discovery metadata is not a trust anchor: a published manifest does not bind a consumer to trust
-  a JWKS endpoint or a service host.
-  Trust bootstrap stays in the consumer's local policy.
+- **Read-only Evidence and inert metadata**: Evidence never mutates or persists source records. Published Manifest and Discovery metadata grants no access, asserts no live record, and establishes no trust anchor (consumers pin trust locally).
+- **Health checks are not key-custody proof**: readiness probes do not certify production private-key custody (software/demo keys can pass health checks while unsafe for production).
+- **Local audit logs are unchained**: BReg, Evidence, Casework, Coordinator, Document Store, Messaging, Render, and Scheduling share an unchained, unsigned audit writer (active-file tampering fails closed, sealed files delete after `retentionDays`, 90 days default and fixed on Coordinator, while Adapter deletes old rows from its PostgreSQL journal). Tamper evidence requires shipping logs to off-host append-only storage.
+- **Demo code is not a production profile**: examples and snippets do not provide production freshness or replay protection.
+- **Partial release signing**: keyless cosign signs `SHA256SUMS` and GitHub artifact attestations cover candidate manifests/bundles (`release/VERIFY.md`), while OCI image signatures and cryptographic Git tag signatures are not yet published (`v0.8.0` remains unsigned).
+- **Retired product**: Registry Relay ended after `v0.38.0` ([retirement decision](../../decisions/registry-relay-retirement-2026-10-03/)).
 
-## Security-model operator boundary
-
-A healthy, reachable, internally consistent deployment is not the same as a production-secure one.
-Read the full security boundary in the [security overview](../../security/).
-
-- Health checks do not certify key custody: Readiness, liveness, and protocol-conformance checks
-  do not certify production-grade private-key custody.
-  A deployment using software keys, local JWK files, or demo-generated keys can be reachable and
-  internally consistent yet not production-secure.
-- Audit retention is not audit completeness: Base Registry Engine, Registry Evidence, Registry
-  Casework, Registry Coordinator, Registry Document Store, Registry Messaging, Registry Render,
-  and Registry Scheduling write their local audit logs through one shared writer.
-  It neither chains nor signs entries, so the log gives no cryptographic tamper evidence.
-  A running writer detects an external change to its active file and fails closed.
-  With the `file` destination it deletes sealed files after the product's `retentionDays`, 90 days
-  by default. Registry Coordinator has no such setting and always keeps 90 days.
-  Registry Adapter keeps its audit journal in an append-only PostgreSQL table and deletes rows
-  older than its retention period.
-  No product ships sealed history for you.
-  Tamper evidence and completeness come only from the append-only storage the operator ships audit
-  entries to.
-- Demo and template code is not a production profile: Demo helper code and generated workflow
-  snippets are integration examples, not a production freshness or replay-protection profile, and
-  must not be relied on for freshness, expiry, or replay protection.
-
-{/* Evidence: crates/registry-platform-audit/src/writer.rs, module documentation ("Entries are
-    not chained"), retain_days, DEFAULT_AUDIT_RETAIN_DAYS, and the active-file identity check;
-    crates/registry-coordinator/src/deployment.rs, the audit writer built from auditFile alone;
-    crates/registry-adapter/src/journal.rs, module documentation. */}
-
-## Supply-chain and release limits
-
-- Partial release signing: One keyless cosign bundle authenticates the public
-  `SHA256SUMS` inventory, and GitHub artifact attestations authenticate the
-  candidate manifest and bundle.
-  OCI image signatures are not yet published, and Git version tags are not yet
-  cryptographically signed (GPG, SSH, or Sigstore).
-  The `v0.8.0` prerelease predates release-asset signing and remains unsigned.
-
-For how to verify what *is* signed, see the release verification guidance in `release/VERIFY.md`
-in the repository.
-
-{/* Evidence: release/VERIFY.md; SECURITY.md, "Verifying release signatures and provenance";
-    .github/workflows/release.yml. */}
-
-## Product removal
-
-Registry Relay ended with version 0.38.0 and is absent from 0.39.0. No maintained component replaces
-its generic SQLite publication, SDMX, or JSON-FG surfaces. See the
-[retirement decision](../../decisions/registry-relay-retirement-2026-10-03/).
+{/* Evidence: crates/registry-platform-audit/src/writer.rs, retain_days, DEFAULT_AUDIT_RETAIN_DAYS;
+    crates/registry-coordinator/src/deployment.rs;
+    crates/registry-adapter/src/journal.rs;
+    release/VERIFY.md; SECURITY.md; .github/workflows/release.yml. */}
 
 ## Related
 
+- [Security overview](../../security/)
 - [Production hardening checklist](../../security/hardening-checklist/)
 - [Support window](../../security/support-window/)
 - [API stability and versioning](../../reference/api-stability/)

@@ -1,6 +1,6 @@
 ---
 title: Upgrade and retire a deployment
-description: Upgrade Base Registry Engine, Registry Casework, Evidence, Registry Scheduling, Registry Messaging, and their clients to a new release in a safe order, and retire a deployment without losing the records it must leave behind.
+description: Plan a release change, recover retained state and retire a deployment without losing records or replaying completed work.
 status: current
 owner: registry-docs
 source_repos:
@@ -11,10 +11,11 @@ locale: en
 standards_referenced: []
 ---
 
-Use this runbook when you move a deployment of Base Registry Engine (BReg), Registry Casework,
-Evidence, Registry Scheduling, and Registry Messaging to a new release, or take it out of service.
-Each product's own guide carries its upgrade command; this page gives the order across products,
-the version rule that order enforces, and what each product must leave behind when it is retired.
+Upgrade one release at a time. If you [keep a Base Registry Engine (BReg) database](#upgrade-a-retained-breg-database),
+check which versions can read its sealed package before you schedule downtime.
+Check the [target release notes](https://github.com/registrystack/registry-stack/releases) before stopping a service.
+A release that needs a fresh database cannot carry your pending work across the switch.
+If you're [retiring a service](#retire-a-deployment), stop its callers first.
 
 ## Run one release everywhere
 
@@ -22,8 +23,8 @@ Every Registry Stack artifact of a release shares one version: the runtimes, the
 and the Rust, Node.js, and Python clients. Upgrade runtimes together and match each client to its
 runtime release by default. Follow any wider server compatibility range declared for that client.
 
-- **Casework pins the BReg context contract.** The read-only provider checks the exact registry
-  revision, context contract, and Proposal identity. A changed contract requires re-pairing; see
+- **Pair Casework with BReg when it supplies review context.** The read-only provider checks the exact registry
+  revision, context contract, and Proposal identity. If the contract changes, pair the services again. See
   [plan, apply, and serve](../../casework/#plan-apply-and-serve).
 - **Adopter tooling is checked.** `evidencectl` refuses an `evidence` or `bregctl` binary of
   another version.
@@ -34,26 +35,8 @@ runtime release by default. Follow any wider server compatibility range declared
   process still running the previous package fails readiness until it restarts onto the successor.
   Plan the restart as part of the activation, not after it.
 
-Read the target release's state and package requirements before applying. v0.42.0 starts a
-fresh baseline for every product that keeps state: BReg, Casework, Scheduling, and Messaging carry
-no state forward from v0.41.0, and Evidence requires its normalised authored project and target.
-An upgrade from v0.41.0 is therefore a fresh install beside the deployment it replaces. You stop
-each v0.41.0 runtime, keep its database untouched for reconciliation and rollback, and apply the
-v0.42.0 package to a fresh database. No product converts v0.41.0 state in place. Casework,
-Scheduling, and Messaging refuse a database a pre-1.0 release wrote at `plan`, `apply`, and
-startup, naming the fresh-install recovery. BReg names no such refusal, so point it only at a
-fresh database. See [Upgrades and state](../../../reference/api-stability/#upgrades-and-state).
-
-v0.44.0 starts Casework and Scheduling at a fresh baseline again: each installs schema version
-200 and refuses a v0.43.0 database at `plan`, `apply`, and startup as a pre-1.0 schema. BReg in
-v0.44.0 refuses a database holding the v0.43.0 attachment verification tables, at startup, in
-`bregctl doctor` (`startup.database.pre-1-0-schema`), and in `bregctl plan` and `apply`
-(`apply.database.pre-1-0-schema`). For these three, an upgrade from v0.43.0 is a fresh install:
-keep the v0.43.0 database untouched, and apply a v0.44.0 package to a fresh database. For BReg,
-rebuild the package with the v0.44.0 `bregctl test` and `bregctl package`
-([Check, test, package](../../breg/#check-test-package)), then run
-`bregctl apply --package DIR --initial`. Messaging migrates a v0.43.0
-database forward in place when you run `messagingctl apply`.
+Check the [state each product can carry forward](../../../reference/api-stability/#upgrades-and-state).
+Keep the original database untouched when a fresh installation is required.
 
 {/* Evidence: Cargo.toml, [workspace.package] version (every crate uses version.workspace);
     crates/registry-casework-breg/src/lib.rs, BregContextProvider and ReviewContextError::ContractChanged;
@@ -114,333 +97,45 @@ clients on the same release.
 
 ## Upgrade in this order
 
-BReg goes first, because Casework and Evidence both read it. Pair Casework with the resulting
-exact BReg context contract before starting its runtime. Evidence and its wallet-facing front end come next. Scheduling and
-Messaging read none of them and upgrade independently, before the clients. Read the target
-release's notes for every deployed product. Complete their required drains and outcome
-reconciliation before you stop that product's v0.41.0 runtime, because work left in its database
-is not carried to the fresh one, and make the listed project and runtime-file changes in its
-upgrade step. Rehearse the whole sequence on a restored copy first, as
-[Run a disaster-recovery drill](../back-up-and-restore/#run-a-disaster-recovery-drill) describes.
+Apply only the steps for the services you run.
+If you are moving from v0.41.0 to v0.42.0, use the
+[archived cutover procedure](https://github.com/registrystack/registry-stack/blob/6aa75f07262db499bcbd05ab60e81250732c7587/docs/site/src/content/docs/operate/advanced/upgrade-and-retire.mdx#upgrade-in-this-order).
+That release requires fresh databases for BReg, Casework, Scheduling and Messaging.
+Reloading Records changes their IDs. Stop if you cannot remap references or account for every booking.
 
-Version-specific procedures in released notes apply to that release's contracts. They do not
-establish a conversion path for a retired model. On native Linux, require glibc 2.34 or newer.
-The four product installers start every staged Linux binary before selecting the new toolset,
-so a binary that cannot run leaves the installed toolset selected.
+1. [Rehearse on restored copies](../back-up-and-restore/#run-a-disaster-recovery-drill).
+   Save each database, active package, runtime file, audit stream and matching binaries.
+   Keep the original seals. A binary upgrade alone can leave an older package active.
+2. Pause new work. [Settle outstanding reviews](#upgrade-workflows-that-submit-reviews)
+   before stopping either side of a review handoff.
+   Drain senders and [check unresolved deliveries](#retire-messaging) before switching databases.
+   Keep callbacks available through the provider's reporting window or reconcile late reports with the provider.
+   Stop the wallet adapter before Evidence. Drain Evidence calls that read BReg before stopping BReg.
+   After the last write, refresh your backups.
+3. [Upgrade BReg](#upgrade-a-retained-breg-database) before its callers.
+   Check the active digest and read a Record created before the upgrade if you retained the database.
+   [Pair Casework](../../casework/#plan-apply-and-serve) with the matching BReg context before starting it.
+4. For Evidence, keep the previous bundle, authority store and both audit streams.
+   The [v0.48.0 to v0.49.0 conversion](https://github.com/registrystack/registry-stack/blob/4d1ac9ee7ae93c689102f2f8441ea3d028eeb387/docs/site/src/content/docs/operate/advanced/upgrade-and-retire.mdx#upgrade-in-this-order)
+   needs a separate target, fresh authority root and fresh audit paths.
+   For a retained deployment, check the active sequence with
+   `evidence authority history --runtime-config FILE`.
+   Run `evidence check --runtime-config FILE --require-runtime-dependencies` before starting Evidence.
+   Verify a synthetic assertion and match its Evidence ID and signing key ID to the disclosure audit record.
+   Restart the matching wallet adapter only after that check passes.
+5. Upgrade [Scheduling](../../scheduling/) and [Messaging](../../messaging/) independently.
+   On a fresh database, account for outstanding appointments before reopening capacity.
+   A callback for a message missing from the new database can return `204` without recording the report.
+6. Confirm each service is ready and test a request with the matching client before resuming traffic.
+   If a check fails, keep callers paused and [assess rollback](#roll-back).
 
-1. **Back up every database.** Take the BReg and Casework `pg_dump`s, and the Scheduling and
-   Messaging ones when they run. Copy those products' packages and runtime files, and keep the
-   previous release's binaries. The v0.41.0 databases themselves are the way back, so leave them
-   in place and unchanged; the dumps protect them against damage. Each product's step below
-   refreshes its dump after its v0.41.0 runtime stops, so the copy you keep holds its final
-   writes. See [Roll back](#roll-back).
-2. **Stop `evidence-oid4vci`**, when it runs. Its outstanding offers end here; see
-   [Serve](../../../configure/evidence-oid4vci/#serve).
-3. **Pause and drain Evidence traffic** for every question that reads BReg, or pause the whole
-   instance when you cannot drain one question at a time. Keep the previous Evidence candidate.
-4. **Upgrade BReg.** v0.42.0 carries no BReg state forward from v0.41.0: records, revision
-   history, change requests, and pending webhook deliveries stay in the v0.41.0 database. Records
-   you reload into v0.42.0 are created anew and get new record IDs. Record URLs and IDs that
-   clients or other products hold do not survive the reload, and relationship fields that carry
-   old IDs must be remapped to the new ones. v0.42.0 has no identity-preserving path, so when
-   consumers depend on stable record IDs, plan the reload as re-registration with that remap, or
-   do not cut a production registry over in this release.
-   1. Pause every caller, readers as well as writers and import runs, until step 9 resumes
-      traffic; only Casework's context-provider reads and the review results `breg` consumes from
-      Casework continue, until item 2 stops Casework. Then close the import authorities still
-      open with `bregctl import-authority close`.
-   2. When Casework reviews this registry's change requests or reads it through its context
-      provider, drain and stop v0.41.0 Casework now, as step 5 describes, so every late decision
-      is applied before the export and Casework never reads the v0.42.0 registry.
-   3. Finish, cancel, or record each draft, submitted, or review-pending change request. One that
-      must continue is re-entered as a v0.42.0 Proposal after the cutover.
-   4. Let the running v0.41.0 `breg` deliver pending webhooks, and replay eligible dead letters
-      with `bregctl webhook replay`. Continue when `bregctl webhook list` shows no pending
-      delivery, or record the deliveries you accept losing, since they stop with the runtime.
-   5. While v0.41.0 still serves, export every Record type the fresh registry needs with
-      `bregctl data export`, naming with `--field` every field the reload needs, since it exports
-      only the fields you name, as
-      [Export with a checkpoint](../../breg-data/#export-with-a-checkpoint) describes. An entity
-      with no export-enabled access profile cannot be exported this way; take its records from
-      another verified source.
-   6. Stop every v0.41.0 `breg`, take a final `pg_dump` of its database, and keep the database,
-      package, runtime file, audit files, and binaries unchanged.
-   7. Rewrite the project as `recordTypes` and Actions, then test and package it with the v0.42.0
-      tooling. In the runtime file, move retention windows into the top-level `retention` block
-      and rename a `taskGrantStatus` entry's `caseworkResource` to `statusResource`; each old key
-      is refused with `config.removed-key` naming its new path.
-   8. Point the runtime file at a fresh UTF8 database on PostgreSQL 17 or later, prepared as
-      [Provision PostgreSQL](../../breg/#provision-postgresql) describes, and activate the package
-      there with `bregctl plan` and `bregctl apply --initial`, as
-      [Activate and serve](../../breg/#activate-and-serve) describes. A first activation requires
-      a database that has never held a package, so pointing it at the v0.41.0 database fails.
-      Start every `breg` on the exact active package and verify readiness.
-   9. Turn each exported line into a `create` item for its v0.42.0 Record type and load the
-      Record types in dependency order, so each referenced record exists first. Use
-      [Validate the input](../../breg-data/#validate-the-input) and
-      [Import with a checkpoint](../../breg-data/#import-with-a-checkpoint); a type whose loading
-      profile holds an `import` grant also needs an open import authority, as
-      [Load records through an import window](../../breg-data/#load-records-through-an-import-window)
-      describes. A `create` item
-      cannot carry the old ID, and `bregctl data import` reports counts only, so it gives you no
-      map from old IDs to new ones. Build the map yourself: after loading a Record type, export
-      it from the v0.42.0 registry with `bregctl data export` and match old and new records on a
-      field the project holds unique. Only then rewrite the relationship fields of the types that
-      reference it, and load those. A Record type with no unique field to match on, or with
-      populated self-references or cycles that its enforced foreign keys refuse in one pass,
-      cannot be reloaded with its relationships intact by the shipped tooling: do not cut such a
-      registry over in this release.
-5. **Upgrade Casework.** v0.42.0 Casework installs its complete schema as baseline version 100
-   and refuses a v0.41.0 database: `caseworkctl plan` and `apply` report
-   `casework.activation.beta-schema`, and readiness and startup refuse with the same
-   fresh-database instruction. Reviews open in the v0.41.0 database are not carried forward, so
-   before you stop it, pause producer submissions, let staff decide or producers cancel the open
-   reviews through each bound producer's supported interface, and record any that remain.
-   A completion wake-up carries no result and retries from the outbox, so keep v0.41.0 serving
-   until each producer has fetched every terminal result, or record each undelivered result for
-   manual reconciliation. Record the directory's teams, members, supervisors, and served queues
-   with `GET /v1/directory`, its absences with `GET /v1/directory/absences`, and each holiday-set
-   revision your clocks use with `GET /v1/directory/holidays/{id}/revisions/{revision}`, then
-   pause staff mutations, stop the v0.41.0 runtime, take a final `pg_dump` of its database, and
-   keep the database, package, runtime file, and audit until its work and accountability
-   obligations are resolved. When Casework reviews or reads BReg, do this
-   during step 4, before the BReg export, and start v0.42.0 Casework only after pairing it with
-   the new context export.
-   Rewrite the project in the v0.42.0 format; `caseworkctl check` names each old spelling and its
-   replacement. Pair the v0.42.0 BReg context export with `caseworkctl provider pair` and verify
-   the exact contract before packaging. Point the runtime file at a fresh database prepared as
-   [Provision PostgreSQL](../../casework/#provision-postgresql) describes, run
-   `caseworkctl plan --runtime-config FILE` and `caseworkctl apply --runtime-config FILE`, then
-   `caseworkctl doctor` with the same runtime file, package, and database. Require readiness
-   before resuming staff traffic; see [plan, apply, and serve](../../casework/#plan-apply-and-serve).
-   The fresh database has an empty directory, and `caseworkctl` does not recreate it: bootstrap
-   the recorded teams and served queues, then post the absences and holiday-set revisions to the
-   same routes, as
-   [Establish directory authority](../../casework/#establish-directory-authority) describes, and
-   resume producer submissions only once a reviewer can see a task.
-6. **Upgrade Evidence.** Stop the wallet-facing adapter and Evidence. Keep the previous binary,
-   bundle, runtime file, authority store, and both audit streams for rollback.
-
-   **From v0.49.0.** Keep using the installed bundle and runtime file, with the same authority
-   store and audit paths. On the target host, run the new binary's
-   `evidence authority history --runtime-config FILE` and confirm that it reports the existing
-   activation. Run `evidence check --runtime-config FILE --require-runtime-dependencies`, then
-   start `evidence serve --runtime-config FILE`. Verify a fresh synthetic signed assertion
-   against the published signing key. Match its Evidence ID and signing key ID to the appended
-   disclosure-release audit record before restarting the wallet-facing adapter and resuming
-   traffic.
-
-   **From v0.48.0 to v0.49.0.** Run `evidence authority history --runtime-config OLD_RUNTIME` with the v0.48.0 binary to read
-   the retained authority history.
-   Keep the active files and all numeric sealed segments of both audit streams. For an `audit.path`
-   of `evidence.jsonl`, the service writes `evidence.jsonl` and authority activation writes
-   `evidence.activation.jsonl`.
-   Inspect those production files as JSON Lines using the v0.48.0
-   [service audit schema](https://github.com/registrystack/registry-stack/blob/0d4f292653d5b72547262a7b23c83a4feb3341ec/products/evidence/contracts/audit-event.schema.yaml)
-   and [activation audit contract](https://github.com/registrystack/registry-stack/blob/0d4f292653d5b72547262a7b23c83a4feb3341ec/products/evidence/OPERATOR-CONTRACT.md).
-   The `local-audit-last-operation` command requires local assurance.
-
-   Copy the authored project and target to a separate location, leaving generated authority state
-   with the predecessor. Set the copied target's `package.root` and `audit.path` to fresh paths
-   before packaging. Preserve or explicitly bind the referenced secrets and source extract so
-   the copied target can resolve them.
-   In the copy, rename
-   `selectorProfiles` to `lookups` in the project and `selectorProfile` to `lookup` in target
-   authority grant subjects. Move the target's OIDC issuer settings into a named
-   `authentication.oidc.issuers` entry and replace `tokenTypes: [at+jwt]` with
-   `accessTokenType: at+jwt`. Keep principal, tag, audience-claim, and scope settings on the outer
-   OIDC block. Review any changed source bindings. Check and test the copied project with
-   `evidencectl check --target TARGET --posture production --require-deployment-closure PROJECT` and
-   `evidencectl test --target TARGET PROJECT`. Retired split authoring documents need the
-   normalised project form.
-   Use `evidencectl package --target TARGET --output CANDIDATE PROJECT` and install the rebuilt
-   bundle at the copied target's package root. Use the generated runtime file for this deployment.
-   The build derives its fresh authority root from the copied target directory. Run `evidence authority activate --runtime-config FILE --document CANDIDATE/compiled-authority.yaml`
-   and confirm sequence 1 with `evidence authority history --runtime-config FILE`. Run
-   `evidence check --runtime-config FILE --require-runtime-dependencies` on the target host,
-   then start `evidence serve --runtime-config FILE`. Verify a fresh synthetic signed assertion
-   against the published signing key. Check the activation request and response in the new
-   activation companion and the access-attempt and disclosure-release records in the new service
-   stream. Match the release record's Evidence ID and signing key ID to the verified assertion
-   before restarting the wallet-facing adapter.
-7. **Upgrade Scheduling**, when it runs. The current release installs its complete schema as a
-   fresh baseline and refuses a database a pre-1.0 release wrote at `plan`, `apply`, and startup.
-   Holds and appointments recorded in the previous database are not carried forward: retain that
-   database, its package, runtime file, and audit journal for reconciliation. Dropping booked
-   appointments this way is acceptable only before production.
-
-   Before the cut, stop new hold and appointment admissions, let in-flight requests resolve, and
-   let every live hold be confirmed, released, or expire; holds cannot be listed, so wait out the
-   longest hold lifetime. Then record every appointment that must still be honoured.
-   `schedulingctl` has no export command, so take a `pg_dump` after the previous runtime stops, and have each booking
-   product list its own appointments with `GET /v1/appointments`, which returns only the caller's
-   appointments for one exact external reference. An appointment booked without an external
-   reference cannot be listed that way: take it from the booking product's own records, and do not
-   cut over while an appointment you must honour cannot be accounted for. Tell the products that show those appointments, and the people who hold
-   them, that they will not appear in the upgraded deployment until rebooked. After you apply,
-   re-establish supply with `schedulingctl records apply` so the carried bookings are not sold
-   twice: publish each affected window's `units` net of them, add a `closure` exception for the
-   time they occupy, or have the owning products rebook them before you open booking traffic.
-
-   The runtime file requires a top-level `taskGrantStatus`, and each entry names its resource
-   `statusResource`. Replace `retention.attemptReceiptRetentionDays` with
-   `retention.receiptRetentionDays`, reviewing the value and reducing it to at most 365 days; each
-   old key is refused with `config.removed-key`. The
-   `authentication.oidc` scope defaults are now `scope`, `scheduling:read`, and
-   `scheduling:explain`, so set `scopeClaim`, `readsScope`, or `explainScope` when your issuer
-   emits the earlier spellings. List the task authorities whenever Scheduling must check
-   current status or revocation, and when it accepts deferred work. The
-   `taskGrantStatus: unchecked-final-fifteen-minutes` path checks only remaining lifetime because a
-   signed token does not identify its original grant mode. It admits any grant with at most 900
-   seconds remaining without checking revocation, including the final 900 seconds of a deferred
-   grant. Use it only when the deployment accepts that stale-authority window.
-   Run `schedulingctl check PROJECT --runtime-config FILE`. Keep the previous runtime serving
-   long enough for its reminder and observer deliveries to run; no command shows pending
-   deliveries (`schedulingctl intents` lists only the ones the sweep stopped carrying), and
-   shutdown abandons the rest, so record the deliveries you accept losing before you stop it.
-   Point the runtime file at a fresh database,
-   then run `schedulingctl plan --runtime-config FILE` and `schedulingctl apply --runtime-config
-   FILE`. Apply the environment records with `schedulingctl records apply --runtime-config FILE
-   RECORDS`, start `scheduling`, then use `schedulingctl status --runtime-config FILE` to confirm
-   the activation.
-8. **Upgrade Messaging**, when it runs. The current release installs its complete schema as a
-   fresh baseline and refuses a database a pre-1.0 release wrote at `plan`, `apply`, and startup.
-   Messages still queued in the previous database are not carried forward, so drain them first
-   when they must still be sent, as step 1 of [Retire Messaging](#retire-messaging) describes.
-   Stop new submissions, and let in-flight senders finish retrying submissions whose answers they
-   lost.
-
-   Provider callbacks for messages the previous deployment sent keep arriving at the callback URL.
-   The current runtime answers a verified callback that names no message it holds with `204`,
-   stores nothing, and counts it as `unmatched` in `messaging_provider_callbacks_total`. A
-   provider does not retry a `204`, so that delivery report never reaches Messaging. Choose one
-   of two paths before you stop the previous runtime. To keep the reports, leave it serving
-   callbacks, with submissions stopped and its queue empty, through each callback provider's
-   documented reporting cutoff, as step 2 of [Retire Messaging](#retire-messaging) describes. To
-   cut over at once, accept that late reports are lost to Messaging, and reconcile them afterwards:
-   compare each provider's records with the retained database, read through the previous
-   `messagingctl messages show` while the previous runtime stays stopped.
-
-   Then stop every previous `messaging` runtime, giving graceful shutdown time to finish sends
-   already in flight. Refresh the `pg_dump` after every earlier runtime stops, and retain the
-   previous database and audit journal for reconciliation.
-
-   Replace `retention.submissionReceiptRetentionDays` with `retention.receiptRetentionDays` in the
-   runtime file, reviewing the value and reducing it to at most 365 days and at most
-   `recordRetentionDays`; the old key is refused with `config.removed-key`.
-   `authentication.oidc.scopeClaim` now defaults to `scope`, so set it explicitly when your issuer
-   emits `registry_scopes`. Rebuild
-   the package when the release notes require it, update `package.root`, and repin
-   `package.expectedDigest` when set. Point the runtime file at a fresh database prepared as
-   [Provision PostgreSQL](../../messaging/#provision-postgresql) describes, then run `messagingctl
-   plan --runtime-config FILE` and `messagingctl apply --runtime-config FILE`. Confirm the
-   activation with `messagingctl status --runtime-config FILE`, start the current `messaging`, and
-   require `GET /ready` to answer `200` before you resume submissions.
-9. **Upgrade clients, then resume traffic.** Install the v0.42.0 client packages, which still
-   require Python 3.11 or later and Node.js 24.11.0 or later, and update applications for these
-   changes:
-   - **BReg.** Proposals replace Requests: use `startProposal`, `prepareProposal`,
-     `executeProposal`, and `recoverProposal` (snake case in Rust and Python), `actions` and
-     `selectAction` in place of the immediate-Action methods, and `revision` in place of
-     `contractFingerprint`. The client refuses BReg metadata older than version 2, so regenerate
-     project packages and clients together. The Proposal list takes `limit` instead of `top`, and
-     ingestion run listings page with `cursor` and `nextCursor`. Every Proposal carries `turn`,
-     and a Proposal whose Review is rejected ends in `rejected` and answers further commands with
-     `409` `proposal.rejected`. Drop any branch on the removed recovery values: `terminal` in
-     `BRegRecoveryHint`, and `refresh` and `receipt-only` in `BRegApplicationRecoveryHint`.
-   - **Casework.** A review decision names its `outcome`: an approve without one is refused with
-     `400` `request.invalid` and reason `outcome-not-declared`, and the clients refuse a decision
-     receipt without one. The `AssignmentContext` export is removed. `/v1/work-items`, with its
-     prepared attempts and source actions, is removed in favour of review requests, tasks,
-     decisions, and results; `/v1/review-kinds` becomes `/v1/review-policies`, and `/v1/holdings`
-     becomes `/v1/review-tasks/holdings`.
-   - **Discovery.** `validateSelection` and `validate_selection` are removed; call
-     `validateSelectionStructure` or `validate_selection_structure`, which behave the same.
-   - **Scheduling.** Reminder receivers parse the shared hook envelope that appointment observers
-     receive, sent as `content-type: application/json`.
-
-   Roll out every application that embeds a Registry Stack client at v0.42.0 before it calls the
-   upgraded runtimes, then resume traffic.
-
-{/* Evidence: products/evidence/contracts/audit-event.schema.yaml, assuranceProfile;
-    products/evidence/OPERATOR-CONTRACT.md, evidence-activation-audit/v1.
-    The predecessor audit links resolve to the commit behind v0.48.0. */}
-
-{/* Evidence: release/scripts/rehearse-upgrade.py, Evidence.stage_upgrade(), Evidence.package(),
-    Evidence.signed_use(), rehearse_evidence(); crates/registry-evidencectl/src/normalized.rs,
-    read_target_documents(); crates/registry-evidence/src/authority.rs,
-    applied_activation_writes_a_correlated_request_and_response(); products/evidence/CHANGELOG.md,
-    Unreleased. */}
-
-{/* Evidence: docs/site/src/content/docs/operate/casework.mdx, "Upgrade Casework and BReg in
-    lock-step" (BReg first, readiness fails in between);
-    docs/site/src/content/docs/configure/evidence-oid4vci.mdx, "Operational limits" (stop the
-    adapter, restart Evidence, start the adapter);
-    docs/site/src/content/docs/configure/breg-evidence.mdx, "Independently evolving providers
-    require a paused, coordinated cutover";
-    products/breg/CHANGELOG.md, Unreleased (v0.42.0) entries: fresh database with no state
-    migration from 0.41, PostgreSQL 17 minimum and UTF8, top-level retention block,
-    statusResource, recordTypes and Actions, Proposal client methods, metadata version 2, limit
-    and nextCursor, turn, rejected, BRegRecoveryHint and BRegApplicationRecoveryHint values,
-    Review results name an outcome;
-    crates/registry-breg/src/migration.rs, "uninitialized-database" (initial activation check);
-    crates/registry-bregctl/src/lib.rs, ImportAuthorityCommand, HookCommand (Replay and List,
-    the `bregctl webhook` command in v0.41.0 and v0.42.0), and DataCommand::Export (needs a serving registry, export-enabled profile);
-    crates/registry-breg/src/data.rs, DataImportOperation::Create (only operation and data, so a
-    reloaded record gets a new ID);
-    crates/registry-bregctl/src/data_lifecycle.rs, DataImportOutcome (counts only, no ID map);
-    crates/registry-breg/src/review_store.rs, on_approved_mode 'automatic' and the application
-    queue (present since v0.41.0);
-    crates/registry-casework/src/http.rs, directory() and /v1/directory/bootstrap (no caseworkctl
-    directory command); crates/registry-casework-core/src/model.rs, TeamRecord; /v1/directory/absences and
-    /v1/directory/holidays/{id}/revisions/{revision} (no holiday list route);
-    crates/registry-bregctl/src/lib.rs, data export --field (required, repeat per field) and
-    HookCommand (`bregctl webhook` in v0.42.0); configure/evidence-oid4vci.mdx, offers held in process memory;
-    products/casework/CHANGELOG.md, WorkItems replaced; crates/registry-casework/src/http.rs,
-    /v1/review-policies and /v1/review-tasks/holdings (v0.41.0: /v1/work-items, /v1/review-kinds,
-    /v1/holdings);
-    crates/registry-casework/src/runtime.rs, deliver_review_completion() and
-    casework_review_completion_outbox (wake-ups retried from the outbox);
-    products/casework/CHANGELOG.md, Unreleased (v0.42.0) entries: baseline version 100,
-    ReviewDecisionReceipt outcome, outcome-not-declared, AssignmentContext export removed,
-    project format aligned;
-    crates/registry-casework/src/store.rs, refuse_unsupported_schema() and
-    StoreError::Pre1_0Schema; crates/registry-casework/src/activation.rs, "beta-schema";
-    crates/registry-casework/src/pinned_work.rs, compare_pinned_work();
-    products/evidence/CHANGELOG.md, Unreleased (v0.42.0) entries: normalized evidence.yaml
-    project, separate target and target authority, BReg --record-type source setup;
-    products/scheduling/CHANGELOG.md, Unreleased (v0.42.0) entries: fresh baseline,
-    statusResource, receiptRetentionDays, reminder hook envelope, scope defaults;
-    crates/registry-scheduling/src/store.rs, refuse_pre_1_0_schema();
-    crates/registry-schedulingctl/src/lib.rs, CheckArgs, ActivationArgs, ApplyArgs,
-    RecordsApplyArgs, IntentsArgs, and no export command;
-    crates/registry-schedulingctl/src/intents.rs, lists only intents the sweep stopped carrying;
-    crates/registry-scheduling-core/src/problem.rs, "A hold cannot be read and expires on its own";
-    products/scheduling/README.md, GET /v1/appointments and records apply, "External record
-    references" (existing admissions may omit them);
-    products/scheduling/CHANGELOG.md and products/messaging/CHANGELOG.md, receiptRetentionDays
-    maximum 365 days;
-    release/notes/v0.36.0.md, "Upgrade Scheduling, Relay, and Discovery from v0.35.0"
-    (apply before start, hook drain);
-    products/scheduling/examples/standalone-arrival-window/records.yaml, units;
-    crates/registry-scheduling-core/src/model.rs, ExceptionRecordKind::Closure;
-    products/messaging/CHANGELOG.md, Unreleased (v0.42.0) entries: fresh baseline,
-    receiptRetentionDays, scopeClaim default;
-    crates/registry-messaging/src/store.rs, StoreError::Pre1_0Schema;
+{/* Evidence: release/notes/v0.59.0.md, Compatibility and upgrade;
+    release/notes/v0.42.0.md; release/notes/v0.49.0.md;
+    release/scripts/rehearse-upgrade.py, rehearse_evidence;
+    crates/registry-casework-breg/src/lib.rs, BregContextProvider;
     crates/registry-messaging/src/receipts.rs, ReceiptOutcome::Unmatched;
-    crates/registry-messaging/src/http.rs, receiveProviderCallback (a verified callback naming no
-    message answers 204);
-    docs/site/src/content/docs/operate/messaging.mdx, "Record and serve the package";
-    crates/registry-messaging/src/runtime.rs, shutdown_signal() and Listeners::serve_until();
-    products/discovery/CHANGELOG.md, Unreleased (v0.42.0) validateSelectionStructure entry;
-    crates/registry-stack-client-py/pyproject.toml, requires-python;
-    crates/registry-stack-client-node/package.json, engines;
-    release/glibc-floor.env, REGISTRY_GLIBC_FLOOR;
-    crates/registry-breg/install.sh; crates/registry-casework/install.sh;
-    crates/registry-scheduling/install.sh; crates/registry-evidencectl/install.sh,
-    staged Linux --version checks;
-    release/scripts/rehearse-upgrade.py, FORWARD_PATH_FLOOR (rehearses each product alone, not
-    this composition). */}
+    crates/registry-messaging/src/http.rs, receiveProviderCallback;
+    docs/site/src/content/docs/configure/evidence-oid4vci.mdx, Operational limits. */}
 
 ## Upgrade a retained BReg database
 
@@ -1203,10 +898,8 @@ Rehearse the upgrade with the v0.54.0 binaries on a restored copy before switchi
 
 ### BReg deployments with retained state
 
-Keep the v0.53.0 BReg deployment and backup until v0.55.0 is available. In a restored-data rehearsal,
-v0.54.0 `bregctl verify --runtime-config FILE` rejected the v0.53.0 seal with `build-mismatch`.
-Diff, successor schema testing and activation planning reached the same refusal. Follow the
-[retained BReg upgrade issue](https://github.com/registrystack/registry-stack/issues/3118).
+Skip v0.54.0 for retained BReg data. Its tools reject the v0.53.0 seal with `build-mismatch`.
+Keep the v0.53.0 deployment and backup until you can [upgrade directly to v0.55.0](#retain-breg-state-when-upgrading-to-v0550).
 If your package contains generated Record identifiers, keep its original seal and follow
 [Recover retained BReg state with v0.55.1](#recover-retained-breg-state-with-v0551).
 
@@ -1237,112 +930,38 @@ Complete these steps for deployments whose BReg context providers all run v0.54.
 
 ## Roll back
 
-No product migrates backwards, and in v0.42.0 none needs to: the upgrade never touched the v0.41.0
-databases you kept in steps 4 to 8. To roll back a product, stop its v0.42.0 runtime and restart
-the previous binary, package, and runtime file against the retained database. Never point a
-v0.41.0 runtime at a v0.42.0 database: Casework, Scheduling, and Messaging v0.41.0 refuse schema
-version 100 as newer than they know. Everything the upgraded deployment accepted after the
-cutover exists only in its v0.42.0 database, so keep that database unchanged and reconcile its
-work into the retained one before the previous runtime resumes traffic. Before it does, redeploy
-each application that calls it with its v0.41.0 client, since no client may run ahead of its
-runtime and a v0.42.0 client calls routes the previous release does not serve.
+Pause callers and preserve the upgraded database and audit records.
+Never start an older binary against state a newer release wrote.
+After an in-place migration, [restore the pre-upgrade backup](../back-up-and-restore/) in isolation.
+For a fresh installation, use the untouched previous database with its original package, configuration and binaries.
+For the v0.42.0 cutover, follow the
+[release-specific rollback steps](https://github.com/registrystack/registry-stack/blob/6aa75f07262db499bcbd05ab60e81250732c7587/docs/site/src/content/docs/operate/advanced/upgrade-and-retire.mdx#roll-back).
 
-- **BReg.** Stop consumer traffic to the v0.42.0 `breg`, and while it still serves, record what
-  it accepted after the cutover. Export Records with `bregctl data export` where a profile allows
-  it (see [Export with a checkpoint](../../breg-data/#export-with-a-checkpoint)); it exports
-  Records only. Read Proposals through the client's Proposal list and submission reads
-  (`listProposals` and `readProposalSubmission`) under a grant that may read them. When no grant
-  can read a Proposal, it cannot be carried back, so either accept losing it or roll forward
-  instead. Let its pending webhooks deliver, replaying eligible dead letters with
-  `bregctl webhook replay` until `bregctl webhook list` shows none, or record the deliveries you
-  accept losing. Stop every v0.42.0 `breg` and keep its database. Start the previous
-  `breg` with the previous package and runtime file against the retained database; the v0.42.0
-  tools cannot read the earlier package or runtime file. Re-enter the recorded changes through the
-  previous release's interfaces. When the retained database itself is damaged, restore the final
-  `pg_dump` taken in step 4 into a fresh database instead, point a copy of the previous runtime
-  file at it, and adopt its claim with the previous release's `bregctl instance-claim adopt --runtime-config FILE
-  --acknowledge-original-retired` before starting `breg`; see
-  [After a logical restore](../back-up-and-restore/#after-a-logical-restore) for why. To undo
-  only a model change within one release, roll forward to a successor that reverts it; see
-  [Roll back by rolling forward](../../breg-changes/#roll-back-by-rolling-forward).
-- **Casework.** Pause producer submissions and staff mutations to v0.42.0 Casework, and while it
-  still serves, record the reviews it accepted and decided after the cutover. `caseworkctl` has no
-  review export, so read them through the Casework API under an authorised supervisory grant
-  (supervisory review tasks, review results, and review history), or from each producer's own
-  records. Then stop the v0.42.0 runtime, keep its database, and start the previous binary,
-  package, and runtime file against the retained database. Producers must resubmit the open reviews to the previous deployment, and
-  a decision taken after the cutover must be taken again there. BReg and Casework roll back
-  together, because each refuses the other's review results across the release boundary.
-- **Evidence.** Stop the wallet-facing adapter first so it holds no live offers against a
-  stopped runtime. Stop current Evidence and retain its authority and audit for reconciliation.
-  Restart the previous Evidence binary with the retained previous bundle and runtime file, which
-  points to the previous authority store and audit paths. Restart the matching adapter after
-  Evidence is ready. Keep the outgoing deployment's signing public keys available to relying
-  parties for `maximumAssertionValiditySeconds` plus verifier clock skew, as step 2 of
-  [Retire Evidence](#retire-evidence) describes.
-- **Messaging.** Stop new submissions, let in-flight senders finish retrying the submissions
-  whose answers they lost, then stop the v0.42.0 runtime and keep its database
-  unchanged. With the upgraded `messagingctl messages list` and `messages show`, the audit
-  archive, and provider records, record every message the v0.42.0 deployment accepted, sent, or
-  settled. Keep the previous runtime stopped while you inspect the retained database with the
-  previous `messagingctl messages list` and `messages show`. Its supported actions can retry
-  `failed`, settle `unknown`, or cancel `queued` messages; apply one only when the retained
-  dispatch state is eligible and provider evidence supports the decision, because the previous
-  worker resumes queued dispatch as soon as it starts. The retained database holds no idempotency
-  record for a key spent against v0.42.0, so a sender that retries such a key against v0.41.0 sends
-  that message a second time: before traffic resumes, make sure no sender will retry a
-  post-cutover key. Then start the previous binary with the
-  previous package and runtime file against the retained database, and resubmit through it any
-  post-cutover message that was accepted but never sent. A message the v0.42.0 deployment sent
-  stays recorded only in its database, and its later provider callbacks reach whichever runtime
-  serves the callback URL; the previous runtime answers them as `unmatched`.
-- **Scheduling.** Stop new hold and appointment admissions, let in-flight requests resolve, and
-  while v0.42.0 still serves, enumerate every appointment it accepted after the
-  cutover from each booking product's own records, since `GET /v1/appointments` needs an exact
-  external reference; if any cannot be accounted for, do not roll Scheduling back, because its
-  capacity could be sold twice. Then stop the v0.42.0 runtime and keep its database for
-  inspection; no restore is needed. Every hold and appointment it accepted after the cutover is
-  absent from the retained database, except one rebooked from that database at the cutover, which
-  it still holds and must not be rebooked again. Reconcile each one before the previous runtime resumes
-  booking: rebook it there through its owning product, or reduce the affected window's supply with
-  the previous `schedulingctl records apply`, and tell the people who hold it. Then start the
-  previous binary, package, and runtime file against the retained database.
-
-:::caution[Reconcile Scheduling before resuming bookings]
-A rolled-back Scheduling deployment does not know the appointments the upgraded one confirmed. If
-you resume booking traffic before you reconcile them, it sells that capacity again and
-double-books it.
+:::caution[Reconcile work before restarting workers]
+Restoring a database cannot undo a message sent or an appointment confirmed after the backup.
+If you cannot account for every effect, keep traffic stopped and repair the upgraded deployment.
 :::
 
-Because the release rule holds in both directions, rolling back one product means rolling back
-every product that must match it: Casework refuses a BReg that went back without it.
+- For Messaging, compare `messagingctl messages show` with provider records while the worker is stopped.
+  Retry only eligible failed sends. Settle unknown outcomes from provider evidence and cancel queued duplicates.
+  A restored queue can send again on startup. Prevent callers from replaying keys missing from the restored database.
+- For Scheduling, rebook missing appointments through their owning product or reduce the affected supply.
+  Check which bookings already exist before rebooking. Tell affected people about any change.
+- For BReg and Casework, reconcile Records, Proposals, review decisions and pending webhooks together.
+  Restore the matching pair. To undo a model change alone,
+  [activate a successor](../../breg-changes/#roll-back-by-rolling-forward).
+- For Evidence, stop the wallet adapter first. Restore the matching bundle, authority and audit paths.
+  [Keep verification keys available](#retire-evidence) for outstanding assertions.
+  Restart the adapter after Evidence is ready.
 
-{/* Evidence: crates/registry-casework/src/store.rs, refuse_unsupported_schema() and
-    StoreError::SchemaNewer (present since v0.41.0); products/scheduling/CHANGELOG.md and
-    products/messaging/CHANGELOG.md, Unreleased (v0.42.0) fresh-baseline entries (a pre-1.0
-    binary refuses version 100 as newer); crates/registry-scheduling/src/store.rs,
-    refuse_pre_1_0_schema(); crates/registry-messaging/src/store.rs, StoreError::Pre1_0Schema and
-    ready(); crates/registry-messaging/tests/postgres_migrate.rs,
-    a_store_carrying_an_unknown_version_is_not_ready;
-    products/breg/CHANGELOG.md, Unreleased (v0.42.0) fresh-database entry and Review results name
-    an outcome; products/casework/CHANGELOG.md, Unreleased (v0.42.0) outcome entries;
-    crates/registry-bregctl/src/package_lifecycle.rs, PACKAGE_DIRECTORY (the package child of
-    --output); crates/registry-breg/src/instance_claim.rs, module docs (a logical copy keeps its
-    original's claim; v0.35.0 ships instance-claim adopt);
-    crates/registry-bregctl/src/lib.rs, DataCommand::Export (Records only);
-    crates/registry-breg-client/src/proposal.rs, list_proposals() and read_proposal_submission();
-    docs/site/src/content/docs/operate/messaging.mdx, fresh-database idempotency caution;
-    crates/registry-evidence/src/config.rs, maximumAssertionValiditySeconds bounds;
-    crates/registry-casework-client/src/client.rs, supervisory_review_tasks(), review_results(),
-    and review_history(); crates/registry-caseworkctl/src/lib.rs, Command (no review export);
-    crates/registry-platform-audit/src/writer.rs, single-writer lock;
-    crates/registry-evidence/src/cli.rs, Check (--runtime-config, --without-audit-lock);
-    crates/registry-messaging/src/runtime.rs, Assembled and Listeners::serve_until();
-    crates/registry-messagingctl/src/lib.rs, Command and eligible_dispatch();
-    crates/registry-messaging/src/receipts.rs, ReceiptOutcome::Unmatched;
-    products/scheduling/README.md, records apply refuses to reduce a window below its live
-    bookings; crates/registry-breg/src/migration.rs, MigrationError::PackageBinding;
-    crates/registry-evidence/src/config.rs, deny_unknown_fields on the runtime file. */}
+Restore compatible clients and verify readiness and a synthetic request before reopening traffic.
+
+{/* Evidence: crates/registry-messagingctl/src/lib.rs, eligible_dispatch;
+    crates/registry-messaging/tests/postgres_migrate.rs, a_store_carrying_an_unknown_version_is_not_ready;
+    products/scheduling/README.md, records apply;
+    crates/registry-breg/src/migration.rs, MigrationError::PackageBinding;
+    crates/registry-casework-breg/src/lib.rs, BregContextProvider;
+    crates/registry-evidence/src/config.rs, maximumAssertionValiditySeconds. */}
 
 ## Retire a deployment
 
@@ -1352,9 +971,6 @@ decisions others may challenge, and audit entries your retention policy holds. N
 has a decommission command, so the steps below are yours.
 
 ### Retire Messaging
-
-Messaging has no runtime or database dependency on another Registry Stack product, so retire it
-independently after its callers stop submitting.
 
 1. Stop routing new submissions to Messaging. Let the runtime drain queued work. Run
    `messagingctl messages list --runtime-config FILE --status unknown --limit 500`,
@@ -1396,10 +1012,8 @@ independently after its callers stop submitting.
 
 ### Retire Scheduling
 
-Scheduling reads no other product and no other product reads it, so it can retire at any point
-in this sequence.
-
-1. Stop routing booking requests to Scheduling, and tell the callers holding appointments how
+1. Stop booking requests, including those from workflows and public services.
+   Tell the callers holding appointments how
    those appointments will be honoured.
 2. Stop `scheduling`. Reminder and observer-hook deliveries are outbox work its own workers send,
    so every delivery still pending stops with it and is not sent.

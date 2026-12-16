@@ -11,263 +11,77 @@ locale: en
 standards_referenced: []
 ---
 
-Registry Evidence is built so that a caller cannot turn it into a fact-query engine, splice
-permissions across grants, redirect source access, learn from an absence, or receive an
-unauthenticated response, and so that its configuration cannot change underneath a request. The
-operator keeps the duties no service-side control can hold.
+Registry Evidence stops callers from querying arbitrary facts, splicing grants, steering source requests, learning from absences, or altering configuration at runtime. The complete normative invariants live in the [invariant matrix](https://github.com/registrystack/registry-stack/blob/main/products/evidence/contracts/security-invariant-matrix.yaml) and are CI-verified against tests via the [traceability contract](https://github.com/registrystack/registry-stack/blob/main/products/evidence/contracts/security-test-traceability.yaml).
 
-Your stack shares one deployment posture. A stack signing with Evidence local keys runs in
-development. Production signing uses Transit, and production peers refuse development responses
-and task assertions. Development Evidence responses carry `Registry-Posture: development`.
-Audit entries record the process posture. Successful `/ready` responses include `posture`
-and `developmentSettings`.
+Run one posture stack-wide. Production signing uses Vault/OpenBao Transit (local JWK signing runs in development). Production refuses `Registry-Posture: development` responses from signed Evidence sources and wallet verifiers, and rejects development-marked task assertions with `401 platform.task-grant.development-assertion` before reading request context.
 
-Evidence verifies the bearer access token against the matching entry under
-`authentication.oidc.issuers`. List the admitted clients with `allowedClients` and declare
-the kind with `actorKind` or `clientActorKinds` when a caller must have that kind.
-Evidence declares no delegation, so it refuses a token that carries `act` or `may_act` with 401.
-It also refuses a token that carries `cnf`, because it checks no proof of possession.
-See [Diagnose a refused call](../../operate/advanced/connect-an-oidc-issuer/#diagnose-a-refused-call).
-
-{/* Evidence: crates/registry-evidence/src/config.rs, OidcAuthenticationConfig, EvidenceCallerIssuer;
-    crates/registry-evidence/src/runtime/token_characterisation.rs;
-    crates/registry-evidence/src/refusal_recording_tests.rs,
-    a_delegated_token_is_refused_as_a_credential_and_counted_under_delegation;
-    crates/registry-platform-oidc/src/issuer_set.rs, IssuerSet::verify. */}
-
-The OIDC issuer and its configured JWKS endpoint can use loopback HTTP without
-`allowInsecureHttp` in every assurance profile. Use HTTPS beyond loopback.
-Loopback HTTP trusts every process and container sharing that interface, so use HTTPS with a TLS trust profile on shared hosts and multi-container Pods.
-
-{/* Evidence: crates/registry-evidence/src/config.rs, deployable_oidc_requires_each_http_endpoint_to_be_loopback,
-    local_oidc_accepts_localhost_without_opt_in;
-    crates/registry-evidence/src/auth.rs, jwks_fetch_policy_uses_the_shared_declared_endpoint_rule. */}
-
-In production, Evidence refuses responses marked `Registry-Posture: development` from
-signed Evidence sources and wallet presentation verifiers.
-
-{/* Evidence: crates/registry-evidence/src/evidence_source_tests.rs, signed_evidence_source_applies_runtime_posture_to_marked_responses;
+{/* Evidence: products/evidence/contracts/security-invariant-matrix.yaml, invariants, negative_test, and review_rule;
+    products/evidence/scripts/check-contracts.sh;
+    crates/registry-evidence/tests/security_contract_traceability.rs;
+    crates/registry-evidence/src/auth.rs, DevelopmentAssertion;
+    crates/registry-evidence/src/runtime_tests.rs, production_rejects_development_task_assertions_before_context;
+    crates/registry-evidence/src/evidence_source_tests.rs, signed_evidence_source_applies_runtime_posture_to_marked_responses;
     crates/registry-evidence/src/wallet_channel_tests.rs, wallet_source_applies_runtime_posture_to_marked_responses. */}
 
 ## What the runtime guarantees
 
-A caller cannot turn the service into a fact-query engine. It evaluates only
-requirements, each pinned by a requirement revision, and the request schema is
-closed: no thresholds, expressions, scripts, paths, headers, source fields, or
-response projections. The complete enabled package is reviewed as one
-disclosure surface, because several safe definitions together can reconstruct a
-protected value.
+- **Authentication and refusal metrics**: bearer tokens verify against `authentication.oidc.issuers` (use explicit `allowedClients` and `actorKind`/`clientActorKinds`). Tokens carrying `act`, `may_act`, or `cnf` fail `401`. Loopback HTTP issuers/JWKS work without `allowInsecureHttp` (use HTTPS on shared hosts/Pods). Refused calls increment private `evidence_request_refusals_total{check}` across 45 closed checks (`evidence_oid4vci_request_refusals_total{check}` and `evidence_oid4vp_request_refusals_total{check}` on wallet adapters, including `token-subject` and `key-source-unavailable`, see [Refused requests](../#refused-requests)).
+- **Closed requirements, no permission splicing**: requests invoke only pinned requirements with closed schemas (no caller thresholds, paths, expressions, or projections). One authorisation decision binds requester, client, requirement revision, purpose, subject roles, lookups, authority, and audience before resolving source credentials. Every authorisation refusal writes durable audit before answering `403` (audit failure answers `503`). Auth failures, malformed requests, bad selectors, and rate limits appear in metrics/logs rather than native audit.
+- **Task grants**: institutional agent tokens require a complete signed grant matching an `authenticated-grant` path (delegated actor identity requires `delegated`, otherwise `organizational` or `statutory`), with no fallback to standing profiles. Evidence checks grant deadline only, not live status ([authority lifetimes](../../reference/casework-task-grants/#how-long-authority-outlives-a-change)).
+- **Fixed source acquisition and signed output**: sources run only digest-pinned Adapter pack routes over operator-configured connections (closing SSRF, credential forwarding, and script networking). [Derivations](../../reference/glossary/#derivation) return declared typed concepts only. Missing facts, script faults, or audit/signing errors fail closed without falling back to unsigned output. Signed flattened JWS is the default (proving provider and payload integrity, not legal-signature status or source truth). Exact response bytes are audited before release.
+- **Absence concealment and channels**: `no-match`, `ambiguous`, missing-fact, and declared unresolved outcomes collapse to one public problem shape (avoidable timing removed, not constant-time padded, so measure source latency differences). Every assertion carries a signed `channel` (`source` or `holder-presented`): `holder-presented` requires Evidence to verify the credential against pinned issuers with holder binding. Clients default to `source` only, and Base Registry Engine (BReg) governed actions refuse `holder-presented` (`action.evidence-failed`).
+- **Immutability and isolation**: bundle, runtime file, and target authority are immutable for process lifetime. One process serves one [trust domain](../../reference/glossary/#trust-domain). Public responses omit internal audit IDs and `tracestate`.
 
-A caller cannot splice permissions. Principals and attributes come only from
-configured, validated authentication sources, and missing data denies rather
-than falling back to another claim. One authorisation decision binds the
-requester, client, requirement revision, purpose, every subject role and
-lookup, authority, and audience, so partial matches across grants
-never add up to access. Selector values are lookup inputs, never proof of
-authority. A consent, approval, or grant reference a caller supplies never
-creates authority either.
-
-Every authorisation refusal is durably audited before the generic `403`. If
-that audit fails, the caller receives the generic `503`.
-
-A failed authentication, a malformed request, an invalid selector, and a rate
-limit write no native audit entry, even when Evidence decides them after
-authorisation. Watch for them in operational logs and metrics instead.
-
-Evidence counts every refused request by the check that refused it, in
-`evidence_request_refusals_total{check}` on the private metrics listener. The `check` label is a
-closed set of 45 names such as `credential-missing`, `token-signature`, `scope`, `access-profile`,
-`purpose`, `revision-pin` and `rate-limit`, every one published at zero, and no caller value becomes
-a label. An issuer key set that cannot be reached answers `503`, and counts under
-`key-source-unavailable`. Each refusal also writes one `request refused` log line with
-`failed_check` and the request's trace id when it has one, at most five lines per check per minute,
-with `suppressed` counting what a window held back. Neither the counter nor the line holds a token,
-claim, client, subject, scope or identifier. In production, refusal recording leaves the response
-unchanged. In development a JSON refusal body also carries `failedCheck`.
-
-{/* Evidence: crates/registry-evidence/src/observability.rs, record_refusal and Metrics::render;
-    crates/registry-evidence/src/server.rs, name_failed_check and
-    the_development_body_names_the_failed_check_and_production_does_not;
+{/* Evidence: crates/registry-evidence/src/config.rs, OidcAuthenticationConfig, EvidenceCallerIssuer,
+    deployable_oidc_requires_each_http_endpoint_to_be_loopback, local_oidc_accepts_localhost_without_opt_in;
+    crates/registry-evidence/src/runtime/token_characterisation.rs;
     crates/registry-evidence/src/refusal_recording_tests.rs,
+    a_delegated_token_is_refused_as_a_credential_and_counted_under_delegation,
     every_refusal_is_counted_logged_once_by_its_check_and_answered_as_before;
-    crates/registry-evidence/src/auth.rs, report_key_source_failure;
-    crates/registry-evidence/tests/golden/refusal_answers.json. */}
-
-The wallet-facing services record refused requests the same way. Evidence OID4VCI counts each one in
-`evidence_oid4vci_request_refusals_total{check}` and Evidence OID4VP in
-`evidence_oid4vp_request_refusals_total{check}`. Each writes one bounded `request refused` log line
-with the check name, with `decision` and `suppressed`, and for OID4VP also the answer's trace id.
-The checks cover a missing or malformed bearer credential, a token that fails verification, a
-missing scope or client, a missing or empty token subject (`token-subject`) on OID4VP session
-creation, a task grant the offer cannot use, an unusable single-use code or access
-token, an Evidence refusal, a session read that belongs to another principal, an unknown or foreign
-session status, and a spent request budget. An issuer key set that cannot be reached answers `503`
-from both wallet services and counts under `key-source-unavailable`, so alert on that check rather
-than on a rise in `401`. Capacity answers, unknown routes, malformed requests, the read of a
-reference nobody holds and the wallet response protocol refusals are not recorded.
-In production, refusal recording leaves the response unchanged in both services.
-In development a JSON refusal body also carries `failedCheck`.
-
-{/* Evidence: crates/registry-evidence-oid4vci/src/observability.rs, observe and record_refusal;
-    crates/registry-evidence-oid4vci/src/service.rs, unauthorized, store_response,
-    issuance_response, limiter_refusal, name_failed_check and
-    the_development_body_names_the_failed_check_and_production_does_not;
+    crates/registry-platform-oidc/src/issuer_set.rs, IssuerSet::verify;
+    crates/registry-evidence/src/auth.rs, jwks_fetch_policy_uses_the_shared_declared_endpoint_rule, report_key_source_failure;
+    crates/registry-evidence/src/observability.rs, record_refusal and Metrics::render;
+    crates/registry-evidence/src/server.rs, name_failed_check and the_development_body_names_the_failed_check_and_production_does_not;
+    crates/registry-evidence/tests/golden/refusal_answers.json;
+    crates/registry-evidence-oid4vci/src/observability.rs, observe and record_refusal;
+    crates/registry-evidence-oid4vci/src/service.rs, unauthorized, store_response, issuance_response, limiter_refusal,
+    name_failed_check and the_development_body_names_the_failed_check_and_production_does_not;
     crates/registry-evidence-oid4vci/src/authorizer.rs, AuthorizationError::Refused;
     crates/registry-evidence-oid4vp/src/service.rs, record_refusals, unauthorized, admit and name_failed_check;
     crates/registry-evidence-oid4vp/src/auth.rs;
-    registry-evidence-oid4vci service::tests::refusal_answers_match_the_golden and
-    each_refusal_is_counted_and_logged_under_its_check;
-    crates/registry-evidence-oid4vp/tests/refusal_golden.rs and tests/refusal_recording.rs. */}
-
-An agent acts only inside its task grant. For an institutional agent task,
-Evidence consumes a complete signed grant context issued by an external task
-authority, and accepts it only on a configured authority path whose subjects
-derive from the authenticated grant (`authenticated-grant` subjects). That path
-may carry any authority kind the package's grant ceiling allows. When the token
-also carries the separately mapped actor identity, the path must be
-`delegated`. A token without that identity can use an `organizational` or
-`statutory` path. The agent actor kind, authenticated principal, verified client
-and resource, trusted source issuer, purpose, exact Evidence requirement bound,
-effective deadline, and signed approver handle must all match that one path. A
-partial, malformed, expired, mismatched, or non-agent grant is refused without
-falling back to standing authority. Evidence checks the grant deadline, not the
-grant's status, so a revoked grant keeps working until its deadline (see
-[how long authority outlives a change](../../reference/casework-task-grants/#how-long-authority-outlives-a-change)).
-
-{/* Evidence: crates/registry-evidence/src/selector.rs, the authority path loop (actor
-    identity requires AuthorityKind::Delegated; a grant-carrying token never matches a
-    standing profile) and task_grant_matches;
-    crates/registry-evidence/tests/selector_conformance.rs,
-    task_grant_context_is_bound_before_selector_or_source_access;
-    crates/registry-evidence/src/runtime_tests.rs,
-    singular_release_does_not_begin_after_the_task_grant_expired;
-    products/evidence/contracts/security-invariant-matrix.yaml, V1-I06 and V1-I07. */}
-
-Source access cannot be redirected. Each source selects one reviewed Adapter
-pack route, pinned by digest, and the shared engine alone executes it. Named
-connection policies fix the endpoints, authentication, and TLS a route may use.
-That closes off server-side request forgery (SSRF), credential forwarding, and
-script-directed networking.
-The route returns one closed lookup result, and the requirement's
-[Derivation](../../reference/glossary/#derivation) returns declared typed values
-only. The core validates both and assembles the public evidence itself.
-
-Absence does not leak. Missing facts, script failures, audit failures, and
-evaluation failures fail closed. Raw source responses are never persisted or
-logged, and selector, source, and disclosed values never reach logs or audit.
-No-match, ambiguous, missing-fact, and declared unresolved outcomes collapse to
-one public problem status and body, and the runtime removes the timing differences it can avoid.
-It does not pad responses to a constant time, so a source that answers a
-no-match faster than a match can still leak membership through latency. Measure
-that at your source before you expose a definition to callers who should not
-learn it. Audience-scoped subject bindings derive from the audience and the
-purpose, so one subject is not linkable across relying parties. A holder-bound
-requirement binds to the holder key's thumbprint and the purpose instead: a
-holder who presents the same key to several verifiers is linkable across them
-for that purpose, and the wallet, not Registry Evidence, decides whether to use
-a fresh key.
-
-The response is authenticated. A signed flattened JWS is the default, unsigned
-output exists only where the package and the matched grant both permit it, and
-failed signing never falls back to unsigned evidence. Private signing material
-stays with the core, out of package values, Rhai, logs, audit, and errors. The
-exact response bytes exist before the disclosure-release audit is durably
-accepted and are the bytes released. A signature authenticates the provider and
-the payload. It does not assert legal-signature status or source truth.
-
-Configuration cannot change underneath a request. The package, runtime file,
-and active target authority are immutable for the life of the process, and one
-process serves one operator-controlled
-[trust domain](../../reference/glossary/#trust-domain) with one signer and one
-audit boundary. Operational telemetry is off by default and served only on a
-separate private listener with closed labels. Public responses carry a W3C
-trace identifier but never the internal audit operation identifier, and
-`tracestate` is not echoed.
-
-{/* Evidence: products/evidence/contracts/security-invariant-matrix.yaml, invariants and
-    trace_context; V1-I10, V1-I16 (avoidable timing) and V1-I17;
+    crates/registry-evidence-oid4vp/tests/refusal_golden.rs and tests/refusal_recording.rs;
+    crates/registry-evidence/src/selector.rs, task_grant_matches, ResolvedSubjectScope::HolderKeyThumbprint;
+    crates/registry-evidence/tests/selector_conformance.rs, task_grant_context_is_bound_before_selector_or_source_access;
+    crates/registry-evidence/src/runtime_tests.rs, singular_release_does_not_begin_after_the_task_grant_expired,
+    missing_principal_never_falls_back_to_client_id_or_azp and disclosure_audit_failure_prevents_signed_response_release;
     crates/registry-evidence/src/runtime.rs, map_request_limit and append_authorization_refusal;
-    crates/registry-evidence/src/selector.rs, ResolvedSubjectScope::HolderKeyThumbprint;
-    crates/registry-evidence/src/runtime_tests.rs,
-    missing_principal_never_falls_back_to_client_id_or_azp and
-    disclosure_audit_failure_prevents_signed_response_release. */}
-
-A caller cannot mistake a presentation for a source read. Every assertion carries a signed
-`channel`, and nothing a source script emits can set it. A `holder-presented` assertion exists only
-when Evidence itself verified the presented credential against the pinned issuer allow-list, never
-against a key the presentation supplies, and holder binding is always required. A relying party's
-channel policy decides whether to accept one, and the default accepts `source` only. Base Registry Engine (BReg)
-refuses a correctly signed `holder-presented` assertion for a governed action with `action.evidence-failed`,
-and no configuration key changes that.
-
-{/* Evidence: crates/registry-evidence/src/kernel.rs, AssertionChannel;
+    crates/registry-evidence/src/kernel.rs, AssertionChannel;
     crates/registry-evidence/src/wallet_presentation.rs, WalletPresentationVerifier;
     crates/registry-evidence-client/src/prepare.rs, default_accepted_channels;
     crates/registry-breg/tests/postgres_action_evidence.rs, holder-presented;
-    crates/registry-breg/src/problem.rs, ActionEvidenceFailed. */}
+    crates/registry-breg/src/problem.rs, ActionEvidenceFailed;
+    products/evidence/contracts/security-invariant-matrix.yaml, trace_context, V1-I06, V1-I07, V1-I10, V1-I16, V1-I17. */}
 
 ## The public certificate check
 
-The experimental `POST /v1/public-check` route is unauthenticated and reads registry data. It exists only when the package declares `publicCheck` and the target authority
-activates it. It answers one configured requirement with a status, the printed fields, and the
-evaluation time, and nothing else.
+Experimental `POST /v1/public-check` is unauthenticated and exists only when declared in `publicCheck` and activated by target authority.
 
-- **Enumeration.** The check code is 120 random bits stored on the record at issuance, not derived
-  from the number or from any key, so guessing is not feasible. Evidence has no rate limiter on this
-  route and never reads a client address. The operator's proxy limits each client and the whole path.
-- **Identical miss.** A wrong number, a wrong code, an ambiguous match, a record with no usable
-  stored code, and the other unresolved cases return the same `404`, with the same headers and body
-  apart from the fresh trace identifier.
-- **Code confinement.** The code is compared in constant time and removed from the facts before any
-  Derivation runs, on every route that reads that source. It is never a source input, and it appears in
-  no log, audit record, or answer.
-- **Timing.** Evidence adds no delay, so a response can take longer when the number exists than when
-  it does not. That can reveal whether a number exists. It reveals nothing about the code. The
-  certificate number is printed on the paper and is not the secret, so this residual is accepted. If
-  the number alone would reveal sensitive membership in your deployment, do not activate the route.
-- **Before the comparison.** Evidence compares the check code only after the Source returns a
-  record, so a Source failure before that answers `503 source.unavailable`, audited as a dependency
-  failure. A number with no record cannot fail that way. A pack that refuses one record's content
-  before the comparison (a facts schema that constrains values beyond their type, or an extract
-  script that throws on one record's data) lets that `503` reveal that a record exists for the
-  number, though neither its status nor its fields. A fault that hits every request answers `503`
-  for every number and reveals nothing. Keep the facts schema to types, treat a returned record whose
-  number does not exactly match as no-match, and check record content in the derivation, which runs
-  after the comparison, so only a caller holding the right code sees its failures.
-- **Input errors read as outages.** A number that passes the lookup but that the Source
-  cannot carry in a request path segment answers `503 source.unavailable`, so a caller can make an
-  input error look like a registry outage. The audit tells them apart: that refusal is a
-  dependency failure recorded after the access attempt, while a number the lookup or the
-  Source inputs schema refuses writes nothing.
-- **Checker privacy.** The number and code travel in a POST body, never in a path or query. Evidence
-  mints its own trace identifier on this route, ignores inbound trace context, and reads no request
-  header except `Content-Type`. The audit record holds a keyed pseudonym of the number, not the number.
-  The operator's proxy keeps no client addresses for this location.
-- **Unsigned answer.** The answer carries no signature, subject identifier, or nonce. The checker
-  trusts the page origin and its TLS, so print that origin as text beside the QR code. A party that
-  needs a provable answer uses the signed relying-service path.
-- **Blast radius.** Run the check on its own Evidence instance with its own signing, audit, and
-  subject-binding keys, so a flood or a compromise on the public path does not reach institutional
-  keys or starve relying services.
+- **Code and miss concealment**: check codes are 120-bit random values stored on records, compared in constant time, stripped from facts before Derivation, and excluded from source inputs, logs, audit, and responses. Wrong numbers, wrong codes, ambiguous matches, and missing codes return identical `404` bodies (fresh trace ID only).
+- **Pre-comparison leaks and timing**: Evidence adds no constant-time delay (timing may reveal whether a printed number exists, not the code). Keep pack fact schemas type-only and check content in Derivation so per-record schema errors cannot leak existence as `503 source.unavailable`. Path-segment encoding errors on valid lookup numbers also answer `503` (audit distinguishes dependency failures).
+- **Privacy and blast radius**: numbers and codes travel in POST bodies only, inbound trace headers are ignored, audit stores keyed pseudonyms, answers are unsigned (checkers trust TLS origin), and Evidence enforces no rate limit here. Rate-limit per client at ingress, disable IP logging on this path, and isolate public checks on a dedicated Evidence instance with separate keys.
 
 {/* Evidence: products/evidence/examples/public-check/README.md;
     crates/registry-evidence/src/public_check_tests.rs
-    an_unactivated_check_answers_exactly_as_an_unknown_route,
-    every_miss_is_one_identical_not_found. */}
+    an_unactivated_check_answers_exactly_as_an_unknown_route, every_miss_is_one_identical_not_found. */}
 
 ## The OpenID4VP verifier front end
 
-From v0.56.1, `evidence-oid4vp` ships as a release binary and container image (`ghcr.io/registrystack/evidence-oid4vp`) to run beside Registry Evidence when a definition uses `acquisition.holderPresented`.
+`evidence-oid4vp` (`ghcr.io/registrystack/evidence-oid4vp`, nonroot UID/GID `65532`, plain HTTP port `8095` behind TLS ingress) runs beside Evidence for `acquisition.holderPresented` sources:
 
-- **Minimal nonroot image.** The release image is built on `base-nossl-debian13:nonroot`, runs as UID and GID `65532` with no shell or package manager, and listens on one plain-HTTP port (`8095`) behind the deployment's TLS proxy.
-- **In-memory state only.** Sessions, per-session response-encryption keys, and received presentations are held in process memory only, bounded by `sessions.maximumHeldPresentationBytes`. A presentation is released and erased on the first successful read by Evidence or when `sessions.resultTtlSeconds` expires, and a restart ends every open session.
-- **No credential verification or assertion signing.** The verifier checks OpenID4VP protocol structure, session state, and response encryption only. It never opens or verifies an SD-JWT VC, never checks issuer trust or holder binding, holds no Evidence signing key, and signs no assertion. Its only signing keys sign request objects for its configured client identifiers. Evidence verifies the presented credential itself with `registry-evidence-presentation`, so a compromised verifier can withhold or misroute a presentation but cannot make Evidence accept a forged one.
-- **Wallet-facing versus service-facing exposure.** Separate public wallet routes from private service routes at the ingress (by path), and limit which peers reach the listener with network policy. Network policy cannot tell routes apart on the single port:
-  - **Wallet-facing (public HTTPS origin, unauthenticated):** `GET` under `/v1/requests/` (signed request object by `requestId`) and `POST` under `/v1/responses/` (encrypted wallet response, or a plain OpenID4VP error response, by `requestId`), plus `GET /.well-known/did.json` when a `decentralized-identifier` (`did:web`) client identifier is configured and `GET /v1/jwks` when an EdDSA client identifier (`decentralized-identifier` or `pre-registered`) is configured.
-  - **Service-facing (private network, bearer-authenticated):** `POST /v1/sessions` and `GET /v1/sessions/{sessionReference}` for portal callers carrying an applicant token, and `POST /v1/presentations/read` for the Evidence service credential only.
-  - **Operational (probes and private telemetry):** `GET /health` and `GET /ready` on the main listener, plus optional `GET /metrics` on the separate `metricsListener`.
-- **Session principal and resident binding.** The verifier binds each session to the verified caller token principal (`issuer`, `subject`, `client`), and the resident comes from the token subject (`sub`), never from a request body member. A verified applicant token whose `sub` claim is missing or empty is refused at `POST /v1/sessions` with `403 forbidden` under the `token-subject` check and creates no session. For native Registry Session sign-in kinds, a service function opens verifier sessions as the signed-in resident through Session `asCaller` (declaring a module with `product: evidence-oid4vp` on a dedicated verifier audience), so each resident gets their own session binding, status polling, rate limits, and audit pseudonym, and another resident's Evidence request naming that session reference gets a verifier `404` and an Evidence `503 source.unavailable` with no `disclosure-release` audit entry. Standalone portals outside Session use a non-delegated resident token whose `sub` is the resident (tokens carrying an `act` or `may_act` claim are refused with HTTP 401). External Session sign-in kinds keep a shared service actor (`actorKind: service` with a non-empty `sub`), which binds no resident at the session level, until external product-token exchange grants enforce scopes. Under every mode, the relying party still states the principal to Evidence, and cross-device relay plus credential-to-resident binding remain accepted residuals: a session-to-resident link does not prove the presenter is the resident or that the credential belongs to the resident. When a shared service actor opens sessions, or when a credential must be linked to a resident beyond session ownership, resident binding comes from `subjectLink: attribute-match`, where the protocol verifier inside the runtime performs a constant-time comparison configured by the requirement's `holderPresented` block (`comparedClaim`, `comparedSelector`, optional `normalisationProfile`), or from `subjectLink: possession` paired with an authority check in the calling application. The comparison operands are resolved from the authorized subject's selector value and passed through the host access attribution, never through the request body. See [Limits a deployment accepts](#limits-a-deployment-accepts).
-- **Operator obligations.** Terminate TLS at the ingress and expose only the wallet-facing routes on `publicBaseUrl`. Apply per-source-IP rate limiting at the ingress in front of `/v1/requests/` and `/v1/responses/`, because the verifier's built-in wallet limiters share one key across all wallets. Run one replica because session state lives in memory only. Follow the [secret root and file rules](../hardening-checklist/#secret-files) for `secretProviders.file.root` and mounted key material (request-signing JWK, X.509 chain if used, and `audit.hashKeyRef`), and pass secrets by reference rather than in ConfigMaps or Helm values. Persist the audit log to durable storage (for example a dedicated volume mounted at `/var/lib/registry-evidence-oid4vp`, or durable collection when `audit.destination: stdout` is used). Rotate X.509 client-identifier certificates and restart before `notAfter`, because `/ready` reports `503` once any configured certificate expires. Restrict egress to DNS and the configured OIDC token issuer and JWKS hosts.
+- **In-memory only, zero signing/verification authority**: holds sessions, ephemeral encryption keys, and presentations in bounded memory (`sessions.maximumHeldPresentationBytes`), erasing presentations on first Evidence read or `resultTtlSeconds` expiry (lost on restart). Never opens/verifies SD-JWT VCs or signs assertions, so a compromised verifier cannot make Evidence accept a forged credential.
+- **Route exposure separation**: expose only wallet-facing paths on public HTTPS (`GET /v1/requests/*`, `POST /v1/responses/*`, optional `/.well-known/did.json` and `/v1/jwks`). Restrict service routes (`POST /v1/sessions`, `GET /v1/sessions/{sessionReference}` for applicant tokens, `POST /v1/presentations/read` for Evidence only) and probes (`/health`, `/ready`, private `/metrics`) to private networks.
+- **Resident binding**: sessions bind to verified caller `(issuer, subject, client)` (`sub` required, `403 token-subject` if missing, delegated `act`/`may_act` refused `401`). Native Session sign-ins call via `asCaller` per resident (foreign session reads return `404` -> Evidence `503 source.unavailable`). External sign-ins using a shared service actor bind residents via `subjectLink: attribute-match` (constant-time comparison of `comparedClaim` vs `comparedSelector` inside Evidence's protocol verifier, never Rhai) or `subjectLink: possession` plus caller checks.
+- **Operator duties**: run one replica, rate-limit `/v1/requests/` and `/v1/responses/` per source IP at ingress, follow [Secret files](../hardening-checklist/#secret-files), persist audit, rotate X.509 client certs before `notAfter` (`/ready` returns `503` on expiry), and restrict egress to DNS and configured OIDC hosts.
 
 {/* Evidence: release/docker/Dockerfile.evidence-oid4vp;
     crates/registry-evidence-oid4vp/src/auth.rs, a_delegated_token_is_refused;
@@ -278,8 +92,7 @@ From v0.56.1, `evidence-oid4vp` ships as a release binary and container image (`
     crates/registry-evidence-oid4vp/tests/responses.rs,
     service_actor_with_sub_opens_session_and_sub_less_token_is_refused,
     per_person_sessions_refuse_wrong_resident_status_and_read;
-    crates/registry-evidence-oid4vp/tests/refusal_recording.rs,
-    each_refusal_is_counted_and_logged_under_its_check;
+    crates/registry-evidence-oid4vp/tests/refusal_recording.rs, each_refusal_is_counted_and_logged_under_its_check;
     crates/registry-evidence/src/wallet_channel_tests.rs,
     attribute_match_refuses_a_presentation_whose_disclosed_claims_miss_the_resident,
     wrong_resident_verifier_not_found_is_source_unavailable_without_disclosure_or_canary_leak;
@@ -294,32 +107,17 @@ From v0.56.1, `evidence-oid4vp` ships as a release binary and container image (`
 
 ## Replay protection
 
-Registry Evidence holds no credential or presentation replay state. Its request-binding checks do
-not consume a credential or prevent its reuse. Evidence and its verifiers check signatures, expiry,
-audience, nonce equality, and other request bindings. Those checks alone do not consume a
-credential, so Registry Evidence does not claim replay prevention or single-use enforcement.
+Registry Evidence holds no credential or presentation replay state. Its request-binding checks do not consume a credential or prevent its reuse. Evidence and its verifiers check signatures, expiry, audience, nonce equality, and other request bindings. Those checks alone do not consume a credential, so Registry Evidence does not claim replay prevention or single-use enforcement.
 
-Replay prevention for one-time credentials belongs to the surrounding protocol or issuer that
-creates and validates a one-time challenge. Issuing a challenge, retaining it, and retiring it
-belong to the relying party, as RFC 9901 section 7.3 places the challenge lifecycle in the
-surrounding protocol.
+Replay prevention for one-time credentials belongs to the surrounding protocol or issuer that creates and validates a one-time challenge. Issuing a challenge, retaining it, and retiring it belong to the relying party, as RFC 9901 section 7.3 places the challenge lifecycle in the surrounding protocol.
 
-- The request nonce is uninterpreted correlation data. An audience-scoped assertion echoes it
-  under its signature, and a holder-bound one does not carry it. Evidence never stores a nonce or
-  checks it against earlier requests. Nonces inside one batch must differ. A nonce becomes a
-  freshness check only when a verifier keeps the value it sent.
+- The request nonce is uninterpreted correlation data. An audience-scoped assertion echoes it under its signature, and a holder-bound one does not carry it. Evidence never stores a nonce or checks it against earlier requests. Nonces inside one batch must differ. A nonce becomes a freshness check only when a verifier keeps the value it sent.
 - Evidence issues no key-binding JWT and keeps no challenge state.
-- Nonce equality is not nonce consumption. The same presentation bytes verify again, and again,
-  against the same stateless policy. `evidence verify-presentation` keeps no state between runs.
-- For a wallet presentation, the separate `evidence-oid4vp` verifier front end creates each
-  session's nonce and holds sessions in memory only. The first successful read of a session's
-  result consumes that result, and a restart ends every session.
-- Evidence refuses a wallet presentation whose stated receipt time falls outside a bounded window
-  around the read. That limits how long a held presentation stays usable. It does not make a
-  presentation single-use.
+- Nonce equality is not nonce consumption. The same presentation bytes verify again, and again, against the same stateless policy. `evidence verify-presentation` keeps no state between runs.
+- For a wallet presentation, the separate `evidence-oid4vp` verifier front end creates each session's nonce and holds sessions in memory only. The first successful read of a session's result consumes that result, and a restart ends every session.
+- Evidence refuses a wallet presentation whose stated receipt time falls outside a bounded window around the read. That limits how long a held presentation stays usable. It does not make a presentation single-use.
 
-Other products may retain operation receipts or replay recovery state under their own contracts,
-as [Retention and persistent state](../../operate/retention-and-persistent-state/) describes.
+Other products may retain operation receipts or replay recovery state under their own contracts, as [Retention and persistent state](../../operate/retention-and-persistent-state/) describes.
 
 {/* Evidence: products/evidence/contracts/request.schema.yaml, requestNonce;
     crates/registry-evidence/src/cli.rs, VerifyPresentation;
@@ -331,76 +129,18 @@ as [Retention and persistent state](../../operate/retention-and-persistent-state
 
 ## Subject binding and presentation
 
-Evidence can encode an assertion as SD-JWT VC, with digests in place of disclosable values. That is
-a serialisation of the same bounded assertion. Revocation, status, presentation replay state, and a
-general wallet lifecycle are outside that assertion format. The separate OID4VCI adapter provides
-its documented delivery profile without changing those limits.
+SD-JWT VC is an alternate stateless serialisation of the same bounded assertion (adding no revocation, status, or wallet lifecycle, nor does `evidence-oid4vci`). Each bundle requirement fixes one of two closed modes:
 
-A requirement in the immutable bundle declares which subject binding mode it issues under. The
-vocabulary is closed at two values. A requirement that declares nothing issues audience-scoped
-assertions, and no caller input selects a mode.
-
-| Boundary | `audience-scoped` (absence of a declaration) | `holder-bound` (declared per requirement) |
+| Boundary | `audience-scoped` (default) | `holder-bound` (declared per requirement) |
 | --- | --- | --- |
-| Subject binding scope | The audience taken from the authenticated context | The RFC 7638 thumbprint of the holder key the caller supplied |
-| Cross-verifier use | None. The assertion is meaningful to the one relying party it names. | Deliberate. The holder decides which verifiers see one credential. |
-| Holder key | Optional, echoed into `cnf`, verified by nothing | Required, and `cnf` is required in the credential |
-| Possession proof | None at any point | A key-binding JWT the relying party verifies at presentation |
-| Correlation across verifiers | Prevented by the service | Delegated to the holder, who chooses which key to reuse and where |
-| Response formats | Signed JWS, SD-JWT VC, or the unsigned envelope, as permitted | Narrowed to the SD-JWT VC serialisation and its batch envelope |
-| Value forms | All twelve | Ten. Bundle validation refuses `audience-scoped-entity-reference` and `entity-reference-list`, because both take the audience as a derivation input. |
-| Contract status | Frozen Version 1 | Frozen, and every negative test the profile names resolves to an executable test |
+| Subject binding scope | Authenticated audience + purpose | Holder key RFC 7638 thumbprint + purpose |
+| Cross-verifier correlation | Prevented by Evidence | Delegated to holder key reuse (batch issuance reduces key linkage but shares issuance metadata) |
+| Holder key (`cnf`) | Optional, unverified echo | Required, bound via key-binding JWT verified by relying party |
+| Formats and value forms | Signed JWS, SD-JWT VC, or unsigned (all 12 forms) | SD-JWT VC and [batch release](../../reference/glossary/#batch-release) only (10 forms, excluding audience-scoped entity references) |
 
-- The audience-scoped holder key is unverified. A single-credential request may carry an optional
-  `holderKeys` array containing one public key, which is echoed into the `cnf` member. Under this
-  mode Evidence issues no holder key, binds none, and verifies none. `cnf` is a caller-supplied
-  convenience for whatever presentation layer the operator runs elsewhere.
-- Audience-scoped assertions are not multi-verifier. The subject identifier is an audience-scoped
-  pseudonym, so the same person requested for a different audience yields a different identifier.
-  Purpose is an input to every subject binding and audit pseudonym as well, so one subject is not
-  linkable across purposes.
-- A holder-bound credential accepts cross-verifier correlation. The binding does not take the
-  audience as an input, so the same holder key, trust domain, purpose, subject role, selector
-  profile, and selector values yield the same binding for every caller and every verifier. Holder
-  key reuse is the correlator, and Evidence can neither prevent nor detect it. The declared purpose
-  is a low-cardinality attribute disclosed to every verifier the credential reaches. Repeating the
-  same request with the same key returns the same binding.
-- Batch issuance reduces linkability but does not remove it. A holder-bound
-  [batch release](../../reference/glossary/#batch-release) may carry one member per distinct holder
-  key under a ceiling the bundle declares. That removes the
-  deterministic key-based link. The members still share an issuance timestamp, purpose,
-  requirement, Evidence Type, configuration revision, and disclosed values. The issuer knows one
-  requester submitted those keys together.
-- The holder-bound audit pseudonym is stable across issuances. It omits the audience, so repeated
-  issuance for the same subject records the same pseudonym.
-- Presentation-time audience is verifier-asserted. The relying party puts the audience and nonce in
-  its own challenge, and neither is issuer-signed. No issuance record names the verifier a
-  holder-bound credential later reached.
-
-The portable verifier library and `evidence verify-presentation` check issuer and key-binding
-signatures, the expected audience and nonce, and independently pinned expectations.
-
-- A verified key-binding JWT proves the presenter held the private key of the credential's
-  confirmation key when that JWT was signed, over exactly the presented bytes, for the audience and
-  nonce the relying party chose. It proves nothing else.
-- A valid issuer signature alone does not prove possession. A presentation whose issuer signature
-  verifies and whose key binding does not is rejected, never reported as an issuer-only success.
-- The verifier checks the key-binding JWT before it compares any relying-party expectation, so a
-  failed possession proof never reveals whether the policy would have matched.
-- Every key-binding failure reports one `key-binding` class: an absent key-binding JWT, a signer
-  other than the confirmation key, a rejected header member or algorithm, a mismatched audience,
-  challenge, or `sd_hash`, or an `iat` outside the accepted window.
-- A stored credential ends in a trailing tilde, and the verifier refuses it as a presentation
-  instead of verifying it without possession.
-- The relying party cannot derive a subject binding under either mode, because the derivation is
-  keyed by a deployment secret it does not hold. Expected subject bindings are pinned from
-  independent trusted state. An expected holder key thumbprint is an optional extra expectation for
-  a pre-established holder, not what proves possession.
-- Wallet compatibility is unclaimed. Full SD-JWT VC and OID4VCI conformance are not claimed, and no
-  test in this repository covers a wallet storing or presenting a Registry Evidence credential.
-  The pinned OID4VCI runner covers sanitised metadata and wire shapes, service-side key binding,
-  and independent presentation verification. Its opt-in upstream half runs focused source tests at
-  exact Inji revisions, not Android or iOS user-interface or device automation.
+- **Presentation verification (`evidence verify-presentation`)**: verifies issuer signature and key-binding JWT (proving key possession over exact bytes, audience, and nonce) before checking policy expectations, collapsing all key-binding errors to `key-binding` and refusing stored credentials ending in `~`.
+- **Opaque bindings**: relying parties cannot derive subject bindings (keyed by Evidence secret) and must pin expected bindings from trusted state. Holder-bound audit pseudonyms omit audience and stay stable across issuances.
+- **Unclaimed wallet conformance**: no repository test runs a mobile wallet UI against Evidence (OID4VCI tests cover wire shapes, service-side key binding, and focused upstream Inji source tests).
 
 {/* Evidence: products/evidence/contracts/holder-bound-profile.yaml;
     crates/registry-evidence/src/config.rs, validate_holder_bound_requirements;
@@ -408,208 +148,64 @@ signatures, the expected audience and nonce, and independently pinned expectatio
     products/evidence/contracts/bundle.schema.yaml, maximumHolderBoundBatchSize;
     products/evidence/contracts/oid4vci-profile.yaml;
     products/evidence/scripts/compat/inji-oid4vci.sh;
-    crates/registry-evidence-verifier/src/verifier.rs, VerificationError::KeyBinding and
-    verify_sd_jwt_vc_presentation_report. */}
+    crates/registry-evidence-verifier/src/verifier.rs, VerificationError::KeyBinding and verify_sd_jwt_vc_presentation_report. */}
 
 ## Limits a deployment accepts
 
-- A released assertion has no revocation, status-list, or presentation-time callback. It remains
-  verifiable until `validUntil`. Rotating a signing key does not invalidate an assertion while its
-  public key remains available. The bounded OID4VCI adapter does not add assertion revocation or a
-  general wallet lifecycle.
-- A `holder-presented` assertion proves that Evidence verified a presented credential, not that a
-  source holds the fact. Status checking is not available for presented credentials. A
-  `wallet-presentation-v1` configuration must state `status: not-checked`, so a revoked credential
-  is not detected at presentation. Only `dc+sd-jwt` credentials are requested, and mdoc is not
-  supported. No wallet is verified against the OpenID4VP verifier until a reviewed device-run
-  receipt exists, and none does. See [Verify a wallet presentation](../../configure/evidence-oid4vp/#check-wallet-interoperability).
-  {/* Evidence: crates/registry-evidence/src/wallet_presentation.rs, StatusMode,
-       status_required_is_refused_with_a_message_that_says_why;
-       products/evidence/contracts/oid4vp-profile.yaml, not_built, interoperability_target;
-       products/evidence/examples/wallet-presentation/README.md, Limits. */}
-- With a cross-device flow, a holder can present into a session someone else started, by relay or by
-  cooperation. `possession` proves that a credential from a trusted issuer was presented into the
-  session, not that the presenter is the applicant. With `attribute-match`, the requirement's
-  `holderPresented` block declares `comparedClaim`, `comparedSelector` (pointing to the selector
-  field that carries the expected value), and an optional `normalisationProfile`. The runtime
-  resolves the expected value from the authorized subject's selector and passes both operands to
-  the protocol verifier through the host access attribution. The protocol verifier performs the
-  comparison with `constant_time_eq` (with optional normalisation) after the credential is verified.
-  A mismatch returns `evidence.unavailable` with no disclosed claim content and no PresentedFacts
-  attachment. The Rhai script never decides whether the values match. If a Rhai script overrides
-  the lookup to claim match despite a mismatch, `require_channel_facts` catches the lie (Match
-  with no PresentedFacts on HolderPresented), the runtime treats it as a no-match with a
-  `channel-mismatch` denial audit entry, and answers 422. No comparison value enters the
-  request body or the sealed body that reaches the wallet protocol service. Startup, `evidencectl
-  check`, and `evidencectl package` refuse a comparison that does not fit the pack's
-  `subjectLink` and `disclosedClaims`.
-  {/* Evidence: crates/registry-evidence/src/wallet_presentation.rs, subject_link,
-       WalletPresentationVerifier::verified (attribute-match comparison);
-       crates/registry-evidence/src/pack_source.rs, require_channel_facts, ChannelMismatch,
-       channel_source_refusals;
-       crates/registry-adapter-engine/src/host_protocol.rs, HostAccessAttribution. */}
-- OpenID4VP lets a wallet that cannot encrypt send an error response unencrypted. The verifier
-  accepts such an error, for example `access_denied`, when it echoes the session's `state`, and
-  settles the session as failed. Anyone who holds the wallet invocation (the QR code or link
-  content) can read that `state` from the signed request object and end the applicant's session
-  this way. Nothing is disclosed and no presentation is accepted, and the applicant starts a new
-  session. Keep invocation content out of logs and shared screens, and rate-limit
-  `/v1/responses/` at the ingress.
-  {/* Evidence: crates/registry-evidence-oid4vp/src/response.rs, module documentation,
-       a_form_is_one_encrypted_response_or_one_plain_error;
-       crates/registry-evidence-oid4vp/tests/responses.rs,
-       a_wallet_error_fails_the_session_with_a_closed_category. */}
-- The relying party that calls Evidence states the session reference and the presenting
-  principal. Evidence refuses a principal that did not create the session, but it cannot tell which
-  relying party a session was meant for. Run one relying party per Evidence deployment that serves
-  wallet channels.
-  {/* Evidence: crates/registry-evidence/src/wallet_presentation.rs, ReadRequest,
-       WalletPresentationVerifier::verified (created_by);
-       products/evidence/examples/wallet-presentation/evidence.yaml, wallet-session selector
-       profile. */}
-- Unsigned output is transport-authenticated convenience, not later-verifiable evidence. The
-  strict verifier refuses it.
-  {/* Evidence: crates/registry-evidence-verifier/src/verifier.rs,
-       unsigned_envelope_is_rejected_by_the_strict_jws_verifier. */}
-- `disclosureGuard` families are operator attestations, not semantic classification. The runtime
-  cannot detect two differently named families that disclose equivalent information.
-- There is no cumulative disclosure budget. Rate controls are keyed by principal, and
-  the failed-selector budget by principal and authority profile. They are in-memory and per process. Replicas multiply them and a restart resets them. Per-client quotas belong at
-  the gateway. A gateway or exchange layer in front of Evidence can add quotas and transport
-  controls. It never replaces Evidence's own token check, authorisation and audit.
-- Issuer entries share one set of authority claim names. Use separate deployments, bundles, signers,
-  and audit boundaries for mutually distrustful issuers.
-- Access tokens are bearer tokens. A token carrying a proof-of-possession confirmation claim is
-  denied because Evidence validates no sender proof.
-- Startup does not detect overlapping authority paths. Zero paths and multiple paths both deny at
-  request time, so overlap appears as a refusal rather than a deployment-time error.
-- Readiness checks the audit sink, the subject-binding key, the signer, and each source's
-  credentials. It probes the token issuer's key set only to log an issuer that has gone quiet, and
-  that probe does not decide readiness. Readiness sends no evidence-data request and does not prove
-  that a source returns data.
-- Evidence implements no source protocol of its own. A reviewed Adapter pack route reads the
-  source and returns bounded facts. No component parses FHIR or implements another protocol's
-  search, subscription, or conformance behaviour.
-- Lookup has four outcomes: match, no match, ambiguous, or declared unresolved. A route may read a
-  bounded number of pages, but Evidence never exposes or chooses candidates.
-- Production signing supports Vault or OpenBao Transit through a workload-local Unix-socket proxy.
-  Local assurance supports a file-backed private JWK. There is no PKCS#11 or cloud-KMS plugin layer.
-- `/health`, `/ready`, `/openapi.json`, `/catalog.jsonld`, the issuer JWKS, issuer metadata, and
-  protected-resource metadata are unauthenticated. So is the
-  [public certificate check](#the-public-certificate-check) when the operator activates it. Every
-  route that returns an assertion or a protected definition requires a verified access token.
-- Anyone can read authored labels and branding in the OID4VCI adapter's 1.0 Final issuer metadata.
-  When a label is missing, the adapter publishes a readable version of the definition identifier
-  or output name.
-  Claim paths expose concept identifiers unless a structured projection supplies a different claim name.
-  Display data comes only from the catalogue.
-  It excludes request data, subject values and identifiers, tokens, and credentials.
-  {/* Evidence: crates/registry-evidence-oid4vci/src/service.rs, issuer_metadata();
-       crates/registry-evidence-oid4vci/src/metadata.rs, credential_metadata(), display_for,
-       metadata_carries_only_catalog_text, a_projected_structured_value_is_described_under_its_claim_name. */}
-- Even without wallet delivery, authenticated Evidence discovery shows callers the definition and
-  output labels for every definition they are authorised to use.
-  {/* Evidence: crates/registry-evidence/src/runtime.rs, discover(), discovery_definition, discovery_concept;
-       crates/registry-evidence/src/runtime_tests.rs,
-       discovery_requires_authentication_and_returns_no_unentitled_definitions,
-       discovery_publishes_authored_display_and_omits_it_when_absent. */}
-- A SQLite extract's freshness rests on the publication time its publisher writes into the
-  extract. Evidence refuses an extract published more than `maximumExtractAgeSeconds` before the
-  evaluation instant, and an extract published more than 10 minutes after it. Within those bounds
-  the publication time is trusted as written: Evidence cannot tell whether the data is as current
-  as the time claims, so old data labelled with a recent time, or a wrong time that still falls
-  inside the bounds, is not detected. An operator diagnostic names only the extract profile, never
-  the publication time or other publisher metadata.
-  {/* Evidence: products/evidence/contracts/sqlite-extract-source-contract.yaml, maximum_extract_age_seconds, future_dated;
-       crates/registry-adapter-engine/src/component/sqlite_extract.rs, MAXIMUM_PUBLICATION_SKEW;
-       crates/registry-evidence/src/runtime_tests.rs, future_sqlite_extract_has_a_value_free_startup_warning. */}
+- **No assertion revocation or presentation status check**: assertions verify until `validUntil` while their public key remains published. Wallet presentations require `status: not-checked` (revoked credentials are undetected), accept `dc+sd-jwt` only (no mdoc), and have no reviewed device-run wallet receipt yet ([wallet interoperability](../../configure/evidence-oid4vp/#check-wallet-interoperability)).
+- **Cross-device relay and plain wallet errors**: `possession` proves only issuer-signed presentation into the session, not presenter identity. Use `attribute-match` for constant-time claim-vs-selector binding (enforced by Evidence's verifier, catching lying scripts via `require_channel_facts` -> `422` + `channel-mismatch` audit). Unencrypted OpenID4VP error replies echoing `state` can abort a session if the QR/link leaks (keep invocations private and rate-limit `/v1/responses/`). Run one relying party per Evidence wallet deployment (Evidence checks session creator principal, not relying-party intent).
+- **Unsigned output and disclosure families**: unsigned envelopes are refused by the strict verifier. `disclosureGuard` families are operator attestations, not semantic classifiers.
+- **Per-process limits and bearer tokens**: rate and failed-selector budgets are per-process in memory (enforce per-client quotas at the gateway). Bearer tokens carry no PoP (`cnf` refused). One deployment shares one issuer claim map (separate mutually distrustful issuers). Overlapping authority paths are detected as request-time denials, not startup errors.
+- **Readiness, packs, and signing**: `/ready` checks audit, subject-binding key, signer, and source credentials, not live source answers or JWKS failures. Packs return closed lookup results without FHIR parsing or candidate ranking. Production signing supports Vault/OpenBao Transit Unix-socket proxy only (no PKCS#11/cloud KMS plugin).
+- **Public metadata and labels**: `/health`, `/ready`, `/openapi.json`, `/catalog.jsonld`, JWKS, metadata routes, OID4VCI display labels/claim paths, and activated `/v1/public-check` are unauthenticated (and authenticated discovery shows authorised definition labels).
+- **SQLite extract freshness**: trusts the publisher's `published_at` within `maximumExtractAgeSeconds` and a 10-minute future skew cap.
 
-{/* Evidence: products/evidence/contracts/bundle.schema.yaml;
-    products/evidence/contracts/security-invariant-matrix.yaml, V1-I09 and V1-I10;
+{/* Evidence: crates/registry-evidence/src/wallet_presentation.rs, StatusMode, status_required_is_refused_with_a_message_that_says_why,
+    subject_link, WalletPresentationVerifier::verified, ReadRequest;
+    crates/registry-evidence/src/pack_source.rs, require_channel_facts, ChannelMismatch, channel_source_refusals, PackSourceExecutor;
+    crates/registry-adapter-engine/src/host_protocol.rs, HostAccessAttribution;
+    crates/registry-evidence-oid4vp/src/response.rs, a_form_is_one_encrypted_response_or_one_plain_error;
+    crates/registry-evidence-oid4vp/tests/responses.rs, a_wallet_error_fails_the_session_with_a_closed_category;
+    products/evidence/contracts/oid4vp-profile.yaml, not_built, interoperability_target;
+    products/evidence/examples/wallet-presentation/README.md, Limits;
+    products/evidence/examples/wallet-presentation/evidence.yaml;
+    crates/registry-evidence-verifier/src/verifier.rs, unsigned_envelope_is_rejected_by_the_strict_jws_verifier;
+    crates/registry-evidence-oid4vci/src/service.rs, issuer_metadata();
+    crates/registry-evidence-oid4vci/src/metadata.rs, credential_metadata(), display_for, metadata_carries_only_catalog_text,
+    a_projected_structured_value_is_described_under_its_claim_name;
+    crates/registry-evidence/src/runtime.rs, discover(), discovery_definition, discovery_concept, EvidenceRuntime::ready and dependencies_ready;
+    crates/registry-evidence/src/runtime_tests.rs, discovery_requires_authentication_and_returns_no_unentitled_definitions,
+    discovery_publishes_authored_display_and_omits_it_when_absent, future_sqlite_extract_has_a_value_free_startup_warning;
+    products/evidence/contracts/sqlite-extract-source-contract.yaml, maximum_extract_age_seconds, future_dated;
+    crates/registry-adapter-engine/src/component/sqlite_extract.rs, MAXIMUM_PUBLICATION_SKEW;
+    products/evidence/contracts/bundle.schema.yaml; products/evidence/contracts/runtime.schema.yaml;
+    products/evidence/contracts/security-invariant-matrix.yaml, V1-I09;
     crates/registry-adapter-engine/src/evidence.rs, EvidenceLookup and check_read_only_steps;
-    products/evidence/contracts/runtime.schema.yaml;
     crates/registry-evidence/src/auth.rs, SenderConstrained and CONFIRMATION_CLAIM;
-    crates/registry-evidence/src/pack_source.rs, PackSourceExecutor;
-    crates/registry-evidence/src/rate_limit.rs;
-    crates/registry-evidence/src/selector.rs, AmbiguousAuthority;
-    crates/registry-evidence/src/runtime.rs, EvidenceRuntime::ready and dependencies_ready;
+    crates/registry-evidence/src/rate_limit.rs; crates/registry-evidence/src/selector.rs, AmbiguousAuthority;
     crates/registry-evidence/src/contracts.rs, the batch nonce rule;
     crates/registry-evidence/src/config.rs, the Transit Unix-socket signer;
     crates/registry-evidence/src/server.rs, the route table. */}
 
-## How the guarantees are held
-
-The [invariant matrix](https://github.com/registrystack/registry-stack/blob/main/products/evidence/contracts/security-invariant-matrix.yaml)
-holds the complete, normative text: numbered invariants and named cross-cutting controls, each
-with its rule, threat, enforcement, and negative test, including those for holder-bound responses,
-request batches, and the OID4VCI front end. An invariant the matrix adds is binding from the change
-that adds it. Every invariant is held by a named test, and the
-[traceability contract](https://github.com/registrystack/registry-stack/blob/main/products/evidence/contracts/security-test-traceability.yaml)
-links them, and the build fails when an invariant drops its test.
-
-{/* Evidence: products/evidence/contracts/security-invariant-matrix.yaml, invariants,
-    negative_test, and review_rule;
-    products/evidence/scripts/check-contracts.sh;
-    crates/registry-evidence/tests/security_contract_traceability.rs. */}
-
-Production verifies the token before checking for a signed development mark. A verified token
-that carries that mark returns `platform.task-grant.development-assertion` before Evidence reads
-request context or checks the grant deadline.
-
-{/* Evidence: crates/registry-evidence/src/auth.rs, DevelopmentAssertion;
-    crates/registry-evidence/src/runtime_tests.rs, production_rejects_development_task_assertions_before_context. */}
-
 ## What the operator must uphold
 
-{/* Evidence: crates/registry-evidence/src/bundle.rs, validate_runtime_secret_root. */}
+Full duties live in the [operator contract](https://github.com/registrystack/registry-stack/blob/main/products/evidence/OPERATOR-CONTRACT.md):
 
-The matrix describes what the `evidence` binary enforces.
-The [operator contract](https://github.com/registrystack/registry-stack/blob/main/products/evidence/OPERATOR-CONTRACT.md)
-holds the duties no service-side control can hold for you:
+- Follow [Secret files](../hardening-checklist/#secret-files) for `secretProviders.file.root` and files (Evidence and wallet adapters refuse `mountPolicy: compose-native`).
+- Generate distinct raw keys of at least 32 bytes for audit and subject binding (identical references or bytes are refused).
+- Mount packages, `runtime.yaml`, CA bundles, and extracts read-only (Evidence refuses writable files outside read-only mounts).
+- Pass all secrets via `secret:` references only. Sign production via non-exportable workload-local Transit keys ([Rotate signing keys](../../tutorials/rotate-evidence-signing-keys/)).
+- Ship audit to append-only storage ([Operate Evidence audit](../../operate/evidence-audit/)) and keep Evidence and extract-publisher clocks synchronised.
 
-- Follow the [secret root and file rules](../hardening-checklist/#secret-files) for
-  `secretProviders.file.root` and each referenced file. Registry Evidence checks the root before
-  resolving the files.
-- Generate the audit and subject-binding masters independently, at least 32
-  bytes each, under distinct references. The runtime refuses equal references
-  or equal bytes.
-- Mount the package and `runtime.yaml` read-only and unwritable by the service
-  process. Evidence refuses to start from a file with any write permission
-  unless its filesystem is mounted read-only. There is no upload, reload, or
-  override: a change is a new candidate.
-- Pass source credentials and signing material only through secret
-  references, never in YAML values, Rhai, command arguments, logs, or
-  snapshots.
-- Sign production and evidence-grade deployments through a workload-local
-  Transit key that stays non-exportable, and retire signing keys as
-  [Rotate Registry Evidence signing keys](../../tutorials/rotate-evidence-signing-keys/)
-  shows.
-- Ship the audit log to append-only storage and rotate its master as
-  [Operate the Registry Evidence audit log](../../operate/evidence-audit/)
-  shows.
-- Keep the Evidence host's clock synchronized, and make sure each SQLite
-  extract publisher writes an accurate publication time. Extract age and the
-  10-minute future-date allowance are measured against the Evidence clock, so
-  a drifting clock on either side can refuse a current extract or keep an old
-  one in service. When preflight reports a future-dated extract, check the
-  publisher's clock or the extract's publication time, then republish the
-  extract and restart Evidence.
-
-{/* Evidence: products/evidence/OPERATOR-CONTRACT.md, "Audit and operational data", evidence.deployment.future-extract;
+{/* Evidence: crates/registry-evidence/src/bundle.rs, validate_runtime_secret_root, validate_read_only;
+    products/evidence/OPERATOR-CONTRACT.md, evidence.deployment.future-extract;
     products/evidence/contracts/bundle.schema.yaml, hashKeyRef;
     products/evidence/contracts/runtime.schema.yaml, secretProviders;
-    crates/registry-evidence/src/bundle.rs, validate_read_only. */}
-
-Registry Evidence and both wallet adapters refuse `secretProviders.file.mountPolicy`, so their
-key files keep the owner-only rule on Docker Compose too. See the
-[hardening checklist](../hardening-checklist/#secret-files).
-
-{/* Evidence: crates/registry-evidence/src/config.rs, COMPOSE_NATIVE_REFUSED_ACTION. */}
+    crates/registry-evidence/src/config.rs, COMPOSE_NATIVE_REFUSED_ACTION. */}
 
 ## Report a vulnerability
 
-Report a suspected vulnerability through the process in
-[Report a vulnerability](../report-a-vulnerability/).
+Report suspected vulnerabilities through [Report a vulnerability](../report-a-vulnerability/).
 
 ## Next
 

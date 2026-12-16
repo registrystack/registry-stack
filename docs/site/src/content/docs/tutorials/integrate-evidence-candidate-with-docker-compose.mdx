@@ -16,28 +16,21 @@ tutorial_test:
   skip: drift-checked by evidence-production-build-docs.test.mjs; needs Docker Compose
 ---
 
-You have a candidate from `rstack evidence package` that signs through a Transit proxy, and you run
-containers with Docker Compose. Run that candidate unchanged, with the runtime, secrets, Transit
-socket, and audit storage each mounted separately; the package digest stays the same as on a host
-deployment.
+Run a Transit-signed candidate from `rstack evidence package` unchanged in Docker Compose, keeping the runtime file, secrets, Transit socket and audit storage on separate mounts.
+The package digest stays identical to a host deployment.
 
 ## What you need
 
-- The candidate directory, holding `bundle/`, `runtime.yaml`, and `compiled-authority.yaml`.
-- A reviewed Registry Evidence image, pinned by digest.
-- A running Transit proxy whose socket directory you can mount, set up as in
-  [Configure Transit signing for Registry Evidence](../move-evidence-to-production-signing/).
-- An owner-only secret directory and storage that UID and GID `65532` can write.
-- The Compose adapter from your release's source archive,
-  `https://github.com/registrystack/registry-stack/archive/refs/tags/v<version>.tar.gz`, where
-  `<version>` is the version `rstack evidence --version` prints. The archive unpacks to
-  `registry-stack-<version>/`, and the adapter is its `docker/` directory. Copy that directory to
-  `evidence-compose/`, your operator-owned copy, and run every command from inside it.
+- The candidate directory holding `bundle/`, `runtime.yaml` and `compiled-authority.yaml`.
+- A reviewed Registry Evidence image pinned by digest.
+- A running Transit proxy socket from [Configure Transit signing](../move-evidence-to-production-signing/).
+- An owner-only secret directory and writable audit storage for UID and GID `65532`.
+- The `docker/` directory from your release archive (`https://github.com/registrystack/registry-stack/archive/refs/tags/v<version>.tar.gz`, matching `rstack evidence --version`). Copy it to `evidence-compose/` and run every command from there.
 
 ## Set the Compose adapter inputs
 
-The Compose file is `compose/docker-compose.yaml` in `evidence-compose/`. You own it;
-`rstack evidence package` does not write it. It reads five variables:
+You own `compose/docker-compose.yaml` in `evidence-compose/` (`rstack evidence package` never writes it).
+Set its five variables and verify the rendered config:
 
 ```sh test-skip="needs the reader's candidate, secrets, Transit proxy, and reviewed image"
 export EVIDENCE_CANDIDATE_DIR='<candidate>'
@@ -48,31 +41,28 @@ export EVIDENCE_IMAGE='<reviewed-evidence-image-by-digest>'
 docker compose -f compose/docker-compose.yaml config
 ```
 
-`EVIDENCE_CANDIDATE_DIR` is the whole candidate directory, the one containing `bundle/` and
-`compiled-authority.yaml`. The adapter mounts its bundle read-only at
-`/etc/registry-evidence/bundle`, and the runtime's `package.root` must name that directory. The
-adapter mounts the container runtime file at `/etc/registry-evidence/runtime.yaml` and the secret
-root at
-`/run/secrets/registry-evidence`, both read-only, the Transit socket directory read-only at
-`/run/registry-evidence`, and the `evidence-audit` named volume at `/var/lib/registry-evidence`,
-its only writable mount.
+`EVIDENCE_CANDIDATE_DIR` is the whole candidate directory holding `bundle/` and `compiled-authority.yaml`.
+The Compose adapter mounts:
 
-The service runs as `65532:65532` with `read_only`, `cap_drop: [ALL]`, `no-new-privileges`, and a
-read-only `/dev/shm` tmpfs. Registry Evidence receives the proxy socket, never a provider token.
+- `bundle/` read-only at `/etc/registry-evidence/bundle` (`package.root` must match this path).
+- The container runtime file read-only at `/etc/registry-evidence/runtime.yaml`.
+- The secret root read-only at `/run/secrets/registry-evidence`.
+- The Transit socket directory read-only at `/run/registry-evidence`.
+- The `evidence-audit` named volume at `/var/lib/registry-evidence`, the only writable mount.
+
+The container runs as `65532:65532` with `read_only`, `cap_drop: [ALL]`, `no-new-privileges` and a read-only `/dev/shm` tmpfs.
+Registry Evidence receives the proxy socket and never a provider token.
 
 {/* Evidence: docker/compose/docker-compose.yaml; docker/compose/README.md; release/docker/Dockerfile.evidence; crates/registry-evidence/src/bundle.rs, load_pinned */}
 
 ## Write the container runtime file
 
-Start the container runtime file from `compose/runtime.docker.yaml`. It already names the
-container paths the adapter mounts, binds `0.0.0.0:8080` under
-`networkExposure: container-private`, and selects a Transit signer. Set `signer.keyName` and `signer.keyVersion` to the values in your
-candidate's `runtime.yaml`; the adapter's copy pins key version 1.
+Start from `compose/runtime.docker.yaml`.
+It already sets container mount paths, binds `0.0.0.0:8080` under `networkExposure: container-private` and selects a Transit signer.
+Update `signer.keyName` and `signer.keyVersion` to match your candidate's `runtime.yaml` (the template pins key version `1`).
 
-A packaged candidate is refused until its target authority is activated, and the adapter's runtime
-file carries no `authority` block. Add one yourself. Keep its `root` inside the audit volume,
-because the maintained preflight accepts only one writable mount, and set `target` to the `id` in
-your `target.yaml`:
+Add an `authority` block so the runtime can load the activated target authority.
+Keep `authority.root` inside `/var/lib/registry-evidence` (the only writable mount the preflight permits) and set `target` to the `id` in your `target.yaml`:
 
 ```yaml
 authority:
@@ -104,11 +94,10 @@ the `evidence` service's `volumes` in your copy of the adapter:
       - <host-extract-file>:/etc/registry-evidence/extracts/<extract-file>.sqlite:ro
 ```
 
-The file must be readable by UID `65532`. Evidence opens an extract as immutable and refuses a
-symbolic link or a writable file; the read-only mount satisfies the second, and the preflight
-refuses a writable mount under `/etc`. Keep extracts out of `/var/lib/registry-evidence`:
-that is the audit volume, the one writable mount. Publish a replacement extract as a new file and
-restart, never by changing the mounted one.
+Each extract file must be readable by UID `65532`.
+Evidence opens extracts in immutable mode and refuses symbolic links or writable files.
+The read-only mount satisfies the second rule, and the preflight refuses writable mounts under `/etc`.
+Keep extracts out of `/var/lib/registry-evidence` (the audit volume), and publish refreshes to a new path before restarting.
 
 {/* Evidence: products/evidence/contracts/runtime.schema.yaml, sourceExtracts;
     crates/registry-evidence/src/bundle.rs, runtime_binding_findings, source-extract-unbound and -unused;
@@ -117,12 +106,10 @@ restart, never by changing the mounted one.
 
 ## Give the runtime file to the service user
 
-Startup refuses the runtime file unless it and every directory above it, as the container sees
-them, are owned by root or the runtime user (UID 65532 in the images) and not writable by group or
-others. A symbolic link anywhere in the path is refused. Docker shows the container the owner the
-file has on the host, so a file you wrote as yourself fails with
-`platform.runtime-config.unsafe-file`. The adapter mounts this one file under directories the image
-owns, so only the file needs changing. Do this once your edits are finished:
+Startup refuses the runtime file unless it and every parent directory are owned by root or UID `65532`.
+It also refuses symbolic links and group- or world-writable permissions.
+Because Docker exposes the file's host owner, a file owned by your user fails with `platform.runtime-config.unsafe-file`.
+Once your edits are finished, transfer ownership of the file:
 
 ```sh test-skip="needs root on the reader's host"
 sudo chown 65532:65532 "$EVIDENCE_RUNTIME_FILE"
@@ -186,9 +173,8 @@ python3 runtime-preflight.py \
   --service evidence=evidence
 ```
 
-Changing only the container runtime file leaves the package digest unchanged, so fixtures need not
-run again; [Build and deploy a Registry Evidence project](../build-and-deploy-evidence-project/)
-explains the digests.
+Changing only the container runtime file leaves the package digest unchanged, so fixtures do not need to rerun.
+See [Test and deploy an Evidence project](../build-and-deploy-evidence-project/) for how digests work.
 
 {/* Evidence: crates/registry-evidence/src/main.rs, require_audit_under; crates/registry-evidence/src/runtime.rs; docker/runtime-preflight.py */}
 
@@ -199,22 +185,14 @@ docker compose -f compose/docker-compose.yaml up -d
 docker compose -f compose/docker-compose.yaml logs evidence
 ```
 
-The image's default command is `serve --runtime-config /etc/registry-evidence/runtime.yaml`, so
-`up` needs no arguments. The log carries an `evidence service listening` record once every listener
-is bound; if it is missing, the log names the startup failure. The adapter publishes no port, so
-reach the listener from another service on the Compose network and put TLS termination ahead of it.
-A passing `/ready` healthcheck establishes the runtime's readiness boundary, not upstream
-source-data availability. Run the target-host preflight above before deployment. A stale or
-unavailable source can refuse evaluations that need it while other sources remain serviceable.
-Keep the [operator contract](https://github.com/registrystack/registry-stack/blob/main/products/evidence/OPERATOR-CONTRACT.md)
-as the owning definition of readiness and dependency checks.
+The image defaults to `serve --runtime-config /etc/registry-evidence/runtime.yaml`.
+Check the logs for `evidence service listening`.
+Because the adapter publishes no host port, reach the listener over the Compose network and terminate TLS in front of it.
 
-Use the safe source diagnostic categories and
-[value-free audit outcomes](../../operate/evidence-audit/#read-what-an-entry-establishes) for alerts.
-Alert on sustained dependency failures and audit/readiness faults without exporting selectors,
-source responses, credentials, or raw transport errors. Follow the configured operator recovery
-and retry budget; an unavailable upstream does not establish a recovery time, so do not invent a
-`Retry-After` interval.
+A passing `/ready` check confirms runtime readiness, not upstream source availability.
+Run `runtime-preflight.py` before deployment, and keep the [operator contract](https://github.com/registrystack/registry-stack/blob/main/products/evidence/OPERATOR-CONTRACT.md) as the owning reference for readiness and dependency checks.
+Alert on sustained dependency, readiness and audit faults using [value-free audit outcomes](../../operate/evidence-audit/#read-what-an-entry-establishes), without exporting selectors, source responses, credentials or raw transport errors.
+Follow your configured retry budget, and do not invent a `Retry-After` interval when an upstream source is unavailable.
 
 {/* Evidence: release/docker/Dockerfile.evidence; crates/registry-evidence/src/server.rs */}
 

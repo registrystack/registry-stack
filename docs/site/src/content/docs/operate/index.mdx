@@ -1,6 +1,6 @@
 ---
-title: Operator handoff
-description: Prepare a Registry Stack deployment for its operators.
+title: Operator handoff and recovery
+description: Record what each service needs to run and find the procedure for a failed check, stuck work or a restore.
 status: current
 owner: registry-docs
 source_repos:
@@ -11,18 +11,22 @@ locale: en
 standards_referenced: []
 ---
 
-Before handing a retained Registry Stack product to operators, use that product's deployment guide
-to record its configuration revision, external dependencies, credentials, audit destination,
-health checks, backup scope, upgrade procedure, and rollback boundary.
+Before you hand over a service, check that the operator can tell which release is running,
+whether it can take traffic and what they can restore.
 
-Continue with the [operations overview](advanced/) and the product-specific pages linked from its
-documentation section.
+## Record for each service
 
-Use the [retention map](retention-and-persistent-state/#find-the-owning-retention-control) to
-locate each product's data and audit settings. Check the existing
-[container exposure example](breg/#serve-the-container-image) before binding a container listener,
-and verify downloaded assets with the release's
-[release verification procedure](https://github.com/registrystack/registry-stack/blob/main/release/VERIFY.md).
+- The [verified release](https://github.com/registrystack/registry-stack/blob/main/release/VERIFY.md),
+  configuration revision, dependencies and [exposed listeners](breg/#serve-the-container-image).
+- Who can [rotate credentials and trust](advanced/rotate-credentials-and-trust/).
+  Record where the credentials are held. Keep their values out of the handoff.
+- The health and readiness checks, audit destination and
+  [retention settings](retention-and-persistent-state/#find-the-owning-retention-control).
+- What the [backup covers](advanced/back-up-and-restore/) and when
+  [rollback stops being safe](advanced/upgrade-and-retire/#roll-back).
 
-To find work that has not finished and clear it, use
-[Find and clear stuck work](stuck-work/).
+## When a service fails
+
+If the process is running but requests fail, [check readiness and diagnose the refusal](advanced/inspect-and-diagnose/).
+If a request was accepted but never finished, [find the work before retrying](stuck-work/).
+For a gap in Registry Evidence audit records, [check the audit log](evidence-audit/).

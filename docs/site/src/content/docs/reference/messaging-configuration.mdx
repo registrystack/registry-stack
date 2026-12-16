@@ -17,23 +17,9 @@ import ConfigurationFormatChecks from '../../../components/ConfigurationFormatCh
 import ConfigurationReference from '../../../components/ConfigurationReference.astro';
 import reference from '../../../data/generated/messaging-configuration.json';
 
-Look up configuration keys for `messaging.yaml`, each template version's `template.yaml`, each
-provider package's `provider.yaml`, and the operator's `runtime.yaml`.
+Look up keys for `messaging.yaml` (authored package), `templates/<id>/<version>/template.yaml`, `providers/<id>/provider.yaml`, and `runtime.yaml` (operator deployment). Keys follow the pre-1.0 grammar and may change.
 
-## Scope
-
-Keys follow the current grammar, which is not frozen.
-
-`messaging.yaml` is the authored package: sender profiles, access profiles, and the templates and
-providers it uses. `templates/<id>/<version>/template.yaml` declares one template version's channel,
-locales, and parts. `providers/<id>/provider.yaml` declares an HTTP provider package and its
-capabilities. `runtime.yaml` is the operator's deployment file: listener, database, package,
-identity, authentication, provider connections, audit, and retention.
-
-A schema-valid document still needs the checks `messagingctl check` runs, because cross-file
-references, template rendering, and provider scripts cannot be expressed in a schema.
-[Configuration files](../configuration-files/) describes the YAML rules and environment
-substitution that apply when the runtime reads `runtime.yaml`.
+JSON Schema alone does not prove validity: run `messagingctl check` to verify cross-file references, template rendering, and provider scripts. [Configuration files](../configuration-files/) states the shared YAML subset, `${VAR}` substitution, secret-provider rules, listener/metrics-listener rules, database TLS rules, and audit rotation rules that apply to `runtime.yaml`.
 
 {/* Evidence: crates/registry-messaging-core/src/package.rs, MessagingProject;
     crates/registry-messaging/src/config.rs, RuntimeConfig;
@@ -42,12 +28,7 @@ substitution that apply when the runtime reads `runtime.yaml`.
 
 ## Read the tables
 
-`fields[]` means an array item; `providers.*` means a map entry whose name you choose.
-Required fields inside an optional object apply when that object is present.
-Conditional fields depend on the selected variant or another configuration value.
-Accepted values list the union across variants; constraints separated by `or` are alternatives.
-A schema default applies only where that variant declares it. `Not specified` does not mean
-that every value is accepted.
+`fields[]` is an array item and `providers.*` is a named map entry. Required fields inside an optional object apply when that object is present. Conditional fields depend on the variant or another key. `Not specified` does not mean every value is accepted.
 
 <ConfigurationReference contracts={reference.contracts} prefix="messaging" />
 
@@ -56,186 +37,58 @@ that every value is accepted.
 
 ## Deployment posture
 
-With neither `--posture` nor `REGISTRY_STACK_POSTURE`, the deployment uses `production`.
-The two inputs must agree when both are present.
-Use `--posture development` for a development runtime file.
-`check` reports development settings as errors in production and warnings in development.
+The default posture is `production` (`--posture` and `REGISTRY_STACK_POSTURE` must match when both are set). `messagingctl check` reports development settings as errors in production and warnings in development.
 
-The listener's `tlsTermination: loopback-plaintext` restricts its bind address to loopback in either posture.
-`database.transport: loopback-plaintext` allows a PostgreSQL socket, a loopback IP, or `localhost`.
-`database.transport: private-network-plaintext` requires development.
-Under a plaintext transport, a host name such as `localhost` is looked up once when the runtime starts, and each connection goes to the addresses that lookup returned.
-With `load_balance_hosts=random`, the random choice is over each checked TCP address and each Unix socket entry, not over the hosts as written.
-A non-loopback HTTP issuer requires development and `allowInsecureHttp: true` in its entry under `authentication.oidc.issuers`.
-A loopback HTTP issuer needs no opt-in.
+- `listener.tlsTermination: loopback-plaintext` binds loopback only in either posture.
+- `database.transport` defaults to `verified-tls`. `loopback-plaintext` permits Unix sockets, loopback IPs, and `localhost`. `private-network-plaintext` requires development. Under plaintext transports, hostnames resolve once at startup, and `load_balance_hosts=random` chooses across resolved TCP addresses and Unix sockets.
+- Non-loopback HTTP issuers require development and `allowInsecureHttp: true`. Loopback HTTP issuers need no opt-in.
 
 {/* Evidence: crates/registry-messaging/src/config.rs finish_load, check_database, check_oidc;
     crates/registry-platform-config/src/blocks.rs permitted_transport;
     crates/registry-platform-postgres/src/lib.rs postgres_connection. */}
 
-## The runtime file
+## Runtime rules
 
-Registry Messaging reads one versioned operator document, selected with
-`messaging --runtime-config ABSOLUTE_FILE serve`.
-The selected file path and every operated resource path are absolute.
-The document is at most one mebibyte.
+Run `messaging --runtime-config ABSOLUTE_FILE serve` with envelope `apiVersion: id.registrystack.org/formats/messaging/runtime/v1alpha1` and `kind: MessagingRuntimeConfig` (at most 1 MiB, absolute paths). The former `registry.registrystack.org/messaging-runtime/v1alpha1` and removed keys are refused with their replacements named. See the [starter runtime example](https://github.com/registrystack/registry-stack/blob/main/products/messaging/examples/starter/runtime.example.yaml).
 
-The closed envelope is:
+### Package, authentication, audit, and metrics
 
-```yaml
-apiVersion: id.registrystack.org/formats/messaging/runtime/v1alpha1
-kind: MessagingRuntimeConfig
-```
-
-The former `registry.registrystack.org/messaging-runtime/v1alpha1` is refused with this replacement named.
-A removed key is refused with the key that replaced it.
-Every mapping is closed: an unknown key is refused with its path, so a misspelled setting never falls back to a default silently.
-The JSON Schema for editors states the same grammar, and the
-[starter runtime example](https://github.com/registrystack/registry-stack/blob/main/products/messaging/examples/starter/runtime.example.yaml)
-is a complete, commented document.
-
-`messagingctl check --runtime-config FILE` checks the same document offline, with no built package, database, network, or secret.
-It checks against the authoring project or package that `--project` or `--package` names, or else against the package that `package.root` names, its pinned digest included.
-Each `${VAR}` expression is checked by its syntax and position, and with `--environment` it is filled from the environment and checked by its value.
-The check reports every finding at once, each with its code, member, and line and column.
-It exits 0 when the document is accepted, 1 when it is refused, 2 for a usage error, and 3 when the file or the package it names cannot be read.
-`--deny-warnings` refuses a document with a warning.
-
-{/* Evidence: crates/registry-messaging/src/config.rs, MESSAGING_RETIRED_API_VERSIONS and RuntimeConfig;
-    crates/registry-messagingctl/src/lib.rs, deny_warnings and MAXIMUM_DATA_BYTES;
-    crates/registry-messagingctl/src/cli_contract_tests.rs, project_check_accepts_an_exact_warning_without_weakening_deny_warnings. */}
-
-## Environment expressions
-
-The shared runtime configuration loader parses YAML before it substitutes `${VAR}`, `${VAR:-default}`, or `${VAR:?message}` inside string values.
-Comments are not expanded.
-Substitution cannot create keys, lists, or YAML documents, and an expanded string remains a string.
-A missing required variable fails with a field-addressed diagnostic that does not reveal its value.
-
-Keys remain literal.
-Expressions are refused in or under members whose names end in `Ref` or `Refs`, and in secret-provider declarations.
-Credentials remain literal `secret:` references to an explicitly declared provider.
-The loader never substitutes a secret value into runtime configuration.
-
-{/* Evidence: crates/registry-messaging/src/config.rs, RuntimeConfig;
-    crates/registry-platform-config/src/blocks.rs, ListenerNetworkExposure. */}
-{/* TODO[evidence]: the substitution rules belong to the shared RuntimeConfigLoader; cite its test for expressions in Ref members. */}
-
-## Package, listener and metrics
-
-`package.root` is an installed package produced by `messagingctl package`, including `SHA256SUMS`, `messaging.yaml`, `providers/`, and `templates/`.
-`package.expectedDigest`, when set, pins the package to a `sha256:` digest.
-The runtime, `messagingctl check`, and `messagingctl apply` refuse a package whose digest differs, before any database is reached.
-`messagingctl check` reports the digest to pin.
-
-`listener` is required.
-`listener.bind` is one numeric socket address and must be explicit, such as `127.0.0.1:8107`.
-`listener.tlsTermination` is required: use `operator-controlled-upstream` behind an operator-managed TLS edge, or `loopback-plaintext` for direct local development, which is refused on any non-loopback bind.
-`listener.networkExposure` defaults to `private-address`; `container-private` permits an unspecified bind only for a listener kept on a private container network.
-A public unicast address is refused under every combination.
-
-`metricsListener` is optional.
-When it is present, its `bind` is required and `/metrics` is served on that socket only; when it is absent, no metrics are served.
-The address must be a concrete loopback or private address on a non-zero port, and must not share a socket with the public listener (a wildcard on the listener's port counts as shared).
-`metricsListener.networkExposure` defaults to `private-address`.
-`container-private` also permits `0.0.0.0` or `::`, for a container whose private address is not known when the file is written, and every other refusal still applies.
-
-The metrics are Prometheus text, and every label is closed:
+- **Package pin**: `package.root` points to a built package (`SHA256SUMS`, `messaging.yaml`, `providers/`, `templates/`). When `package.expectedDigest` is set, `serve`, `check`, and `apply` refuse a mismatched `sha256:` digest before connecting to PostgreSQL.
+- **OIDC `allowedClients`**: required on every issuer entry. Set `from-package` to admit exactly the package's `requesterClients`, or provide a nonempty list covering every profile's requester clients (`messaging.runtime.profile-client-not-allowed` otherwise). Omission, empty lists, duplicates, and `unrestricted` are refused (`messaging.runtime.allowed-clients-required`). `assertionIssuers` binds each allowed client to at most 16 assertion authorities (omitted refuses exchanged tokens). The former `jwksUri` key is refused in favour of `jwksSource`. See [Request an access token](../../configure/request-an-access-token/) for token rules.
+- **Audit**: `audit.hashKeyRef` keys caller and recipient pseudonyms (it does not sign or chain logs). Rotating it breaks pseudonym joins across the rotation boundary but does not free idempotency keys. Applied `messagingctl` commands write a sibling `messagingctl` file (or stderr when `audit.destination` is `stdout`). A failed writer makes `/ready` fail until restart.
+- **Metrics**: when `metricsListener.bind` is set, `/metrics` exposes closed-label Prometheus series:
 
 | Series | Type | Labels |
 |---|---|---|
 | `messaging_http_requests_total` | counter | `route` (template), `method`, `status` (class) |
 | `messaging_authentication_refusals_total` | counter | `reason` |
-| `messaging_provider_callbacks_total` | counter | `outcome` |
-| `messaging_provider_attempts_total` | counter | `outcome`: `accepted`, `transient`, `permanent`, `maybe-sent` |
-| `messaging_limit_refusals_total` | counter | `limit`: `rate`, `daily`, `pacing`, `callback` |
-| `messaging_request_refusals_total` | counter | `check`: the closed set of 45 failed checks, every value published at zero |
-| `messaging_retention_runs_total` | counter | `outcome`: `erased`, `idle`, `failed` |
-| `messaging_dispatch_jobs` | gauge | `state`: `pending`, `leased`, `unknown` |
+| `messaging_provider_callbacks_total` | counter | `outcome` (`unverified`, `unreadable`, `ignored`, `applied`, `unchanged`, `unmatched`, `ambiguous`, `unavailable`) |
+| `messaging_provider_attempts_total` | counter | `outcome` (`accepted`, `transient`, `permanent`, `maybe-sent`) |
+| `messaging_limit_refusals_total` | counter | `limit` (`rate`, `daily`, `pacing`, `callback`) |
+| `messaging_request_refusals_total` | counter | `check` (45 closed checks, published at zero) |
+| `messaging_retention_runs_total` | counter | `outcome` (`erased`, `idle`, `failed`) |
+| `messaging_dispatch_jobs` | gauge | `state` (`pending`, `leased`, `unknown`) |
 
-Counters are per process and start at zero.
-`messaging_dispatch_jobs` is read from the database on each scrape.
-The queue depth is `pending` plus `leased`, and `unknown` is the number of messages waiting for an operator to settle.
-When the database cannot answer, that scrape has no `messaging_dispatch_jobs` samples, and the runtime logs a warning.
-A `messagingctl retention erase-expired` run is a separate process and is recorded in the audit journal, not in these counters.
+`messaging_dispatch_jobs` reads PostgreSQL on scrape (omitted with a warning if the database is unreachable). Queue depth is `pending` + `leased`. `unknown` counts messages awaiting operator settlement. `messagingctl retention erase-expired` journals to audit rather than these counters.
 
-{/* Evidence: crates/registry-messaging/src/config.rs, TlsTermination and RuntimeConfig;
+{/* Evidence: crates/registry-messaging/src/config.rs, MESSAGING_RETIRED_API_VERSIONS, TlsTermination, RuntimeConfig and the allowedClients refusal for unrestricted;
+    crates/registry-messagingctl/src/lib.rs, deny_warnings and MAXIMUM_DATA_BYTES;
     crates/registry-platform-config/src/blocks.rs, ListenerNetworkExposure;
-    crates/registry-messaging/src/http.rs, messaging_limit_refusals_total. */}
-{/* TODO[evidence]: no single test enumerates the seven metric series and their label values; cite the metrics module once a test does. */}
-
-## Secrets, database, authentication and audit
-
-`secretProviders` explicitly enables each accepted reference form.
-Declare `file: {root: ABSOLUTE_DIRECTORY}` before you use `secret:file/name`, and `environment: {}` before you use `secret:env/NAME`.
-At least one is required, and the runtime does not fall back from one provider to another.
-
-`database.runtimeUrlRef` supplies the service connection and `database.migrationUrlRef` the operator-run migration connection, each a PostgreSQL URL held in a secret.
-`database.transport` defaults to `verified-tls` for both URLs. Use `loopback-plaintext` for a Unix socket,
-a numeric loopback address, or `localhost`. Development also permits `private-network-plaintext` for private database hosts.
-`database.caBundleRef` optionally selects the PEM bundle of a private CA.
-
-Each entry under `authentication.oidc.issuers` requires `issuer`, `audience`, and `allowedClients`.
-`allowedClients` is required. Write `from-package` to admit exactly the requester clients of the package's access profiles, so the clients are written once, in the package. A list is also accepted. It lists at least one distinct client and must include every requester client that an access profile names, or the runtime refuses to start with `messaging.runtime.profile-client-not-allowed`. A profile that no admitted client could reach is refused at load.
-Messaging refuses an omitted member, an empty list, a repeated client and the `unrestricted` keyword with `messaging.runtime.allowed-clients-required`.
-`scopeClaim` defaults to `scope`.
-`jwksSource` defaults to issuer discovery and can instead select `{type: static, documentRef: secret:...}` or `{type: uri, uri: HTTPS_URL}`.
-The former `jwksUri` member is refused.
-`assertionIssuers` maps an allowed client to at least one and at most 16 assertion authorities that it may exchange a subject token from.
-A deployment that performs no token exchange leaves it empty, and an exchanged token is then refused.
-Tokens must be `at+jwt` access tokens.
-[Request an access token from your own code](../../configure/request-an-access-token/) describes the shared per-resource access-token profile: algorithms, token type, audience, scope and actor separation, issuer-network policy, lifetime and safe diagnostics.
-
-`audit.destination` selects `file` (the default) or `stdout`.
-File mode uses `audit.path`, `audit.rotateBytes`, and `audit.retentionDays` for a per-process JSON Lines stream.
-File acceptance includes fsync; stdout is best-effort and requires the deployment's log pipeline for durable retention.
-Each process uses its own destination: applied operator commands write a sibling `messagingctl` file, or stderr when the runtime uses stdout, which keeps command stdout machine-readable.
-
-`audit.hashKeyRef` supplies the key for minimised identifier references.
-It does not sign or chain the journal.
-Rotating it changes the caller and recipient pseudonyms that later audit records carry, so records written before and after the rotation no longer join on them.
-It frees no idempotency key, because that key is scoped to the caller's issuer and subject.
-External tamper evidence and complete off-host retention are deployment responsibilities.
-`retentionDays` removes local rotated segments, so ship required records before that retention expires.
-A failed writer remains unhealthy until restart and makes `/ready` fail.
-
-{/* Evidence: crates/registry-messaging/src/config.rs, RuntimeConfig, retired_api_versions and the allowedClients refusal for unrestricted;
+    crates/registry-messaging/src/http.rs, messaging_limit_refusals_total;
     products/messaging/generated/runtime/runtime.schema.json, assertionIssuers, hashKeyRef and transport. */}
-{/* TODO[evidence]: the 16-authority cap on assertionIssuers and the failed-writer /ready behaviour have no cited test. */}
+{/* TODO[evidence]: the substitution rules belong to the shared RuntimeConfigLoader; cite its test for expressions in Ref members. No single test enumerates all metric series and label values; the 16-authority cap on assertionIssuers and failed-writer /ready behaviour have no cited test. */}
 
 ## Retention
 
-`retention` bounds how long data is kept:
+| Key | Default | Bounds | Trigger and effect |
+|---|---|---|---|
+| `payloadRetentionDays` | 7 | 1 to 30 | Counts from terminal state (`delivered`, `failed`, `expired`, `cancelled`). Erases rendered parts and recipient contact while keeping the message record. |
+| `recordRetentionDays` | 90 | `payloadRetentionDays` to 3650 | Counts from terminal state. Deletes the record, attempts, and receipts, leaving only a spent-key digest so repeats answer `idempotency.expired`. |
+| `receiptRetentionDays` | 7 | 1 to 365, and at most `recordRetentionDays` | Counts from acceptance (the idempotency window). Drops stored submission receipt and raw caller/key fields, leaving the request hash and spent-key digest: same-request replays answer `idempotency.expired` and changed requests answer `idempotency.key-reused`. |
 
-| Key | Default | Bounds |
-|---|---|---|
-| `payloadRetentionDays` | 7 | 1 to 30 |
-| `recordRetentionDays` | 90 | `payloadRetentionDays` to 3650 |
-| `receiptRetentionDays` | 7 | 1 to 365, and at most `recordRetentionDays` |
+A submission whose `expiresAt` is past or exceeds `payloadRetentionDays` after acceptance fails with `request.unprocessable`. Active (`queued`, `sending`, `unknown`) messages are never erased.
 
-The start record carries the deployed values.
-`receiptRetentionDays` is also the idempotency window.
-A submission that repeats the request of a key whose receipt is older is refused with `idempotency.expired`, and one that changes the request under the key is refused with `idempotency.key-reused` whatever the key's age.
-A submission whose `expiresAt` is already past, or falls more than `payloadRetentionDays` after acceptance, is refused with `request.unprocessable`, so a message is never still waiting to send when its payload's period could end.
-
-Each period counts from the moment the message reached a terminal state (delivered, failed, expired, or cancelled), not from acceptance, so a message still waiting in a retry keeps its payload.
-
-- `payloadRetentionDays` after that moment, the rendered parts and the recipient contact are erased and the message record stays.
-- `recordRetentionDays` after it, the record is deleted with its attempts and receipts.
-  The idempotency key stays spent, held only as a digest of the caller and the key with its times, and a repeat of it, with the same request or another, is refused with `idempotency.expired`.
-- `receiptRetentionDays` after acceptance, the stored submission receipt is dropped together with the raw issuer, subject, and key beside it.
-  The request hash stays with the message record.
-  The same caller's repeat of its request under the key is refused with `idempotency.expired` and a changed request with `idempotency.key-reused`; their SHA-256 digest keeps the key spent for that caller alone.
-
-A message that is queued, sending, or in an unknown outcome is never erased, and an operator retry committed while a sweep waits for the message keeps its payload.
-
-The runtime sweeps once at start and then hourly, under the runtime credential.
-A sweep erases in batches of at most 1,000 of each kind, each batch its own transaction, and journals `messaging.retention.erased` with the counts for every batch that erased something.
-`messagingctl retention erase-expired --before <RFC 3339 instant>` runs the same sweep on demand under the migration credential.
-It previews by default and erases with `--apply`.
-It journals every applied batch through its process audit writer (the first one even when it erased nothing), and refuses a cutoff later than the database's clock.
-Batches committed before a failure stay erased and journaled.
-One advisory lock, taken by each batch, serialises the runtime's sweep and the command.
+The runtime sweeps at startup and hourly in batches of at most 1,000 per kind (each batch its own transaction, journaling `messaging.retention.erased`). Run `messagingctl retention erase-expired --before <RFC 3339>` (preview by default, `--apply` to erase, cutoff cannot exceed the database clock) for on-demand erasure under the migration credential. One advisory lock per batch serialises the runtime sweep and CLI command.
 
 {/* Evidence: crates/registry-messaging/src/config.rs, payload_retention_days and RetentionConfig;
     crates/registry-messagingctl/src/lib.rs, erase-expired. */}
@@ -243,209 +96,48 @@ One advisory lock, taken by each batch, serialises the runtime's sweep and the c
 
 ## Provider connections
 
-`providers` gives each provider that `messaging.yaml` declares its connection, keyed by the provider id and tagged with the same `type`.
-A connection for a provider the package does not declare, or with another type, is refused.
-A declared provider with no connection is not activated: startup logs a warning, and its messages fail with the attempt failure code `provider-unconfigured` without a send.
-Every credential, trust bundle, and callback secret is a `secret:` reference, resolved once at startup before either listener binds.
-A provider that cannot be activated stops the runtime with an error that names the provider and the member, never a value.
+`providers` binds each package-declared provider by id and matching `type`. Undeclared or type-mismatched connections are refused. Declared providers with no connection log a startup warning and fail sends with `provider-unconfigured`. All credentials, trust bundles, and callback secrets use `secret:` references resolved before listeners bind.
 
-An `smtp` connection takes these keys:
-
-| Key | Required | Meaning |
-|---|---|---|
-| `host` | yes | The relay's DNS name or IP literal, at most 253 bytes; the name TLS verifies |
-| `tls` | yes | `starttls`, `implicit`, or `loopback-plaintext` (plaintext to a loopback relay, valid in either posture) |
-| `port` | no | Defaults to 587 for `starttls` and 465 for `implicit`; required for `loopback-plaintext` |
-| `authentication` | no | `usernameRef` and `passwordRef` |
-| `attemptTimeoutMilliseconds` | no | One attempt's whole budget, 1000 to 60000, default 30000 |
-| `caBundleRef` | no | A PEM root trusted besides the public web roots |
-| `allowedPrivateCidrs` | no | Exact private networks the relay may resolve into |
-
-An `http` connection takes these keys:
-
-- `baseUrl` (required): origin and path prefix ending in `/`; `https`, or `http` only to a loopback host.
-- `attemptTimeoutMilliseconds` (required): one send's whole budget, 1 to 10000.
-- `maximumResponseBytes` (required): the largest response body read, at most 1 MiB.
-- `maximumConcurrentRequests` (required): sends in flight, 1 to 64 and at most the package's `capabilities.maximumConcurrentRequests`.
-- `redirects` (required): `deny`, the only policy.
-- `authentication` (required): one of the types that follow.
-- `callbackVerifier`: required when the package declares `receipts: callback`, and only then.
-  See the next section.
-- `tlsTrustProfile` (optional): a `tlsTrustProfiles` name whose bundle is trusted in addition to the system roots.
-- `allowedPrivateCidrs` (optional): exact private networks an `https` provider may resolve into.
-- `acknowledgeQueryStringContent`: required when, and only when, the package sends with `get`; it acknowledges that content travels in the query string.
-
-`authentication.type` is one of these:
-
-- `none`, only for a loopback `http` `baseUrl`.
-- `basic`, with `usernameRef` and `passwordRef`.
-- `static-authorization`, with `tokenRef` and `scheme`, which may only be `Bearer`.
-- `static-api-key`, with `headerName` and `valueRef`.
-- `static-api-key-query`, with `parameterName` and `valueRef`.
-- `aws-sigv4`, with `region`, `service`, `accessKeyIdRef`, `secretAccessKeyRef`, and optional `sessionTokenRef`.
-- `oauth2-client-credentials`, with `tokenEndpoint` on the `baseUrl`'s scheme, `clientIdRef`, `clientSecretRef`, and `maximumCacheSeconds` from 10 to 86400, and optionally `scope`, `audience`, `resource`, `assumedLifetimeSeconds`, and `credentialPlacement: form-body`.
-
-A resolved credential value is at most 4096 bytes.
-AWS access key identifiers and secret access keys have a tighter 128-byte limit; AWS session tokens keep the 4096-byte credential limit.
-
-`tlsTrustProfiles` names at most 64 PEM trust bundles, each `{bundleRef: secret:...}`, that an `http` connection's `tlsTrustProfile` selects.
-
-{/* Evidence: crates/registry-messaging/src/dispatch.rs, PROVIDER_UNCONFIGURED;
-    crates/registry-messaging/src/config.rs, the provider-unconfigured test around "its messages fail with provider-unconfigured";
-    products/messaging/generated/runtime/runtime.schema.json, tlsTrustProfiles, acknowledgeQueryStringContent and credentialPlacement. */}
+- **SMTP (`type: smtp`)**: `host` (DNS or IP, max 253 bytes), `tls` (`starttls` default port 587, `implicit` default port 465, or `loopback-plaintext` requiring explicit `port`), optional `authentication` (`usernameRef`, `passwordRef`), `attemptTimeoutMilliseconds` (1000 to 60000, default 30000), `caBundleRef`, and `allowedPrivateCidrs`.
+- **HTTP (`type: http`)**: `baseUrl` (ending in `/`, HTTPS or loopback HTTP), `attemptTimeoutMilliseconds` (1 to 10000), `maximumResponseBytes` (max 1 MiB), `maximumConcurrentRequests` (1 to 64 and at most the package's cap), `redirects: deny`, `authentication`, optional `tlsTrustProfile` (from up to 64 named `tlsTrustProfiles` PEM bundles), `allowedPrivateCidrs`, `callbackVerifier` (required when and only when `receipts: callback`), and `acknowledgeQueryStringContent` (required when and only when the package uses `get`).
+- **HTTP authentication types**: `none` (loopback HTTP only), `basic`, `static-authorization` (`Bearer` only), `static-api-key`, `static-api-key-query`, `aws-sigv4`, and `oauth2-client-credentials` (`maximumCacheSeconds` 10 to 86400). Resolved credentials are capped at 4096 bytes (128 bytes for AWS access key IDs and secret keys).
 
 ### AWS SigV4 providers
 
-For `aws-sigv4`, `baseUrl` must name the JSON API root, ending in `/` with no other path.
-The provider must declare POST and exactly the `x-amz-target` request header.
-Its prepare script uses an empty relative target, `bodyFormat: json`, and the AWS action in `x-amz-target`.
-Registry Messaging supplies the JSON 1.0 content type and signs the actual destination host, action, timestamp, session token when present, and exact serialised body.
-Signing credentials never enter scripts.
-The signing profile supports root JSON RPC requests, not AWS Query APIs such as Amazon SNS Publish, S3, or arbitrary AWS REST paths.
+`aws-sigv4` supports root JSON-RPC endpoints only (not AWS Query APIs such as SNS Publish, S3, or arbitrary REST paths): `baseUrl` must end in `/` with no extra path, and the provider must declare `POST` with `x-amz-target` only. Messaging supplies JSON 1.0 content-type and signs host, action, timestamp, optional session token, and exact body without exposing keys to scripts.
 
-The included
-[AWS SMS provider example](https://github.com/registrystack/registry-stack/tree/main/products/messaging/examples/providers/aws-sms)
-uses AWS End User Messaging SMS `SendTextMessage`, with `service: sms-voice` and an explicit region.
-Configure the matching regional endpoint and restrict its AWS principal to the required send action and resources.
-Access keys and optional temporary session credentials are explicit `secret:` references resolved at activation.
-There is no ambient AWS credential chain, metadata lookup, role assumption, or token refresh, so replace the secret values and restart before temporary credentials expire.
-The local fixture tests exercise no real AWS account or carrier delivery.
+There is no ambient AWS credential chain, metadata lookup, role assumption, or token refresh: update secrets and restart before temporary credentials expire. See the [AWS SMS provider example](https://github.com/registrystack/registry-stack/tree/main/products/messaging/examples/providers/aws-sms) (`service: sms-voice`, `SendTextMessage`). Because AWS provides no submission idempotency token on that action, keep `onUncertain: hold`.
 
-This adapter records AWS acceptance as `submitted`.
-It does not ingest SNS or EventBridge delivery events and declares no receipt capability.
-AWS provides no submission idempotency token on this operation, so keep `onUncertain: hold`: a possibly accepted send cannot be retried automatically and safely.
-Sender registration, account sandbox and production access, spend limits, and destination country requirements remain AWS account prerequisites.
-The provider example contains the installation steps and links to AWS's maintained documentation.
+### Provider callbacks
 
-{/* Evidence: products/messaging/examples/providers/aws-sms/provider.yaml;
-    crates/registry-messaging/src/config.rs, the aws-sigv4 authentication variant. */}
-{/* TODO[evidence]: confirm the AWS SigV4 symbols in crates/registry-messaging for the signing-profile limits and the 128-byte key limits. */}
+An HTTP provider with `receipts: callback` posts to `POST /v1/provider-callbacks/{providerId}` (or `POST /v1/provider-callbacks/{providerId}/{token}` for `path-token`), authenticated without bearer tokens by one of:
 
-## Provider callbacks
-
-An `http` provider whose package declares `receipts: callback` reports delivery to `POST /v1/provider-callbacks/{providerId}` on the public listener, or, for `path-token`, to `POST /v1/provider-callbacks/{providerId}/{token}`.
-These routes take no bearer token.
-The connection's `callbackVerifier` authenticates each callback, and is one of these:
-
-| `type` | Keys | Verifies |
+| `callbackVerifier.type` | Keys | Scope signed and exposed to `receiptScript` |
 |---|---|---|
-| `hmac-sha1-url-form` | `url`, `header`, `secretRef` | HMAC-SHA1 over `url` and the request's query, then the form parameters sorted by name, base64 in `header` |
-| `hmac-sha256-body` | `header`, `encoding` (`hex` or `base64`), `secretRef` | HMAC-SHA256 over the raw body, encoded in `header` |
-| `path-token` | `tokenRef` | The secret token as the last path segment; it must resolve to UTF-8 of at most 1024 bytes |
+| `hmac-sha1-url-form` | `url` (exact external URL, max 2048 bytes, no query/fragment), `header` (max 128 bytes), `secretRef` | Signs `url` + query + sorted form parameters. Script sees `json = ()`. |
+| `hmac-sha256-body` | `header`, `encoding` (`hex` or `base64`), `secretRef` | Signs raw body. Script sees empty `query`. |
+| `path-token` | `tokenRef` (UTF-8, max 1024 bytes) | Matches final path segment. Script sees whole request. |
 
-`url` is the external callback URL that the provider was given and signs, exactly as given, `http` or `https`, without a query or fragment, at most 2048 bytes.
-A reverse proxy in front of the runtime must not change it for the provider.
-`header` is an HTTP header name of at most 128 bytes.
-There is no unauthenticated type.
+Unverified or wrong-route callbacks answer `403 callback.unverified`, unreadable payloads answer `422 callback.unreadable`, oversized bodies answer `413`, store errors answer `503` (provider retries), and verified callbacks answer `204`. Pre-verification rate limits are fixed at 6,000/min (burst 600) per verified provider and 6,000/min shared across all other callback paths (`429 rate-limit.exceeded` with `Retry-After`).
 
-The receipt script reads only what the verifier signed: under `hmac-sha256-body` its `query` is empty, under `hmac-sha1-url-form` its `json` is `()`, and under `path-token` it reads the whole request.
-
-A verified callback answers 204 whether its receipt moved the report, changed nothing, reported a state the runtime does not record, or named no message.
-These other outcomes have their own answers:
-
-- A callback that does not verify, names a provider without a verifier, or arrives on the route its verifier does not use answers `403 callback.unverified`.
-- A callback the receipt script cannot read answers `422 callback.unreadable`.
-- A body over the request edge's limit answers `413 request.body-too-large`.
-- A store failure answers `503 service.unavailable`, so the provider retries.
-
-The metrics listener counts callbacks in `messaging_provider_callbacks_total{outcome}`, with `outcome` one of `unverified`, `unreadable`, `ignored`, `applied`, `unchanged`, `unmatched`, `ambiguous`, or `unavailable`.
-
-Callbacks are rate limited before they are verified, at a fixed 6000 a minute with a burst of 600 for each provider with a verifier, and the same again shared by every other callback path.
-The rate is not configurable.
-A callback past it answers `429 rate-limit.exceeded` with `Retry-After`, which a provider retries, and is counted in `messaging_limit_refusals_total{limit="callback"}`, not in `messaging_provider_callbacks_total`.
-
-{/* Evidence: crates/registry-messaging/src/callbacks.rs, callback.unverified and callback.unreadable;
+{/* Evidence: crates/registry-messaging/src/dispatch.rs, PROVIDER_UNCONFIGURED;
+    crates/registry-messaging/src/config.rs, the provider-unconfigured test around "its messages fail with provider-unconfigured" and the aws-sigv4 authentication variant;
+    products/messaging/examples/providers/aws-sms/provider.yaml;
+    crates/registry-messaging/src/callbacks.rs, callback.unverified and callback.unreadable;
     crates/registry-messaging/src/limits.rs, CALLBACK_REQUESTS_PER_MINUTE and CALLBACK_BURST;
-    crates/registry-messaging/src/http.rs, messaging_limit_refusals_total. */}
-{/* TODO[evidence]: the verifier key limits (1024-byte token, 2048-byte url, 128-byte header) and the eight outcome labels need a cited test. */}
+    products/messaging/generated/runtime/runtime.schema.json, tlsTrustProfiles, acknowledgeQueryStringContent and credentialPlacement. */}
+{/* TODO[evidence]: confirm the AWS SigV4 symbols for signing-profile limits and 128-byte key limits; verifier key limits (1024-byte token, 2048-byte url, 128-byte header) and the eight callback outcome labels need a cited test. */}
 
-## The package
+## Package rules
 
-`package.root/messaging.yaml` carries the project envelope:
+`package.root/messaging.yaml` uses `apiVersion: id.registrystack.org/formats/messaging/project/v1alpha1` and `kind: MessagingProject` (the former `MessagingPackage` kind and `registry.registrystack.org/messaging-package/v1alpha1` version are refused). `accessProfiles`, `providers`, and `senderProfiles` are keyed maps without nested `id` fields (list form and nested `id` fail as `config.removed-key`). `templates` is a list of `{id, version}` entries (quote numeric versions).
 
-```yaml
-apiVersion: id.registrystack.org/formats/messaging/project/v1alpha1
-kind: MessagingProject
-project:
-  id: starter
-  version: "1"
-accessProfiles: {}
-```
-
-The former kind `MessagingPackage` is refused as `config.wrong-kind`, naming `MessagingProject`, and the former `registry.registrystack.org/messaging-package/v1alpha1` as `config.retired-api-version`, naming the runtime envelope.
-`project.id` is a local identifier and `project.version` a text label; together they are the identity that a package built from the project carries. The optional `project.label` and `project.description` are display text and change nothing the package carries.
-
-{/* Evidence: crates/registry-messaging-core/src/package.rs, MessagingProject and the wrong-kind test;
-    crates/registry-messaging/src/config.rs, MESSAGING_RETIRED_API_VERSIONS. */}
-
-### Access profiles
-
-`accessProfiles`, `providers`, and `senderProfiles` are mappings from each item's id to the rest of its entry, written with no `id` member.
-The list form and an `id` member inside an entry are refused as `config.removed-key`, and a repeated key is refused as `yaml.duplicate-key`.
-`templates` stays a list, because a template is named by its id and version.
-Each access profile has the members `principalClaim`, `requiredScopes`, `requesterClients`, `actorKind`, `actsAs`, `senderProfiles`, `templates`, `allowDirectContent`, `requestsPerMinute`, `burst`, and `maximumMessagesPerDay`.
-
-- The key is the profile id, a local identifier: a lowercase letter, then at most 63 lowercase letters, digits, underscores, or hyphens.
-- `requiredScopes` is required: a list of at least one scope a token must carry, or `unrestricted` to require none.
-- `requesterClients` lists at least one client.
-  A requester client belongs to exactly one profile.
-- `actorKind` is `human`, `agent`, or `service`, and omitted means any.
-- `actsAs` is `sender` or `operator`.
-  A sender lists at least one sender profile and one template; an operator lists none and may not allow direct content.
-- `requestsPerMinute` is 1 to 60000, `burst` 1 to 10000, and `maximumMessagesPerDay`, when set, 1 to 10000000.
-
-`requestsPerMinute` and `burst` bound how fast each caller of the profile submits.
-Every `POST /v1/messages` after the role check is charged to a token bucket keyed by the caller's issuer and subject, and one past the burst is refused `429 rate-limit.exceeded` with `Retry-After`.
-The bucket lives in the runtime process, so each replica enforces it on its own and a restart refills it.
-
-`maximumMessagesPerDay`, when set, bounds the messages the whole profile has accepted in the last 24 hours.
-It is counted from the accepted messages in the acceptance transaction, so it holds across replicas and restarts.
-A submission past it is refused `429 quota.exceeded` with `Retry-After` set to when the oldest counted message leaves the window.
-A replayed submission is charged to the rate but not to the daily limit.
-
-### Providers, sender profiles and templates
-
-The rest of the manifest declares what callers send through:
-
-```yaml
-providers:
-  mail-relay:
-    type: smtp
-  sms-gateway:
-    type: http
-    idempotentSubmit: true
-senderProfiles:
-  transactional:
-    channel: email
-    provider: mail-relay
-    sender: notices@example.org
-  reminders-sms:
-    channel: sms
-    provider: sms-gateway
-    sender: Registry
-    maximumSegments: 2
-templates:
-  - id: appointment-reminder
-    version: "1"
-```
-
-A provider declares its `type`, `smtp` or `http`, and `idempotentSubmit` when it deduplicates submissions on the idempotency key that the runtime sends.
-`idempotentSubmit` is the one declaration of that capability: only an `http` provider may set it, and only then does its prepare script see the key.
-A provider's endpoint and credentials are runtime configuration.
-
-A sender profile names its `channel` (`email` or `sms`), a declared provider that can carry it, and the `sender` identity.
-An SMS sender profile sets `maximumSegments`, from 1 to 10; a rendered SMS that needs more segments is refused `422 content.too-many-segments`.
-Each entry of `templates` names a version that the package ships; a version is a label, so quote a numeric one.
-
-{/* Evidence: crates/registry-messaging-core/src/package.rs, MessagingProject, on_uncertain and default_expiry_seconds;
-    crates/registry-messaging-core/src/problem.rs, CONTENT_TOO_MANY_SEGMENTS_PROBLEM;
-    crates/registry-messaging/src/http.rs, messaging_limit_refusals_total. */}
-{/* TODO[evidence]: the access-profile bounds (60000, 10000, 10000000) and the 429 quota.exceeded Retry-After rule need a cited test. */}
+- **Access profiles**: each `requesterClient` belongs to at most one profile. `requiredScopes` is a nonempty list or `unrestricted`. `actsAs` is `sender` (at least one sender profile and template) or `operator` (none, and `allowDirectContent` forbidden). Per-caller `requestsPerMinute` (1 to 60,000) and `burst` (1 to 10,000) use an in-process token bucket (`429 rate-limit.exceeded`). `maximumMessagesPerDay` (1 to 10,000,000) is counted across replicas in the acceptance transaction (`429 quota.exceeded`, replays not counted).
+- **Providers and sender profiles**: only `http` providers may set `idempotentSubmit: true` (which exposes the idempotency key to `prepareScript`). SMS sender profiles require `maximumSegments` (1 to 10, exceeding fails `422 content.too-many-segments`).
 
 ### Dispatch policy
 
-A sender profile also sets how the worker sends its messages.
-Each message keeps the policy that its profile had when it was accepted.
+Each accepted message freezes the dispatch policy of its sender profile:
 
 | Key | Default | Bounds |
 |---|---|---|
@@ -453,110 +145,40 @@ Each message keeps the policy that its profile had when it was accepted.
 | `retry.initialDelaySeconds` | 30 | at least 1 |
 | `retry.maximumDelaySeconds` | 3600 | `initialDelaySeconds` to 86400 |
 | `onUncertain` | `hold` | `hold` or `retry` |
-| `acceptDuplicates` | `false` | |
+| `acceptDuplicates` | `false` | boolean |
 | `defaultExpirySeconds` | 86400 | 60 to 2592000 |
 
-A send that definitely failed is retried with exponential backoff, doubling from the initial delay up to the maximum, with jitter.
-A send that may have reached the provider, including one cut off by its time budget, stops the message as `unknown` under `hold` until an operator settles it with `messagingctl messages settle`.
-`retry` sends it again under the same provider idempotency key.
-It is accepted only when the profile's provider declares `idempotentSubmit: true`, meaning it deduplicates on that key, or the profile sets `acceptDuplicates: true`, the operator's choice that a duplicate is better than a missed message.
-A message whose request names no `expiresAt` expires `defaultExpirySeconds` after acceptance, or at `retention.payloadRetentionDays` if that comes first, and is not sent after it expires.
+Definite failures retry with jittered exponential backoff. Uncertain sends (including timeouts) stop as `unknown` under `onUncertain: hold` until settled with `messagingctl messages settle`. `onUncertain: retry` is accepted only when the provider declares `idempotentSubmit: true` or the profile sets `acceptDuplicates: true`. Requests without `expiresAt` expire at the earlier of `defaultExpirySeconds` and `retention.payloadRetentionDays`.
 
-{/* Evidence: crates/registry-messaging-core/src/package.rs, UncertainPolicy and the Retry check on idempotentSubmit;
+{/* Evidence: crates/registry-messaging-core/src/package.rs, MessagingProject, UncertainPolicy, on_uncertain and default_expiry_seconds;
+    crates/registry-messaging-core/src/problem.rs, CONTENT_TOO_MANY_SEGMENTS_PROBLEM;
     crates/registry-messaging/src/dispatch.rs, the dispatch module documentation. */}
-{/* TODO[evidence]: the dispatch defaults and bounds need a cited constant or test. */}
+{/* TODO[evidence]: the access-profile bounds (60000, 10000, 10000000), 429 quota.exceeded Retry-After rule, and dispatch defaults/bounds need cited constants or tests. */}
 
-### HTTP provider packages
+### HTTP provider packages and templates
 
-Every `http` provider has a directory `providers/<id>/` that holds `provider.yaml` and the scripts it names, at the paths it names relative to that directory:
+- **HTTP providers (`providers/<id>/`)**: closed `provider.yaml` (`kind: MessagingProvider`, max 1 MiB) plus declared scripts (`prepareScript`, optional `interpretScript`, and `receiptScript` when and only when `receipts: callback`, max 64 KiB each). Undeclared files, hidden files, symlinks, or directories for `smtp`/undeclared IDs are refused. `capabilities.ratePerSecond` (1 to 1,000) paces attempts per process after acquiring a concurrency slot (shared 10-second wait allowance on top of send timeout, stopping at `expiresAt`). See [maintained provider examples](https://github.com/registrystack/registry-stack/tree/main/products/messaging/examples/providers).
+- **Templates (`templates/<id>/<version>/`)**: closed `template.yaml` (`kind: MessagingTemplate`, up to 32 locales, email parts `subject`/`text`/optional `html`, SMS part `text`), self-contained JSON Schema 2020-12 `schema.json`, optional `sample.json` (renders all locales during `check`), and `<locale>/<part>.j2` (max 64 KiB each).
+- **Template sandbox**: loader-less Jinja (no `include`, `import`, `extends`, macros, built-in filters/globals, or I/O). Missing or null values fail render. Only `date` and `number(decimals)` filters exist. Ceilings: 512 bytes subject (newlines stripped), 64 KiB text (control characters stripped), 256 KiB HTML (mandatory auto-escaping). Undeclared locales fail `422 template.locale-unavailable`.
 
-```yaml
-apiVersion: id.registrystack.org/formats/messaging/provider/v1alpha1
-kind: MessagingProvider
-prepareScript: scripts/prepare.rhai
-interpretScript: scripts/interpret.rhai   # optional; the status code decides without one
-receiptScript: scripts/receipt.rhai       # exactly when receipts is callback
-request:
-  method: post                            # or get, which runtime settings must acknowledge
-  headers:
-    - idempotency-key
-    - x-request-id
-responseHeaders:
-  - x-request-id
-capabilities:
-  receipts: callback                      # none, callback, or reconcile
-  maximumConcurrentRequests: 8            # 1 to 64
-  ratePerSecond: 20                       # optional, 1 to 1000
-```
-
-`ratePerSecond` paces the worker.
-An attempt waits for the provider's next send slot after it is leased and before anything reaches the provider, so at most one send starts every `1 / ratePerSecond` seconds per runtime process.
-A paced attempt first waits for one of the connection's `maximumConcurrentRequests` sends in flight and holds it through the send, so the rate spaces requests as they leave, including ones queued behind a slow send.
-Both waits share their own ten-second allowance on top of the send's time budget, and stop at the message's `expiresAt`.
-An attempt whose slot does not open in time is retried under its dispatch policy without a send.
-One past its expiry is not sent again: it expires, or stays `unknown` when an earlier attempt may have reached the provider and its policy retries.
-
-`provider.yaml` is closed and at most 1 MiB; each script is at most 64 KiB and must compile with exactly its entry point when the package loads.
-These are refused with their path:
-
-- A directory for an `smtp` provider or an undeclared id.
-- A file the provider does not name.
-- A hidden entry.
-- A symbolic link under `providers/`.
-
-A declared `http` provider without its directory or a named script is refused as missing.
-`providers/` is digested with the rest of the package.
-The repository's
-[provider examples](https://github.com/registrystack/registry-stack/tree/main/products/messaging/examples/providers)
-are the maintained ones, and the starter ships the mock one as `sms-gateway`.
+Build write-once packages with `messagingctl package PROJECT --output DIRECTORY` (excluding runtime config and secrets). Use `--project` while authoring and `--package` for built output.
 
 {/* Evidence: crates/registry-messaging/src/dispatch.rs, rate_per_second;
-    products/messaging/examples/providers/aws-sms/provider.yaml;
-    products/messaging/generated/authoring/provider.schema.json, ratePerSecond. */}
-{/* TODO[evidence]: the 1 MiB and 64 KiB limits and the ten-second pacing allowance need a cited constant or test. */}
-
-### Templates
-
-Each template version lives under `templates/<id>/<version>/`:
-
-- `template.yaml` is closed.
-  It carries the envelope `apiVersion: id.registrystack.org/formats/messaging/template/v1alpha1` and `kind: MessagingTemplate`, then `channel`, `locales` (at most 32 simple language tags such as `en` or `pt-BR`), and `parts`.
-  An email version renders `subject`, `text`, and optionally `html`; an SMS version renders exactly `text`.
-- `schema.json` is a JSON Schema (draft 2020-12) that the data must satisfy before anything renders.
-  It may not reference anything outside itself.
-- `sample.json` is optional: data that every locale must render at load, so `messagingctl check` shows each locale's SMS segment count.
-- `<locale>/<part>.j2` exists for every declared locale and part, at most 64 KiB each.
-
-Templates are Jinja without a loader: no `include`, `import`, `extends`, or macros, no built-in filters or globals, and no file, network, or clock access.
-A missing or null value refuses the render rather than printing empty.
-Two filters format for the requested locale: `date` for an ISO calendar date and `number(decimals)` for a number.
-Each part has a fuel budget and a byte ceiling: 512 bytes for a subject, 64 KiB for text, 256 KiB for HTML.
-HTML parts escape every value and cannot opt out; text and SMS parts strip control characters, and a subject strips newlines.
-A locale the version does not declare is refused `422 template.locale-unavailable`, never answered in another language.
-
-Symbolic links and unknown product files are refused in installed packages.
-`messagingctl package PROJECT --output DIRECTORY` selects `messaging.yaml`, `templates/`, and `providers/` from the editable project and excludes runtime configuration, secrets, and development state.
-The output is write-once, and an optional `--revision TEXT` records provenance.
-`--dry-run` reports the plan without writing.
-Use `check --project PROJECT` and `preview --project PROJECT` while you author, and `--package DIRECTORY` for installed output.
-
-{/* Evidence: crates/registry-messaging-core/src/problem.rs, TEMPLATE_LOCALE_UNAVAILABLE_PROBLEM;
+    crates/registry-messaging-core/src/problem.rs, TEMPLATE_LOCALE_UNAVAILABLE_PROBLEM;
     crates/registry-messaging/src/http.rs, template.locale-unavailable;
+    products/messaging/generated/authoring/provider.schema.json, ratePerSecond;
     products/messaging/generated/authoring/template.schema.json. */}
-{/* TODO[evidence]: the fuel budget, byte ceilings, filter set and the loader-less Jinja environment need a cited test. */}
+{/* TODO[evidence]: the 1 MiB and 64 KiB limits, ten-second pacing allowance, fuel budget, byte ceilings, filter set and loader-less Jinja environment need cited constants or tests. */}
 
 ## Package activation
 
-The package identity is the shared SHA-256 digest of `SHA256SUMS`.
-The runtime verifies the envelope and optional pin, then rechecks each bounded file buffer against its verified digest before it parses or compiles it.
-Rendering and scripts use those owned buffers, so later filesystem changes cannot replace the bytes accepted at startup.
+The runtime verifies `SHA256SUMS` (and `package.expectedDigest` if set), then loads and compiles owned in-memory buffers so filesystem edits never alter a running deployment.
 
-- `messagingctl plan --runtime-config FILE` reports the package, database identity, pending schema versions, and runtime role boundary without writing.
-- `messagingctl apply --runtime-config FILE` applies that plan in one locked transaction.
-- `messagingctl status --runtime-config FILE` reads activation history with the runtime credential.
+- `messagingctl plan --runtime-config FILE`: inspect package, database identity, pending schema versions, and role boundary without writing.
+- `messagingctl apply --runtime-config FILE`: apply in one locked transaction.
+- `messagingctl status --runtime-config FILE`: inspect activation history under the runtime credential.
 
-`messaging serve` refuses unless the package and `identity.databaseId` equal the active row and the runtime role still has the recorded authority.
-A package change takes effect on restart after `apply`, and an edited file never changes what a running deployment sends.
+`messaging serve` refuses to start unless the verified package, `identity.databaseId`, and runtime role match the active ledger row.
 
 {/* Evidence: crates/registry-messagingctl/src/lib.rs, deny_warnings and the plan, apply and status subcommands;
     crates/registry-messaging/src/package.rs, load_project(). */}
@@ -564,15 +186,12 @@ A package change takes effect on restart after `apply`, and an edited file never
 
 ## Check commands
 
-Every file Registry Messaging reads has a command that checks it offline, with no service running.
-Each prints the diagnostics, JSON output, and exit codes that
-[Check a file before you deploy it](../configuration-files/#check-a-file-before-you-deploy-it) describes.
+Offline checks follow the diagnostic and exit-code contract in [Check a file before you deploy it](../configuration-files/#check-a-file-before-you-deploy-it).
 
 <ConfigurationFormatChecks product="messaging" />
 
 ## Next
 
-- [Author a Messaging package](../../configure/messaging/) to change templates and sender profiles.
-- [Registry Messaging API contract](../apis/registry-messaging/) for routes, limits, and problem codes.
-- [Request an access token from your own code](../../configure/request-an-access-token/) for the shared access-token profile.
-- [Deploy Registry Messaging](../../operate/messaging/) to write and check `runtime.yaml`.
+- [Author a Messaging package](../../configure/messaging/)
+- [Registry Messaging API contract](../apis/registry-messaging/)
+- [Deploy Registry Messaging](../../operate/messaging/)

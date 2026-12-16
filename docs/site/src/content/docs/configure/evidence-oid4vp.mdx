@@ -17,65 +17,46 @@ standards_referenced:
 import ConfigurationReference from '../../../components/ConfigurationReference.astro';
 import reference from '../../../data/generated/evidence-configuration.json';
 
-If you run Registry Evidence and a holder must present a credential from a wallet for Evidence to
-answer from, run `evidence-oid4vp` beside it. The verifier runs the wallet-facing
-[OpenID4VP](../../reference/glossary/#oid4vp) exchange and holds the wallet's response until
-Evidence reads it. Evidence then verifies the credential and decides; the verifier only checks
-protocol facts, so [how Evidence works](../../explanation/how-evidence-works/) still describes every
-decision.
-
-{/* Evidence: products/evidence/contracts/oid4vp-profile.yaml, service_boundary, summary;
-    crates/registry-evidence-oid4vp/README.md. */}
-{/* TODO[evidence]: OpenID4VP 1.0 and HAIP 1.0 have no row in src/data/standards.yaml. A row needs
-    evidence_docs pinned to a release tag or commit, and no release carries the verifier or its
-    profile contract yet. Add both rows when a release pins products/evidence/contracts/oid4vp-profile.yaml. */}
-
-## What you need
-
-- A running Registry Evidence whose project has a definition with `acquisition.holderPresented`
-  (see [Pair it with an Evidence definition](#pair-it-with-an-evidence-definition)).
-- A TLS proxy that publishes the verifier's public HTTPS origin, `publicBaseUrl`.
-- An OIDC issuer that mints two kinds of bearer token: one for the applicant who starts a session
-  (carrying a non-empty `sub` claim), and one, distinct from it, for the Evidence service that reads
-  the result.
-- A wallet that holds a holder-bound `dc+sd-jwt` credential and can encrypt its authorization
-  response. [Check wallet interoperability](#check-wallet-interoperability) says what is and is not
-  established about any wallet.
-- The `evidence-oid4vp` release binary or container image (`ghcr.io/registrystack/evidence-oid4vp`, shipped from v0.56.1), or a local build from source.
+Run `evidence-oid4vp` beside Registry Evidence when a holder presents an
+[SD-JWT VC](../../reference/glossary/#sd-jwt-vc) from a wallet over
+[OpenID4VP](../../reference/glossary/#oid4vp).
+The verifier manages the wallet exchange and holds the encrypted response in memory (`sessions.maximumHeldPresentationBytes`, dropped after `sessions.resultTtlSeconds` or first read).
+It never opens credentials, verifies SD-JWTs, checks key binding, or signs Evidence assertions, so a compromised verifier cannot make Evidence accept a forged presentation ([how Evidence works](../../explanation/how-evidence-works/)).
 
 :::note
-From v0.56.1, `evidence-oid4vp` ships as a release binary (Linux amd64, Linux arm64, and macOS arm64) and container image (`ghcr.io/registrystack/evidence-oid4vp`), and the reference Helm chart includes an opt-in `evidenceOid4vp` workload (`enabled: false` by default). Its CLI reference page stays unpublished until human review.
+From v0.56.1, `evidence-oid4vp` ships as a release binary (Linux amd64, Linux arm64, macOS arm64), container image (`ghcr.io/registrystack/evidence-oid4vp`), and opt-in reference Helm workload (`evidenceOid4vp.enabled: false`).
+Its CLI reference page stays unpublished until human review (use `evidence-oid4vp --help`).
 :::
 
-{/* Evidence: release/scripts/release_roster.py, EVIDENCE_OID4VP_FIRST_RELEASE;
-    release/docker/Dockerfile.evidence-oid4vp;
-    deploy/helm/registry-stack/values.yaml, evidenceOid4vp;
-    crates/registry-evidence-oid4vp/Cargo.toml;
-    docs/site/src/data/cli-reference.yaml, unreviewed_binaries. */}
-
-## What the verifier does and does not do
-
-The verifier creates a presentation session for an authenticated applicant, serves the signed
-request object to the wallet, receives the wallet's encrypted response, and releases the
-presentation to Evidence on request. It holds the presentation in memory only, bounded by
-`sessions.maximumHeldPresentationBytes`, and drops the result after `sessions.resultTtlSeconds`
-or when Evidence reads it, whichever comes first.
-
-It never opens a credential, verifies an SD-JWT, or checks a key binding. It holds no Evidence
-signing key and signs no assertion; its only signing keys sign request objects. Evidence verifies
-what the wallet presented, so a compromised verifier can withhold or misroute a presentation but
-cannot make Evidence accept a forged one.
-
-{/* Evidence: products/evidence/contracts/oid4vp-profile.yaml, service_boundary, sessions,
-    held_presentation_budget;
+{/* Evidence: products/evidence/contracts/oid4vp-profile.yaml, service_boundary, sessions, held_presentation_budget;
+    release/scripts/release_roster.py, EVIDENCE_OID4VP_FIRST_RELEASE;
+    release/docker/Dockerfile.evidence-oid4vp; deploy/helm/registry-stack/values.yaml, evidenceOid4vp;
     crates/registry-evidence-oid4vp/src/config.rs, maximum_held_presentation_bytes. */}
+{/* TODO[evidence]: add OpenID4VP 1.0 and HAIP 1.0 rows to src/data/standards.yaml once a release pins oid4vp-profile.yaml. */}
+
+## Wire profile and client identifiers
+
+The verifier implements an uncertified profile of OpenID4VP 1.0 and HAIP 1.0:
+
+- Response mode: `direct_post.jwt` only (wallet encrypts to a per-session key using `A128GCM` or `A256GCM`, only error responses echoing session state may be unencrypted).
+- Credential format: `dc+sd-jwt` queried with DCQL (no mdoc, no draft `presentation_definition`).
+- Flow: cross-device link/QR only (no same-device redirect).
+
+Declare the `clientIdentifiers` kind your wallet trusts:
+
+| Type | Wallet sees `client_id` | Request signed with | Also serves |
+| --- | --- | --- | --- |
+| `x509-san-dns` | `x509_san_dns:<host>` (leaf SAN matches `publicBaseUrl` host) | ES256 (`x5c` chain) | Nothing |
+| `x509-hash` | `x509_hash:<leaf SHA-256>` | ES256 (`x5c` chain) | Nothing |
+| `decentralized-identifier` | `decentralized_identifier:did:web:<host>` (`publicBaseUrl` has no port) | EdDSA | `/.well-known/did.json`, `/v1/jwks` |
+| `pre-registered` | Configured `clientId` (pre-registered with wallet operator) | EdDSA | `/v1/jwks` |
+
+{/* Evidence: products/evidence/contracts/oid4vp-profile.yaml, standards_profile, response, not_built, client_identifiers;
+    crates/registry-evidence-oid4vp/src/{client_identifier,request_object,policy,config}.rs. */}
 
 ## Write the runtime file
 
-The runtime file names the verifier's public origin, the tokens it accepts, the client identifiers
-it signs requests as, and the policies that say what to ask a wallet for. This excerpt of the
-repository's example shows the two client identifier kinds most wallets need and one policy for
-each; replace every origin and reference with your own:
+Keep `listener.bind` on a private plain-HTTP socket behind your TLS proxy publishing `publicBaseUrl`, and separate applicant tokens (requiring a non-empty `sub`) from Evidence service tokens:
 
 ```yaml title="runtime.yaml"
 # yaml-language-server: $schema=https://id.registrystack.org/schemas/evidence/oid4vp-runtime/oid4vp-runtime.v1alpha1.schema.json
@@ -120,77 +101,20 @@ policies:
     credentials:
       - id: national_id
         format: dc+sd-jwt
-        vctValues:
-          - https://credentials.example.org/national-id
+        vctValues: [https://credentials.example.org/national-id]
         claims:
           - path: [given_name]
           - path: [family_name]
 ```
 
-`listener.bind` is the private address your proxy forwards to; the listener speaks plain HTTP.
-Every policy names one client identifier, and startup refuses an unknown reference, a duplicate
-`id`, an identifier no policy uses, and two identifiers that yield the same `client_id`. A policy
-whose credential lists no `claims` requests no claim, which is how a possession-only check
-discloses nothing; an empty `claims` list is refused. Every key has the bounds and default its
-schema gives it, and the generated [reference](#configuration-reference) lists them.
+Startup refuses unknown or unused `clientIdentifiers`, duplicate IDs, colliding `client_id` values, and empty `claims: []` lists (omit `claims` for possession-only checks).
 
 {/* Evidence: products/evidence/examples/oid4vp-runtime/runtime.yaml;
-    products/evidence/contracts/oid4vp-profile.yaml, client_identifiers, dcql;
-    crates/registry-evidence-oid4vp/src/config.rs, ClientIdentifierKind;
     crates/registry-evidence-oid4vp/tests/startup.rs. */}
-
-## Choose a client identifier
-
-The client identifier is how a wallet recognises the verifier, and wallets differ in which kinds
-they accept. Declare the kind your wallet trusts; the verifier signs every request object for that
-policy with it.
-
-| Type | Wallet sees `client_id` | Request signed with | Also serves |
-| --- | --- | --- | --- |
-| `x509-san-dns` | `x509_san_dns:` and the host of `publicBaseUrl` | ES256, certificate chain in `x5c` | Nothing |
-| `x509-hash` | `x509_hash:` and the SHA-256 of the leaf certificate | ES256, certificate chain in `x5c` | Nothing |
-| `decentralized-identifier` | `decentralized_identifier:did:web:<host>` | EdDSA | `/.well-known/did.json` and `/v1/jwks` |
-| `pre-registered` | The configured `clientId`, with no colon | EdDSA | `/v1/jwks` |
-
-An X.509 leaf certificate must name the host of `publicBaseUrl` as a DNS subject alternative name
-(`x509-san-dns`) and must hold the signing key. A `did:web` identifier names a host with no port and
-no path, and the `publicBaseUrl` must have no port. A `pre-registered` identifier works only when
-the wallet operator has registered the client identifier, the response URI, and the keys served at
-`/v1/jwks`; the verifier cannot do that registration for you.
-
-{/* Evidence: products/evidence/contracts/oid4vp-profile.yaml, client_identifiers.prefixes,
-    endpoints;
-    crates/registry-evidence-oid4vp/src/client_identifier.rs;
-    crates/registry-evidence-oid4vp/src/config.rs, X509SanDns, X509Hash,
-    DecentralizedIdentifier, PreRegistered. */}
-
-## Response mode and credential format
-
-The verifier speaks one response mode and one credential format.
-
-- `direct_post.jwt` is the only response mode. The wallet encrypts its authorization response to a
-  per-session key the request publishes in `client_metadata`, accepting `A128GCM` or `A256GCM` as the
-  policy allows. A wallet that cannot encrypt the response cannot complete the flow; the only
-  unencrypted shape the verifier accepts is an error that echoes the session state.
-- `dc+sd-jwt` ([SD-JWT VC](../../reference/glossary/#sd-jwt-vc)) is the only credential format,
-  asked for through a DCQL query. An mdoc credential is not supported.
-- The verifier implements OpenID4VP 1.0 and the HAIP 1.0 verifier flow profile. It is not
-  certified, and no conformance suite result is claimed. Draft wire shapes such as
-  `presentation_definition` are not spoken.
-- Only the cross-device flow exists: the wallet reads the request over a link or QR code the portal
-  shows. A same-device redirect is not supported.
-
-{/* Evidence: products/evidence/contracts/oid4vp-profile.yaml, standards_profile, response,
-    not_built;
-    crates/registry-evidence-oid4vp/src/request_object.rs;
-    crates/registry-evidence-oid4vp/src/policy.rs, CREDENTIAL_FORMAT;
-    crates/registry-evidence-oid4vp/tests/responses.rs. */}
 
 ## Pair it with an Evidence definition
 
-The verifier decides nothing about the credential, so an Evidence definition does. Declare the
-holder-presented channel on the definition and read the presentation through a Source that uses
-the built-in `wallet-presentation-v1` host protocol:
+Declare `acquisition.holderPresented` on the Evidence definition using a Source bound to the built-in `wallet-presentation-v1` protocol (pinned by digest in its Adapter pack, defining trusted issuers, keys, deny-list, credential types, disclosed claims, max age, subject-link mode, required holder binding, and `status: not-checked`, as `required` is refused):
 
 ```yaml
 acquisition:
@@ -200,160 +124,63 @@ acquisition:
       - wallet-session
 ```
 
-A request's lookup selects exactly one acquisition channel, with no fallback to the
-other. The lookup carries the session reference and the presenting principal, and the
-principal must be the one that created the session in `evidence-oid4vp`. `POST /v1/sessions`
-refuses a verified applicant token with a missing or empty `sub` claim with `403 forbidden` under
-the `token-subject` check. For native Registry Session sign-in kinds, declare a Session module with
-`product: evidence-oid4vp` on a dedicated audience, add the verifier's `requiredScope` to each
-admitted sign-in kind's `scopes`, list `oid4vp-applicant` in `sessionApps[].products` in
-`PlatformIdentityDeployment` (from `--oid4vp-applicant-runtime-config` via
-`evidence-oid4vp generate identity-facts --role applicant`), and let the service function open
-sessions as the signed-in resident through Session `asCaller` (with `actorKind: human` and
-`applicantTokens.issuers.<id>.allowedClients` naming each admitted Session sign-in `clientId`).
-Standalone portals without Session supply a non-delegated per-person token whose `sub`
-is the resident (tokens carrying an `act` or `may_act` claim are refused with HTTP 401), with
-`applicantTokens.issuers.<id>.allowedClients` naming that portal client. External Session sign-in kinds keep a shared service actor (`actorKind: service` with a
-non-empty `sub`, which binds no resident at the session level) until external product-token exchange
-grants enforce scopes. The caller states both the presenting principal and the session reference to
-Evidence. Evidence refuses a principal that did not create the session with `503 source.unavailable`,
-but it cannot tell which relying party a session was meant for, so run one relying party per
-Evidence deployment that serves wallet channels. The Source's route sends Evidence's read to the
-verifier's `POST /v1/presentations/read` with the Evidence service credential, whose token the
-`evidenceCredentials` block admits.
+Principal binding and Session integration:
 
-The `wallet-presentation-v1` configuration is pinned by digest in the Adapter pack. It states the
-trusted issuers and their keys, the credential types, the claims to disclose, the maximum
-credential age, and the subject-link mode, and it carries an explicit issuer deny-list. Holder
-binding is always required. Status checking is not available: write `status: not-checked`, because
-`required` is refused. Startup refuses a holder-presented Source that does not use
-`wallet-presentation-v1`, and a source-channel Source that does.
+- Each lookup selects one acquisition channel with no fallback, sending the session reference and presenting principal to Evidence (which calls `POST /v1/presentations/read` with its `evidenceCredentials` token).
+  Evidence rejects principal mismatches with `503 source.unavailable`, and because Evidence cannot identify which relying party a session targeted, run one relying party per Evidence deployment serving wallet channels.
+- `POST /v1/sessions` refuses missing/empty `sub` (`403` `token-subject`) and delegated tokens carrying `act` or `may_act` (`401`).
+- With native Registry Session sign-in kinds, declare a Session module with `product: evidence-oid4vp` on a dedicated audience, add `requiredScope` to admitted sign-in kinds, list `oid4vp-applicant` in `sessionApps[].products` in `PlatformIdentityDeployment` (via `evidence-oid4vp generate identity-facts --role applicant`), and open sessions through Session `asCaller` (`actorKind: human`, listing each Session `clientId` in `applicantTokens.issuers.<id>.allowedClients`).
+  Standalone portals supply a non-delegated per-person token, while external Session sign-in kinds keep a shared service actor until external product-token exchange enforces scopes.
 
-What Evidence signs is an ordinary assertion on the `holder-presented` channel. See
-[how Evidence works](../../explanation/how-evidence-works/#what-may-an-answer-carry) for what a
-relying party sees and decides. The `holderPresented` keys are in the generated
-[Evidence configuration reference](../../reference/evidence-configuration/).
-
-### Attribute-match comparison
-
-When the protocol configuration sets `subjectLink: attribute-match`, the protocol verifier
-compares a credential claim against a value resolved from the authorized subject before any
-derivation runs. Declare the comparison operands under `acquisition.holderPresented`:
-
-- **`comparedClaim`**: the credential claim whose disclosed value is the left operand of the
-  comparison (for example, `family_name`).
-- **`comparedSelector`**: the selector into the authorized subject whose resolved value is
-  the right operand. It has three parts: `role` (the subject role), `profile` (the profile
-  within that role), and `field` (the field reference whose value is compared).
-- **`normalisationProfile`** (optional): a named normalisation profile applied to both
-  operands before constant-time comparison (for example, `name-match-v1`). When omitted, the
-  raw values are compared exactly, byte for byte, with no Unicode normalisation of any kind.
-
-The comparison runs at the protocol boundary inside the verifier. On a match, the disclosed
-claims are projected into the route response body (`exchange.body.values`) and the verified
-credential's `PresentedFacts` are attached separately as the opaque host attachment, which
-carries no claim value. On a mismatch, the verifier withholds
-`PresentedFacts` and the runtime returns `422 evidence.unavailable` with no signed assertion.
-The pack route receives `{"lookup": "no-match", "values": {}}` and must return
-`#{lookup: "no-match"}`.
+For `subjectLink: attribute-match`, declare `comparedClaim` (disclosed claim), `comparedSelector` (`role`, `profile`, `field`), and optional `normalisationProfile` (for example `name-match-v1`, omitted means exact byte comparison) under `acquisition.holderPresented`.
+On match, disclosed claims enter `exchange.body.values` with opaque `PresentedFacts` attached.
+On mismatch, the verifier withholds `PresentedFacts`, the pack route receives `{"lookup": "no-match", "values": {}}` (and must return `#{lookup: "no-match"}`), and Evidence returns `422 evidence.unavailable`.
 
 {/* Evidence: products/evidence/examples/wallet-presentation/evidence.yaml, holderPresented;
     crates/registry-evidence-oid4vp/src/auth.rs, a_delegated_token_is_refused;
-    products/evidence/examples/wallet-presentation/adapter-packs/wallet-session/protocols/identity-match.json,
-    disclosedClaims, subjectLink, maximumCredentialAgeSeconds;
-    crates/registry-evidence/src/wallet_presentation.rs, StatusMode, RawConfig, READ_PATH,
-    status_required_is_refused_with_a_message_that_says_why;
-    crates/registry-evidence/src/wallet_channel_tests.rs, holderPresented,
-    wrong_resident_verifier_not_found_is_source_unavailable_without_disclosure_or_canary_leak;
+    crates/registry-evidence/src/wallet_presentation.rs, StatusMode, RawConfig, READ_PATH;
+    crates/registry-evidence/src/wallet_channel_tests.rs, wrong_resident_verifier_not_found_is_source_unavailable_without_disclosure_or_canary_leak;
     crates/registry-evidence-oid4vp/src/service.rs, create_session;
-    crates/registry-session/src/config.rs, ModuleProduct::EvidenceOid4vp, receipt_product_name;
-    crates/registry-session/src/offline.rs, receipt_findings;
-    products/evidence/contracts/oid4vp-profile.yaml, endpoints, evidence_read_contract. */}
+    crates/registry-session/src/{config,offline}.rs, ModuleProduct::EvidenceOid4vp. */}
 
-## Check and serve
-
-Check the file before the service reads it:
+## Check, serve, and operate
 
 ```sh
 evidence-oid4vp check --runtime-config runtime.yaml
-```
-
-`evidence-oid4vp --help` lists the commands and flags; its command reference is not published until it
-is reviewed. `check` reads that one file and nothing else. It exits 0 when nothing is refused, 1 when something
-is refused (or, with `--deny-warnings`, a warning is reported), 2 for an invalid command line, and
-3 when the file cannot be read. It does not prove that the certificate chain and signing key
-resolve, match, or are unexpired; `serve` proves all three when it starts. Then start the service,
-and render its HTTP contract if your portal needs it:
-
-```sh
 evidence-oid4vp serve --runtime-config runtime.yaml
 evidence-oid4vp openapi --output evidence-oid4vp.openapi.json
 ```
 
-Your portal creates a session at `POST /v1/sessions` with an applicant token and shows the returned
-wallet link; the wallet fetches the request object and posts its encrypted response; Evidence reads
-the result. The [wallet presentation API reference](../../reference/apis/evidence-oid4vp/) renders
-the same contract. `GET /v1/sessions/{sessionReference}` reports `pending`, `received`, or `failed`, and
-adds a `failureCategory` when the wallet reported an error; it never returns presented content.
-The token issuers and their key sets can use loopback HTTP in either posture. HTTP beyond loopback requires development and `allowInsecureHttp: true`.
-A successful `/ready` response includes `posture` and `developmentSettings` alongside `status`.
-In production, the verifier refuses a verified applicant token or Evidence credential with a signed development mark
-before evaluating its scope.
+`check` validates the file offline (`0` pass, `1` refusal or warning with `--deny-warnings`, `2` CLI usage, `3` unreadable file) without loading keys or certificates.
+`serve` verifies certificate chains and signing keys at startup.
+See the [wallet presentation API reference](../../reference/apis/evidence-oid4vp/) for routes (`POST /v1/sessions`, `GET /v1/sessions/{sessionReference}` returning `pending`, `received`, or `failed` plus `failureCategory` without credential content).
 
-{/* Evidence: crates/registry-evidence-oid4vp/src/auth.rs, authenticate;
-    crates/registry-evidence-oid4vp/tests/endpoints.rs, applicant_token_posture_follows_the_verifier_declaration, evidence_credential_posture_follows_the_verifier_declaration. */}
+Operational boundaries:
 
-`/health` answers while the process runs, and `/ready` tracks the local audit destination and the
-client identifier certificates: it answers `503` once an X.509 certificate is past its `notAfter`,
-because wallets refuse every request object signed under it, and the service logs one warning per
-identifier at that transition. The certificate is checked for validity at load only, so replace it
-and restart before it expires.
+- Posture: non-loopback HTTP token issuers require development posture plus `allowInsecureHttp: true`.
+  Production refuses applicant and Evidence tokens carrying a development mark before scope evaluation.
+- Health and expiry: `/ready` reports `status`, `posture`, and `developmentSettings`, and returns `503` if audit stalls or any X.509 client-identifier certificate passes `notAfter` (replace expired certificates and restart).
+- One-shot consumption and single replica: sessions live in process memory, so run one replica and expect restarts to drop open sessions.
+  The first delivering `POST /v1/presentations/read` (`200` `delivered_and_consumed` or wallet-error `422` `failed_and_consumed`) deletes the held bytes (later reads return `404`, failed reads consume nothing).
+  If Evidence loses the response, open a new session.
+- Backpressure and ingress limits: exceeding `sessions.maximumHeldPresentationBytes` returns `503` with `Retry-After` while leaving the session pending.
+  Wallet request-object and response `rateLimits` buckets (`429` with `Retry-After`) are shared across all wallets, so enforce per-source rate limits at your ingress too.
 
-The first successful read of a result (`200`, or the `422` that reports a wallet error) consumes it
-and releases its held bytes. Any later read of that reference is the same `404` as an unknown or
-expired reference, and two concurrent reads yield exactly one result. A read that does not succeed
-(authentication, rate limit, unknown reference, principal mismatch, session still pending, audit
-unavailable) consumes nothing. Reads are not retried safely after delivery: if Evidence loses the
-response, the portal creates a new session. The audit record of a delivering read has the outcome
-`delivered_and_consumed` (`failed_and_consumed` for a wallet error).
-
-A session takes one response, and sessions, presentations, and results live in process memory, so
-run one replica and expect a restart to end every open session. A response that would pass
-`sessions.maximumHeldPresentationBytes` is refused with `503` and `Retry-After`, and the session
-stays pending. Each endpoint family has a request budget under `rateLimits`; an exceeded budget is
-answered with `429` and `Retry-After`. The budgets for the request-object fetch and the wallet response
-use one key for all wallets, so they bound the service as a
-whole and cannot tell one client from another: a single source can exhaust them for everyone.
-Rate limit per source address at your ingress in front of those two paths.
-
-{/* Evidence: crates/registry-evidence-oid4vp/src/cli.rs, Command;
-    crates/registry-evidence-oid4vp/src/service.rs, retry_after;
-    products/evidence/contracts/oid4vp-profile.yaml, endpoints, sessions, held_presentation_budget;
+{/* Evidence: crates/registry-evidence-oid4vp/src/{cli,auth,service}.rs;
+    crates/registry-evidence-oid4vp/tests/endpoints.rs, applicant_token_posture_follows_the_verifier_declaration,
+    evidence_credential_posture_follows_the_verifier_declaration;
     products/evidence/generated/registry-evidence-oid4vp.openapi.json. */}
 
 ## Check wallet interoperability
 
-No wallet is verified against this verifier. The repository's gate runs the verifier and Evidence
-together over loopback with a simulated wallet, which proves the flow between the two services and
-nothing about a real wallet. A wallet is described as working only by a reviewed device-run receipt
-under `products/evidence/fixtures/interoperability/oid4vp-device-run/`, and none exists yet.
+No real wallet is verified against `evidence-oid4vp` yet.
+Repository gates test `evidence-oid4vp` and Evidence over loopback with a simulated wallet only, and no device-run receipt exists under `products/evidence/fixtures/interoperability/oid4vp-device-run/`.
+Mdoc-only wallets cannot satisfy `dc+sd-jwt` requests.
+Verify your target wallet against your own deployment using the repository device-run harness or your portal, watching the verifier audit log, `failureCategory`, and Evidence's response.
 
-What you can rely on is the wire profile the verifier speaks (above) and what the research expects
-each wallet to need. The expectations in the repository's device-run procedure are unverified for
-every wallet it lists, and one is expected to fail: a wallet that presents only mdoc cannot satisfy a
-`dc+sd-jwt` request. To confirm your own wallet, run the repository's device-run harness against a
-deployment you control, or create a session from your portal and present from the wallet while you
-watch the verifier's audit journal and Evidence's response. A refused or failed session is the
-information; the `failureCategory` the session reports is a closed set that names the wallet's own
-error class.
-
-{/* Evidence: products/evidence/examples/wallet-presentation/README.md, Device run,
-    Expected wallet needs, Limits;
+{/* Evidence: products/evidence/examples/wallet-presentation/README.md;
     products/evidence/fixtures/interoperability/oid4vp-device-run/receipt.schema.json;
-    crates/registry-evidence-oid4vp/tests/device_run.rs;
-    crates/registry-evidence-oid4vp/tests/evidence_journey.rs,
-    a_presented_credential_becomes_a_verified_assertion;
-    products/evidence/contracts/oid4vp-profile.yaml, interoperability_target. */}
+    crates/registry-evidence-oid4vp/tests/{device_run,evidence_journey}.rs. */}
 
 ## Configuration reference
 

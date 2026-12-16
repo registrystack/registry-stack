@@ -12,28 +12,17 @@ standards_referenced:
   - openapi
 ---
 
-A [Base Registry Engine](../../reference/glossary/#base-registry-engine) (BReg) project describes your records, who can read them and how they can change.
-The running service applies those rules to the data in PostgreSQL.
+A [Base Registry Engine](../../reference/glossary/#base-registry-engine) (BReg) project defines your records, who can read them, and how they change. `breg` compiles and enforces those rules directly over PostgreSQL without any built-in domain model.
 
 ## What do I define?
 
-You define a [project](../../reference/glossary/#registry-project): YAML files you keep in version
-control. It declares three things.
+A version-controlled [registry project](../../reference/glossary/#registry-project) declares three elements in YAML:
 
-- **Record types.** The kinds of thing the registry holds, such as a facility or a licensed
-  practitioner, with their fields, bounds, references to other Record types, and the routes that
-  read and write them.
-- **Actions.** Named operations with typed inputs and a plan of effects. A plan is either written
-  out as fixed effects or computed by a small function, and it can only write the fields its
-  Action declares.
-- **Access profiles.** Who may do what: which token claims a caller needs, which operations and
-  fields a profile grants, and which rows it reaches, for example only facilities in the caller's
-  jurisdiction.
+- **Record types**: named object kinds (such as `facility` or `practitioner`), typed fields, bounds, references, and routes.
+- **Actions**: named operations with typed inputs and either fixed or scripted plans (Rhai/Wasm) restricted to declared write fields.
+- **Access profiles**: required token claims, scopes, purposes, operations, readable/writable fields, and row boundaries.
 
-BReg has no built-in domain. A facility exists because a project declares the Record type
-`facility`, not because the engine knows what a facility is. From the project, `bregctl` compiles
-the database schema, the HTTP routes, an OpenAPI document, and the metadata a client reads, all
-from the same source, so they cannot disagree.
+`bregctl` compiles the PostgreSQL schema, HTTP routes, OpenAPI document, and client metadata from this single source so they stay consistent.
 
 {/* Evidence: crates/registry-breg/src/contract.rs, RegistryProject, ActionPlanSource, and FunctionSource;
     crates/registry-breg/src/compiler.rs; crates/registry-breg/src/access.rs;
@@ -41,85 +30,31 @@ from the same source, so they cannot disagree.
 
 ## What exists at runtime?
 
-Once a project is packaged and activated, `breg` serves it from a PostgreSQL database the registry
-owns. Four kinds of thing accumulate.
+Once packaged and activated, `breg` maintains four artifacts:
 
-- **Records.** One per facility, practitioner, or person. Every write keeps the earlier revision, so
-  you can read what a Record said before it changed.
-- **ActionReceipts.** When an immediate Action runs, every effect commits in one transaction and
-  the caller gets an ActionReceipt listing what changed.
-- **[Proposals](../../reference/glossary/#proposal).** An Action in proposal mode does not change
-  anything when it starts. It saves a draft; submitting freezes the exact inputs, target revisions,
-  and effects. An outside review authority may approve or reject it, and the registry then applies
-  that frozen plan, either automatically or when someone with the separate apply grant asks. The
-  registry never reruns changed code to reinterpret a submission.
-- **The [audit journal](../../reference/glossary/#audit-journal).** Every request the registry admits
-  is recorded, in a file or log stream kept apart from the database. Ship it to append-only storage
-  and it becomes evidence nobody can quietly edit.
-
-The facility template shows the three ways a change reaches a Record. Operators are created and
-patched through ordinary routes. `register-facility` is an immediate Action that creates a facility
-and its operator assignment together. A facility's address can only change through a Proposal:
-`correct-address` is reviewed in Casework and applied automatically, and `deactivate-facility`
-needs no review but waits for someone allowed to apply it. A review approval alone never changes a
-Record; only applying the Proposal does.
+- **Records**: stored rows keeping prior revisions so you can inspect historical states.
+- **ActionReceipts**: atomic commit receipts returned by immediate Actions.
+- **[Proposals](../../reference/glossary/#proposal)**: durable drafts created by proposal-mode Actions. Submitting freezes inputs, target revisions, and effects for external review (such as Casework) before automatic or manual application without re-running changed code. Review approval alone never mutates a Record.
+- **[Audit journal](../../reference/glossary/#audit-journal)**: per-process file or stdout log separate from PostgreSQL, shipped off-host for tamper evidence.
 
 {/* Evidence: crates/registry-breg/src/mutation/action.rs; crates/registry-breg/src/proposal_prepare.rs;
     crates/registry-breg/src/proposal_store.rs; crates/registry-breg/src/audit.rs;
     crates/registry-breg/src/artifacts.rs, BRegActionReceiptV1;
     products/breg/examples/facility/registry.yaml. */}
 
-## Who owns the result?
+## Ownership, inspection, recovery, and exit
 
-Your institution does. The Records live in a database you run, under a project you wrote and
-review. Your OpenID Connect provider issues the tokens; BReg verifies them and issues none.
+- **Ownership and deny-by-default**: your institution owns the PostgreSQL database, project YAML, and OIDC issuer (BReg verifies tokens and issues none). Disallowed operations, fields, or rows answer identically to missing records. If a Record type requires a Proposal, no immediate Action or profile grant can bypass it. Casework decides reviews while BReg applies them, and Evidence assertions or webhooks grant no BReg write authority.
+- **Inspect and recover**: run `bregctl explain` offline to inspect compiled models, access, routes, and Actions, `bregctl status` for activation history, and `bregctl doctor` to verify dependencies. Recover unknown immediate-Action outcomes by replaying the same `Idempotency-Key`. Proposals expose allowed next steps (`retry`, `revise`, `cancel`) and keep frozen submissions intact when revised.
+- **Portability**: your project lives in your own Git repository, your data lives in your PostgreSQL database, and [`bregctl data export`](../../operate/breg-data/#export-with-a-checkpoint) exports selected fields through profiles with `allowDataExport`. No hosted service is required.
 
-The registry refuses whatever the project does not allow. A caller whose profile does not grant an
-operation, a field, or a row gets the same answer as for something that does not exist, so a
-refusal does not reveal what is there. If a Record type says a change requires a Proposal, no
-immediate Action and no profile grant can skip it. And nothing outside the project changes a
-Record: every write arrives through a route, an Action, or a Proposal the project declares, under a
-profile that grants it.
-
-Other products keep their own authority. A review in Casework decides; BReg applies. An Evidence
-assertion or a webhook delivery grants nothing in the registry.
-
-{/* Evidence: crates/registry-breg/src/auth.rs, RegistryAuthenticator; crates/registry-breg/src/access.rs;
+{/* Evidence: crates/registry-breg/src/auth.rs, RegistryAuthenticator;
     crates/registry-breg/src/contract.rs, MutationPolicySource;
-    crates/registry-breg/tests/refactor_contract.rs, immediate_mode_cannot_bypass_target_proposal_policy(). */}
-
-## How do I inspect or recover it?
-
-Before anything runs, `bregctl explain` reads the project and prints what it compiles to: the
-model, who may do what, the routes, and each Action with its inputs, effects, commit checks, and
-the profiles that may start, review, or apply it.
-
-Once a registry is deployed, `bregctl status` reports which package is active and the history of
-activations the database records, and `bregctl doctor` checks that the database, token issuer, and
-other dependencies the registry needs are reachable, without starting it.
-
-When a change fails or its outcome is unknown, the record of what happened is the way back.
-Resending an immediate Action with the same `Idempotency-Key` returns the original ActionReceipt
-instead of running it twice. A Proposal carries links to the steps the caller may take next, such
-as retry, revise, or cancel, and says why one is unavailable. Revising opens a new draft and leaves
-the frozen earlier submission as it was. Record revisions show what each Record looked like before
-every write.
-
-{/* Evidence: crates/registry-bregctl/src/lib.rs, explain(), status(), and DoctorArgs;
+    crates/registry-breg/tests/refactor_contract.rs, immediate_mode_cannot_bypass_target_proposal_policy();
+    crates/registry-bregctl/src/lib.rs, explain(), status(), and DoctorArgs;
     crates/registry-breg/src/idempotency.rs; crates/registry-breg/src/lifecycle.rs;
-    crates/registry-breg/src/history_store.rs. */}
-
-## Can I leave?
-
-Yes, by three routes. Your project is YAML, plus any Rhai, SQL, or Wasm files it includes, in your
-own version control, and it runs on the products without anything else. You can take your current
-records out, with the fields you name, using
-[`bregctl data export`](../../operate/breg-data/#export-with-a-checkpoint) through an access
-profile that has `allowDataExport`. And the records live in a PostgreSQL database you run. Nothing
-in this model needs a separate hosted service to keep working.
-
-{/* Evidence: crates/registry-breg/src/wasm_handler.rs; crates/registry-breg/src/derived_sql.rs;
-    crates/registry-breg/src/tooling.rs, allowDataExport;
+    crates/registry-breg/src/history_store.rs; crates/registry-breg/src/wasm_handler.rs;
+    crates/registry-breg/src/derived_sql.rs; crates/registry-breg/src/tooling.rs, allowDataExport;
     docs/site/src/content/docs/operate/breg-data.mdx. */}
 
 ## Next

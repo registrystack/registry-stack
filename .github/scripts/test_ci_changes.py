@@ -2965,7 +2965,7 @@ class CiChangesTest(unittest.TestCase):
         self.assertIn("tutorials/first-casework", slugs)
         # Gated pages outside tutorials/ are replayed too.
         self.assertIn("configure/casework", slugs)
-        self.assertIn("configure/casework-directory", slugs)
+        self.assertNotIn("configure/casework-directory", slugs)
         self.assertIn("operate/change-a-casework-package", slugs)
         for slug in slugs:
             with self.subTest(slug=slug):

@@ -21,298 +21,298 @@ standards_referenced:
   - sd-jwt-vc
 ---
 
-Product names are always in English, including on future translated pages.
+Product names stay in English, including on future translated pages.
 {/* Do not translate contract identifiers, env vars, media types, route paths, schema versions,
     crate names, or Docker image names. */}
 
 <dl class="glossary-dl">
   <dt id="access-profile">access profile</dt>
-  <dd>A named set of permissions a service can assign to a verified caller. In Base Registry Engine (BReg), it states which scopes, purposes, claims, operations, fields, and rows the caller may reach. See <a href="../../configure/breg-access/">Control access per profile</a>. In Registry Casework, an entry under `accessProfiles` requires scopes, reads the caller identity from `principalClaim`, and uses `actsAs` to state how the caller acts in a review. See <a href="../../configure/casework/">Author a Casework policy</a>. In Registry Coordinator, `deployment.authentication.accessProfiles` binds requester clients, subjects, and scopes to workflows, actions, and operator permissions.</dd>
+  <dd>A named permission set assigned to a verified caller. In Base Registry Engine (BReg) it bounds scopes, purposes, claims, operations, fields, and rows (<a href="../../configure/breg-access/">Control access per profile</a>). In Casework it sets scopes, `principalClaim`, and `actsAs` (<a href="../../configure/casework/">Author a Casework policy</a>). In Coordinator it binds clients, subjects, and scopes to workflows and operator routes.</dd>
 
   <dt id="accountability-record">accountability record</dt>
-  <dd>The protected record Registry Casework keeps of who made a <a href="#decision">Decision</a> and their private reason, held for the pinned policy's `accountabilityRetentionDays` and never sent to the producer. See <a href="../../operate/casework-retention/">Retention in Casework</a>.</dd>
+  <dd>Casework's protected record of who made a <a href="#decision">Decision</a> and their private reason, retained for `accountabilityRetentionDays` and never sent to the producer (<a href="../../operate/casework-retention/">Retention in Casework</a>).</dd>
 
   <dt id="action">Action</dt>
-  <dd>A BReg typed operation with one bounded <a href="#action-plan">Action Plan</a> and a fixed execution mode. An `immediate` Action commits its effects atomically and returns an <a href="#action-receipt">ActionReceipt</a>; a `proposal` Action starts a durable <a href="#proposal">Proposal</a>.</dd>
+  <dd>A BReg typed operation with one bounded <a href="#action-plan">Action Plan</a>. An `immediate` Action commits atomically and returns an <a href="#action-receipt">ActionReceipt</a>. A `proposal` Action starts a durable <a href="#proposal">Proposal</a>.</dd>
 
   <dt id="action-plan"><a id="planner"></a><a id="function"></a>Action Plan</dt>
-  <dd>The effects an <a href="#action">Action</a> makes, authored under `plan`. A `type: fixed` plan lists the effects in order. A `type: scripted` plan selects an `actionPlan` declared under `actionPlans`. It computes effects within the Action's declared `writes`. BReg authorizes and commits those effects.</dd>
+  <dd>The effects an <a href="#action">Action</a> computes under `plan`, either a `type: fixed` list or a `type: scripted` plan under `actionPlans` bounded by the Action's declared `writes`. BReg authorises and commits the effects.</dd>
 
   <dt id="action-receipt">ActionReceipt</dt>
-  <dd>The response to a successful immediate <a href="#action">Action</a>: its `applicationId` and, under `results`, the Record type, `recordId`, and new revision of each effect the caller may see. A refused invocation leaves no partial change.</dd>
+  <dd>The response to an immediate <a href="#action">Action</a>: `applicationId` and visible `results` (Record type, `recordId`, new revision). Refused invocations leave no partial change.</dd>
 
   <dt id="appointment">appointment</dt>
-  <dd>A confirmed claim on Registry Scheduling capacity, made from a <a href="#hold">hold</a> or directly, that the caller may reschedule or cancel within the <a href="#offering">offering</a>'s cutoff. Each change advances its revision.</dd>
+  <dd>A confirmed claim on Registry Scheduling capacity, made directly or from a <a href="#hold">hold</a>, modifiable within the <a href="#offering">offering</a>'s cutoff with each change advancing its revision.</dd>
 
   <dt id="assertion">assertion</dt>
-  <dd>Registry Evidence's answer: a signed payload that carries the answer to one <a href="#requirement">requirement</a> and none of the record behind it. Signed flattened JSON Web Signature (JWS) is the default serialisation; <a href="#sd-jwt-vc">SD-JWT VC</a> carries the same assertion.</dd>
+  <dd>Registry Evidence's signed answer to one <a href="#requirement">requirement</a>, carrying no source record. Default format is flattened JWS, with <a href="#sd-jwt-vc">SD-JWT VC</a> as an alternative.</dd>
 
   <dt id="assertion-definition">assertion definition</dt>
-  <dd>One fixed question in an <a href="#evidence-project">Evidence project</a>, declared under `assertionDefinitions` with its Requirement URI, purpose, subject roles, source, permitted outputs, and the grant ceiling no caller can exceed.</dd>
+  <dd>One fixed question in an <a href="#evidence-project">Evidence project</a> under `assertionDefinitions`, declaring its Requirement URI, purpose, subject roles, source, permitted outputs, and grant ceiling.</dd>
 
   <dt id="audit-journal">audit journal</dt>
-  <dd>The minimised request and response entries Base Registry Engine writes to a per-process file or stdout stream, separately from PostgreSQL; operators ship it to append-only storage. An <a href="#erasure">erasure</a> does not remove audit entries. See <a href="../../operate/breg-retention/">Retain, erase, and audit</a>.</dd>
+  <dd>The minimised per-process JSON Lines request and response stream written to a file or stdout separately from PostgreSQL for shipping to append-only storage. <a href="#erasure">Erasure</a> leaves audit entries intact (<a href="../../operate/breg-retention/">Retain, erase, and audit</a>).</dd>
 
   <dt id="base-registry-engine">Base Registry Engine (BReg)</dt>
   <dd>The PostgreSQL system of record whose data model and REST API are compiled from a <a href="#registry-project">registry project</a>, with no built-in domain types. Binaries `breg` and `bregctl`.</dd>
 
   <dt id="batch-release">batch release</dt>
-  <dd>One holder-bound Registry Evidence response that carries one credential per distinct <a href="#holder">holder</a> key, up to the ceiling the project declares. The ceiling is at most 16 holder keys, or one when the project declares none. It is one authorisation decision, one acquisition, and one derivation, then a signature for each member. A failure on any member releases nothing. Media type: `application/vnd.registrystack.evidence.batch+json`. The envelope is issuance-only: a verifier checks each member as an ordinary <a href="#holder-bound">holder-bound</a> credential.</dd>
+  <dd>One holder-bound Evidence response (`application/vnd.registrystack.evidence.batch+json`) carrying one signed credential per distinct <a href="#holder">holder</a> key (up to 16, default 1) from one authorisation, acquisition, and derivation. Any member failure releases nothing. Verifiers check each member as an ordinary <a href="#holder-bound">holder-bound</a> credential.</dd>
 
   <dt id="calendar">calendar</dt>
-  <dd>In Registry Casework, the working week and time zone a <a href="#clock">clock</a> counts working days against, with a named holiday set whose dates arrive as a separate revision.</dd>
+  <dd>In Casework, the working week, time zone, and versioned holiday set a <a href="#clock">clock</a> uses to count working days.</dd>
 
   <dt id="claim">claim</dt>
-  <dd>In Casework, taking an eligible <a href="#review-task">ReviewTask</a> into a reviewer's holdings at its current revision, before they decide, release, or delegate it. A JWT claim is a separate meaning: a named value inside a token.</dd>
+  <dd>In Casework, taking an eligible <a href="#review-task">ReviewTask</a> at its current revision before deciding, releasing, or delegating it. Distinct from a JWT claim inside a token.</dd>
 
   <dt id="clock">clock</dt>
-  <dd>A pinned Casework policy rule that measures a subject or a <a href="#stage">stage</a> against a deadline, in elapsed time or working days on a <a href="#calendar">calendar</a>. It can send a reminder or move a due task to another queue, and never decides an outcome.</dd>
+  <dd>A pinned Casework policy rule measuring a subject or <a href="#stage">stage</a> against elapsed time or working days on a <a href="#calendar">calendar</a>. It sends reminders or moves due tasks and never decides outcomes.</dd>
 
   <dt id="configuration-revision">`configurationRevision`</dt>
-  <dd>The `sha256:` digest a Registry Evidence <a href="#assertion">assertion</a> carries for what its <a href="#assertion-definition">assertion definition</a> does, which relying services pin. It moves with the source request or response shape, <a href="#lookup">lookups</a>, <a href="#derivation">Derivations</a>, codelists, schemas, outputs, or validity, and stays put for question text, fixtures, endpoints, credentials, grants, and signing keys.</dd>
+  <dd>The `sha256:` digest carried on an Evidence <a href="#assertion">assertion</a> pinning what its <a href="#assertion-definition">assertion definition</a> does (changes with source shapes, <a href="#lookup">lookups</a>, <a href="#derivation">Derivations</a>, codelists, outputs, or validity, and stays stable across endpoints, credentials, grants, and keys).</dd>
 
   <dt id="content-verification">content verification</dt>
-  <dd>The Registry Document Store's check of every stored <a href="#document-version">document version</a> by an operator-configured verifier, which receives the bytes and answers approved or rejected. Only an approval bound to the version's digest, media type, and the current verifier releases it; a rejection keeps it from ever being released. Base Registry Engine applies the same check to <a href="#proposal-attachment">Proposal attachments</a>.</dd>
+  <dd>Document Store's check of each stored <a href="#document-version">document version</a> by an operator-configured verifier, binding approval to digest, media type, and verifier before release (rejections never release). BReg applies the same check to <a href="#proposal-attachment">Proposal attachments</a>.</dd>
 
   <dt id="context-provider">context provider</dt>
-  <dd>The source's read-only review interface a Casework policy names under `context.mode: current-source`. Casework asks it again under each reviewer's own credential when a task opens and keeps none of the source's data.</dd>
+  <dd>The read-only source review interface a Casework `context.mode: current-source` policy queries under each reviewer's own credential without retaining source data.</dd>
 
   <dt id="decision">Decision</dt>
-  <dd>One reviewer's recorded choice of an outcome the <a href="#review-policy">ReviewPolicy</a> declares. Casework counts decisions against each <a href="#stage">stage</a>'s threshold and settles the <a href="#review-request">ReviewRequest</a>.</dd>
+  <dd>One reviewer's choice of an outcome declared in a <a href="#review-policy">ReviewPolicy</a>, counted against each <a href="#stage">stage</a>'s threshold to settle the <a href="#review-request">ReviewRequest</a>.</dd>
 
   <dt id="deployment-bundle">deployment bundle</dt>
   <dd>A deferred project-root packaging concept tracked by <a href="https://github.com/registrystack/registry-stack/issues/361">registry-stack issue #361</a>. Current source does not generate, sign, verify, or activate a project-root bundle. Each product uses its own bundle, and no Registry Stack component binds or atomically activates them, so this is not atomic project activation.</dd>
 
   <dt id="deployment-candidate">deployment candidate</dt>
-  <dd>The directory `evidencectl package` writes from an <a href="#evidence-project">Evidence project</a> and one target: an immutable `bundle/`, a runtime file, and a compiled authority. Its <a href="#package-digest">package digest</a> identifies the bundle.</dd>
+  <dd>The directory `evidencectl package` builds from an <a href="#evidence-project">Evidence project</a> and target: immutable `bundle/`, runtime file, and compiled authority, identified by its <a href="#package-digest">package digest</a>.</dd>
 
   <dt id="derivation">Derivation</dt>
-  <dd>A bounded <a href="#rhai">Rhai</a> computation in an <a href="#evidence-project">Evidence project</a>. It uses `assertion-derive/v1` to turn validated source facts into declared outputs. Evidence validates those outputs and constructs the assertion. The reviewed Adapter pack normalizes the source response.</dd>
+  <dd>A bounded <a href="#rhai">Rhai</a> computation (`assertion-derive/v1`) in an <a href="#evidence-project">Evidence project</a> turning validated source facts from an Adapter pack into declared assertion outputs.</dd>
 
   <dt id="directory">directory</dt>
-  <dd>Registry Casework's runtime record of <a href="#team">teams</a>, their staff and supervisors, and the <a href="#queue">queues</a> they serve, maintained by an administrator through the directory API under revisions. See <a href="../../configure/casework-directory/">Staff the directory</a>.</dd>
+  <dd>Casework's runtime record of <a href="#team">teams</a>, staff, supervisors, and <a href="#queue">queues</a>, maintained through the directory API under revisions (<a href="../../operate/casework/#establish-directory-authority">Establish directory authority</a>).</dd>
 
   <dt id="document">document</dt>
-  <dd>In the <a href="#registry-documents">Registry Document Store</a>, a record reserved under one document policy by an owning system, holding one immutable <a href="#document-version">document version</a>. Its <a href="#document-custody">custody</a> is fixed when it is reserved. A <a href="#registry-render">Registry Render</a> PDF can become a document's bytes, but the two products do not call each other.</dd>
+  <dd>In the <a href="#registry-documents">Registry Document Store</a>, a record reserved by an owning system with fixed <a href="#document-custody">custody</a> holding one immutable <a href="#document-version">document version</a>. It can hold a <a href="#registry-render">Registry Render</a> PDF, though the two products never call each other.</dd>
 
   <dt id="document-custody">document custody</dt>
-  <dd>Who holds a Registry Document Store <a href="#document">document</a>, fixed by its policy: the person it was placed for (`represented-principal`) or the institution whose system reserved it (`institution`). Only the custodian may remove the document.</dd>
+  <dd>Who controls removal of a Document Store <a href="#document">document</a>, fixed by policy: `represented-principal` or `institution`.</dd>
 
   <dt id="document-grant">document grant</dt>
-  <dd>A Registry Document Store release of one exact, `ready` <a href="#document-version">document version</a> to one named recipient until a fixed expiry within the policy's bounds. It keeps its expiry; who may hold it follows the active package, so a policy change applies to grants already issued. Revoking it or letting it expire erases nothing.</dd>
+  <dd>A Document Store release of one exact `ready` <a href="#document-version">document version</a> to one named recipient until a bounded expiry. Holder eligibility follows the active package, and revoking or expiring a grant erases nothing.</dd>
 
   <dt id="document-version">document version</dt>
-  <dd>One immutable upload of a Registry Document Store <a href="#document">document</a>'s bytes, checked against the digest and length declared when it was reserved. Its status moves from `awaiting-content` through `pending` to `ready` after <a href="#content-verification">content verification</a>, or to `rejected`, which it reads until its bytes are erased. A `ready` version reads `suspended` while it is not releasable, such as while a changed verifier checks it again. Removal moves it to `erasure-pending` and then `erased`, and its record stays.</dd>
+  <dd>One immutable upload of a <a href="#document">document</a>'s bytes verified against its reserved digest and length, moving through `awaiting-content`, `pending`, `ready` (or `suspended` during re-verification), `rejected`, `erasure-pending`, and `erased` after <a href="#content-verification">content verification</a>.</dd>
 
   <dt id="electronic-seal">electronic seal</dt>
-  <dd>The eIDAS term (Regulation (EU) No 910/2014, Article 3) for data in electronic form, created by a legal person, that is attached to or logically associated with other data to ensure that data's origin and integrity. A <a href="#seal">document seal</a> is an electronic seal. Whether a seal is advanced or qualified under eIDAS, or recognised under another scheme, depends on the certificate, its issuer, and the key custody, not on the signature encoding. The stack makes no qualification claim for its seals.</dd>
+  <dd>The eIDAS term (Regulation (EU) No 910/2014, Article 3) for electronic data created by a legal person to ensure data origin and integrity. A <a href="#seal">document seal</a> is an electronic seal. Qualification depends on certificate, issuer, and key custody, not signature encoding, and the stack makes no qualification claim.</dd>
 
   <dt id="erasure">erasure</dt>
-  <dd>The irreversible removal of retained detail under an approved retention request. In Base Registry Engine, `bregctl history erase --apply` removes retained revisions and `bregctl proposal-retention erase --apply` removes eligible Proposal detail. Without `--apply`, both commands only preview the erasure. Both leave the current record and the <a href="#audit-journal">audit journal</a> intact. Registry Casework erases expired review data through runtime maintenance. In the Registry Document Store, removing a <a href="#document">document</a> or a rejection erases its bytes after the policy's grace period and keeps its record. Erased bytes stay on PostgreSQL pages until they are overwritten, and backups, replicas, and the old versions a versioned bucket keeps hold their own copies.</dd>
+  <dd>Irreversible removal of retained detail under an approved retention request (for example BReg `bregctl history erase --apply` and `proposal-retention erase --apply`, Casework maintenance sweeps, or Document Store byte erasure after grace period). Current records and the <a href="#audit-journal">audit journal</a> remain intact, and database pages, backups, replicas, and versioned buckets retain copies until their own retention clears.</dd>
 
   <dt id="evidence-gateway">Registry Evidence</dt>
-  <dd>The minimum-disclosure assertion product: it answers one predefined question from a fixed read of your system with a signed <a href="#assertion">assertion</a>, never the source record. Binaries `evidence` and `evidencectl`.</dd>
+  <dd>The minimum-disclosure assertion product answering predefined questions from fixed source reads with signed <a href="#assertion">assertions</a>, never source records. Binaries `evidence` and `evidencectl`.</dd>
 
   <dt id="evidence-project">Evidence project</dt>
-  <dd>An `evidence.yaml` file and the scripts it names, kept in version control, declaring <a href="#assertion-definition">assertion definitions</a>, sources, <a href="#lookup">lookups</a>, and <a href="#derivation">Derivations</a>. `evidencectl` checks, tests, and packages it with a target into a <a href="#deployment-candidate">deployment candidate</a>.</dd>
+  <dd>A version-controlled directory (`evidence.yaml` and scripts) declaring <a href="#assertion-definition">assertion definitions</a>, sources, <a href="#lookup">lookups</a>, and <a href="#derivation">Derivations</a> that `evidencectl` packages into a <a href="#deployment-candidate">deployment candidate</a>.</dd>
 
   <dt id="grant-ceiling">grant ceiling</dt>
-  <dd>The widest authority a Registry Evidence <a href="#assertion-definition">assertion definition</a> lets any grant give for it: the authorities, actor kinds, value origins, and audiences a grant may name. A <a href="#target">target</a> authority's grant may only narrow it; Registry Evidence refuses to activate one that widens it.</dd>
+  <dd>The widest authorities, actor kinds, value origins, and audiences an Evidence <a href="#assertion-definition">assertion definition</a> allows. A <a href="#target">target</a> authority grant can only narrow it.</dd>
 
   <dt id="hold">hold</dt>
-  <dd>A short-lived claim on Registry Scheduling capacity that expires on its own unless the caller confirms it into an <a href="#appointment">appointment</a>.</dd>
+  <dd>A short-lived claim on Registry Scheduling capacity that expires automatically unless confirmed into an <a href="#appointment">appointment</a>.</dd>
 
   <dt id="holder">holder</dt>
-  <dd>The party whose public key a caller supplies on a Registry Evidence request, and for whom a wallet holds the credential. Registry Evidence echoes each key into the credential's `cnf` claim. In a <a href="#holder-bound">holder-bound</a> requirement the key's RFC 7638 thumbprint also scopes the <a href="#subject-binding">subject binding</a>. A key carrying any private member is refused. The keys never reach scripts, source requests, or audit. Under holder-bound subject binding, only the key's thumbprint reaches subject scope resolution and authorisation.</dd>
+  <dd>The party whose public key a caller supplies on an Evidence request (echoed into `cnf`, private members refused, never exposed to scripts or audit). Under <a href="#holder-bound">holder-bound</a> mode, its RFC 7638 thumbprint scopes the <a href="#subject-binding">subject binding</a>.</dd>
 
   <dt id="holder-bound">holder-bound</dt>
-  <dd>The Registry Evidence subject binding mode in which the binding derives from the holder key's RFC 7638 thumbprint instead of the audience. Its requirement returns only <a href="#sd-jwt-vc">SD-JWT VC</a>, and the relying party checks the audience at presentation by verifying a key-binding JWT.</dd>
-
-  <dt id="holiday-set">holiday set</dt>
-  <dd>A named list of dates an <a href="#opening">opening</a> excludes.</dd>
-
-  <dt id="journey">journey</dt>
-  <dd>A sequence of steps replayed against running products. BReg journeys in `tests/journeys.yaml` run over HTTP against a throwaway database with `bregctl test`. A fully successful BReg run writes a <a href="#receipt">receipt</a>. For development journeys, `rstack dev start` reads the file named by `journeyFile` in `dev.yaml` and replays its steps after starting the products. See <a href="../../configure/breg-journeys/">Test with journeys</a> and <a href="../../configure/run-a-project-with-rstack-dev/">Run a project with rstack-dev</a>.</dd>
-
-  <dt id="lookup">lookup</dt>
-  <dd>A named declaration under `lookups`. In BReg it names the fields callers can use to locate a record, subject to the access profile. In Evidence it bounds the inputs callers can use to identify a subject, including the fields, their sizes, and their aggregate limit. The Evidence <a href="#source">source</a> takes its request values from those declared fields.</dd>
-
-  <dt id="metadata-manifest">metadata manifest</dt>
-  <dd>A portable `metadata.yaml` file in schema version `registry-manifest/v1` that describes a registry through its catalogue and collections. It holds no runtime bindings such as database paths, listener addresses, source credentials, or secret values. See the <a href="../../products/registry-manifest/reference/">Registry Manifest reference</a>.</dd>
-
-  <dt id="minimum-disclosure">minimum disclosure</dt>
-  <dd>The rule that one Registry Evidence response carries the smallest sufficient answer to one <a href="#requirement">requirement</a> and never the source record. The <a href="#assertion">assertion</a> payload is closed against additional properties, and its output gate admits only the concept identifiers and value forms the requirement declares.</dd>
-
-  <dt id="module">module</dt>
-  <dd>A reusable `modules/<id>/module.yaml` file that contributes Record types, value types, <a href="#action-plan">Action Plans</a>, Actions, and additive extensions to a Base Registry Engine <a href="#registry-project">registry project</a>.</dd>
-
-  <dt id="offering">offering</dt>
-  <dd>One bookable Registry Scheduling service at one location, in exact-time or arrival-window mode, drawing on a <a href="#resource-pool">resource pool</a> or on published windows.</dd>
+  <dd>The Evidence subject-binding mode deriving the binding from the holder key's RFC 7638 thumbprint instead of audience, emitted only as <a href="#sd-jwt-vc">SD-JWT VC</a> and checked by relying parties via a key-binding JWT.</dd>
 
   <dt id="holder-presented">holder-presented</dt>
-  <dd>The value of an assertion's signed `channel` member for facts Registry Evidence obtained from a credential a holder presented from a wallet and verified itself, as opposed to `source`, a read of an authoritative source. A relying party's channel policy decides whether to accept it, and BReg accepts only `source` for a governed action.</dd>
+  <dd>The signed assertion `channel` value for facts Evidence verified from a wallet presentation rather than an authoritative `source`. Relying-party policy decides acceptance (BReg governed Actions accept only `source`).</dd>
+
+  <dt id="holiday-set">holiday set</dt>
+  <dd>A named list of dates excluded from an <a href="#opening">opening</a>.</dd>
+
+  <dt id="journey">journey</dt>
+  <dd>A multi-step HTTP sequence replayed against running products: `tests/journeys.yaml` in BReg (`bregctl test`, producing a <a href="#receipt">receipt</a>, see <a href="../../configure/breg-journeys/">Test with journeys</a>) or `journeyFile` in `rstack dev` (<a href="../../configure/run-a-project-with-rstack-dev/">Run a project with rstack-dev</a>).</dd>
+
+  <dt id="lookup">lookup</dt>
+  <dd>A declaration under `lookups` bounding which fields locate a record (in BReg, subject to access profile) or identify a subject and feed a <a href="#source">source</a> (in Evidence, with field and aggregate size caps).</dd>
+
+  <dt id="metadata-manifest">metadata manifest</dt>
+  <dd>A portable `metadata.yaml` file (`registry-manifest/v1`) describing a registry's catalogue and collections with no runtime endpoints, credentials, or secrets. See the <a href="../../products/registry-manifest/reference/">Registry Manifest reference</a>.</dd>
+
+  <dt id="minimum-disclosure">minimum disclosure</dt>
+  <dd>The rule that an Evidence response carries only the smallest sufficient answer to one <a href="#requirement">requirement</a> and never the source record, enforced by closed <a href="#assertion">assertion</a> payloads and an output gate.</dd>
+
+  <dt id="module">module</dt>
+  <dd>A reusable `modules/<id>/module.yaml` file contributing Record types, value types, <a href="#action-plan">Action Plans</a>, Actions, and additive extensions to a BReg <a href="#registry-project">registry project</a>.</dd>
+
+  <dt id="offering">offering</dt>
+  <dd>One bookable Registry Scheduling service at one location (exact-time or arrival-window), backed by a <a href="#resource-pool">resource pool</a> or published windows.</dd>
 
   <dt id="oid4vci">OID4VCI</dt>
-  <dd>OpenID for Verifiable Credential Issuance. The `registry-evidence-oid4vci` supporting service implements a frozen OID4VCI 1.0 Final profile to deliver holder-bound `dc+sd-jwt` credentials to a wallet; Registry Evidence signs them.</dd>
+  <dd>OpenID for Verifiable Credential Issuance. Supporting service `registry-evidence-oid4vci` delivers Evidence-signed holder-bound `dc+sd-jwt` credentials to wallets under a frozen OID4VCI 1.0 Final profile.</dd>
 
   <dt id="oid4vp">OID4VP</dt>
-  <dd>OpenID for Verifiable Presentations. The `registry-evidence-oid4vp` supporting service speaks OpenID4VP 1.0 to a holder wallet, requests a `dc+sd-jwt` credential through DCQL, and hands the received presentation to Registry Evidence, which verifies it. See <a href="../../configure/evidence-oid4vp/">Verify a wallet presentation</a>.</dd>
+  <dd>OpenID for Verifiable Presentations. Supporting service `registry-evidence-oid4vp` requests `dc+sd-jwt` presentations via DCQL (OpenID4VP 1.0) and passes them to Evidence for verification (<a href="../../configure/evidence-oid4vp/">Verify a wallet presentation</a>).</dd>
 
   <dt id="opening">opening</dt>
   <dd>The weekly hours on which an exact-time <a href="#offering">offering</a> publishes start times, minus its <a href="#holiday-set">holiday sets</a>.</dd>
 
   <dt id="outbox">outbox</dt>
-  <dd>A table in a product's own database that takes one row per event or intent to deliver, written in the same transaction as the change that caused it, so a worker delivers it after the commit and a slow receiver never blocks the change. A Base Registry Engine registry's outbox feeds the webhook worker inside `breg`; Registry Scheduling's holds reminder intents and observer events.</dd>
+  <dd>A transactional database table recording events or delivery intents alongside the state change so background workers deliver after commit without blocking writes (used by BReg webhooks and Scheduling reminders/observers).</dd>
 
   <dt id="package">package</dt>
-  <dd>The compiled and verified form of one product's reviewed authoring input.</dd>
+  <dd>The compiled, digest-verified artifact built from one product's reviewed authoring project.</dd>
 
   <dt id="package-digest">package digest</dt>
-  <dd>The `sha256:` digest of a package's `SHA256SUMS` file, reported by every product that serves a package and accepted as `package.expectedDigest`. It is an integrity digest, not an authenticity proof: packages are unsigned.</dd>
+  <dd>The `sha256:` digest of a package's `SHA256SUMS` file, pinned via `package.expectedDigest`. An integrity digest only, not a signature.</dd>
 
   <dt id="policy-package">policy package</dt>
-  <dd>The directory `caseworkctl package` writes from a checked Casework project, with its exact `SHA256SUMS`. The runtime verifies that closure before serving and refuses a changed, missing, or extra file.</dd>
+  <dd>The directory `caseworkctl package` builds with `SHA256SUMS`, verified completely by the Casework runtime before serving.</dd>
 
   <dt id="producer">producer</dt>
-  <dd>The system that sends Registry Casework a <a href="#review-request">ReviewRequest</a> and reads its <a href="#review-result">ReviewResult</a>, declared under `trustedProducers`. It authenticates independently of the human reviewers.</dd>
+  <dd>An independently authenticated system under `trustedProducers` that submits a <a href="#review-request">ReviewRequest</a> to Casework and reads its <a href="#review-result">ReviewResult</a>.</dd>
 
   <dt id="proposal">Proposal</dt>
-  <dd>BReg durable work created by a proposal-mode Action. Submission freezes its inputs, effects, target revisions, and the review it requests; BReg applies that exact plan automatically by default, or manually when configured.</dd>
+  <dd>Durable BReg work created by a proposal-mode Action. Submission freezes inputs, effects, target revisions, and review binding before automatic or manual application.</dd>
 
   <dt id="proposal-attachment">Proposal attachment</dt>
-  <dd>A file uploaded into one declared slot of a Base Registry Engine <a href="#proposal">Proposal</a>, held by BReg and bound by digest when the Proposal is submitted. It is separate from a Registry Document Store <a href="#document">document</a>. See the <a href="../breg-api/#proposal-attachments">BReg API reference</a>.</dd>
+  <dd>A file uploaded to a BReg <a href="#proposal">Proposal</a> slot and digest-bound at submission, separate from a Document Store <a href="#document">document</a> (<a href="../breg-api/#proposal-attachments">BReg API reference</a>).</dd>
 
   <dt id="purpose">purpose</dt>
-  <dd>The authorised reason a caller gives for a Registry Evidence request: a configured code from the definition's declared purposes and the caller's grant, echoed into the assertion. In Base Registry Engine, an <a href="#access-profile">access profile</a>'s `requiredPurposes` lists the purposes it accepts.</dd>
+  <dd>An authorised reason code checked against an Evidence definition and grant (echoed in the assertion) or against a BReg <a href="#access-profile">access profile</a>'s `requiredPurposes`.</dd>
 
   <dt id="queue">queue</dt>
-  <dd>A named Casework inbox that <a href="#stage">stages</a>, routing, and clock steps send tasks to. A person reaches its tasks only as a member of a <a href="#team">team</a> serving it.</dd>
+  <dd>A named Casework inbox receiving tasks from <a href="#stage">stages</a>, routing, and clocks, reachable only by members of a serving <a href="#team">team</a>.</dd>
 
   <dt id="rebaseline">rebaseline</dt>
-  <dd>The Base Registry Engine maintenance run, `bregctl history rebaseline`, that restores snapshot coverage after a history <a href="#erasure">erasure</a> by verifying every live row against its retained journal head.</dd>
+  <dd>The BReg maintenance run (`bregctl history rebaseline`) restoring snapshot coverage after history <a href="#erasure">erasure</a> by checking every live row against its retained journal head.</dd>
 
   <dt id="receipt">receipt</dt>
-  <dd>The JSON document a fully successful `bregctl test` run writes for one exact candidate, recording the <a href="#journey">journeys</a> that passed, so packaging can refuse a receipt taken for anything else.</dd>
+  <dd>The JSON document a passing `bregctl test` run writes for one exact candidate, recording passing <a href="#journey">journeys</a> so packaging refuses mismatched inputs.</dd>
 
   <dt id="registry-record">Record (Registry Record)</dt>
-  <dd>One stored row of a BReg <a href="#record-type">Record type</a>, with a stable UUID and a revision counter each committed change advances. Registry Record v1 is the strict shape BReg and its clients return it in; see the <a href="../breg-api/#record-envelope">Base Registry Engine API reference</a>.</dd>
+  <dd>One stored row of a BReg <a href="#record-type">Record type</a> with a stable UUID and revision counter, returned in the strict Registry Record v1 shape (<a href="../breg-api/#record-envelope">BReg API reference</a>).</dd>
 
   <dt id="record-type">Record type</dt>
-  <dd>The BReg definition of one kind of <a href="#registry-record">Record</a>: its fields, route, dataset, and `mutationPolicy`, authored under `recordTypes`.</dd>
+  <dd>A BReg declaration under `recordTypes` defining one <a href="#registry-record">Record</a>'s fields, route, dataset, and `mutationPolicy`.</dd>
 
   <dt id="registry-casework">Registry Casework</dt>
-  <dd>The human-review product: a <a href="#producer">producer</a> sends a <a href="#review-request">ReviewRequest</a>, authorised people decide its <a href="#review-task">ReviewTasks</a>, and the producer reads the result. The source keeps its data, its disclosure, and all authority to change it. See the <a href="../../start/casework/">Registry Casework overview</a>.</dd>
+  <dd>The human-review product coordinating <a href="#producer">producer</a> <a href="#review-request">ReviewRequests</a> and human <a href="#review-task">ReviewTasks</a> while sources keep their data, disclosure, and write authority (<a href="../../start/casework/">Registry Casework overview</a>).</dd>
 
   <dt id="registry-coordinator">Registry Coordinator</dt>
-  <dd>The workflow product: it runs a reviewed <a href="#workflow">workflow</a> of product calls and <a href="#wait">waits</a>, started by an authorised caller or by a signed event from a trusted event source, and keeps each <a href="#run">run</a> going across outages and restarts. Every product it calls keeps its own authority and data, and the Coordinator is never a review provider. See the <a href="../../start/coordinator/">Registry Coordinator overview</a>.</dd>
+  <dd>The workflow product executing reviewed <a href="#workflow">workflows</a> of product calls and <a href="#wait">waits</a> across outages and restarts while each called product keeps its authority (<a href="../../start/coordinator/">Registry Coordinator overview</a>).</dd>
 
   <dt id="registry-discovery">Registry Discovery</dt>
-  <dd>A curated, read-only index of public service descriptions from W3C DCAT 3 catalogues, public Eclipse Dataspace Protocol `2025-1` connectors, and Registry Evidence. It also tells you which Evidence types meet a requirement and which providers assert them. Your application decides which providers to trust. See the <a href="../../start/discovery/">Registry Discovery overview</a>.</dd>
+  <dd>A curated, read-only index over public W3C DCAT 3 catalogues, Eclipse Dataspace Protocol `2025-1` connectors, and Registry Evidence descriptions (<a href="../../start/discovery/">Registry Discovery overview</a>).</dd>
 
   <dt id="registry-documents">Registry Document Store</dt>
-  <dd>The document custody product: it holds <a href="#document">document</a> bytes for the system that owns them and releases one verified <a href="#document-version">version</a> to each recipient a <a href="#document-grant">document grant</a> names. Binaries `documents` and `documentsctl`, released from v0.57.0. The product is in <a href="../../reference/api-stability/#experimental-surfaces">Beta</a> and pre-1.0.</dd>
+  <dd>The document custody product holding <a href="#document">document</a> bytes for owning systems and releasing verified <a href="#document-version">versions</a> under <a href="#document-grant">document grants</a>. Binaries `documents` and `documentsctl`, <a href="../../reference/api-stability/#experimental-surfaces">Beta</a> from v0.57.0.</dd>
 
   <dt id="registry-manifest">Registry Manifest</dt>
-  <dd>The Rust library and `registry-manifest` command that check one portable `metadata.yaml` and render it into standards-shaped metadata, without running a service. See the <a href="../../products/registry-manifest/">Registry Manifest overview</a>; the <a href="../../products/registry-manifest/reference/">Registry Manifest reference</a> is authoritative for the current top-level keys.</dd>
+  <dd>The Rust library and `registry-manifest` CLI validating portable `metadata.yaml` and rendering standards metadata offline (<a href="../../products/registry-manifest/">overview</a>, <a href="../../products/registry-manifest/reference/">Registry Manifest reference</a>).</dd>
 
   <dt id="registry-messaging">Registry Messaging</dt>
-  <dd>The notification product: it sends one message to one destination over one channel for an authorised caller, rendered from a reviewed template through an operator-configured provider, and reports what is known about delivery. Why and when to send, to whom, and whether the person agreed to be contacted stay with the caller. See the <a href="../../start/messaging/">Registry Messaging overview</a>.</dd>
+  <dd>The notification product sending one templated message per authorised request through an operator-configured provider and tracking delivery while callers own consent and targeting (<a href="../../start/messaging/">Registry Messaging overview</a>).</dd>
 
   <dt id="registry-project">registry project</dt>
-  <dd>The directory of YAML files an adopter writes for one Base Registry Engine registry: `registry.yaml` plus optional <a href="#module">modules</a> and <a href="#journey">journeys</a>. `bregctl` checks, tests, and packages it. See <a href="../../configure/breg/">Author a registry project</a>.</dd>
+  <dd>The BReg authoring directory (`registry.yaml` plus optional <a href="#module">modules</a> and <a href="#journey">journeys</a>) checked, tested, and packaged by `bregctl` (<a href="../../configure/breg/">Author a registry project</a>).</dd>
 
   <dt id="registry-render">Registry Render</dt>
-  <dd>The document rendering product: it renders PDF documents from registry data through Typst, byte for byte the same for the same inputs, as a service with an audit journal or as a command line for authoring and counter printing. See the <a href="../../start/registry-render/">Registry Render overview</a>.</dd>
+  <dd>The deterministic Typst PDF rendering service and CLI producing byte-stable documents from registry data (<a href="../../start/registry-render/">Registry Render overview</a>).</dd>
 
   <dt id="registry-scheduling">Registry Scheduling</dt>
-  <dd>The booking product: it publishes bookable services over supply the operator anchored and gives authorised callers short <a href="#hold">holds</a> and confirmed <a href="#appointment">appointments</a>, with every capacity decision made in one transaction under a <a href="#task-grant">task grant</a>. See the <a href="../../start/scheduling/">Registry Scheduling overview</a>.</dd>
+  <dd>The booking product managing <a href="#hold">holds</a> and <a href="#appointment">appointments</a> over operator-anchored supply inside one capacity transaction under a <a href="#task-grant">task grant</a> (<a href="../../start/scheduling/">Registry Scheduling overview</a>).</dd>
 
   <dt id="registry-source-profile">`Registry-Source-Profile`</dt>
-  <dd>The header a Casework reviewer sends to select the source's access profile for work whose context comes from a <a href="#context-provider">context provider</a>, which reads under that profile and the reviewer's own credential. Producer, policy, and accountability routes refuse it.</dd>
+  <dd>The header a Casework reviewer sends to select the source's access profile on <a href="#context-provider">context provider</a> routes (refused on producer, policy, and accountability routes).</dd>
 
   <dt id="requirement">requirement</dt>
-  <dd>The question a Registry Evidence <a href="#assertion-definition">assertion definition</a> answers, named by a stable Requirement URI such as `urn:example:requirement:adult-status:v1` that a caller sends. A change in meaning gets a new URI.</dd>
+  <dd>A stable Requirement URI (such as `urn:example:requirement:adult-status:v1`) naming one Evidence <a href="#assertion-definition">assertion definition</a>. Changing its meaning requires a new URI.</dd>
 
   <dt id="resource-pool">resource pool</dt>
-  <dd>The operator-anchored set of resources, such as counter stations, that an exact-time <a href="#offering">offering</a> draws on. It is an environment record applied to the database, not part of the policy package.</dd>
+  <dd>An operator-anchored runtime record (such as counter stations) backing an exact-time <a href="#offering">offering</a> in PostgreSQL outside the policy package.</dd>
 
   <dt id="review-policy">`ReviewPolicy`</dt>
-  <dd>The Casework declaration under `reviewPolicies` that fixes a review's context, <a href="#stage">stages</a>, schemas, outcomes, routing, clocks, and retention; its ID, version, and digest are pinned at acceptance. See <a href="../../configure/casework/">Author a Casework policy</a>.</dd>
+  <dd>A Casework `reviewPolicies` declaration pinning context, <a href="#stage">stages</a>, schemas, outcomes, routing, clocks, and retention by ID, version, and digest at acceptance (<a href="../../configure/casework/">Author a Casework policy</a>).</dd>
 
   <dt id="review-request">`ReviewRequest`</dt>
-  <dd>What a <a href="#producer">producer</a> sends Casework: the subject to review and the <a href="#review-policy">ReviewPolicy</a> to review it under. Casework pins the policy's binding and a `submissionDigest` when it accepts the request.</dd>
+  <dd>A <a href="#producer">producer</a>'s request submitting a subject for review under one pinned <a href="#review-policy">ReviewPolicy</a> and `submissionDigest`.</dd>
 
   <dt id="review-result">`ReviewResult`</dt>
-  <dd>The immutable terminal answer a producer reads for its <a href="#review-request">ReviewRequest</a>: subject, policy binding, `submissionDigest`, status, outcome, and any public reason. It never names the reviewer and grants no authority to change the source.</dd>
+  <dd>The immutable terminal outcome a producer reads for a <a href="#review-request">ReviewRequest</a> (never names reviewers or grants write authority).</dd>
 
   <dt id="review-task">`ReviewTask`</dt>
-  <dd>One human contribution to a <a href="#review-request">ReviewRequest</a>, created when a <a href="#stage">stage</a> becomes active, with its queue, revision, holder, and <a href="#decision">Decision</a>.</dd>
+  <dd>One human review step created when a <a href="#stage">stage</a> activates, holding queue, revision, holder, and <a href="#decision">Decision</a>.</dd>
 
   <dt id="rhai">Rhai</dt>
-  <dd>A scripting language used by Evidence <a href="#derivation">Derivations</a>, BReg scripted <a href="#action-plan">Action Plans</a>, and Coordinator <a href="#transform">Transforms</a>. Each product runs the script under fixed operation and size limits.</dd>
+  <dd>The bounded embedded scripting language used by Evidence <a href="#derivation">Derivations</a>, BReg scripted <a href="#action-plan">Action Plans</a>, and Coordinator <a href="#transform">Transforms</a>.</dd>
 
   <dt id="role">role</dt>
-  <dd>An authored job identifier under `roles` in an `RStackService` `service.yaml`. A role names an actor kind, holder claim names, and the <a href="#access-profile">access profiles</a> the job uses in each product. Products own the permissions and state the scopes and purposes in their identity facts.</dd>
+  <dd>An authored job identifier under `roles` in `service.yaml` linking an actor kind, holder claim names, and product <a href="#access-profile">access profiles</a> while products own permissions.</dd>
 
   <dt id="row-boundary">row boundary</dt>
-  <dd>A rule in a Base Registry Engine <a href="#access-profile">access profile</a> that binds one record field to a verified token claim with `equals` or `in`, so a request reaches only matching rows.</dd>
+  <dd>A BReg <a href="#access-profile">access profile</a> rule binding one record field to a verified token claim via `equals` or `in` so requests reach only matching rows.</dd>
 
   <dt id="run">run</dt>
-  <dd>One admitted execution of a Registry Coordinator <a href="#workflow">workflow</a>. A run keeps the workflow revision it was admitted under, so a later upgrade never changes a run in flight.</dd>
+  <dd>One admitted execution of a Coordinator <a href="#workflow">workflow</a>, pinned to its admitted workflow revision across upgrades.</dd>
 
   <dt id="scheduling-fixture">scheduling fixture</dt>
-  <dd>A YAML case that `schedulingctl test` replays offline against a Registry Scheduling policy and its records, stating the bookings it expects to succeed or be refused.</dd>
+  <dd>A YAML case replayed offline by `schedulingctl test` asserting expected accepted and refused bookings.</dd>
 
   <dt id="scheduling-hook">scheduling hook</dt>
-  <dd>An `after` URL observer for `appointment.confirmed`, `appointment.rescheduled`, or `appointment.cancelled`. It receives a closed projection of the <a href="#appointment">appointment</a> after the capacity transaction commits and cannot change the outcome.</dd>
+  <dd>A post-commit `after` URL observer for confirmed, rescheduled, or cancelled <a href="#appointment">appointments</a> receiving a closed projection without altering outcomes.</dd>
 
   <dt id="sd-jwt-vc">SD-JWT VC</dt>
-  <dd>Selective Disclosure JWT Verifiable Credential (IETF draft), the second serialisation Registry Evidence offers for the same stateless <a href="#assertion">assertion</a> under its frozen profile. It adds no credential lifecycle. Media type: `application/dc+sd-jwt`.</dd>
+  <dd>Selective Disclosure JWT Verifiable Credential (`application/dc+sd-jwt`), an alternative stateless serialisation for an Evidence <a href="#assertion">assertion</a> adding no credential lifecycle.</dd>
 
   <dt id="seal">seal (document)</dt>
-  <dd>A PAdES signature made with an institution's own key over a document a stack product produced, so a relying party can check which institution issued the document and that it has not changed since. <a href="#registry-render">Registry Render</a> applies one, at PAdES baseline level B-B or B-T, to a PDF it rendered from a verified package in the same request, when the document type names a seal in its manifest. It never seals bytes a caller sends. A document seal is an <a href="#electronic-seal">electronic seal</a> in the PAdES format. Other uses of "seal" in the stack do not mean a document seal: `sealed_value::seal` and `seal_field` in `registry-platform-crypto` mean authenticated encryption of a stored value, and a sealed audit segment is a rotated audit file the shared writer has closed. See <a href="../../operate/registry-render/#seal-documents">Seal documents</a>.</dd>
+  <dd>A PAdES B-B or B-T <a href="#electronic-seal">electronic seal</a> applied by <a href="#registry-render">Registry Render</a> to a PDF it rendered in the same request (<a href="../../operate/registry-render/#seal-documents">Seal documents</a>). Distinct from field encryption (`seal_field`) and closed rotated audit files ("sealed segments").</dd>
 
   <dt id="service-function">Service function</dt>
-  <dd>Application code declared under `functions` in `service.yaml`. The private App Kit uses these entries for code that can call product APIs within one request. Each product verifies the authority for the requests it receives.</dd>
+  <dd>Application code declared under `functions` in `service.yaml` calling product APIs within one request while each product verifies authority independently.</dd>
 
   <dt id="source">source</dt>
-  <dd>An <a href="#evidence-project">Evidence project</a> binding that selects a reviewed Adapter pack route, one named connection and explicit authorised selector inputs. The route acquires and normalises facts within bounded read authority. Registry Evidence supplies the credential its <a href="#target">target</a> binds to the connection, never the caller's.</dd>
+  <dd>An <a href="#evidence-project">Evidence project</a> binding to one reviewed Adapter pack route, named connection, and authorised selector inputs, authenticated with the <a href="#target">target</a>'s own connection credential.</dd>
 
   <dt id="stage">stage</dt>
-  <dd>One step of a <a href="#review-policy">ReviewPolicy</a>, run in order, naming its <a href="#queue">queue</a>, the profiles that may decide, and how many independent reviewers must approve.</dd>
+  <dd>One ordered step of a <a href="#review-policy">ReviewPolicy</a> naming its <a href="#queue">queue</a>, eligible profiles, and required independent approval count.</dd>
 
   <dt id="static-discovery-bundle">static discovery bundle</dt>
-  <dd>A directory Registry Manifest generates from a <a href="#metadata-manifest">metadata manifest</a>: `catalog.json`, DCAT, SHACL, JSON Schema, OGC Records, evidence offering, and policy files, the BRegDCAT-AP and CPSV-AP files when the catalogue declares those profiles, plus an `index.json` that digests the bundle files so consumers can verify them. It can be hosted as static files and grants no runtime authority.</dd>
+  <dd>The static directory Registry Manifest generates from a <a href="#metadata-manifest">metadata manifest</a> (catalogue, DCAT, SHACL, JSON Schema, OGC Records, policy, BRegDCAT-AP/CPSV-AP, and digest `index.json`), granting no runtime authority.</dd>
 
   <dt id="statistical-dataset">statistical dataset</dt>
-  <dd>A Base Registry Engine declaration under `statisticalDatasets` that names a unit Record type, a population, a period, up to 12 dimensions (4 with a distinct count, percentile, or released sum), and its measures, with one `count` measure when none is declared. See <a href="../breg-configuration/#statistical-dataset-declarations">Statistical dataset declarations</a>.</dd>
+  <dd>A BReg `statisticalDatasets` declaration defining unit Record type, population, period, dimensions (up to 12, or 4 with distinct counts, percentiles, or sums), and measures (<a href="../breg-configuration/#statistical-dataset-declarations">Statistical dataset declarations</a>).</dd>
 
   <dt id="subject-binding">subject binding</dt>
-  <dd>The opaque value that stands for a subject in a Registry Evidence <a href="#assertion">assertion</a> in place of its identifier. An audience-scoped binding differs for each relying audience, so two cannot join their answers; a <a href="#holder-bound">holder-bound</a> binding derives from the holder's key instead.</dd>
+  <dd>The opaque subject identifier inside an Evidence <a href="#assertion">assertion</a>, scoped per relying audience or derived from the holder key under <a href="#holder-bound">holder-bound</a> mode to prevent cross-party joins.</dd>
 
   <dt id="target">target</dt>
-  <dd>The operator-owned file, such as `local-target.yaml`, that binds an <a href="#evidence-project">Evidence project</a> to one deployment: the token issuer, named connections with their permitted endpoints and credential references, the signer, and the audit path. Its target authority names the <a href="#access-profile">access profiles</a> that may call and the grants each holds.</dd>
+  <dd>An operator-owned Evidence deployment file (`local-target.yaml`) binding token issuers, named connections, credentials, signer, audit path, and target authority grants to <a href="#access-profile">access profiles</a>.</dd>
 
   <dt id="task-grant">task grant</dt>
-  <dd>The signed claim in a caller's access token that names the Registry Scheduling service, location, and actions another system has allowed. It is matched exactly before the capacity transaction opens, and its expiry is checked again immediately before the claim commits.</dd>
+  <dd>A signed short-lived claim in an exchanged access token granting bounded authority approved by a human ReviewTask holder, matched before execution and rechecked against expiry before commit.</dd>
 
   <dt id="team">team</dt>
-  <dd>A named Casework group that serves <a href="#queue">queues</a> and declares the profiles its members and supervisors must hold; its membership lives in the <a href="#directory">directory</a>.</dd>
+  <dd>A Casework group serving <a href="#queue">queues</a> with required staff/supervisor profiles, whose membership lives in the <a href="#directory">directory</a>.</dd>
 
   <dt id="transform">Transform</dt>
-  <dd>A bounded <a href="#rhai">Rhai</a> computation in a Registry Coordinator <a href="#workflow">workflow</a>. A `type: transform` mapping calls it with named, typed inputs. It can select a branch or compute an operation value using only the supplied data.</dd>
+  <dd>A bounded <a href="#rhai">Rhai</a> computation called by a Coordinator <a href="#workflow">workflow</a> `type: transform` mapping using only supplied typed inputs.</dd>
 
   <dt id="trust-domain">trust domain</dt>
-  <dd>The institutional boundary whose operators, runtime identities, policy, keys, and approval govern one deployment. A Registry Evidence process serves one trust domain, named by the URI in `service.trustDomain`, with one signer and one audit boundary.</dd>
+  <dd>The institutional boundary (`service.trustDomain`) governed by one set of operators, policy, signer, and audit stream.</dd>
 
   <dt id="wait">wait</dt>
-  <dd>A Registry Coordinator step that holds a <a href="#run">run</a> until an instant (`wait-until`) or until a named completion an earlier accepted call exposes (`wait-for`), such as a Casework <a href="#review-result">ReviewResult</a>. A wait never renews an approval or creates downstream authority.</dd>
+  <dd>A Coordinator step pausing a <a href="#run">run</a> until an instant (`wait-until`) or completion (`wait-for`, such as a Casework <a href="#review-result">ReviewResult</a>) without renewing approvals or creating authority.</dd>
 
   <dt id="wallet">wallet</dt>
-  <dd>A holder-owned application that stores credentials and presents them to verifiers. Registry Evidence itself speaks to no wallet. The supporting service `registry-evidence-oid4vci` delivers a credential to one, and `registry-evidence-oid4vp` takes a presentation from one. See <a href="../../configure/evidence-oid4vci/">Deliver to a wallet</a>.</dd>
+  <dd>A holder-owned credential app. Evidence never talks to wallets directly: `registry-evidence-oid4vci` delivers credentials (<a href="../../configure/evidence-oid4vci/">Deliver to a wallet</a>) and `registry-evidence-oid4vp` receives presentations.</dd>
 
   <dt id="workflow">workflow</dt>
-  <dd>A finite graph of steps in YAML that Registry Coordinator checks offline and packages into an immutable artifact an operator pins by digest. Its five step types call one product operation, choose the next step, wait, or finish.</dd>
+  <dd>A finite YAML graph of five step types (call, branch, wait-until, wait-for, end) packaged and digest-pinned for Registry Coordinator.</dd>
 
 </dl>
 
@@ -340,10 +340,10 @@ Product names are always in English, including on future translated pages.
 
 ## Style notes
 
-- Formal maintained product names use title case. Retired product names remain title case only in explicit historical context.
-- Repo slugs and binary names are lowercase and monospace.
+- Formal maintained product names use title case (retired product names only in historical context).
+- Repo slugs and binary names are lowercase monospace.
 - Legacy underscore forms appear only in historical pages or `rename_status` fields.
-- The glossary provides a reference for standards acronyms but does not replace per-page first-use expansion.
+- Expand standards acronyms on first use per page rather than relying on the glossary.
 
 {/* Contributor rules: do not use legacy underscore forms or old repo names in prose on
     current pages; spell out standards acronyms on first use per page. */}

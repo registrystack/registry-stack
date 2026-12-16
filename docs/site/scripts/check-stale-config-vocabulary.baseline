@@ -9,5 +9,4 @@
 # "entity"; they are Rust doc comments, fixed in the product (PF-18 in the
 # rewrite's findings register), not on a page.
 
-# Historical BReg upgrade steps need the names used by predecessor versions.
-src/content/docs/operate/advanced/upgrade-and-retire.mdx # v0.41.0 change requests and removed recovery values
+# No authored page currently needs a vocabulary exception.

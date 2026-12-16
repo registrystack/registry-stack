@@ -1,6 +1,6 @@
 ---
-title: Registry Scheduling overview
-description: What Registry Scheduling gives a system that books people into limited capacity, what you define, what it refuses, who owns each part of a booking, and where to start.
+title: Registry Scheduling
+description: Show available times, hold a place while someone confirms and recover a booking after a timeout.
 status: draft
 owner: registry-docs
 source_repos:
@@ -11,133 +11,41 @@ locale: en
 standards_referenced: []
 ---
 
-If people must book a time at a counter, a station, or a field visit, and two of them must never
-get the same place, [Registry Scheduling](../../reference/glossary/#registry-scheduling) publishes
-what can be booked and keeps every booking in one ledger.
+Two people try to book the last place at a licensing counter.
 
-## What a caller gets
+[Registry Scheduling](../../reference/glossary/#registry-scheduling) can [hold](../../reference/glossary/#hold) it for one applicant while they confirm.
+If the hold expires, the place becomes available again.
 
-A caller reads the [offerings](../../reference/glossary/#offering) a deployment publishes and the
-free starts for one. A start whose [pool](../../reference/glossary/#resource-pool) members
-are all taken leaves the list and is never shown with `free: 0`.
+[Prove your first booking policy →](../../tutorials/first-scheduling/)
 
-The caller takes a [hold](../../reference/glossary/#hold) on a start with `POST /v1/holds`. The hold
-claims capacity at once and expires on its own. For an exact-time offering that is usually one pool
-member, and a quantity or multi-line booking takes more. Confirming the hold with
-`POST /v1/appointments` turns it into an [appointment](../../reference/glossary/#appointment) on the
-same capacity. A caller that needs no pause can book directly by sending the full request instead of
-a hold. Rescheduling and cancelling name the appointment revision they acted on and advance it. The
-[API reference](../../reference/apis/registry-scheduling/#contract-boundary) gives the appointment's
-state and revision.
+## Who can book the last place?
 
-{/* Evidence: crates/registry-scheduling/src/service.rs, exact_time_slots(), create_hold(), and
-    create_appointment(); crates/registry-scheduling/tests/postgres_commitments.rs. */}
+Your service decides who is eligible. It issues a [task grant](../../reference/scheduling-task-grants/) for a specific service, location and action.
+A caller who can see available times still needs that grant to book.
 
-## What you define
+Scheduling checks the policy and the remaining places as it records each booking.
+Once someone takes the last place, the other caller must choose another time.
 
-Three files, each with its own owner and lifecycle:
-
-- `scheduling.yaml`, the booking policy: services, offerings, openings, holiday sets, the hold
-  policy, reminders, and observer hooks. `schedulingctl package` turns it into a package with a
-  digest, and the runtime refuses to start on any other.
-- `records.yaml`, the supply: locations and their time zones,
-  [resource pools](../../reference/glossary/#resource-pool) of interchangeable stations or staff and
-  their members, arrival windows, and dated closures. The operator applies records to the database
-  while the service runs.
-- The runtime file: the listener, PostgreSQL, the token issuer, the audit log, and where reminders
-  and hook events go.
-
-`schedulingctl` checks the policy and records offline, replays your
-[fixtures](../../reference/glossary/#scheduling-fixture) against them, and packages the policy.
-
-Each activated package gets a policy revision. Callers read the current one from
-`GET /v1/scheduling` and send it when they take a hold, book directly, or reschedule. A hold keeps
-the revision it was taken under. A policy change between reading and booking is refused with `policy.changed`
-rather than applied silently.
-
-{/* Evidence: crates/registry-schedulingctl/src/project.rs, package();
+{/* Evidence: crates/registry-scheduling/src/service.rs, exact_time_slots(), create_hold(),
+    create_appointment(), commitment();
     crates/registry-scheduling/src/store.rs, PolicyPublication::revision();
-    crates/registry-scheduling-core/src/model.rs, AdmissionRequest. */}
-
-## What runs
-
-`scheduling` is an HTTP service that keeps the ledger in PostgreSQL 17 or newer and verifies tokens
-from your own OpenID Connect issuer. Every hold and appointment is a claim against the capacity
-ledger, made inside one PostgreSQL transaction. Two callers racing for the last station get one
-appointment and one `capacity.exhausted`, never two appointments.
-
-Around the ledger, the service keeps an outbox. A confirmed appointment records a confirmation
-intent, the reminders its offering declares that are still ahead, and, when the policy has hooks,
-the observer events. Workers deliver them
-after the transaction commits, so a slow receiver never holds a station.
-
-{/* Evidence: crates/registry-scheduling/src/service.rs, commitment();
-    crates/registry-scheduling/src/hooks.rs; crates/registry-scheduling/src/audit.rs;
-    products/scheduling/README.md. */}
-
-## What Scheduling refuses
-
-Scheduling refuses a booking without a [task grant](../../reference/glossary/#task-grant) for that
-service, location, and action, a start outside the published hours, a booking made against a policy
-revision that has changed, and a start with no free capacity.
-
-A task grant is a signed claim in the caller's access token. It names a service, a location, and the
-actions allowed there, such as `hold.create` or `appointment.create`. The system that owns the
-eligibility rule issues it, for example from a Registry Casework task template a staff member
-approves. A token with read scope but no grant can read availability and is refused a booking with
-`403 operation.not-authorized`. [Task grants](../../reference/apis/registry-scheduling/#task-grants) sets out how
-Scheduling matches and re-checks one.
-
-{/* Evidence: products/scheduling/README.md, Dependency boundary;
     crates/registry-scheduling/src/auth.rs,
     a_read_caller_with_the_reads_scope_authenticates_without_a_grant;
+    crates/registry-scheduling/tests/postgres_commitments.rs;
     crates/registry-scheduling-core/src/problem.rs. */}
 
-## Recovering an unknown outcome
+## Did the booking go through?
 
-A booking call can time out after it committed. Each create, reschedule, and cancel carries an
-`Idempotency-Key` the caller chooses. The same request under the same key returns the first answer
-while Scheduling keeps the receipt, 7 days by default. It never makes a second booking. A different
-request under that key is refused with `idempotency.key-reused`.
-The Rust client in `registry-scheduling-client` retries this way.
+If you lose the response, [check the booking receipt](../../reference/apis/registry-scheduling/#recover-an-unknown-outcome) before making another booking.
+For a reschedule or cancellation there is no receipt lookup. Retry the same request with the original idempotency key.
 
-When the grant has expired, a retry would be refused, so read instead. For a booking, the receipt
-route takes the original key and body under an ordinary read token. Rescheduling and cancelling
-have no receipt route.
-[Recover an unknown outcome](../../reference/apis/registry-scheduling/#recover-an-unknown-outcome)
-gives each request, and
-[Deploy and operate Registry Scheduling](../../operate/scheduling/) covers `schedulingctl status`
-and `schedulingctl intents`.
+{/* Evidence: crates/registry-scheduling/src/http.rs, idempotency_key(), appointment_receipt();
+    crates/registry-scheduling/src/hooks.rs;
+    crates/registry-scheduling/src/store.rs, ClaimRow::is_owned_by(), is_managed_by();
+    products/scheduling/README.md. */}
 
-{/* Evidence: crates/registry-scheduling/src/http.rs, idempotency_key() and
-    appointment_receipt(); crates/registry-scheduling-client/src/error.rs, is_outcome_unknown;
-    crates/registry-schedulingctl/src/{activation,intents}.rs. */}
+## Go further
 
-## Who owns a booking
-
-Scheduling owns the ledger and nothing beside it. Another product, such as Registry Coordinator,
-books only through the Scheduling API, never through a shared database. A hold or appointment
-belongs to the token issuer and subject that made it, and another caller's own list does not show
-it. A booking made on someone's behalf is managed by the manager that its source's task grant
-names, and operational read profiles can read across owners. The
-appointment carries the `externalReferences` the caller sent, naming the record it was booked for.
-
-{/* Evidence: products/scheduling/README.md, Dependency boundary;
-    crates/registry-scheduling/src/store.rs, ClaimRow::is_owned_by() and is_managed_by();
-    crates/registry-scheduling/src/auth.rs. */}
-
-## When it is not the right product
-
-Scheduling does not decide who may have a service, because the system that owns that rule does. It
-is not a work queue, which is [Registry Casework](../casework/). It sends no messages: a reminder or
-an observer event leaves as data, and the message, the channel, and the decision to send anything
-belong to a receiver such as [Registry Messaging](../messaging/).
-
-## Where to start
-
-- [Prove your first booking policy](../../tutorials/first-scheduling/) creates a project, checks it,
-  and runs its fixtures offline in about 10 minutes, with no database.
-- [Author a Scheduling policy](../../configure/scheduling/) adds holidays, hooks, and arrival
-  windows to the project.
-- [Registry Scheduling API](../../reference/apis/registry-scheduling/) lists the authority profiles,
-  problem codes, and routes.
+- [Author a Scheduling policy](../../configure/scheduling/) for holidays, arrival windows, and observer hooks.
+- [Deploy and operate Registry Scheduling](../../operate/scheduling/) against PostgreSQL.
+- [Registry Scheduling API](../../reference/apis/registry-scheduling/) and [security model](../../security/scheduling/).

@@ -16,66 +16,46 @@ import BRegClientCapabilities from '../../../components/BRegClientCapabilities.a
 import BRegProposalQueryKeys from '../../../components/BRegProposalQueryKeys.astro';
 import reference from '../../../data/generated/breg-configuration.json';
 
-The Base Registry Engine (BReg) client is one Rust implementation in three languages: the
-`registry-breg-client` crate (also re-exported as `registry_stack_client::breg`), the `breg`
-namespace of `@registrystack/client-node` in Node, and the `breg` module of `registry-stack-client` in
-Python. Rust does every validation and protocol check, so the three behave the same.
+The Base Registry Engine (BReg) client shares one Rust implementation across `registry-breg-client`
+(re-exported as `registry_stack_client::breg`), `@registrystack/client-node` (`breg`), and
+`registry-stack-client` (`breg` in Python).
 
-Construction, the shared outcome shape, and the
-[same-key retry](../client-api/#unknown-outcomes-and-the-same-key-retry) are in the
+For client construction, outcomes, hook verification, and
+[same-key retries](../client-api/#unknown-outcomes-and-the-same-key-retry), see the
 [client API reference](../client-api/#base-registry-engine).
 
 ## Operations
 
-Python uses the Rust names. The table is generated from the client capability inventory, which a
-gate checks against the server contracts and each language's exports.
+Python uses the Rust `snake_case` names.
+The table below is generated from the client capability inventory.
 
 <BRegClientCapabilities />
 
-A few methods sit outside the inventory:
+Methods outside the generated inventory:
 
-| Method (Node) | Purpose |
+| Method (Node.js) | Purpose |
 | --- | --- |
-| `health`, `ready` | Probes, sent without a bearer token |
-| `openapi`, `registryMetadata`, and the schema read for one Record type | Caller-filtered raw documents for the selected profile |
-| `executeRecoveredCreate`, `executeRecoveredAction`, `executeRecoveredProposalStart` | Send a recovered attempt; see [Recovery after a restart](#recovery-after-a-restart) |
-| `verifyHookDelivery` | Authenticate one Standard Webhooks delivery. See [Verify a hook delivery](../client-api/#verify-a-hook-delivery) |
+| `health`, `ready` | Probes sent without a bearer token |
+| `openapi`, `registryMetadata`, and schema reads | Caller-filtered raw documents for the selected profile |
+| `executeRecoveredCreate`, `executeRecoveredAction`, `executeRecoveredProposalStart` | Send a [recovered attempt](#recovery-after-a-restart) |
+| `verifyHookDelivery` | [Verify a Standard Webhooks delivery](../client-api/#verify-a-hook-delivery) |
 
-Python spells each one in snake case. Read options are a request type in Rust, such as
-`BRegListRequest`, keyword arguments in Python, and one object in Node. Mutations take positional
-arguments in all three.
+Read options take a request struct in Rust (`BRegListRequest`), keyword arguments in Python, and one object in Node.js.
+Mutations take positional arguments in all three languages.
+In Node.js, `startProposal`, `listProposals`, and `prepareProposal` take plain JSON objects (dicts in Python, typed values in Rust), and many methods have a `*Json` twin returning exact response text in `valueJson` for lossless number parsing.
 
 {/* Evidence: products/breg/contracts/client-capabilities.json,
     products/breg/scripts/check_client_capabilities.py,
     crates/registry-breg-client/src/client.rs, BRegListRequest,
     crates/registry-breg-client-node/client.d.ts, executeRecoveredProposalStart, registryMetadata,
-    crates/registry-breg-client-py/python/registry_breg_client/__init__.pyi */}
-
-## Proposal objects in Node
-
-Three Node methods take plain JSON objects: `startProposal(binding, inputs, key)`,
-`listProposals(collection, query)`, and `prepareProposal(proposal, operation, body, key)`.
-Python takes dicts for the same arguments, and Rust takes typed values.
-
-```js
-const proposal = await client.startProposal(
-  binding,
-  { reason: 'relocation' },
-  'start-2026-10-17-0001',
-);
-```
-
-Many Node methods have a `*Json` twin, such as `getRecordJson` or `invokeActionJson`, that returns
-the validated response as exact text in `valueJson`.
-
-{/* Evidence: crates/registry-breg-client-node/client.d.ts, startProposal, listProposals,
-    prepareProposal, getRecordJson, invokeActionJson, valueJson,
-    crates/registry-breg-client-node/__test__/exact-json.test.js */}
+    startProposal, listProposals, prepareProposal, getRecordJson, invokeActionJson, valueJson,
+    `crates/registry-breg-client-node/__test__/exact-json.test.js`,
+    `crates/registry-breg-client-py/python/registry_breg_client/__init__.pyi` */}
 
 ## Proposal list query keys
 
-Each key a Proposal list accepts, and the Rust query member that carries it. Node and Python
-take the keys as one query object, named below the table.
+Each key a Proposal list accepts and the Rust query member that carries it.
+Node.js and Python pass these keys in one query object.
 
 {/* Generated from products/breg/contracts/client-capabilities.json (queryOptionBindings),
     through src/data/generated/breg-configuration.json, by
@@ -85,44 +65,37 @@ take the keys as one query object, named below the table.
 
 ## Metadata and bindings
 
-`registryContract(accessProfile)` returns `BRegMetadata`, the registry's metadata filtered for
-the caller and that profile. Every write, Action, and Proposal call needs an opaque binding
-selected from it:
+Call `registryContract(accessProfile)` to load `BRegMetadata` filtered for your caller and profile.
+Every write, Action, and Proposal call requires an opaque binding selected from that document:
 
-| To | Node and Python (snake case) | Rust |
+| Goal | Node.js and Python (`snake_case`) | Rust |
 | --- | --- | --- |
-| Create a Record | `selectCreate(operationIdentifier, expectedProfile)` | `select_direct_write`, which returns `BRegDirectWrite::Create` |
-| Patch a Record | `selectPatch(operationIdentifier, expectedProfile)` | `select_direct_write`, which returns `BRegDirectWrite::Patch` |
-| Invoke an Action or start a Proposal | `selectAction(actionIdentifier, expectedProfile)` | `select_action` |
-| Tombstone a Record | `selectTombstone(recordTypeIdentifier, expectedProfile)` | `select_tombstone` |
-| Send a batch | `selectBatch(recordTypeIdentifier, expectedProfile)` | `select_batch` |
-| List Proposals | `selectProposals(profile)` | `select_proposals` |
-| Get one Proposal | `selectProposalGet(profile)` | `select_proposal_get` |
+| Create a Record | `selectCreate(operationId, expectedProfile)` | `select_direct_write` (`BRegDirectWrite::Create`) |
+| Patch a Record | `selectPatch(operationId, expectedProfile)` | `select_direct_write` (`BRegDirectWrite::Patch`) |
+| Invoke an Action or start a Proposal | `selectAction(actionId, expectedProfile)` | `select_action` |
+| Tombstone a Record | `selectTombstone(recordTypeId, expectedProfile)` | `select_tombstone` |
+| Send a batch | `selectBatch(recordTypeId, expectedProfile)` | `select_batch` |
+| List or get Proposals | `selectProposals(profile)`, `selectProposalGet(profile)` | `select_proposals`, `select_proposal_get` |
 | Read Proposal reviews | `selectProposalReviewContext(profile, action)`, `selectProposalReviewStatus(profile, action)` | `select_proposal_review_context`, `select_proposal_review_status` |
 
-A binding ties the call to the client's origin, the package revision, the profile, the route, and
-the request contract. It exposes nothing and grants nothing the server would not already allow.
-When the metadata does not offer the operation, selection fails with kind `metadata-selection`.
-When an advertised Proposal list or get descriptor does not grant your profile the read,
-selection returns `metadata-selection` with code `profile-mismatch`.
-
-Upgrade the client and server together: an older client's strict decoder can reject metadata a
-newer server adds, even for operations the application never calls.
+A binding ties the request to the client's origin, package revision, profile, route, and schema without granting extra authority.
+Missing operations fail with `metadata-selection`, and mismatched Proposal read profiles fail with `metadata-selection` (`profile-mismatch`).
+Upgrade client and server together because an older client's strict decoder can reject metadata a newer server adds.
 
 {/* Evidence: crates/registry-breg-client/src/metadata.rs, select_direct_write, select_action,
     select_tombstone, select_batch, select_proposals, select_proposal_get,
     select_proposal_review_context, select_proposal_review_status, BRegMetadataSelectionErrorKind,
     crates/registry-breg-client-node/client.d.ts, selectCreate, selectPatch,
-    crates/registry-breg-client-py/python/registry_breg_client/__init__.pyi, select_create,
+    `crates/registry-breg-client-py/python/registry_breg_client/__init__.pyi`, select_create,
     crates/registry-breg-client/src/metadata_tests.rs */}
 
-## Spatial queries
+## Spatial, temporal, revision, and relationship reads
 
-A direct list accepts `bbox` beside the filters the profile permits. A box is four decimal strings
-in west, south, east, north order, in CRS84 longitude and latitude. The client refuses reversed
-bounds, out-of-range values, boxes that cross the antimeridian, and boxes over the 256-byte wire
-limit. Zero-width boxes are valid. The server enforces the profile's geometry grant and maximum
-span.
+Direct lists accept `bbox` as four decimal CRS84 strings (`west, south, east, north`), up to 256 wire bytes.
+The client rejects reversed bounds, out-of-range coordinates, and antimeridian crossings.
+In Rust, import `BRegBoundingBox` from `registry-breg-client` directly (`registry_stack_client::breg` does not re-export it).
+Use the GeoJSON methods for Feature or FeatureCollection responses (omitting the geometry field from `select` returns null geometry).
+The `/v1/gis` desktop GIS adapter has no client methods.
 
 ```python
 page = client.list_records(
@@ -131,207 +104,83 @@ page = client.list_records(
 )
 ```
 
-```js
-const page = await client.listRecords('establishments', {
-  accessProfile: 'map-reader', bbox: ['100', '13', '101', '14'], top: 20,
-});
-```
+| Read | Node.js | Notes |
+| --- | --- | --- |
+| Current state | `listCurrentRecords` | Separate route from direct list |
+| State on a date or instant | `listRecordsAsOf` | Requires `asOf` (`as_of` in Python): date or UTC RFC 3339 timestamp |
+| Committed snapshot | `listSnapshotRecords` | Takes `snapshot` or `validAt`. Reuse the returned snapshot token to repeat the read |
+| Revision list | `recordRevisions` | Up to 100 retained revisions, no continuation |
+| Single revision | `getRecordRevision` | Returns raw bytes (`Buffer` or `bytes`) |
+| Related Records | `listRelationshipRecords(route, recordId, pathRoute, options)` | Uses the path route from metadata and refuses `bbox` and temporal options |
 
-```rust
-use registry_breg_client::{BRegBoundingBox, BRegListRequest, BRegRecordOptions};
-
-let request = BRegListRequest::default()
-    .options(BRegRecordOptions::default().access_profile("map-reader")?)
-    .bbox(BRegBoundingBox::new("100", "13", "101", "14")?)
-    .top(20)?;
-let page = client.list_records("establishments", &request).await?;
-```
-
-`registry_stack_client::breg` does not re-export `BRegBoundingBox`; depend on `registry-breg-client`
-for it.
-
-Use the GeoJSON methods when you need a Feature or FeatureCollection. Leaving the geometry field out
-of `select` yields null geometry. A configured geometry can be a CRS84 Point, Polygon, or
-MultiPolygon. The clients preserve the geometry returned by the server. The `/v1/gis` adapter
-routes serve QGIS directly and have no client methods.
+Pass any `continuation` unchanged to the matching `continue*` method.
+Current authority and retained history still apply on every page.
 
 {/* Evidence: crates/registry-breg-client/src/query.rs, BRegBoundingBox, MAX_BBOX_PARAMETER_BYTES,
     crates/registry-breg-client/src/geojson.rs,
     crates/registry-stack-client/src/lib.rs, breg,
-    crates/registry-breg-client/tests/read_parity.rs,
-    crates/registry-breg/tests/postgres_spatial_read.rs,
-    products/breg/contracts/client-capabilities.json, excludedRoutes */}
-
-## Temporal, revision, and relationship reads
-
-| Read | Node | Notes |
-| --- | --- | --- |
-| Current state | `listCurrentRecords` | A separate route from the direct list |
-| State on a date or at an instant | `listRecordsAsOf` | Requires `asOf` (`as_of` in Python): a calendar date for a date interval, a UTC RFC 3339 instant for a timestamp interval |
-| A committed snapshot | `listSnapshotRecords` | Takes `snapshot` or `validAt`; keep the returned snapshot reference to repeat the read |
-| Revision list | `recordRevisions` | The newest 100 retained revisions, with no continuation |
-| One revision | `getRecordRevision` | Returns the revision as bytes (`Buffer` or `bytes`) |
-| Related Records | `listRelationshipRecords(route, recordId, pathRoute, options)` | Takes the path route from the metadata |
-
-A relationship path has its own authority and projection, and refuses `bbox` and temporal options.
-
-Pass a continuation unchanged to the matching `continue*` method. It keeps the route, profile, and
-snapshot identity across later writes.
-Current authority and retained history still govern every page.
-
-{/* Evidence: crates/registry-breg-client/src/client.rs, list_current_records, list_records_as_of,
+    crates/registry-breg-client/src/client.rs, list_current_records, list_records_as_of,
     list_snapshot_records, list_relationship_records, record_revisions,
     crates/registry-breg/src/model.rs, MAX_REVISION_HISTORY_RECORDS,
     crates/registry-breg-client/src/read.rs,
     crates/registry-breg-client/tests/read_parity.rs,
-    crates/registry-breg/tests/postgres_client_capabilities.rs */}
+    crates/registry-breg/tests/postgres_client_capabilities.rs,
+    products/breg/contracts/client-capabilities.json, excludedRoutes */}
+
+## Writes, Actions, statistics, and ingestion
+
+- **Direct writes:** `createRecord`, `patchRecord`, `batchRecords` (atomic create/patch with optional `changeContext` via `BRegBatchBuilder` and `BRegChangeContext` in Rust), and `tombstoneRecord`.
+- **Immediate Actions:** fetch conditions with `actionTargetConditions(binding, inputs)`, then call `invokeAction` with the exact same binding, inputs, conditions, and idempotency key. The client never refreshes conditions. Declared refusals arrive as kind `problem` with code `action.refused` and `refusalCode`. Immediate Actions with attachments are not yet supported by the native clients.
+- **Statistical datasets:** inspect visible datasets via `statistical_dataset_descriptors()` (Rust), `statisticalDatasets` (Node.js), or `statistical_datasets` (Python). Use `statistics*` methods to read live figures, publish, or withdraw releases (`410 statistical-dataset.version-withdrawn` carries `reasonCode`, and refused releases carry `refusalCode`).
+- **Ingestion runs:** announce with `createIngestionRun`, compute chunk prefix digests with `BRegIngestionPrefixDigest` and `encodeIngestionChunk`, send chunks with `submitIngestionChunk`, and read receipts with `ingestionChunkReceipt` (`410 ingestion.receipt-erased` after history erasure).
 
 ## Proposals
 
-Start a Proposal with `startProposal(binding, inputs, key)`, using a binding selected for an Action
-whose mode is Proposal Start. Then:
+Start a Proposal with `startProposal(binding, inputs, key)`. Use `listProposals`, `getProposal` or `readProposal` to find an existing one.
+Call `prepareProposal(proposal, operation, body, key)` and then `executeProposal(prepared)`.
+Fetch the Proposal again after every transition. Each link carries a Proposal `ifMatch` condition, distinct from the Record ETag.
 
-- `getProposal(binding, identifier)` finds one by identifier; `listProposals(collection, query)`
-  pages through them with the query keys above.
-- `readProposal(proposal)` refreshes one you already hold.
-- `prepareProposal(proposal, operation, body, key)` prepares a transition (`edit`, `submit`,
-  `revise`, `rebase`, `retry`, `cancel`, or `apply`), and `executeProposal(prepared)` sends it.
-- `readProposalSubmission(proposal, version)` returns one frozen submission exactly as it was
-  submitted: its Action, version, effect digest, review, application status, and decision. Once
-  retention has removed it, the call fails with `410 proposal.submission-expired`.
-- `readProposalReviewContext(proposal)`, `readProposalReviewStatus(proposal)`,
-  `readProposalReviewById(binding, identifier)`, and `downloadProposalReviewDocument(binding,
-  context, field)` read the review. The review context carries no attachment bytes.
-- `uploadProposalAttachment`, `downloadProposalAttachment`, and `deleteProposalAttachment` work on
-  one declared slot. Submitting freezes the attachment digests, so changed bytes cannot inherit an
-  earlier approval.
-- `downloadRecordAttachment(recordRoute, recordId, slot, accessProfile)` reads the file in a
-  record slot, whether an immediate Action wrote it or an applied Proposal promoted it. The bytes are
-  returned only when they match the service's `Repr-Digest`. A slot holds up to 16 MiB, and the
-  clients read 8 MiB by default, so raise the maximum response size to download larger files.
-- The clients cannot yet send request files, so an immediate Action that declares attachments is
-  not invocable from them.
+- To show the applicant their progress, use their BReg credential with `readProposalReviewStatusWithProgress(proposal)` in Node.js or `read_proposal_review_status_with_progress(proposal)` in Python. The optional `progressCode` requires `readableReviewProgress: true`.
+- For reviews, use `readProposalReviewContext`, `readProposalReviewStatus`, `readProposalReviewById` or `downloadProposalReviewDocument`.
+- For the frozen submission, use `readProposalSubmission`. After retention it returns `410 proposal.submission-expired`.
+- For files, use the `*ProposalAttachment` methods or `downloadRecordAttachment`. Raise `maximumResponseBytes` above the 8 MiB default for slots up to 16 MiB.
 
-To show the applicant's current review stage, call
-`readProposalReviewStatusWithProgress(proposal)` in Node or
-`read_proposal_review_status_with_progress` in Rust and Python. The response can include
-`progressCode` when the applicant's caller-owned status grant has
-`readableReviewProgress: true` and the provider publishes a code for the active stage.
-Map the code to a label in your interface. If the code is absent, use the handoff and result
-from the same response.
+Before activating a Casework policy with `publicProgressCode`, upgrade clients that decode complete policies or task contexts.
 
-Before activating a Casework policy that sets `publicProgressCode`, upgrade clients that
-decode complete Casework policies or task contexts. Update any strict policy pin for new
-submissions.
-
-{/* Evidence: crates/registry-breg-client/src/proposal.rs, read_proposal_review_status_with_progress,
-    crates/registry-breg-client-node/client.d.ts, readProposalReviewStatusWithProgress,
-    crates/registry-breg-client-py/python/registry_breg_client/__init__.pyi,
-    crates/registry-breg/src/proposal_artifacts.rs, readableReviewProgress, progressCode,
-    products/casework/README.md, publicProgressCode */}
-
-Each transition has its own grant, and each link carries the Proposal's `ifMatch` condition, never
-a Record ETag. Read the Proposal again after every transition. A later read does not settle an
-uncertain Start or Submit; recover the original attempt instead.
-
-{/* Evidence: crates/registry-breg-client/src/proposal.rs, prepare_proposal, execute_proposal,
-    read_proposal_submission, recover_proposal, BRegProposalLink,
-    crates/registry-breg/src/api/proposals.rs, ProposalSubmissionExpired,
-    crates/registry-breg/src/problem.rs, ProposalSubmissionExpired,
-    crates/registry-breg-client-node/client.d.ts, BRegProposalTransition, BRegProposalSubmission,
-    readProposalReviewById, downloadProposalReviewDocument,
-    crates/registry-breg-client/src/attachment.rs,
-    crates/registry-breg-client-node/__test__/proposals.test.js */}
-
-## Immediate Actions, batch, and tombstone
-
-An immediate Action can run without the general right to read the Record. Select its binding, fetch
-the target conditions with `actionTargetConditions(binding, inputs)`, then call `invokeAction`
-with the same binding, inputs, conditions, and your idempotency key. The client never refreshes the
-conditions for you. A declared refusal arrives as kind `problem` with code `action.refused` and the
-Action's `refusalCode`.
-
-`batchRecords(binding, request, key)` sends create and patch items for one Record type as one
-atomic request. A stale item or a failed constraint rolls back every item, and interval constraints
-are checked on the final state. An optional change context records why: `{ kind: 'change' }` or
-`{ kind: 'correction', reasonCode }`, each with optional `reasonText` and `sourceReferences`
-(snake case in Python). Rust builds the request with
-`BRegBatchBuilder` and `BRegChangeContext`. The result carries a `snapshot` and ordered `results`.
-In Node and Python, each item exposes its Record under `record` and its quoted strong ETag
-under `etag`. Rust exposes these results as `BRegBatchResult`.
-
-`tombstoneRecord(binding, recordId, etag, key)` removes a Record from live lists and
-returns the new revision. Permitted retained history stays readable.
+See the [BReg API reference](../breg-api/) for full wire semantics of Proposals, statistics, and ingestion runs.
 
 {/* Evidence: crates/registry-breg-client/src/actions.rs, action_target_conditions, invoke_action,
     crates/registry-breg-client/src/batch.rs, BRegBatchBuilder, BRegChangeContext,
     crates/registry-breg-client-py/src/lib.rs, change_context_from_value,
     crates/registry-breg-client/src/extended_mutation.rs, tombstone_record,
-    crates/registry-breg/tests/postgres_batch.rs,
-    real_postgres_batch_is_bounded_authorized_atomic_and_exactly_replayable,
-    crates/registry-breg/tests/postgres_immediate_actions.rs */}
-
-## Statistical datasets
-
-Caller-filtered registry metadata describes each visible dataset, including its optional display text
-and ordered measure descriptors with their arguments and optional display text. Rust exposes typed
-descriptors through `statistical_dataset_descriptors()`, Node through `statisticalDatasets`, and Python
-through `statistical_datasets`. Older servers may omit measures and display.
-
-The `statistics*` methods read live figures and releases, and publish or withdraw a release. A withdrawn version answers `410` with code
-`statistical-dataset.version-withdrawn` and the withdrawal reason in `reasonCode`. A refused release
-carries `refusalCode`. Datasets are declared in the
-[statistics configuration](../../configure/breg-statistics/).
-
-{/* Evidence: crates/registry-breg-client/src/statistics.rs, statistics_withdraw,
-    crates/registry-breg-client/src/error.rs, StatisticalDatasetVersionWithdrawn,
-    StatisticalDatasetReleaseRefused;
-    crates/registry-breg-client/src/metadata.rs, statistical_dataset_descriptors */}
-
-## Ingestion runs
-
-An ingestion run loads one large input in chunks, each committed on its own, so a load survives a
-restart. `createIngestionRun(route, request)` announces the whole input: operation,
-profile, package revision, schema fingerprint, input digest and length, item and chunk counts, and
-chunk algorithm version.
-
-`submitIngestionChunk(route, runId, chunk, profileId)` sends one chunk. Each chunk carries a prefix
-digest, the SHA-256 of the raw input through the end of that chunk. Build it with
-`BRegIngestionPrefixDigest` and `encodeIngestionChunk` (`encode_ingestion_chunk` in Python). A
-resubmitted chunk replays its saved receipt. Read its committed results in `receipt.batch`.
-`ingestionChunkReceipt` returns the receipt directly. In Rust, the receipt's
-`batch().results()` exposes the same typed items as a direct Batch.
-
-An erased chunk receipt answers `ingestion.receipt-erased`. Cancelling a run stops further chunks;
-committed chunks stay.
-
-{/* Evidence: crates/registry-breg-client/src/ingestion.rs,
-    crates/registry-breg-client/src/error.rs, ingestion.receipt-erased,
+    crates/registry-breg-client/src/proposal.rs, prepare_proposal, execute_proposal,
+    read_proposal_submission, read_proposal_review_status_with_progress, recover_proposal, BRegProposalLink,
+    crates/registry-breg-client/src/attachment.rs,
+    crates/registry-breg-client/src/statistics.rs, statistics_withdraw,
+    crates/registry-breg-client/src/metadata.rs, statistical_dataset_descriptors,
+    crates/registry-breg-client/src/ingestion.rs,
     crates/registry-breg-client-node/client.d.ts, BRegIngestionPrefixDigest, encodeIngestionChunk,
-    crates/registry-breg-client-node/__test__/ingestion.test.js,
-    crates/registry-breg-client-py/tests/python/test_ingestion_runs.py */}
+    readProposalReviewStatusWithProgress, readProposalReviewById, downloadProposalReviewDocument,
+    crates/registry-breg-client/src/error.rs, StatisticalDatasetVersionWithdrawn,
+    StatisticalDatasetReleaseRefused, ingestion.receipt-erased,
+    crates/registry-breg/src/proposal_artifacts.rs, readableReviewProgress, progressCode,
+    products/casework/README.md, publicProgressCode. */}
 
 ## Recovery after a restart
 
-If a process dies between sending a write and reading the answer, replay the same attempt under
-the same key after a restart. Prepare it before the first send and save its bytes. Node names:
+To survive a process crash between sending a write and reading the response, prepare the attempt before the first send and persist `toBytes()` (`to_bytes` in Python, `as_bytes` in Rust).
+After restart, rebuild with `fromBytes` (`from_bytes` in Python, `from_slice` in Rust) and replay under the original key:
 
-| Attempt | Before the first send | After a restart | Send |
+| Attempt | Before first send | After restart | Send (Node.js) |
 | --- | --- | --- | --- |
 | Create a Record | `prepareCreate(binding, data, key)` | `BRegPreparedCreate.fromBytes`, then `recoverCreate(binding, prepared)` | `executeRecoveredCreate` |
 | Invoke an Action | `prepareAction(binding, inputs, key, conditions)` | `BRegPreparedAction.fromBytes`, then `recoverAction(binding, prepared, inputs, key)` | `executeRecoveredAction` |
-| Start a Proposal | `prepareAction(binding, inputs, key)` | as for an Action | `executeRecoveredProposalStart` |
+| Start a Proposal | `prepareAction(binding, inputs, key)` | Same as Action | `executeRecoveredProposalStart` |
 | Proposal transition | `prepareProposal(proposal, operation, body, key)` | `BRegPreparedProposal.fromBytes`, then `recoverProposal(current, prepared)` | `executeProposal` |
 
-Save the bytes from `toBytes()`. Python uses snake case, with `from_bytes` and `to_bytes`; Rust
-uses `from_slice` and `as_bytes`. In Rust, `recover_create` returns the request,
-key, and format to send with `create_record`, and `recover_action` returns a request to send with
-`invoke_action` or `start_proposal`.
-
-Action recovery needs the original inputs and key as well as the saved bytes. Recovery checks the
-saved attempt against a binding freshly selected under the original principal, and reuses the saved
-target conditions exactly. A restored Proposal transition cannot be executed until
-`recoverProposal` has checked it against the current Proposal:
+In Rust, `recover_create` and `recover_action` return values passed directly to `create_record`, `invoke_action`, or `start_proposal`.
+Recovery verifies the saved attempt against a fresh binding under the original principal and reuses the saved target conditions.
+A Proposal transition must be checked against the current Proposal via `recoverProposal` before execution:
 
 ```js
 const restored = breg.BRegPreparedProposal.fromBytes(saved);
@@ -341,9 +190,9 @@ const updated = await client.executeProposal(attempt);
 ```
 
 :::caution
-The saved bytes hold the original request body and idempotency key. They hold no bearer token, but
-treat them as sensitive. Your application owns where they are stored, who may read them, and how
-long they live. Importing them authenticates no one and grants no authority.
+Saved prepared bytes hold the original request body and idempotency key.
+They hold no bearer token, but treat them as sensitive application state with appropriate storage access and retention.
+Importing saved bytes authenticates no one and grants no authority.
 :::
 
 {/* Evidence: crates/registry-breg-client/src/recovery.rs, prepare_create, recover_create,
@@ -351,65 +200,64 @@ long they live. Importing them authenticates no one and grants no authority.
     BRegPreparedAction, crates/registry-breg-client/src/proposal.rs, BRegPreparedProposal,
     recover_proposal, crates/registry-breg-client-node/client.d.ts, executeRecoveredCreate,
     executeRecoveredAction, executeRecoveredProposalStart,
-    crates/registry-breg-client-node/__test__/proposals.test.js,
-    crates/registry-breg-client-py/python/registry_breg_client/__init__.pyi, from_bytes */}
+    `crates/registry-breg-client-node/__test__/proposals.test.js`,
+    `crates/registry-breg-client-py/python/registry_breg_client/__init__.pyi`, from_bytes */}
 
 ## Errors
 
-Every failure is a `BaseRegistryClientError`: an `Error` in Node, an `Exception` in Python. An
-attribute the failure does not carry is absent in Node and `None` in Python.
+Every failure raises `BaseRegistryClientError` (`Error` in Node.js, `Exception` in Python).
+Unset attributes are absent in Node.js and `None` in Python.
 
-| Node | Python | Carries |
+| Node.js | Python | Carries |
 | --- | --- | --- |
-| `kind` | `kind` | One of the kinds below; always set |
+| `kind` | `kind` | Error kind from the table below (always set) |
 | `outcomeUnknown` | `outcome_unknown` | `true` when a write may have committed |
 | `status` | `status` | HTTP status |
-| `code` | `code` | The BReg Problem code, or a bounded code for the kinds that set one |
-| `problemType` | `problem_type` | The validated type URI for an unfamiliar Problem |
+| `code` | `code` | BReg Problem code or bounded client code |
+| `problemType` | `problem_type` | Validated type URI for an unfamiliar Problem |
 | `traceId` | `trace_id` | Validated trace identifier |
-| `fieldPath` | `field_path` | The field a Problem names |
-| `constraint` | `constraint` | A row-local constraint conflict |
-| `refusalCode` | `refusal_code` | The declared reason for `action.refused` or `statistical-dataset.release-refused` |
-| `reasonCode` | `reason_code` | The reason for `statistical-dataset.version-withdrawn` |
-| `guardReason` | `guard_reason` | The declared reason for `action.guard-failed`, when supplied |
-| `transportKind` | `transport_kind` | The transport failure category |
-| `tokenKind` | `token_kind` | The token failure category |
+| `fieldPath` | `field_path` | Fault location named by a Problem |
+| `constraint` | `constraint` | Row-local constraint violation (`recordType`, `constraintId`, `constraintKind`, and `left`/`right` or `field`) |
+| `refusalCode` | `refusal_code` | Declared reason for `action.refused` or `statistical-dataset.release-refused` |
+| `reasonCode` | `reason_code` | Reason for `statistical-dataset.version-withdrawn` |
+| `guardReason` | `guard_reason` | Declared reason for `action.guard-failed`, when supplied |
+| `transportKind` | `transport_kind` | Transport failure category |
+| `tokenKind` | `token_kind` | Token failure category |
 
 | Kind | Meaning | Also set |
 | --- | --- | --- |
-| `configuration` | Construction inputs were refused | none |
-| `invalid-request` | An input was refused before any exchange | none |
-| `token` | The token provider could not supply a bearer | `tokenKind`, and `transportKind`, `code`, or `status` depending on the failure |
-| `transport` | The exchange failed below HTTP | `transportKind` |
-| `development-peer` | The peer advertised development posture and the client policy refused it | none |
-| `not-found` | The server answered `resource.not-found` | `status`, `code`, `traceId` |
-| `problem` | The server answered with any other valid Problem | `status` and `traceId`. A registered code adds `code` and any `fieldPath`, `constraint`, `refusalCode`, `reasonCode`, or `guardReason`. An unfamiliar code adds `code` and `problemType`, except for the historical `request.plan_refused` fallback. |
-| `protocol` | The response broke the contract | `status`, `traceId` when valid, and `code`: `header-bounds`, `trace-context`, `media-type`, `body`, `problem`, `entity-tag`, `profile-link`, `location`, `cache-policy`, `representation-digest`, `status`, or `protocol` |
-| `metadata-selection` | No binding matched | `code`: `not-found`, `unbound-source`, `profile-mismatch`, `unsupported-operation`, `required-capability`, or `contract-mismatch` |
-| `hook-verification` | A hook delivery was refused | `code`: `missing-header`, `duplicate-header`, `invalid-content-type`, `invalid-id`, `invalid-timestamp`, `stale-delivery`, `malformed-signature`, `unsupported-version`, `signature-mismatch`, `body-too-large`, `invalid-key`, `invalid-envelope`, or `id-mismatch` |
-| `client` | Any other client-side failure | none |
+| `configuration` | Construction inputs refused | None |
+| `invalid-request` | Input refused before send | None |
+| `token` | Token provider failed | `tokenKind`, plus `transportKind`, `code`, or `status` |
+| `transport` | Exchange failed below HTTP | `transportKind` |
+| `development-peer` | Peer advertised development posture and policy refused it | None |
+| `not-found` | Server answered `resource.not-found` | `status`, `code`, `traceId` |
+| `problem` | Any other valid Problem | `status`, `traceId`, `code`, and optional `fieldPath`, `constraint`, `refusalCode`, `reasonCode`, `guardReason`, or `problemType` (except the historical `request.plan_refused` fallback) |
+| `protocol` | Response violated contract (including metadata decode errors via `metadata_error_kind()` in Rust) | `status`, optional `traceId`, and `code` (`header-bounds`, `trace-context`, `media-type`, `body`, `problem`, `entity-tag`, `profile-link`, `location`, `cache-policy`, `representation-digest`, `status`, `protocol`) |
+| `metadata-selection` | No binding matched | `code` (`not-found`, `unbound-source`, `profile-mismatch`, `unsupported-operation`, `required-capability`, `contract-mismatch`) |
+| `hook-verification` | Hook delivery refused | `code` (`missing-header`, `duplicate-header`, `invalid-content-type`, `invalid-id`, `invalid-timestamp`, `stale-delivery`, `malformed-signature`, `unsupported-version`, `signature-mismatch`, `body-too-large`, `invalid-key`, `invalid-envelope`, `id-mismatch`) |
+| `client` | Other client-side failure | None |
 
-Use the status to classify an unfamiliar Problem. A `4xx` is a refusal. A write followed by a
-`5xx` may have committed, so follow the [same-key recovery rules](../client-api/#unknown-outcomes-and-the-same-key-retry).
-Read its identifiers from the structured fields. Default error formatting omits those identifiers.
-The [API reference](../breg-api/) lists the registered Problem codes.
+Classify unfamiliar Problems by HTTP status (`4xx` is a refusal, `5xx` after a write may have committed, so follow [same-key recovery](../client-api/#unknown-outcomes-and-the-same-key-retry)).
+Read unfamiliar identifiers from `code` and `problemType` / `problem_type` (`problem_code_str()` and `problem_type()` in Rust), because default error formatting omits them.
+See the [BReg API reference](../breg-api/#problem-documents) for all registered Problem codes.
 
 {/* Evidence: hand-written table; client-capabilities.json carries no error kinds.
     crates/registry-breg-client-node/src/lib.rs, client_error, protocol_code, selection_error,
     hook_verification_error, token_error_value,
     crates/registry-breg-client-py/src/lib.rs, sdk_error, token_error, MappedError,
     crates/registry-breg-client/src/error.rs, BaseRegistryClientError, BRegConstraintViolation,
-    problem_code_str, problem_type,
+    problem_code_str, problem_type, metadata_error_kind,
     crates/registry-breg-client-node/client.d.ts, BaseRegistryClientError,
-    crates/registry-breg-client-py/python/registry_breg_client/__init__.pyi,
-    crates/registry-breg-client-node/__test__/action-refusals.test.js;
-    crates/registry-breg-client-py/tests/python/test_action_refusals.py;
+    `crates/registry-breg-client-py/python/registry_breg_client/__init__.pyi`,
+    `crates/registry-breg-client-node/__test__/action-refusals.test.js`,
+    crates/registry-breg-client-py/tests/python/test_action_refusals.py,
     crates/registry-breg-client/tests/http_boundary.rs,
     unknown_problem_fallback_preserves_envelope_and_known_code_validation */}
 
 ## Next
 
-- [Query a registry from Python, Node.js or Rust](../../tutorials/query-breg-client/) installs a client and walks a read and write journey.
-- [Client API reference](../client-api/#base-registry-engine) covers construction, outcomes, and the same-key retry.
-- [Control access per profile](../../configure/breg-access/) sets the grants every binding depends on.
-- [Retention and erasure](../../operate/breg-retention/) sets how long history, submissions, and receipts last.
+- [Query a registry from Python, Node.js or Rust](../../tutorials/query-breg-client/)
+- [Client API reference](../client-api/#base-registry-engine)
+- [Control access per profile](../../configure/breg-access/)
+- [Retention and erasure](../../operate/breg-retention/)

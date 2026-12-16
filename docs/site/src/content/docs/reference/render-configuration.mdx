@@ -22,291 +22,89 @@ import reference from '../../../data/generated/render-configuration.json';
 
 ## Scope
 
-This grammar is not frozen.
+This pre-1.0 grammar is not frozen. Registry Render reads `render.yaml` (bundle manifest and `documentTypes`), `labels/<locale>.yaml` (matching key sets across locales), your per-document JSON Schema, and `runtime.yaml` (`registry-render serve`). Run `registry-render check` to verify cross-file rules such as label keys and relative paths (`entryFile` and `schemaFile` cannot contain `..`, and `package.root` cannot contain `.` or `..`). See [Configuration files](../configuration-files/) for shared YAML, `${VAR}`, secret-provider, audit rotation (`rotateBytes` default 100 MiB, `retentionDays` default 90), and `metricsListener` rules (`render.runtime.invalid-metrics-listener` on refused or overlapping binds).
 
-`render.yaml` names the project with `project.id` and a text `project.version`. Its `documentTypes`
-list declares each type's template, data schema, label
-locales, version, and PDF standard. Each `labels/<locale>.yaml` holds one label table, and every
-table must carry the same keys. `runtime.yaml` is what `registry-render serve` reads: listener,
-package, secret providers, authentication, limits, and audit.
-
-`authentication` takes exactly one mode. `oidc` admits resource-bound access tokens and names each
-client. `apiKeyRef` names a shared API key: one static bearer credential that every request
-presents. It requires explicit development posture and a loopback `listener.bind`. Every call
-shares one audit fingerprint. Use `oidc` in production and for sealing.
-
-The JSON Schema a document type names for its data is yours to write; Render applies it to every
-request and has no schema of its own for it. A schema-valid file still needs `registry-render
-check`, because rules across files, such as a label key the template reads, are not in these
-tables. [Configuration files](../configuration-files/) describes the YAML rules and environment
-substitution that apply when serve reads `runtime.yaml`.
-
-Two rules are written as exclusions the tables do not show: each document's `entryFile` and
-`schemaFile` is relative to the bundle root and contains no `..`, and `package.root` has no `.` or
-`..` segment.
+`authentication` takes exactly one mode: `oidc` (required in production and for sealing) or `apiKeyRef` (shared static bearer key, requires development posture and a loopback `listener.bind`, shares one audit fingerprint across callers).
 
 {/* Evidence: crates/registry-render/src/manifest.rs, Manifest;
     crates/registry-render/src/labels.rs;
-    crates/registry-render/src/runtime.rs, RenderRuntime, AuthenticationRuntime;
-    crates/registry-render/src/server.rs, SHARED_KEY_GUIDANCE, fingerprint_api_key at service build
-    and the bearer check;
+    crates/registry-render/src/runtime.rs, RenderRuntime, AuthenticationRuntime, RenderRuntime::metrics_listener_allowed;
+    crates/registry-render/src/server.rs, SHARED_KEY_GUIDANCE, fingerprint_api_key at service build and the bearer check;
     crates/registry-render/src/check.rs, run;
+    crates/registry-platform-audit/src/writer.rs, DEFAULT_AUDIT_ROTATE_BYTES and DEFAULT_AUDIT_RETAIN_DAYS;
     docs/site/scripts/generate-render-configuration.mjs. */}
 
 ## Read the tables
 
-`documents[]` means an array item; `labels.*` means a map entry whose name you choose. Required
-fields inside an optional object apply when that object is present. Conditional fields depend on
-another value, such as `audit.path` on `audit.destination`. `audit.rotateBytes` defaults to
-100 MiB and `audit.retentionDays` to 90.
+`documents[]` is an array item and `labels.*` is a named map entry. Required fields inside an optional object apply when that object is present. Conditional fields depend on another key (such as `audit.path` on `audit.destination`).
 
 <ConfigurationReference contracts={reference.contracts} prefix="render" />
 
 {/* Generated from src/data/generated/render-configuration.json by
     docs/site/scripts/generate-render-configuration.mjs. Run npm run generate from docs/site. */}
 
-{/* Evidence: crates/registry-platform-audit/src/writer.rs, DEFAULT_AUDIT_ROTATE_BYTES and
-    DEFAULT_AUDIT_RETAIN_DAYS. */}
-
-`metricsListener` is optional and absent by default.
-When it is present, `metricsListener.bind` is required and `/metrics` is served on that socket only.
-When it is absent, no metrics are served.
-The address must be a concrete loopback or private address on a non-zero port.
-`metricsListener.networkExposure` defaults to `private-address`.
-`container-private` also permits `0.0.0.0` or `::`, for a container whose private address is not known when the file is written.
-Every other refusal still applies under both values.
-It must not share a socket with the `listener` (a wildcard on the listener's port counts as shared).
-A refused address stops startup and `check` with `render.runtime.invalid-metrics-listener`.
-
-{/* Evidence: crates/registry-render/src/runtime.rs, RenderRuntime::metrics_listener_allowed. */}
-
 ## Seal documents
 
-The tables above list the `signing.seals.<id>` keys and the manifest's per-document `seal`. These
-rules are not in the tables.
+Omit `signing` to disable sealing (`POST /v1/seal/{documentType}` is unmounted and `/ready` omits `signing`). When `signing` is declared, these rules apply beyond the schema tables:
 
-- Omit `signing` to leave sealing off. With it, at least one seal is required, and `serve` mounts
-  `POST /v1/seal/{documentType}`. Without it, that path is an unknown route and `/ready` has no `signing`
-  member.
-- `signing` needs `authentication.oidc`. Each seal has exactly one of `timestampAuthority` (B-T) and
-  `withoutTimestamp: seal-stops-validating-when-certificate-expires` (B-B).
-- `timestampAuthority.url` is `https`; `http` is accepted only for `localhost`, `127.0.0.0/8`, and
-  `[::1]`. `attemptTimeoutMilliseconds` is 1000 to 60000 and defaults to 10000.
-- Render resolves only the authority's host. It refuses an answer that is loopback for a host name,
-  link-local, multicast, unspecified, or a cloud metadata address, and accepts a private address.
-  The name `localhost` and a loopback address literal stay accepted. A refused address literal
-  stops `check` and `serve` with `render.runtime.timestamp-address-refused`, and a refused answer
-  for a host name fails each seal with reason `destination-refused`.
-- `caBundleRef` needs an `https` URL; on `http` it is refused with
-  `render.runtime.seal-timestamp-ca-bundle-requires-https`.
-- `timestampAuthority.caBundleRef` is a secret reference to a PEM CA bundle that verifies the
-  authority's TLS certificate in place of the platform's trusted roots. Omitted, the platform's
-  trusted roots verify it.
-- The timestamp authority must answer in DER, as RFC 3161 specifies; a BER answer, such as one
-  with indefinite lengths, is refused as `malformed-response`. Its token must be signed with
-  RSA PKCS#1 v1.5 or ECDSA over SHA-256, SHA-384, or SHA-512; RSA-PSS and SHA-1 are refused as
-  `token-signature-invalid`. Its signer must carry an ESS signing-certificate attribute (v1 or
-  v2, RFC 5816) naming the authority's certificate, or the token is refused as
-  `tsa-certificate-not-named-by-token`. Seal one test document through each authority before you
-  rely on it for B-T.
-- `certificateChainFile` is an absolute path with no `.` or `..` segment. The file is PEM, the
-  seal certificate first.
-- `assuranceProfile` is a top-level runtime member, `local` or `production`, the same member and
-  values Evidence uses. It is required when `signing.seals` declares a seal, and unused otherwise.
-  Under `production` every seal signs through a `transit` signer; under `local` every seal signs
-  with a `local-jwk` key file. A seal with the other signer is refused as
-  `render.runtime.signer-assurance-mismatch`, at its `signer.type`. A runtime without seals
-  needs no `assuranceProfile`.
-- Render defaults to production. Set `--posture development` or `REGISTRY_STACK_POSTURE=development` to use `assuranceProfile: local`.
-  A deployment that seals with a key file runs as development across the stack.
-  Production peers refuse responses marked as development.
-  Production sealing uses Transit.
-- `signer` names how the seal key signs. `type: transit` signs through a Vault or OpenBao Transit
-  signing proxy on the Render host: `unixSocketPath` is the proxy's socket, an absolute path with no
-  `.` or `..` segment; `mount` and `keyName` are local identifiers naming the key; `keyVersion`
-  pins one version of it; and `attemptTimeoutMilliseconds` (1 to 30000, required) bounds each call.
-  The key is ECDSA P-256, so the seal signs ES256, and it must be non-exportable, not derived, and
-  without plaintext backup. The proxy holds the Transit token; Render sends none.
-- `type: local-jwk` is for `assuranceProfile: local`: `privateKeyRef` is a file-provider secret reference
-  (`secret:file/<name>`) to one ES256, ES384, RS256, or RS384 private JWK, and EdDSA is refused. An
-  environment reference is refused as `render.runtime.seal-key-requires-file-provider`.
-- `registry-render keygen --key <file> --csr <file> --common-name <name>` writes a seal key in the
-  `local-jwk` form, owner-only, and a PKCS #10 certificate request for it. `--organization` and
-  `--country` add to the request's subject, and `--algorithm` picks `es256` (the default), `es384`,
-  `rs256`, or `rs384`. `--from-pem <file>` converts an unencrypted PKCS #8 key instead of
-  generating one; encrypted PKCS #8, SEC 1, PKCS #1, and PKCS #12 keys are refused with the
-  `openssl` command that converts each. In place of `--key`, `--transit-unix-socket-path <socket>
-  --transit-mount <mount> --transit-key-name <key> --transit-key-version <version>` names a Transit
-  key, as a `transit` signer does: keygen reads its public key, has Transit sign the request, and
-  writes the request alone. Keygen never overwrites a file and never prints a key.
-- `allowedClients` is a list of at least one named client. `unrestricted` and any item containing
-  `*` are refused. Each seal client must be in the `allowedClients` of an entry under
-  `authentication.oidc.issuers`, unless the runtime declares one issuer and its entry is `unrestricted`.
-- `assuranceProfile: local` sets `signing.testOnly` in the template payload, and every answer about the
-  seal reports `testOnly: true` in the JSON `seal` member, the `/ready` entry and the call's audit records.
-  The PDF answer carries `X-Registry-Seal-Test-Only: true`.
-  The signed PDF dictionary carries `/Reason (Registry Stack test seal: not an official document)`.
-  Startup logs and `/ready` list `render.posture.local-assurance` when the runtime uses this profile.
-- A document type's `seal` must name a seal in `signing.seals`. A package that names an unbound
-  seal is refused at `serve`; `check` reports it, and warns about a runtime seal no document type
-  names.
-- The seal is a certification signature (DocMDP permission 2) in an invisible field named
-  `RegistrySeal`. The space it reserves is the certificate chain, twice the seal certificate's
-  issuer name and serial number, and 2112 bytes of structure and signature allowance, plus 16 KiB
-  when timestamped. A chain that needs more than 256 KiB is refused.
+- **Auth and client allowlist**: `signing` requires `authentication.oidc` and at least one [seal](../glossary/#seal). Every seal's `allowedClients` must be a nonempty list without `unrestricted` or `*`, and every listed client must be admitted under `authentication.oidc.issuers`. Every document type's `seal` must match a declared runtime seal (`serve` refuses unbound seals, and `check` warns on unused runtime seals).
+- **Assurance profile and signer**: top-level `assuranceProfile` is required when `signing.seals` is present:
+  - `production`: every seal uses `signer.type: transit` (Vault/OpenBao Transit proxy on an absolute `unixSocketPath` without `.`/`..`, `mount`, `keyName`, pinned `keyVersion`, `attemptTimeoutMilliseconds` 1 to 30,000). The key must be non-exportable, non-derived ECDSA P-256 without plaintext backup (proxy holds the Transit token).
+  - `local` (requires `--posture development` or `REGISTRY_STACK_POSTURE=development`): every seal uses `signer.type: local-jwk` with `privateKeyRef: secret:file/<name>` (ES256, ES384, RS256, or RS384, with EdDSA and env secrets refused). Marks outputs as test-only (`signing.testOnly`, `X-Registry-Seal-Test-Only: true`, PDF `/Reason (Registry Stack test seal: not an official document)`, `/ready` `render.posture.local-assurance`). Production peers refuse development responses.
+- **Certificate chain and signature space**: `certificateChainFile` is an absolute PEM path without `.`/`..`, leaf certificate first. Render writes a certification signature (DocMDP permission 2) in invisible field `RegistrySeal`, reserving chain size + 2×(issuer + serial) + 2,112 bytes (+ 16 KiB for B-T), capped at 256 KiB (and PDF/A string limits: 65,535 bytes for PDF/A-1, 32,767 bytes for PDF/A-2/3).
+- **Timestamping**: each seal declares either `timestampAuthority` (PAdES B-T) or `withoutTimestamp: seal-stops-validating-when-certificate-expires` (PAdES B-B). `timestampAuthority.url` requires HTTPS (or loopback HTTP), `attemptTimeoutMilliseconds` 1,000 to 60,000 (default 10,000), and optional `caBundleRef` (HTTPS only, replaces system roots). DNS resolution accepts private addresses and `localhost`/loopback literals, refusing hostname-to-loopback, link-local, multicast, unspecified, and cloud metadata answers. The TSA must answer in strict DER (RFC 3161), sign with RSA PKCS#1 v1.5 or ECDSA over SHA-256/384/512 (no RSA-PSS or SHA-1), and include an ESS signing-certificate attribute (RFC 5816).
+- **Key generation**: `registry-render keygen --key <file> --csr <file> --common-name <name>` creates an owner-only `local-jwk` and PKCS #10 CSR (`--algorithm es256|es384|rs256|rs384`, `--from-pem` for unencrypted PKCS #8, or `--transit-*` flags to sign the CSR through Transit). Never overwrites or prints keys.
 
-### Runtime and check problem codes
+### Runtime and check diagnostics
 
-Serve and `check` report these as runtime problems at the position of the key.
+Startup refuses `serve` (`runtime-invalid`, exit 20) on any error below. Without `--environment`, `check` skips chain files (`"sealChains": "not-read"`). `test-seal` reports `render.posture.test-signing` in production.
 
-| Code | Meaning |
-|---|---|
-| `render.posture.shared-api-key` | Refuses `authentication.apiKeyRef` in production and warns in development. |
-| `render.runtime.shared-key-requires-loopback` | Development configures a shared key on a private or link-local API address, or a container wildcard. |
-| `render.runtime.signing-requires-oidc` | `signing` is declared with the shared API key. |
-| `render.runtime.no-seals` | `signing.seals` is empty. |
-| `render.runtime.relative-path` | `certificateChainFile`, or a `transit` signer's `unixSocketPath`, is relative or has a `.` or `..` segment. |
-| `render.runtime.seal-timestamp-undecided` | Neither `timestampAuthority` nor `withoutTimestamp` is declared. |
-| `render.runtime.seal-timestamp-conflict` | Both are declared. |
-| `render.runtime.insecure-timestamp-url` | The timestamp URL is `http` and not loopback. |
-| `render.runtime.seal-clients-not-listed` | `allowedClients` is missing, empty, or not a list. |
-| `render.runtime.seal-client-wildcard` | A client is `unrestricted` or contains a wildcard. |
-| `render.runtime.seal-client-not-admitted` | A seal client is in no issuer entry's `allowedClients` (`authentication.oidc.issuers.ISSUER_ID.allowedClients`). |
-| `render.runtime.seal-key-requires-file-provider` | `signer.privateKeyRef` names the environment provider; a seal key is read through the file provider only. |
-| `render.runtime.signer-assurance-mismatch` | A seal's signer does not suit `assuranceProfile`: `local` signs with `local-jwk`, `production` signs through `transit`. |
-| `render.runtime.package-refused` | The package at `/package/root` could not be verified. Check its contents and any expected digest, or rebuild it with `registry-render package`. |
-| `render.runtime.seal-not-bound` | A document type names a seal `signing.seals` does not bind (error). |
-| `render.runtime.seal-unused` | A runtime seal is named by no document type (warning). |
-| `render.posture.seals-not-served` | Document types name seals and the runtime has no `signing` block. Production refuses the combination. Development warns and renders the documents unsealed. |
-| `platform.posture.compose-native-secret-mount` | `secretProviders.file.mountPolicy` is `compose-native`, so the file provider also accepts a root-owned, single-link file at mode `0444`, which every user in the container can read. Production accepts it as an explicit setting: `serve` logs it and `check --format json` lists it under `explicitProductionSettings`. `/ready` does not report it. |
-| `platform.posture.unrestricted-clients` | An issuer entry's `allowedClients` is `unrestricted`, so OIDC admits every client that issuer verifies. Production accepts it as an explicit setting: `serve` logs it and `check --format json` lists it under `explicitProductionSettings`. `/ready` does not report it. |
-
-`test-seal` reports `render.posture.test-signing` when you run it in production.
-Pass `--posture development` or set `REGISTRY_STACK_POSTURE=development` to test signing.
-
-`check --environment` and `serve` read the chain file and report:
-
-| Code | Severity | Meaning |
+| Code | Scope / severity | Meaning |
 |---|---|---|
-| `render.runtime.seal-chain-unreadable` | error | The chain file cannot be read. |
-| `render.runtime.seal-chain-invalid` | error | The file is not a usable certificate chain: its certificates do not link in order, or its first certificate, taken as the seal certificate, is a CA certificate (`basicConstraints` `CA:TRUE`), which validators refuse as a document's signer. Seal with a leaf issued with `CA:FALSE`; for a test seal, a test root of your own issues it. |
-| `render.runtime.seal-certificate-usage` | error | The seal certificate has neither the digitalSignature nor the nonRepudiation key usage. |
-| `render.runtime.seal-chain-too-large` | error | The chain exceeds the signature space a seal may reserve. |
-| `render.runtime.seal-certificate-expired` | warning | The certificate is expired; the seal is unavailable. |
-| `render.runtime.seal-certificate-not-yet-valid` | warning | The certificate is not yet valid; the seal is unavailable. |
-| `render.runtime.seal-certificate-expiring` | warning | The certificate expires within 30 days. |
-| `render.runtime.seal-certificate-purpose` | warning | The certificate's extended key usage names none of document signing (RFC 9336 or Microsoft's), Adobe Authentic Documents, email protection or anyExtendedKeyUsage; validators such as Acrobat flag its seals. `serve` logs it at startup too. |
+| `render.posture.shared-api-key` | Posture (error prod / warn dev) | `authentication.apiKeyRef` declared. |
+| `render.posture.seals-not-served` | Posture (error prod / warn dev) | Document types declare seals but runtime omits `signing`. |
+| `platform.posture.compose-native-secret-mount` | Explicit production setting | `secretProviders.file.mountPolicy: compose-native` (allows `0444` root-owned secret files). |
+| `platform.posture.unrestricted-clients` | Explicit production setting | Issuer `allowedClients: unrestricted`. |
+| `render.runtime.shared-key-requires-loopback` | Error | Shared key on non-loopback or container-wildcard bind. |
+| `render.runtime.signing-requires-oidc` | Error | `signing` configured with `apiKeyRef`. |
+| `render.runtime.no-seals` | Error | `signing.seals` is empty. |
+| `render.runtime.relative-path` | Error | `certificateChainFile` or `unixSocketPath` is relative or has `.`/`..`. |
+| `render.runtime.seal-timestamp-undecided` / `conflict` | Error | Missing or duplicate `timestampAuthority` / `withoutTimestamp`. |
+| `render.runtime.insecure-timestamp-url` / `timestamp-address-refused` | Error | Non-loopback HTTP TSA URL or refused address literal. |
+| `render.runtime.seal-timestamp-ca-bundle-requires-https` | Error | `caBundleRef` set on an `http` TSA URL. |
+| `render.runtime.seal-clients-not-listed` / `wildcard` / `not-admitted` | Error | Missing, wildcard/`unrestricted`, or unadmitted seal client. |
+| `render.runtime.seal-key-requires-file-provider` | Error | `privateKeyRef` uses `secret:env/` instead of `secret:file/`. |
+| `render.runtime.signer-assurance-mismatch` | Error | Signer type mismatches `assuranceProfile` (`local-jwk` vs `transit`). |
+| `render.runtime.package-refused` | Error | `/package/root` failed verification or expected digest. |
+| `render.runtime.seal-not-bound` / `seal-unused` | Error / warning | Document type names unbound seal / runtime seal unused. |
+| `render.runtime.seal-chain-unreadable` / `invalid` / `too-large` | Error (`check --environment`, `serve`) | Unreadable, broken/CA-leaf (`CA:TRUE`), or over 256 KiB chain. |
+| `render.runtime.seal-certificate-usage` | Error (`check --environment`, `serve`) | Leaf lacks `digitalSignature` and `nonRepudiation`. |
+| `render.bundle.seal-space-exceeds-standard` | Error (`check --environment`, `serve`) | Reserved space exceeds PDF/A-1 (65,535 B) or PDF/A-2/3 (32,767 B). |
+| `render.runtime.seal-certificate-expired` / `not-yet-valid` / `expiring` / `purpose` | Warning (`check --environment`, `serve`) | Expired/future leaf (seal unavailable), expires within 30 days, or lacks document-signing EKU. |
 
-Each sealed document type is checked against its `pdfStandard`, at its `seal` member in
-`render.yaml`:
-
-| Code | Severity | Meaning |
-|---|---|---|
-| `render.bundle.seal-space-exceeds-standard` | error | The seal reserves more signature space than the standard's string limit holds: 65535 bytes under PDF/A-1, 32767 under PDF/A-2 and PDF/A-3. `check --environment` reports it, and `serve` refuses to start. |
-
-Without `--environment`, `check` reads no chain file and says so: the human output ends with
-`seal chains not read: pass --environment to check them`, and the JSON report has
-`"sealChains": "not-read"`.
-
-`serve` alone also reads the key and the timestamp authority's CA bundle, and reports
-`render.runtime.seal-key-unreadable` (with the secret provider's reason; a key file must meet the
-[secret file rule](../../security/hardening-checklist/#secret-files)),
-`render.runtime.seal-key-invalid`, `render.runtime.seal-key-unsupported`,
-`render.runtime.seal-key-mismatch` (the key file, or the Transit key version, is not the key the
-certificate certifies), `render.runtime.seal-transit-unavailable` (the Transit proxy does not
-answer, refuses the key read, or names a key that is not a non-exportable, non-derived
-`ecdsa-p256` key without plaintext backup, or a version outside its live versions; checked by
-reading the key and signing once),
-`render.runtime.seal-timestamp-ca-bundle-unreadable` (with the secret provider's reason),
-`render.runtime.seal-timestamp-ca-bundle-invalid` (the bundle is not PEM, holds no certificate,
-or is too large), and `render.runtime.seal-timestamp-client` (the timestamp client cannot be built
-from the URL).
-
-A seal that cannot load refuses `serve` at startup as `runtime-invalid` (exit code 20), whichever
-piece failed, with each error at its member's line in the runtime file, or, for
-`render.bundle.seal-space-exceeds-standard`, at the document type's `seal` member in the
-package's `render.yaml`. `seal-certificate-invalid` (27) and `signing-unavailable` (26) answer
-seal requests only.
+`serve` additionally loads keys and TSA trust bundles, failing startup on `seal-key-unreadable` (check [secret file permissions](../../security/hardening-checklist/#secret-files)), `seal-key-invalid`, `seal-key-unsupported`, `seal-key-mismatch`, `seal-transit-unavailable` (verified by reading the key and signing one probe), `seal-timestamp-ca-bundle-unreadable`, `seal-timestamp-ca-bundle-invalid`, or `seal-timestamp-client`.
 
 ### The seal route
 
-`POST /v1/seal/{documentType}` takes the render route's request body and returns the document sealed. It
-requires the `render:seal` scope, which `render:render` does not imply, from a client the seal's
-`allowedClients` names. The shared API key never seals. The signing time is the server's clock,
-truncated to seconds. `GET /v1/document-types` names the seal of each document type this route takes
-as `seal`; a document type without it is refused here with `document-not-sealable`.
+`POST /v1/seal/{documentType}` accepts the render body and requires `render:seal` (not implied by `render:render`) from an admitted seal client. `GET /v1/document-types` exposes each sealable type's `seal` ID. Signing time is server time truncated to seconds.
 
-The default answer is `application/pdf` with these headers. Every digest is labelled,
-`sha256:<hex>`:
+Default response (`application/pdf`) headers (all digests formatted `sha256:<hex>`): `X-Registry-Document-Digest` (first revision), `X-Registry-Signed-File-Digest`, `X-Registry-Data-Digest` (differs from plain render because payload includes `signing`), `X-Registry-Document-Version`, `X-Registry-Package-Digest`, `X-Registry-Warning-Count`, `X-Registry-Seal-Id`, `X-Registry-Seal-Level` (`B-T` or `B-B`), `X-Registry-Certificate-Digest`, `X-Registry-Timestamped-At` (B-T only), and `X-Registry-Seal-Test-Only: true` (`local` only). With `Accept: application/json`, returns `pdfBase64`, the matching digest/metadata fields, `warnings`, and `seal` (no `pdfDigest`).
 
-| Header | Value |
+`/ready` adds per-seal `signing` status (`ready` or `not-ready` with `certificate-expired`, `certificate-not-yet-valid`, or `signer-not-ready`, plus `testOnly: true` for `local`) without changing the HTTP status code. When a `transit` signature fails, `/ready` (non-blocking) and seal calls (blocking) run a single probe (at least 1 second between failed probes) and recover automatically once Transit succeeds.
+
+Audit records add `sealId` (and `testOnly: true`), `documentDigest`, `signedFileDigest`, `certificateDigest`, and `timestampTokenDigest` (B-T). On `timestamp-failed`, audit and warning logs record one closed `reason` with no exchange payload:
+
+| `timestamp-failed` reason | Failing check |
 |---|---|
-| `X-Registry-Document-Digest` | SHA-256 of the first revision, the document Render rendered. |
-| `X-Registry-Signed-File-Digest` | SHA-256 of the whole signed file. |
-| `X-Registry-Data-Digest` | SHA-256 of the canonical request data. |
-| `X-Registry-Document-Version` | Document type and version. |
-| `X-Registry-Package-Digest` | The package digest, in the form `package.expectedDigest` takes. |
-| `X-Registry-Warning-Count` | Number of render warnings. |
-| `X-Registry-Seal-Id` | The seal id. |
-| `X-Registry-Seal-Level` | `B-T` or `B-B`, the baseline level names of ETSI EN 319 142-1. |
-| `X-Registry-Certificate-Digest` | SHA-256 of the seal certificate's DER. |
-| `X-Registry-Timestamped-At` | The timestamp authority's `genTime`, RFC 3339 at the authority's precision; B-T only. |
-| `X-Registry-Seal-Test-Only` | `true`; only for a seal under `assuranceProfile: local`. |
-
-With `Accept: application/json` the body is `pdfBase64`, `documentDigest`, `signedFileDigest`,
-`dataDigest`, `documentVersion`, `packageDigest`, `warnings`, and `seal` (`id`, `level`,
-`certificateDigest`, `timestampedAt` for B-T, and `testOnly: true` for a test-only seal). A
-client granted only `render:seal` pins the package from `packageDigest` without reading
-`/v1/document-types`. There is no `pdfDigest`. Because the payload carries the `signing` member, a
-sealed render's `dataDigest` differs from a plain render of the same request.
-
-The problems specific to this route, from a closed vocabulary shared with the render route:
-
-| Problem | HTTP | Exit code | Meaning |
-|---|---|---|---|
-| `forbidden` | 403 | 23 | The credential lacks `render:seal`, or is the shared API key. |
-| `seal-client-not-allowed` | 403 | 30 | The verified client is not in the seal's `allowedClients`. |
-| `document-not-sealable` | 400 | 29 | The document type names no seal. |
-| `signing-unavailable` | 503 | 26 | The seal's key provider is not ready. |
-| `seal-certificate-invalid` | 503 | 27 | The seal certificate is expired, not yet valid, or cannot sign. |
-| `timestamp-failed` | 502 | 28 | The timestamp authority gave no usable token. No file is returned and no retry is made. |
-| `rate-limited` | 429 | 18 | As many seals as `limits.maximumConcurrentRenders` are already in flight. The call is refused, not queued. |
-
-`/ready` adds `signing`, one member per seal: `{"status": "ready"}` or `{"status": "not-ready",
-"reason": ...}` with `certificate-expired`, `certificate-not-yet-valid`, or `signer-not-ready`,
-plus `"testOnly": true` for a test-only seal. It never changes the status code. A `transit`
-seal turns `signer-not-ready` when a signature fails; `/ready` calls and seal requests then start
-probes that have Transit sign one probe message, and the seal can sign again once a probe
-succeeds, with no restart. A seal has at most one probe in flight, and after a failed probe the
-next starts no sooner than one second after it ended. `/ready` starts the probe and never waits
-for it, so a recovery shows on a later call; a seal request waits for the probe it starts. At
-startup, `serve` logs a `seal unavailable` warning with `seal_id` and the same `reason` for each
-seal that cannot sign, and a `seal certificate expiring` warning for one whose certificate expires
-within 30 days.
-
-Each seal call adds `sealId` to its audit entries, and `testOnly: true` when the seal is
-test-only. The response entry adds `documentDigest`,
-`signedFileDigest`, `certificateDigest`, and, for B-T, `timestampTokenDigest`, each labelled
-`sha256:<hex>`.
-
-A `timestamp-failed` response entry adds `reason`, the failing check, and the log has one
-`seal refused` warning with the same `reason`. Neither carries a value from the exchange.
-
-| `reason` | Piece |
-|---|---|
-| `connection-failed`, `timed-out` | The authority could not be reached within the attempt timeout. |
-| `destination-refused` | The authority's host name resolved to an address Render does not dial. Retrying does not help. |
-| `response-headers` | The reply exceeds the header limits or declares development to a production caller. |
-| `http-status`, `not-granted` | The authority answered with an HTTP error, or a status that grants no token. |
-| `not-a-timestamp-reply`, `malformed-response`, `missing-token`, `not-tst-info`, `malformed-tst-info` | The answer is not a DER timestamp reply carrying a token. |
-| `message-imprint-mismatch`, `nonce-mismatch` | The token does not answer this request. |
-| `token-signature-invalid`, `tsa-certificate-not-named-by-token`, `tsa-certificate-not-for-timestamping`, `tsa-certificate-not-valid-at-gen-time` | The token does not verify under a timestamping certificate it names and that is valid at its time. |
-| `token-not-embeddable`, `gen-time-not-rfc3339` | The token cannot be added to the signature. |
-| `invalid-token` | Any other refusal of the token. |
-| `response-too-large`, `token-too-large` | The answer exceeds 64 KiB, or the token does not fit the space the seal reserves. |
-
-The key tables above are generated from the runtime schema by
-`docs/site/scripts/generate-render-configuration.mjs`; this section is hand-written.
+| `connection-failed`, `timed-out` | Authority unreachable within attempt timeout. |
+| `destination-refused` | Host resolved to a blocked IP range (do not retry). |
+| `response-headers` | Header limit exceeded or development response to production caller. |
+| `http-status`, `not-granted` | HTTP error or non-granted TSA status. |
+| `not-a-timestamp-reply`, `malformed-response`, `missing-token`, `not-tst-info`, `malformed-tst-info` | Invalid DER RFC 3161 reply or missing/malformed `TSTInfo`. |
+| `message-imprint-mismatch`, `nonce-mismatch` | Token does not match request digest or nonce. |
+| `token-signature-invalid`, `tsa-certificate-not-named-by-token`, `tsa-certificate-not-for-timestamping`, `tsa-certificate-not-valid-at-gen-time` | Signature, ESS attribute, EKU, or validity-time verification failed. |
+| `token-not-embeddable`, `gen-time-not-rfc3339`, `invalid-token` | Token unusable or unembeddable. |
+| `response-too-large`, `token-too-large` | Reply over 64 KiB or token exceeds reserved signature space. |
 
 {/* Evidence: crates/registry-render/src/runtime.rs, SigningRuntime, SealRuntime, signing_findings
     and record_seal_binding_posture;
@@ -321,45 +119,39 @@ The key tables above are generated from the runtime schema by
 
 ## Exit codes
 
-Every CLI failure is one closed vocabulary, `ProblemKind`, and each kind has one stable exit code, so
-scripts can branch exactly. With `--format json`, the same failure prints one RFC 9457 problem
-document on standard output. Exit code 0 is success. The failure codes are 2 to 30; clap's own usage
-errors also exit 2, and a panic exits 101.
+Every failure maps to one closed `ProblemKind` exit code (0 is success, 2 also covers CLI usage errors, 101 is panic). `--format json` writes the matching RFC 9457 problem document to stdout.
 
-- 2, `invalid-argument`: a malformed CLI or request argument.
-- 3, `manifest-invalid`: the bundle manifest is missing or structurally invalid.
-- 4, `bundle-tampered`: package files do not match the shared `SHA256SUMS` envelope.
-- 5, `package-checksums-missing`: the runtime package lacks `SHA256SUMS`.
-- 6, `unknown-document`: the requested document type or locale is not in the bundle.
-- 7, `labels-invalid`: a label table is missing or invalid, or the key sets diverge across locales.
-- 8, `font-invalid`: a bundle font cannot be loaded, or a label script is uncovered.
-- 9, `data-invalid`: the request data violates the document schema, with JSON pointers attached.
-- 10, `asset-invalid`: an asset is missing, oversized, or not JPEG or PNG.
-- 11, `issued-at-missing`: `issuedAt` is absent, or `--issued-at` or `--now` is missing.
-- 12, `compile-failed`: the Typst compile or PDF export failed, with file and line where they resolve.
-- 13, `strict-warnings`: `--strict` refused reported warnings.
-- 14, `output-too-large`: the rendered PDF exceeded the output cap.
-- 15, `render-timeout`: the render exceeded its wall-clock budget and was killed.
-- 16, `render-panicked`: the render worker panicked, and the worker is recycled.
-- 17, `unauthorized`: a missing or invalid bearer credential (serve, HTTP 401).
-- 18, `rate-limited`: as many seals as render slots are already in flight (serve, HTTP 429).
-- 19, `audit-failed`: the audit destination refused or failed, and Render fails closed.
-- 20, `runtime-invalid`: the serve runtime configuration is invalid, including a seal that cannot load
-  at startup.
-- 21, `internal`: an internal invariant broke; it never carries data.
-- 22, `body-too-large`: the request body is over the configured ceiling (serve, HTTP 413).
-- 23, `forbidden`: the verified credential lacks `render:render` (`render:seal` on the seal route),
-  or the shared API key calls the seal route (serve, HTTP 403).
-- 24, `authentication-unavailable`: the verifier cannot reach a verdict (serve, HTTP 503).
-- 25, `not-found`: the route is not exposed by the adapter (HTTP 404).
-- 26, `signing-unavailable`: the seal's key provider cannot sign now (serve, HTTP 503).
-- 27, `seal-certificate-invalid`: the seal certificate is outside its validity, or cannot sign, when
-  a seal is requested (serve, HTTP 503).
-- 28, `timestamp-failed`: the timestamp authority gave no usable token, and Render never falls back
-  to B-B (serve, HTTP 502).
-- 29, `document-not-sealable`: the document type names no seal (serve, HTTP 400).
-- 30, `seal-client-not-allowed`: the verified client is not in the seal's `allowedClients` (serve,
-  HTTP 403).
+| Exit | `ProblemKind` | HTTP | Meaning |
+|---|---|---|---|
+| 2 | `invalid-argument` | - | Malformed CLI or request argument. |
+| 3 | `manifest-invalid` | - | Bundle manifest missing or invalid. |
+| 4 | `bundle-tampered` | - | Package files fail `SHA256SUMS` verification. |
+| 5 | `package-checksums-missing` | - | Runtime package lacks `SHA256SUMS`. |
+| 6 | `unknown-document` | - | Requested document type or locale missing. |
+| 7 | `labels-invalid` | - | Label table missing, invalid, or mismatched across locales. |
+| 8 | `font-invalid` | - | Bundle font unreadable or misses a label script. |
+| 9 | `data-invalid` | - | Request data fails document JSON Schema. |
+| 10 | `asset-invalid` | - | Asset missing, oversized, or not JPEG/PNG. |
+| 11 | `issued-at-missing` | - | Missing `issuedAt`, `--issued-at`, or `--now`. |
+| 12 | `compile-failed` | - | Typst compile or PDF export failed. |
+| 13 | `strict-warnings` | - | `--strict` refused render warnings. |
+| 14 | `output-too-large` | - | Rendered PDF exceeded output cap. |
+| 15 | `render-timeout` | - | Render exceeded wall-clock budget. |
+| 16 | `render-panicked` | - | Render worker panicked and was recycled. |
+| 17 | `unauthorized` | 401 | Missing or invalid bearer credential. |
+| 18 | `rate-limited` | 429 | `limits.maximumConcurrentRenders` already in flight (refused, not queued). |
+| 19 | `audit-failed` | - | Audit destination failed (fail-closed). |
+| 20 | `runtime-invalid` | - | Invalid `runtime.yaml` or seal failed to load at startup. |
+| 21 | `internal` | - | Internal invariant broken (never leaks data). |
+| 22 | `body-too-large` | 413 | Request body exceeds ceiling. |
+| 23 | `forbidden` | 403 | Missing `render:render` / `render:seal`, or shared API key on seal route. |
+| 24 | `authentication-unavailable` | 503 | OIDC verifier could not reach a verdict. |
+| 25 | `not-found` | 404 | Unexposed route. |
+| 26 | `signing-unavailable` | 503 | Seal key provider not ready. |
+| 27 | `seal-certificate-invalid` | 503 | Seal certificate outside validity or cannot sign. |
+| 28 | `timestamp-failed` | 502 | TSA returned no usable token (no retry or B-B fallback). |
+| 29 | `document-not-sealable` | 400 | Document type declares no `seal`. |
+| 30 | `seal-client-not-allowed` | 403 | Verified client absent from seal's `allowedClients`. |
 
 {/* Evidence: crates/registry-render/src/problem.rs, ProblemKind, exit_code and http_status,
     seal_kinds_name_their_status_type_and_exit_code. */}
