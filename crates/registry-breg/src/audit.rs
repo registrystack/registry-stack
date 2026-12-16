@@ -2385,7 +2385,12 @@ pub(crate) mod direct_call_context_tests {
         .unwrap()
         .with_call_context_verifier(with_verifier.then_some(verifier));
         let app = Router::new()
-            .fallback(|claims: Extension<VerifiedRequestClaims>| async move { claims })
+            .fallback(
+                |bearer: Extension<crate::auth::VerifiedBearer>,
+                 claims: Extension<VerifiedRequestClaims>| async move {
+                    (bearer, claims)
+                },
+            )
             .layer(middleware::from_fn_with_state(
                 Arc::new(auth),
                 authenticate_request,
@@ -2425,6 +2430,10 @@ pub(crate) mod direct_call_context_tests {
         let verified = response
             .extensions()
             .get::<VerifiedRequestClaims>()
+            .unwrap();
+        let verified_bearer = response
+            .extensions()
+            .get::<crate::auth::VerifiedBearer>()
             .unwrap();
         assert!(verified.principal() == Some(SUBJECT));
         assert!(verified.requester_client() == client);
@@ -2467,7 +2476,7 @@ pub(crate) mod direct_call_context_tests {
             party_basis,
             &forbidden,
             Arc::new(registry),
-            verified,
+            verified_bearer,
         )
         .await
     }
@@ -2555,7 +2564,7 @@ pub(crate) mod direct_call_context_tests {
     async fn check_http_refusals(
         registry: Arc<crate::CompiledRegistry>,
         identity: &ExpectedRegistryIdentity,
-        verified: &VerifiedRequestClaims,
+        verified_bearer: &crate::auth::VerifiedBearer,
         claims: &ClaimContext,
         expected: &Value,
         forbidden: &[&str],
@@ -2572,7 +2581,9 @@ pub(crate) mod direct_call_context_tests {
             paths.push(("/v1/acting-for/parties".to_owned(), 400));
         }
         for (uri, status) in &paths {
-            let mut request = Request::get(uri).extension(verified.clone());
+            let mut request = Request::get(uri)
+                .extension(verified_bearer.claims().clone())
+                .extension(verified_bearer.clone());
             if claims.acting_for().is_some() {
                 request = request.header(ACTING_FOR_HEADER, PARTY);
             }
@@ -2629,7 +2640,7 @@ pub(crate) mod direct_call_context_tests {
         party_basis: Option<&str>,
         forbidden: &[&str],
         registry: Arc<crate::CompiledRegistry>,
-        verified: &VerifiedRequestClaims,
+        verified_bearer: &crate::auth::VerifiedBearer,
     ) -> (Option<Value>, AuditKeyHasher) {
         let identity = ExpectedRegistryIdentity {
             package_id: "test".to_owned(),
@@ -2695,7 +2706,7 @@ pub(crate) mod direct_call_context_tests {
         check_http_refusals(
             registry,
             &identity,
-            verified,
+            verified_bearer,
             claims,
             &expected,
             forbidden,
