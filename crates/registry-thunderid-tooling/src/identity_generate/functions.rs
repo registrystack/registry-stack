@@ -38,6 +38,9 @@ struct Callers {
     machine: Option<Machine>,
     coordinator: Option<Coordinator>,
     public: Option<Public>,
+    // Session alone verifies webhook deliveries, so they need no hosted
+    // machine credentials. The service compiler checks the declaration.
+    webhook: Option<serde::de::IgnoredAny>,
 }
 
 #[derive(Deserialize)]
@@ -242,6 +245,7 @@ fn check_public_functions(
             if callers.page.is_some()
                 || callers.machine.is_some()
                 || callers.coordinator.is_some()
+                || callers.webhook.is_some()
                 || function.as_service.is_none()
                 || service
                     .root()

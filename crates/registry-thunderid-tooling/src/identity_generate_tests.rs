@@ -871,6 +871,72 @@ fn the_check_names_the_module_of_a_reach_no_facts_describe() {
     ));
 }
 
+/// A webhook function is not public: Session signs its call context, and the
+/// check and generation judge it as for any other signed function.
+#[test]
+fn a_webhook_function_is_judged_as_a_signed_function() {
+    let mut case = registers();
+    let mut service = parse(&case.service);
+    service["functions"] = json!({"receive": {"callers": {"webhook": webhook_caller()}}});
+    case.service = service.to_string();
+
+    // Without the runtime, the check names the unchecked functions. The
+    // exchange clients are left out so that warning stands alone.
+    let mut deployment = parse(&case.deployment);
+    deployment
+        .as_object_mut()
+        .unwrap()
+        .remove("sessionExchangeClients");
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::create_dir(root.join("keys")).unwrap();
+    let key = "keys/farm-office.jwks.json";
+    fs::write(root.join(key), fixture(&format!("registers/{key}"))).unwrap();
+    let mut facts = Vec::new();
+    for (name, text) in &case.facts {
+        let path = root.join(format!("{name}.yaml"));
+        fs::write(&path, text).unwrap();
+        facts.push(path);
+    }
+    fs::write(root.join("deployment.yaml"), deployment.to_string()).unwrap();
+    fs::write(root.join("service.yaml"), &case.service).unwrap();
+    let report = crate::identity_check::check_file_with_session_runtime(
+        &root.join("deployment.yaml"),
+        &facts,
+        None,
+    )
+    .report;
+    let [warning] = report.diagnostics() else {
+        panic!("{report}");
+    };
+    assert_eq!(warning.severity, Severity::Warning);
+    assert_eq!(warning.code, "identity.session.runtime-not-checked");
+    assert_eq!(warning.path, "/functions");
+
+    // Generation judges each product the webhook function reaches.
+    with_functions(
+        &mut case,
+        json!({
+            "callers": {"webhook": webhook_caller()},
+            "asService": {
+                "role": "farm-reader",
+                "products": [{"product": "land", "module": "land"}]
+            }
+        }),
+    );
+    let report = refusal_report(case.run());
+    let [missing] = report.diagnostics() else {
+        panic!("{report}");
+    };
+    assert_eq!(
+        missing.code,
+        "identity.session.call-context-verifier-missing"
+    );
+    assert_eq!(missing.path, "/functions/entries/apply/asService/products/0");
+    with_call_context(&mut case, "land", json!({"type": "compared-clean"}));
+    case.run().unwrap();
+}
+
 #[test]
 fn generation_without_a_runtime_judges_no_call_context() {
     let mut case = registers();
@@ -2446,6 +2512,98 @@ fn a_public_function_gets_only_its_dedicated_outbound_identity() {
             .iter()
             .any(|finding| finding.code == "identity.deployment.invalid-function-role")));
     }
+}
+
+/// An inline webhook caller as the service compiler admits it.
+fn webhook_caller() -> Value {
+    json!({"scheme": "standard-webhooks", "secret": "payment-webhook", "delivery": "inline"})
+}
+
+fn files_under(directory: &Path, found: &mut Vec<PathBuf>) {
+    for entry in fs::read_dir(directory).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            files_under(&path, found);
+        } else {
+            found.push(path);
+        }
+    }
+}
+
+#[test]
+fn a_webhook_caller_generates_no_machine_identity_and_no_secret() {
+    machine_service_deployment(
+        |_, service, _| {
+            service["functions"]["receive"] = json!({"callers": {"webhook": webhook_caller()}});
+        },
+        |output, receipt| {
+            let documents = deployment_resources(output);
+            let functions = "urn:registry:service:permits:functions";
+            let grants = |id: &str| grants_for(&documents, &receipt["clients"][id]["sub"]);
+            assert_eq!(
+                grants("permits-functions-caller"),
+                BTreeMap::from([(functions, json!(["function:daily-check"]))])
+            );
+            assert_eq!(
+                grants("case-portal")[functions],
+                json!(["function:draft-notice"])
+            );
+            let mut files = Vec::new();
+            files_under(output, &mut files);
+            for file in files {
+                let bytes = fs::read(&file).unwrap();
+                let text = String::from_utf8_lossy(&bytes);
+                for absent in ["function:receive", "payment-webhook"] {
+                    assert!(!text.contains(absent), "{absent} in {}", file.display());
+                }
+            }
+        },
+    )
+    .unwrap();
+
+    // Beside its own service identity, a webhook function binds that role
+    // as any other function does.
+    machine_service_deployment(
+        |_, service, _| {
+            service["products"] = json!({"breg": {"projects": {"permits": {"path": "registry"}}}});
+            service["roles"]["requester"] = json!({
+                "actorKind": "service", "accessProfiles": {"breg": ["case-read"]}
+            });
+            service["functions"] = json!({"receive": {
+                "callers": {"webhook": webhook_caller()},
+                "asService": {"role": "requester", "products": ["permits"]}
+            }});
+        },
+        |output, receipt| {
+            let id = &receipt["clients"]["permits-functions-requester"];
+            assert_eq!(id["kind"], "machine");
+            assert!(receipt["clients"].get("permits-functions-caller").is_none());
+            assert!(receipt["functionBindings"].get("machineAudience").is_none());
+            assert_eq!(
+                grants_for(&deployment_resources(output), &id["sub"]),
+                BTreeMap::from([("urn:breg:example", json!(["records:get", "records:search"]))]),
+            );
+        },
+    )
+    .unwrap();
+}
+
+#[test]
+fn a_public_function_may_not_also_admit_webhooks() {
+    let err = machine_service_deployment(
+        |_, service, _| {
+            public_breg_role(service);
+            service["functions"]["search"]["callers"]["webhook"] = webhook_caller();
+        },
+        |_, _| {},
+    )
+    .expect_err("public and webhook callers are refused together");
+    let report = err.report().expect("a service refusal");
+    let [refusal] = report.diagnostics() else {
+        panic!("{report}");
+    };
+    assert_eq!(refusal.code, "identity.deployment.invalid-function-role");
+    assert_eq!(refusal.path, "/functions/search/callers");
 }
 
 #[test]
