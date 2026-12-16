@@ -410,6 +410,7 @@
                 "acting-for.unsupported",
                 "authentication.refused",
                 "booking.duplicate-active",
+                "call-context.invalid",
                 "cancellation.cutoff-passed",
                 "capability.unmatched",
                 "capacity.exhausted",
