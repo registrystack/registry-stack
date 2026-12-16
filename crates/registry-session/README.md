@@ -323,7 +323,8 @@ Session makes no mandate decision and looks nothing up at the register. Each
 product decides mandate validity on every call. A session's chosen party lives
 until replaced, cleared, or the session ends. A function pass snapshots the
 choice at admission and keeps it until the pass ends (at most `timeoutSeconds`,
-up to 60 s, or immediately if the session ends), independent of any later `PUT`
+up to 60 s, or `stream.maximumSeconds`, up to 900 s, with `productCalls`, or
+immediately if the session ends), independent of any later `PUT`
 or `DELETE`. While a party is chosen, Session decides by the destination
 module's declared `product` alone:
 
@@ -512,7 +513,7 @@ block, and `tests/gateway/golden-functions/` holds what it generates.
 | `asCaller` | The products the function reaches as the caller. Each is a `product`, the name the service's author gave it, and a `module`, the id of the module of this file that reaches it, which declares a `product` of its own. A product is named once per function, and with the same module in every function: the internal door has one route per product. Two projects of one product kind are two products. The module must admit one of the function's `callers.page.signIns` kinds, and a call reaches a product only when its module admits the caller's sign-in kind. May be empty. |
 | `callers.page.signIns` | The sign-in kinds that may call the function from a page of the service. |
 | `timeoutSeconds` | The time to the answer's first byte, and the pass's lifetime: 1 to 60 with a page or public caller, 1 to 900 otherwise. Default 10. Without `stream` the whole answer must end in this time. The gateway's route waits 2 seconds more, so the host's own timeout answer reaches the page. |
-| `stream` | The function streams its answer. Write `{}` for the defaults. `idleSeconds` (1 to 900, default 30) bounds the gap between chunks, and `maximumSeconds` (`timeoutSeconds` to 900, at most 60 with a public caller, default 60) the whole answer. `productCalls` (default `false`) is written by `rstack`. A streaming function has no `coordinator` caller. Omit it for a whole answer. |
+| `stream` | The function streams its answer. Write `{}` for the defaults. `idleSeconds` (1 to 900, default 30) bounds the gap between chunks, and `maximumSeconds` (`timeoutSeconds` to 900, at most 60 with a public caller, default 60) the whole answer. With `productCalls: true` (default `false`) the pass works until `maximumSeconds` instead of `timeoutSeconds`. A streaming function has no `coordinator` caller. Omit it for a whole answer. |
 | `passCheckListener` | The pass door's loopback address. Required with a function and refused without one. It differs from every other listener. |
 | `gateway.service.passCheckPort` | The port the gateway reaches `passCheckListener` at. |
 | `gateway.internalDoors.functions` | The address of the gateway's internal door, which the function host calls products through: `unix:<absolute path>`, or a numeric `<address>:<port>`. Required with a function and refused without one. |
@@ -596,7 +597,9 @@ deadline is the guarantee, and 403 `session.refused` otherwise. The internal
 door answers 404 to every other path.
 
 A streaming function's pass stops working at `timeoutSeconds`, as any
-other, while its answer may run on to `maximumSeconds`. Session holds the
+other, or at `maximumSeconds` with `productCalls: true`, while its answer
+may run on to `maximumSeconds`. Each swap's signed call context still
+expires within 60 seconds. Session holds the
 call until the host gives the pass back, or two seconds after
 `maximumSeconds` at the latest. Meanwhile the call keeps its slots, and a
 swap with its pass is 403 `session.call-ended` and counts as refused in the
@@ -1026,7 +1029,8 @@ manager that cannot serve the public authority, that names it.
 
 A host holding a pass reaches the declared modules as the person, within
 what the person's session reaches, until the pass's deadline, at most 60
-seconds after the call. A sign-out, a refused renewal or any other end of
+seconds after the call, or `maximumSeconds` (at most 900) when the function
+declares `productCalls: true`. A sign-out, a refused renewal or any other end of
 the session removes its passes at once, and a swap whose renewal was under
 way when the pass or session ended carries no token. A swap is the host's use
 of the session, not the person's, so it does not keep the session from
