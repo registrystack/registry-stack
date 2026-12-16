@@ -2663,11 +2663,8 @@ const RSTACK_ITEM_5_SPECS: &[PositionalCommandSpec<'_>] = &[
         positionals: &["PROJECT"],
         required_group: None,
         probes: &[
-            (
-                &[],
-                Some(ErrorKind::MissingRequiredArgument),
-                "omitting PROJECT must fail",
-            ),
+            // CFG-CLI-1: an optional PROJECT defaults to the current directory.
+            (&[], None, "omitting PROJECT must start the current project"),
             (&["project"], None, "positional PROJECT must be accepted"),
             (
                 &["--project", "project"],
