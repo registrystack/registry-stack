@@ -10,7 +10,7 @@ import { stageMainPlan } from './live/harness.ts'
 type ProjectPath = { path: string }
 type ServiceProject = ProjectPath | { projects: Record<string, ProjectPath> }
 type ServiceRole = { actorKind?: string; accessProfiles?: Record<string, string[]> }
-type DevPerson = { client: string; roles: string[] }
+type DevPerson = { client: string; roles: string[]; subject: string }
 type ProductProjectDocument = {
   accessProfiles?: Record<string, { actorKind?: string; requesterClients?: string[] }>
 }
@@ -43,6 +43,20 @@ test('the live service project stages one authored inventory with matching audie
     const reference = 'projects' in entry ? entry.projects[product] : entry
     assert.equal(reference?.path, product)
     assert.ok(statSync(join(project, product)).isDirectory())
+  }
+})
+
+test('all staff browser grants name one subject across resources', t => {
+  const root = mkdtempSync(join(tmpdir(), 'rstack-ts-plan-staff-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const project = stageMainPlan(root, 'http://127.0.0.1:8081')
+  const { people } = parse(readFileSync(join(project, 'dev.yaml'), 'utf8')) as {
+    people: Record<string, DevPerson>
+  }
+  const staff = people.staff!.subject
+  assert.ok(staff)
+  for (const alias of ['editor', 'custodian', 'scheduling-reader']) {
+    assert.equal(people[alias]!.subject, staff, alias)
   }
 })
 

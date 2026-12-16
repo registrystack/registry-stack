@@ -75,7 +75,7 @@ export interface LocalIssuer {
   readonly authorizeEndpoint: string
   readonly revocationEndpoint: string
   readonly endSessionEndpoint: string
-  registerSessionClient(clientId: string, clientSecret: string, redirectUri: string): void
+  registerSessionClient(clientId: string, clientSecret: string, redirectUri: string, subject: string): void
   registerResourceToken(resource: string, bearerToken: string): void
   mintEs256Token(claims: Record<string, unknown>, typ?: string): string
   mintEd25519Token(claims: Record<string, unknown>, typ?: string): string
@@ -112,7 +112,7 @@ export async function startLocalIssuer(): Promise<LocalIssuer> {
     ],
   }
 
-  const sessionClients = new Map<string, { secret: string; redirectUri: string }>()
+  const sessionClients = new Map<string, { secret: string; redirectUri: string; subject: string }>()
   const resourceTokens = new Map<string, string>()
   const authCodes = new Map<string, AuthCodeRecord>()
 
@@ -166,7 +166,7 @@ export async function startLocalIssuer(): Promise<LocalIssuer> {
           nonce,
           codeChallenge,
           resource,
-          subject: 'live-browser-staff',
+          subject: registered.subject,
         })
         const destination = new URL(redirectUri)
         destination.searchParams.set('code', code)
@@ -301,8 +301,8 @@ export async function startLocalIssuer(): Promise<LocalIssuer> {
     authorizeEndpoint: `${origin}/authorize`,
     revocationEndpoint: `${origin}/revoke`,
     endSessionEndpoint: `${origin}/logout`,
-    registerSessionClient(clientId, clientSecret, redirectUri) {
-      sessionClients.set(clientId, { secret: clientSecret, redirectUri })
+    registerSessionClient(clientId, clientSecret, redirectUri, subject) {
+      sessionClients.set(clientId, { secret: clientSecret, redirectUri, subject })
     },
     registerResourceToken(resource, bearerToken) {
       resourceTokens.set(resource, bearerToken)
