@@ -137,6 +137,23 @@ The launcher merges the facts and uses your deployment file to generate the issu
   If you use `unrestricted`, list the clients the product needs instead.
   You can also use a client without a token-exchange grant.
 
+- **Every product a signed function reaches verifies its call context.** For each Session runtime
+  function without `callers.public`, generation and a check with `--session-runtime-config` judge
+  each product instance its `asCaller` and `asService.products` modules reach, once, against that
+  instance's facts. Facts without `callContext` are refused with
+  `identity.session.call-context-verifier-missing`: configure `authentication.callContext` in the
+  product, then regenerate its facts. A reached module whose product and audience no facts file
+  states is refused with the same code, naming the module: supply that product's facts. A module
+  Session cannot resolve is left to Session's own checks. Facts with
+  `issuerKeys: reused` are refused with `identity.session.call-context-key-reused`, naming the
+  product, the issuer entry and, when the facts carry one, the key id: give Session a call context
+  key of its own, then regenerate the product's facts. The facts writer compares keys by
+  thumbprint, so a copy under another file name is found, and the facts carry only the result,
+  never a key or a path. It reads only key files it can reach where it runs, so you mount nothing
+  new, and a key file it cannot read is not compared. An issuer whose keys are fetched at run time,
+  through OIDC discovery or a fixed JWKS URI, is not compared: that is neither an error nor a
+  warning, and it does not change the exit status.
+
 - **Lists are sets.** A repeated item in a list of either file, such as a scope, a required claim, a
   granted profile or a redirect URI, is refused with `config.duplicate-item` at the repeat.
 - **Secrets** are not read. Client secrets and passwords render as `{{.NAME}}` placeholders that
@@ -149,8 +166,9 @@ The launcher merges the facts and uses your deployment file to generate the issu
   on its curve is not checked.
 
 {/* Evidence: crates/registry-thunderid-tooling/src/identity_generate.rs, generate(), and key_file_refusal();
-    crates/registry-thunderid-tooling/src/identity_generate/session_exchange.rs, apply(), PINNED_ISSUER_ENFORCES_EXCHANGE_GRANTS, format_exchange_report_line;
-    crates/registry-platform-config/src/identity_facts.rs, check();
+    crates/registry-thunderid-tooling/src/identity_generate/session_exchange.rs, project(), apply(), PINNED_ISSUER_ENFORCES_EXCHANGE_GRANTS, format_exchange_report_line;
+    crates/registry-platform-oidc/src/identity_facts.rs, call_context_facts();
+    crates/registry-platform-config/src/identity_facts.rs, check(), CallContextFacts;
     crates/registry-bregctl/src/identity_facts.rs, facts();
     crates/registry-caseworkctl/src/identity.rs, deployed();
     crates/registry-casework/src/config.rs, the removed authentication.oidc.humanIdentity and representedHuman. */}
@@ -212,6 +230,8 @@ Pass each instance's facts with `--facts FILE` for the Session checks.
   If you list Session exchange clients, the command reports one
   `identity.session.runtime-not-checked` warning at `/sessionExchangeClients`.
   Add `--session-runtime-config FILE` to check those clients against the external sign-ins.
+  If you list none and `service.yaml` declares a function without `callers.public`, it reports
+  that warning once at `/functions` in `service.yaml` instead: the call context checks did not run.
 - With both `--facts` and `--session-runtime-config FILE`, the command runs the same Session
   checks as generation. If you see `identity.session.exchange-grant-unused`, no external sign-in
   uses that client. Correct the sign-in's `productTokens.clientId` or remove the unused entry.
@@ -231,6 +251,8 @@ prints the report as JSON.
 {/* Evidence: crates/registry-rstack/src/cli.rs IdentityCommand,
     crates/registry-rstack/src/identity.rs check(),
     crates/registry-thunderid-tooling/src/identity_check.rs check_file_with_session_runtime(), check_bytes(),
+    crates/registry-thunderid-tooling/src/identity_generate/functions.rs bind(),
+    crates/registry-thunderid-tooling/src/identity_generate.rs prepare_check(),
     crates/registry-thunderid-tooling/src/identity_generate/session_exchange.rs apply(),
     crates/registry-rstack/tests/identity.rs check_with_a_session_runtime_and_no_facts_is_refused(),
     check_with_a_session_runtime_requires_a_deployment_before_reading_the_runtime(). */}

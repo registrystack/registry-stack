@@ -75,6 +75,9 @@ struct InventoryEntry {
 #[derive(Default)]
 pub(super) struct FunctionBindings {
     pub(super) has_functions: bool,
+    /// The service declares a function that is not public: Session signs a
+    /// call context for every product such a function reaches.
+    pub(super) has_signed_functions: bool,
     pub(super) audience: Option<String>,
     pub(super) scopes: BTreeSet<String>,
     pub(super) caller: Option<String>,
@@ -362,6 +365,7 @@ pub(super) fn bind(
     check_public_functions(&service, &declarations, deployment, document)?;
     let mut bindings = FunctionBindings {
         has_functions: !declarations.is_empty(),
+        has_signed_functions: declarations.values().any(|function| !function.public()),
         ..FunctionBindings::default()
     };
     let mut findings = Findings {

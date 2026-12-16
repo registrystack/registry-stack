@@ -2633,7 +2633,19 @@ fn hosted_identity(
         Failure::Operational(format!("cannot run the function identity host: {error}"))
     })?;
     if !result.status.success() {
-        return Err(Failure::Reported(result.status.code().unwrap_or(3)));
+        let code = result.status.code().unwrap_or(3);
+        // The host wrote its message to the inherited stderr. A JSON caller
+        // still gets the one error object on stdout, with the host's exit code.
+        let code = if matches!(cli.format.first(), Some(ReportFormat::Json)) {
+            emit_failure(
+                code,
+                "the function identity host refused; its message is on stderr",
+                true,
+            )
+        } else {
+            code
+        };
+        return Err(Failure::Reported(code));
     }
     serde_json::from_slice(&result.stdout).map_err(|_| {
         Failure::Operational("the function identity host did not return a summary".to_owned())
