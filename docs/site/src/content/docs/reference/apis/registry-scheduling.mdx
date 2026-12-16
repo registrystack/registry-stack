@@ -23,17 +23,17 @@ Open the [generated Scheduling API operations](../scheduling/) for every route, 
 Every route except `/health` (`{"status":"ok"}`) and `/ready` (`{"status":"ready"}`, or `503 service.unavailable` when PostgreSQL, schema migrations, or audit are unready) requires `Authorization: Bearer <token>` with an RFC 9068 `at+jwt` carrying `registry_actor_kind` (`human`, `agent`, or `service`).
 Refusals use the [shared RFC 9457 problem envelope](../../errors/#problem-envelope) under `https://id.registrystack.org/problems/registry-scheduling/` with `Cache-Control: no-store` and `traceparent`.
 
-- **Idempotency:** hold create, [appointment](../../glossary/#appointment) create, reschedule, and cancel require a caller-chosen `Idempotency-Key` (at most 128 bytes). Exact retries replay the stored answer, while changed requests return `409 idempotency.key-reused`. Hold release uses the hold ID itself and takes no key. See [same-key client retries](../../client-api/#unknown-outcomes-and-the-same-key-retry).
+- **Idempotency:** hold create, [appointment](../../glossary/#appointment) create, reschedule, cancel, and attendance recording require a caller-chosen `Idempotency-Key` (at most 128 bytes). Exact retries replay the stored answer (success or refusal) during receipt retention, then return `410 idempotency.expired`. Changed requests under a spent key always return `409 idempotency.key-reused`. Hold release uses the hold ID itself and takes no key. See [same-key client retries](../../client-api/#unknown-outcomes-and-the-same-key-retry).
 - **Revisions in bodies:** send `policyRevision` on admission and the appointment's `revision` on reschedule or cancel (no `If-Match` header). Stale revisions return `policy.changed` or `revision.mismatch` (reload and retry). Unpublished offerings return `request.not-found`. Confirmed appointments start at `state: confirmed`, `revision: 1`, with all revisions in `GET /v1/appointments/{appointmentId}/history`.
 - **Availability:** slots appear only while holding at least one free unit. A disappearing slot is equivalent to `free: 0`.
 
 {/* Evidence: crates/registry-scheduling/src/auth.rs, authenticate_mutate() and validate_compact_access_token;
     crates/registry-platform-oidc/src/authorization_claims.rs, actor_kind();
-    crates/registry-scheduling/src/http.rs, idempotency_key(), router(), health(), ready();
+    crates/registry-scheduling/src/http.rs, idempotency_key(), router(), health(), ready(), record_attendance();
     crates/registry-scheduling/src/service.rs, release_hold(), exact_time_slots();
     crates/registry-scheduling-core/src/naming.rs, MAXIMUM_IDEMPOTENCY_KEY_BYTES;
     crates/registry-scheduling-core/src/model.rs, AdmissionRequest, BookingState::Confirmed;
-    crates/registry-scheduling/src/store.rs, ready();
+    crates/registry-scheduling/src/store.rs, ready(), record_refused_attempt(), replay_stored_attempt();
     crates/registry-scheduling-core/src/problem.rs, ProblemCode. */}
 
 ## Authority profiles
@@ -47,7 +47,8 @@ The three authority profiles are disjoint: a read scope grants no commitment acc
 | Commitment | Hold create/release, appointment create/reschedule/cancel | Complete task grant (no product scope) |
 
 `POST /v1/appointments/receipt` takes read authority, the original `Idempotency-Key`, and the exact original `CreateAppointmentRequest` body (`{"hold": "<id>", "admission": null}` for hold confirmations) from the same verified issuer and subject.
-It returns `200` with the retained creation projection without creating capacity or requiring a live task grant, or `409 receipt.unresolved` (which leaves the outcome unknown and does not prove no booking exists).
+It returns `200` with the retained creation projection without creating capacity or requiring a live task grant.
+Missing, expired, changed, wrong-caller, or refused attempts return `409 receipt.unresolved`, which leaves the outcome unknown and does not prove no booking exists.
 
 {/* Evidence: crates/registry-scheduling/src/auth.rs, authenticate_read(), authenticate_explain(), authenticate_mutate();
     crates/registry-scheduling-core/src/admission.rs, detailed_code();
@@ -56,46 +57,64 @@ It returns `200` with the retained creation projection without creating capacity
     crates/registry-scheduling/src/store.rs, appointment_receipt();
     crates/registry-scheduling-core/src/problem.rs, ReceiptUnresolved;
     crates/registry-scheduling/tests/postgres_commitments.rs,
+    original_appointment_receipt_is_readable_without_a_grant_and_never_creates_capacity,
     original_hold_confirmation_receipt_is_read_by_its_hold_and_key and
     a_refused_attempt_never_resolves_an_original_appointment_receipt. */}
 
 ## Task grants
 
-Commitments require a complete task grant inside the access token (`registry_grant_*`, `registry_purpose`, and `registry_approver`, bound to the client and audience, where incomplete sets return `401 authentication.refused`) with an exact `(service, location, action)` match for `hold.create`, `hold.release`, `appointment.create`, `appointment.reschedule`, or `appointment.cancel`.
+Commitments require a complete, unexpired task grant inside a valid access token (`registry_grant_*`, `registry_purpose`, and `registry_approver`, bound to the verified client and deployment audience).
+A valid token with a partial or expired grant returns `403 profile.not-authorized` without a `WWW-Authenticate` header. The same applies when the grant names the wrong client or audience.
+That refusal applies on every `/v1` route, read routes included.
+Missing, malformed, unverified, or expired bearer tokens return `401 authentication.refused` with `WWW-Authenticate: Bearer`.
+The grant's bounds must match the offering's exact `(service, location, action)` for `hold.create`, `hold.release`, `appointment.create`, `appointment.reschedule`, or `appointment.cancel` (`403 operation.not-authorized` otherwise).
 
 Before opening the capacity transaction, Scheduling matches grant bounds and checks status according to the required `taskGrantStatus` runtime setting (either a fresh uncached 10-second check against the listed task authority, or `unchecked-final-fifteen-minutes` accepting grants with at most 900 seconds left).
-Inside the transaction right before commit, it re-checks the earlier of the access-token and grant deadlines.
+Inside the transaction right before commit, it re-checks the earlier of the access-token and grant deadlines (`403 operation.not-authorized` if lapsed).
 Every commitment writes a fail-closed `registry-scheduling-audit/v1` request entry before the transaction and a response entry after commit (`service.unavailable` if the audit destination refuses either).
 See [Scheduling task grants](../../scheduling-task-grants/) for full grant claims, status modes, and race boundaries.
 
 {/* Evidence: products/scheduling/contracts/security-invariant-matrix.yaml, SCHEDULING-SEC-03;
     crates/registry-scheduling/src/config.rs, TaskGrantStatus;
-    crates/registry-scheduling/src/service.rs, require_permission(), require_current_task_grant(), task_grant_verdict(), audit_request(), commitment();
+    crates/registry-scheduling/src/auth.rs, verified_caller();
+    crates/registry-scheduling/src/http.rs, authentication_error_problem(), finish_problem();
+    crates/registry-scheduling/src/service.rs, require_permission(), require_current_task_grant(), task_grant_verdict(), audit_request(), commitment(), problem_of();
     crates/registry-scheduling/src/store.rs, check_grant_current();
     crates/registry-scheduling/src/audit.rs, SCHEDULING_AUDIT_SCHEMA;
-    crates/registry-platform-oidc/src/authorization_claims.rs, grant_claims(), SchedulingPermission. */}
+    crates/registry-platform-oidc/src/authorization_claims.rs, grant_claims(), SchedulingPermission;
+    crates/registry-scheduling/tests/postgres_commitments.rs, admission_class_refusals_answer_403_without_bearer_challenge. */}
 
 ## Recover an unknown outcome
 
-Include `externalReferences` naming the record you book for on every create so an orchestrator can reconcile outcomes even after the key or task grant expires.
+Include `externalReferences` on each appointment create so you can find the booking even after the receipt expires.
 
-A lost response or `503 service.unavailable` does not prove nothing committed (a response-audit failure after commit answers `503` with the booking already committed).
-Retry with the exact `Idempotency-Key`, body, and a live task grant: Scheduling replays the stored outcome once audit accepts it without double-booking.
+A timeout or `503 service.unavailable` can follow a commit if the response audit failed.
+While the receipt is retained, repeat the same request with the original `Idempotency-Key`, identical body and a live task grant.
+Scheduling replays the stored success or refusal.
 
-If the grant expired (`authentication.refused`) or receipt retention lapsed (`410 idempotency.expired`, where Scheduling clears raw caller details and keeps only a SHA-256 digest so the key stays spent), reconcile with a read-scope token for the same verified issuer and subject (no task grant):
+A `410 idempotency.expired` means the key is spent. The original request may have succeeded or been refused.
+**Check before booking again.** A new key could book twice.
 
-- **After create:** call `POST /v1/appointments/receipt` with the original key and body, or `GET /v1/appointments` filtered by `externalReferenceProduct`, `externalReferenceRecordType`, and `externalReferenceIdentifier` (unconfirmed holds are not listed and expire automatically).
-- **After reschedule or cancel:** read `GET /v1/appointments/{appointmentId}` and compare `revision` and `state`.
+If the grant expired (`403 profile.not-authorized`) or the receipt expired, use a read-scope token for the same issuer and subject without a task grant.
 
-Ownership binds to verified issuer and subject (never `audit.hashKeyRef`, so rotating the audit hash key preserves ownership).
+- For a **new appointment**, send the original key and body to `POST /v1/appointments/receipt`. A `200` returns the retained creation receipt.
+  A `409 receipt.unresolved` leaves the outcome unknown, including after receipt expiry.
+  Search `GET /v1/appointments` using `externalReferenceProduct`, `externalReferenceRecordType` and `externalReferenceIdentifier`.
+- After a **reschedule or cancellation**, read `GET /v1/appointments/{appointmentId}` and compare `revision` and `state`.
+- For an **unconfirmed hold**, wait for expiry before starting again. You cannot list or read these holds.
 
-{/* Evidence: crates/registry-scheduling/src/store.rs, replay_stored_attempt(), list_appointments_by_external_reference(), ClaimRow::is_owned_by(), erase_expired_attempts();
+Rotating `audit.hashKeyRef` preserves ownership.
+
+{/* Evidence: crates/registry-scheduling/src/store.rs, appointment_receipt(), record_refused_attempt(), replay_stored_attempt(), list_appointments_by_external_reference(), ClaimRow::is_owned_by(), erase_expired_attempts();
     crates/registry-scheduling/src/store/attempt_key.rs, attempt_key_reference();
     crates/registry-scheduling/tests/postgres_commitments.rs,
     a_refused_response_entry_answers_unavailable_with_the_commitment_committed,
     a_booking_stays_observable_by_reference_after_its_grant_expires,
     rotating_the_audit_key_keeps_existing_claims_with_their_owner,
-    a_spent_key_forgets_its_raw_caller_after_the_receipt_horizon_and_stays_spent. */}
+    a_spent_key_forgets_its_raw_caller_after_the_receipt_horizon_and_stays_spent,
+    original_appointment_receipt_is_readable_without_a_grant_and_never_creates_capacity,
+    a_refused_attempt_never_resolves_an_original_appointment_receipt,
+    admission_class_refusals_answer_403_without_bearer_challenge. */}
 
 ## Problem codes
 

@@ -117,7 +117,8 @@ test('the application warns about the bearer copy before preparing the local req
 test('the local application reuses the age checker from the access tutorial', () => {
   assert.deepEqual(errors, []);
   assert.equal(frontmatter(application).tutorial_test.after, `tutorials/${access}`);
-  assert.ok(application.includes(`(../${access}/)`));
+  const prerequisites = application.match(/<QuickstartMeta[\s\S]*?prerequisites=\{\[([\s\S]*?)\]\}/u)?.[1];
+  assert.ok(prerequisites?.includes(`href: '/tutorials/${access}/'`));
   const edit = accessSteps.find((step) => step.path === 'dev.yaml');
   const starter = new URL('../../../products/evidence/examples/standalone/dev.yaml', import.meta.url);
   const plan = applyEdit(readFileSync(starter, 'utf8'), edit.before, edit.after);
@@ -158,6 +159,13 @@ test('after the refusal the reader can continue with the same age checker in the
   const refusal = accessSteps.find((step) => step.code?.includes('region-by-age-checker.response'));
   assert.equal(refusal.exit, 1);
   assert.ok(refusal.code.includes('--header "@<age-headers>"'));
+});
+
+test('each deployed age check rejects an unexpected value before interpreting the answer', () => {
+  const deployed = application.split('rstack evidence client profile create')[1];
+  assert.match(deployed, /isinstance\(answer\.value, bool\)[\s\S]*?raise /);
+  assert.match(deployed, /typeof answer\.value !== ['"]boolean['"][\s\S]*?throw /);
+  assert.match(deployed, /let PublicValue::Boolean\([\w]+\) = assertion\.value\(\)\? else/);
 });
 
 test('the deployed profile uses the token issuer and the approved provider keys', () => {

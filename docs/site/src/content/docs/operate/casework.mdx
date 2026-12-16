@@ -31,20 +31,22 @@ The producer keeps all authority to change its subject.
 
 ## Install the runtime
 
-Install matching binaries on serving and operator hosts:
+Use the same release of `casework` and `caseworkctl` on serving and operator hosts (Linux amd64, Linux arm64 or macOS arm64).
+Choose a [numbered release](https://github.com/registrystack/registry-stack/releases/latest) and [verify its signature and files](https://github.com/registrystack/registry-stack/blob/main/release/VERIFY.md) before installing.
+Run these commands in the verified directory.
 
 ```sh
-curl -fsSL https://github.com/registrystack/registry-stack/releases/latest/download/casework-install.sh | bash
+CASEWORK_ASSET_DIR="$PWD" bash casework-install.sh
 casework --version
 caseworkctl --version
 ```
 
-Read the installer before running it and follow the
-[release verification procedure](https://github.com/registrystack/registry-stack/blob/main/release/VERIFY.md) to verify authenticity beyond `SHA256SUMS`.
+The installer places both binaries into `CASEWORK_INSTALL_DIR` (default `~/.local/bin`).
+If your shell cannot find them, run `export PATH="$HOME/.local/bin:$PATH"`.
 The container image carries both binaries, defaults to serving `/etc/registry-casework/runtime.yaml`, and runs operator commands with `--entrypoint /usr/local/bin/caseworkctl`.
 Pin the image digest, mount the package, runtime file, and secret root read-only, and mount durable writable storage for audit.
 
-{/* Evidence: crates/registry-casework/install.sh; release/docker/Dockerfile.casework, ENTRYPOINT and CMD. */}
+{/* Evidence: crates/registry-casework/install.sh; release/VERIFY.md; release/docker/Dockerfile.casework, ENTRYPOINT and CMD. */}
 
 ## Write the runtime file
 

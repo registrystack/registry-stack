@@ -21,6 +21,7 @@ test('Scheduling operator guidance distinguishes the published platforms and rel
   assert.match(install, /Linux amd64, Linux arm64,\s+and macOS arm64/u);
   assert.ok(install.includes(`GNU libc ${floor} or later`));
   assert.match(install, /curl 7\.76 or later/u);
-  assert.match(install, /`release\/VERIFY\.md` at the tag you install/u);
+  assert.match(install, /https:\/\/github\.com\/registrystack\/registry-stack\/blob\/[^)]+\/release\/VERIFY\.md/u);
+  assert.match(install, /SCHEDULING_ASSET_DIR="\$PWD"/u);
   assert.match(install, /`source_sha` in the release manifest/u);
 });

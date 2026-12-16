@@ -44,8 +44,9 @@ Look for **Example contact**. To see how a district limits access, [try the othe
 
 ### Call the product with a token
 
-For a direct HTTP request, use `rstack dev status .` to find the run ID and BReg URL.
-Replace `<run-id>` in `rstack dev token <run-id> --as editor` with that ID.
+For a direct HTTP request, use `rstack dev status .` to find the run ID.
+Run `rstack dev status <run-id>` with that ID to see the BReg URL.
+Get the editor's header file with `rstack dev token <run-id> --as editor`.
 Pass the path after `breg headers` to curl as `--header "@<path>"`.
 Keep the file private. The token expires after one hour or when the run stops, whichever comes first.
 
@@ -518,7 +519,7 @@ See [run the external sign-in locally](../session/#run-the-external-sign-in-loca
 
 ## Build from source
 
-To run source-built binaries instead of a managed release, build the tool and runtime binaries for your products and export their `RSTACK_<PRODUCT>CTL_BIN` and `RSTACK_<PRODUCT>_BIN` overrides (for Render, both use `RSTACK_RENDER_BIN`):
+From the repository root, build the tool and runtime for your product. For BReg, set both executable paths in the same shell.
 
 ```sh test-skip="needs a Registry Stack source checkout and a Rust toolchain"
 cargo build --locked -p registry-bregctl -p registry-breg --features registry-breg/runtime --bins
@@ -526,6 +527,7 @@ export RSTACK_BREGCTL_BIN="$PWD/target/debug/bregctl"
 export RSTACK_BREG_BIN="$PWD/target/debug/breg"
 ```
 
+For other products, use `RSTACK_<PRODUCT>CTL_BIN` and `RSTACK_<PRODUCT>_BIN`. Render uses `RSTACK_RENDER_BIN` for both.
 If a managed release is also selected, pass `--install-root "$PWD/.rstack-source"` (an empty directory) so `rstack dev` accepts source overrides.
 Otherwise `rstack dev` refuses conflicting binary paths.
 On macOS builds that link a dynamic AWS-LC FIPS library (such as Evidence), source `scripts/cargo-runtime-library-path.sh` and build with `registry_cargo_build "$PWD" ...` so `DYLD_FALLBACK_LIBRARY_PATH` resolves in that shell.

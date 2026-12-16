@@ -11,13 +11,22 @@ locale: en
 standards_referenced: []
 ---
 
-This page states Registry Scheduling's trust boundaries, deployment posture rules, operator obligations (1 to 14), and accepted residuals (`SCHEDULING-RES-01` to `SCHEDULING-RES-10`, plus deferred controls `SCHEDULING-DEF-04` to `06`). Enforced invariants (`SCHEDULING-SEC-01` to `43`) live in the [security invariant matrix](https://github.com/registrystack/registry-stack/blob/main/products/scheduling/contracts/security-invariant-matrix.yaml). See [configuration reference](../../reference/scheduling-configuration/) and [task grants](../../reference/scheduling-task-grants/).
+Before you allow a service to book appointments, check which people it can book for, which appointments it can read and how long you keep their data.
+Review the [operator obligations](#operator-obligations) and [remaining risks](#accepted-residuals) with the service owner.
 
 ## Scope and trust boundaries
 
-- **Authentication and task grants** (`SCHEDULING-SEC-03` to `05`): every issuer entry requires a nonempty `allowedClients` list in every posture. `act`, `may_act`, and `cnf` return `401`. Commitments require a complete task grant matching service, location, and action (plus fresh status check before commitments and receipt replays when `taskGrantStatus` lists authorities, and matching source manager for assisted replays). `availabilityScope` must be disjoint from other scopes, covers `GET /v1/availability` only (62-day max span), and writes a value-free audit entry before answering.
-- **Database, clock, and audit** (`SCHEDULING-SEC-14`, `23`, `29` to `32`): `schedulingctl apply` (migration role) owns schema/activation (unsigned ledger). Split roles revoke ledger writes from the runtime role. Database superusers, table readers, and host audit-file writers are outside the model. Commitments write fail-closed `request` audit before opening the transaction and `response` audit after commit/rollback (`service.unavailable` if refused, `/ready` follows audit health). The store clock governs capacity and hook delivery (`transaction_timestamp()`), while the system clock governs door-level OIDC/grant expiry.
-- **Refusal metrics**: private `scheduling_request_refusals_total{check}` tracks fresh authority refusals across 45 closed checks (stored receipt replays leave counters unchanged, `task grant refused` logs development status peers, see [Refused requests](../#refused-requests)).
+Set `allowedClients` for every issuer, even in development. Scheduling refuses tokens with `act`, `may_act` or `cnf` with HTTP 401.
+
+- Reserve `availabilityScope` for `GET /v1/availability`. The scope must be distinct from every other scope. Queries span at most 62 days and require a value-free audit entry before the reply.
+- Each commitment needs a [task grant](../../reference/apis/registry-scheduling/#task-grants) matching service, location and action. When `taskGrantStatus` lists authorities, Scheduling checks status before commitments and receipt replays. Assisted replays also need the same source manager.
+- A failed request audit stops the transaction. A response audit can fail after commit. If you see `service.unavailable`, [check the outcome](../../reference/apis/registry-scheduling/#recover-an-unknown-outcome) before making another booking. Audit health affects `/ready`.
+- The private `scheduling_request_refusals_total{check}` counter tracks [fresh refusals](../#refused-requests) across 45 checks. Replaying a receipt leaves those counters unchanged.
+
+Use the migration role for `schedulingctl apply` and deny the runtime role writes to the unsigned activation ledger.
+Restrict database administrators, table readers and anyone who can alter host audit files. Scheduling cannot enforce these controls against them.
+
+Keep both clocks accurate. PostgreSQL transaction time governs capacity and hook delivery. The host checks token and grant expiry.
 
 {/* Evidence: products/scheduling/contracts/security-invariant-matrix.yaml SCHEDULING-SEC-03, SCHEDULING-SEC-04,
     SCHEDULING-SEC-05, SCHEDULING-SEC-14, SCHEDULING-SEC-23, SCHEDULING-SEC-29, SCHEDULING-SEC-30, SCHEDULING-SEC-31, SCHEDULING-SEC-32;
@@ -47,9 +56,14 @@ This page states Registry Scheduling's trust boundaries, deployment posture rule
 
 ## Deployment posture
 
-Production is the default (activate a fresh database to change posture). Development adds `Registry-Posture: development` and `posture` audit entries. Production refuses development task assertions (`401 platform.task-grant.development-assertion`), development task-grant status replies, and development observer/reminder responses.
+Production is the default. Changing posture requires activating a fresh database.
+Development adds the `Registry-Posture: development` header and records `posture` in the audit.
+Production refuses development task assertions (`401 platform.task-grant.development-assertion`), grant status replies and responses to observers and reminders.
 
-Signed appointment observer events may use private-network HTTP only with explicit `transport: private-network-plaintext` and canonical `allowedPrivateCidrs` (without caller or custom auth headers). Because HTTP lacks confidentiality and accepts unsigned empty 2xx acknowledgements (which can erase retained payloads once sibling deliveries drain), prefer verified HTTPS and use private HTTP only on fully trusted two-way private paths.
+Use verified HTTPS for appointment observer events. A signature leaves the event readable in transit.
+An unsigned empty 2xx acknowledgement can cause Scheduling to erase a payload once the other deliveries finish.
+
+Use HTTP only if you trust the entire private path in both directions. Set `transport: private-network-plaintext` and canonical `allowedPrivateCidrs`. Omit caller credentials and custom authentication headers.
 
 {/* Evidence: crates/registry-scheduling/src/runtime.rs open_audit;
     crates/registry-scheduling/src/http.rs http_edge;
@@ -97,7 +111,10 @@ Secret files follow [Secret files](../hardening-checklist/#secret-files) (use `m
 
 ### SCHEDULING-RES-01: A self-booked appointment is readable by ID within the granted service and location
 
-An online `appointment.read` grant reads any self-booked appointment by ID in its `(service, location)` (source-managed bookings still check manager). Grant only to workflows that select the ID. Related: `SCHEDULING-SEC-05`, `08`, `36`.
+Issue `appointment.read` only to workflows that already select the appointment. The online grant limits service and location, but leaves the appointment ID to the caller.
+A caller can read any self-booked appointment there by ID. Source-managed bookings also require the recorded manager and source issuer. The grant alone gives no list or history access.
+
+### Other accepted risks
 
 - **`SCHEDULING-RES-02` (offline final 15 minutes)**: `unchecked-final-fifteen-minutes` skips revocation checks in the last 900 s of even originally deferred grants (`grant.lifetime-too-long` reveals no authority is listed on creates, concealed as `operation.not-authorized` on existing-ID routes). List status authorities to disable offline acceptance. Related: `SCHEDULING-SEC-03`.
 - **`SCHEDULING-RES-03` (cross-owner operational reads)**: `appointmentReadProfiles` exposes other owners' bookings (and attendance if enabled) within configured bounds. Keep profiles narrow. Related: `SCHEDULING-SEC-37`, `42`.
@@ -111,15 +128,18 @@ An online `appointment.read` grant reads any self-booked appointment by ID in it
 
 ### SCHEDULING-DEF-04: The channel is not bound to the verified caller
 
-Callers pick from closed policy channels without client binding (subquotas still fit inside the published total).
+A caller who can book can select any channel declared in policy and use its quota. The published total still limits bookings across channels.
+Do not rely on the channel to reserve places for a particular client.
 
 ### SCHEDULING-DEF-05: No database backstop under the duplicate-key guard
 
-The duplicate guard relies on the capacity transaction's offering supply lock over a non-unique partial index.
+Scheduling locks the offering's supply while it checks active bookings and records a claim. This serialises concurrent requests across opening revisions.
+The index is not unique. A direct database write would bypass the check.
 
 ### SCHEDULING-DEF-06: Retention of committed scheduling data
 
-No automatic retention deletes committed claims, history, or active/uncertain outbox rows (receipts, owner identity, terminal hooks/reminders in 256-row batches, and audit rotate separately).
+Committed claims, history and pending or uncertain deliveries have no automatic expiry.
+[Retention settings](../../reference/scheduling-configuration/) cover receipts, raw owner identities, completed deliveries and audit files separately. Expiring a receipt leaves the underlying booking in place.
 
 {/* Evidence: products/scheduling/contracts/security-invariant-matrix.yaml SCHEDULING-SEC-08, SCHEDULING-SEC-09,
     SCHEDULING-SEC-16, SCHEDULING-SEC-24, SCHEDULING-SEC-33, SCHEDULING-SEC-34, SCHEDULING-SEC-36, SCHEDULING-SEC-37,
