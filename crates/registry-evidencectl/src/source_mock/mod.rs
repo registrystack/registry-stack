@@ -281,7 +281,8 @@ fn read_authorization(path: &Path) -> Result<Zeroizing<String>> {
         "--bearer-token-file must hold one token of 1 to 4096 visible ASCII characters";
     const PREFIX: &str = "Bearer ";
     const MAX_HEADER_BYTES: usize = PREFIX.len() + 4096;
-    let file = fs::File::open(path).map_err(|_| anyhow!(REFUSAL))?;
+    let file = fs::File::open(path)
+        .map_err(|_| anyhow!("cannot read --bearer-token-file {}", path.display()))?;
     let mut header = Zeroizing::new(String::with_capacity(MAX_HEADER_BYTES));
     header.push_str(PREFIX);
     let mut trailing_whitespace = false;

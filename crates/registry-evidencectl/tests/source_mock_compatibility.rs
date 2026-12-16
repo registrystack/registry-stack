@@ -992,6 +992,27 @@ fn an_empty_oversized_or_unprintable_token_file_refuses_startup_without_printing
 }
 
 #[test]
+fn a_missing_token_file_is_reported_as_unreadable_not_malformed() {
+    let temporary = tempfile::tempdir().expect("tempdir");
+    let token_file = temporary.path().join("missing-token");
+    let held = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("hold loopback port");
+    let address = held.local_addr().expect("held address");
+    let output = run(
+        &format_example(),
+        &protected_config_args(&address.to_string(), &token_file),
+    );
+    assert!(!output.status.success());
+    assert!(output.stdout.is_empty());
+    assert_eq!(
+        String::from_utf8(output.stderr).unwrap(),
+        format!(
+            "evidencectl: cannot read --bearer-token-file {}\n",
+            token_file.display()
+        )
+    );
+}
+
+#[test]
 fn invalid_manual_edits_report_no_authored_value() {
     let temporary = tempfile::tempdir().expect("tempdir");
     copy_fixture_tree(temporary.path());
