@@ -602,24 +602,6 @@ pre,
   padding-inline-start: 14px;
 }
 
-.registry-page-meta {
-  margin-top: 32px;
-}
-
-.registry-page-meta a {
-  color: var(--registry-ink);
-  font-size: 12.5px;
-  font-weight: 400;
-  text-decoration: underline;
-  text-underline-offset: 3px;
-}
-
-.registry-page-meta p {
-  margin: 12px 0 0;
-  color: var(--registry-muted);
-  font-size: 12.5px;
-}
-
 /* The footer rule bookends the masthead: the page opens and closes on the
    same strong ink line. */
 .registry-footer {

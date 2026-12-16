@@ -1,55 +1,46 @@
-// Unit tests for src/lib/doc-personas.mjs.
-//
-// Run with: node --test scripts/doc-personas.test.mjs
-// (also picked up by `npm test` via "scripts/**/*.test.mjs")
-
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { resolve } from 'node:path';
 import { test } from 'node:test';
-import { readFileSync } from 'node:fs';
-import { fileURLToPath } from 'node:url';
-import { resolve, dirname } from 'node:path';
 
-import { DOC_PERSONAS } from '../src/lib/doc-personas.mjs';
+const checker = resolve(import.meta.dirname, 'check-doc-frontmatter.mjs');
 
-const here = dirname(fileURLToPath(import.meta.url));
-const homepage = resolve(here, '../src/content/docs/index.mdx');
-
-/**
- * The roles named in the "Who does what" section of the homepage, which is
- * the page a persona label sends a reader to. Scoped to that section so an
- * ordinary "- The ... is ..." bullet elsewhere on the page is not read as a
- * role definition.
- * @returns {string[]}
- */
-function definedRoles() {
-  const source = readFileSync(homepage, 'utf8');
-  const section = source.match(/^#{2,3} Who does what$([\s\S]*?)^#{2,3} /m);
-  assert.ok(section, 'index.mdx must keep a "Who does what" section');
-  return [...section[1].matchAll(/^- The (.+?) is /gm)].map((match) => match[1]);
+function checkTutorial(t, persona) {
+  const root = mkdtempSync(resolve(tmpdir(), 'doc-personas-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  mkdirSync(resolve(root, 'src/data'), { recursive: true });
+  mkdirSync(resolve(root, 'src/content/docs'), { recursive: true });
+  writeFileSync(resolve(root, 'src/data/standards.yaml'), '- id: openapi\n');
+  const metadata = {
+    title: 'Check an applicant’s age',
+    description: 'Get a signed answer without collecting a date of birth.',
+    doc_type: 'tutorial',
+    owner: 'registry-docs',
+    source_repos: ['registry-stack'],
+    locale: 'en',
+    status: 'current',
+    last_reviewed: 'unreviewed',
+    standards_referenced: [],
+    persona,
+  };
+  writeFileSync(resolve(root, 'src/content/docs/age.mdx'), `---\n${JSON.stringify(metadata)}\n---\n`);
+  return spawnSync(process.execPath, [checker], { cwd: root, encoding: 'utf8' });
 }
 
-test('every persona label is a persona the site defines', () => {
-  // The homepage is where the four deployment roles are defined for readers.
-  // A label that names a role the page does not define sends a reader looking
-  // for an explanation that is not there.
-  const defined = definedRoles();
-
-  assert.ok(defined.length > 0, 'index.mdx must define at least one role');
-  for (const persona of DOC_PERSONAS) {
-    assert.ok(
-      defined.includes(persona),
-      `"${persona}" is a valid frontmatter label but index.mdx defines no such role`,
-    );
-  }
+test('a tutorial can introduce its task without requiring a deployment role', (t) => {
+  const result = checkTutorial(t);
+  assert.equal(result.status, 0, result.stderr);
 });
 
-test('every role the site defines is available as a label', () => {
-  // The other direction: a role readers are told about, with no tutorial able
-  // to claim it, is a gap in the onboarding spine rather than a stray label.
-  for (const role of definedRoles()) {
-    assert.ok(
-      DOC_PERSONAS.includes(role),
-      `index.mdx defines the role "${role}" but no tutorial can be labeled with it`,
-    );
-  }
+test('existing deployment roles still validate', (t) => {
+  const result = checkTutorial(t, ['assertion provider', 'consumer or verifier']);
+  assert.equal(result.status, 0, result.stderr);
+});
+
+test('a specification audience is not a valid deployment role', (t) => {
+  const result = checkTutorial(t, ['integrator']);
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /invalid persona "integrator"/);
 });
