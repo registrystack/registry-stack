@@ -34,6 +34,13 @@ test('the reference runner generates both private Session keys before assembling
   assert.ok(generation >= 0 && generation < install && install < gateway)
 })
 
+test('the claim runner stages the Session public key set with the BReg serving copy', async () => {
+  const runner = await readFile(new URL('run-reference.sh', import.meta.url), 'utf8')
+  const claimed = runner.indexOf('if "$claim"; then breg_secrets+=(call-context-jwks); fi')
+  const staged = runner.indexOf('bash "$recipe/stage-runtime.sh" "$REFERENCE_CONFIG" breg "${breg_secrets[@]}"')
+  assert.ok(claimed >= 0 && claimed < staged)
+})
+
 test('the external app binding preserves the generated identity and checks its projection', () => {
   const declaration = JSON.stringify({ roles: {
     claimant: { actorKind: 'human', accessProfiles: { breg: ['business-claimant'] } },

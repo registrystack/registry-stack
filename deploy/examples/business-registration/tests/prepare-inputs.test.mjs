@@ -93,6 +93,32 @@ test('each reference run keeps a dedicated ES256 call-context key in Session sec
   }
 })
 
+test('the claim run gives BReg a verifier for the Session call-context key', { skip: !yamlModule }, async t => {
+  const read = await stage(t, 'breg', { claim: true })
+  const verifier = {
+    trustDomain: read('session.yaml').publicOrigin,
+    jwksSource: { type: 'static', documentRef: 'secret:file/call-context-jwks' },
+  }
+  for (const path of ['breg/admin/runtime.yaml', 'breg/identity-runtime.yaml', 'breg/rehearsal/runtime.yaml']) {
+    assert.deepEqual(read(path).authentication.callContext, verifier, path)
+  }
+  const signing = read('session/secrets/call-context.jwk', JSON.parse)
+  const signer = createPublicKey(createPrivateKey({ key: signing, format: 'jwk' }))
+  for (const area of ['admin', 'rehearsal']) {
+    const path = `breg/${area}/secrets/call-context-jwks`
+    assert.equal(statSync(join(read.root, path)).mode & 0o777, 0o600, path)
+    const { keys } = read(path, JSON.parse)
+    assert.equal(keys.length, 1, path)
+    const [key] = keys
+    assert.ok(!('d' in key), 'The verifier copy holds only the public half.')
+    assert.ok(key.kid === signing.kid && key.alg === 'ES256' && key.use === 'sig', path)
+    assert.ok(createPublicKey({ key, format: 'jwk' }).equals(signer), path)
+  }
+  const plain = await stage(t, 'breg')
+  assert.equal(plain('breg/admin/runtime.yaml').authentication.callContext, undefined)
+  assert.equal(existsSync(join(plain.root, 'breg/admin/secrets/call-context-jwks')), false)
+})
+
 test('the issuer roles come from the preview service, never a recipe copy', { skip: !yamlModule }, async t => {
   const { parse } = await import(pathToFileURL(yamlModule))
   assert.equal(existsSync(join(recipe, 'service.yaml')), false, 'The recipe keeps no copy of the service roles.')
