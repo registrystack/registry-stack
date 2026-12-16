@@ -4835,6 +4835,7 @@ on:
             # The end-to-end export check serves the bundle with the reference host.
             "deploy/examples/business-registration/host.mjs",
             "deploy/examples/business-registration/migrations.mjs",
+            "deploy/examples/business-registration/store.mjs",
             "deploy/examples/business-registration/egress-fetch.mjs",
             "deploy/examples/business-registration/static-types.json",
             "deploy/examples/business-registration/package.json",

@@ -343,7 +343,7 @@ def check_image_onboarding(
             host = root / "deploy/examples/business-registration"
             for filename in (
                 "Dockerfile", ".dockerignore", "package.json", "package-lock.json", "host.mjs",
-                "migrations.mjs", "static-types.json", "egress-fetch.mjs",
+                "migrations.mjs", "store.mjs", "static-types.json", "egress-fetch.mjs",
             ):
                 _require_regular_file(host / filename, f"Functions host {filename}")
         else:
