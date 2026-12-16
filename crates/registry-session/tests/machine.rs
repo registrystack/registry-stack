@@ -638,6 +638,48 @@ async fn coordinator_admission_ends_the_pass_when_auditing_spends_its_budget() {
     coordinator_admission_with_audit_delay(2000, None).await;
 }
 
+/// A machine call to a streaming function is told the time to its first
+/// byte, and Session holds the call past it: one stopped meanwhile ends as
+/// stopped, not at a deadline.
+#[tokio::test]
+async fn machine_stream_call_timeout_is_the_first_byte_budget_and_the_call_is_held() {
+    let journal = AuditSink::default();
+    let clock = TestClock::new();
+    let preview = "          - {clientId: permits-functions-caller}\n    page-only:";
+    let harness = Harness::start_with(Options {
+        functions: true,
+        machine: true,
+        audit_sink: Some(journal.clone()),
+        clock: Some(clock.clone()),
+        edit: Box::new(move |text| {
+            assert!(text.contains(preview), "the machine fixture holds preview");
+            text.replace(
+                preview,
+                "          - {clientId: permits-functions-caller}\n      \
+                 stream: {maximumSeconds: 30}\n    page-only:",
+            )
+        }),
+        ..Options::default()
+    })
+    .await;
+    let token = harness.issuer.machine_jwt(
+        "at+jwt",
+        claims(&harness, "permits-functions-caller", "preview"),
+    );
+    let answer = call(&harness, "preview", &token, &[]).await;
+    assert_eq!(answer.status, StatusCode::OK);
+    assert_eq!(answer.header("registry-call-timeout"), Some("10000"));
+    clock.advance(Duration::from_secs(11));
+    harness.calls.end_all(Duration::from_secs(5)).await;
+    let end = journal
+        .text()
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .find(|line| line["phase"] == "response" && line["record"]["action"] == "function-end")
+        .expect("the machine call ends");
+    assert_eq!(end["record"]["ended"], "stopped");
+}
+
 async fn coordinator_admission_with_audit_delay(audit_time: u64, remaining: Option<&str>) {
     let journal = AuditSink::default();
     let clock = TestClock::new();

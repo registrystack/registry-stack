@@ -1222,6 +1222,274 @@ async fn pinned_envoy_serves_an_exact_root_page_and_functions_on_one_origin() {
     assert!(unknown.header("registry-call-id").is_none());
 }
 
+/// A function answer fed chunk by chunk from a channel. It ends when the
+/// sender is dropped.
+struct Chunks(tokio::sync::mpsc::Receiver<axum::body::Bytes>);
+
+impl http_body::Body for Chunks {
+    type Data = axum::body::Bytes;
+    type Error = std::convert::Infallible;
+
+    fn poll_frame(
+        mut self: std::pin::Pin<&mut Self>,
+        context: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Option<Result<http_body::Frame<Self::Data>, Self::Error>>> {
+        self.0
+            .poll_recv(context)
+            .map(|chunk| chunk.map(|bytes| Ok(http_body::Frame::data(bytes))))
+    }
+}
+
+/// The one chunk the stub host writes each time.
+const TICK: &[u8] = b"tick\n";
+
+/// How the stub host writes its answer: one chunk at once, then one every
+/// `every` until `chunks` are out, then it holds the answer open for `hold`
+/// before it ends it.
+#[derive(Clone, Copy)]
+struct Writes {
+    chunks: usize,
+    every: std::time::Duration,
+    hold: std::time::Duration,
+}
+
+/// Real Session, the pinned gateway in front of it, and a stub function
+/// host behind it that answers `renew` as `writes` says. `renew` declares
+/// `timeoutSeconds: 1` and `stream`.
+struct StreamGateway {
+    origin: String,
+    cookie: String,
+    harness: Harness,
+    _container: Container,
+}
+
+impl StreamGateway {
+    async fn start(stream: &str, writes: Writes) -> Self {
+        use axum::{extract::Request, http::StatusCode, response::IntoResponse, Router};
+        use std::time::Duration;
+
+        let public = std::net::TcpListener::bind("127.0.0.1:0").expect("public address");
+        let listen = public.local_addr().expect("ingress address").to_string();
+        let origin = format!("http://{listen}");
+        let upstream = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let upstream_address = upstream.local_addr().unwrap();
+        let functions = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let function_address = functions.local_addr().unwrap();
+        let host = Router::new().fallback(move |request: Request| async move {
+            if !request.headers().contains_key("registry-call-pass") {
+                return (StatusCode::BAD_GATEWAY, "no call pass").into_response();
+            }
+            let (sender, receiver) = tokio::sync::mpsc::channel(1);
+            tokio::spawn(async move {
+                for index in 0..writes.chunks {
+                    if index > 0 {
+                        tokio::time::sleep(writes.every).await;
+                    }
+                    if sender.send(TICK.into()).await.is_err() {
+                        return;
+                    }
+                }
+                tokio::time::sleep(writes.hold).await;
+                drop(sender);
+            });
+            axum::response::Response::builder()
+                .header("content-type", "text/plain")
+                .body(axum::body::Body::new(Chunks(receiver)))
+                .unwrap()
+        });
+        let product = Router::new().fallback(|| async { (StatusCode::BAD_GATEWAY, "unexpected") });
+        tokio::spawn(async move { axum::serve(upstream, product).await.unwrap() });
+        tokio::spawn(async move { axum::serve(functions, host).await.unwrap() });
+
+        let callers = "          signIns: [citizen, staff]\npages:\n";
+        let declared =
+            format!("          signIns: [citizen, staff]\n      timeoutSeconds: 1\n      stream: {stream}\npages:\n");
+        let harness = Harness::start_with(Options {
+            gateway_origin: Some(origin.clone()),
+            functions: true,
+            source_reads: true,
+            edit: Box::new(move |text| {
+                assert!(text.contains(callers), "the function fixture holds renew");
+                text.replace(callers, &declared)
+                    .replace(
+                        "unix:/run/registry/doors/functions.sock",
+                        "unix:/tmp/stream-functions.sock",
+                    )
+                    .replace(
+                        "unix:/run/registry/doors/review.sock",
+                        "unix:/tmp/stream-review.sock",
+                    )
+                    .replace(
+                        "unix:/run/registry/functions/host.sock",
+                        &function_address.to_string(),
+                    )
+            }),
+            ..Options::default()
+        })
+        .await;
+        let config = harness.directory.path().join("envoy.json");
+        let runtime = runtime_file(&harness);
+        let mut command = runtime_command(&runtime);
+        command
+            .args([
+                "gateway",
+                "envoy",
+                "--posture",
+                "development",
+                "--standalone-out",
+            ])
+            .arg(&config)
+            .args(["--listen", &listen]);
+        for cluster in ["registry", "documents", "casework", "pages"] {
+            command.args(["--upstream", &format!("{cluster}={upstream_address}")]);
+        }
+        let (exit, _, stderr) = run_command(&mut command);
+        assert_eq!(exit, 0, "{stderr}");
+
+        drop(public);
+        let container = Container::pinned_envoy(&config, &["--network", "host"]);
+        let mut start = None;
+        for _ in 0..100 {
+            if let Ok(answer) = harness.http.get(format!("{origin}/apply/")).send().await {
+                start = Some(support::page(answer).await);
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        let start = start.expect("gateway answers");
+        assert_eq!(start.status, StatusCode::FOUND);
+        let start = support::page(
+            harness
+                .http
+                .get(format!("{origin}{}", start.location()))
+                .send()
+                .await
+                .expect("sign-in start"),
+        )
+        .await;
+        assert_eq!(start.status, StatusCode::FOUND);
+        let flow = start
+            .cookie_pair(support::FLOW_COOKIE)
+            .expect("a flow cookie");
+        let callback = harness
+            .authorize_as(start.location(), "stream-reader")
+            .await;
+        let signed_in = harness.callback(&callback, Some(&flow)).await;
+        assert_eq!(signed_in.status, StatusCode::OK);
+        let cookie = signed_in
+            .cookie_pair(support::SESSION_COOKIE)
+            .expect("a session cookie");
+        Self {
+            origin,
+            cookie,
+            harness,
+            _container: container,
+        }
+    }
+
+    /// Call `renew` from the page and read its answer to the end: the bytes
+    /// read, whether the answer ended cleanly, and how long after its first
+    /// byte it ended.
+    async fn read(&self) -> (usize, bool, std::time::Duration) {
+        let mut response = self
+            .harness
+            .http
+            .get(format!("{}/api/functions/renew", self.origin))
+            .header("cookie", &self.cookie)
+            .header("registry-client", "page")
+            .send()
+            .await
+            .expect("the function answers");
+        assert_eq!(response.status(), axum::http::StatusCode::OK);
+        let mut read = 0;
+        let mut first = None;
+        let clean = loop {
+            match response.chunk().await {
+                Ok(Some(chunk)) => {
+                    first.get_or_insert_with(std::time::Instant::now);
+                    read += chunk.len();
+                }
+                Ok(None) => break true,
+                Err(_) => break false,
+            }
+        };
+        let first = first.expect("a first chunk");
+        (read, clean, first.elapsed())
+    }
+}
+
+/// The gateway's first-byte wait (`timeoutSeconds + 2`) stops counting once
+/// the answer has started: a stream runs past it to its own end.
+#[tokio::test]
+#[ignore = "requires Docker and the pinned Envoy image"]
+async fn stream_runs_past_the_first_byte_wait_through_the_gateway() {
+    use std::time::Duration;
+    let gateway = StreamGateway::start(
+        "{idleSeconds: 2, maximumSeconds: 10}",
+        Writes {
+            chunks: 13,
+            every: Duration::from_millis(500),
+            hold: Duration::ZERO,
+        },
+    )
+    .await;
+    let (read, clean, after_first) = gateway.read().await;
+    assert!(clean, "the stream ended cleanly");
+    assert_eq!(read, 13 * TICK.len());
+    assert!(
+        after_first >= Duration::from_millis(5_500),
+        "the stream ran past the 3 s first-byte wait: {after_first:?}"
+    );
+}
+
+/// A stream that falls silent is cut by the gateway two seconds after its
+/// `idleSeconds`, and the caller sees an answer that did not end cleanly.
+#[tokio::test]
+#[ignore = "requires Docker and the pinned Envoy image"]
+async fn gateway_cuts_a_silent_stream_two_seconds_after_idle() {
+    use std::time::Duration;
+    let gateway = StreamGateway::start(
+        "{idleSeconds: 1, maximumSeconds: 30}",
+        Writes {
+            chunks: 1,
+            every: Duration::ZERO,
+            hold: Duration::from_secs(60),
+        },
+    )
+    .await;
+    let (read, clean, after_first) = gateway.read().await;
+    assert!(!clean, "a cut answer never looks complete");
+    assert_eq!(read, TICK.len());
+    assert!(
+        (Duration::from_millis(2_500)..Duration::from_secs(8)).contains(&after_first),
+        "cut at idleSeconds + 2: {after_first:?}"
+    );
+}
+
+/// A stream that keeps writing is cut by the gateway two seconds after its
+/// `maximumSeconds`, and the caller sees an answer that did not end cleanly.
+#[tokio::test]
+#[ignore = "requires Docker and the pinned Envoy image"]
+async fn gateway_cuts_a_stream_two_seconds_after_max() {
+    use std::time::Duration;
+    let gateway = StreamGateway::start(
+        "{idleSeconds: 2, maximumSeconds: 4}",
+        Writes {
+            chunks: 120,
+            every: Duration::from_millis(500),
+            hold: Duration::ZERO,
+        },
+    )
+    .await;
+    let (read, clean, after_first) = gateway.read().await;
+    assert!(!clean, "a cut answer never looks complete");
+    assert!(read < 120 * TICK.len(), "{read}");
+    assert!(
+        (Duration::from_millis(5_500)..Duration::from_secs(10)).contains(&after_first),
+        "cut at maximumSeconds + 2: {after_first:?}"
+    );
+}
+
 #[tokio::test]
 #[ignore = "requires Docker and the pinned Envoy image"]
 async fn envoy_marks_an_unreachable_function_check_and_removes_the_carrier_header() {

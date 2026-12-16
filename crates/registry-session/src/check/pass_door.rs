@@ -46,12 +46,13 @@ use super::{
 use crate::config::{ModuleConfig, ModuleProduct, RELEASE_PATH};
 use crate::grants::Grants;
 use crate::journal::{Action, CallFacts, Outcome};
-use crate::pass::{Lookup, PassGrant, PassHolder, Release};
+use crate::pass::{AnswerEnded, Lookup, PassGrant, PassHolder, Release};
 use crate::store::{StoreError, View};
 use crate::wire::{ProblemKind, ANSWER_MARKER_HEADER, ANSWER_MARKER_VALUE, TRACEPARENT_HEADER};
 use crate::wire::{
-    BUNDLE_DIGEST_HEADER, DECLARATION_DIGEST_HEADER, FUNCTION_AUTHORITY_HEADER,
-    FUNCTION_STATUS_HEADER, PRODUCT_REFUSED_HEADER, PUBLIC_PASS_HEADER, SOURCE_PROFILE_HEADER,
+    ANSWER_ENDED_HEADER, BUNDLE_DIGEST_HEADER, DECLARATION_DIGEST_HEADER,
+    FUNCTION_AUTHORITY_HEADER, FUNCTION_STATUS_HEADER, PRODUCT_REFUSED_HEADER, PUBLIC_PASS_HEADER,
+    SOURCE_PROFILE_HEADER,
 };
 
 /// The path prefix the internal listener adds to the original path.
@@ -551,6 +552,10 @@ impl<G: Grants> Checker<G> {
                     bundle_digest: bundle_digest(headers).map(str::to_owned),
                     product_refused: single_header(headers, PRODUCT_REFUSED_HEADER)
                         == Ok(Some("true")),
+                    answer_ended: single_header(headers, ANSWER_ENDED_HEADER)
+                        .ok()
+                        .flatten()
+                        .and_then(AnswerEnded::parse),
                 },
             );
             return Answer::Released;
@@ -1628,6 +1633,7 @@ mod tests {
                 as_service: None,
                 call_id: "call".to_owned(),
                 deadline: harness.checker.passes().now() + Duration::from_secs(10),
+                bound: harness.checker.passes().now() + Duration::from_secs(10),
             })
             .expect("minted");
         let reply = harness
@@ -1932,6 +1938,296 @@ mod tests {
         assert_eq!(lines.responses("function-swap").len(), 3);
     }
 
+    /// The runtime file of [`harness`] with `renew` streaming: its pass
+    /// works for 10 seconds, and Session holds the call for 32.
+    fn stream_text() -> String {
+        let callers = "signIns: [citizen, staff]\npages";
+        let text = text();
+        assert!(text.contains(callers));
+        text.replace(
+            callers,
+            "signIns: [citizen, staff]\n      timeoutSeconds: 10\n      \
+             stream: {idleSeconds: 5, maximumSeconds: 30}\npages",
+        )
+    }
+
+    /// A swap after a stream's pass stopped working is refused as an ended
+    /// call and counted, and nothing new is journaled for it. The call is
+    /// held until its release, which is recorded and ends it at once.
+    #[tokio::test]
+    async fn swap_after_the_pass_deadline_is_call_ended_and_counted_refused() {
+        let lines = AuditLines::default();
+        let harness = Harness::with_functions(&stream_text(), &lines);
+        let (pass, _) = harness.pass_for("citizen").await;
+        let call_id = harness.checker.passes().find(&pass).expect("live").call_id;
+        three_swaps(&harness, &pass).await;
+        harness.clock.advance(Duration::from_secs(10));
+        let reply = harness.swap(&pass, "/pass/products/permits/records").await;
+        assert_eq!(reply.code(), "session.call-ended");
+        assert_eq!(reply.authorization(), None);
+        harness.store.reap().await;
+        harness.ends_settled().await;
+        assert!(lines.responses("function-end").is_empty());
+        assert_eq!(lines.responses("function-swap").len(), 3);
+        assert_eq!(harness.checker.passes().live(), 1);
+
+        let released = harness
+            .release(
+                &pass,
+                &[
+                    (FUNCTION_STATUS_HEADER, "200"),
+                    (ANSWER_ENDED_HEADER, "idle"),
+                ],
+            )
+            .await;
+        assert_eq!(released.status, StatusCode::NO_CONTENT);
+        let mut end = the_end(&harness, &lines).await;
+        let object = end.as_object_mut().expect("record");
+        assert!(object.remove("clientPseudonym").is_some());
+        assert!(object.remove("principalPseudonym").is_some());
+        assert_eq!(
+            end,
+            json!({
+                "event": "session", "action": "function-end", "outcome": "ok",
+                "signIn": "citizen", "function": "renew", "callId": call_id,
+                "door": "cookie", "callerKind": "person", "ended": "released",
+                "swaps": {"breg": {"ok": 2, "refused": 2}}, "status": 200,
+                "answerEnded": "idle",
+            })
+        );
+        assert_eq!(harness.checker.passes().live(), 0);
+    }
+
+    /// A stream the host never releases ends as `deadline` two seconds after
+    /// its `maximumSeconds`, and a late release changes nothing.
+    #[tokio::test]
+    async fn an_unreleased_stream_call_ends_once_at_its_bound() {
+        let lines = AuditLines::default();
+        let harness = Harness::with_functions(&stream_text(), &lines);
+        let (pass, _) = harness.pass_for("citizen").await;
+        harness.clock.advance(Duration::from_millis(31_999));
+        harness.store.reap().await;
+        harness.ends_settled().await;
+        assert!(lines.responses("function-end").is_empty());
+        harness.clock.advance(Duration::from_millis(1));
+        harness.store.reap().await;
+        let end = the_end(&harness, &lines).await;
+        assert_eq!(end["ended"], "deadline");
+        assert!(end.get("status").is_none());
+        assert!(end.get("answerEnded").is_none());
+        harness
+            .release(
+                &pass,
+                &[
+                    (FUNCTION_STATUS_HEADER, "200"),
+                    (ANSWER_ENDED_HEADER, "max"),
+                ],
+            )
+            .await;
+        the_end(&harness, &lines).await;
+    }
+
+    /// Each value of the release's answer end is recorded, for a function
+    /// that does not stream as for one that does.
+    #[tokio::test]
+    async fn function_end_names_how_the_answer_ended() {
+        for value in [
+            "completed",
+            "timeout",
+            "idle",
+            "max",
+            "caller-gone",
+            "failed",
+        ] {
+            for text in [text(), stream_text()] {
+                let lines = AuditLines::default();
+                let harness = Harness::with_functions(&text, &lines);
+                let (pass, _) = harness.pass_for("citizen").await;
+                harness
+                    .release(
+                        &pass,
+                        &[
+                            (FUNCTION_STATUS_HEADER, "200"),
+                            (ANSWER_ENDED_HEADER, value),
+                        ],
+                    )
+                    .await;
+                harness.clock.advance(Duration::from_secs(10));
+                harness.store.reap().await;
+                let end = the_end(&harness, &lines).await;
+                assert_eq!(end["ended"], "released", "{value}");
+                assert_eq!(end["answerEnded"], value);
+            }
+        }
+    }
+
+    /// A value outside the closed list, or one sent twice, is not recorded.
+    #[tokio::test]
+    async fn unknown_or_repeated_answer_ended_value_is_ignored() {
+        let cases: [&[(&str, &str)]; 5] = [
+            &[(ANSWER_ENDED_HEADER, "Completed")],
+            &[(ANSWER_ENDED_HEADER, "cut")],
+            &[(ANSWER_ENDED_HEADER, "")],
+            &[(ANSWER_ENDED_HEADER, "idle"), (ANSWER_ENDED_HEADER, "idle")],
+            &[(ANSWER_ENDED_HEADER, "idle"), (ANSWER_ENDED_HEADER, "max")],
+        ];
+        for sent in cases {
+            let lines = AuditLines::default();
+            let harness = harness(&lines);
+            let (pass, _) = harness.pass_for("citizen").await;
+            let mut headers = vec![(FUNCTION_STATUS_HEADER, "200")];
+            headers.extend_from_slice(sent);
+            harness.release(&pass, &headers).await;
+            harness.clock.advance(Duration::from_secs(10));
+            harness.store.reap().await;
+            let end = the_end(&harness, &lines).await;
+            assert_eq!(end["status"], 200, "{sent:?}");
+            assert!(end.get("answerEnded").is_none(), "{sent:?}");
+        }
+    }
+
+    /// A signed-out person's stream keeps its slot until the host releases
+    /// it, and the release frees it at once without changing why it ended.
+    #[tokio::test]
+    async fn released_session_ended_call_frees_its_entry_and_stays_session_ended() {
+        let lines = AuditLines::default();
+        let harness = Harness::with_functions(&stream_text(), &lines);
+        let (pass, cookie) = harness.pass_for("citizen").await;
+        harness.end(&cookie).expect("signed out");
+        harness.clock.advance(Duration::from_secs(12));
+        harness.store.reap().await;
+        harness.ends_settled().await;
+        assert!(lines.responses("function-end").is_empty());
+        assert_eq!(harness.checker.passes().live(), 1);
+        harness
+            .release(
+                &pass,
+                &[
+                    (FUNCTION_STATUS_HEADER, "200"),
+                    (ANSWER_ENDED_HEADER, "completed"),
+                ],
+            )
+            .await;
+        let end = the_end(&harness, &lines).await;
+        assert_eq!(end["ended"], "session-ended");
+        assert!(end.get("status").is_none());
+        assert!(end.get("answerEnded").is_none());
+        assert_eq!(harness.checker.passes().live(), 0);
+    }
+
+    /// A public call counts as served only when its answer was not cut.
+    #[tokio::test]
+    async fn public_stream_cut_by_a_clock_counts_as_failed() {
+        let lines = AuditLines::default();
+        let callers = "      callers: {public: {}}\n";
+        let runtime = crate::config::functions_tests::with_public_function();
+        assert!(runtime.contains(callers));
+        let runtime = runtime.replace(
+            callers,
+            &format!("{callers}      stream: {{maximumSeconds: 60}}\n"),
+        );
+        let harness = Harness::with_functions(&runtime, &lines);
+        let releases: [&[(&str, &str)]; 8] = [
+            &[(FUNCTION_STATUS_HEADER, "200")],
+            &[
+                (FUNCTION_STATUS_HEADER, "200"),
+                (ANSWER_ENDED_HEADER, "completed"),
+            ],
+            &[
+                (FUNCTION_STATUS_HEADER, "200"),
+                (ANSWER_ENDED_HEADER, "caller-gone"),
+            ],
+            &[
+                (FUNCTION_STATUS_HEADER, "302"),
+                (ANSWER_ENDED_HEADER, "completed"),
+            ],
+            &[
+                (FUNCTION_STATUS_HEADER, "200"),
+                (ANSWER_ENDED_HEADER, "idle"),
+            ],
+            &[
+                (FUNCTION_STATUS_HEADER, "200"),
+                (ANSWER_ENDED_HEADER, "max"),
+            ],
+            &[
+                (FUNCTION_STATUS_HEADER, "200"),
+                (ANSWER_ENDED_HEADER, "failed"),
+            ],
+            &[
+                (FUNCTION_STATUS_HEADER, "200"),
+                (ANSWER_ENDED_HEADER, "timeout"),
+            ],
+        ];
+        for headers in releases {
+            let admitted = harness.call("GET", "/check/api/functions/renew", &[]).await;
+            assert_eq!(admitted.status, StatusCode::OK);
+            let pass = admitted.header("registry-call-pass").expect("public pass");
+            assert_eq!(
+                harness.release(pass, headers).await.status,
+                StatusCode::NO_CONTENT
+            );
+        }
+        harness.clock.advance(Duration::from_secs(60));
+        harness
+            .checker
+            .live_calls()
+            .public_calls
+            .unwrap()
+            .flush(false)
+            .await;
+        let collected: Vec<Value> = lines
+            .text()
+            .lines()
+            .map(|line| serde_json::from_str(line).expect("audit entry"))
+            .collect();
+        let counts: Vec<(Value, Value)> = collected
+            .iter()
+            .map(|entry| {
+                (
+                    entry["record"]["outcome"].clone(),
+                    entry["record"]["count"].clone(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            counts,
+            [(json!("served"), json!(4)), (json!("failed"), json!(4))]
+        );
+    }
+
+    /// `registry-call-timeout` is the time to the first byte, and a stream's
+    /// call is held two seconds past its total.
+    #[tokio::test]
+    async fn call_timeout_header_is_the_first_byte_budget() {
+        let lines = AuditLines::default();
+        for (text, held) in [(text(), 10), (stream_text(), 32)] {
+            let harness = Harness::with_functions(&text, &lines);
+            let cookie = harness.sign_in("citizen");
+            let admitted = harness.checker.passes().now();
+            let reply = harness.function(&cookie, "POST").await;
+            assert_eq!(reply.status, StatusCode::OK);
+            assert_eq!(reply.header("registry-call-timeout"), Some("10000"));
+            let pass = reply.header("registry-call-pass").expect("pass");
+            let grant = harness.checker.passes().find(pass).expect("live");
+            assert_eq!(grant.deadline, admitted + Duration::from_secs(10));
+            assert_eq!(grant.bound, admitted + Duration::from_secs(held));
+        }
+        let callers = "      callers: {public: {}}\n";
+        let public = crate::config::functions_tests::with_public_function().replace(
+            callers,
+            &format!("{callers}      timeoutSeconds: 5\n      stream: {{maximumSeconds: 60}}\n"),
+        );
+        let harness = Harness::with_functions(&public, &lines);
+        let admitted = harness.checker.passes().now();
+        let reply = harness.call("GET", "/check/api/functions/renew", &[]).await;
+        assert_eq!(reply.status, StatusCode::OK);
+        assert_eq!(reply.header("registry-call-timeout"), Some("5000"));
+        let pass = reply.header("registry-call-pass").expect("public pass");
+        let grant = harness.checker.passes().find(pass).expect("live");
+        assert_eq!(grant.deadline, admitted + Duration::from_secs(5));
+        assert_eq!(grant.bound, admitted + Duration::from_secs(62));
+    }
+
     /// A stopping service ends each pass it still holds: a live one as
     /// stopped, a released one as released, each once.
     #[tokio::test]
@@ -2145,6 +2441,7 @@ mod tests {
                 as_service: None,
                 call_id: "call".to_owned(),
                 deadline: harness.checker.passes().now() + Duration::from_secs(10),
+                bound: harness.checker.passes().now() + Duration::from_secs(10),
             })
             .expect("minted");
         let reply = harness
@@ -2453,6 +2750,7 @@ mod tests {
                 as_service: None,
                 call_id: "call".to_owned(),
                 deadline: harness.checker.passes().now() + Duration::from_secs(10),
+                bound: harness.checker.passes().now() + Duration::from_secs(10),
             })
             .expect("minted");
         harness.store.reap().await;
@@ -2477,6 +2775,7 @@ mod tests {
             as_service: None,
             call_id: "call".to_owned(),
             deadline: harness.checker.passes().now() + Duration::from_secs(10),
+            bound: harness.checker.passes().now() + Duration::from_secs(10),
         }
     }
 
@@ -2873,6 +3172,7 @@ mod tests {
                 as_service: None,
                 call_id: "call".to_owned(),
                 deadline: harness.checker.passes().now() + Duration::from_secs(10),
+                bound: harness.checker.passes().now() + Duration::from_secs(10),
             })
             .expect("minted");
         let value = pass.expose().to_owned();
@@ -3070,6 +3370,7 @@ mod tests {
             }),
             call_id: call_id.to_owned(),
             deadline: clock.now() + Duration::from_secs(10),
+            bound: clock.now() + Duration::from_secs(10),
         }
     }
 

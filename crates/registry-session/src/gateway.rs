@@ -11,7 +11,7 @@
 
 use std::{fmt, fs, io, path::Path};
 
-use registry_platform_config::session_functions::PageMatch;
+use registry_platform_config::session_functions::{FunctionStream, PageMatch};
 use registry_platform_config::{LoadedRuntimeConfig, PostureReport};
 use registry_platform_posture::DeclaredPosture;
 use registry_platform_yaml::{Diagnostic, Reader, Report};
@@ -1147,6 +1147,8 @@ struct GuardedRoute<'a> {
     cluster: &'a str,
     prefix_rewrite: Option<&'a str>,
     timeout_seconds: u32,
+    /// The limits of a function that streams its answer.
+    stream: Option<FunctionStream>,
     keep_host_filters: Vec<&'a str>,
     /// On the internal listener, the module a product route reaches, which
     /// the access log names.
@@ -1167,6 +1169,7 @@ impl<'a> GuardedRoute<'a> {
                 .as_ref()
                 .map(|rewrite| rewrite.as_str()),
             timeout_seconds: upstream.timeout_seconds.get(),
+            stream: None,
             keep_host_filters: upstream
                 .keep_host_filters
                 .iter()
@@ -1220,6 +1223,7 @@ fn guarded_routes(config: &RuntimeConfig) -> Result<Vec<GuardedRoute<'_>>, Gatew
         cluster: FUNCTIONS_CLUSTER,
         prefix_rewrite: None,
         timeout_seconds: function.timeout_seconds.get(),
+        stream: function.stream,
         keep_host_filters: Vec::new(),
         log_module: None,
     });
@@ -1235,6 +1239,7 @@ fn guarded_routes(config: &RuntimeConfig) -> Result<Vec<GuardedRoute<'_>>, Gatew
         cluster: "",
         prefix_rewrite: None,
         timeout_seconds: 0,
+        stream: None,
         keep_host_filters: Vec::new(),
         log_module: None,
     });
@@ -1251,6 +1256,7 @@ fn guarded_routes(config: &RuntimeConfig) -> Result<Vec<GuardedRoute<'_>>, Gatew
             cluster: FUNCTIONS_CLUSTER,
             prefix_rewrite: Some(function.prefix.as_str()),
             timeout_seconds: function.timeout_seconds.get(),
+            stream: function.stream,
             keep_host_filters: Vec::new(),
             log_module: None,
         });
@@ -1263,6 +1269,7 @@ fn guarded_routes(config: &RuntimeConfig) -> Result<Vec<GuardedRoute<'_>>, Gatew
         cluster: "",
         prefix_rewrite: None,
         timeout_seconds: 0,
+        stream: None,
         keep_host_filters: Vec::new(),
         log_module: None,
     });
@@ -1279,6 +1286,7 @@ fn guarded_routes(config: &RuntimeConfig) -> Result<Vec<GuardedRoute<'_>>, Gatew
             cluster: FUNCTIONS_CLUSTER,
             prefix_rewrite: Some(function.prefix.as_str()),
             timeout_seconds: function.timeout_seconds.get(),
+            stream: function.stream,
             keep_host_filters: Vec::new(),
             log_module: None,
         });
@@ -1292,6 +1300,7 @@ fn guarded_routes(config: &RuntimeConfig) -> Result<Vec<GuardedRoute<'_>>, Gatew
         cluster: "",
         prefix_rewrite: None,
         timeout_seconds: 0,
+        stream: None,
         keep_host_filters: Vec::new(),
         log_module: None,
     });
@@ -1499,10 +1508,22 @@ fn routes(config: &RuntimeConfig, guarded: &[GuardedRoute<'_>]) -> String {
                     // Two seconds past the host's own deadline, so the host's
                     // timeout answer is the one the page reads. A function
                     // call may act, so it is never sent twice.
-                    out.push_str(&format!(
-                        "    timeout: {}s\n    retry_policy:\n      num_retries: 0\n",
-                        route.timeout_seconds + 2
-                    ));
+                    match route.stream {
+                        None => out.push_str(&format!(
+                            "    timeout: {}s\n    retry_policy:\n      num_retries: 0\n",
+                            route.timeout_seconds + 2
+                        )),
+                        // A stream: the whole answer, the gap between chunks
+                        // in place of the manager's own idle wait, and the
+                        // wait until the answer starts, each two seconds past
+                        // the host's clock.
+                        Some(stream) => out.push_str(&format!(
+                            "    timeout: {}s\n    idle_timeout: {}s\n    retry_policy:\n      num_retries: 0\n      per_try_timeout: {}s\n",
+                            stream.maximum_seconds.get() + 2,
+                            stream.idle_seconds.get() + 2,
+                            route.timeout_seconds + 2
+                        )),
+                    }
                 } else {
                     out.push_str(&format!("    timeout: {}s\n", route.timeout_seconds));
                 }
@@ -3950,6 +3971,100 @@ run("response", {
         assert!(file(&generated, "clusters.yaml").contains("registry-session-machine"));
     }
 
+    /// The machine fixture with `preview` streaming: idle 45 s, at most 300 s,
+    /// after a first byte within the default 10 s.
+    fn stream_fixture() -> RuntimeConfig {
+        let machine = include_str!("../tests/gateway/runtime-machine.yaml");
+        let preview = "          - {clientId: permits-functions-caller}\n";
+        assert!(machine.contains(preview));
+        crate::config::tests::load(&machine.replace(
+            preview,
+            &format!("{preview}      stream: {{idleSeconds: 45, maximumSeconds: 300}}\n"),
+        ))
+        .expect("the stream fixture loads")
+    }
+
+    /// A streaming function's routes, public and machine alike, wait two
+    /// seconds past each of the host's three clocks.
+    #[test]
+    fn stream_route_sets_total_idle_and_first_byte_waits() {
+        let generated = files(&stream_fixture());
+        let routes = sequence(fragment_of(&generated, "routes.yaml"));
+        for (name, rewrite) in [
+            ("function-preview", None),
+            ("machine-function-preview", Some("/api/functions/preview")),
+        ] {
+            let route = routes
+                .iter()
+                .find(|route| route["name"] == name)
+                .unwrap_or_else(|| panic!("a route named {name}"));
+            let mut expected = json!({
+                "cluster": FUNCTIONS_CLUSTER,
+                "timeout": "302s",
+                "idle_timeout": "47s",
+                "retry_policy": {"num_retries": 0, "per_try_timeout": "12s"},
+            });
+            if let Some(rewrite) = rewrite {
+                expected["prefix_rewrite"] = json!(rewrite);
+            }
+            assert_eq!(route["route"], expected, "{name}");
+        }
+    }
+
+    /// A function without `stream` keeps its one wait beside a streaming one.
+    #[test]
+    fn non_stream_route_is_unchanged() {
+        let generated = files(&stream_fixture());
+        let routes = sequence(fragment_of(&generated, "routes.yaml"));
+        for (name, rewrite) in [
+            ("function-renew", None),
+            ("machine-function-renew", Some("/api/functions/renew")),
+        ] {
+            let route = routes
+                .iter()
+                .find(|route| route["name"] == name)
+                .unwrap_or_else(|| panic!("a route named {name}"));
+            let mut expected = json!({
+                "cluster": FUNCTIONS_CLUSTER,
+                "timeout": "22s",
+                "retry_policy": {"num_retries": 0},
+            });
+            if let Some(rewrite) = rewrite {
+                expected["prefix_rewrite"] = json!(rewrite);
+            }
+            assert_eq!(route["route"], expected, "{name}");
+        }
+    }
+
+    /// The internal listener hands the pass door how the answer ended, beside
+    /// the status the release sends.
+    #[test]
+    fn pass_door_receives_the_answer_ended_header() {
+        for config in [functions_fixture(), stream_fixture()] {
+            let generated = files(&config);
+            let listener = parse_fragment(
+                generated
+                    .iter()
+                    .find(|file| file.name == "internal-listener.yaml")
+                    .expect("the internal listener"),
+            )
+            .expect("valid YAML");
+            let chain = listener
+                .pointer("/filter_chains/0/filters/0/typed_config/http_filters")
+                .and_then(Value::as_array)
+                .expect("filters");
+            let pass = chain
+                .iter()
+                .find(|filter| text(filter, "name") == Some(PASS_FILTER))
+                .expect("the pass door");
+            let allowed = pass
+                .pointer("/typed_config/allowed_headers/patterns")
+                .and_then(Value::as_array)
+                .expect("allowed headers");
+            assert!(allowed.contains(&json!({"exact": "registry-function-answer-ended"})));
+        }
+    }
+
     #[test]
     fn the_webhook_gateway_checks_each_delivery_with_its_exact_body() {
         let config = crate::config::tests::load(&crate::config::functions_tests::with_webhooks())
@@ -4698,6 +4813,7 @@ run("response", {
                 {"exact": "registry-declaration-digest"},
                 {"exact": "registry-bundle-digest"},
                 {"exact": "registry-function-status"},
+                {"exact": "registry-function-answer-ended"},
                 {"exact": "cookie"},
                 {"exact": "registry-source-profile"},
                 {"exact": "registry-acting-for"},

@@ -42,7 +42,9 @@ use crate::config::{
 use crate::cookies::BrowserCookie;
 use crate::grants::{GrantError, Grants};
 use crate::journal::{Action, CallFacts, Journal, Outcome};
-use crate::pass::{BootId, MintError, Pass, PassGrant, PassHolder, PassProduct, PassTable};
+use crate::pass::{
+    BootId, CallTimes, MintError, Pass, PassGrant, PassHolder, PassProduct, PassTable,
+};
 use crate::public_calls::{PublicCalls, PublicOutcome};
 use crate::store::{
     random_token, well_formed_token, Access, Grant, RenewalGuard, RenewalRead, SessionKey, Store,
@@ -836,7 +838,7 @@ impl<G: Grants> Checker<G> {
                 module: pair.module.as_str().to_owned(),
             })
             .collect();
-        let lifetime = Duration::from_secs(u64::from(function.timeout_seconds.get()));
+        let times = CallTimes::of(function, inner.passes.now());
         let grant = PassGrant {
             holder: PassHolder::Person {
                 session: *key,
@@ -848,7 +850,8 @@ impl<G: Grants> Checker<G> {
             as_caller,
             as_service: crate::pass::PassService::declared(function),
             call_id: call_id.clone(),
-            deadline: inner.passes.now() + lifetime,
+            deadline: times.deadline,
+            bound: times.bound,
         };
         let caller = caller_header(&live.issuer, &live.subject, &live.kind, live.claims.clone());
         let traceparent = match random_hex(8) {
@@ -892,7 +895,7 @@ impl<G: Grants> Checker<G> {
             return Decision::Unavailable;
         }
         let pass = pass.keep();
-        let Some(remaining) = inner.passes.finish_admission(&pass) else {
+        let Some(remaining) = inner.passes.finish_admission(&pass, times.first_byte) else {
             return Decision::CallRefused {
                 call_id,
                 answer: Box::new(Decision::CoordinatorTimeout),
@@ -942,7 +945,7 @@ impl<G: Grants> Checker<G> {
         let (Ok(call_id), Ok(span)) = (random_call_id(), random_hex(8)) else {
             return refuse(Decision::Unavailable, PublicOutcome::Failed);
         };
-        let lifetime = Duration::from_secs(u64::from(function.timeout_seconds.get()));
+        let times = CallTimes::of(function, inner.passes.now());
         let grant = PassGrant {
             holder: PassHolder::Public {
                 declaration: declaration.to_owned(),
@@ -951,7 +954,8 @@ impl<G: Grants> Checker<G> {
             as_caller: Vec::new(),
             as_service: Some(service),
             call_id: call_id.clone(),
-            deadline: inner.passes.now() + lifetime,
+            deadline: times.deadline,
+            bound: times.bound,
         };
         let pass = match inner.passes.mint(grant) {
             Ok(pass) => pass,
@@ -962,7 +966,7 @@ impl<G: Grants> Checker<G> {
                 return refuse(Decision::Unavailable, PublicOutcome::Failed)
             }
         };
-        let Some(remaining) = inner.passes.finish_admission(&pass) else {
+        let Some(remaining) = inner.passes.finish_admission(&pass, times.first_byte) else {
             // A pass that expired in the table has already counted as failed.
             return Decision::Unavailable;
         };
@@ -4990,6 +4994,7 @@ pub(crate) mod tests {
                 as_service: None,
                 call_id: "call".to_owned(),
                 deadline: harness.checker.passes().now() + Duration::from_secs(10),
+                bound: harness.checker.passes().now() + Duration::from_secs(10),
             })
             .expect("minted");
         let direct_signer = synthetic_call_context_signer(&harness.config.origin());
