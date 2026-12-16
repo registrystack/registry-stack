@@ -1957,6 +1957,20 @@ jobs:
     # filter under a real Lua interpreter, and the generated configuration
     # under the pinned Envoy validator and proxy.
     timeout-minutes: 30
+    services:
+      postgres:
+        image: docker.io/library/postgres:17.11@sha256:67f41722b7a8cbdb868a44a4995c846eddfdc2973bccb291ce937dce88ad5675
+        env:
+          POSTGRES_DB: session
+          POSTGRES_USER: session
+          POSTGRES_PASSWORD: session_test
+        options: >-
+          --health-cmd "pg_isready -U session -d session"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+        ports:
+          - 5432/tcp
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -1991,6 +2005,8 @@ jobs:
         run: docker pull envoyproxy/envoy:v1.39.6@sha256:1fde8efee875e4e4f6a39a90fe49d9338e1caacce5762034ef9fb4bbb9ad6aed
 
       - name: Registry Session tests, ignored Lua and Envoy tests included
+        env:
+          SESSION_TEST_DATABASE_URL: postgresql://session:session_test@localhost:${{ job.services.postgres.ports['5432'] }}/session
         run: cargo test --locked -p registry-session --all-features -- --include-ignored
 
   messaging-smtp:
@@ -4538,6 +4554,20 @@ jobs:
     if: needs.changes.outputs.typescript_clients == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
+    services:
+      postgres:
+        image: docker.io/library/postgres:17.11@sha256:67f41722b7a8cbdb868a44a4995c846eddfdc2973bccb291ce937dce88ad5675
+        env:
+          POSTGRES_DB: session
+          POSTGRES_USER: session
+          POSTGRES_PASSWORD: session_test
+        options: >-
+          --health-cmd "pg_isready -U session -d session"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+        ports:
+          - 5432/tcp
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -4601,6 +4631,7 @@ jobs:
         if: needs.changes.outputs.service_previews == 'true'
         env:
           REGISTRY_SESSION_BIN: ${{ github.workspace }}/target/debug/registry-session
+          SESSION_TEST_DATABASE_URL: postgresql://session:session_test@localhost:${{ job.services.postgres.ports['5432'] }}/session
         run: |
           cargo test --locked -p registry-rstack-dev \
             browser::session_test::preview_session_renews_after_access_expiry_and_revokes_on_sign_out \
@@ -4660,6 +4691,20 @@ jobs:
       && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && needs.changes.outputs.full_sweep == 'true')) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 60
+    services:
+      postgres:
+        image: docker.io/library/postgres:17.11@sha256:67f41722b7a8cbdb868a44a4995c846eddfdc2973bccb291ce937dce88ad5675
+        env:
+          POSTGRES_DB: session
+          POSTGRES_USER: session
+          POSTGRES_PASSWORD: session_test
+        options: >-
+          --health-cmd "pg_isready -U session -d session"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+        ports:
+          - 5432/tcp
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -4708,6 +4753,8 @@ jobs:
 
       - name: Run live Node, Deno and Chromium tests
         working-directory: clients/typescript
+        env:
+          SESSION_TEST_DATABASE_URL: postgresql://session:session_test@localhost:${{ job.services.postgres.ports['5432'] }}/session
         run: npm run test:live -- --require-deno
 
   ci-binaries:
