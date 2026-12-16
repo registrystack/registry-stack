@@ -75,17 +75,16 @@ async fn the_review_door_swaps_only_the_three_profile_bound_reads() {
     assert!(!lines.text().contains("accessProfile="));
 }
 
+/// The bearer index and the session are read together, so an index hit whose
+/// session is over is no session: expired, with no journal entry.
 #[tokio::test]
-async fn an_index_hit_is_audited_even_if_the_session_ends_before_the_store_read() {
+async fn an_index_hit_whose_session_is_over_is_expired_without_an_entry() {
     let lines = AuditLines::default();
     let text = FIXTURE.replace("audit:\n", "session:\n  idleLifetimeSeconds: 300\naudit:\n");
     let harness = Harness::with_functions(&text, &lines);
     let staff = harness.sign_in("staff");
     let authorization = harness.bearer(&staff, CASEWORK);
-    harness.clock.advance(Duration::from_secs(299));
-    harness
-        .clock
-        .advance_after_next_read(Duration::from_secs(1));
+    harness.clock.advance(Duration::from_secs(300));
     let refused = review(
         &harness,
         "GET",
@@ -95,11 +94,91 @@ async fn an_index_hit_is_audited_even_if_the_session_ends_before_the_store_read(
     .await;
     assert_eq!(refused.code(), "session.expired");
     assert!(refused.authorization().is_none());
-    let swaps = lines.responses("source-swap");
-    assert_eq!(swaps.len(), 1);
-    assert_eq!(swaps[0]["outcome"], "refused");
-    assert_eq!(swaps[0]["reason"], "expired");
-    assert!(swaps[0].get("principalPseudonym").is_none());
+    assert!(lines.responses("source-swap").is_empty());
+}
+
+#[tokio::test]
+async fn a_review_swap_reads_the_store_before_and_after_its_audit_only() {
+    let harness = Harness::with_functions(FIXTURE, &AuditLines::default());
+    let staff = harness.sign_in_short("staff", Duration::from_secs(10));
+    let authorization = harness.bearer(&staff, CASEWORK);
+    let authorization = authorization.to_str().expect("bearer");
+    let before = harness.store.reads();
+    let allowed = review(&harness, "GET", REGISTRY, authorization).await;
+    assert_eq!(allowed.status, StatusCode::OK);
+    assert_eq!(harness.store.reads() - before, 2, "a review swap");
+
+    // A due source grant adds the renewal's own read and the review read
+    // after it.
+    harness.clock.advance(Duration::from_secs(6));
+    let before = harness.store.reads();
+    let renewed = review(&harness, "GET", REGISTRY, authorization).await;
+    assert_eq!(renewed.status, StatusCode::OK);
+    assert_eq!(harness.issuer.refresh_calls(), 1);
+    assert_eq!(
+        harness.store.reads() - before,
+        4,
+        "a review swap that renews"
+    );
+}
+
+/// What changes during a renewal that only the bearer index can see: a
+/// second session holding the bearer, or the bearer's own expiry.
+#[tokio::test]
+async fn a_review_renewal_rereads_through_the_bearer_index() {
+    for (label, code) in [
+        ("second holder", "session.refused"),
+        ("bearer expired", "session.expired"),
+    ] {
+        let lines = AuditLines::default();
+        let harness = Harness::with_functions(FIXTURE, &lines);
+        let staff = harness.sign_in_short("staff", Duration::from_secs(10));
+        let key = SessionKey::of_cookie(&staff);
+        let authorization = harness.bearer(&staff, CASEWORK);
+        let authorization = authorization.to_str().expect("bearer");
+        let access = harness
+            .store
+            .read(&key, false)
+            .and_then(|view| view.access(CASEWORK))
+            .expect("grant");
+        harness.clock.advance(Duration::from_secs(6));
+        harness.issuer.close_gate();
+        let (reply, ()) = tokio::join!(review(&harness, "GET", REGISTRY, authorization), async {
+            harness.issuer.refresh_started().await;
+            if label == "second holder" {
+                let other = SessionKey::of_cookie(&random_token().expect("cookie"));
+                let _ = harness
+                    .store
+                    .insert(
+                        &other,
+                        Session::new(
+                            "staff".into(),
+                            "https://id.example".into(),
+                            "another-reviewer".into(),
+                            Map::new(),
+                            vec![AudienceGrant {
+                                audience: CASEWORK.into(),
+                                access_token: access.token.clone(),
+                                expires_at: access.expires_at,
+                                issued_at: access.issued_at,
+                                refresh_token: None,
+                            }],
+                            access.expires_at,
+                        ),
+                    )
+                    .expect("room");
+            } else {
+                harness.clock.advance(Duration::from_secs(5));
+            }
+            harness.issuer.open_gate();
+        });
+        assert_eq!(harness.issuer.refresh_calls(), 1, "{label}");
+        assert_eq!(reply.code(), code, "{label}");
+        assert!(reply.authorization().is_none(), "{label}");
+        let swaps = lines.responses("source-swap");
+        assert_eq!(swaps.len(), 1, "{label}");
+        assert_eq!(swaps[0]["outcome"], "refused", "{label}");
+    }
 }
 
 #[tokio::test]
@@ -221,7 +300,11 @@ async fn a_bearer_held_by_two_live_sessions_is_refused() {
     let harness = Harness::with_functions(FIXTURE, &AuditLines::default());
     let staff = harness.sign_in("staff");
     let key = SessionKey::of_cookie(&staff);
-    let access = harness.store.access(&key, CASEWORK).expect("grant");
+    let access = harness
+        .store
+        .read(&key, false)
+        .and_then(|view| view.access(CASEWORK))
+        .expect("grant");
     let other = SessionKey::of_cookie(&random_token().expect("cookie"));
     let _ = harness
         .store
@@ -265,7 +348,11 @@ async fn review_index_releases_a_sessions_bearers_on_eviction_and_refused_renewa
     let harness = Harness::with_functions(FIXTURE, &AuditLines::default());
     let staff = harness.sign_in("staff");
     let key = SessionKey::of_cookie(&staff);
-    let (issuer, subject) = harness.store.person(&key).expect("person");
+    let (issuer, subject) = harness
+        .store
+        .read(&key, false)
+        .map(|view| (view.issuer, view.subject))
+        .expect("person");
     let bearer = harness.bearer(&staff, CASEWORK);
     let bearer = bearer.to_str().expect("bearer");
     assert_eq!(indexed(&harness, &key, bearer), (true, true));
@@ -296,7 +383,8 @@ async fn review_index_releases_a_sessions_bearers_on_eviction_and_refused_renewa
     let bearer = bearer.to_str().expect("bearer");
     let refresh = harness
         .store
-        .refresh_token(&SessionKey::of_cookie(&staff), PERSON)
+        .renewal_read(&SessionKey::of_cookie(&staff), PERSON)
+        .map(|read| read.refresh_token)
         .expect("a source refresh token");
     harness
         .issuer
@@ -314,7 +402,7 @@ async fn review_index_releases_a_sessions_bearers_on_eviction_and_refused_renewa
     );
     assert!(harness
         .store
-        .still_live(&SessionKey::of_cookie(&staff))
+        .read(&SessionKey::of_cookie(&staff), false)
         .is_none());
     assert_eq!(
         indexed(&harness, &SessionKey::of_cookie(&staff), bearer),
