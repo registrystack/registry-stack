@@ -837,6 +837,12 @@ use the same package and recorded digest.
 | `gateway/envoy.json` | Reviewed complete Envoy configuration from the matching Session CLI |
 | `gateway-checked/`, `relay/`, `products-relay/`, `functions/`, `doors/functions/`, `breg/audit/`, `session/audit/` | Empty private directories owned by the instance UID |
 
+The reference service has no webhook caller. When a service's function
+declares `callers.webhook` with `secret: NAME`, only Session receives that
+secret: put it in `session/secrets/webhook-NAME`, owner-only. The function
+host never sees it. For `scheme: path-token`, the file holds 32 random bytes
+written as base64url without padding, 43 characters.
+
 Make the three TLS pairs from one disposable CA. Keep the CA key in a private
 directory outside `REFERENCE_CONFIG`, set as `REFERENCE_CA`.
 
