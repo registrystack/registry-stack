@@ -421,6 +421,7 @@ mod tests {
                     HistoryErasureLifecycleRequest {
                         runtime_config: &fixture.missing_config,
                         request_file: &fixture.request_file,
+                        apply: false,
                     },
                 )
             };
