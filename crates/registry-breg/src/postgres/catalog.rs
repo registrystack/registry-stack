@@ -777,6 +777,7 @@ impl ExpectedManagedCatalog {
                         registry.entities(),
                         registry.physical_names(),
                         registry.actions(),
+                        &registry.access().mandate_checks,
                         MembershipLocks::V058,
                     );
                     Self::from_ddl(&registry, &ddl, MembershipLocks::V058)
@@ -2882,6 +2883,7 @@ mod tests {
             registry.entities(),
             registry.physical_names(),
             registry.actions(),
+            &registry.access().mandate_checks,
             MembershipLocks::V058,
         );
         let historical =

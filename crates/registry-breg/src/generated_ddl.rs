@@ -247,7 +247,13 @@ pub(crate) fn generate_ddl_with_actions(
     actions: &CompiledActionInventory,
     mandate_checks: &[CompiledMandateCheck],
 ) -> DdlInventory {
-    generate_ddl_with_locks(entities, names, actions, MembershipLocks::Current)
+    generate_ddl_with_locks(
+        entities,
+        names,
+        actions,
+        mandate_checks,
+        MembershipLocks::Current,
+    )
 }
 
 /// Historical locks select the function, policy and grant inventory for
@@ -256,6 +262,7 @@ pub(crate) fn generate_ddl_with_locks(
     entities: &BTreeMap<String, CompiledEntity>,
     names: &PhysicalNameInventory,
     actions: &CompiledActionInventory,
+    mandate_checks: &[CompiledMandateCheck],
     locks: MembershipLocks,
 ) -> DdlInventory {
     let membership_probes = crate::membership::probes(entities, actions, locks);
@@ -3877,6 +3884,7 @@ mod tests {
                 entities,
                 registry.physical_names(),
                 registry.actions(),
+                &registry.access().mandate_checks,
                 super::MembershipLocks::V058,
             );
             assert_eq!(table_privileges(&historical, "membership"), select_only);
@@ -3886,6 +3894,7 @@ mod tests {
                 entities,
                 registry.physical_names(),
                 registry.actions(),
+                &registry.access().mandate_checks,
                 super::MembershipLocks::Current,
             );
             assert_eq!(table_privileges(&current, "membership"), select_only);
