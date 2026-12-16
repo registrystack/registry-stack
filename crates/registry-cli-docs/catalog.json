@@ -872,7 +872,7 @@
       "name": "adapterctl",
       "invocation": "adapterctl",
       "about": "Registry Stack Adapter authoring and operator tooling",
-      "long_about": null,
+      "long_about": "Registry Stack Adapter authoring and operator tooling. Registry Adapter keeps no activation ledger and has no package activation step, so `adapterctl` has no `status` subcommand. Validate authored files with a runtime file offline using `adapterctl check <PROJECT> --runtime-config <FILE>` or `adapterctl job check <PACK> <JOB> --runtime-config <FILE>` (passing paired `--profile <FILE>` and `--project-file <FILE>` when outside the pack). Query `/ready` on the running `adapter serve` listener to confirm local readiness and declared posture. The ingestion job host (`adapter-job`) exposes `/ready` only during `adapter-job pass --loop` with the `job-hook` feature and `hookIngress` configured. One-shot runs and interval-only loops open no `/ready` listener.",
       "usage": "adapterctl [OPTIONS] <COMMAND>",
       "arguments": [],
       "options": [
@@ -892,7 +892,7 @@
         },
         {
           "display": "-h, --help",
-          "description": "Print help",
+          "description": "Print help (see a summary with '-h')",
           "always_required": false,
           "repeatable": false,
           "default_values": [],
@@ -1002,8 +1002,8 @@
               "environment": null
             },
             {
-              "display": "--runtime <FILE>",
-              "description": "Operator runtime configuration file checked with the project",
+              "display": "--runtime-config <FILE>",
+              "description": "Runtime configuration file supplied by the operator and checked with the project",
               "always_required": false,
               "repeatable": false,
               "default_values": [],
@@ -1075,7 +1075,7 @@
               "kind": "requires-all",
               "when": "--environment",
               "arguments": [
-                "--runtime <FILE>"
+                "--runtime-config <FILE>"
               ]
             }
           ],
@@ -1269,8 +1269,8 @@
                   "environment": null
                 },
                 {
-                  "display": "--runtime <FILE>",
-                  "description": "The operator runtime config; defaults to `job-runtime.yaml` beside the pack",
+                  "display": "--runtime-config <FILE>",
+                  "description": "Runtime configuration file supplied by the operator. Defaults to `job-runtime.yaml` beside the pack",
                   "always_required": false,
                   "repeatable": false,
                   "default_values": [],
@@ -1287,7 +1287,7 @@
                   "environment": null
                 },
                 {
-                  "display": "--project <FILE>",
+                  "display": "--project-file <FILE>",
                   "description": "The project whose workspace checks the runtime stands on; defaults to `project.yaml` beside the pack",
                   "always_required": false,
                   "repeatable": false,
@@ -1333,12 +1333,12 @@
                   "kind": "requires-all",
                   "when": "--profile <FILE>",
                   "arguments": [
-                    "--project <FILE>"
+                    "--project-file <FILE>"
                   ]
                 },
                 {
                   "kind": "requires-all",
-                  "when": "--project <FILE>",
+                  "when": "--project-file <FILE>",
                   "arguments": [
                     "--profile <FILE>"
                   ]
@@ -2509,7 +2509,7 @@
           "invocation": "adapterctl verify",
           "about": "Drive one constant-determined send per binding against the destination the runtime names, live",
           "long_about": null,
-          "usage": "adapterctl verify [OPTIONS] --runtime <FILE> --live <PROJECT>",
+          "usage": "adapterctl verify [OPTIONS] --runtime-config <FILE> --live <PROJECT>",
           "arguments": [
             {
               "display": "<PROJECT>",
@@ -2532,8 +2532,8 @@
               "environment": null
             },
             {
-              "display": "--runtime <FILE>",
-              "description": "Operator runtime configuration: the destinations dialed and the credentials presented come from here and only here. Its `${NAME}` expressions are filled from the process environment",
+              "display": "--runtime-config <FILE>",
+              "description": "Runtime configuration file supplied by the operator. The destinations dialed and the credentials presented come only from this file. Its `${NAME}` expressions are filled from the process environment",
               "always_required": true,
               "repeatable": false,
               "default_values": [],
@@ -3108,7 +3108,7 @@
           "invocation": "bregctl api",
           "about": "Send one raw HTTP request to a configured or ready local Base Registry Engine",
           "long_about": null,
-          "usage": "bregctl api [OPTIONS] <PATH>",
+          "usage": "bregctl api [OPTIONS] <PATH> [PROJECT]",
           "arguments": [
             {
               "display": "<PATH>",
@@ -3118,18 +3118,18 @@
               "default_values": [],
               "possible_values": [],
               "environment": null
-            }
-          ],
-          "options": [
+            },
             {
-              "display": "--project <PROJECT>",
-              "description": "Project directory, or a descendant from which the exact product root is found",
+              "display": "[PROJECT]",
+              "description": "Project directory, or a descendant from which the exact product root is found. Defaults to the current directory. Ignored with `--connection` or `--url`",
               "always_required": false,
               "repeatable": false,
               "default_values": [],
               "possible_values": [],
               "environment": null
-            },
+            }
+          ],
+          "options": [
             {
               "display": "--connection <CONNECTION>",
               "description": "Named saved remote connection",
@@ -3318,7 +3318,7 @@
             },
             {
               "display": "--format <FORMAT>",
-              "description": "Emit the selected command's report in this format",
+              "description": "Emit the selected command's report in this format. Only test writes JUnit XML",
               "always_required": false,
               "repeatable": false,
               "default_values": [
@@ -3326,7 +3326,8 @@
               ],
               "possible_values": [
                 "human",
-                "json"
+                "json",
+                "junit"
               ],
               "environment": null
             },
@@ -3719,7 +3720,7 @@
               "invocation": "bregctl connection use",
               "about": "Select a saved connection for one exact product project",
               "long_about": null,
-              "usage": "bregctl connection use [OPTIONS] <NAME>",
+              "usage": "bregctl connection use [OPTIONS] <NAME> [PROJECT]",
               "arguments": [
                 {
                   "display": "<NAME>",
@@ -3729,18 +3730,18 @@
                   "default_values": [],
                   "possible_values": [],
                   "environment": null
-                }
-              ],
-              "options": [
+                },
                 {
-                  "display": "--project <PROJECT>",
-                  "description": "Project directory, or a descendant from which the exact product root is found",
+                  "display": "[PROJECT]",
+                  "description": "Project directory, or a descendant from which the exact product root is found. Defaults to the current directory",
                   "always_required": false,
                   "repeatable": false,
                   "default_values": [],
                   "possible_values": [],
                   "environment": null
-                },
+                }
+              ],
+              "options": [
                 {
                   "display": "--format <FORMAT>",
                   "description": "Emit the selected command's report in this format. Only test writes JUnit XML",
@@ -6083,7 +6084,7 @@
             },
             {
               "display": "--operator-reference <REFERENCE>",
-              "description": "Operator change reference, at most 512 bytes, recorded as a keyed hash in the activation ledger and audit",
+              "description": "Change or ticket record identifier, such as OPS-1042 (1 to 64 ASCII letters, digits, and . _ : / # -, starting with a letter or a digit). Recorded only as an activation-scoped keyed hash in the activation ledger and audit",
               "always_required": false,
               "repeatable": false,
               "default_values": [],
@@ -6701,7 +6702,7 @@
                 },
                 {
                   "display": "--operator-reference <REFERENCE>",
-                  "description": "Bounded operator change reference, retained only as a keyed hash",
+                  "description": "Change or ticket record identifier, such as OPS-1042 (1 to 64 ASCII letters, digits, and . _ : / # -, starting with a letter or a digit). Retained only as a keyed hash",
                   "always_required": true,
                   "repeatable": false,
                   "default_values": [],
@@ -6782,7 +6783,7 @@
                 },
                 {
                   "display": "--operator-reference <REFERENCE>",
-                  "description": "Bounded operator change reference, retained only as a keyed hash",
+                  "description": "Change or ticket record identifier, such as OPS-1042 (1 to 64 ASCII letters, digits, and . _ : / # -, starting with a letter or a digit). Retained only as a keyed hash",
                   "always_required": true,
                   "repeatable": false,
                   "default_values": [],
@@ -6863,7 +6864,7 @@
                 },
                 {
                   "display": "--operator-reference <REFERENCE>",
-                  "description": "Bounded operator change reference, retained only as a keyed hash",
+                  "description": "Change or ticket record identifier, such as OPS-1042 (1 to 64 ASCII letters, digits, and . _ : / # -, starting with a letter or a digit). Retained only as a keyed hash",
                   "always_required": true,
                   "repeatable": false,
                   "default_values": [],
@@ -7143,7 +7144,7 @@
                 },
                 {
                   "display": "--operator-reference <REFERENCE>",
-                  "description": "Operator change reference recorded as a keyed hash when applying the transition",
+                  "description": "Change or ticket record identifier, such as OPS-1042 (1 to 64 ASCII letters, digits, and . _ : / # -, starting with a letter or a digit). Recorded only as a keyed hash when applying the transition",
                   "always_required": true,
                   "repeatable": false,
                   "default_values": [],
@@ -9823,7 +9824,7 @@
                 },
                 {
                   "display": "--operator-reference <REFERENCE>",
-                  "description": "Operator change reference recorded as a keyed hash",
+                  "description": "Change or ticket record identifier, such as OPS-1042 (1 to 64 ASCII letters, digits, and . _ : / # -, starting with a letter or a digit). Recorded only as a keyed hash",
                   "always_required": true,
                   "repeatable": false,
                   "default_values": [],
@@ -9904,7 +9905,7 @@
                 },
                 {
                   "display": "--operator-reference <REFERENCE>",
-                  "description": "Operator change reference recorded as a keyed hash",
+                  "description": "Change or ticket record identifier, such as OPS-1042 (1 to 64 ASCII letters, digits, and . _ : / # -, starting with a letter or a digit). Recorded only as a keyed hash",
                   "always_required": true,
                   "repeatable": false,
                   "default_values": [],
@@ -11697,8 +11698,8 @@
               "environment": null
             },
             {
-              "display": "--operator-reference <OPERATOR_REFERENCE>",
-              "description": "Operator change or approval reference recorded with activation",
+              "display": "--operator-reference <REFERENCE>",
+              "description": "Change or approval record identifier, such as OPS-1042 (1 to 64 ASCII letters, digits, and . _ : / # -, starting with a letter or a digit). Recorded only as an activation-scoped keyed hash",
               "always_required": false,
               "repeatable": false,
               "default_values": [],
@@ -11853,12 +11854,21 @@
           "invocation": "caseworkctl api",
           "about": "Call the Casework HTTP API with a saved connection or an explicit URL",
           "long_about": null,
-          "usage": "caseworkctl api [OPTIONS] <PATH>",
+          "usage": "caseworkctl api [OPTIONS] <PATH> [PROJECT]",
           "arguments": [
             {
               "display": "<PATH>",
               "description": "Relative API path. A leading slash is accepted without discarding a deployment prefix",
               "always_required": true,
+              "repeatable": false,
+              "default_values": [],
+              "possible_values": [],
+              "environment": null
+            },
+            {
+              "display": "[PROJECT]",
+              "description": "Project directory, or a descendant from which the exact product root is found. Defaults to the current directory. Ignored with `--connection` or `--url`",
+              "always_required": false,
               "repeatable": false,
               "default_values": [],
               "possible_values": [],
@@ -11869,15 +11879,6 @@
             {
               "display": "--posture <POSTURE>",
               "description": "Declared posture: development or production. Unset means production",
-              "always_required": false,
-              "repeatable": false,
-              "default_values": [],
-              "possible_values": [],
-              "environment": null
-            },
-            {
-              "display": "--project <PROJECT>",
-              "description": "Project directory, or a descendant from which the exact product root is found",
               "always_required": false,
               "repeatable": false,
               "default_values": [],
@@ -12455,7 +12456,7 @@
               "invocation": "caseworkctl connection use",
               "about": "Select a saved connection for one exact product project",
               "long_about": null,
-              "usage": "caseworkctl connection use [OPTIONS] <NAME>",
+              "usage": "caseworkctl connection use [OPTIONS] <NAME> [PROJECT]",
               "arguments": [
                 {
                   "display": "<NAME>",
@@ -12465,18 +12466,18 @@
                   "default_values": [],
                   "possible_values": [],
                   "environment": null
-                }
-              ],
-              "options": [
+                },
                 {
-                  "display": "--project <PROJECT>",
-                  "description": "Project directory, or a descendant from which the exact product root is found",
+                  "display": "[PROJECT]",
+                  "description": "Project directory, or a descendant from which the exact product root is found. Defaults to the current directory",
                   "always_required": false,
                   "repeatable": false,
                   "default_values": [],
                   "possible_values": [],
                   "environment": null
-                },
+                }
+              ],
+              "options": [
                 {
                   "display": "--posture <POSTURE>",
                   "description": "Declared posture: development or production. Unset means production",
@@ -12715,7 +12716,7 @@
           "invocation": "coordinatorctl api",
           "about": "Send one raw HTTP request using a saved Coordinator connection",
           "long_about": null,
-          "usage": "coordinatorctl api [OPTIONS] <PATH>",
+          "usage": "coordinatorctl api [OPTIONS] <PATH> [PROJECT]",
           "arguments": [
             {
               "display": "<PATH>",
@@ -12725,18 +12726,18 @@
               "default_values": [],
               "possible_values": [],
               "environment": null
-            }
-          ],
-          "options": [
+            },
             {
-              "display": "--project <PROJECT>",
-              "description": "Project directory, or a descendant from which the exact product root is found",
+              "display": "[PROJECT]",
+              "description": "Project directory, or a descendant from which the exact product root is found. Defaults to the current directory. Ignored with `--connection` or `--url`",
               "always_required": false,
               "repeatable": false,
               "default_values": [],
               "possible_values": [],
               "environment": null
-            },
+            }
+          ],
+          "options": [
             {
               "display": "--connection <CONNECTION>",
               "description": "Named saved remote connection",
@@ -13357,7 +13358,7 @@
               "invocation": "coordinatorctl connection use",
               "about": "Select a saved connection for one exact product project",
               "long_about": null,
-              "usage": "coordinatorctl connection use [OPTIONS] <NAME>",
+              "usage": "coordinatorctl connection use [OPTIONS] <NAME> [PROJECT]",
               "arguments": [
                 {
                   "display": "<NAME>",
@@ -13367,18 +13368,18 @@
                   "default_values": [],
                   "possible_values": [],
                   "environment": null
-                }
-              ],
-              "options": [
+                },
                 {
-                  "display": "--project <PROJECT>",
-                  "description": "Project directory, or a descendant from which the exact product root is found",
+                  "display": "[PROJECT]",
+                  "description": "Project directory, or a descendant from which the exact product root is found. Defaults to the current directory",
                   "always_required": false,
                   "repeatable": false,
                   "default_values": [],
                   "possible_values": [],
                   "environment": null
-                },
+                }
+              ],
+              "options": [
                 {
                   "display": "--format <FORMAT>",
                   "description": "Output format for local reports and authenticated API responses: readable text, or one JSON report",
@@ -16114,13 +16115,13 @@
       "name": "discoveryctl",
       "invocation": "discoveryctl",
       "about": "Check and package one immutable Registry Discovery index",
-      "long_about": null,
+      "long_about": "Check and package one immutable Registry Discovery index. Discovery selects its immutable package directly from the runtime file, with no activation step or `status` subcommand. Run `discoveryctl check --runtime-config <FILE>` to validate the runtime file offline. When the configured package path and optional digest pin are resolved and the package directory is present on disk, it also verifies the package digest and index posture. Query `/ready` on the running `discovery` process to confirm that it loaded its immutable index and is serving with its declared posture. `/ready` does not report a package digest or activation history.",
       "usage": "discoveryctl <COMMAND>",
       "arguments": [],
       "options": [
         {
           "display": "-h, --help",
-          "description": "Print help",
+          "description": "Print help (see a summary with '-h')",
           "always_required": false,
           "repeatable": false,
           "default_values": [],
@@ -16175,7 +16176,7 @@
           "invocation": "discoveryctl api",
           "about": "Send one raw HTTP request to a Discovery endpoint",
           "long_about": null,
-          "usage": "discoveryctl api [OPTIONS] <PATH>",
+          "usage": "discoveryctl api [OPTIONS] <PATH> [PROJECT]",
           "arguments": [
             {
               "display": "<PATH>",
@@ -16185,18 +16186,18 @@
               "default_values": [],
               "possible_values": [],
               "environment": null
-            }
-          ],
-          "options": [
+            },
             {
-              "display": "--project <PROJECT>",
-              "description": "Project directory, or a descendant from which the exact product root is found",
+              "display": "[PROJECT]",
+              "description": "Project directory, or a descendant from which the exact product root is found. Defaults to the current directory. Ignored with `--connection` or `--url`",
               "always_required": false,
               "repeatable": false,
               "default_values": [],
               "possible_values": [],
               "environment": null
-            },
+            }
+          ],
+          "options": [
             {
               "display": "--connection <CONNECTION>",
               "description": "Named saved remote connection",
@@ -16713,7 +16714,7 @@
               "invocation": "discoveryctl connection use",
               "about": "Select a saved connection for one exact product project",
               "long_about": null,
-              "usage": "discoveryctl connection use [OPTIONS] <NAME>",
+              "usage": "discoveryctl connection use [OPTIONS] <NAME> [PROJECT]",
               "arguments": [
                 {
                   "display": "<NAME>",
@@ -16723,18 +16724,18 @@
                   "default_values": [],
                   "possible_values": [],
                   "environment": null
-                }
-              ],
-              "options": [
+                },
                 {
-                  "display": "--project <PROJECT>",
-                  "description": "Project directory, or a descendant from which the exact product root is found",
+                  "display": "[PROJECT]",
+                  "description": "Project directory, or a descendant from which the exact product root is found. Defaults to the current directory",
                   "always_required": false,
                   "repeatable": false,
                   "default_values": [],
                   "possible_values": [],
                   "environment": null
-                },
+                }
+              ],
+              "options": [
                 {
                   "display": "--format <FORMAT>",
                   "description": "Write human-readable diagnostics or one JSON report for connection check",
@@ -16860,19 +16861,20 @@
           "name": "check",
           "invocation": "discoveryctl check",
           "about": "Check an authoring project, a runtime file, or an index without network I/O",
-          "long_about": null,
-          "usage": "discoveryctl check [OPTIONS] <--project <DIRECTORY>|--runtime-config <FILE>|--index <FILE>>",
-          "arguments": [],
-          "options": [
+          "long_about": "Check an authoring project, a runtime file, or an index without network I/O. `discoveryctl check --runtime-config <FILE>` validates the runtime file offline and, when the configured package directory is present on disk, verifies its package digest and index posture. It does not query a running process. Query `/ready` on the running `discovery` service to confirm the process is serving with its declared posture. Discovery has no activation ledger or `status` subcommand.",
+          "usage": "discoveryctl check [OPTIONS] <PROJECT|--runtime-config <FILE>|--index <FILE>>",
+          "arguments": [
             {
-              "display": "--project <DIRECTORY>",
+              "display": "[PROJECT]",
               "description": "The authoring project directory: origins.yaml, the mappings directory, and every runtime file beside them",
               "always_required": false,
               "repeatable": false,
               "default_values": [],
               "possible_values": [],
               "environment": null
-            },
+            }
+          ],
+          "options": [
             {
               "display": "--runtime-config <FILE>",
               "description": "Runtime configuration file, checked on its own",
@@ -16956,7 +16958,7 @@
               "kind": "required-one-or-more",
               "when": null,
               "arguments": [
-                "--project <DIRECTORY>",
+                "[PROJECT]",
                 "--runtime-config <FILE>",
                 "--index <FILE>"
               ]
@@ -16969,18 +16971,19 @@
           "invocation": "discoveryctl package",
           "about": "Fetch every enabled approved origin once and write one immutable package",
           "long_about": null,
-          "usage": "discoveryctl package [OPTIONS] --project <DIRECTORY> --output <DIRECTORY>",
-          "arguments": [],
-          "options": [
+          "usage": "discoveryctl package [OPTIONS] --output <DIRECTORY> <PROJECT>",
+          "arguments": [
             {
-              "display": "--project <DIRECTORY>",
+              "display": "<PROJECT>",
               "description": "The authoring project directory: origins.yaml, the mappings directory, and every runtime file beside them",
               "always_required": true,
               "repeatable": false,
               "default_values": [],
               "possible_values": [],
               "environment": null
-            },
+            }
+          ],
+          "options": [
             {
               "display": "--output <DIRECTORY>",
               "description": "The new directory the package is written to",
@@ -20760,7 +20763,7 @@
           "invocation": "evidencectl api",
           "about": "Send one raw HTTP request to a configured or ready local Evidence service",
           "long_about": null,
-          "usage": "evidencectl api [OPTIONS] <PATH>",
+          "usage": "evidencectl api [OPTIONS] <PATH> [PROJECT]",
           "arguments": [
             {
               "display": "<PATH>",
@@ -20770,18 +20773,18 @@
               "default_values": [],
               "possible_values": [],
               "environment": null
-            }
-          ],
-          "options": [
+            },
             {
-              "display": "--project <PROJECT>",
-              "description": "Project directory, or a descendant from which the exact product root is found",
+              "display": "[PROJECT]",
+              "description": "Project directory, or a descendant from which the exact product root is found. Defaults to the current directory. Ignored with `--connection` or `--url`",
               "always_required": false,
               "repeatable": false,
               "default_values": [],
               "possible_values": [],
               "environment": null
-            },
+            }
+          ],
+          "options": [
             {
               "display": "--connection <CONNECTION>",
               "description": "Named saved remote connection",
@@ -23627,7 +23630,7 @@
               "invocation": "evidencectl connection use",
               "about": "Select a saved connection for one exact product project",
               "long_about": null,
-              "usage": "evidencectl connection use [OPTIONS] <NAME>",
+              "usage": "evidencectl connection use [OPTIONS] <NAME> [PROJECT]",
               "arguments": [
                 {
                   "display": "<NAME>",
@@ -23637,18 +23640,18 @@
                   "default_values": [],
                   "possible_values": [],
                   "environment": null
-                }
-              ],
-              "options": [
+                },
                 {
-                  "display": "--project <PROJECT>",
-                  "description": "Project directory, or a descendant from which the exact product root is found",
+                  "display": "[PROJECT]",
+                  "description": "Project directory, or a descendant from which the exact product root is found. Defaults to the current directory",
                   "always_required": false,
                   "repeatable": false,
                   "default_values": [],
                   "possible_values": [],
                   "environment": null
-                },
+                }
+              ],
+              "options": [
                 {
                   "display": "--format <FORMAT>",
                   "description": "Select human-readable output; this command provides no JSON report",
@@ -26656,7 +26659,7 @@
           "invocation": "messagingctl package",
           "about": "Build an immutable runtime package from an editable project",
           "long_about": null,
-          "usage": "messagingctl package [OPTIONS] --output <DIRECTORY> <PROJECT>",
+          "usage": "messagingctl package [OPTIONS] <--output <DIRECTORY>|--dry-run> <PROJECT>",
           "arguments": [
             {
               "display": "<PROJECT>",
@@ -26671,8 +26674,8 @@
           "options": [
             {
               "display": "--output <DIRECTORY>",
-              "description": "New directory to create for the installed package",
-              "always_required": true,
+              "description": "New directory to create for the installed package; required unless --dry-run",
+              "always_required": false,
               "repeatable": false,
               "default_values": [],
               "possible_values": [],
@@ -26720,7 +26723,24 @@
               "environment": null
             }
           ],
-          "constraints": [],
+          "constraints": [
+            {
+              "kind": "required-exactly-one",
+              "when": null,
+              "arguments": [
+                "--output <DIRECTORY>",
+                "--dry-run"
+              ]
+            },
+            {
+              "kind": "mutually-exclusive",
+              "when": null,
+              "arguments": [
+                "--dry-run",
+                "--output <DIRECTORY>"
+              ]
+            }
+          ],
           "subcommands": []
         },
         {
@@ -26762,18 +26782,19 @@
               "invocation": "messagingctl generate templates",
               "about": "Write every checked template version's locale and data contract",
               "long_about": null,
-              "usage": "messagingctl generate templates [OPTIONS] --project <DIRECTORY> --output <FILE>",
-              "arguments": [],
-              "options": [
+              "usage": "messagingctl generate templates [OPTIONS] --output <FILE> <PROJECT>",
+              "arguments": [
                 {
-                  "display": "--project <DIRECTORY>",
+                  "display": "<PROJECT>",
                   "description": "Editable Messaging project holding messaging.yaml",
                   "always_required": true,
                   "repeatable": false,
                   "default_values": [],
                   "possible_values": [],
                   "environment": null
-                },
+                }
+              ],
+              "options": [
                 {
                   "display": "--output <FILE>",
                   "description": "New JSON file to create. Existing files are never overwritten",
@@ -26888,8 +26909,18 @@
           "invocation": "messagingctl check",
           "about": "Check an authoring project, installed package, or runtime file",
           "long_about": null,
-          "usage": "messagingctl check [OPTIONS] <--runtime-config <FILE>|--package <DIRECTORY>|--project <DIRECTORY>>",
-          "arguments": [],
+          "usage": "messagingctl check [OPTIONS] <--runtime-config <FILE>|--package <DIRECTORY>|PROJECT>",
+          "arguments": [
+            {
+              "display": "[PROJECT]",
+              "description": "Editable authoring project holding messaging.yaml",
+              "always_required": false,
+              "repeatable": false,
+              "default_values": [],
+              "possible_values": [],
+              "environment": null
+            }
+          ],
           "options": [
             {
               "display": "--production",
@@ -26921,15 +26952,6 @@
             {
               "display": "--package <DIRECTORY>",
               "description": "The package directory holding messaging.yaml",
-              "always_required": false,
-              "repeatable": false,
-              "default_values": [],
-              "possible_values": [],
-              "environment": null
-            },
-            {
-              "display": "--project <DIRECTORY>",
-              "description": "Editable authoring project holding messaging.yaml",
               "always_required": false,
               "repeatable": false,
               "default_values": [],
@@ -26985,7 +27007,7 @@
               "arguments": [
                 "--runtime-config <FILE>",
                 "--package <DIRECTORY>",
-                "--project <DIRECTORY>"
+                "[PROJECT]"
               ]
             },
             {
@@ -27000,7 +27022,7 @@
               "when": null,
               "arguments": [
                 "--package <DIRECTORY>",
-                "--project <DIRECTORY>"
+                "[PROJECT]"
               ]
             }
           ],
@@ -27011,7 +27033,7 @@
           "invocation": "messagingctl preview",
           "about": "Render one template version with the given data, offline",
           "long_about": null,
-          "usage": "messagingctl preview [OPTIONS] --locale <LOCALE> --data <FILE> <--runtime-config <ABSOLUTE_FILE>|--package <DIRECTORY>|--project <DIRECTORY>> <TEMPLATE> <VERSION>",
+          "usage": "messagingctl preview [OPTIONS] --locale <LOCALE> --data <FILE> <TEMPLATE> <VERSION> <--runtime-config <ABSOLUTE_FILE>|--package <DIRECTORY>|PROJECT>",
           "arguments": [
             {
               "display": "<TEMPLATE>",
@@ -27030,9 +27052,36 @@
               "default_values": [],
               "possible_values": [],
               "environment": null
+            },
+            {
+              "display": "[PROJECT]",
+              "description": "Editable authoring project holding messaging.yaml",
+              "always_required": false,
+              "repeatable": false,
+              "default_values": [],
+              "possible_values": [],
+              "environment": null
             }
           ],
           "options": [
+            {
+              "display": "--locale <LOCALE>",
+              "description": "A locale the template version declares",
+              "always_required": true,
+              "repeatable": false,
+              "default_values": [],
+              "possible_values": [],
+              "environment": null
+            },
+            {
+              "display": "--data <FILE>",
+              "description": "A JSON file holding the template data",
+              "always_required": true,
+              "repeatable": false,
+              "default_values": [],
+              "possible_values": [],
+              "environment": null
+            },
             {
               "display": "--posture <POSTURE>",
               "description": "Declared posture: development or production. Unset means production.",
@@ -27055,33 +27104,6 @@
               "display": "--package <DIRECTORY>",
               "description": "The package directory holding messaging.yaml",
               "always_required": false,
-              "repeatable": false,
-              "default_values": [],
-              "possible_values": [],
-              "environment": null
-            },
-            {
-              "display": "--project <DIRECTORY>",
-              "description": "Editable authoring project holding messaging.yaml",
-              "always_required": false,
-              "repeatable": false,
-              "default_values": [],
-              "possible_values": [],
-              "environment": null
-            },
-            {
-              "display": "--locale <LOCALE>",
-              "description": "A locale the template version declares",
-              "always_required": true,
-              "repeatable": false,
-              "default_values": [],
-              "possible_values": [],
-              "environment": null
-            },
-            {
-              "display": "--data <FILE>",
-              "description": "A JSON file holding the template data",
-              "always_required": true,
               "repeatable": false,
               "default_values": [],
               "possible_values": [],
@@ -27118,15 +27140,7 @@
               "arguments": [
                 "--runtime-config <ABSOLUTE_FILE>",
                 "--package <DIRECTORY>",
-                "--project <DIRECTORY>"
-              ]
-            },
-            {
-              "kind": "mutually-exclusive",
-              "when": null,
-              "arguments": [
-                "--package <DIRECTORY>",
-                "--project <DIRECTORY>"
+                "[PROJECT]"
               ]
             },
             {
@@ -27141,8 +27155,16 @@
               "kind": "mutually-exclusive",
               "when": null,
               "arguments": [
-                "--project <DIRECTORY>",
-                "--runtime-config <ABSOLUTE_FILE>"
+                "--package <DIRECTORY>",
+                "[PROJECT]"
+              ]
+            },
+            {
+              "kind": "mutually-exclusive",
+              "when": null,
+              "arguments": [
+                "--runtime-config <ABSOLUTE_FILE>",
+                "[PROJECT]"
               ]
             }
           ],
@@ -27333,8 +27355,8 @@
               "environment": null
             },
             {
-              "display": "--operator-reference <TEXT>",
-              "description": "Change or ticket reference; stored only as an activation-scoped keyed hash",
+              "display": "--operator-reference <REFERENCE>",
+              "description": "Change or ticket record identifier, such as OPS-1042 (1 to 64 ASCII letters, digits, and . _ : / # -, starting with a letter or a digit). Stored only as an activation-scoped keyed hash",
               "always_required": false,
               "repeatable": false,
               "default_values": [],
@@ -27951,7 +27973,7 @@
           "invocation": "messagingctl api",
           "about": "Call the Messaging HTTP API with a saved connection or an explicit URL",
           "long_about": null,
-          "usage": "messagingctl api [OPTIONS] <PATH>",
+          "usage": "messagingctl api [OPTIONS] <PATH> [PROJECT]",
           "arguments": [
             {
               "display": "<PATH>",
@@ -27961,18 +27983,18 @@
               "default_values": [],
               "possible_values": [],
               "environment": null
-            }
-          ],
-          "options": [
+            },
             {
-              "display": "--project <PROJECT>",
-              "description": "Project directory, or a descendant from which the exact product root is found",
+              "display": "[PROJECT]",
+              "description": "Project directory, or a descendant from which the exact product root is found. Defaults to the current directory. Ignored with `--connection` or `--url`",
               "always_required": false,
               "repeatable": false,
               "default_values": [],
               "possible_values": [],
               "environment": null
-            },
+            }
+          ],
+          "options": [
             {
               "display": "--connection <CONNECTION>",
               "description": "Named saved remote connection",
@@ -28503,7 +28525,7 @@
               "invocation": "messagingctl connection use",
               "about": "Select a saved connection for one exact product project",
               "long_about": null,
-              "usage": "messagingctl connection use [OPTIONS] <NAME>",
+              "usage": "messagingctl connection use [OPTIONS] <NAME> [PROJECT]",
               "arguments": [
                 {
                   "display": "<NAME>",
@@ -28513,18 +28535,18 @@
                   "default_values": [],
                   "possible_values": [],
                   "environment": null
-                }
-              ],
-              "options": [
+                },
                 {
-                  "display": "--project <PROJECT>",
-                  "description": "Project directory, or a descendant from which the exact product root is found",
+                  "display": "[PROJECT]",
+                  "description": "Project directory, or a descendant from which the exact product root is found. Defaults to the current directory",
                   "always_required": false,
                   "repeatable": false,
                   "default_values": [],
                   "possible_values": [],
                   "environment": null
-                },
+                }
+              ],
+              "options": [
                 {
                   "display": "--format <FORMAT>",
                   "description": "Emit the selected command's report in this format",
@@ -30598,7 +30620,7 @@
               "environment": null
             },
             {
-              "display": "--preview",
+              "display": "--dry-run",
               "description": "Check the target release and report changes without activation",
               "always_required": false,
               "repeatable": false,
@@ -33597,7 +33619,7 @@
               "arguments": [
                 {
                   "display": "[RUN_ID]",
-                  "description": "Run ID returned by rstack dev start. A dot selects the current project's only live run",
+                  "description": "Run ID returned by rstack dev start. A project directory, such as the default dot, selects that project's only live run",
                   "always_required": false,
                   "repeatable": false,
                   "default_values": [
@@ -33882,7 +33904,7 @@
           "invocation": "schedulingctl api",
           "about": "Send one raw HTTP request using a saved Scheduling connection",
           "long_about": null,
-          "usage": "schedulingctl api [OPTIONS] <PATH>",
+          "usage": "schedulingctl api [OPTIONS] <PATH> [PROJECT]",
           "arguments": [
             {
               "display": "<PATH>",
@@ -33892,18 +33914,18 @@
               "default_values": [],
               "possible_values": [],
               "environment": null
-            }
-          ],
-          "options": [
+            },
             {
-              "display": "--project <PROJECT>",
-              "description": "Project directory, or a descendant from which the exact product root is found",
+              "display": "[PROJECT]",
+              "description": "Project directory, or a descendant from which the exact product root is found. Defaults to the current directory. Ignored with `--connection` or `--url`",
               "always_required": false,
               "repeatable": false,
               "default_values": [],
               "possible_values": [],
               "environment": null
-            },
+            }
+          ],
+          "options": [
             {
               "display": "--connection <CONNECTION>",
               "description": "Named saved remote connection",
@@ -34434,7 +34456,7 @@
               "invocation": "schedulingctl connection use",
               "about": "Select a saved connection for one exact product project",
               "long_about": null,
-              "usage": "schedulingctl connection use [OPTIONS] <NAME>",
+              "usage": "schedulingctl connection use [OPTIONS] <NAME> [PROJECT]",
               "arguments": [
                 {
                   "display": "<NAME>",
@@ -34444,18 +34466,18 @@
                   "default_values": [],
                   "possible_values": [],
                   "environment": null
-                }
-              ],
-              "options": [
+                },
                 {
-                  "display": "--project <PROJECT>",
-                  "description": "Project directory, or a descendant from which the exact product root is found",
+                  "display": "[PROJECT]",
+                  "description": "Project directory, or a descendant from which the exact product root is found. Defaults to the current directory",
                   "always_required": false,
                   "repeatable": false,
                   "default_values": [],
                   "possible_values": [],
                   "environment": null
-                },
+                }
+              ],
+              "options": [
                 {
                   "display": "--format <FORMAT>",
                   "description": "Emit the selected command's report in this format",
@@ -35116,8 +35138,8 @@
               "environment": null
             },
             {
-              "display": "--operator-reference <TEXT>",
-              "description": "Change or ticket reference; recorded only as a keyed hash",
+              "display": "--operator-reference <REFERENCE>",
+              "description": "Change or ticket record identifier, such as OPS-1042 (1 to 64 ASCII letters, digits, and . _ : / # -, starting with a letter or a digit). Recorded only as an activation-scoped keyed hash",
               "always_required": false,
               "repeatable": false,
               "default_values": [],
