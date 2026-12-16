@@ -822,9 +822,10 @@ use the same package and recorded digest.
 | `issuer-tls/issuer.crt`, `issuer-tls/issuer.key` | TLS pair for `identity.reference.test` |
 | `trust/https-ca.pem`, `trust/postgres-ca.pem` | Trust roots for the HTTPS and PostgreSQL certificates |
 | `postgres/server.crt`, `postgres/server.key`, `postgres/bootstrap-password`, `postgres/thunderid-password` | TLS pair for DNS name `postgres`, database admin password and ThunderID database password |
+| `postgres/session-migration-password`, `postgres/session-runtime-password` | Passwords of Session's two database roles, `session_migration` and `session_runtime`, which `init-postgres.sh` creates |
 | `postgres/schema/` | Four schema files from the pinned ThunderID image, staged below |
 | `connections-admin/admin-database-url` | Only for provided PostgreSQL connections or a declared service store. The input generator stages one owner-only administrator file for `connections-provision`. |
-| `session/secrets/` | Owner-only `registrar-client`, `audit-key` and `call-context.jwk` |
+| `session/secrets/` | Owner-only `registrar-client`, `audit-key`, `call-context.jwk`, `migration-database-url` and `runtime-database-url` (one URL per Session role, both to the `session` database at `postgres:5432`), `database-ca` (a copy of `trust/postgres-ca.pem`) and `sealing-key` (32 raw bytes) |
 | `breg/runtime/` | The serving copy [`stage-runtime.sh`](stage-runtime.sh) makes from `breg/admin/` after activation: `runtime.yaml`, sealed `package/`, and owner-only `secrets/` with only the serving database URL, database CA, cursor key and audit key |
 | `breg/admin/` | Same runtime file and package, separately staged for the explicit BReg admin commands. Also provide `admin-database-url` and the migration database URL in `secrets/`. |
 | `breg/rehearsal/` | Schema-test runtime, secrets and `credentials.yaml` for a separate database, used once to build the package |
@@ -1124,8 +1125,11 @@ Before BReg starts, a one-shot checks the issuer's HTTPS discovery document and
 signing keys from BReg's network namespace.
 The setup containers are for fresh state. PostgreSQL data and ThunderID signing
 and encryption material live in project-owned volumes. `docker compose stop`
-preserves those volumes. Session state is in memory and a Session restart
-requires signing in again.
+preserves those volumes. Session runs as one replica and keeps sessions and
+sign-ins in progress, sealed with `session/secrets/sealing-key`, in its own
+`session` database in the same volume. At start it applies its own migrations
+as `session_migration` and grants `session_runtime` the store's tables, so a
+Session restart keeps people signed in.
 
 Some services run in another service's network namespace, so they restart
 together. `gateway` and `session` share `edge`'s namespace, `breg` (and the
@@ -1133,10 +1137,10 @@ products an overlay adds there) shares `upstreams`'s, and `application` shares
 `function-relay`'s. When the namespace owner restarts, its members lose their
 network: restart them with it, for example
 `"${compose[@]}" restart edge gateway session`, or let
-`"${compose[@]}" up --detach --wait` recreate them. Any restart that includes
-`session`, such as restarting `edge`, signs everyone out. Restarting
-`upstreams` or `function-relay` alone keeps sign-ins, but calls fail until
-their members are back.
+`"${compose[@]}" up --detach --wait` recreate them. A restart that includes
+`session`, such as restarting `edge`, keeps sign-ins, but function calls in
+progress across the restart fail. Restarting `upstreams` or `function-relay`
+alone also keeps sign-ins, but calls fail until their members are back.
 
 After setup, remove the bootstrap administrator password, or move it offline:
 `sudo rm "$REFERENCE_CONFIG/thunderid/bootstrap-secrets/ADMIN_PASSWORD"`.
@@ -1230,11 +1234,11 @@ databases, the issuer's keys and the audit files describe the same moment.
 
 | State | Where | In the backup |
 | --- | --- | --- |
-| Every product database, ThunderID's four databases and provided function databases | `postgres-data` volume | Yes, including PostgreSQL roles and comments |
+| Every product database, Session's `session` database, ThunderID's four databases and provided function databases | `postgres-data` volume | Yes, including PostgreSQL roles and comments |
 | ThunderID's signing and encryption material | `issuer-certs` and `issuer-secrets` volumes | Yes |
 | Audit files | `audit/` directories under `REFERENCE_CONFIG` | Yes, from the same stop as the databases |
 | Inputs, packages, secrets, keys and TLS material | `REFERENCE_CONFIG` | Yes, as secret material |
-| Session sign-ins | Session's memory | No. Every restart of `session`, including through `edge`, signs people out |
+| Session sign-ins | Session's `session` database, sealed with `session/secrets/sealing-key` | Yes, in the volume and configuration archives. Keep the key with the database: rows sealed under a key Session no longer has do not open, and those people sign in again |
 | Relay sockets | `relay/`, `products-relay/`, `functions/` and the directories under `doors/` | The backup keeps the empty directories and their owners. Services recreate the sockets at start |
 | Checked gateway file | `gateway-checked/` | Recreated at start |
 | The preview bundle and the executables | `REGISTRY_FUNCTIONS_BUNDLE` and `REFERENCE_ARTIFACTS`, outside `REFERENCE_CONFIG` | Yes. The instance mounts both |
@@ -1369,17 +1373,84 @@ for anything other than a compatible addition.
    overlay and reset the `compose` array. Stop if `render-connections.py` fails.
    Reusing the old overlay can leave a stale manifest pin or omit the
    PostgreSQL certificate name.
-4. Put the successor package in
+4. Session now keeps sign-ins in its own `session` database. PostgreSQL runs
+   `init-postgres.sh` only on an empty volume, so a `postgres-data` volume
+   kept from an earlier release needs that database and its two roles once,
+   by hand. As the input owner, ask PostgreSQL whether the volume has it. The
+   query prints `session` or nothing.
+
+   ```bash
+   "${compose[@]}" up --detach --wait postgres
+   "${compose[@]}" exec -T --user postgres postgres psql --username postgres --dbname postgres --tuples-only --no-align --command "SELECT datname FROM pg_database WHERE datname = 'session'"
+   ```
+
+   If it prints `session`, the database is already set up: change nothing in
+   this step and go on to step 5. Otherwise keep the existing volume and
+   every existing credential: do not run the input generator again, because it
+   writes fresh values for all of them. Stage only Session's new inputs. The
+   commands print no value. Nothing uses these files until the database
+   exists, so if the block stops with an error, or you are not sure it
+   finished, run it again.
+
+   ```bash
+   (
+     set -euo pipefail
+     umask 077
+     for role in migration runtime; do
+       password=$(openssl rand -hex 32)
+       printf '%s' "$password" | sudo tee "$REFERENCE_CONFIG/postgres/session-$role-password" > /dev/null
+       printf 'postgresql://session_%s:%s@postgres:5432/session' "$role" "$password" \
+         > "$REFERENCE_CONFIG/session/secrets/$role-database-url"
+     done
+     sudo chown 999:999 "$REFERENCE_CONFIG"/postgres/session-{migration,runtime}-password
+     sudo chmod 0600 "$REFERENCE_CONFIG"/postgres/session-{migration,runtime}-password
+     install -m 0600 "$REFERENCE_CONFIG/trust/postgres-ca.pem" "$REFERENCE_CONFIG/session/secrets/database-ca"
+     openssl rand 32 > "$REFERENCE_CONFIG/session/secrets/sealing-key"
+   )
+   ```
+
+   Then create the database and roles exactly as `init-postgres.sh` does on a
+   new volume: the migration role owns the database and the runtime role may
+   only connect. The container reads each password from its file and stops
+   before psql if either is missing or empty. Failed statements are not
+   logged.
+
+   ```bash
+   printf '%s\n' 'SET log_min_error_statement = panic;' \
+     '\getenv session_migration_password SESSION_MIGRATION_DB_PASSWORD' \
+     '\getenv session_runtime_password SESSION_RUNTIME_DB_PASSWORD' \
+     "CREATE ROLE session_migration LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE PASSWORD :'session_migration_password';" \
+     "CREATE ROLE session_runtime LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE PASSWORD :'session_runtime_password';" \
+     'CREATE DATABASE session OWNER session_migration;' \
+     'REVOKE CONNECT ON DATABASE session FROM PUBLIC;' \
+     'GRANT CONNECT ON DATABASE session TO session_runtime;' |
+     "${compose[@]}" exec -T --user postgres postgres sh -ec '
+       SESSION_MIGRATION_DB_PASSWORD=$(cat /run/postgres/session-migration-password)
+       SESSION_RUNTIME_DB_PASSWORD=$(cat /run/postgres/session-runtime-password)
+       test -n "$SESSION_MIGRATION_DB_PASSWORD"
+       test -n "$SESSION_RUNTIME_DB_PASSWORD"
+       export SESSION_MIGRATION_DB_PASSWORD SESSION_RUNTIME_DB_PASSWORD
+       exec psql --username postgres --dbname postgres --set ON_ERROR_STOP=1'
+   ```
+
+   If this block stops before psql runs, run the staging block again, then
+   this one. If psql reports an error, part of the setup may exist: restore
+   the backup from step 2 and start the upgrade again. Session creates its
+   tables and grants `session_runtime` their privileges itself when it
+   starts. Keep the staged files afterwards, and keep them in every backup: a
+   regenerated sealing key signs everyone out. Sign-ins held in the old
+   release's memory end with this upgrade.
+5. Put the successor package in
    `breg/admin/package` and set `NEW_DIGEST` from the successor's
    `packageDigest`, as for the first package:
    `NEW_DIGEST=$(jq -er '.packageDigest | select(test("^sha256:[a-f0-9]{64}$"))' "$rehearsal/package.json")`,
    where `package.json` holds the successor's `package --format json` output.
    Activate it, without `--initial`:
    `"${compose[@]}" run -T --rm breg-admin apply --posture production --runtime-config /run/breg/runtime.yaml --package /run/breg/package --expected-digest "$NEW_DIGEST"`.
-5. Move the old serving copy aside, stage the new one with
+6. Move the old serving copy aside, stage the new one with
    `bash "$RECIPE/stage-runtime.sh" "$REFERENCE_CONFIG" breg cursor-key`, and
    start with `"${compose[@]}" up --detach --wait --build`.
-6. Sign in, read a Record written before the upgrade, and register one. If the
+7. Sign in, read a Record written before the upgrade, and register one. If the
    upgrade fails, use the previous recipe and restore the whole backup,
    including the original bundle, executables, environment and overlay.
 
