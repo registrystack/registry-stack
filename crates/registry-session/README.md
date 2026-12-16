@@ -109,7 +109,7 @@ access tokens marked `registry_posture: development` on sign-in and renewal.
 ## Call context signing
 
 Every `functions` block needs `serviceId`. If any function admits a `page`,
-`machine` or `coordinator` caller, Session also requires the top-level
+`machine`, `coordinator` or `webhook` caller, Session also requires the top-level
 `callContext.signingKeyRef`. With public callers only or no functions, you
 can omit the key unless you need [acting for a party](#acting-for-a-party).
 
@@ -408,10 +408,11 @@ Session verifies it before it admits the call:
 - `standard-webhooks`: exactly one `webhook-id`, `webhook-timestamp` and
   `webhook-signature`, an HMAC-SHA256 signature over the exact body bytes
   under the `secretRef` key (32 to 64 raw bytes), and a timestamp no more than
-  300 seconds from Session's clock. The call id is the `webhook-id`.
-- `path-token`: the path's last segment, 43 base64url characters, equal in
-  constant time to the 32-byte `secretRef` value. Session gives the call its
-  own id.
+  300 seconds from Session's clock. The event id is the `webhook-id`.
+  Each delivery has its own call id.
+- `path-token` compares the last path segment with the secret file in constant
+  time. Encode 32 random bytes as 43 unpadded base64url characters without a
+  trailing newline. The event id is the fresh call id for this delivery.
 
 A delivery that fails verification receives 401 `session.refused` and is
 neither journaled nor forwarded. Session logs the function, the reason code
@@ -422,7 +423,7 @@ over 1 MiB receives 413 `function.body-too-large` before Session reads it.
 When the check cannot answer, at capacity or with the journal down, the
 provider receives 503 with `Retry-After: 1`. The same delivery may arrive
 again: Session admits each verified copy, and the host receives
-`registry-call-key: webhook:<id>` to recognise repeats.
+`registry-call-key: webhook:<event-id>`. Only a stable provider event id identifies repeats.
 
 The host receives the call at the function's own prefix, never the token,
 with `registry-call-webhook-event` and `registry-call-webhook-received-at`
@@ -513,7 +514,7 @@ block, and `tests/gateway/golden-functions/` holds what it generates.
 | `asCaller` | The products the function reaches as the caller. Each is a `product`, the name the service's author gave it, and a `module`, the id of the module of this file that reaches it, which declares a `product` of its own. A product is named once per function, and with the same module in every function: the internal door has one route per product. Two projects of one product kind are two products. The module must admit one of the function's `callers.page.signIns` kinds, and a call reaches a product only when its module admits the caller's sign-in kind. May be empty. |
 | `callers.page.signIns` | The sign-in kinds that may call the function from a page of the service. |
 | `timeoutSeconds` | The time to the answer's first byte, and the pass's lifetime: 1 to 60 with a page or public caller, 1 to 900 otherwise. Default 10. Without `stream` the whole answer must end in this time. The gateway's route waits 2 seconds more, so the host's own timeout answer reaches the page. |
-| `stream` | The function streams its answer. Write `{}` for the defaults. `idleSeconds` (1 to 900, default 30) bounds the gap between chunks, and `maximumSeconds` (`timeoutSeconds` to 900, at most 60 with a public caller, default 60) the whole answer. With `productCalls: true` (default `false`) the pass works until `maximumSeconds` instead of `timeoutSeconds`. A streaming function has no `coordinator` caller. Omit it for a whole answer. |
+| `stream` | The function streams its answer. Write `{}` for the defaults. `idleSeconds` (1 to 900, default 30) bounds the gap between chunks, and `maximumSeconds` (`timeoutSeconds` to 900, at most 60 with a public caller, default 60) the whole answer. With `productCalls: true` (default `false`) the pass works until `maximumSeconds` instead of `timeoutSeconds`. A streaming function has no `coordinator` or `webhook` caller. Omit it for a whole answer. |
 | `passCheckListener` | The pass door's loopback address. Required with a function and refused without one. It differs from every other listener. |
 | `gateway.service.passCheckPort` | The port the gateway reaches `passCheckListener` at. |
 | `gateway.internalDoors.functions` | The address of the gateway's internal door, which the function host calls products through: `unix:<absolute path>`, or a numeric `<address>:<port>`. Required with a function and refused without one. |
@@ -674,8 +675,8 @@ reaches the page as the gateway's `session.unavailable`, without
 The audit journal, schema `registry-session-audit/v1`, writes a request and
 a response entry with one correlation for each of these actions (per-call
 `function-admit`, `function-swap` and `function-end` entries apply to signed
-page, machine and Coordinator callers; public functions use aggregate minute
-counts under `registry-session-public-audit/v1` instead, described below):
+page, machine and Coordinator callers). Webhooks use `webhook-admit`, `function-swap` and `function-end`. Public functions use aggregate minute
+counts under `registry-session-public-audit/v1` as described below.
 
 | Action | Written |
 | --- | --- |
@@ -923,7 +924,7 @@ served. `/healthz` is unaffected.
 | `platform.session-runtime.pass-check-listener-not-loopback` | `passCheckListener` is not a loopback address. |
 | `platform.session-runtime.pass-check-listener-not-distinct` | `passCheckListener` is the address of another listener. |
 | `platform.session-runtime.function-prefix-not-its-own` | A function's `prefix` is not `/api/functions/<id>`. |
-| `platform.session-runtime.function-stream-caller` | A function with `stream` has a `coordinator` caller. |
+| `platform.session-runtime.function-stream-caller` | A function with `stream` has a `coordinator` or `webhook` caller. |
 | `platform.session-runtime.function-stream-range` | A function's `stream.maximumSeconds` is below its `timeoutSeconds`, or above 60 with a public caller. |
 | `platform.session-runtime.gateway-pass-check-port-missing` | The file declares functions, but `gateway.service` names no `passCheckPort`. |
 | `platform.session-runtime.gateway-pass-check-port-mismatch` | `gateway.service.passCheckPort` differs from the port of `passCheckListener`. |
@@ -990,8 +991,9 @@ the pass may reach. It has no authentication of its own beyond the pass,
 and trusts the gateway's internal door to have removed every other
 credential. A function host that reached it directly could swap its pass
 there and keep the token it got back: that token works at the module until
-the token's own expiry, which can be an hour, where a pass works for at
-most 60 seconds and only through the gateway. So the runtime file refuses
+the token's own expiry, which can be an hour. A page pass works through the
+gateway for up to 60 seconds, or up to 900 seconds when a stream allows
+product calls throughout the answer. So the runtime file refuses
 a `passCheckListener` that is not loopback, and the service and the gateway
 share one network namespace. The function host must run outside that
 namespace: a host that shares it reaches every loopback port of the
@@ -1053,6 +1055,8 @@ audience at sign-in and renewal.
 
 ### The session store is bounded
 
+PostgreSQL keeps sealed sessions and pending sign-ins across restarts.
+The one replica holds passes and choice locks in memory.
 The store holds at most `session.maximumSessions` sessions. A session ends in any
 of these ways:
 

@@ -6,7 +6,7 @@ authorization, configuration, disclosure, durable state, and audit-release
 contract. Reuse a primitive when its semantics fit; do not move product policy
 into the platform just to remove superficially similar code.
 
-Platform owns the session service's runtime file, in-memory sessions,
+Platform owns the session service's runtime file, PostgreSQL session store,
 browser sign-in and sign-out, private per-call gateway check and Envoy
 fragments. Among workspace crates and every other `registry-*` package,
 `registry-session` reaches only `registry-platform-*` crates. Only

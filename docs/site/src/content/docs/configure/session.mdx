@@ -23,7 +23,7 @@ while Envoy attaches each person's bearer token on authorised product calls.
 - Install: published from v0.51.0 for Linux amd64/arm64 and macOS arm64 (`rstack install session`
   from v0.55.0, or `ghcr.io/registrystack/registry-session` by digest from v0.52.0 with runtime
   config at `/etc/registry-session/runtime.yaml` and audit dir writable by UID 65532).
-- Topology: run **one replica** (sessions are in-memory only, restarts require re-sign-in). Put TLS
+- Run **one replica** with its own PostgreSQL database. Put TLS
   in front of the public listener, and keep `checkListener` (and `reviewCheckListener` if enabled)
   reachable **only** by Envoy because responses carry bearer tokens.
 
@@ -83,6 +83,15 @@ signIns:
     scopes: [registry:read]
 session:
   idleLifetimeSeconds: 1800
+  store:
+    database:
+      runtimeUrlRef: secret:file/session-runtime-url
+      migrationUrlRef: secret:file/session-migration-url
+      caBundleRef: secret:file/session-database-ca
+    sealingKeys:
+      current:
+        version: 1
+        keyRef: secret:file/session-sealing-key
 me:
   claims: [sub, name]
 audit:
@@ -114,10 +123,34 @@ Key configuration rules:
     crates/registry-session/src/cookies.rs; crates/registry-platform-config/src/session_functions.rs;
     crates/registry-session/tests/public.rs; crates/registry-session/tests/binary.rs. */}
 
+### Set up the Session database
+
+Before upgrading to v0.60.0, add `session.store` as shown above.
+The first deployment signs everyone out once. Later restarts preserve sessions and sign-ins in progress.
+Function passes stay in memory and expire on restart.
+
+1. Create a dedicated PostgreSQL database with a migration role that owns it and a separate runtime role.
+   Put their connection URLs and the database CA certificate in the three files named under `database`.
+   At startup Session creates the tables and grants the runtime role access. The runtime pool has a fixed limit of 16 connections.
+2. Put 32 random bytes in the file named by `sealingKeys.current.keyRef`. Keep it separate from database backups.
+   Keep the same key and version across restarts.
+3. To rotate the key, move the current entry to `sealingKeys.previous` and give the new key a fresh version.
+   Keep the previous key for the longer of `session.absoluteLifetimeSeconds` and `session.signInLifetimeSeconds`, counted from when the process using the old key stopped.
+   If you remove it early, Session warns at startup about missing versions, affected people must sign in again and their old refresh tokens can remain valid until issuer expiry.
+
+Idle expiry can be up to 60 seconds late because Session records the last access time at most once a minute.
+It never shortens the idle lifetime. The absolute lifetime still applies.
+
+{/* Evidence: products/platform/examples/session/runtime.yaml;
+    crates/registry-session/src/config/store.rs; crates/registry-session/src/store_postgres.rs POOL_SIZE;
+    crates/registry-session/src/store_postgres/migrations/grants.rs;
+    crates/registry-session/src/store_postgres/sessions.rs TOUCH_ALLOWANCE;
+    crates/registry-session/tests/store.rs. */}
+
 ### Configure call context signing
 
 Set `functions.serviceId` whenever you declare `functions`.
-If any function admits a `page`, `machine`, or `coordinator` caller, Session requires a key to sign the call context.
+If any function admits a `page`, `machine`, `coordinator` or `webhook` caller, Session requires a key to sign the call context.
 With public callers only or no functions, you can omit the key unless people need to [act for a party](#act-for-a-party).
 Add this top-level block to the runtime file when you need signing:
 
@@ -180,8 +213,7 @@ A verifier still holding only the current set answers `400 call-context.invalid`
    - [Registry Scheduling](../../security/scheduling/#scope-and-trust-boundaries)
    - [Registry Adapter](../../configure/adapter/#verify-call-context-from-session)
 4. Point `callContext.signingKeyRef` at the new file and restart Session.
-   Session keeps sessions only in memory, so this restart signs everyone out. Plan it as a sign-in interruption.
-   Restarting the verifiers in step 3 ends no sessions.
+   Sessions survive the restart. Allow active function calls to finish before restarting.
 5. Keep the previous public key until every context it signed has expired: the 60-second lifetime plus 30 seconds of clock leeway.
    Then mount the next set alone and restart each verifier again.
 
@@ -336,8 +368,8 @@ Then `GET /session/me` reports `actingFor: null` and you can fetch a fresh list.
 5. Unavailable audit journal: `503 session.unavailable`, because Session writes `acting-for-set` before storing the choice.
 
 Other HTTP methods on `/session/acting-for` return `405 session.method-not-allowed`.
-A failed choice leaves the earlier choice as it was.
-A clear (`DELETE /session/acting-for`) and a sign-out always work without the audit journal, while still requiring their normal checks (the same-origin entry rule for both, and a live session for `DELETE`).
+A failed choice leaves the earlier choice as it was. If another change to the same session wins, retry the choice after `503 session.unavailable`.
+A clear (`DELETE /session/acting-for`) and a sign-out work without the audit journal while the store is reachable. Both require the same-origin entry rule and `DELETE` requires a live session.
 Repeating `PUT` with the pair already stored, or sending `DELETE` when no party is stored, is a `204` no-op that writes nothing to the journal and succeeds even during a journal outage.
 Session makes no mandate decision and looks nothing up at the register. Each product enforces mandate and access rules on calls.
 
@@ -354,7 +386,7 @@ The choice is session-wide, so a concurrent call to a register would go out in t
 
 The chosen party stays on the session until replaced, cleared, or the session ends.
 Direct-call `Txn-Token` contexts expire 60 seconds after issue.
-A function pass snapshots the choice at admission and keeps it until the pass ends (at most `timeoutSeconds`, up to 60 seconds, or session end), independent of any later `PUT` or `DELETE` on the session.
+A function pass keeps the choice it saw at admission until release, session end or the [pass deadline](#streamed-answers), even after a later `PUT` or `DELETE`.
 See [Acting for a party and the choice journal](../../security/session/#acting-for-a-party-and-the-choice-journal) for the audit journal contract and security boundaries.
 
 {/* Evidence: crates/registry-session/src/public.rs parse_acting_for, apply_acting_for_set,
@@ -571,13 +603,60 @@ door's `/source/` route with the matching `accessProfile`. When upgrading, remov
     crates/registry-platform-config/src/service_compiler.rs, ProductKind;
     deploy/helm/registry-stack/tests/test_chart_contract.py. */}
 
+## Inline webhooks
+
+For a function with `callers.webhook`, set `delivery: inline`, `scheme` and `secretRef` on that caller.
+Configure a separate loopback `webhookCheckListener` and set `gateway.service.webhookCheckPort` to its port.
+Allow only Envoy to reach it. Regenerate the gateway and give the provider the HTTPS POST URL for its scheme.
+
+- `standard-webhooks` uses `/api/webhooks/functions/<id>`. Put the provider's 32 to 64 raw key bytes in the secret file.
+  Keep the clocks within 300 seconds. A retry can carry the same `webhook-id`.
+- `path-token` uses `/api/webhooks/functions/<id>/<token>`. Store 32 random bytes encoded as 43 unpadded base64url characters in the file.
+  Leave off the trailing newline. Keep this URL out of logs. Each delivery gets a fresh event ID, even on a retry.
+
+Session admits each verified copy. Make the handler safe to repeat and give it only the service permissions it needs.
+
+{/* Evidence: crates/registry-session/src/config/functions.rs;
+    crates/registry-session/src/check/webhook_door.rs; crates/registry-session/tests/webhook.rs. */}
+
+## Streamed answers
+
+In `functions.entries`, set `stream: {}` on a page, public or machine function to use the defaults.
+Omit `stream` for webhook or Coordinator callers. Without it, the whole answer must finish within `timeoutSeconds`.
+
+| Runtime setting | Deadline | Envoy route timeout |
+| --- | --- | --- |
+| `timeoutSeconds` | First byte, default 10 seconds. Use 1 to 60 for page or public callers and 1 to 900 otherwise. | First byte plus 2 seconds |
+| `stream.idleSeconds` | Gap between chunks, default 30 seconds, range 1 to 900 | Idle limit plus 2 seconds |
+| `stream.maximumSeconds` | Total from admission, default 60 seconds. Use at least `timeoutSeconds` and at most 900 seconds, or 60 for public callers. | Total limit plus 2 seconds |
+
+The host can act as the person on declared products until `timeoutSeconds`, or until `maximumSeconds` with `stream.productCalls: true`.
+Grant the longer window only when needed. Each signed context lasts at most 60 seconds.
+Session refuses swaps after the pass deadline with `403 session.call-ended`.
+The call still occupies its slots until release or two seconds after the maximum.
+Ending the session invalidates its passes immediately. An answer already in progress can continue until `maximumSeconds`.
+
+On release, the host sends `registry-function-answer-ended` with `DELETE /registry-call-pass`.
+Read the two fields of a `function-end` journal entry separately.
+
+| Field | Meaning |
+| --- | --- |
+| `ended` | The first reason Session closed the call, one of `released`, `deadline`, `session-ended` or `stopped`. |
+| `answerEnded` | How the host says the answer ended, one of `completed`, `timeout`, `idle`, `max`, `caller-gone` or `failed`. Absent without a valid report. |
+
+{/* Evidence: crates/registry-session/src/config/functions.rs stream_findings;
+    crates/registry-session/src/gateway.rs; crates/registry-session/src/check/pass_door.rs;
+    crates/registry-session/src/journal.rs; crates/registry-session/README.md. */}
+
 ## Public rate limits and access logs
 
 - `rateLimits.globalPublic` (`requestsPerMinute` default 900, `burst` default 300, range 1 to
   1,000,000) governs `GET`/`HEAD` on `public: true` pages and all public function calls
   (independent of `globalSignIn` and signed sessions, public functions share one caller concurrency
   cap `min(perCaller, total)`). Enforce per-client rate limits, bot/DoS controls, body limits
-  `<= limits.bodyBytes`, and timeouts `>= limits.timeoutSeconds` (max 60s) at your ingress.
+  `<= limits.bodyBytes`, and timeouts `>= limits.timeoutSeconds` at your ingress.
+- For streams, turn off response buffering, set the read timeout above `idleSeconds` and allow at least
+  `maximumSeconds` in total. All visitors to a public stream share `concurrency.perCaller`.
 - On managers serving public pages or functions, disable tracing and router access logs and use
   only Session's generated `access-log.yaml` (Session audits minute-level public function counts,
   public pages leave no Session audit entry).

@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- BREAKING: Before upgrading, [configure `session.store`](../../docs/site/src/content/docs/configure/session.mdx#set-up-the-session-database)
+  with a dedicated PostgreSQL database, separate migration and runtime roles
+  and a 32-byte sealing key. The first deployment signs everyone out once.
+  Sessions and pending sign-ins survive later restarts. Keep one replica.
+- Functions can receive [inline webhooks](../../docs/site/src/content/docs/configure/session.mdx#inline-webhooks).
+  Declare `delivery: inline`, choose `standard-webhooks` or `path-token` and
+  provide the verifier secret. Make writes safe to repeat.
+- Session's `function-end` journal entries now distinguish why Session closed
+  the call (`ended`) from how the host reports the answer ended (`answerEnded`).
+  Allow the new field in journal readers and handle its absence.
+
 - BREAKING: Pages that send `Registry-Acting-For` must
   [choose the party through Session](../../docs/site/src/content/docs/configure/session.mdx#act-for-a-party).
   Remove caller-supplied `Registry-Acting-For`, `Registry-Acting-For-Actor`,
@@ -15,7 +26,7 @@
 - BREAKING: Before upgrading `registry-session`, configure
   [call context signing](../../docs/site/src/content/docs/configure/session.mdx#configure-call-context-signing)
   for existing functions that admit any non-public caller (`page`, `machine`,
-  or `coordinator`), even if nobody acts for a party. Set
+  `coordinator` or `webhook`), even if nobody acts for a party. Set
   `callContext.signingKeyRef` to a dedicated `secret:file/` reference for
   a private ES256 P-256 JWK. Without it, Session refuses the configuration
   with `platform.session-runtime.call-context-key-missing`. Public-only
