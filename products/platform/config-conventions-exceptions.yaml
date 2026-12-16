@@ -811,6 +811,18 @@ exceptions:
   class: exchange-model
   reason: Messaging RetryPolicy expresses delivery retry backoff in whole seconds, while Adapter polling uses milliseconds for subsecond intervals. The shared initialDelay stem names separate product-owned schedules; changing the Messaging unit would change its published project contract.
   resolution: Permanent for the Messaging project v1alpha1 retry policy; reconsider if its retry schedule grammar changes.
+- rule: CFG-QTY-2
+  format: scheduling/project
+  location: products/scheduling/generated/project/project.schema.json#/$defs/DurationSelectionPolicy/properties/maximumMinutes
+  class: exchange-model
+  reason: "DurationSelectionPolicy states caller-selectable booking durations as the published triplet minimumMinutes, maximumMinutes and incrementMinutes, in whole minutes on one lattice. The maximumSeconds members of function stream limits are separate clocks in seconds. Respelling this member would split the triplet's unit and change the published Scheduling project contract."
+  resolution: "Permanent for the Scheduling project v1alpha1 duration selection policy. duration_selection_must_bound_the_default_on_its_increment_lattice verifies the reader's lattice, and interval_and_resource_choice_are_optional_and_bounded_in_authoring_schemas verifies the schema bounds."
+- rule: CFG-SEC-1
+  format: rstack/service
+  location: products/platform/generated/dev/service.v1alpha1.schema.json#/$defs/WebhookDeclaration/properties/secret
+  class: exchange-model
+  reason: "secret is the declaration name the rstack service v1alpha1 webhook caller model fixes beside scheme and delivery. It is a LocalId that holds no key material and names no secret provider. Deployment turns it into secret:file/webhook-<name>, which only Session reads, and a development run stages its value from preview.secrets for Session alone."
+  resolution: "Permanent for the rstack service v1alpha1 webhook caller. a_webhook_secret_uses_the_secret_grammar_and_reaches_no_function verifies the name grammar and refuses a name that is also a function secret, and projects_an_inline_webhook_caller_with_its_session_secret_and_detects_drift verifies the Session reference."
 - rule: CFG-NAME-3
   format: adapter/job-runtime
   location: products/adapter/schemas/job-runtime.v1alpha1.schema.json#/$defs/FileSource/properties/maxMessagesPerPoll
