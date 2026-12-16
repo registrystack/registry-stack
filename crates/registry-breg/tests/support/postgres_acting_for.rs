@@ -8436,6 +8436,217 @@ async fn real_postgres_acting_for_headerless_rebase_cannot_move_a_party_recorded
     fixture.database.cleanup().await;
 }
 
+/// The `propose-facility` grant of `profile` among its `kind` permissions.
+fn facility_grant<'a>(project: &'a mut Value, profile: &str, kind: &str) -> &'a mut Value {
+    project["accessProfiles"][profile]["permissions"][kind]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|grant| grant["action"] == "propose-facility")
+        .expect("propose-facility grant")
+}
+
+/// The mirror of [`split_rebaser_project`]: `member-rebaser` holds `rebase`
+/// on the member's membership-bounded, owner-role Proposal entry, while its
+/// Start grant on `propose-facility` bounds its targets without any
+/// membership source: every target is unrestricted. `member` requires
+/// `membership:use`, so a caller holding only `membership:rebaser` sees
+/// `member-rebaser` alone.
+fn swapped_rebaser_project() -> Value {
+    let (_, start_targets) = split_rebaser_variants()
+        .into_iter()
+        .find(|(variant, _)| *variant == "unrestricted")
+        .expect("unrestricted variant");
+    // The partyless entry is replaced whole below, so its targets do not matter.
+    let mut project = split_rebaser_project(Value::Null);
+    project["accessProfiles"]["member"]["requiredScopes"] = json!(["membership:use"]);
+    let member_entry = facility_grant(&mut project, "member", "proposals").clone();
+    *facility_grant(&mut project, "member-rebaser", "proposals") = member_entry;
+    facility_grant(&mut project, "member-rebaser", "actions")["targets"] = start_targets;
+    project
+}
+
+/// Asserts that the Rebase operation of `document` advertises the party
+/// header with the `acting-for.not-held` code and that code's example exactly
+/// when `advertised`, and keeps `request.acting-for-not-applicable` either way.
+fn assert_rebase_acting_for(label: &str, document: &Value, advertised: bool) {
+    let operation = &document["paths"]["/v1/proposals/{proposal_id}/rebase"]["post"];
+    assert!(operation.is_object(), "{label}: Rebase is documented");
+    let lists = |problem: &Value, code: &str| {
+        problem["schema"]["allOf"][1]["properties"]["code"]["enum"]
+            .as_array()
+            .is_some_and(|codes| codes.iter().any(|listed| listed == code))
+    };
+    let party = operation["parameters"]
+        .as_array()
+        .is_some_and(|parameters| {
+            parameters
+                .iter()
+                .any(|parameter| parameter["name"] == "Registry-Acting-For")
+        });
+    assert_eq!(party, advertised, "{label}: Registry-Acting-For parameter");
+    let forbidden = &operation["responses"]["403"]["content"]["application/problem+json"];
+    assert_eq!(
+        lists(forbidden, "acting-for.not-held"),
+        advertised,
+        "{label}: 403 acting-for.not-held code"
+    );
+    assert_eq!(
+        forbidden["examples"].get("acting-for.not-held").is_some(),
+        advertised,
+        "{label}: 403 acting-for.not-held example"
+    );
+    let invalid = &operation["responses"]["400"]["content"]["application/problem+json"];
+    assert!(
+        lists(invalid, "request.acting-for-not-applicable"),
+        "{label}: 400 request.acting-for-not-applicable code"
+    );
+}
+
+/// A party on Rebase needs both the Rebase entry and the Start grant paired
+/// with it to name a party. When only the entry does, a party header is not
+/// applicable, even for a party the caller holds, and is never `not-held`.
+#[tokio::test]
+async fn real_postgres_acting_for_party_on_rebase_without_a_usable_start_grant_is_not_applicable() {
+    let fixture = ActingForFixture::create_with(swapped_rebaser_project()).await;
+    let steward = fixture.token("steward", "records:manage membership:use");
+    let member = fixture.token("member-sw", "membership:rebaser membership:use");
+    let org_a = fixture
+        .create_org_with_owner(&steward, "SW Org A", Some("member-sw"), "sw-org-a")
+        .await;
+    let unheld = fixture.create_org(&steward, "SW Org C", "sw-org-c").await;
+    fixture
+        .create_membership(&steward, &org_a, "member-sw", true, None, None, "sw-mem-a")
+        .await;
+    let (s, _, started) = fixture
+        .send(
+            Method::POST,
+            "/v1/actions/propose-facility/proposals?accessProfile=member",
+            &member,
+            &[
+                ("idempotency-key", "sw-start"),
+                ("registry-acting-for", org_a.as_str()),
+            ],
+            Some(json!({"input": {"organization": org_a, "label": "Party A Clinic"}})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{started}");
+    assert_eq!(started["actingFor"], org_a.as_str(), "{started}");
+    let id = started["id"].as_str().unwrap().to_owned();
+    let (s, headers, got) = fixture
+        .send(
+            Method::GET,
+            &format!("/v1/proposals/{id}?accessProfile=member"),
+            &member,
+            &[("registry-acting-for", org_a.as_str())],
+            None,
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{got}");
+    let etag = etag_of(&headers);
+    let rebase = |profile: &'static str, key: &'static str, party: String| {
+        let member = member.clone();
+        let id = id.clone();
+        let etag = etag.clone();
+        let org_a = org_a.clone();
+        let fixture = &fixture;
+        async move {
+            fixture
+                .send(
+                    Method::POST,
+                    &format!("/v1/proposals/{id}/rebase?accessProfile={profile}"),
+                    &member,
+                    &[
+                        ("idempotency-key", key),
+                        ("if-match", etag.as_str()),
+                        ("registry-acting-for", party.as_str()),
+                    ],
+                    Some(json!({"input": {"organization": org_a, "label": "Rebased"}})),
+                )
+                .await
+        }
+    };
+
+    // The Rebase entry alone could narrow to party A, but the Start grant
+    // paired with it on this profile names no party.
+    for (key, party) in [("sw-rb-held", &org_a), ("sw-rb-unheld", &unheld)] {
+        let (s, _, refused) = rebase("member-rebaser", key, party.clone()).await;
+        assert_eq!(s, StatusCode::BAD_REQUEST, "{key}: {refused}");
+        assert_eq!(
+            refused["code"], "request.acting-for-not-applicable",
+            "{key}: {refused}"
+        );
+    }
+
+    // Positive control: with both grants usable, an unheld party is not held
+    // and a held one is accepted.
+    let (s, _, refused) = rebase("member", "sw-member-unheld", unheld.clone()).await;
+    assert_eq!(s, StatusCode::FORBIDDEN, "{refused}");
+    assert_eq!(refused["code"], "acting-for.not-held");
+    let (s, _, rebased) = rebase("member", "sw-member-held", org_a.clone()).await;
+    assert_eq!(s, StatusCode::OK, "{rebased}");
+    assert_eq!(rebased["actingFor"], org_a.as_str(), "{rebased}");
+
+    fixture.database.cleanup().await;
+}
+
+/// The static document and the caller-filtered documents, with a profile
+/// selected or not, advertise the party header and `acting-for.not-held` on
+/// Rebase only where a usable Rebase entry pairs with a usable Start grant.
+#[tokio::test]
+async fn real_postgres_acting_for_rebase_documents_omit_not_held_without_a_usable_start_pair() {
+    let project = swapped_rebaser_project();
+    let static_document = |project: &Value| -> Value {
+        let compiled = ActingForFixture::compile(project);
+        let artifact = compiled
+            .artifacts()
+            .get("generated/openapi.json")
+            .expect("generated OpenAPI");
+        serde_json::from_slice(&artifact.bytes).expect("generated OpenAPI JSON")
+    };
+    // Positive control: the member's Rebase entry and Start grant both name
+    // a party.
+    assert_rebase_acting_for("static", &static_document(&project), true);
+    // Without the member's rebase, every Rebase entry in the registry pairs
+    // with a Start grant that names no party.
+    let mut lone = project.clone();
+    facility_grant(&mut lone, "member", "proposals")["operations"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|operation| operation != "rebase");
+    assert_rebase_acting_for("static lone", &static_document(&lone), false);
+
+    let fixture = ActingForFixture::create_with(project).await;
+    // Both profiles are visible to `member`; only `member-rebaser` is
+    // visible to `rebaser`.
+    let member = fixture.token("member-sd", "membership:rebaser membership:use");
+    let rebaser = fixture.token("rebaser-sd", "membership:rebaser");
+    let filtered = async |token: &str, uri: &str| {
+        let request = Request::get(uri)
+            .header("authorization", format!("Bearer {token}"))
+            .body(Body::empty())
+            .unwrap();
+        let response = send_and_check_echo(&fixture.app, request).await;
+        assert_eq!(response.status(), StatusCode::OK, "{uri}");
+        let bytes = to_bytes(response.into_body(), 8 * 1024 * 1024)
+            .await
+            .unwrap();
+        serde_json::from_slice::<Value>(&bytes).expect("caller-filtered OpenAPI JSON")
+    };
+    let member_selected = filtered(&member, "/openapi.json?accessProfile=member").await;
+    let rebaser_selected = filtered(&member, "/openapi.json?accessProfile=member-rebaser").await;
+    let both_unselected = filtered(&member, "/openapi.json").await;
+    let rebaser_unselected = filtered(&rebaser, "/openapi.json").await;
+    fixture.database.cleanup().await;
+
+    // Positive controls: the member's own pair is usable, and with no
+    // profile selected the route aggregates it.
+    assert_rebase_acting_for("member selected", &member_selected, true);
+    assert_rebase_acting_for("both unselected", &both_unselected, true);
+    assert_rebase_acting_for("member-rebaser selected", &rebaser_selected, false);
+    assert_rebase_acting_for("member-rebaser unselected", &rebaser_unselected, false);
+}
+
 /// A project in which the member may also rebase `propose-facility`.
 fn member_rebase_project() -> Value {
     let mut project = acting_for_project();
