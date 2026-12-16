@@ -1439,8 +1439,13 @@ pub(crate) fn openapi_action_operation(
             "Idempotency key bound to the action route, selected profile, package revision, normalized action input, preconditions, and granted result contract.",
         ));
     }
-    let capabilities =
-        immediate_action_problem_capabilities(route, action, entities, access_profiles);
+    let capabilities = immediate_action_problem_capabilities(
+        route,
+        action,
+        entities,
+        access_profiles,
+        acting_for_mode,
+    );
     let mut responses = action_operation_responses(route, action, capabilities);
     append_acting_for_headers(&mut parameters, &mut responses, acting_for_mode);
     operation.insert("parameters".to_owned(), Value::Array(parameters));
@@ -2355,7 +2360,7 @@ pub(crate) fn action_may_refuse_disclosure_write(
 #[derive(Clone, Copy, Default)]
 struct ImmediateActionProblemCapabilities {
     may_refuse_write: bool,
-    may_use_acting_for: bool,
+    acting_for_mode: ActingForHeaderMode,
     may_transfer_acting_for: bool,
     may_overlap_membership_validity: bool,
     may_require_access_reason: bool,
@@ -2368,16 +2373,18 @@ fn immediate_action_problem_capabilities(
     action: &CompiledAction,
     entities: &BTreeMap<String, CompiledEntity>,
     access_profiles: OpenApiAccessProfiles<'_>,
+    acting_for_mode: ActingForHeaderMode,
 ) -> ImmediateActionProblemCapabilities {
     if action.execution.is_proposal() || !route_admits_any_profile(route, access_profiles, |_| true)
     {
-        return ImmediateActionProblemCapabilities::default();
+        return ImmediateActionProblemCapabilities {
+            acting_for_mode,
+            ..Default::default()
+        };
     }
     let may_refuse_write = invoke_may_refuse_write(route, action, entities, access_profiles);
-    let may_use_acting_for =
-        immediate_action_may_use_acting_for(route, action, entities, access_profiles);
     let may_transfer_acting_for = route.kind == ActionRouteKind::Invoke
-        && may_use_acting_for
+        && acting_for_mode != ActingForHeaderMode::None
         && action
             .effects
             .iter()
@@ -2429,47 +2436,13 @@ fn immediate_action_problem_capabilities(
     };
     ImmediateActionProblemCapabilities {
         may_refuse_write,
-        may_use_acting_for,
+        acting_for_mode,
         may_transfer_acting_for,
         may_overlap_membership_validity,
         may_require_access_reason,
         may_fail_guard,
         may_fail_field_encryption,
     }
-}
-
-/// Whether an immediate Action route described by the document admits at least
-/// one permission whose target locks support `Registry-Acting-For`.
-fn immediate_action_may_use_acting_for(
-    route: &CompiledActionRoute,
-    action: &CompiledAction,
-    entities: &BTreeMap<String, CompiledEntity>,
-    access_profiles: OpenApiAccessProfiles<'_>,
-) -> bool {
-    if action.execution.is_proposal() {
-        return false;
-    }
-    route_admits_any_profile(route, access_profiles, |profile_id| {
-        action
-            .permissions
-            .iter()
-            .filter(|permission| {
-                permission.profile_id == profile_id
-                    && permission.operations.contains(&route.operation)
-            })
-            .any(|permission| {
-                crate::acting_for::explain_grant(
-                    entities,
-                    permission.entity_target_locks().map(|target| {
-                        (
-                            target.entity_id.as_str(),
-                            target.membership_boundaries.as_slice(),
-                        )
-                    }),
-                )
-                .is_some_and(|grant| grant.usable)
-            })
-    })
 }
 
 /// Whether a profile described by the document can reach `observe_target` for
@@ -2504,7 +2477,10 @@ fn profile_has_observable_action_target(
     ) -> bool,
 ) -> bool {
     let Some(grant) = action.permissions.iter().find(|grant| {
-        grant.profile_id == profile_id && grant.operations.contains(&Operation::Invoke)
+        // observe_target reads with the selected profile and no statement.
+        grant.profile_id == profile_id
+            && grant.operations.contains(&Operation::Invoke)
+            && grant.acting_for.is_none()
     }) else {
         return false;
     };
@@ -2722,6 +2698,7 @@ fn action_operation_responses(
     if route.operation == Operation::Start {
         let mut document = json!({"operationId":route.id,"responses":responses});
         proposal_artifacts::append_operation_problems(&mut document, "post");
+        proposal_artifacts::append_acting_for_problems(&mut document, capabilities.acting_for_mode);
         return document["responses"].take();
     }
 
@@ -2793,8 +2770,10 @@ fn action_problem_responses(
             vec![
                 ProblemExample::from_code(ProblemCode::RequestInvalid),
                 ACCESS_PROFILE_AMBIGUOUS,
+                ProblemExample::from_code(ProblemCode::CallContextInvalid),
                 ProblemExample::from_code(ProblemCode::RequestActingForInvalid),
                 ProblemExample::from_code(ProblemCode::RequestActingForNotApplicable),
+                ProblemExample::from_code(ProblemCode::RequestActingForStatementNotAccepted),
             ],
         ),
         ("401", vec![AUTHENTICATION_REFUSAL_EXAMPLE]),
@@ -2819,6 +2798,14 @@ fn action_problem_responses(
             vec![ProblemExample::from_code(ProblemCode::RequestTimeout)],
         ),
     ]);
+    if capabilities.acting_for_mode.accepts_statement() {
+        responses
+            .entry("400")
+            .or_default()
+            .push(ProblemExample::from_code(
+                ProblemCode::RequestActingForStatementRequired,
+            ));
+    }
     if kind == ActionRouteKind::Availability && capabilities.may_require_access_reason {
         responses
             .entry("400")
@@ -2857,7 +2844,7 @@ fn action_problem_responses(
             ProblemExample::from_code(ProblemCode::MutationConflict),
             ProblemExample::from_code(ProblemCode::IdempotencyConflict),
         ];
-        if capabilities.may_use_acting_for {
+        if capabilities.acting_for_mode != ActingForHeaderMode::None {
             conflict_problems.push(ProblemExample::from_code(
                 ProblemCode::ActingForTargetOutsideParty,
             ));
@@ -2908,7 +2895,7 @@ fn action_problem_responses(
                 ));
         }
     }
-    if capabilities.may_use_acting_for {
+    if capabilities.acting_for_mode != ActingForHeaderMode::None {
         responses
             .entry("403")
             .or_default()
@@ -4803,10 +4790,12 @@ pub(crate) fn append_discovery_openapi(
     };
     let acting_for_400 = || {
         narrowed_problem_response(
-            "Registry-Acting-For is malformed or not applicable to discovery routes.",
+            "Call context is invalid or Registry-Acting-For headers are malformed or not accepted on discovery routes.",
             &[
+                ProblemCode::CallContextInvalid,
                 ProblemCode::RequestActingForInvalid,
                 ProblemCode::RequestActingForNotApplicable,
+                ProblemCode::RequestActingForStatementNotAccepted,
             ],
             false,
         )
@@ -5288,11 +5277,13 @@ pub(crate) fn append_gis_metadata_openapi(
 
     let bad_request_400 = || {
         narrowed_problem_response(
-            "Query string is not accepted or Registry-Acting-For is malformed or not applicable to GIS routes.",
+            "Query string is not accepted, call context is invalid, or Registry-Acting-For headers are malformed or not accepted on GIS routes.",
             &[
+                ProblemCode::CallContextInvalid,
                 ProblemCode::QueryInvalid,
                 ProblemCode::RequestActingForInvalid,
                 ProblemCode::RequestActingForNotApplicable,
+                ProblemCode::RequestActingForStatementNotAccepted,
             ],
             false,
         )
@@ -5605,11 +5596,13 @@ pub(crate) fn append_gis_collection_openapi(
                         }
                     },
                     "400": narrowed_problem_response(
-                        "Query string is not accepted or Registry-Acting-For is malformed or not applicable to GIS routes.",
+                        "Query string is not accepted, call context is invalid, or Registry-Acting-For headers are malformed or not accepted on GIS routes.",
                         &[
+                            ProblemCode::CallContextInvalid,
                             ProblemCode::QueryInvalid,
                             ProblemCode::RequestActingForInvalid,
                             ProblemCode::RequestActingForNotApplicable,
+                            ProblemCode::RequestActingForStatementNotAccepted,
                         ],
                         false,
                     ),
@@ -5686,7 +5679,10 @@ pub(crate) fn append_gis_collection_openapi(
         ),
     ]);
 
-    let mut items_400_codes = vec![ProblemCode::QueryCursorInvalid];
+    let mut items_400_codes = vec![
+        ProblemCode::CallContextInvalid,
+        ProblemCode::QueryCursorInvalid,
+    ];
     if required_filters_example.is_some() {
         items_400_codes.push(ProblemCode::QueryFilterRequired);
     }
@@ -5697,9 +5693,10 @@ pub(crate) fn append_gis_collection_openapi(
     items_400_codes.extend([
         ProblemCode::RequestActingForInvalid,
         ProblemCode::RequestActingForNotApplicable,
+        ProblemCode::RequestActingForStatementNotAccepted,
     ]);
     let mut items_400 = narrowed_problem_response(
-        "Query parameters, cursor, access reason, or Registry-Acting-For header were refused.",
+        "Query parameters, cursor, access reason, call context, or Registry-Acting-For headers were refused.",
         &items_400_codes,
         false,
     );
@@ -6106,12 +6103,19 @@ pub(crate) struct ActingForGrantSummary {
     has_ordinary_party: bool,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub(crate) enum ActingForHeaderMode {
+    #[default]
     None,
     OrdinaryParty,
     Mixed,
     StatementOnly,
+}
+
+impl ActingForHeaderMode {
+    fn accepts_statement(self) -> bool {
+        matches!(self, Self::Mixed | Self::StatementOnly)
+    }
 }
 
 impl ActingForGrantSummary {
@@ -6186,6 +6190,8 @@ fn record_route_acting_for_summary(
     )
 }
 
+/// Summarize the visible Action grants, including which target locks support
+/// `Registry-Acting-For`, for both headers and reachable problem codes.
 fn action_acting_for_summary<'a>(
     route: &CompiledActionRoute,
     action: &CompiledAction,
@@ -6237,10 +6243,7 @@ fn append_acting_for_headers(
         json!({"type": "string", "format": "uuid"}),
         party_description,
     ));
-    if matches!(
-        mode,
-        ActingForHeaderMode::Mixed | ActingForHeaderMode::StatementOnly
-    ) {
+    if mode.accepts_statement() {
         let (actor_required, actor_description) = match mode {
             ActingForHeaderMode::StatementOnly => (
                 true,
@@ -9840,6 +9843,25 @@ mod discovery_openapi_tests {
         assert_closed_schema_refs, compile_entry_project, profile_spec, static_openapi,
     };
 
+    fn metadata_bad_request_schema(document: &Value, path: &str) -> jsonschema::JSONSchema {
+        use crate::problem::ProblemCode;
+
+        let schema = compile_openapi_response_schema(
+            document,
+            path,
+            "get",
+            "400",
+            "application/problem+json",
+        );
+        for code in [
+            ProblemCode::CallContextRequired,
+            ProblemCode::RequestActingForStatementRequired,
+        ] {
+            assert!(!schema.is_valid(&problem_example("400", code.code(), code.description())));
+        }
+        schema
+    }
+
     fn contains_key(value: &Value, needle: &str) -> bool {
         match value {
             Value::Object(map) => {
@@ -9983,8 +10005,10 @@ mod discovery_openapi_tests {
                 (
                     "400",
                     vec![
+                        "call-context.invalid",
                         "request.acting-for-invalid",
                         "request.acting-for-not-applicable",
+                        "request.acting-for-statement-not-accepted",
                     ],
                 ),
                 ("401", vec!["authentication.refused"]),
@@ -9997,6 +10021,12 @@ mod discovery_openapi_tests {
                 assert!(
                     response["headers"].get("Registry-Engine-Version").is_none(),
                     "{path} {status} must not advertise Registry-Engine-Version"
+                );
+                assert_eq!(
+                    response["content"]["application/problem+json"]["schema"]["allOf"][1]
+                        ["properties"]["code"]["enum"],
+                    json!(expected_codes),
+                    "{path} {status} code enum"
                 );
                 let validator = compile_openapi_response_schema(
                     &document,
@@ -10020,13 +10050,7 @@ mod discovery_openapi_tests {
                 }
             }
 
-            let bad_400 = compile_openapi_response_schema(
-                &document,
-                path,
-                "get",
-                "400",
-                "application/problem+json",
-            );
+            let bad_400 = metadata_bad_request_schema(&document, path);
             assert!(!bad_400.is_valid(&problem_example(
                 "400",
                 "query.invalid",
@@ -10497,9 +10521,11 @@ accessProfiles:
                 (
                     "400",
                     vec![
+                        "call-context.invalid",
                         "query.invalid",
                         "request.acting-for-invalid",
                         "request.acting-for-not-applicable",
+                        "request.acting-for-statement-not-accepted",
                     ],
                 ),
                 ("401", vec!["authentication.refused"]),
@@ -10509,6 +10535,12 @@ accessProfiles:
                 let response = &responses[status];
                 assert_no_store_and_traceparent_headers(response);
                 assert!(response["headers"].get("Vary").is_none());
+                assert_eq!(
+                    response["content"]["application/problem+json"]["schema"]["allOf"][1]
+                        ["properties"]["code"]["enum"],
+                    json!(expected_codes),
+                    "{path} {status} code enum"
+                );
                 let validator = compile_openapi_response_schema(
                     &document,
                     path,
@@ -10531,13 +10563,7 @@ accessProfiles:
                 }
             }
 
-            let bad_400 = compile_openapi_response_schema(
-                &document,
-                path,
-                "get",
-                "400",
-                "application/problem+json",
-            );
+            let bad_400 = metadata_bad_request_schema(&document, path);
             assert!(!bad_400.is_valid(&problem_example(
                 "400",
                 "access-profile.ambiguous",
@@ -10739,6 +10765,12 @@ accessProfiles:
             let response = &responses[*status];
             assert_no_store_and_traceparent_headers(response);
             assert!(response["headers"].get("Vary").is_none());
+            assert_eq!(
+                response["content"]["application/problem+json"]["schema"]["allOf"][1]["properties"]
+                    ["code"]["enum"],
+                json!(expected_codes),
+                "{path} {status} code enum"
+            );
             let validator = compile_openapi_response_schema(
                 document,
                 path,
@@ -10841,9 +10873,11 @@ accessProfiles:
                     ("query", "f", false),
                 ][..],
                 &[
+                    "call-context.invalid",
                     "query.invalid",
                     "request.acting-for-invalid",
                     "request.acting-for-not-applicable",
+                    "request.acting-for-statement-not-accepted",
                 ][..],
             ),
             (
@@ -10860,10 +10894,12 @@ accessProfiles:
                     ("query", "cursor", false),
                 ][..],
                 &[
+                    "call-context.invalid",
                     "query.cursor-invalid",
                     "query.invalid",
                     "request.acting-for-invalid",
                     "request.acting-for-not-applicable",
+                    "request.acting-for-statement-not-accepted",
                 ][..],
             ),
         ];
@@ -10954,6 +10990,7 @@ accessProfiles:
                 ],
                 &problem_validator,
             );
+            metadata_bad_request_schema(&document, path);
 
             let schema = &document["components"]["schemas"][expected_schema_name];
             assert!(
@@ -11193,12 +11230,14 @@ accessProfiles:
                 (
                     "400",
                     &[
+                        "call-context.invalid",
                         "query.cursor-invalid",
                         "query.filter-required",
                         "query.invalid",
                         "request.access-reason-required",
                         "request.acting-for-invalid",
                         "request.acting-for-not-applicable",
+                        "request.acting-for-statement-not-accepted",
                     ],
                 ),
                 (
@@ -11212,6 +11251,7 @@ accessProfiles:
             ],
             &problem_validator,
         );
+        metadata_bad_request_schema(&document, path);
         assert_eq!(
             items["responses"]["400"]["content"]["application/problem+json"]["examples"]
                 ["query.filter-required"]["value"]["requiredFilters"],

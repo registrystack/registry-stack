@@ -159,6 +159,16 @@
 //! moves only the membership fixture's compiled artifact revision while DDL
 //! digests, membership inventory bytes, policies, and Action definition
 //! fingerprints stay fixed.
+//! Stated actors and mandate checks add `call-context.invalid`,
+//! `call-context.required`, `request.acting-for-statement-not-accepted`, and
+//! `request.acting-for-statement-required` to the shared OpenAPI Problem schema,
+//! reword the `request.acting-for-invalid` example detail to cover
+//! `Registry-Acting-For-Actor`, publish `POST /v1/mandate-checks` in every
+//! document, and describe the `register` member of
+//! `BRegActingForPartiesPageV1`. Those `generated/openapi.json` bytes move all
+//! four compiled artifact revisions. No fixture grants `mandateChecks` or
+//! `actingFor`, so DDL digests, membership inventory bytes, policies, and Action
+//! definition fingerprints stay fixed.
 
 use registry_breg::compiler::{compile_project, CompileProfile};
 use registry_breg::contract::{parse_module_yaml, parse_project_yaml};
@@ -192,7 +202,7 @@ const FIXTURES: &[Fixture] = &[
             "../../../products/breg/fixtures/asset-registration-actions/modules/asset-registration-actions-core/module.yaml"
         )),
         ddl_sha256: "43acdae956eb2f932fb22a2cccc5cee5ed19cf806f2f28bbc677eff219d00b99",
-        revision: "sha256:e792c71126e4d0ccd7152572fea9dc0a1171af4d7925fe24c6dfc0b19390c8d5",
+        revision: "sha256:5cb048a7748dee54998d5e86315824c2309b8f640dbe28fc8938c3389ecf186d",
     },
     Fixture {
         name: "facility-registry-actions",
@@ -203,7 +213,7 @@ const FIXTURES: &[Fixture] = &[
             "../../../products/breg/fixtures/facility-registry-actions/modules/facility-registry-actions-core/module.yaml"
         )),
         ddl_sha256: "6439a877ee6508b999a77242542695d8ccddc6d80518699d90eddc32b305780b",
-        revision: "sha256:e3346dd3f60e98bdb9184f6bff5a7712840f4781a618830fd77224fa89631369",
+        revision: "sha256:0c23a6cb37f5225e5ad210f8c92be2d159f600aabdf8a58e614f18987056223d",
     },
     Fixture {
         name: "household-contact-actions",
@@ -214,7 +224,7 @@ const FIXTURES: &[Fixture] = &[
             "../../../products/breg/fixtures/household-contact-actions/modules/household-contact-actions-core/module.yaml"
         )),
         ddl_sha256: "f82f2f8376df97fb184c04d31c8e42c291f7a03dbd909828e1bf61612106de35",
-        revision: "sha256:676095eacd0fd46dbd505f59d263600107bb3626f955d21cb9c6e14510b30e53",
+        revision: "sha256:122f856a94989aafad87681b4c927464836127358cfa10a709ea743374d27dae",
     },
 ];
 

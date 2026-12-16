@@ -340,12 +340,19 @@ fn every_proposal_error_response_declares_its_problem_body() {
             routes.push(format!("{method} {path}"));
             // Pin handler-level codes, independently of the schema generator:
             // read handlers conceal malformed inputs and failed preconditions;
-            // raw slot bodies have their own media/size problems.
+            // raw slot bodies have their own media/size problems. Bearer
+            // admission refuses an unverifiable call context, and the
+            // acting-for layer wrapping every route refuses malformed,
+            // unbound, or unaccepted Registry-Acting-For headers.
             use registry_breg::problem::ProblemCode as Code;
             let mut expected = std::collections::BTreeSet::from([
                 Code::AccessProfileAmbiguous,
                 Code::AuthenticationRefused,
+                Code::CallContextInvalid,
                 Code::ProfileNotAuthorized,
+                Code::RequestActingForInvalid,
+                Code::RequestActingForNotApplicable,
+                Code::RequestActingForStatementNotAccepted,
                 Code::ResourceNotFound,
                 Code::ServiceUnavailable,
                 Code::SourceUnavailable,
