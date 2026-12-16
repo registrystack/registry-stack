@@ -226,3 +226,48 @@ test('rejects mutable development links to retired archives', (t) => {
   assert.equal(result.status, 1);
   assert.match(result.stderr, /links to missing/);
 });
+
+test('checks a tree larger than the heap, one page at a time', (t) => {
+  const root = fixture(t, '/explanation/current/');
+  const padding = '<p>registry</p>'.repeat(70_000);
+  const pages = 300;
+  for (let page = 0; page < pages; page += 1) {
+    write(
+      root,
+      `dist/large/${page}/index.html`,
+      `<html><h2 id="a-heading-long-enough-to-be-a-slice-${page}">Heading</h2>${padding}</html>`,
+    );
+  }
+  write(
+    root,
+    'dist/index.html',
+    `<html><a href="/large/${pages - 1}/#a-heading-long-enough-to-be-a-slice-${pages - 1}">Last</a></html>`,
+  );
+  const result = spawnSync(
+    process.execPath,
+    ['--max-old-space-size=96', checker, '--scope', 'current'],
+    { cwd: root, encoding: 'utf8' },
+  );
+  assert.equal(result.status, 0, result.stderr.slice(-400));
+  assert.match(result.stdout, /Built link check passed/);
+});
+
+test('reports every broken link in a tree larger than the heap', (t) => {
+  const root = fixture(t, '/explanation/current/');
+  const padding = '<p>registry</p>'.repeat(70_000);
+  const pages = 300;
+  for (let page = 0; page < pages; page += 1) {
+    write(
+      root,
+      `dist/large/${page}/index.html`,
+      `<html><a href="/a-missing-page-with-a-long-path/">Gone</a>${padding}</html>`,
+    );
+  }
+  const result = spawnSync(
+    process.execPath,
+    ['--max-old-space-size=96', checker, '--scope', 'current'],
+    { cwd: root, encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 },
+  );
+  assert.equal(result.status, 1, result.stderr.slice(-400));
+  assert.equal(result.stderr.match(/links to missing/g)?.length, pages);
+});
