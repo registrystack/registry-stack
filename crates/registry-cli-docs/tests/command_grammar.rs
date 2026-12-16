@@ -3276,12 +3276,9 @@ fn item_5_rstack_positional_check_catches_project_flag_and_broken_dev_shapes() {
     }
 }
 
-/// CFG-CLI-1 and CFG-CLI-3 together: no command of any product `*ctl` binary or
-/// `rstack` accepts `--project` or `--starter`, including hidden commands,
-/// hidden arguments, and aliases.
-#[test]
-fn no_ctl_or_rstack_command_accepts_a_project_or_starter_flag() {
-    let roots = [
+/// Every product `*ctl` binary and `rstack`, as their real command trees.
+fn ctl_and_rstack_roots() -> [Command; 10] {
+    [
         registry_adapterctl::command(),
         registry_bregctl::command(),
         registry_caseworkctl::command(),
@@ -3292,7 +3289,15 @@ fn no_ctl_or_rstack_command_accepts_a_project_or_starter_flag() {
         registry_messagingctl::command(),
         registry_rstack::command(),
         registry_schedulingctl::command(),
-    ];
+    ]
+}
+
+/// CFG-CLI-1 and CFG-CLI-3 together: no command of any product `*ctl` binary or
+/// `rstack` accepts `--project` or `--starter`, including hidden commands,
+/// hidden arguments, and aliases.
+#[test]
+fn no_ctl_or_rstack_command_accepts_a_project_or_starter_flag() {
+    let roots = ctl_and_rstack_roots();
     let covered = roots
         .iter()
         .map(|root| root.get_name().to_owned())
@@ -3319,6 +3324,51 @@ fn no_ctl_or_rstack_command_accepts_a_project_or_starter_flag() {
     assert!(
         violations.is_empty(),
         "project and starter grammar violations:\n{}",
+        violations.join("\n")
+    );
+}
+
+/// CFG-CLI-2 and CFG-CLI-4 over the real tree of every product `*ctl` binary
+/// and `rstack`, so each named exception is matched against the binary it names.
+#[test]
+fn every_ctl_and_rstack_follows_the_preview_and_status_grammar() {
+    use RuntimeConfigValueName::{AbsoluteFile, File};
+
+    let mut violations = Vec::new();
+    for root in ctl_and_rstack_roots() {
+        let name = root.get_name().to_owned();
+        // CFG-CLI-2: `package` may preview with `--dry-run`, as may `rstack update`.
+        let dry_run: &[&str] = match name.as_str() {
+            "rstack" => &["rstack update"],
+            "caseworkctl" => &["caseworkctl package"],
+            "documentsctl" => &["documentsctl package"],
+            "messagingctl" => &["messagingctl package"],
+            "schedulingctl" => &["schedulingctl package"],
+            _ => &[],
+        };
+        violations.extend(check_item_6_preview_and_commit(root.clone(), dry_run));
+        violations.extend(match name.as_str() {
+            "bregctl" | "messagingctl" => check_item_4_deployment_status(root, AbsoluteFile),
+            "caseworkctl" | "documentsctl" | "schedulingctl" => {
+                check_item_4_deployment_status(root, File)
+            }
+            // Evidence records target-authority activations without `plan`
+            // and `apply`, and still reports them through `status`.
+            "evidencectl" => check_item_4_deployment_status(root, File)
+                .into_iter()
+                .filter(|line| {
+                    line != "evidencectl: expected plan and apply subcommands alongside status"
+                })
+                .collect(),
+            // CFG-CLI-4 exception: `status` is workflow run progress, so the
+            // activation query is `coordinatorctl deployment-status`.
+            "coordinatorctl" => Vec::new(),
+            _ => check_item_4_no_deployment_status(root),
+        });
+    }
+    assert!(
+        violations.is_empty(),
+        "preview and status grammar violations:\n{}",
         violations.join("\n")
     );
 }
