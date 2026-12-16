@@ -569,7 +569,7 @@ The command uses read-only GitHub queries to collect associated merged PRs,
 direct commits, exact comparison links, and changed component paths. It also
 lists non-fenced `- BREAKING:` lines from `products/*/CHANGELOG.md` at the
 selected committed source, placing them beneath its `## Compatibility and
-migration` TODO. Selection is per product: if a changelog has a heading for
+upgrade` TODO. Selection is per product: if a changelog has a heading for
 `<version>`, only that section is used (even if empty or without breaking
 lines). Only when that version heading is absent does `draft-notes` fall back
 to `## Unreleased` (or `## [Unreleased]`), labeling each fallback line as
@@ -578,11 +578,10 @@ metadata and product changelogs are cut, confirm which `from Unreleased` items
 belong to this release before writing the final notes. It
 refuses an existing output file and does not fetch refs, edit release metadata,
 or publish anything. Omit `--output` to print the draft. Review the linked
-changes and replace the draft's `## Compatibility and migration` TODO section
-with `## Compatibility and upgrade` when authoring `release/notes/v<version>.md`.
-The draft heading and final heading differ, and `registry-release validate`
-resolves breaking manifest `notes` references under `## Compatibility and
-upgrade`. Titles and paths alone do not establish behavior.
+changes and replace the TODO under `## Compatibility and upgrade` when
+authoring `release/notes/v<version>.md`. `registry-release validate` resolves
+breaking manifest `notes` references under that heading. Titles and paths
+alone do not establish behavior.
 Link to the matching documentation archive at
 `https://docs.registrystack.org/v/<version>/`. Check the specific routes and
 section anchors in the candidate archive when adding links.

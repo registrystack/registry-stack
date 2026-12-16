@@ -301,7 +301,7 @@ def build_draft(
         "DRAFT: mechanically collected source material. Review and replace the guidance",
         "below before publishing. PR titles and changed paths do not establish behavior,",
         "compatibility, release readiness, or migration requirements.", "",
-        "## Compatibility and migration", "",
+        "## Compatibility and upgrade", "",
         "TODO (release author): describe compatibility changes and required upgrade steps",
         "after reviewing the linked changes, or explicitly state that none are required.", "",
     ]
