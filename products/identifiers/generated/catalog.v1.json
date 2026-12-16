@@ -7968,11 +7968,29 @@
       "description": "Report of the shared `provision` command that creates a product's PostgreSQL roles, database, schemas and extensions.",
       "source": {
         "path": "crates/registry-platform-provision/src/cli.rs",
-        "sha256": "3a6084dd1408095fa804177ab3fc7deb09364c781fece96212caaa807da39ffd"
+        "sha256": "6cc00e391b931a207b4f3ed5100d54a143d5743f0dc223ee28dc9a08aea686dc"
       },
       "artifact": {
         "path": "crates/registry-platform-provision/schema/provision-report.schema.json",
         "sha256": "45e4716d1ffffd3f749678db54a36c2a82be817c19e8b8271c0e460f896e7064",
+        "mediaType": "application/schema+json"
+      }
+    },
+    {
+      "uri": "https://id.registrystack.org/schemas/platform/cli-function-database-provision-report/cli-function-database-provision-report.v1alpha1.schema.json",
+      "kind": "schema",
+      "status": "active",
+      "compatibilityLine": "v1alpha1",
+      "owner": "platform",
+      "title": "Registry Stack CLI function database provision report",
+      "description": "Report of `rstack service provision` for PostgreSQL connections used by exported functions.",
+      "source": {
+        "path": "crates/registry-platform-provision/src/cli/functions.rs",
+        "sha256": "fd0174ff4d5ff204885125a784ea3bacf245bc6151435d25b2e43cf48fa8f8f1"
+      },
+      "artifact": {
+        "path": "crates/registry-platform-provision/schema/function-provision-report.schema.json",
+        "sha256": "9a655dcf03dcaf4091e088c40c21ed11cd2183c2cf957a160c24a139fd2c9ffe",
         "mediaType": "application/schema+json"
       }
     },
@@ -7986,7 +8004,7 @@
       "description": "Deployment function connections configuration and check report JSON Schemas.",
       "source": {
         "path": "crates/registry-platform-config/src/connections.rs",
-        "sha256": "ffe7eca2b902a306099abdabc3876c25a217a2bacb6c7246458313386bc82cad"
+        "sha256": "5fca1d4622a764b9361f1344ac1c52d7d87458050e9ac90be647ef94506c9918"
       },
       "artifact": {
         "path": "products/platform/generated/connections/connections-check-report.schema.json",
@@ -8004,11 +8022,11 @@
       "description": "Deployment function connections configuration and check report JSON Schemas.",
       "source": {
         "path": "crates/registry-platform-config/src/connections.rs",
-        "sha256": "ffe7eca2b902a306099abdabc3876c25a217a2bacb6c7246458313386bc82cad"
+        "sha256": "5fca1d4622a764b9361f1344ac1c52d7d87458050e9ac90be647ef94506c9918"
       },
       "artifact": {
         "path": "products/platform/generated/connections/connections.schema.json",
-        "sha256": "8690751bcd857e960e668a74e5d4999f8bf02fd91a7cca201c05d1befdecd633",
+        "sha256": "dfccf9fbc9b86df4655280aeadf71fd3662f921b7beb44dda95f14af0ac9587a",
         "mediaType": "application/schema+json"
       }
     },
@@ -8094,7 +8112,7 @@
       "description": "rstack error report JSON Schema.",
       "source": {
         "path": "crates/registry-rstack/src/cli.rs",
-        "sha256": "92b6867f158f7fcf9fda7edd50e5e92c5031a3873ac3cafce4551baf9ea777b9"
+        "sha256": "475a6a90752eaedc3415a54cfd6267503b13d954c01ea25941c293f24cd07874"
       },
       "artifact": {
         "path": "products/platform/schemas/rstack-dev-error.v1.schema.json",
@@ -8134,7 +8152,7 @@
       },
       "artifact": {
         "path": "products/platform/generated/session-runtime/session-runtime.schema.json",
-        "sha256": "bad299019bf23de615137a3757a4f603f0ad2f654f2390caee1e3e89250aea23",
+        "sha256": "3c2cc692e91a34745f46adeb42cb8c97c955e57671a4623fb3763818c2c56782",
         "mediaType": "application/schema+json"
       }
     },
@@ -8242,7 +8260,7 @@
       },
       "artifact": {
         "path": "products/platform/generated/dev/access-report.v1alpha1.schema.json",
-        "sha256": "6992fc6ae827959fbca547ebeb50aa6c5ed618a19d655e4ba9ca90e63498423a",
+        "sha256": "674b4f4815398c15d3ab1e2482738aa201e08d52cb97a6798ce549e56f69451e",
         "mediaType": "application/schema+json"
       }
     },
@@ -8260,7 +8278,7 @@
       },
       "artifact": {
         "path": "products/platform/generated/dev/dev.v1alpha1.schema.json",
-        "sha256": "291ab18f683d59f9c7e5697260bc4979948cef167d53c9ff061593a1406e73a0",
+        "sha256": "bf813dfa5b769d1193d3906c2920916ad7007c409b44d3aaee0aea119f2a4f30",
         "mediaType": "application/schema+json"
       }
     },
@@ -8314,7 +8332,7 @@
       },
       "artifact": {
         "path": "products/platform/generated/dev/service.v1alpha1.schema.json",
-        "sha256": "f078cee781ad34d5aa3e1d388a77f44528900d522984ce8982c28f1da3c344ba",
+        "sha256": "11592ba304b0597e6d09d4a897c7be6be9127dd867834aca8b5bf4a548af7587",
         "mediaType": "application/schema+json"
       }
     },

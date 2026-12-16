@@ -700,6 +700,245 @@ class RegistryAccuracyTests(ConventionsTestCase):
         self.repo.fmt()["conformance"]["requiredText"] = "/accessProfiles/reviewer/label"
         self.assertError(self.repo.run(), "requiredText /accessProfiles/reviewer/label does not resolve in the schema")
 
+    def _add_conditional_access_profile(
+        self,
+        condition: dict,
+        *,
+        then_branch: dict | None = None,
+        else_branch: dict | None = None,
+        require_map: bool = True,
+    ) -> None:
+        if require_map:
+            self.repo.project["required"].append("accessProfiles")
+        profile = self.repo.project["$defs"]["AccessProfile"]
+        profile["properties"].update(
+            {
+                "provided": {"type": "boolean", "const": True},
+                "mode": {"type": "string"},
+                "host": {"type": "string", "minLength": 1},
+                "note": {"type": "string", "minLength": 1},
+            }
+        )
+        profile["if"] = condition
+        if then_branch is not None:
+            profile["then"] = then_branch
+        if else_branch is not None:
+            profile["else"] = else_branch
+
+    def test_cfg_check_3_accepts_required_text_from_selected_else_branch_in_id_keyed_entry(self) -> None:
+        self._add_conditional_access_profile(
+            {"required": ["provided"]},
+            then_branch={"maxProperties": 1},
+            else_branch={"required": ["host"]},
+        )
+        self.repo.example["accessProfiles"]["reviewer"]["host"] = "ledger.example.invalid"
+        self.repo.fmt()["conformance"]["requiredText"] = "/accessProfiles/reviewer/host"
+        self.assertEqual(self.repo.run().errors, [])
+
+    def test_cfg_check_3_refuses_required_text_when_else_branch_is_not_selected(self) -> None:
+        self._add_conditional_access_profile(
+            {"required": ["provided"]},
+            then_branch={"maxProperties": 1},
+            else_branch={"required": ["host"]},
+        )
+        self.repo.example["accessProfiles"]["reviewer"].update(
+            {"provided": True, "host": "ledger.example.invalid"}
+        )
+        self.repo.fmt()["conformance"]["requiredText"] = "/accessProfiles/reviewer/host"
+        self.assertError(self.repo.run(), "requiredText /accessProfiles/reviewer/host is not required by the schema")
+
+    def test_cfg_check_3_accepts_required_text_from_selected_then_branch_in_id_keyed_entry(self) -> None:
+        self._add_conditional_access_profile(
+            {"required": ["mode"]},
+            then_branch={"required": ["host"]},
+            else_branch={"required": ["note"]},
+        )
+        self.repo.example["accessProfiles"]["reviewer"].update(
+            {"mode": "remote", "host": "ledger.example.invalid"}
+        )
+        self.repo.fmt()["conformance"]["requiredText"] = "/accessProfiles/reviewer/host"
+        self.assertEqual(self.repo.run().errors, [])
+
+    def test_cfg_check_3_refuses_required_text_when_then_branch_is_not_selected(self) -> None:
+        self._add_conditional_access_profile(
+            {"required": ["mode"]},
+            then_branch={"required": ["host"]},
+            else_branch={"required": ["note"]},
+        )
+        self.repo.example["accessProfiles"]["reviewer"].update(
+            {"host": "ledger.example.invalid", "note": "fallback"}
+        )
+        self.repo.fmt()["conformance"]["requiredText"] = "/accessProfiles/reviewer/host"
+        self.assertError(self.repo.run(), "requiredText /accessProfiles/reviewer/host is not required by the schema")
+
+    def test_cfg_check_3_refuses_required_text_when_if_tests_the_target_member_itself(self) -> None:
+        self._add_conditional_access_profile(
+            {"required": ["host"]},
+            then_branch={"required": ["host"]},
+        )
+        self.repo.example["accessProfiles"]["reviewer"]["host"] = "ledger.example.invalid"
+        self.repo.fmt()["conformance"]["requiredText"] = "/accessProfiles/reviewer/host"
+        self.assertError(self.repo.run(), "requiredText /accessProfiles/reviewer/host is not required by the schema")
+
+    def test_cfg_check_3_refuses_required_text_under_unsupported_if_condition(self) -> None:
+        cases = (
+            ("properties-only", {"properties": {"mode": {"const": "remote"}}}, {"mode": "remote", "host": "ledger.example.invalid"}),
+            (
+                "required-and-properties",
+                {"required": ["mode"], "properties": {"mode": {"const": "remote"}}},
+                {"mode": "remote", "host": "ledger.example.invalid"},
+            ),
+            (
+                "required-and-min-properties",
+                {"required": ["provided"], "minProperties": 1},
+                {"host": "ledger.example.invalid"},
+            ),
+        )
+        for label, condition, entry in cases:
+            with self.subTest(condition=label):
+                self.setUp()
+                self._add_conditional_access_profile(
+                    condition,
+                    then_branch={"required": ["host"]},
+                    else_branch={"required": ["host"]},
+                )
+                self.repo.example["accessProfiles"]["reviewer"].update(entry)
+                self.repo.fmt()["conformance"]["requiredText"] = "/accessProfiles/reviewer/host"
+                self.assertError(
+                    self.repo.run(), "requiredText /accessProfiles/reviewer/host is not required by the schema"
+                )
+
+    def test_cfg_check_3_refuses_conditionally_required_text_under_optional_ancestor(self) -> None:
+        self._add_conditional_access_profile(
+            {"required": ["provided"]},
+            then_branch={"maxProperties": 1},
+            else_branch={"required": ["host"]},
+            require_map=False,
+        )
+        self.repo.example["accessProfiles"]["reviewer"]["host"] = "ledger.example.invalid"
+        self.repo.fmt()["conformance"]["requiredText"] = "/accessProfiles/reviewer/host"
+        self.assertError(self.repo.run(), "requiredText /accessProfiles/reviewer/host is not required by the schema")
+
+    def test_cfg_check_3_resolve_member_without_document_stays_conservative(self) -> None:
+        self._add_conditional_access_profile(
+            {"required": ["provided"]},
+            then_branch={"maxProperties": 1},
+            else_branch={"required": ["host"]},
+        )
+        self.repo.example["accessProfiles"]["reviewer"]["host"] = "ledger.example.invalid"
+        without_doc = lint.resolve_member(self.repo.project, "/accessProfiles/reviewer/host")
+        self.assertIsNotNone(without_doc)
+        assert without_doc is not None
+        self.assertEqual(without_doc[0][1], [True, False])
+        with_doc = lint.resolve_member(self.repo.project, "/accessProfiles/reviewer/host", document=self.repo.example)
+        self.assertIsNotNone(with_doc)
+        assert with_doc is not None
+        self.assertEqual(with_doc[0][1], [True, True])
+
+    def test_cfg_check_3_refuses_optional_text_required_by_selected_conditional_branch(self) -> None:
+        cases = (
+            (
+                "else-selected",
+                {"required": ["provided"]},
+                {"maxProperties": 1},
+                {"required": ["host"]},
+                {"host": "ledger.example.invalid"},
+            ),
+            (
+                "then-selected",
+                {"required": ["mode"]},
+                {"required": ["host"]},
+                {"required": ["note"]},
+                {"mode": "remote", "host": "ledger.example.invalid"},
+            ),
+        )
+        for label, condition, then_branch, else_branch, entry in cases:
+            with self.subTest(branch=label):
+                self.setUp()
+                self._add_conditional_access_profile(
+                    condition, then_branch=then_branch, else_branch=else_branch
+                )
+                self.repo.example["accessProfiles"]["reviewer"].update(entry)
+                self.repo.fmt()["conformance"]["optionalText"] = "/accessProfiles/reviewer/host"
+                self.assertError(
+                    self.repo.run(), "optionalText /accessProfiles/reviewer/host is required by the schema"
+                )
+
+    def test_cfg_check_3_accepts_optional_text_when_conditional_branch_does_not_require_it(self) -> None:
+        cases = (
+            (
+                "required-only-in-unselected-then",
+                {"required": ["provided"]},
+                {"required": ["note"]},
+                {"required": ["host"]},
+                {"host": "ledger.example.invalid", "note": "optional here"},
+                "/accessProfiles/reviewer/note",
+            ),
+            (
+                "unsupported-if-condition",
+                {"properties": {"mode": {"const": "remote"}}},
+                {"required": ["host"]},
+                {"required": ["host"]},
+                {"mode": "remote", "host": "ledger.example.invalid"},
+                "/accessProfiles/reviewer/host",
+            ),
+        )
+        for label, condition, then_branch, else_branch, entry, pointer in cases:
+            with self.subTest(case=label):
+                self.setUp()
+                self._add_conditional_access_profile(
+                    condition, then_branch=then_branch, else_branch=else_branch
+                )
+                self.repo.example["accessProfiles"]["reviewer"].update(entry)
+                self.repo.fmt()["conformance"]["optionalText"] = pointer
+                self.assertEqual(self.repo.run().errors, [])
+
+    def test_cfg_check_3_preserves_all_branch_logic_for_one_of(self) -> None:
+        self.repo.project["required"].append("accessProfiles")
+        self.repo.project["$defs"]["AccessProfile"] = {
+            "oneOf": [
+                {
+                    "type": "object",
+                    "additionalProperties": False,
+                    "required": ["type", "host"],
+                    "properties": {
+                        "type": {"const": "direct"},
+                        "host": {"type": "string", "minLength": 1},
+                        "requiredScopes": {
+                            "type": "array",
+                            "minItems": 1,
+                            "uniqueItems": True,
+                            "items": {"$ref": "#/$defs/ExternalId"},
+                        },
+                    },
+                },
+                {
+                    "type": "object",
+                    "additionalProperties": False,
+                    "required": ["type", "note"],
+                    "properties": {
+                        "type": {"const": "proxy"},
+                        "host": {"type": "string", "minLength": 1},
+                        "note": {"type": "string", "minLength": 1},
+                        "requiredScopes": {
+                            "type": "array",
+                            "minItems": 1,
+                            "uniqueItems": True,
+                            "items": {"$ref": "#/$defs/ExternalId"},
+                        },
+                    },
+                },
+            ]
+        }
+        self.repo.example["accessProfiles"]["reviewer"].update(
+            {"type": "direct", "host": "ledger.example.invalid"}
+        )
+        self.repo.fmt()["conformance"]["requiredText"] = "/accessProfiles/reviewer/host"
+        self.assertError(self.repo.run(), "requiredText /accessProfiles/reviewer/host is not required by the schema")
+
+        self.repo.project["$defs"]["AccessProfile"]["oneOf"][1]["required"].append("host")
+        self.assertEqual(self.repo.run().errors, [])
+
     def test_cfg_check_3_accepts_the_optional_shape_roles(self) -> None:
         self.repo.example["description"] = "notes.md"
         self.repo.write("products/casework/examples/demo/notes.md", "Notes.\n")

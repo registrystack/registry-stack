@@ -20,6 +20,7 @@ mod admin;
 #[cfg(feature = "cli")]
 pub mod cli;
 mod execute;
+mod functions;
 mod plan;
 #[cfg(feature = "cli")]
 mod refusal;
@@ -33,9 +34,11 @@ pub use admin::{
     AdminConfigError,
 };
 pub use execute::{
-    execute, execute_recording, execute_recording_on, verify_logins, Failure, Mode, Outcome,
-    ProvisionError, StatementOutcome,
+    execute, execute_functions, execute_recording, execute_recording_on, verify_logins,
+    ConnectionOutcome, Failure, FunctionDiagnostic, FunctionFailure, FunctionOutcome, Mode,
+    Outcome, ProvisionError, RetainedDatabase, StatementOutcome,
 };
+pub use functions::{render_function_script, FunctionPlan};
 
 pub use plan::{
     plan, render_script, verify_server_version, ExtensionSetup, Needs, Plan, PlanError, Probe,

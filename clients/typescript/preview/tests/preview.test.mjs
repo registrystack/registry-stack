@@ -1,7 +1,8 @@
 import { strict as assert } from 'node:assert'
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
-import { chmod, cp, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, stat, symlink, writeFile } from 'node:fs/promises'
+import { chmod, cp, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, stat, symlink, writeFile } from 'node:fs/promises'
+import { SocketAddress } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createServer, request } from 'node:http'
@@ -10,9 +11,10 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { functionHostAuthorizer, maxRequestBodySize, startFunctionHost } from '../host.mjs'
 import { actorGatewayOptions, collectStaticFiles, compileRoutes, previewPolicy, startPreviewGateway } from '../gateway.mjs'
 import {
-  configEnvironment, configure, functionPerson, functionProducts, healthPath, machineFunctions, manifestFunctionLimits,
-  prepareRuntimeConfig, readHostKey,
+  configEnvironment, configure, functionPerson, functionProducts, healthPath, machineFunctions,
+  manifestFunctionLimits, prepareRuntimeConfig, readFunctionConnections, readHostKey,
 } from '../config.mjs'
+import { functionDiagnosticScrubber } from '../log.mjs'
 import { buildPreview, generationError, generatorArguments, previewManifest } from '../build.mjs'
 import { createHash } from 'node:crypto'
 
@@ -65,6 +67,106 @@ test('the preview manifest leaves out the BReg project path', () => {
   assert.equal(manifest.declarationDigest, plan.declarationDigest)
   assert.deepEqual(manifest.routeProducts, [])
   assert.equal(plan.product.project, '/home/builder/service/project', 'the checked plan keeps its path')
+})
+
+test('the preview manifest projects relocatable connection migrations and preserves no-migrations bytes', () => {
+  const serviceRoot = '/workspace/service'
+  const product = { id: 'businesses', member: 'businesses', project: serviceRoot + '/project', audience: 'urn:example:businesses', profile: 'registrar' }
+  const register = { ...manifestItem('register'), connections: [{ name: 'ledger', kind: 'postgres' }] }
+  const basePlan = {
+    declarationDigest: 'a'.repeat(64), serviceId: 'register-business', product, preview: { page: '/', functions: ['register'] },
+    functionProducts: { register: ['businesses'] }, machineFunctions: [], manifestFunctions: [register],
+  }
+  const plainConnections = { ledger: { kind: 'postgres' }, mainframe: { kind: 'tcp' } }
+  const plainManifest = JSON.parse(previewManifest({ ...basePlan, connections: plainConnections }, ['register'], 'project/web/dist'))
+  assert.equal(JSON.stringify(plainManifest.connections), JSON.stringify(plainConnections))
+
+  const migrationsDir = serviceRoot + '/migrations/ledger'
+  const planConnections = {
+    ledger: { kind: 'postgres', migrations: { directory: migrationsDir, files: ['0001_init.sql', '0002_audit.sql'] } },
+    empty: { kind: 'postgres', migrations: { directory: serviceRoot + '/migrations/empty', files: [] } },
+    mainframe: { kind: 'tcp' },
+  }
+  const manifest = JSON.parse(previewManifest({ ...basePlan, connections: planConnections }, ['register'], 'project/web/dist'))
+  assert.deepEqual(manifest.connections, {
+    ledger: { kind: 'postgres', migrations: { directory: 'migrations/ledger', files: ['0001_init.sql', '0002_audit.sql'] } },
+    empty: { kind: 'postgres', migrations: { directory: 'migrations/empty', files: [] } },
+    mainframe: { kind: 'tcp' },
+  })
+  assert.ok(!JSON.stringify(manifest).includes(serviceRoot))
+  assert.equal(planConnections.ledger.migrations.directory, migrationsDir)
+  for (const connections of [
+    { mainframe: { kind: 'tcp', migrations: { directory: migrationsDir, files: ['0001_init.sql'] } } },
+    { ledger: { kind: 'postgres', extra: true } },
+    { ledger: { kind: 'postgres', migrations: { directory: 'migrations/ledger', files: ['0001_init.sql'] } } },
+    { ledger: { kind: 'postgres', migrations: { directory: migrationsDir, files: ['0001_a.sql', '0001_b.sql'] } } },
+    { ledger: { kind: 'postgres', migrations: { directory: migrationsDir, files: ['0002_b.sql', '0001_a.sql'] } } },
+  ]) {
+    assert.throws(() => previewManifest({ ...basePlan, connections }, ['register'], 'project/web/dist'),
+      /manifest connections/u, JSON.stringify(connections))
+  }
+})
+
+test('the preview manifest mirrors the declared store beside a connection named store', () => {
+  const product = { id: 'businesses', member: 'businesses', project: '/workspace/service/project', audience: 'urn:example:businesses', profile: 'registrar' }
+  const register = { ...manifestItem('register'), connections: [{ name: 'store', kind: 'postgres' }], store: ['cursors', 'leases'] }
+  const publish = manifestItem('publish')
+  const plan = {
+    declarationDigest: 'a'.repeat(64), serviceId: 'register-business', product, preview: { page: '/', functions: ['register', 'publish'] },
+    functionProducts: { register: ['businesses'], publish: [] }, machineFunctions: [], manifestFunctions: [register, publish],
+    connections: { store: { kind: 'postgres' } },
+  }
+  const plain = previewManifest(plan, ['register', 'publish'], 'project/web/dist')
+  assert.equal(Object.hasOwn(JSON.parse(plain), 'store'), false)
+
+  // Every declared collection is kept, including one no function lists.
+  const stored = { ...plan, store: { collections: ['cursors', 'leases', 'unused'] } }
+  const manifest = JSON.parse(previewManifest(stored, ['register', 'publish'], 'project/web/dist'))
+  assert.deepEqual(manifest.store, { collections: ['cursors', 'leases', 'unused'] })
+  assert.deepEqual(manifest.connections, { store: { kind: 'postgres' } })
+  assert.deepEqual(manifest.functions, [register, publish])
+  assert.equal(Object.hasOwn(manifest.functions[1], 'store'), false)
+})
+
+test('the generator names each function store collections after its connections', () => {
+  const product = { id: 'permits', member: 'permits', project: '/project', profile: null }
+  const plan = {
+    product, preview: { functions: ['assess-permit', 'renew'] }, functionProducts: { 'assess-permit': [], renew: [] },
+    store: { collections: ['cursors', 'leases', 'unused'] },
+    manifestFunctions: [
+      { ...manifestItem('assess-permit'), connections: [{ name: 'store', kind: 'postgres' }], store: ['leases', 'cursors'] },
+      { ...manifestItem('renew'), store: [] },
+    ],
+  }
+  const args = generatorArguments(plan, '/staged')
+  assert.deepEqual(args.filter((_, index) => args[index - 1] === '--preview-function-store'),
+    ['assess-permit=' + JSON.stringify(['leases', 'cursors'])])
+  assert.ok(args.indexOf('--preview-function-store') > args.lastIndexOf('--preview-function-connections'))
+  assert.ok(args.indexOf('--preview-function-store') < args.indexOf('--output'))
+  const none = generatorArguments({ ...plan, store: undefined, manifestFunctions: [manifestItem('assess-permit'), manifestItem('renew')] }, '/staged')
+  assert.equal(none.includes('--preview-function-store'), false)
+})
+
+test('the generator names a webhook-only function once as a non-person function, and mixed callers keep their flags', () => {
+  const product = { id: 'permits', member: 'permits', project: '/project', profile: null }
+  const plan = {
+    product,
+    preview: {
+      functions: ['draft', 'search'], publicFunctions: ['search'], coordinatorFunctions: ['publish'],
+      webhookFunctions: ['receive', 'draft', 'publish'],
+    },
+    functionProducts: { draft: ['permits'], search: [], publish: [], receive: [] },
+    manifestFunctions: ['draft', 'search', 'publish', 'receive'].map(manifestItem),
+  }
+  const args = generatorArguments(plan, '/staged')
+  const values = flag => args.filter((_, index) => args[index - 1] === flag)
+  assert.deepEqual(values('--preview-function'), ['draft=permits:breg'])
+  assert.deepEqual(values('--preview-public-function'), ['search'])
+  assert.deepEqual(values('--preview-machine-function'), ['publish', 'receive'])
+  assert.deepEqual(values('--preview-service-function'), [])
+  // A webhook delivery has no person to act as on a product.
+  assert.throws(() => generatorArguments({ ...plan, functionProducts: { ...plan.functionProducts, receive: ['permits'] } }, '/staged'),
+    /Function receive has no person caller, so it declares no products to act on as its caller\./u)
 })
 
 test('preview build forwards the generator diagnostic', async (t) => {
@@ -419,6 +521,102 @@ test('prepare accepts one checked Session gateway and exact authored actor profi
   }), /credential for each declared service role and product/u)
 })
 
+test('prepare requires Session with distinct webhook and pass check listeners for served webhook functions', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'registry-preview-session-webhook-'))
+  t.after(() => rm(root, { recursive: true }))
+  const deployment = join(root, 'service.yaml')
+  await writeFile(deployment, 'session webhook declaration')
+  const declarationDigest = createHash('sha256').update('session webhook declaration').digest('hex')
+  const artifact = {
+    declarationDigest,
+    product: { id: 'permits', member: 'permits', audience: 'urn:permits', profile: 'permit-reader' },
+    routeProducts: [],
+    preview: { page: '/', functions: [], webhookFunctions: ['receive'], actors: { applicant: { breg: {} } } },
+  }
+  const session = {
+    publicOrigin: 'http://127.0.0.1:45671',
+    checkOrigin: 'http://127.0.0.1:45672',
+    passCheckOrigin: 'http://127.0.0.1:45674',
+    webhookCheckOrigin: 'http://127.0.0.1:45676',
+    actorProfiles: { applicant: null },
+    products: { permits: { origin: 'http://127.0.0.1:45673', actorProfiles: { applicant: null } } },
+  }
+  const functionHost = { port: 45675, keyFile: join(root, 'function-key') }
+  const run = {
+    schema: 'registry-stack.local-service-preview/v1', runId: '00000000000040008000000000000123',
+    origin: 'http://127.0.0.1:45670', port: 45670, insecureLocal: true,
+    breg: { baseUrl: 'http://127.0.0.1:45673', audience: 'urn:permits' },
+    preview: { productId: 'permits', profile: 'permit-reader', declarationDigest, functionHost, session },
+  }
+  const prepare = (changes, manifest = artifact) => prepareRuntimeConfig({ artifact: manifest, deployment, run: {
+    ...run, preview: { ...run.preview, ...changes },
+  } })
+  const prepared = await prepare({})
+  assert.equal(prepared.preview.session.webhookCheckOrigin, session.webhookCheckOrigin)
+  assert.equal(prepared.preview.session.passCheckOrigin, session.passCheckOrigin)
+  await assert.rejects(prepare({ session: undefined, authorizationFile: join(root, 'authorization') }, {
+    ...artifact, preview: { ...artifact.preview, actors: undefined, actor: 'applicant' },
+  }), { message: 'A preview that serves webhook functions needs Registry Session.' })
+  await assert.rejects(prepare({ session: { ...session, webhookCheckOrigin: undefined } }),
+    { message: 'The Session preview needs its webhook check listener for webhook functions.' })
+  await assert.rejects(prepare({ session: { ...session, passCheckOrigin: undefined } }),
+    { message: 'The Session preview needs its pass check listener for webhook functions.' })
+  for (const webhookCheckOrigin of [session.passCheckOrigin, session.checkOrigin, run.origin,
+    'http://example.test:45676', 'http://127.0.0.1:45676/', 45676]) {
+    await assert.rejects(prepare({ session: { ...session, webhookCheckOrigin } }),
+      { message: 'The Session preview needs distinct checked listeners and one product mapping for each authored actor.' },
+      String(webhookCheckOrigin))
+  }
+  // A preview that serves no webhook function takes no webhook check listener.
+  const withoutWebhook = { ...artifact, preview: { ...artifact.preview, functions: ['draft'], webhookFunctions: undefined } }
+  assert.equal((await prepare({ session: { ...session, webhookCheckOrigin: undefined } }, withoutWebhook))
+    .preview.session.webhookCheckOrigin, undefined)
+  await assert.rejects(prepare({}, withoutWebhook),
+    { message: 'The Session preview needs distinct checked listeners and one product mapping for each authored actor.' })
+
+  // A webhook function that acts as a service reaches its products through
+  // Session's pass, under its own role and profile, with no machine grant.
+  const invalidBinding = { message: 'The Session preview needs checked service product bindings for each page and webhook function role and product.' }
+  const webhookService = {
+    ...artifact, serviceId: 'permits', machineFunctions: [],
+    functionServiceProducts: { receive: { role: 'intake', products: ['permits'] } },
+  }
+  const intake = 'permits-functions-intake'
+  const serviceProducts = {
+    permits: { runtimeId: 'permits', origin: run.breg.baseUrl, clientProfiles: { [intake]: 'permit-intake' } },
+  }
+  const withService = { ...session, serviceProducts }
+  assert.deepEqual((await prepare({ session: withService }, webhookService)).preview.session.serviceProducts,
+    serviceProducts)
+  const runFile = join(root, 'application-run.json')
+  await writeFile(functionHost.keyFile, 'fixture', { mode: 0o600 })
+  await writeFile(runFile, JSON.stringify({ ...run, preview: { ...run.preview, session: withService } }))
+  assert.equal((await configure({ artifact: webhookService, deployment, runFile })).preview.functionServiceCredentials,
+    undefined)
+  for (const invalid of [
+    undefined,
+    { permits: { ...serviceProducts.permits, clientProfiles: { 'permits-functions-writer': 'permit-intake' } } },
+    { permits: { ...serviceProducts.permits, clientProfiles: { [intake]: null } } },
+    { permits: { ...serviceProducts.permits, clientProfiles: { [intake]: 'not a profile' } } },
+  ]) {
+    await assert.rejects(prepare({ session: { ...session, serviceProducts: invalid } }, webhookService), invalidBinding,
+      JSON.stringify(invalid))
+  }
+  // A page function and a webhook function bind the same product under their
+  // own roles.
+  const mixedService = {
+    ...webhookService, preview: { ...webhookService.preview, functions: ['draft'] },
+    functionServiceProducts: { ...webhookService.functionServiceProducts, draft: { role: 'writer', products: ['permits'] } },
+  }
+  const writer = 'permits-functions-writer'
+  const both = { permits: { ...serviceProducts.permits, clientProfiles: { [writer]: 'permit-writer', [intake]: 'permit-intake' } } }
+  assert.deepEqual((await prepare({ session: { ...session, serviceProducts: both } }, mixedService))
+    .preview.session.serviceProducts, both)
+  await assert.rejects(prepare({ session: { ...session, serviceProducts: {
+    permits: { ...serviceProducts.permits, clientProfiles: { [writer]: 'permit-writer' } },
+  } } }, mixedService), invalidBinding)
+})
+
 test('prepare accepts exactly the clean Registry Session path-prefix grammar', async t => {
   const root = await mkdtemp(join(tmpdir(), 'registry-preview-session-prefix-'))
   t.after(() => rm(root, { recursive: true }))
@@ -688,6 +886,84 @@ test('gateway permits exact paths and sends a function a call pass, never the ac
   assert.equal(refused.headers.get('registry-function-outcome'), 'not-written')
   assert.equal(await refused.text(), 'Nothing was written')
   assert.equal(upstreamCount, 3)
+})
+
+test('manifestFunctionLimits leaves plain limits unchanged', () => {
+  assert.deepEqual(manifestFunctionLimits({ functions: ['draft'] }, [manifestItem('draft')]), {
+    draft: { timeoutSeconds: 10, bodyBytes: 1048576, concurrency: { perCaller: 8, total: 32 } },
+  })
+})
+
+for (const productCalls of [false, true]) {
+  test(`manifestFunctionLimits preserves compiled streams for page, public and machine functions (productCalls=${productCalls})`, () => {
+    const preview = { functions: ['draft', 'search', 'read'], publicFunctions: ['search'], coordinatorFunctions: ['publish'] }
+    const cases = [
+      ['draft', 10, 1, 900],
+      ['search', 10, 900, 60],
+      ['read', 1, 30, 1],
+      ['publish', 120, 30, 120],
+    ]
+    const items = cases.map(([id, timeoutSeconds, idleSeconds, maximumSeconds]) => ({
+      ...manifestItem(id), timeoutSeconds, stream: { idleSeconds, maximumSeconds, productCalls },
+    }))
+    const limits = manifestFunctionLimits(preview, items)
+    for (const [id, timeoutSeconds, idleSeconds, maximumSeconds] of cases) {
+      assert.deepEqual(limits[id], {
+        timeoutSeconds, bodyBytes: 1048576, concurrency: { perCaller: 8, total: 32 },
+        stream: { idleSeconds, maximumSeconds, productCalls },
+      }, id)
+    }
+  })
+}
+
+test('manifestFunctionLimits refuses malformed compiled streams', () => {
+  const valid = { idleSeconds: 30, maximumSeconds: 60, productCalls: false }
+  for (const [reason, stream] of [
+    ['null', null], ['array', []], ['boolean', false], ['empty', {}],
+    ['missing idleSeconds', { maximumSeconds: 60, productCalls: false }],
+    ['missing maximumSeconds', { idleSeconds: 30, productCalls: false }],
+    ['missing productCalls', { idleSeconds: 30, maximumSeconds: 60 }],
+    ['unknown member', { ...valid, maxSeconds: 60 }],
+    ['abbreviated maximumSeconds', { idleSeconds: 30, maxSeconds: 60, productCalls: false }],
+    ['zero idle', { ...valid, idleSeconds: 0 }],
+    ['excessive idle', { ...valid, idleSeconds: 901 }],
+    ['fractional idle', { ...valid, idleSeconds: 1.5 }],
+    ['string idle', { ...valid, idleSeconds: '30' }],
+    ['maximum below timeout', { ...valid, maximumSeconds: 9 }],
+    ['excessive maximum', { ...valid, maximumSeconds: 901 }],
+    ['fractional maximum', { ...valid, maximumSeconds: 10.5 }],
+    ['string maximum', { ...valid, maximumSeconds: '60' }],
+    ['non-boolean productCalls', { ...valid, productCalls: 0 }],
+    ['string productCalls', { ...valid, productCalls: 'true' }],
+  ]) {
+    assert.throws(() => manifestFunctionLimits({ functions: ['draft'] }, [{ ...manifestItem('draft'), stream }]),
+      /manifest item|stream/iu, reason)
+  }
+})
+
+test('manifestFunctionLimits refuses public streams above 60 seconds', () => {
+  const preview = { functions: ['search'], publicFunctions: ['search'] }
+  for (const productCalls of [false, true]) {
+    const stream = { idleSeconds: 30, maximumSeconds: 61, productCalls }
+    assert.throws(() => manifestFunctionLimits(preview, [{ ...manifestItem('search'), stream }]), /manifest item|stream/iu)
+  }
+})
+
+test('manifestFunctionLimits takes one item per webhook function, with the page cap only for a page caller', () => {
+  const preview = { functions: ['draft'], coordinatorFunctions: ['publish'], webhookFunctions: ['receive', 'draft', 'publish'] }
+  const items = timeouts => Object.entries(timeouts).map(([id, timeoutSeconds]) => ({ ...manifestItem(id), timeoutSeconds }))
+  const limits = manifestFunctionLimits(preview, items({ draft: 60, publish: 900, receive: 900 }))
+  assert.deepEqual(Object.fromEntries(Object.entries(limits).map(([id, { timeoutSeconds }]) => [id, timeoutSeconds])),
+    { draft: 60, publish: 900, receive: 900 })
+  for (const [reason, refused] of [
+    ['mixed page caller above 60 seconds', items({ draft: 61, publish: 900, receive: 900 })],
+    ['webhook-only above 900 seconds', items({ draft: 60, publish: 900, receive: 901 })],
+    ['missing webhook-only item', items({ draft: 60, publish: 900 })],
+    ['webhook-only item twice', [...items({ draft: 60, publish: 900, receive: 900 }), manifestItem('receive')]],
+  ]) {
+    assert.throws(() => manifestFunctionLimits(preview, refused),
+      /Expected one manifest item with valid timeout, body size and concurrency limits for each preview function\./u, reason)
+  }
 })
 
 test('build refuses a changed declaration or a linked function before staging', async (t) => {
@@ -985,6 +1261,236 @@ test('preview build and run serve a page only page functions, and Coordinator on
   }
 })
 
+test('preview build serves webhook-only and mixed webhook functions once, with no page or machine grant', async t => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'registry-preview-webhook-')))
+  t.after(() => rm(root, { recursive: true }))
+  const file = join(root, 'service.yaml')
+  const ui = join(root, 'web')
+  const generator = join(root, 'generator')
+  await mkdir(join(ui, 'src'), { recursive: true })
+  await mkdir(join(ui, 'public'))
+  await writeFile(file, 'fixture declaration')
+  await writeFile(join(ui, 'src', 'page.ts'), 'document.title = "Preview"')
+  await writeFile(join(ui, 'public', 'index.html'), '<script src="/app.js"></script>')
+  await writeFile(generator, '#!/usr/bin/env bash\nset -euo pipefail\n', { mode: 0o700 })
+  const functions = {}
+  for (const name of ['draft', 'publish', 'receive', 'unused']) {
+    const directory = join(root, 'functions', name)
+    await mkdir(directory, { recursive: true })
+    functions[name] = join(directory, 'index.ts')
+    await writeFile(functions[name], 'export default { name: ' + JSON.stringify(name)
+      + ', handle: async () => new Response(null), notStarted: () => Response.json({ code: "function.not-started" }, { status: 503, headers: { "retry-after": "1" } }) }')
+  }
+  const items = [manifestItem('draft'), manifestItem('publish'), { ...manifestItem('receive'), timeoutSeconds: 900 }]
+  const mixed = {
+    file, workspaceRoot: root, declarationDigest: createHash('sha256').update('fixture declaration').digest('hex'),
+    product: { id: 'permits', member: 'permits', project: root, profile: 'reader', audience: 'urn:preview' },
+    ui: { project: ui, output: join(ui, 'dist') }, functions,
+    preview: {
+      page: '/', functions: ['draft'], coordinatorFunctions: ['publish'], webhookFunctions: ['receive', 'draft', 'publish'],
+      actor: 'reader', breg: {},
+    },
+    functionProducts: { draft: ['permits'], publish: [], receive: [] },
+    machineFunctions: ['publish'],
+    serviceId: 'permit-service',
+    manifestFunctions: items,
+  }
+  const webhookOnly = {
+    ...mixed, preview: { page: '/', functions: [], webhookFunctions: ['receive'], actor: 'reader', breg: {} },
+    functionProducts: { receive: [] }, machineFunctions: [], manifestFunctions: [items[2]],
+  }
+  const execPath = process.execPath
+  process.execPath = generator
+  try {
+    await buildPreview(mixed, join(root, 'mixed'))
+    await buildPreview(webhookOnly, join(root, 'webhook-only'))
+    // A webhook function is not a machine function, so a plan cannot grant it one.
+    await assert.rejects(buildPreview({ ...webhookOnly, machineFunctions: ['receive'] }, join(root, 'refused')),
+      /Expected the served functions Coordinator may call, each once and with every function a machine calls and no page calls\./u)
+  } finally {
+    process.execPath = execPath
+  }
+  const manifest = JSON.parse(await readFile(join(root, 'mixed', 'manifest.json'), 'utf8'))
+  assert.deepEqual(manifest.functions, items)
+  assert.deepEqual(manifest.machineFunctions, ['publish'])
+  assert.deepEqual([manifest.preview.functions, manifest.preview.coordinatorFunctions, manifest.preview.webhookFunctions],
+    [['draft'], ['publish'], ['receive', 'draft', 'publish']])
+  assert.deepEqual((await readdir(join(root, 'mixed', 'functions'))).sort(), ['draft.mjs', 'publish.mjs', 'receive.mjs'])
+  const only = JSON.parse(await readFile(join(root, 'webhook-only', 'manifest.json'), 'utf8'))
+  assert.deepEqual([only.functions, only.machineFunctions, only.preview.functions, only.preview.coordinatorFunctions],
+    [[items[2]], [], [], undefined])
+  assert.deepEqual(await readdir(join(root, 'webhook-only', 'functions')), ['receive.mjs'])
+})
+
+test('a run shares one store between the functions of its service, and the next run starts empty', async t => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'registry-preview-store-')))
+  t.after(() => rm(root, { recursive: true }))
+  const file = join(root, 'service.yaml')
+  const ui = join(root, 'web')
+  const artifact = join(root, 'artifact')
+  const generator = join(root, 'generator')
+  await mkdir(join(ui, 'src'), { recursive: true })
+  await mkdir(join(ui, 'public'))
+  await writeFile(file, 'fixture declaration')
+  await writeFile(join(ui, 'src', 'page.ts'), 'document.title = "Preview"')
+  await writeFile(join(ui, 'public', 'index.html'), '<script src="/app.js"></script>')
+  await writeFile(generator, '#!/usr/bin/env bash\nset -euo pipefail\n', { mode: 0o700 })
+  // Two functions list one collection: one writes an entry, the other reads it.
+  const handlers = {
+    remember: 'new Response(await host.store.put("leases", "held", JSON.stringify("remembered"), {}))',
+    recall: 'new Response((await host.store.get("leases", "held"))?.value ?? "empty")',
+  }
+  const functions = {}
+  for (const [name, body] of Object.entries(handlers)) {
+    const directory = join(root, 'functions', name)
+    await mkdir(directory, { recursive: true })
+    functions[name] = join(directory, 'index.ts')
+    await writeFile(functions[name], 'type Store = { put(...args: unknown[]): Promise<string>, get(...args: unknown[]): Promise<{ value: string } | null> }\n'
+      + 'export default { name: ' + JSON.stringify(name) + ', notStarted() {},\n'
+      + '  async handle(_request: Request, host: { store: Store }) { return ' + body + ' } }\n')
+  }
+  const plan = {
+    file, workspaceRoot: root, declarationDigest: createHash('sha256').update('fixture declaration').digest('hex'),
+    product: { id: 'permits', member: 'permits', project: root, profile: 'reader', audience: 'urn:preview' },
+    ui: { project: ui, output: join(ui, 'dist') }, functions,
+    preview: { page: '/', functions: [], coordinatorFunctions: ['remember', 'recall'], actor: 'reader', breg: {} },
+    functionProducts: { remember: [], recall: [] },
+    machineFunctions: ['remember', 'recall'],
+    serviceId: 'permit-service',
+    store: { collections: ['leases'] },
+    manifestFunctions: [{ ...manifestItem('remember'), store: ['leases'] }, { ...manifestItem('recall'), store: ['leases'] }],
+  }
+  const execPath = process.execPath
+  process.execPath = generator
+  try {
+    await buildPreview(plan, artifact)
+  } finally {
+    process.execPath = execPath
+  }
+  const manifest = JSON.parse(await readFile(join(artifact, 'manifest.json'), 'utf8'))
+  assert.deepEqual(manifest.store, { collections: ['leases'] })
+  assert.deepEqual(manifest.functions.map(item => item.store), [['leases'], ['leases']])
+
+  const reservations = [createServer(), createServer(), createServer()]
+  await Promise.all(reservations.map(server => new Promise(resolve => server.listen(0, '127.0.0.1', resolve))))
+  const [port, hostPort, bregPort] = reservations.map(server => server.address().port)
+  const origin = 'http://127.0.0.1:' + port
+  const runFile = join(root, 'application-run.json')
+  const configFile = join(root, 'config.json')
+  const authorizationFile = join(root, 'authorization')
+  const keyFile = join(root, 'function-host-key')
+  const key = 'synthetic-run-function-host-key-0123456789'
+  try {
+    await writeFile(authorizationFile, 'Authorization: Bearer synthetic.actor.token\n', { mode: 0o600 })
+    await writeFile(keyFile, key + '\n', { mode: 0o600 })
+    await writeFile(runFile, JSON.stringify({
+      schema: 'registry-stack.local-service-preview/v1',
+      runId: 'fixture-run', origin, port, insecureLocal: true,
+      breg: { baseUrl: 'http://127.0.0.1:' + bregPort, audience: plan.product.audience },
+      preview: {
+        productId: 'permits', profile: 'reader', declarationDigest: plan.declarationDigest,
+        authorizationFile, functionHost: { port: hostPort, keyFile },
+        people: { reader: { subject: 'reader-subject', issuer: 'https://issuer.example' } },
+      },
+    }))
+    await writeFile(configFile, JSON.stringify(await configure({ artifact: manifest, deployment: file, runFile })))
+  } finally {
+    await Promise.all(reservations.map(server => new Promise(resolve => server.close(resolve))))
+  }
+
+  const call = async name => {
+    const response = await fetch('http://127.0.0.1:' + hostPort + '/functions/' + name,
+      { method: 'POST', headers: { authorization: 'Bearer ' + key } })
+    return [response.status, await response.text()]
+  }
+  // Each run is the real run.mjs of the artifact, in its own process, as rstack dev starts it.
+  async function withRun(steps) {
+    const runner = spawn(process.execPath, [join(artifact, 'run.mjs')], {
+      env: { ...process.env, PATH: root, [configEnvironment]: configFile, RSTACK_PREVIEW_NO_WATCH: '1' },
+      stdio: ['ignore', 'ignore', 'pipe'],
+    })
+    let stderr = ''
+    runner.stderr.setEncoding('utf8').on('data', chunk => { stderr += chunk })
+    const finished = once(runner, 'close')
+    try {
+      let ready = false
+      for (let attempt = 0; attempt < 200 && runner.exitCode === null && !ready; attempt++) {
+        ready = (await fetch(origin + healthPath, { signal: AbortSignal.timeout(250) }).catch(() => undefined))?.ok === true
+        if (!ready) await delay(25)
+      }
+      assert.equal(ready, true, stderr)
+      await steps()
+    } finally {
+      runner.kill()
+      await finished
+    }
+  }
+  await withRun(async () => {
+    assert.deepEqual(await call('recall'), [200, 'empty'])
+    const [status, version] = await call('remember')
+    assert.equal(status, 200)
+    assert.notEqual(version, 'null')
+    assert.deepEqual(await call('recall'), [200, JSON.stringify('remembered')])
+  })
+  await withRun(async () => {
+    assert.deepEqual(await call('recall'), [200, 'empty'])
+  })
+})
+
+const postgresFixture = (() => {
+  const host = new SocketAddress().address
+  const [user, password, port, database, secret] = ['fixture+user', 'fixture@:/%2F', 12345, 'ledger', 'draft secret#']
+  const [encodedUser, encodedPassword, encodedSecret] = [user, password, secret].map(encodeURIComponent)
+  const urlPassword = Object.assign(new URL('postgresql://host'), { password }).password
+  const authorUrl = `postgresql://${encodedUser}:${encodedPassword}@${host}:${port}/${database}`
+  const constructedUrl = Object.assign(new URL(`postgresql://${host}:${port}/${database}`), { username: user, password }).href
+  return Object.freeze({
+    host, port, database, user, password, encodedUser, encodedPassword,
+    doubleEncodedPassword: encodeURIComponent(encodedPassword),
+    urlPassword, encodedUrlPassword: encodeURIComponent(urlPassword),
+    ca: '-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n',
+    secret, encodedSecret, authorUrl, constructedUrl,
+    encodedAuthorUrl: encodeURIComponent(authorUrl),
+    encodedConstructedUrl: encodeURIComponent(constructedUrl),
+  })
+})()
+
+function assertScrubbedConnectionDiagnostic(line, f, prefix = '') {
+  const forbidden = [
+    f.authorUrl, f.constructedUrl, f.encodedAuthorUrl, f.encodedConstructedUrl,
+    f.password, f.encodedPassword, f.doubleEncodedPassword, f.urlPassword, f.encodedUrlPassword, f.secret, f.encodedSecret,
+  ]
+  assert.ok(forbidden.every(value => !line.includes(value)),
+    'diagnostic must redact postgres password forms, credential-bearing URLs and function secrets')
+  const segments = line.startsWith(prefix) ? line.slice(prefix.length).split(' / ') : []
+  const acceptedUrl = (field, urlUser) => [
+    `${field}=postgresql://${urlUser}:[redacted]@${f.host}:${f.port}/${f.database}`,
+    `${field}=postgresql://[redacted]@${f.host}:${f.port}/${f.database}`,
+    `${field}=[redacted]`,
+  ]
+  assert.ok(segments.length === 12
+    && acceptedUrl('url', f.encodedUser).includes(segments[0])
+    && acceptedUrl('constructedUrl', f.user).includes(segments[1])
+    && segments[2].startsWith('encodedUrl=') && segments[2].includes('[redacted]')
+    && segments[3].startsWith('encodedConstructedUrl=') && segments[3].includes('[redacted]')
+    && segments.slice(4).join(' / ') === [
+      'encodedUser=' + f.encodedUser, 'user=' + f.user, 'password=[redacted]', 'encodedPassword=[redacted]',
+      'doubleEncodedPassword=[redacted]', 'urlPassword=[redacted]', 'secret=[redacted]', 'encodedSecret=[redacted]',
+    ].join(' / '),
+    'diagnostic must preserve user and field names while redacting credentials')
+}
+
+async function connectionFixtureDir(t) {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'registry-preview-connections-')))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const caFile = join(root, 'postgres ca.crt')
+  const credentialFile = join(root, 'connection-ledger')
+  await writeFile(caFile, postgresFixture.ca, { mode: 0o600 })
+  await writeFile(credentialFile, JSON.stringify({ user: postgresFixture.user, password: postgresFixture.password }), { mode: 0o600 })
+  const base = { kind: 'postgres', port: postgresFixture.port, database: postgresFixture.database, caFile, credentialFile }
+  return { root, base }
+}
+
 test('a run gives each function only its declared secrets, connections and products', async t => {
   const root = await realpath(await mkdtemp(join(tmpdir(), 'registry-preview-secrets-')))
   t.after(() => rm(root, { recursive: true }))
@@ -1016,6 +1522,8 @@ test('a run gives each function only its declared secrets, connections and produ
   await new Promise(resolve => barriers.listen(0, '127.0.0.1', resolve))
   t.after(() => new Promise(resolve => barriers.close(resolve)))
   const barrier = 'http://127.0.0.1:' + barriers.address().port
+  const loopback = new URL(barrier).hostname
+  assert.equal(loopback, postgresFixture.host)
   const functions = {}
   for (const name of ['draft', 'publish', 'hold']) {
     const directory = join(root, 'functions', name)
@@ -1029,22 +1537,41 @@ test('a run gives each function only its declared secrets, connections and produ
     await writeFile(functions[name], 'export default { name: ' + JSON.stringify(name) + ','
       + ' notStarted: () => Response.json({ code: "function.not-started" }, { status: 503, headers: { "retry-after": "1" } }),'
       + ' handle: async (request: Request, host: { secrets: object; productsUrl: string; limits: object; declarationDigest: string;'
-      + ' bundleDigest: string; serviceId: string; connections: object; dev?: object; log: (line: object) => void }) => {'
+      + ' bundleDigest: string; serviceId: string; connections: Record<string, any>; dev?: object; log: (line: object) => void }) => {'
       + ' const received = (await request.arrayBuffer()).byteLength;'
       + ' if (request.headers.get("x-fixture-diagnostic") === "1") {'
-      + ' const url = (host.connections as any).ledger.url;'
-      + ' const { username, password } = new URL(url);'
+      + ' const ledger = host.connections.ledger;'
+      + ' const encodedUser = encodeURIComponent(ledger.user);'
+      + ' const encodedPassword = encodeURIComponent(ledger.password);'
+      + ' const urlPassword = Object.assign(new URL("postgresql://host"), { password: ledger.password }).password;'
+      + ' const authorUrl = "postgresql://" + encodedUser + ":" + encodedPassword + "@" + ledger.host + ":" + ledger.port + "/" + encodeURIComponent(ledger.database);'
+      + ' const constructedUrl = Object.assign(new URL("postgresql://" + ledger.host + ":" + ledger.port + "/" + encodeURIComponent(ledger.database)), { username: ledger.user, password: ledger.password }).href;'
       + ' const secret = (host.secrets as any)["sms-api-key"];'
-      + ' host.log({ level: "warn", function: "draft", message: [url, encodeURIComponent(url),'
-      + ' username, decodeURIComponent(username), password, decodeURIComponent(password),'
-      + ' encodeURIComponent(password), secret, encodeURIComponent(secret)].join(" / ") });'
+      + ' host.log({ level: "warn", function: "draft", message: ['
+      + ' "url=" + authorUrl, "constructedUrl=" + constructedUrl,'
+      + ' "encodedUrl=" + encodeURIComponent(authorUrl), "encodedConstructedUrl=" + encodeURIComponent(constructedUrl),'
+      + ' "encodedUser=" + encodedUser, "user=" + ledger.user,'
+      + ' "password=" + ledger.password, "encodedPassword=" + encodedPassword,'
+      + ' "doubleEncodedPassword=" + encodeURIComponent(encodedPassword), "urlPassword=" + urlPassword,'
+      + ' "secret=" + secret, "encodedSecret=" + encodeURIComponent(secret)].join(" / ") });'
       + ' }'
       + ' if (request.headers.get("x-fixture-hold") === "1") await fetch(' + JSON.stringify(barrier + '/draft') + ');'
       + (name === 'hold' ? ' await fetch(' + JSON.stringify(barrier + '/pass') + ');' : '')
       + ' const pass = request.headers.get("registry-call-pass");'
       + ' if (pass) await fetch("http://" + host.productsUrl + "/registry-call-pass",'
       + ' { method: "DELETE", headers: { authorization: "Bearer " + pass } });'
-      + ' return Response.json({ secrets: host.secrets, connections: host.connections,'
+      + ' const connections = Object.fromEntries(Object.entries(host.connections).map(([key, value]) => {'
+      + ' if (value?.kind === "postgres") {'
+      + ' const tls = value.tls && typeof value.tls === "object" ? value.tls : null;'
+      + ' return [key, { keys: Object.keys(value).sort(), kind: value.kind, host: value.host, port: value.port,'
+      + ' database: value.database, user: value.user,'
+      + ' passwordMatches: typeof value.password === "string" && value.password === ' + JSON.stringify(postgresFixture.password) + ','
+      + ' frozen: Object.isFrozen(value),'
+      + ' tls: tls ? { keys: Object.keys(tls).sort(), serverName: tls.serverName, ca: tls.ca, frozen: Object.isFrozen(tls) } : null }];'
+      + ' }'
+      + ' return [key, { keys: Object.keys(value).sort(), kind: value.kind, host: value.host, port: value.port, frozen: Object.isFrozen(value) }];'
+      + ' }));'
+      + ' return Response.json({ secrets: host.secrets, connections, connectionsFrozen: Object.isFrozen(host.connections),'
       + ' productsUrl: host.productsUrl, limits: host.limits, digests: [host.declarationDigest, host.bundleDigest, host.serviceId],'
       + ' dev: host.dev, caller: request.headers.get("registry-call-caller"),'
       + ' timeout: Number(request.headers.get("registry-call-timeout")), path: new URL(request.url).pathname,'
@@ -1055,6 +1582,7 @@ test('a run gives each function only its declared secrets, connections and produ
       + ' authorization: request.headers.has("authorization") },'
       + ' module: new URL(import.meta.url).protocol }, { headers: { "x-fixture-request-bytes": String(received) } }) } }')
   }
+  const holdStream = { idleSeconds: 45, maximumSeconds: 120, productCalls: false }
   const plan = {
     file, workspaceRoot: root, declarationDigest: createHash('sha256').update('fixture declaration').digest('hex'),
     product: { id: 'permits', member: 'permits', project: root, profile: 'reader', audience: 'urn:preview' },
@@ -1073,7 +1601,7 @@ test('a run gives each function only its declared secrets, connections and produ
         concurrency: { perCaller: 1, total: 2 }, connections: [{ name: 'ledger', kind: 'postgres' }] },
       { ...manifestItem('publish'), secrets: ['signing_key'], timeoutSeconds: 120,
         connections: [{ name: 'mainframe', kind: 'tcp' }] },
-      { ...manifestItem('hold'), timeoutSeconds: 20, concurrency: { perCaller: 17, total: 17 } },
+      { ...manifestItem('hold'), timeoutSeconds: 20, stream: holdStream, concurrency: { perCaller: 17, total: 17 } },
     ],
   }
   for (const [name, limits] of [
@@ -1089,7 +1617,7 @@ test('a run gives each function only its declared secrets, connections and produ
   }
   for (const machineFunctions of ['publish', [], ['draft'], ['publish', 'publish'], ['publish', 'unlisted'], [7]]) {
     await assert.rejects(buildPreview({ ...plan, machineFunctions }, join(root, 'refused')),
-      /Expected the served functions Coordinator may call, each once and with every function no page calls\./u,
+      /Expected the served functions Coordinator may call, each once and with every function a machine calls and no page calls\./u,
       JSON.stringify(machineFunctions))
   }
   for (const functionActors of [[], { publish: ['officer'] }, { unlisted: ['officer'] }, { draft: 'officer' },
@@ -1143,15 +1671,11 @@ test('a run gives each function only its declared secrets, connections and produ
     await writeFile(path, value, { mode })
     return path
   }
-  const username = 'fixture+user'
-  const password = 'fixture@:/%2F'
   const caFile = join(root, 'postgres ca.crt')
-  const databaseUrl = 'postgresql://fixture%2Buser:fixture%40%3A%2F%252F@127.0.0.1:12345/ledger?sslmode=verify-full&sslrootcert='
-    + encodeURIComponent(caFile)
-  await writeFile(caFile, 'fixture CA', { mode: 0o600 })
+  await writeFile(caFile, postgresFixture.ca, { mode: 0o600 })
   const ledgerMapping = {
-    kind: 'postgres', port: 12345, database: 'ledger', caFile,
-    credentialFile: await secret('connection-ledger', JSON.stringify({ user: username, password })),
+    kind: 'postgres', port: postgresFixture.port, database: postgresFixture.database, caFile,
+    credentialFile: await secret('connection-ledger', JSON.stringify({ user: postgresFixture.user, password: postgresFixture.password })),
   }
   const tcp = { kind: 'tcp', host: '127.0.0.1', port: 3270 }
   const run = {
@@ -1180,6 +1704,14 @@ test('a run gives each function only its declared secrets, connections and produ
       { ...manifest.connections, unused: { kind: 'udp' } },
       { ...manifest.connections, unused: { kind: 'tcp', extra: true } },
       { ...manifest.connections, 'unused-': { kind: 'tcp' } },
+      { ...manifest.connections, unused: { kind: 'tcp', migrations: { directory: 'migrations/unused', files: [] } } },
+      { ...manifest.connections, ledger: { kind: 'postgres', migrations: { directory: '/workspace/migrations/ledger', files: ['0001_init.sql'] } } },
+      { ...manifest.connections, ledger: { kind: 'postgres', migrations: { directory: '../migrations/ledger', files: ['0001_init.sql'] } } },
+      { ...manifest.connections, ledger: { kind: 'postgres', migrations: { directory: 'migrations/other', files: ['0001_init.sql'] } } },
+      { ...manifest.connections, ledger: { kind: 'postgres', migrations: { directory: 'migrations/ledger', files: ['0001_init.sql'], extra: true } } },
+      { ...manifest.connections, ledger: { kind: 'postgres', migrations: { directory: 'migrations/ledger', files: ['0001_Bad.sql'] } } },
+      { ...manifest.connections, ledger: { kind: 'postgres', migrations: { directory: 'migrations/ledger', files: ['0001_a.sql', '0001_b.sql'] } } },
+      { ...manifest.connections, ledger: { kind: 'postgres', migrations: { directory: 'migrations/ledger', files: ['0002_b.sql', '0001_a.sql'] } } },
       null, [],
     ]) {
       await assert.rejects(configure({ artifact: { ...manifest, connections }, deployment: file, runFile }),
@@ -1241,8 +1773,8 @@ test('a run gives each function only its declared secrets, connections and produ
     assert.deepEqual(functionPerson(named.preview, 'applicant'), null)
     await writeFile(runFile, JSON.stringify(run))
     const prepared = JSON.stringify(await configure({ artifact: manifest, deployment: file, runFile }))
-    assert.ok([databaseUrl, username, password].every(value => !prepared.includes(value)),
-      'the prepared run persisted a credential')
+    assert.ok([postgresFixture.authorUrl, postgresFixture.user, postgresFixture.password, postgresFixture.ca]
+      .every(value => !prepared.includes(value)), 'the prepared run persisted a credential or CA bundle')
     await writeFile(configFile, prepared)
   } finally {
     await Promise.all(reservations.map(server => new Promise(resolve => server.close(resolve))))
@@ -1284,11 +1816,26 @@ test('a run gives each function only its declared secrets, connections and produ
       handoff: { options: ['bundleDigest', 'connections', 'declarationDigest', 'dev', 'limits', 'log',
         'productsUrl', 'secrets', 'serviceId'], args: [], argv: [], environment: [], authorization: false },
     })
-    const ledger = { ledger: { kind: 'postgres', url: databaseUrl } }
-    assert.deepEqual(await coordinator('draft'),
-      { ...host('draft', 20), secrets: { 'sms-api-key': 'draft secret#' }, connections: ledger })
+    const ledger = {
+      ledger: {
+        keys: ['database', 'host', 'kind', 'password', 'port', 'tls', 'user'],
+        kind: 'postgres', host: loopback, port: postgresFixture.port, database: postgresFixture.database,
+        user: postgresFixture.user, passwordMatches: true, frozen: true,
+        tls: { keys: ['ca', 'serverName'], serverName: loopback, ca: postgresFixture.ca, frozen: true },
+      },
+    }
+    const mainframe = {
+      mainframe: { keys: ['host', 'kind', 'port'], kind: 'tcp', host: tcp.host, port: tcp.port, frozen: true },
+    }
+    const assertDraftResponse = (body, label) => {
+      assert.deepEqual(body,
+        { ...host('draft', 20), secrets: { 'sms-api-key': postgresFixture.secret }, connections: ledger, connectionsFrozen: true })
+      assert.ok([postgresFixture.password, postgresFixture.encodedPassword, caFile, ledgerMapping.credentialFile]
+        .every(value => !JSON.stringify(body).includes(value)), label + ' response must not include credentials or file paths')
+    }
+    assertDraftResponse(await coordinator('draft'), 'draft Coordinator')
     assert.deepEqual(await coordinator('publish'),
-      { ...host('publish', 120), secrets: { signing_key: 'publish-secret' }, connections: { mainframe: tcp } })
+      { ...host('publish', 120), secrets: { signing_key: 'publish-secret' }, connections: mainframe, connectionsFrozen: true })
     // A page call through the gateway names the person the run names for its actor.
     const page = await fetch(origin + '/api/functions/draft', { method: 'POST', headers: { origin, 'registry-client': 'page' } })
     assert.equal(page.status, 200)
@@ -1298,8 +1845,7 @@ test('a run gives each function only its declared secrets, connections and produ
     assert.deepEqual(decode(caller), { kind: 'person', via: 'page', person: {
       subject: 'officer-subject', issuer: 'https://issuer.example', signInKind: 'officer', claims: {},
     } })
-    assert.deepEqual(rest, { ...host('draft', 20), secrets: { 'sms-api-key': 'draft secret#' }, connections: ledger })
-    assert.ok(decodeURIComponent(new URL(rest.connections.ledger.url).password) === 'fixture@:/%2F')
+    assertDraftResponse(rest, 'draft page')
     const call = (body, headers) => fetch(origin + '/api/functions/draft', {
       method: 'POST', headers: { origin, 'registry-client': 'page', connection: 'close', ...headers }, body,
     })
@@ -1343,7 +1889,11 @@ test('a run gives each function only its declared secrets, connections and produ
     }
     const freed = await hold()
     assert.equal(freed.status, 200)
-    await freed.arrayBuffer()
+    const freedBody = await freed.json()
+    assert.deepEqual(freedBody.limits, { timeoutSeconds: 20, bodyBytes: 1048576, stream: holdStream })
+    assert.deepEqual(freedBody.connections, {})
+    assert.equal(freedBody.connectionsFrozen, true)
+    assert.deepEqual(freedBody.secrets, {})
     const diagnostic = await call('', { 'x-fixture-diagnostic': '1' })
     assert.equal(diagnostic.status, 200)
     await diagnostic.arrayBuffer()
@@ -1352,9 +1902,256 @@ test('a run gives each function only its declared secrets, connections and produ
     runner.kill()
     await finished
   }
-  const expectedLog = ['[redacted]', '[redacted]', encodeURIComponent(username), username, ...Array(5).fill('[redacted]')]
-  assert.ok(stderr.trim() === 'Function draft call without an ID [warn]: ' + expectedLog.join(' / '),
-    'the preview emitted an unredacted or unexpected diagnostic')
+  assertScrubbedConnectionDiagnostic(stderr.trim(), postgresFixture, 'Function draft call without an ID [warn]: ')
+})
+
+test('readFunctionConnections returns frozen data-only host values for declared connections', async t => {
+  const { base } = await connectionFixtureDir(t)
+  const f = postgresFixture
+  const preview = {
+    functionConnections: {
+      ledger: base,
+      mainframe: { kind: 'tcp', host: f.host, port: 3270 },
+      unused: { kind: 'tcp', host: f.host, port: 3271 },
+    },
+  }
+  const connections = await readFunctionConnections(preview, {
+    connections: [{ name: 'ledger', kind: 'postgres' }, { name: 'mainframe', kind: 'tcp' }],
+  })
+  assert.deepEqual(Object.keys(connections).sort(), ['ledger', 'mainframe'])
+  const { ledger, mainframe } = connections
+  assert.deepEqual(Object.keys(ledger).sort(), ['database', 'host', 'kind', 'password', 'port', 'tls', 'user'])
+  const { password: ledgerPassword, ...ledgerPublic } = ledger
+  assert.ok(typeof ledgerPassword === 'string' && ledgerPassword === f.password,
+    'postgres host connection password must match local credential')
+  assert.deepEqual(ledgerPublic, {
+    kind: 'postgres', host: f.host, port: f.port, database: f.database, user: f.user,
+    tls: { serverName: f.host, ca: f.ca },
+  })
+  assert.deepEqual(Object.keys(ledger.tls).sort(), ['ca', 'serverName'])
+  assert.deepEqual(mainframe, { kind: 'tcp', host: f.host, port: 3270 })
+  assert.ok(Object.isFrozen(connections) && Object.isFrozen(ledger) && Object.isFrozen(ledger.tls)
+    && Object.isFrozen(mainframe))
+
+  const empty = await readFunctionConnections(preview, { connections: [] })
+  assert.deepEqual(empty, {})
+  assert.equal(Object.isFrozen(empty), true)
+})
+
+test('readFunctionConnections reports value-free errors on unreadable connection files', async t => {
+  const { root, base } = await connectionFixtureDir(t)
+  const f = postgresFixture
+  const [caDirectory, emptyCaFile, whitespaceCaFile, invalidUtf8CaFile, badCredentialFile, emptyPasswordFile] = [
+    'ca-directory', 'empty-ca.crt', 'whitespace-ca.crt', 'invalid-utf8-ca.crt', 'connection-ledger-bad', 'connection-ledger-empty',
+  ].map(name => join(root, name))
+  await mkdir(caDirectory)
+  await writeFile(emptyCaFile, '', { mode: 0o600 })
+  await writeFile(whitespaceCaFile, ' \t\r\n ', { mode: 0o600 })
+  await writeFile(invalidUtf8CaFile, Buffer.from([0xff, 0xfe, 0x80]), { mode: 0o600 })
+  await writeFile(badCredentialFile, '{not-json:"canary-secret-value"}', { mode: 0o600 })
+  await writeFile(emptyPasswordFile, JSON.stringify({ user: f.user, password: '' }), { mode: 0o600 })
+
+  for (const [mapping, label] of [
+    [{ ...base, credentialFile: join(root, 'missing-cred') }, 'missing credential'],
+    [{ ...base, credentialFile: badCredentialFile }, 'malformed credential'],
+    [{ ...base, credentialFile: emptyPasswordFile }, 'empty password'],
+    [{ ...base, caFile: join(root, 'missing-ca.crt') }, 'missing CA'],
+    [{ ...base, caFile: caDirectory }, 'directory CA'],
+    [{ ...base, caFile: emptyCaFile }, 'empty CA'],
+    [{ ...base, caFile: whitespaceCaFile }, 'whitespace CA'],
+    [{ ...base, caFile: invalidUtf8CaFile }, 'invalid UTF-8 CA'],
+  ]) {
+    let rejected
+    try {
+      await readFunctionConnections(
+        { functionConnections: { ledger: mapping } },
+        { connections: [{ name: 'ledger', kind: 'postgres' }] },
+      )
+    } catch (error) {
+      rejected = error
+    }
+    assert.ok(rejected instanceof Error && rejected.message.length > 0, label + ': expected read failure')
+    assert.ok([root, mapping.caFile, mapping.credentialFile, '/', f.password, f.encodedPassword,
+      f.user, f.ca, 'BEGIN CERTIFICATE', 'canary-secret-value']
+      .every(value => !rejected.message.includes(value)), label + ': read failure message must be value-free')
+  }
+})
+
+test('functionDiagnosticScrubber redacts postgres password variants and author-built URLs without URL field', () => {
+  const f = postgresFixture
+  const scrub = functionDiagnosticScrubber({ 'sms-api-key': f.secret }, {
+    ledger: Object.freeze({
+      kind: 'postgres', host: f.host, port: f.port, database: f.database, user: f.user, password: f.password,
+      tls: Object.freeze({ serverName: f.host, ca: f.ca }),
+    }),
+    mainframe: Object.freeze({ kind: 'tcp', host: f.host, port: 3270 }),
+  })
+  const raw = [
+    'url=' + f.authorUrl, 'constructedUrl=' + f.constructedUrl,
+    'encodedUrl=' + f.encodedAuthorUrl, 'encodedConstructedUrl=' + f.encodedConstructedUrl,
+    'encodedUser=' + f.encodedUser, 'user=' + f.user, 'password=' + f.password,
+    'encodedPassword=' + f.encodedPassword, 'doubleEncodedPassword=' + f.doubleEncodedPassword,
+    'urlPassword=' + f.urlPassword, 'secret=' + f.secret, 'encodedSecret=' + f.encodedSecret,
+  ].join(' / ')
+  assertScrubbedConnectionDiagnostic(scrub(raw), f)
+})
+
+test('buildPreview packages postgres migrations outside static and function paths with a relocatable manifest', async t => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'registry-preview-migrations-')))
+  t.after(() => rm(root, { recursive: true }))
+  const generator = join(root, 'generator')
+  await writeFile(generator, '#!/usr/bin/env bash\nset -euo pipefail\n', { mode: 0o700 })
+
+  const sqlFirst = Buffer.from('CREATE TABLE permits (id int primary key);\n')
+  const sqlSecond = Buffer.from('-- café\nCREATE INDEX permits_idx ON permits (id);\r\n')
+  const declaration = 'fixture declaration\n'
+  const declarationDigest = createHash('sha256').update(declaration).digest('hex')
+
+  const makeWorkspace = async (label, migrationsSubpath) => {
+    const workspace = join(root, label)
+    const file = join(workspace, 'service.yaml')
+    const ui = join(workspace, 'web')
+    const draft = join(workspace, 'functions', 'draft', 'index.ts')
+    const ledgerDir = join(workspace, ...migrationsSubpath, 'ledger')
+    const emptyDir = join(workspace, ...migrationsSubpath, 'empty')
+    await mkdir(join(ui, 'src'), { recursive: true })
+    await mkdir(join(ui, 'public'))
+    await mkdir(join(workspace, 'functions', 'draft'), { recursive: true })
+    await mkdir(ledgerDir, { recursive: true })
+    await mkdir(emptyDir, { recursive: true })
+    await writeFile(file, declaration)
+    await writeFile(join(ui, 'src', 'page.ts'), 'document.title = "Migrations Preview"\n')
+    await writeFile(join(ui, 'public', 'index.html'), '<script src="/app.js"></script>\n')
+    await writeFile(draft, 'export default { name: "draft", handle: async () => new Response("ok") }\n')
+    await writeFile(join(ledgerDir, '0002_audit.sql'), sqlSecond)
+    await writeFile(join(ledgerDir, '0001_init.sql'), sqlFirst)
+    return {
+      workspace,
+      ledgerDir,
+      emptyDir,
+      plan: {
+        file,
+        workspaceRoot: workspace,
+        declarationDigest,
+        product: { id: 'permits', member: 'permits', project: workspace, profile: 'reader', audience: 'urn:preview' },
+        routeProducts: [],
+        ui: { project: ui, output: join(ui, 'dist') },
+        functions: { draft },
+        preview: { page: '/', functions: ['draft'], actor: 'officer', breg: {} },
+        functionProducts: { draft: ['permits'] },
+        machineFunctions: [],
+        serviceId: 'permit-service',
+        connections: {
+          ledger: { kind: 'postgres', migrations: { directory: ledgerDir, files: ['0001_init.sql', '0002_audit.sql'] } },
+          empty: { kind: 'postgres', migrations: { directory: emptyDir, files: [] } },
+          plain: { kind: 'postgres' },
+          mainframe: { kind: 'tcp' },
+        },
+        manifestFunctions: [
+          { ...manifestItem('draft'), connections: [{ name: 'ledger', kind: 'postgres' }] },
+        ],
+      },
+    }
+  }
+
+  const alpha = await makeWorkspace('root-alpha', ['migrations'])
+  const beta = await makeWorkspace('root-beta-other', ['db', 'sql'])
+  const unexpectedDir = join(alpha.workspace, 'migrations', 'unexpected')
+  const linkedDir = join(alpha.workspace, 'migrations', 'linked')
+  await mkdir(unexpectedDir, { recursive: true })
+  await mkdir(linkedDir, { recursive: true })
+  await writeFile(join(unexpectedDir, '0001_init.sql'), sqlFirst)
+  await writeFile(join(unexpectedDir, 'README.md'), 'stray\n')
+  await symlink(join(alpha.ledgerDir, '0001_init.sql'), join(linkedDir, '0001_init.sql'))
+
+  const refused = join(root, 'refused')
+  const artifactAlpha = join(root, 'artifact-alpha')
+  const artifactBeta = join(root, 'artifact-beta')
+  const generationAlpha = join(root, 'generation-2')
+
+  const execPath = process.execPath
+  process.execPath = generator
+  try {
+    for (const [label, connections, pattern] of [
+      ['tcp with migrations', { ...alpha.plan.connections, mainframe: { kind: 'tcp', migrations: { directory: alpha.ledgerDir, files: ['0001_init.sql', '0002_audit.sql'] } } }, /postgres/u],
+      ['duplicate version', { ...alpha.plan.connections, ledger: { kind: 'postgres', migrations: { directory: alpha.ledgerDir, files: ['0001_init.sql', '0001_dup.sql'] } } }, /duplicate migration version 0001/u],
+      ['unexpected file', { ...alpha.plan.connections, ledger: { kind: 'postgres', migrations: { directory: unexpectedDir, files: ['0001_init.sql'] } } }, /Unexpected file README\.md/u],
+      ['symlink file', { ...alpha.plan.connections, ledger: { kind: 'postgres', migrations: { directory: linkedDir, files: ['0001_init.sql'] } } }, /regular SQL files/u],
+    ]) {
+      await assert.rejects(buildPreview({ ...alpha.plan, connections }, refused), pattern, label)
+      await assert.rejects(stat(refused), { code: 'ENOENT' }, label)
+    }
+
+    await buildPreview(alpha.plan, artifactAlpha)
+    await buildPreview(beta.plan, artifactBeta)
+    await buildPreview(alpha.plan, generationAlpha, { generation: true })
+  } finally {
+    process.execPath = execPath
+  }
+
+  const manifestAlphaRaw = await readFile(join(artifactAlpha, 'manifest.json'), 'utf8')
+  const manifestBetaRaw = await readFile(join(artifactBeta, 'manifest.json'), 'utf8')
+  const manifestGenRaw = await readFile(join(generationAlpha, 'manifest.json'), 'utf8')
+  assert.equal(manifestAlphaRaw, manifestBetaRaw)
+  assert.equal(manifestAlphaRaw, manifestGenRaw)
+  assert.equal(manifestAlphaRaw.includes(alpha.workspace), false)
+  assert.equal(manifestAlphaRaw.includes(beta.workspace), false)
+  assert.equal(alpha.plan.connections.ledger.migrations.directory, alpha.ledgerDir)
+
+  const manifest = JSON.parse(manifestAlphaRaw)
+  assert.deepEqual(manifest.connections, {
+    ledger: { kind: 'postgres', migrations: { directory: 'migrations/ledger', files: ['0001_init.sql', '0002_audit.sql'] } },
+    empty: { kind: 'postgres', migrations: { directory: 'migrations/empty', files: [] } },
+    plain: { kind: 'postgres' },
+    mainframe: { kind: 'tcp' },
+  })
+
+  for (const built of [artifactAlpha, artifactBeta, generationAlpha]) {
+    assert.deepEqual(await readdir(join(built, 'migrations')), ['ledger'])
+    assert.deepEqual((await readdir(join(built, 'migrations', 'ledger'))).sort(), ['0001_init.sql', '0002_audit.sql'])
+    for (const [name, expectedBytes] of [['0001_init.sql', sqlFirst], ['0002_audit.sql', sqlSecond]]) {
+      const packaged = join(built, 'migrations', 'ledger', name)
+      const info = await lstat(packaged)
+      assert.equal(info.isFile(), true)
+      assert.equal(info.isSymbolicLink(), false)
+      assert.deepEqual(await readFile(packaged), expectedBytes)
+    }
+    await assert.rejects(stat(join(built, 'migrations', 'empty')), { code: 'ENOENT' })
+    await assert.rejects(stat(join(built, manifest.staticOutput, 'migrations')), { code: 'ENOENT' })
+    await assert.rejects(stat(join(built, 'functions', 'migrations')), { code: 'ENOENT' })
+  }
+  assert.equal((await readdir(generationAlpha)).includes('run.mjs'), false)
+
+  const authorizationFile = join(root, 'authorization')
+  const keyFile = join(root, 'function-host-key')
+  const caFile = join(root, 'postgres-ca.crt')
+  const credentialFile = join(root, 'connection-ledger')
+  const runFile = join(root, 'application-run.json')
+  await writeFile(authorizationFile, 'Authorization: Bearer synthetic.actor.token\n', { mode: 0o600 })
+  await writeFile(keyFile, 'synthetic-run-function-host-key-0123456789\n', { mode: 0o600 })
+  await writeFile(caFile, 'fixture CA', { mode: 0o600 })
+  await writeFile(credentialFile, JSON.stringify({ user: 'app', password: 'secret' }), { mode: 0o600 })
+  const loopbackHost = new SocketAddress().address
+  await writeFile(runFile, JSON.stringify({
+    schema: 'registry-stack.local-service-preview/v1',
+    runId: 'fixture-run',
+    origin: `http://${loopbackHost}:41101`,
+    port: 41101,
+    insecureLocal: true,
+    breg: { baseUrl: `http://${loopbackHost}:41102`, audience: 'urn:preview' },
+    preview: {
+      productId: 'permits',
+      profile: 'reader',
+      declarationDigest,
+      authorizationFile,
+      functionHost: { port: 41103, keyFile },
+      functionConnections: {
+        ledger: { kind: 'postgres', port: 5432, database: 'ledger', caFile, credentialFile },
+      },
+    },
+  }), { mode: 0o600 })
+  const configured = await configure({ artifact: manifest, deployment: alpha.plan.file, runFile })
+  assert.deepEqual(Object.keys(configured.preview.functionConnections), ['ledger'])
 })
 
 test('preview policy refuses invalid Coordinator-only selections', () => {
@@ -1372,6 +2169,28 @@ test('preview policy bounds the combined function selection', () => {
   assert.throws(() => previewPolicy({
     ...preview, coordinatorFunctions: [...coordinatorFunctions, 'over-limit'],
   }), /64-function limit/u)
+})
+
+test('preview policy lists webhook functions apart from the page and machine sets, mixed callers included', () => {
+  const preview = {
+    page: '/', functions: ['draft'], coordinatorFunctions: ['publish'], webhookFunctions: ['receive', 'draft', 'publish'], breg: {},
+  }
+  const policy = previewPolicy(preview)
+  assert.deepEqual([[...policy.functions], [...policy.coordinatorFunctions], [...policy.webhookFunctions]],
+    [['draft'], ['publish'], ['receive', 'draft', 'publish']])
+  assert.equal(previewPolicy({ ...preview, webhookFunctions: undefined }).webhookFunctions.size, 0)
+  for (const webhookFunctions of ['receive', [null], ['receive', 'receive'], ['Receive']]) {
+    assert.throws(() => previewPolicy({ ...preview, webhookFunctions }), /Expected distinct webhook function IDs\./u,
+      JSON.stringify(webhookFunctions))
+  }
+})
+
+test('preview policy counts a function with a webhook caller once toward the 64-function limit', () => {
+  const functions = Array.from({ length: 32 }, (_, index) => 'page-' + index)
+  const coordinatorFunctions = Array.from({ length: 32 }, (_, index) => 'coordinator-' + index)
+  const preview = { page: '/', functions, coordinatorFunctions, webhookFunctions: [...functions, ...coordinatorFunctions], breg: {} }
+  assert.equal(previewPolicy(preview).webhookFunctions.size, 64)
+  assert.throws(() => previewPolicy({ ...preview, webhookFunctions: [...preview.webhookFunctions, 'receive'] }), /64-function limit/u)
 })
 
 test('each named Coordinator has its own function host credential and caller slot', async t => {
@@ -1498,6 +2317,57 @@ test('a Coordinator-only function refuses the page gateway, and Coordinator reac
   assert.deepEqual(admitted, [['page', null], ['coordinator', null]])
 })
 
+test('the function host admits a gateway webhook caller only for a function with a webhook caller, Coordinator-only ones included', async t => {
+  const key = 'synthetic-function-host-key-0123456789abcdefghij'
+  const admitted = []
+  const module = {
+    handle(request) {
+      admitted.push([new URL(request.url).pathname, callerVia(request.headers.get('registry-call-caller'))])
+      return new Response(null, { status: 204 })
+    },
+    notStarted: () => new Response(null, { status: 503 }),
+  }
+  const limits = { timeoutSeconds: 10, bodyBytes: 4, concurrency: { perCaller: 1, total: 2 } }
+  const generation = {
+    id: 1, handlers: new Map([['draft', module], ['publish', module], ['receive', module]]),
+    policy: previewPolicy({
+      page: '/', functions: ['draft'], coordinatorFunctions: ['publish'], webhookFunctions: ['receive', 'publish'], breg: {},
+    }),
+    functionLimits: { draft: limits, publish: limits, receive: limits },
+    functionTimeouts: { draft: 10_000, publish: 10_000, receive: 10_000 },
+    machineFunctions: new Set(['publish']),
+  }
+  const host = await startFunctionHost(undefined, {
+    authorize: functionHostAuthorizer(key), coordinatorOnly: new Set(['publish']), machineFunctions: new Set(['publish']),
+    generations: { current: () => generation, get: id => id === 1 ? generation : undefined, hold: () => () => {}, warn() {} },
+  })
+  t.after(() => host.close())
+  const caller = via => Buffer.from(JSON.stringify(via === 'webhook'
+    ? { kind: 'service', via, role: null, clientId: 'webhook' }
+    : { kind: 'person', via, person: { subject: 's', issuer: 'https://issuer.example', signInKind: 'holder', claims: {} } }))
+    .toString('base64url')
+  const call = (name, via) => fetch(host.origin + '/functions/' + name, {
+    method: 'POST', body: 'x',
+    headers: {
+      'x-registry-preview-function': key, 'x-registry-preview-generation': '1', 'x-registry-preview-caller': 'page-key',
+      'x-registry-preview-origin': 'http://127.0.0.1:45670', 'registry-call-caller': caller(via),
+      'registry-call-id': '1'.repeat(32), 'registry-call-timeout': '1000',
+    },
+  })
+  assert.equal((await call('receive', 'webhook')).status, 204)
+  assert.equal((await call('publish', 'webhook')).status, 204)
+  // A webhook caller reaches no function without a webhook caller.
+  assert.equal((await call('draft', 'webhook')).status, 404)
+  // A page caller still reaches no Coordinator-only function.
+  assert.equal((await call('publish', 'page')).status, 404)
+  assert.equal((await call('draft', 'page')).status, 204)
+  assert.deepEqual(admitted, [
+    ['/api/webhooks/functions/receive', 'webhook'],
+    ['/api/webhooks/functions/publish', 'webhook'],
+    ['/api/functions/draft', 'page'],
+  ])
+})
+
 test('the manifest concurrency caps span callers and hold until the response body ends', { timeout: 5000 }, async t => {
   const streams = new Set()
   const cancelled = Promise.withResolvers()
@@ -1577,6 +2447,27 @@ test('the plan readers allow a function no products and read no machine function
   assert.deepEqual(machineFunctions(plan), [])
   const none = { product: { id: 'permits' }, preview: { page: '/', functions: [], breg: {} } }
   assert.deepEqual([manifestFunctionLimits(none.preview, []), functionProducts(none), machineFunctions(none)], [{}, {}, []])
+})
+
+test('the plan readers serve a webhook-only function without a machine grant', () => {
+  const plan = {
+    product: { id: 'permits' }, routeProducts: [],
+    preview: { page: '/', functions: ['draft'], coordinatorFunctions: ['publish'], webhookFunctions: ['receive', 'publish'], breg: {} },
+    functionProducts: { draft: ['permits'], publish: [], receive: [] },
+    machineFunctions: ['publish'],
+  }
+  assert.deepEqual(functionProducts(plan), { draft: ['permits'], publish: [], receive: [] })
+  assert.deepEqual(machineFunctions(plan), ['publish'])
+  assert.throws(() => functionProducts({ ...plan, functionProducts: { draft: ['permits'], publish: [] } }),
+    /The plan names no products for a function the preview serves\./u)
+  for (const machine of [['publish', 'receive'], ['receive', 'publish']]) {
+    assert.throws(() => machineFunctions({ ...plan, machineFunctions: machine }),
+      /Expected the served functions Coordinator may call, each once and with every function a machine calls and no page calls\./u, JSON.stringify(machine))
+  }
+  const webhookOnly = { ...plan, preview: { page: '/', functions: [], webhookFunctions: ['receive'], breg: {} }, functionProducts: { receive: [] } }
+  assert.deepEqual([functionProducts(webhookOnly), machineFunctions({ ...webhookOnly, machineFunctions: [] })], [{ receive: [] }, []])
+  assert.throws(() => machineFunctions({ ...webhookOnly, machineFunctions: ['receive'] }),
+    /Expected the served functions Coordinator may call, each once and with every function a machine calls and no page calls\./u)
 })
 
 test('the function host binds its reserved port and admits only the run host key', async (t) => {

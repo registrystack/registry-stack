@@ -13,15 +13,16 @@ export function functionDiagnosticScrubber(secrets, connections) {
   }
   for (const connection of Object.values(connections)) {
     if (connection.kind !== 'postgres') continue
-    values.add(connection.url)
-    values.add(encodeURIComponent(connection.url))
-    const { password } = new URL(connection.url)
+    const { password } = connection
+    if (typeof password !== 'string' || !password) continue
     values.add(password)
-    values.add(encodeURIComponent(password))
-    try {
-      values.add(decodeURIComponent(password))
-    } catch {
-      // A malformed escape still leaves the URL's password available above.
+    if (password.isWellFormed()) {
+      const encodedPassword = encodeURIComponent(password)
+      const urlPassword = Object.assign(new URL('postgresql://host'), { password }).password
+      values.add(encodedPassword)
+      values.add(encodeURIComponent(encodedPassword))
+      values.add(urlPassword)
+      values.add(encodeURIComponent(urlPassword))
     }
   }
   const literals = [...values].filter(Boolean).sort((a, b) => b.length - a.length).map(RegExp.escape)

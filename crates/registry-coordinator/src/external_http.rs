@@ -438,6 +438,9 @@ impl ExternalHttpConnection {
             .header(reqwest::header::CONTENT_TYPE, "application/json")
             .header("Idempotency-Key", request_id)
             .body(body);
+        if self.is_service_function {
+            request = request.header(reqwest::header::ACCEPT_ENCODING, "identity");
+        }
         if let Some(attempt) = attempt {
             let millis = deadline
                 .saturating_duration_since(tokio::time::Instant::now())
@@ -494,6 +497,16 @@ impl ExternalHttpConnection {
                 return retry_or_report_uncertain(status, headers, final_attempt);
             }
             CommandStatus::ServerFailure => return uncertain("external-uncertain"),
+        }
+        if self.is_service_function
+            && headers
+                .get_all(reqwest::header::CONTENT_ENCODING)
+                .iter()
+                .flat_map(|value| value.as_bytes().split(|byte| *byte == b','))
+                .map(<[u8]>::trim_ascii)
+                .any(|coding| !coding.is_empty() && !coding.eq_ignore_ascii_case(b"identity"))
+        {
+            return uncertain("function-answer-encoded");
         }
         let bytes = match read_bounded(response, self.config.maximum_response_bytes.get()).await {
             Ok(bytes) => bytes,

@@ -225,6 +225,10 @@
         "public": {
           "$ref": "#/$defs/PublicCaller",
           "description": "The public, without a session or bearer identity. Write `{}`."
+        },
+        "webhook": {
+          "$ref": "#/$defs/WebhookCallerConfig",
+          "description": "A webhook sender. Session verifies each delivery before the function\nruns."
         }
       },
       "type": "object"
@@ -241,6 +245,34 @@
       "required": [
         "address"
       ],
+      "type": "object"
+    },
+    "FunctionStream": {
+      "additionalProperties": false,
+      "description": "Limits on a streaming answer.",
+      "properties": {
+        "idleSeconds": {
+          "default": 30,
+          "description": "Seconds allowed between chunks. Default: 30.",
+          "format": "uint32",
+          "maximum": 900,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "maximumSeconds": {
+          "default": 60,
+          "description": "Seconds allowed for the whole answer. Default: 60.",
+          "format": "uint32",
+          "maximum": 900,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "productCalls": {
+          "default": false,
+          "description": "Allow product calls until `maximumSeconds`. If false or omitted,\nthe pass expires at `timeoutSeconds`.",
+          "type": "boolean"
+        }
+      },
       "type": "object"
     },
     "FunctionsConfig": {
@@ -345,9 +377,13 @@
                 "pattern": "^/api/functions/[^/]+$",
                 "type": "string"
               },
+              "stream": {
+                "$ref": "#/$defs/FunctionStream",
+                "description": "Write `{}` to stream with default limits. Omit for a whole answer."
+              },
               "timeoutSeconds": {
                 "default": 10,
-                "description": "How long one call may last: the pass's deadline. The gateway's route\nwaits two seconds more. Default: 10.",
+                "description": "Seconds until the whole answer, or its first byte for a stream.\nThis also bounds the pass unless `stream.productCalls` is true.\nThe gateway waits two seconds more for the answer. Default: 10.",
                 "format": "uint32",
                 "maximum": 900,
                 "minimum": 1,
@@ -379,7 +415,7 @@
             "perSession": 16,
             "total": 1024
           },
-          "description": "How many call passes may be live at once."
+          "description": "How many function calls may be in progress at once."
         },
         "serviceCallsPerPerson": {
           "$ref": "#/$defs/RateLimitConfig",
@@ -934,11 +970,11 @@
     },
     "PassesConfig": {
       "additionalProperties": false,
-      "description": "How many call passes may be live at once. A call over any bound is\nrefused busy at once and mints nothing. A pass holds its slot until it is\ngiven back or its deadline passes.",
+      "description": "How many function calls may be in progress at once. A call over any bound\nis refused busy at once and mints nothing. A call holds its slot until\nrelease or the call deadline, even if its pass expires sooner.",
       "properties": {
         "perFunction": {
           "default": 64,
-          "description": "The most live passes of one function. Default: 64.",
+          "description": "The most calls in progress for one function. Default: 64.",
           "format": "uint32",
           "maximum": 1000000,
           "minimum": 1,
@@ -946,7 +982,7 @@
         },
         "perSession": {
           "default": 16,
-          "description": "The most live passes one session holds. Default: 16.",
+          "description": "The most calls in progress for one session. Default: 16.",
           "format": "uint32",
           "maximum": 64,
           "minimum": 1,
@@ -954,7 +990,7 @@
         },
         "total": {
           "default": 1024,
-          "description": "The most live passes across every session and function. Default:\n1024.",
+          "description": "The most calls in progress across every session and function. Default:\n1024.",
           "format": "uint32",
           "maximum": 1000000,
           "minimum": 1,
@@ -1410,6 +1446,43 @@
       "format": "uri",
       "maxLength": 2048,
       "pattern": "^[Hh][Tt][Tt][Pp][Ss]?://[^/?#@\\u005C\\u0000-\\u0020\\u007F-\\u00A0\\u1680\\u2000-\\u200A\\u2028\\u2029\\u202F\\u205F\\u3000]+([/?#][^\\u005C\\u0000-\\u0020\\u007F-\\u00A0\\u1680\\u2000-\\u200A\\u2028\\u2029\\u202F\\u205F\\u3000]*)?$",
+      "type": "string"
+    },
+    "WebhookCallerConfig": {
+      "additionalProperties": false,
+      "description": "A webhook sender and the secret Session verifies its deliveries with.\nThe function never receives the secret.",
+      "properties": {
+        "delivery": {
+          "$ref": "#/$defs/WebhookDelivery"
+        },
+        "scheme": {
+          "$ref": "#/$defs/WebhookScheme"
+        },
+        "secretRef": {
+          "$ref": "#/$defs/SecretReference",
+          "description": "`secret:file/webhook-<name>` for the authored secret name, read\nthrough Session's file provider."
+        }
+      },
+      "required": [
+        "scheme",
+        "secretRef",
+        "delivery"
+      ],
+      "type": "object"
+    },
+    "WebhookDelivery": {
+      "description": "How a webhook delivery reaches the function. `inline`: during the\nsender's request, with the function's answer going to the sender.",
+      "enum": [
+        "inline"
+      ],
+      "type": "string"
+    },
+    "WebhookScheme": {
+      "description": "How Session verifies a webhook delivery.",
+      "enum": [
+        "standard-webhooks",
+        "path-token"
+      ],
       "type": "string"
     },
     "WhoAmIConfig": {

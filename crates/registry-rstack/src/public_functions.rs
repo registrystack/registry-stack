@@ -110,11 +110,22 @@ pub(super) fn check_pages(plan: &ServicePlan) -> Result<Option<Vec<PublicPage>>,
                     || non_empty_caller(entry, "/callers/coordinator")
             })
         });
+    let webhook_enabled = preview_root
+        || plan
+            .compiled_functions
+            .iter()
+            .any(|function| function.callers.webhook.is_some())
+        || session_entries.is_some_and(|entries| {
+            entries
+                .values()
+                .any(|entry| non_empty_caller(entry, "/callers/webhook"))
+        });
     session_functions::check_route_prefixes(
         &view,
         &document,
         has_functions,
         machine_enabled,
+        webhook_enabled,
         preview_root,
     )?;
     Ok(Some(view.public_pages()))

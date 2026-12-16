@@ -1,0 +1,70 @@
+{
+  "ok": true,
+  "command": "service-provision",
+  "status": "complete",
+  "apiVersion": "id.registrystack.org/formats/platform/cli-function-database-provision-report/v1alpha1",
+  "kind": "PlatformCliFunctionDatabaseProvisionReport",
+  "version": "test",
+  "databases": [
+    {
+      "connection": "ledger",
+      "database": "db_register_business_ledger_4f7fb122dfd15006",
+      "role": "rw_register_business_ledger_4f7fb122dfd15006",
+      "statements": [
+        {
+          "needs": "createrole",
+          "outcome": "not-run",
+          "scope": "server",
+          "sql": "BEGIN;\nCREATE ROLE \"rw_register_business_ledger_4f7fb122dfd15006\" LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOBYPASSRLS CONNECTION LIMIT 20;\nCOMMENT ON ROLE \"rw_register_business_ledger_4f7fb122dfd15006\" IS 'registry-functions:register-business/ledger';\nCOMMIT",
+          "step": "role.function"
+        },
+        {
+          "needs": "createdb",
+          "outcome": "not-run",
+          "scope": "server",
+          "sql": "CREATE DATABASE \"db_register_business_ledger_4f7fb122dfd15006\" WITH ALLOW_CONNECTIONS false",
+          "step": "database.create"
+        },
+        {
+          "needs": "database-owner",
+          "outcome": "not-run",
+          "scope": "server",
+          "sql": "COMMENT ON DATABASE \"db_register_business_ledger_4f7fb122dfd15006\" IS 'registry-functions:register-business/ledger'",
+          "step": "database.mark"
+        },
+        {
+          "needs": "database-owner",
+          "outcome": "not-run",
+          "scope": "server",
+          "sql": "REVOKE ALL ON DATABASE \"db_register_business_ledger_4f7fb122dfd15006\" FROM PUBLIC",
+          "step": "database.revoke-public"
+        },
+        {
+          "needs": "database-owner",
+          "outcome": "not-run",
+          "scope": "server",
+          "sql": "GRANT CONNECT ON DATABASE \"db_register_business_ledger_4f7fb122dfd15006\" TO \"rw_register_business_ledger_4f7fb122dfd15006\"",
+          "step": "database.grant-connect"
+        },
+        {
+          "needs": "database-owner",
+          "outcome": "not-run",
+          "scope": "server",
+          "sql": "ALTER DATABASE \"db_register_business_ledger_4f7fb122dfd15006\" ALLOW_CONNECTIONS true",
+          "step": "database.allow-connections"
+        },
+        {
+          "needs": "database-owner",
+          "outcome": "not-run",
+          "scope": "database",
+          "sql": "REVOKE CREATE ON SCHEMA public FROM PUBLIC; GRANT USAGE, CREATE ON SCHEMA public TO \"rw_register_business_ledger_4f7fb122dfd15006\"",
+          "step": "schema.public"
+        }
+      ]
+    }
+  ],
+  "executed": false,
+  "retained": [],
+  "serviceId": "register-business",
+  "diagnostics": []
+}

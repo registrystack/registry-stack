@@ -181,18 +181,22 @@ import { once } from 'node:events'
 import { createServer } from 'node:http'
 import { join } from 'node:path'
 import { setTimeout as wait } from 'node:timers/promises'
+import { gzipSync } from 'node:zlib'
 const [compiled, packageRoot] = process.argv.slice(2)
 const { build } = await import(join(packageRoot, 'node_modules/esbuild/lib/main.js'))
+const { assertRawBytesEqual, rawHttpRequest } = await import(
+  join(packageRoot, '../../deploy/examples/business-registration/tests/raw-http.mjs'))
 const preview = join(packageRoot, 'preview')
 const { createFunctionGenerations } = await import(join(preview, 'function-generation.mjs'))
 const { previewPolicy, startPreviewGateway } = await import(join(preview, 'gateway.mjs'))
 const { functionHostAuthorizer, startFunctionHost } = await import(join(preview, 'host.mjs'))
 const { functionCallHeaders, functionDoorHeaders, publicCallerHeader } = await import(join(preview, 'call-pass.mjs'))
+const size = 4 * 1024 * 1024
 const cases = new Map([
-  ['fit', { digit: '1', status: 200, bytes: 4 * 1024 * 1024 }],
-  ['oversized', { digit: '2', status: 500, code: 'function.answer-too-large' }],
-  ['undecodable', { digit: '3', status: 500, code: 'function.failed' }],
-  ['empty', { digit: '4', status: 204, bytes: 0 }],
+  ['fit', { digit: '1', status: 200, bytes: gzipSync(new Uint8Array(size)) }],
+  ['oversized', { digit: '2', status: 200, bytes: gzipSync(new Uint8Array(size + 1), { level: 0 }) }],
+  ['undecodable', { digit: '3', status: 200, bytes: Buffer.from('test fixture') }],
+  ['empty', { digit: '4', status: 204, bytes: Buffer.alloc(0) }],
 ])
 const module = join(compiled, 'find.mjs')
 await build({ stdin: { resolveDir: compiled, contents: [
@@ -202,8 +206,9 @@ await build({ stdin: { resolveDir: compiled, contents: [
   "  const route = new URL(request.url).pathname.split('/').pop()",
   "  if (route === 'empty') return new Response(null, { status: 204 })",
   "  const bytes = 4 * 1024 * 1024 + (route === 'oversized' ? 1 : 0)",
-  "  const body = route === 'undecodable' ? 'test fixture' : gzipSync(new Uint8Array(bytes))",
-  "  return new Response(body, { headers: { 'content-encoding': 'gzip' } })",
+  "  const body = route === 'undecodable' ? Buffer.from('test fixture')",
+  "    : gzipSync(new Uint8Array(bytes), route === 'oversized' ? { level: 0 } : {})",
+  "  return new Response(body, { headers: { 'content-encoding': 'gzip', 'content-length': String(body.byteLength) } })",
   "})",
 ].join('\\n') }, bundle: true, platform: 'node', format: 'esm', target: 'node24', outfile: module })
 const releases = []
@@ -259,10 +264,13 @@ try {
     application: host.origin, functionKey, session, generations,
   })
   await Promise.all([...cases].map(async ([route, expected]) => {
-    const answer = await fetch(gateway.origin + '/api/functions/find/' + route)
+    const answer = await rawHttpRequest(gateway.origin + '/api/functions/find/' + route, { method: 'GET' })
     assert.equal(answer.status, expected.status, route)
-    if (expected.code) assert.equal((await answer.json()).code, expected.code)
-    else assert.equal((await answer.arrayBuffer()).byteLength, expected.bytes)
+    if (expected.status === 200) {
+      assert.equal(answer.headers['content-encoding'], 'gzip', route)
+      assert.equal(answer.headers['content-length'], String(expected.bytes.byteLength), route)
+    }
+    assertRawBytesEqual(answer.body, expected.bytes, route)
   }))
   await Promise.race([finished.promise, wait(3000, null, { ref: false }).then(() => assert.fail('each pass must end'))])
   assert.deepEqual(releases.sort(), [...cases].map(([route, { status }]) => [route, status]).sort())
@@ -275,9 +283,9 @@ try {
 `, compile(), root)
 })
 
-test('the generated binding hands each function its own typed manifest connections', t => {
-  const { generated, generate, compile } = previewProject(t)
-  assert.equal(generate('--author-profile', 'licences=licence-holder').status, 0)
+function connectionPreviewProject(t: TestContext) {
+  const project = previewProject(t)
+  assert.equal(project.generate('--author-profile', 'licences=licence-holder').status, 0)
   const manifest = {
     functions: [
       { id: 'assess', connections: [{ name: 'ledger', kind: 'postgres' }, { name: 'mainframe', kind: 'tcp' }] },
@@ -286,27 +294,63 @@ test('the generated binding hands each function its own typed manifest connectio
     ],
   } as const
   const registers = { licences: { member: 'licences', kind: 'breg' } } as const
-  const register = join(generated, 'service.licences.ts')
+  const register = join(project.generated, 'service.licences.ts')
   const server = generateService({
     registers: { licences: { register: 'breg-project-0' } }, products: [],
   }, { entry: 'preview-server', registers: { licences: { source: register, import: './service.licences.js' } } })
   const functions = Object.fromEntries(manifest.functions.map(({ id, connections }) => [id, {
     page: true, products: {}, connections,
   }]))
-  writeFileSync(join(generated, 'server.ts'), server + '\n' + generatePreviewFunctionBinding({ registers, functions }))
+  writeFileSync(join(project.generated, 'server.ts'), server + '\n' + generatePreviewFunctionBinding({ registers, functions }))
+  return project
+}
+
+test('the generated binding hands each function its own typed manifest connections', t => {
+  const { generated, compile } = connectionPreviewProject(t)
   const entry = join(generated, 'connection-types.ts')
   writeFileSync(entry, [
     "import { defineFunction, type HostCall, type HostConnection } from './server.js'",
+    "import type { PostgresConnection } from '@registrystack/client/functions'",
     "import { fakeContext } from '@registrystack/client/functions/testing'",
+    "type AssertEqual<A, B> = [A] extends [B] ? [B] extends [A] ? true : never : never",
     "export function hostValues(host: HostCall): HostConnection | undefined { return host.connections.ledger }",
+    "export const hostPostgresDefault: HostConnection = {",
+    "  kind: 'postgres', host: 'connection-ledger', port: 15432, database: 'ledger_db',",
+    "  user: 'fixture-user', password: 'fixture-password', tls: { serverName: 'ledger.example' },",
+    "}",
+    "export const hostPostgresWithCa: HostConnection = {",
+    "  kind: 'postgres', host: 'connection-ledger', port: 15432, database: 'ledger_db',",
+    "  user: 'fixture-user', password: 'fixture-password',",
+    "  tls: { serverName: 'ledger.example', ca: '-----BEGIN CERTIFICATE-----\\nfixture\\n-----END CERTIFICATE-----\\n' },",
+    "}",
+    "export const hostTcp: HostConnection = { kind: 'tcp', host: 'mainframe.example', port: 3270 }",
+    "// @ts-expect-error The legacy URL string shape is no longer a HostConnection.",
+    "export const legacyHostPostgres: HostConnection = { kind: 'postgres', url: 'postgresql://fixture@ledger.example/db' }",
     "export const assess = defineFunction('assess', (_request, ctx) => {",
-    "  const url: string = ctx.connections.ledger",
+    "  const ledger: PostgresConnection = ctx.connections.ledger",
+    "  const exactKeys: AssertEqual<keyof PostgresConnection, 'host' | 'port' | 'database' | 'user' | 'password' | 'ssl'> = true",
+    "  const exactSslKeys: AssertEqual<keyof PostgresConnection['ssl'], 'rejectUnauthorized' | 'ca' | 'servername' | 'checkServerIdentity'> = true",
+    "  const strictTls: AssertEqual<typeof ledger.ssl.rejectUnauthorized, true> = true",
+    "  const verify: (host: string, certificate: never) => Error | undefined = ledger.ssl.checkServerIdentity",
+    "  const verifyArity: AssertEqual<Parameters<typeof ledger.ssl.checkServerIdentity>['length'], 2> = true",
+    "  const verifyReturn: AssertEqual<ReturnType<typeof ledger.ssl.checkServerIdentity>, Error | undefined> = true",
     "  const endpoint: { readonly host: string; readonly port: number } = ctx.connections.mainframe",
-    "  // @ts-expect-error The database URL has no endpoint fields.",
-    "  void ctx.connections.ledger.port",
+    "  // @ts-expect-error A PostgreSQL connection is an object, not a URL string.",
+    "  const legacyUrl: string = ctx.connections.ledger",
+    "  // @ts-expect-error The URL string is gone from PostgresConnection.",
+    "  void ctx.connections.ledger.url",
+    "  // @ts-expect-error Migration metadata does not reach a call.",
+    "  void ctx.connections.ledger.migrations",
+    "  // @ts-expect-error A PostgreSQL connection cannot be changed.",
+    "  ctx.connections.ledger.port = 5433",
+    "  // @ts-expect-error TLS verification settings cannot be changed.",
+    "  ctx.connections.ledger.ssl.rejectUnauthorized = false",
+    "  // @ts-expect-error TLS identity callback cannot be replaced.",
+    "  ctx.connections.ledger.ssl.checkServerIdentity = () => undefined",
     "  // @ts-expect-error An endpoint cannot be changed.",
     "  ctx.connections.mainframe.port = 3",
-    "  return Response.json({ url, endpoint })",
+    "  void [exactKeys, exactSslKeys, strictTls, verify, verifyArity, verifyReturn, legacyUrl]",
+    "  return Response.json({ host: ledger.host, port: ledger.port, database: ledger.database, hasCa: typeof ledger.ssl.ca === 'string', servername: ledger.ssl.servername, endpoint })",
     "})",
     "export const check = defineFunction('check', (_request, ctx) => {",
     "  // @ts-expect-error The manifest gives this function only the TCP connection.",
@@ -319,6 +363,11 @@ test('the generated binding hands each function its own typed manifest connectio
     "  return new Response(null, { status: 204 })",
     "})",
     "export const stub = fakeContext('check', { connections: { mainframe: { host: 'fixture.example', port: 3270 } } })",
+    "export const assessStub = fakeContext('assess', { connections: {",
+    "  ledger: { host: 'connection-ledger', port: 15432, database: 'ledger_db', user: 'fixture-user', password: 'fixture-password',",
+    "    ssl: { rejectUnauthorized: true, servername: 'ledger.example', checkServerIdentity: () => undefined } },",
+    "  mainframe: { host: 'fixture.example', port: 3270 },",
+    "} })",
     "",
   ].join('\n'))
   const compiled = compile(entry)
@@ -329,19 +378,45 @@ globalThis.fetch = async () => new Response(null, { status: 204 })
 const { defineFunction, FunctionProblem } = await import(new URL('server.js', pathToFileURL(process.argv[2] + '/')))
 const user = ['fixture', 'user'].join(' @')
 const password = ['fixture', 'pass'].join('@:/%')
+const encodedPassword = encodeURIComponent(password)
+const doubleEncodedPassword = encodeURIComponent(encodedPassword)
 const credential = ['fixture', 'value'].join(' +')
 const multilineSecret = 'canary-first-line\ncanary-second-line'
-const url = 'postgresql://' + [user, password].map(encodeURIComponent).join(':') + '@ledger.example/db'
-const canaries = [url, password, credential, ...[url, password, credential].map(encodeURIComponent),
-  encodeURIComponent(new URL(url).password)]
+const testCaPem = '-----BEGIN CERTIFICATE-----\n' + Buffer.from('synthetic-ca-fixture').toString('base64') + '\n-----END CERTIFICATE-----\n'
+const ledger = {
+  kind: 'postgres', host: 'connection-ledger', port: 15432, database: 'ledger_db',
+  user, password, tls: { serverName: 'ledger.example', ca: testCaPem },
+}
+const authorUrl = 'postgresql://' + encodeURIComponent(user) + ':' + encodedPassword
+  + '@' + ledger.host + ':' + ledger.port + '/' + encodeURIComponent(ledger.database)
+const secretCanaries = [password, encodedPassword, doubleEncodedPassword, credential, encodeURIComponent(credential)]
+const allCanaries = [authorUrl, ...secretCanaries, 'canary-first-line', 'canary-second-line']
 const mainframe = { kind: 'tcp', host: 'mainframe.example', port: 3270 }
-const available = { ledger: { kind: 'postgres', url }, mainframe, ignored: { kind: 'tcp', host: 'other.example', port: 77 } }
+const available = { ledger, mainframe, ignored: { kind: 'tcp', host: 'other.example', port: 77 } }
 let calls = 0
+const observed = []
 const report = (_request, ctx) => {
   calls++
   assert.ok(Object.isFrozen(ctx.connections))
+  if (ctx.connections.ledger) {
+    const pg = ctx.connections.ledger
+    assert.ok(Object.isFrozen(pg))
+    assert.ok(Object.isFrozen(pg.ssl))
+    assert.deepEqual(Object.keys(pg).sort(), ['database', 'host', 'password', 'port', 'ssl', 'user'])
+    assert.equal(pg.host, ledger.host)
+    assert.equal(pg.port, ledger.port)
+    assert.equal(pg.database, ledger.database)
+    assert.equal(pg.user, ledger.user)
+    assert.equal(pg.password === password, true, 'postgres password must match host input')
+    assert.deepEqual(Object.keys(pg.ssl).sort(), ['ca', 'checkServerIdentity', 'rejectUnauthorized', 'servername'])
+    assert.equal(pg.ssl.rejectUnauthorized, true)
+    assert.equal(pg.ssl.ca === testCaPem, true, 'postgres ssl.ca must match configured CA')
+    assert.equal(pg.ssl.servername, 'ledger.example')
+    assert.equal(typeof pg.ssl.checkServerIdentity, 'function')
+  }
   if (ctx.connections.mainframe) assert.ok(Object.isFrozen(ctx.connections.mainframe))
-  return Response.json(ctx.connections)
+  observed.push({ keys: Object.keys(ctx.connections).sort(), mainframe: ctx.connections.mainframe })
+  return Response.json({ keys: Object.keys(ctx.connections).sort(), ...(ctx.connections.mainframe ? { mainframe: ctx.connections.mainframe } : {}) })
 }
 const request = () => new Request('https://app.example/api/functions/assess', { headers: platformHeaders() })
 const host = hostCall({ connections: available })
@@ -349,11 +424,16 @@ const assess = defineFunction('assess', report)
 const check = defineFunction('check', report)
 const plain = defineFunction('plain', report)
 const endpoint = { host: mainframe.host, port: mainframe.port }
-assert.deepEqual(await (await assess.handle(request(), host)).json(), { ledger: url, mainframe: endpoint })
-assert.deepEqual(await (await check.handle(request(), host)).json(), { mainframe: endpoint })
-assert.deepEqual(await (await plain.handle(request(), host)).json(), {})
-assert.deepEqual(await (await plain.handle(request(), hostCall())).json(), {})
-for (const connections of [{ mainframe }, { ...available, ledger: mainframe }]) {
+assert.deepEqual(await (await assess.handle(request(), host)).json(), { keys: ['ledger', 'mainframe'], mainframe: endpoint })
+assert.deepEqual(await (await check.handle(request(), host)).json(), { keys: ['mainframe'], mainframe: endpoint })
+assert.deepEqual(await (await plain.handle(request(), host)).json(), { keys: [] })
+assert.deepEqual(await (await plain.handle(request(), hostCall())).json(), { keys: [] })
+assert.equal(observed.length, 4)
+for (const connections of [
+  { mainframe },
+  { ...available, ledger: mainframe },
+  { ...available, ledger: { kind: 'postgres', url: authorUrl } },
+]) {
   const failed = await assess.handle(request(), hostCall({ connections }))
   assert.equal(failed.status, 500)
   assert.equal((await failed.json()).code, 'function.failed')
@@ -372,7 +452,7 @@ const limited = await maybeWritten.handle(request(), host)
 assert.equal(limited.status, 503)
 assert.equal((await limited.json()).outcomeUnknown, true)
 const connectionRefusal = defineFunction('assess', (_request, ctx) => {
-  assert.equal(ctx.connections.ledger, url)
+  assert.equal(ctx.connections.ledger.host, ledger.host)
   return new Response(null, {
     status: 422, headers: { 'registry-function-outcome': 'known' },
   })
@@ -381,50 +461,89 @@ const refused = await connectionRefusal.handle(request(), host)
 assert.equal(refused.status, 422)
 assert.equal(refused.headers.get('registry-function-outcome'), 'unknown')
 const readThenRefused = await defineFunction('assess', (_request, ctx) => {
-  assert.equal(ctx.connections.ledger, url)
+  assert.equal(ctx.connections.ledger.database, ledger.database)
   return new Response('Check the input', { status: 422 })
 }).handle(request(), host)
 assert.equal(readThenRefused.status, 422)
 assert.equal(readThenRefused.headers.get('registry-function-outcome'), 'unknown')
 assert.equal(await readThenRefused.text(), 'Check the input')
 const failure = defineFunction('assess', (_request, ctx) => {
+  const pg = ctx.connections.ledger
+  const builtUrl = 'postgresql://' + encodeURIComponent(pg.user) + ':' + encodeURIComponent(pg.password)
+    + '@' + pg.host + ':' + pg.port + '/' + encodeURIComponent(pg.database)
   ctx.log.warn(multilineSecret)
-  throw new Error('Cannot open ' + ctx.connections.ledger + ' as ' + user + ' (' + canaries.slice(1).join(', ') + ')')
+  ctx.log.warn(pg.password)
+  ctx.log.warn(encodedPassword)
+  ctx.log.warn(doubleEncodedPassword)
+  ctx.log.warn(builtUrl)
+  throw new Error('Cannot open ' + builtUrl + ' as ' + user + ' (' + secretCanaries.join(', ') + ')')
 })
 const diagnostics = { connections: available, secrets: { fixture: credential, multiline: multilineSecret } }
 const problem = await (await failure.handle(request(), hostCall({ ...diagnostics, dev: { showErrors: true } }))).json()
-assert.equal(canaries.some(value => JSON.stringify({ logs, problem }).includes(value)), false)
-assert.equal(problem.detail, 'Cannot open [redacted] as ' + user + ' (' + canaries.slice(1).map(() => '[redacted]').join(', ') + ')')
-assert.deepEqual(logs.filter(entry => entry.level === 'warn').slice(-2).map(entry => entry.message), ['[redacted]', '[redacted]'])
+const failureSerialized = JSON.stringify({ logs, problem })
+assert.equal(allCanaries.some(value => failureSerialized.includes(value)), false, 'diagnostics must redact synthetic credentials')
+const expectedSuffix = ' as ' + user + ' (' + secretCanaries.map(() => '[redacted]').join(', ') + ')'
+assert.equal(
+  typeof problem.detail === 'string' && problem.detail.startsWith('Cannot open ')
+    && problem.detail.endsWith(expectedSuffix) && problem.detail.includes('[redacted]'),
+  true,
+  'problem detail must redact author-built URL and synthetic password variants',
+)
+const warnLines = logs.filter(entry => entry.level === 'warn').slice(-6).map(entry => entry.message)
+assert.equal(warnLines.length, 6)
+assert.equal(warnLines.every(line => line.includes('[redacted]')), true, 'warn logs must redact synthetic credentials')
 assert.equal(problem.outcomeUnknown, true)
 const driverAuthority = ['fixture-adapter', 'fixture-user-info'].join('@')
 const driverFailure = defineFunction('assess', () => {
   throw new Error('Cannot open postgresql://' + driverAuthority + '@ledger.example/db')
 })
 const rewritten = await (await driverFailure.handle(request(), hostCall({ ...diagnostics, dev: { showErrors: true } }))).json()
-assert.equal(JSON.stringify({ logs, rewritten }).includes('fixture-user-info'), false)
+assert.equal(JSON.stringify({ logs, rewritten }).includes('fixture-user-info'), false, 'driver authority must be redacted')
 assert.equal(rewritten.detail, 'Cannot open postgresql://[redacted]@ledger.example/db')
 for (const showErrors of [false, true]) {
   const authored = defineFunction('assess', (_request, ctx) => {
-    throw new FunctionProblem(422, 'application.ledger-refused', 'Cannot open ' + ctx.connections.ledger, {
+    const pg = ctx.connections.ledger
+    const builtUrl = 'postgresql://' + encodeURIComponent(pg.user) + ':' + encodeURIComponent(pg.password)
+      + '@' + pg.host + ':' + pg.port + '/' + encodeURIComponent(pg.database)
+    throw new FunctionProblem(422, 'application.ledger-refused', 'Cannot open ' + builtUrl + ' (' + pg.password + ')', {
       title: 'Ledger refused ' + user,
-      metadata: [{ toJSON: () => ({ values: canaries, [credential]: 'field', kept: 'useful' }) }],
+      metadata: [{ toJSON: () => ({ values: secretCanaries, url: builtUrl, [credential]: 'field', kept: 'useful' }) }],
     })
   })
   const answer = await authored.handle(request(), hostCall({ ...diagnostics, dev: { showErrors } }))
   assert.equal(answer.status, 422)
   assert.equal(answer.headers.get('registry-function-outcome'), 'unknown')
   const body = await answer.json()
-  assert.equal(body.detail, 'Cannot open [redacted]')
+  assert.equal(
+    typeof body.detail === 'string' && body.detail.startsWith('Cannot open ')
+      && body.detail.endsWith(' ([redacted])') && body.detail.includes('[redacted]'),
+    true,
+    'FunctionProblem detail must redact author-built URL and password',
+  )
   assert.equal(body.title, 'Ledger refused ' + user)
-  assert.deepEqual(body.metadata, [{ values: canaries.map(() => '[redacted]'), [credential]: 'field', kept: 'useful' }])
+  const entry = Array.isArray(body.metadata) ? body.metadata[0] : undefined
+  assert.equal(
+    entry !== undefined
+      && Array.isArray(entry.values) && entry.values.length === secretCanaries.length
+      && entry.values.every(value => value === '[redacted]')
+      && typeof entry.url === 'string' && entry.url.includes('[redacted]')
+      && entry[credential] === 'field' && entry.kept === 'useful',
+    true,
+    'FunctionProblem metadata must redact synthetic credentials while preserving non-secret fields',
+  )
+  const { [credential]: preservedKeyValue, ...scannedEntry } = entry
+  const problemSerialized = JSON.stringify({
+    ...body,
+    metadata: [{ preservedKeyValue, ...scannedEntry }, ...body.metadata.slice(1)],
+  })
+  assert.equal(allCanaries.some(value => problemSerialized.includes(value)), false, 'FunctionProblem must redact synthetic credentials')
   assert.deepEqual([body.code, body.traceId, body.outcomeUnknown], ['application.ledger-refused', callId, true])
 }
 const { createFunctionInvoker } = await import(new URL('../node_modules/@registrystack/client/dist/core.js',
   pathToFileURL(process.argv[2] + '/')))
 globalThis.location = { origin: 'https://app.example' }
 const oversizedProblem = defineFunction('assess', (_request, ctx) => {
-  assert.equal(ctx.connections.ledger, url)
+  assert.equal(ctx.connections.ledger.host, ledger.host)
   throw new FunctionProblem(422, 'application.ledger-refused', 'x'.repeat(4096))
 })
 const invoker = createFunctionInvoker({ assess: '/api/functions/assess' }, {
@@ -433,12 +552,185 @@ const invoker = createFunctionInvoker({ assess: '/api/functions/assess' }, {
 const uncertain = await invoker.attempt('assess')()
 assert.deepEqual([uncertain.ok, uncertain.status, uncertain.outcomeUnknown, uncertain.problem], [false, 422, true, undefined])
 const validation = defineFunction('assess', (_request, ctx) => {
-  assert.equal(ctx.connections.ledger, url)
+  assert.equal(ctx.connections.ledger.host, ledger.host)
   throw new FunctionProblem(422, 'application.invalid', 'Check the input', { outcomeUnknown: false })
 })
 const invalid = await validation.handle(request(), host)
 assert.equal(invalid.headers.get('registry-function-outcome'), 'not-written')
 assert.equal((await invalid.json()).outcomeUnknown, false)
+`, compiled)
+})
+
+test('the generated binding builds frozen PostgresConnection TLS fields, omits migration metadata, and scrubs password fields', t => {
+  const { compile } = connectionPreviewProject(t)
+  const compiled = compile()
+  runScript(callFixtures + String.raw`
+import assert from 'node:assert/strict'
+import { pathToFileURL } from 'node:url'
+globalThis.fetch = async () => new Response(null, { status: 204 })
+const { defineFunction, FunctionProblem } = await import(new URL('server.js', pathToFileURL(process.argv[2] + '/')))
+const user = ['fixture', 'user'].join(' @')
+const password = ['fixture', 'pass'].join('@:/%')
+const encodedPassword = encodeURIComponent(password)
+const doubleEncodedPassword = encodeURIComponent(encodedPassword)
+const testCaPem = '-----BEGIN CERTIFICATE-----\n' + Buffer.from('synthetic-ca-fixture').toString('base64') + '\n-----END CERTIFICATE-----\n'
+const ipv4Host = [192, 0, 2, 10].join('.')
+const ipv6Host = ['2001', 'db8', '', '1'].join(':')
+const mainframe = { kind: 'tcp', host: 'mainframe.example', port: 3270 }
+const baseLedger = {
+  kind: 'postgres', host: 'connection-ledger', port: 15432, database: 'ledger_db', user, password,
+}
+const request = () => new Request('https://app.example/api/functions/assess', { headers: platformHeaders() })
+
+const variants = [
+  {
+    label: 'dns-with-ca',
+    tls: { serverName: 'ledger.example', ca: testCaPem },
+    sslKeys: ['ca', 'checkServerIdentity', 'rejectUnauthorized', 'servername'],
+    hasCa: true,
+    servername: 'ledger.example',
+    validCert: { subject: { CN: 'ledger.example' }, subjectaltname: 'DNS:ledger.example' },
+    wrongCert: { subject: { CN: 'connection-ledger' }, subjectaltname: 'DNS:connection-ledger' },
+  },
+  {
+    label: 'dns-default-roots',
+    tls: { serverName: 'ledger.example' },
+    sslKeys: ['checkServerIdentity', 'rejectUnauthorized', 'servername'],
+    hasCa: false,
+    servername: 'ledger.example',
+    validCert: { subject: { CN: 'ledger.example' }, subjectaltname: 'DNS:ledger.example' },
+    wrongCert: { subject: { CN: 'other.example' }, subjectaltname: 'DNS:other.example' },
+  },
+  {
+    label: 'ipv4-with-ca',
+    tls: { serverName: ipv4Host, ca: testCaPem },
+    sslKeys: ['ca', 'checkServerIdentity', 'rejectUnauthorized'],
+    hasCa: true,
+    servername: undefined,
+    validCert: { subject: {}, subjectaltname: 'IP Address:' + ipv4Host },
+    wrongCert: { subject: { CN: 'connection-ledger' }, subjectaltname: 'DNS:connection-ledger' },
+  },
+  {
+    label: 'ipv6-default-roots',
+    tls: { serverName: ipv6Host },
+    sslKeys: ['checkServerIdentity', 'rejectUnauthorized'],
+    hasCa: false,
+    servername: undefined,
+    validCert: { subject: {}, subjectaltname: 'IP Address:' + ipv6Host },
+    wrongCert: { subject: { CN: 'ledger.example' }, subjectaltname: 'DNS:ledger.example' },
+  },
+]
+
+for (const variant of variants) {
+  let sawCall = false
+  const handler = defineFunction('assess', (_request, ctx) => {
+    sawCall = true
+    const pg = ctx.connections.ledger
+    assert.ok(Object.isFrozen(ctx.connections), variant.label)
+    assert.ok(Object.isFrozen(pg), variant.label)
+    assert.ok(Object.isFrozen(pg.ssl), variant.label)
+    assert.throws(() => { pg.host = 'other.example' }, TypeError, variant.label)
+    assert.throws(() => { pg.ssl.rejectUnauthorized = false }, TypeError, variant.label)
+    assert.deepEqual(Object.keys(pg).sort(), ['database', 'host', 'password', 'port', 'ssl', 'user'], variant.label)
+    assert.equal('migrations' in pg, false, variant.label)
+    assert.equal('migrations' in pg.ssl, false, variant.label)
+    assert.equal('url' in pg, false, variant.label)
+    assert.equal(pg.host, baseLedger.host, variant.label)
+    assert.equal(pg.port, baseLedger.port, variant.label)
+    assert.equal(pg.database, baseLedger.database, variant.label)
+    assert.equal(pg.user, baseLedger.user, variant.label)
+    assert.equal(pg.password === password, true, variant.label + ': postgres password mismatch')
+    assert.deepEqual(Object.keys(pg.ssl).sort(), variant.sslKeys, variant.label)
+    assert.equal(pg.ssl.rejectUnauthorized, true, variant.label)
+    assert.equal(Object.hasOwn(pg.ssl, 'ca'), variant.hasCa, variant.label)
+    if (variant.hasCa) assert.equal(pg.ssl.ca === testCaPem, true, variant.label + ': ca mismatch')
+    assert.equal(Object.hasOwn(pg.ssl, 'servername'), variant.servername !== undefined, variant.label)
+    assert.equal(pg.ssl.servername, variant.servername, variant.label)
+    assert.equal(typeof pg.ssl.checkServerIdentity, 'function', variant.label)
+    assert.equal(pg.ssl.checkServerIdentity('connection-ledger', variant.validCert), undefined, variant.label)
+    assert.ok(pg.ssl.checkServerIdentity('connection-ledger', variant.wrongCert) instanceof Error, variant.label)
+    assert.deepEqual(ctx.connections.mainframe, { host: mainframe.host, port: mainframe.port }, variant.label)
+    return new Response(null, { status: 204 })
+  })
+  const answer = await handler.handle(request(), hostCall({
+    connections: { ledger: { ...baseLedger, tls: variant.tls }, mainframe },
+  }))
+  assert.equal(answer.status, 204, variant.label)
+  assert.equal(sawCall, true, variant.label)
+}
+
+// Migration metadata must never reach a function call even if attached to host input.
+let sawMigrationCall = false
+const migrationCheck = defineFunction('assess', (_request, ctx) => {
+  sawMigrationCall = true
+  assert.deepEqual(Object.keys(ctx.connections.ledger).sort(), ['database', 'host', 'password', 'port', 'ssl', 'user'])
+  assert.equal('migrations' in ctx.connections.ledger, false)
+  assert.equal('migrations' in ctx.connections.ledger.ssl, false)
+  return new Response(null, { status: 204 })
+})
+const migrationAnswer = await migrationCheck.handle(request(), hostCall({
+  connections: {
+    ledger: { ...baseLedger, tls: { serverName: 'ledger.example' }, migrations: { directory: 'migrations/ledger', files: ['0001_init.sql'] } },
+    mainframe,
+  },
+}))
+if (migrationAnswer.status === 500) {
+  assert.equal(sawMigrationCall, false)
+  assert.equal((await migrationAnswer.json()).code, 'function.failed')
+} else {
+  assert.equal(migrationAnswer.status, 204)
+  assert.equal(sawMigrationCall, true)
+}
+
+// Invalid HostConnection postgres shapes fail closed before invoking the handler.
+let invalidCalls = 0
+const invalidGuard = defineFunction('assess', () => {
+  invalidCalls++
+  return new Response(null, { status: 204 })
+})
+const authorUrl = 'postgresql://' + encodeURIComponent(user) + ':' + encodedPassword
+  + '@' + baseLedger.host + ':' + baseLedger.port + '/' + encodeURIComponent(baseLedger.database)
+for (const badLedger of [
+  { kind: 'postgres', url: authorUrl },
+  { ...baseLedger, host: '', tls: { serverName: 'ledger.example' } },
+  { ...baseLedger, port: 0, tls: { serverName: 'ledger.example' } },
+  { ...baseLedger, port: 65536, tls: { serverName: 'ledger.example' } },
+  { ...baseLedger, database: '', tls: { serverName: 'ledger.example' } },
+  { ...baseLedger, user: '', tls: { serverName: 'ledger.example' } },
+  { ...baseLedger, password: '', tls: { serverName: 'ledger.example' } },
+  { ...baseLedger },
+  { ...baseLedger, tls: { serverName: '' } },
+  { ...baseLedger, tls: { serverName: 'ledger.example', ca: 42 } },
+]) {
+  const answer = await invalidGuard.handle(request(), hostCall({ connections: { ledger: badLedger, mainframe } }))
+  assert.equal(answer.status, 500)
+  assert.equal((await answer.json()).code, 'function.failed')
+}
+assert.equal(invalidCalls, 0)
+
+// Redaction scrubs the synthetic password field, encoded variants, and author-built URLs.
+const redactionCanaries = [authorUrl, password, encodedPassword, doubleEncodedPassword]
+const failing = defineFunction('assess', (_request, ctx) => {
+  const pg = ctx.connections.ledger
+  const builtUrl = 'postgresql://' + encodeURIComponent(pg.user) + ':' + encodeURIComponent(pg.password)
+    + '@' + pg.host + ':' + pg.port + '/' + encodeURIComponent(pg.database)
+  ctx.log.warn(pg.password)
+  ctx.log.warn(encodedPassword)
+  ctx.log.warn(doubleEncodedPassword)
+  ctx.log.warn(builtUrl)
+  throw new FunctionProblem(422, 'application.ledger-refused', 'Cannot open ' + builtUrl + ' (' + pg.password + ')', {
+    metadata: [{ values: [pg.password, encodedPassword, doubleEncodedPassword], url: builtUrl }],
+  })
+})
+const redactionHost = hostCall({
+  connections: { ledger: { ...baseLedger, tls: { serverName: 'ledger.example', ca: testCaPem } }, mainframe },
+  dev: { showErrors: true },
+})
+const redactedAnswer = await failing.handle(request(), redactionHost)
+assert.equal(redactedAnswer.status, 422)
+const redactedBody = await redactedAnswer.json()
+const combined = JSON.stringify({ logs, redactedBody })
+assert.equal(redactionCanaries.some(value => combined.includes(value)), false, 'diagnostics must redact postgres password variants and author-built URL')
 `, compiled)
 })
 
@@ -453,6 +745,214 @@ test('invalid or duplicate names and unsupported kinds are refused in function c
       registers: {}, functions: { renew: { page: true, products: {}, connections: connections as PreviewFunction['connections'] } },
     }), /connection/iu)
   }
+})
+
+function storePreviewProject(t: TestContext) {
+  const project = previewProject(t)
+  assert.equal(project.generate('--author-profile', 'licences=licence-holder').status, 0)
+  const registers = { licences: { member: 'licences', kind: 'breg' } } as const
+  const register = join(project.generated, 'service.licences.ts')
+  const server = generateService({
+    registers: { licences: { register: 'breg-project-0' } }, products: [],
+  }, { entry: 'preview-server', registers: { licences: { source: register, import: './service.licences.js' } } })
+  const functions: Record<string, PreviewFunction> = {
+    tally: { page: true, products: {}, store: ['cursors', 'leases'] },
+    peek: { page: true, products: {}, store: ['cursors'] },
+    plain: { page: true, products: {} },
+  }
+  writeFileSync(join(project.generated, 'server.ts'), server + '\n' + generatePreviewFunctionBinding({ registers, functions }))
+  return project
+}
+
+test('the generated binding hands each function only its listed store collections', t => {
+  const { generated, compile } = storePreviewProject(t)
+  const entry = join(generated, 'store-types.ts')
+  writeFileSync(entry, [
+    "import { defineFunction } from './server.js'",
+    "import type { StoreCollection } from '@registrystack/client/functions'",
+    "export const tally = defineFunction('tally', (_request, ctx) => {",
+    "  const cursors: StoreCollection = ctx.store.cursors",
+    "  const leases: StoreCollection = ctx.store.leases",
+    "  // @ts-expect-error A function's store has only its listed collections.",
+    "  void ctx.store.audit",
+    "  void [cursors, leases]",
+    "  return new Response(null, { status: 204 })",
+    "})",
+    "export const peek = defineFunction('peek', (_request, ctx) => {",
+    "  void ctx.store.cursors",
+    "  // @ts-expect-error This function does not list the leases collection.",
+    "  void ctx.store.leases",
+    "  return new Response(null, { status: 204 })",
+    "})",
+    "export const plain = defineFunction('plain', (_request, ctx) => {",
+    "  // @ts-expect-error This function lists no collection.",
+    "  void ctx.store.cursors",
+    "  return new Response(null, { status: 204 })",
+    "})",
+    "",
+  ].join('\n'))
+  const compiled = compile(entry)
+  runScript(callFixtures + String.raw`
+import assert from 'node:assert/strict'
+import { pathToFileURL } from 'node:url'
+const { defineFunction } = await import(new URL('server.js', pathToFileURL(process.argv[2] + '/')))
+const entries = new Map()
+let sequence = 0
+let lose = false
+const sent = []
+const store = {
+  async get(collection, key) { return entries.get(collection + '/' + key) ?? null },
+  async put(collection, key, value, options) {
+    sent.push(['put', collection, key])
+    if (lose) throw new Error('The connection closed after the write was sent.')
+    const stored = entries.get(collection + '/' + key)
+    if (options.ifAbsent && stored !== undefined) return null
+    if (options.ifVersion !== undefined && stored?.version !== options.ifVersion) return null
+    const version = String(++sequence)
+    entries.set(collection + '/' + key, { value, version })
+    return version
+  },
+  async delete(collection, key, options) {
+    sent.push(['delete', collection, key])
+    const stored = entries.get(collection + '/' + key)
+    if (stored === undefined || options.ifVersion !== undefined && stored.version !== options.ifVersion) return false
+    return entries.delete(collection + '/' + key)
+  },
+  async list(collection) {
+    return { entries: [...entries].filter(([name]) => name.startsWith(collection + '/'))
+      .map(([name, stored]) => ({ key: name.slice(collection.length + 1), ...stored })) }
+  },
+}
+const request = () => new Request('https://app.example/api/functions/tally', { headers: platformHeaders() })
+const host = hostCall({ store })
+const refusedAfter = async (name, body) => defineFunction(name, async (_request, ctx) => {
+  await body(ctx)
+  return Response.json({ code: 'conflict' }, { status: 409 })
+}).handle(request(), host)
+
+// A successful put makes the outcome of a later refusal unknown.
+const written = await refusedAfter('tally', async ctx => {
+  assert.equal(typeof await ctx.store.cursors.put('cursor', { at: 1 }), 'string')
+})
+assert.equal(written.status, 409)
+assert.equal(written.headers.get('registry-function-outcome'), 'unknown')
+assert.equal((await defineFunction('tally', async (_request, ctx) => {
+  await ctx.store.leases.delete('missing')
+  assert.equal(await ctx.store.cursors.delete('cursor'), true)
+  return new Response(null, { status: 409 })
+}).handle(request(), host)).headers.get('registry-function-outcome'), 'unknown')
+
+// A failed condition, a read and a refused argument leave the outcome known.
+await store.put('cursors', 'held', '1', {})
+const unchanged = [
+  async ctx => { assert.equal(await ctx.store.cursors.put('held', 2, { ifAbsent: true }), null) },
+  async ctx => { assert.equal(await ctx.store.cursors.put('held', 2, { ifVersion: 'other' }), null) },
+  async ctx => { assert.equal(await ctx.store.cursors.delete('held', { ifVersion: 'other' }), false) },
+  async ctx => { assert.equal(await ctx.store.leases.delete('missing'), false) },
+  async ctx => {
+    assert.deepEqual(Object.keys(ctx.store), ['cursors', 'leases'])
+    assert.equal((await ctx.store.cursors.get('held')).value, 1)
+    assert.equal((await ctx.store.cursors.list()).entries.length, 1)
+  },
+  async ctx => {
+    await assert.rejects(ctx.store.cursors.put('', 1), { name: 'StoreError', code: 'store.invalid-key' })
+    await assert.rejects(ctx.store.cursors.put('k', 'x'.repeat(65_536)), { name: 'StoreError', code: 'store.too-large' })
+    await assert.rejects(ctx.store.cursors.put('k', '\u0000'), { name: 'StoreError', code: 'store.invalid-value' })
+    await assert.rejects(ctx.store.cursors.put('k', 1, { ifAbsent: true, ifVersion: '1' }), TypeError)
+    await assert.rejects(ctx.store.cursors.delete('k', { ttl: 1 }), TypeError)
+  },
+]
+const before = sent.length
+for (const body of unchanged) {
+  const answer = await refusedAfter('tally', body)
+  assert.equal(answer.status, 409)
+  assert.equal(answer.headers.get('registry-function-outcome'), null)
+}
+assert.equal(sent.length - before, 4)
+
+// A write that was sent and not answered is unknown.
+lose = true
+const lost = await refusedAfter('tally', async ctx => {
+  await assert.rejects(ctx.store.cursors.put('cursor', 2), { name: 'StoreError', code: 'store.unavailable' })
+})
+assert.equal(lost.headers.get('registry-function-outcome'), 'unknown')
+lose = false
+
+// Each function sees only the collections it lists.
+const seen = []
+const keys = (_request, ctx) => {
+  assert.ok(Object.isFrozen(ctx.store))
+  seen.push(Object.keys(ctx.store), ctx.store.leases)
+  return new Response(null, { status: 204 })
+}
+assert.equal((await defineFunction('peek', keys).handle(request(), host)).status, 204)
+assert.equal((await defineFunction('plain', keys).handle(request(), hostCall())).status, 204)
+assert.deepEqual(seen, [['cursors'], undefined, [], undefined])
+
+// A function that lists a collection fails when the host provides no store, and says so.
+let ran = false
+const missing = await defineFunction('tally', () => { ran = true; return new Response(null) }).handle(request(), hostCall())
+assert.equal(missing.status, 500)
+assert.equal((await missing.json()).code, 'function.failed')
+assert.equal(ran, false)
+assert.ok(logs.some(line => /provides no store/u.test(JSON.stringify(line))), JSON.stringify(logs))
+`, compiled)
+})
+
+test('a function that lists a collection releases its pass once when the host provides no store', t => {
+  const { compile } = storePreviewProject(t)
+  runScript(callFixtures + String.raw`
+import assert from 'node:assert/strict'
+import { pathToFileURL } from 'node:url'
+const releases = []
+globalThis.fetch = async (url, init) => {
+  const headers = new Headers(init.headers)
+  releases.push([init.method, new URL(url).pathname, headers.get('authorization'), headers.get('registry-function-status')])
+  return new Response(null, { status: 204 })
+}
+const { defineFunction } = await import(new URL('server.js', pathToFileURL(process.argv[2] + '/')))
+let ran = false
+const answer = await defineFunction('tally', () => { ran = true; return new Response(null) })
+  .handle(new Request('https://app.example/api/functions/tally', { headers: platformHeaders() }), hostCall())
+assert.equal(answer.status, 500)
+assert.equal((await answer.json()).code, 'function.failed')
+await settle()
+assert.equal(ran, false)
+assert.deepEqual(releases, [['DELETE', '/registry-call-pass', 'Bearer ' + pass, '500']])
+assert.ok(logs.some(line => /provides no store/u.test(JSON.stringify(line))), JSON.stringify(logs))
+`, compile())
+})
+
+test('invalid or duplicate collection names are refused in function store declarations', () => {
+  for (const store of [['Invalid'], ['a'.repeat(31)], ['cursors-'], ['cursors', 'cursors']]) {
+    assert.throws(() => generatePreviewFunctionBinding({
+      registers: {}, functions: { renew: { page: true, products: {}, store } },
+    }), /collection/iu)
+  }
+})
+
+test('the preview generator passes each function its listed store collections', t => {
+  const { generate, generated } = previewProject(t)
+  const accepted = generate('--preview-function', 'renew', '--preview-function', 'check',
+    '--preview-function-store', 'renew=["cursors","leases"]')
+  assert.equal(accepted.status, 0, accepted.stderr)
+  const server = readFileSync(join(generated, 'server.ts'), 'utf8')
+  assert.match(server, /"renew": \{[^\n]*"store":\["cursors","leases"\]/u)
+  assert.match(server, /"check": \{[^\n]*"store":\[\]/u)
+  for (const extra of [
+    ['--preview-function-store', 'renew=cursors'],
+    ['--preview-function-store', 'renew=[1]'],
+    ['--preview-function-store', 'renew={"name":"cursors"}'],
+    ['--preview-function-store', 'other=["cursors"]'],
+    ['--preview-function-store', 'renew=["cursors"]', '--preview-function-store', 'renew=["leases"]'],
+  ]) {
+    const result = generate('--preview-function', 'renew', ...extra)
+    assert.notEqual(result.status, 0, extra.join(' '))
+    assert.match(result.stderr, /store collection names/u)
+  }
+  const invalid = generate('--preview-function', 'renew', '--preview-function-store', 'renew=["Bad"]')
+  assert.notEqual(invalid.status, 0)
+  assert.match(invalid.stderr, /invalid store collection name/u)
 })
 
 test('the preview generator reserves every connection-prefixed secret name', t => {
@@ -642,7 +1142,7 @@ assert.deepEqual([...request.headers.keys()].sort(), ['content-type', 'idempoten
 assert.equal(request.headers.get('user-agent'), 'synthetic-agent')
 assert.equal(request.headers.get('idempotency-key'), 'page-key')
 assert.deepEqual(Object.keys(ctx).sort(), ['afterResponse', 'asCaller', 'basePath', 'callId', 'caller', 'connections', 'deadline', 'idempotencyKey', 'log',
-  'secrets', 'signal', 'timeLeft', 'version'])
+  'secrets', 'signal', 'store', 'timeLeft', 'version'])
 assert.deepEqual(ctx.caller, person)
 assert.ok(Object.isFrozen(ctx) && Object.isFrozen(ctx.caller) && Object.isFrozen(ctx.caller.person.claims))
 assert.deepEqual(ctx.secrets, { 'sms-key': 'renew-secret' })
@@ -837,6 +1337,122 @@ assert.equal(answer.status, 200)
 assert.deepEqual(await answer.json(), { id, step: 'notify', attempt: 2 })
 assert.deepEqual(calls.map(([url, authority]) => [new URL(url).pathname, authority]),
   [['/products/licence-registry/v1/records/licences', 'service']])
+`, compiled)
+})
+
+test('an inline webhook call gets its event, a Date receipt and keys from the event, never from the provider', t => {
+  const { generate, compile, generated } = previewProject(t)
+  const result = generate('--author-profile', 'licences=licence-holder', '--products', 'messaging',
+    '--preview-machine-function', 'paid', '--preview-service-function', 'paid=notifications:messaging')
+  assert.equal(result.status, 0, result.stderr)
+  const typed = join(generated, 'typed-webhook-handler.ts')
+  writeFileSync(typed, [
+    "import { defineFunction } from '@registrystack/client/functions'",
+    "export default defineFunction('paid', (_request, ctx) => {",
+    '  const webhook: { readonly eventId: string; readonly receivedAt: Date; readonly delivery: "inline" } | undefined = ctx.webhook',
+    '  return Response.json({ at: webhook?.receivedAt.getTime() })',
+    '})',
+  ].join('\n'))
+  const compiled = compile(typed)
+  runScript(callFixtures + String.raw`
+import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
+import { pathToFileURL } from 'node:url'
+const sent = []
+const released = []
+let productStatus = 202
+const receipt = { id: '00000000-0000-4000-8000-000000000001', status: 'queued', links: { cancel: '/cancel', self: '/message' } }
+const body = { senderProfile: 'notifier', to: { email: 'holder@example.test' }, content: { text: 'Payment received' } }
+const digest = (who, key, ...parts) => createHash('sha256')
+  .update(['registry-function-key/v1', 'licensing', 'paid', who, key, ...parts].map(part => Buffer.byteLength(String(part)) + ':' + part).join(''))
+  .digest('hex')
+globalThis.fetch = async (url, init) => {
+  if (new URL(url).pathname === '/registry-call-pass') {
+    const headers = new Headers(init.headers)
+    released.push([init.method, headers.get('authorization'), headers.get('registry-function-status')])
+    return new Response(null, { status: 204 })
+  }
+  sent.push(new Headers(init.headers).get('idempotency-key')?.replace(/^"|"$/gu, '') ?? null)
+  return productStatus === 202 ? Response.json(receipt, { status: 202 }) : new Response(null, { status: productStatus })
+}
+const { defineFunction } = await import(new URL('server.js', pathToFileURL(process.argv[2] + '/')))
+let ran = 0
+const paid = defineFunction('paid', async (request, ctx) => {
+  ran++
+  await ctx.asService.messaging.call('submitMessage', { body })
+  const { webhook } = ctx
+  return Response.json({
+    caller: ctx.caller, secrets: Object.keys(ctx.secrets), explicit: ctx.idempotencyKey('settle', 7),
+    headers: [...request.headers.keys()].sort(), frozen: webhook === undefined || Object.isFrozen(webhook),
+    webhook: webhook && { ...webhook, receivedAt: webhook.receivedAt instanceof Date && webhook.receivedAt.toISOString() },
+  })
+})
+const webhookCaller = { kind: 'service', via: 'webhook', role: null, clientId: 'webhook' }
+const receivedAt = '2026-12-16T10:11:12.345Z'
+const delivery = (eventId, overrides = {}) => ({
+  'registry-call-caller': encode(webhookCaller), 'registry-call-key': 'webhook:' + eventId,
+  'registry-call-webhook-event': eventId, 'registry-call-webhook-received-at': receivedAt,
+  'idempotency-key': 'provider-key', 'webhook-id': eventId, 'webhook-timestamp': '1797415872',
+  'webhook-signature': 'v1,c3ludGhldGlj', 'content-type': 'application/json', ...overrides,
+})
+const call = (headers, id = callId) => paid.handle(new Request('http://127.0.0.1/api/functions/paid', {
+  method: 'POST', body: '{}', headers: platformHeaders({ 'registry-call-id': id, ...headers }),
+}), hostCall({ secrets: { 'payment-webhook': 'synthetic-verification-secret' } }))
+const who = JSON.stringify(['service', 'webhook', 'webhook', null])
+const answer = async (headers, id) => {
+  const response = await call(headers, id)
+  assert.equal(response.status, 200)
+  return { ...(await response.json()), auto: sent.splice(0) }
+}
+const first = await answer(delivery('evt_1'))
+assert.deepEqual(first, {
+  caller: webhookCaller, secrets: [], explicit: digest(who, 'webhook:evt_1', 'settle', 7),
+  headers: ['content-type', 'idempotency-key', 'webhook-id', 'webhook-signature', 'webhook-timestamp'],
+  frozen: true, webhook: { eventId: 'evt_1', receivedAt, delivery: 'inline' },
+  auto: [digest(who, 'webhook:evt_1', 'auto', 'submitMessage', 0)],
+})
+const repeat = await answer(delivery('evt_1', { 'idempotency-key': 'other-provider-key' }), 'f'.repeat(32))
+assert.equal(repeat.explicit, first.explicit)
+assert.deepEqual(repeat.auto, first.auto)
+const other = await answer(delivery('evt_2'))
+assert.notEqual(other.explicit, first.explicit)
+assert.notDeepEqual(other.auto, first.auto)
+const machine = await answer({ ...delivery('evt_1'), 'registry-call-caller': encode({ ...webhookCaller, via: 'machine' }),
+  'idempotency-key': 'request-key' })
+assert.equal(machine.webhook, undefined)
+assert.equal(machine.explicit, digest(JSON.stringify(['service', 'machine', 'webhook', null]), 'request-key', 'settle', 7))
+ran = 0
+released.splice(0)
+// Malformed webhook metadata ends a valid pass once, as a missing store does, and a call without a pass releases nothing.
+const refused = []
+const malformed = [
+  delivery('evt_1', { 'registry-call-key': undefined }),
+  delivery('evt_1', { 'registry-call-webhook-event': undefined }),
+  delivery('evt_1', { 'registry-call-webhook-received-at': undefined }),
+  delivery('evt_1', { 'registry-call-key': 'webhook:evt_2' }),
+  delivery('evt_1', { 'registry-call-key': 'evt_1' }),
+  delivery('evt_é'),
+  delivery('x'.repeat(257)),
+  delivery('evt_1', { 'registry-call-webhook-received-at': '2026-12-16T10:11:12Z' }),
+  delivery('evt_1', { 'registry-call-webhook-received-at': '2026-12-16T10:11:12.345+00:00' }),
+  delivery('evt_1', { 'registry-call-webhook-received-at': '2026-02-30T10:11:12.345Z' }),
+]
+for (const withPass of [true, false]) for (const headers of malformed) {
+  const response = await call(withPass ? headers : { ...headers, 'registry-call-pass': undefined })
+  refused.push([response.status, (await response.json()).code, released.splice(0)])
+}
+await settle()
+assert.equal(ran, 0)
+assert.deepEqual(released, [])
+assert.deepEqual(refused, [
+  ...Array(10).fill([500, 'function.failed', [['DELETE', 'Bearer ' + pass, '500']]]),
+  ...Array(10).fill([500, 'function.failed', []]),
+])
+productStatus = 502
+const failed = await call(delivery('evt_3'))
+assert.equal(failed.status, 503)
+assert.equal(failed.headers.get('retry-after'), '1')
+assert.equal((await failed.json()).code, 'function.upstream-failed')
 `, compiled)
 })
 
@@ -2802,7 +3418,7 @@ assert.equal(handled.length, 3)
 `, compiled))
 })
 
-test('the function binding rejects an oversized declared answer and stops incomplete uploads', async t => {
+test('the function binding streams successes, bounds errors and stops incomplete uploads', async t => {
   const { generate, compile } = previewProject(t)
   const result = generate('--author-profile', 'licences=licence-holder', '--preview-function', 'renew=licence-registry:breg')
   assert.equal(result.status, 0, result.stderr)
@@ -2810,24 +3426,56 @@ test('the function binding rejects an oversized declared answer and stops incomp
   const setup = callFixtures + String.raw`
 import assert from 'node:assert/strict'
 import { pathToFileURL } from 'node:url'
-const { defineFunction } = await import(new URL('server.js', pathToFileURL(process.argv[2] + '/')))
+const { defineFunction, FunctionProblem } = await import(new URL('server.js', pathToFileURL(process.argv[2] + '/')))
 const request = (options = {}, headers = {}) => new Request('http://127.0.0.1:8080/api/functions/renew', {
   method: 'POST', headers: platformHeaders({ 'registry-call-pass': undefined, 'registry-call-caller': encode(coordinator), ...headers }),
   duplex: 'half', ...options,
 })
 const small = hostCall({ limits: { timeoutSeconds: 1, bodyBytes: 4 } })
 `
-  await t.test('a declared answer length above bodyBytes is refused', () => runScript(setup + String.raw`
-let cancelled = false
-const limited = defineFunction('renew', () => new Response(new ReadableStream({
-  cancel() { cancelled = true },
-}), { headers: { 'content-length': '5' } }))
+  await t.test('a declared success length at or above bodyBytes arrives intact', () => runScript(setup + String.raw`
+for (const length of [4, 5]) {
+  const bytes = new Uint8Array([0, 1, 2, 3, 255]).slice(0, length)
+  const download = defineFunction('renew', () => new Response(bytes, { headers: { 'content-length': String(length) } }))
+  const answer = await download.handle(request(), small)
+  assert.equal(answer.status, 200)
+  assert.equal(answer.headers.get('registry-call-id'), callId)
+  assert.equal(answer.headers.get('content-length'), String(length))
+  assert.deepEqual(await answer.bytes(), bytes)
+}
+`, compiled))
+  await t.test('an error answer over bodyBytes returns 503 busy with unknown outcome', () => runScript(setup + String.raw`
+const limited = defineFunction('renew', () => new Response(new Uint8Array(5), {
+  status: 422, headers: { 'content-length': '5' },
+}))
 const answer = await limited.handle(request(), small)
-assert.equal(answer.status, 500)
-assert.deepEqual([answer.headers.get('registry-call-id'), (await answer.json()).code, cancelled],
-  [callId, 'function.answer-too-large', true])
-const exact = defineFunction('renew', () => new Response('four', { headers: { 'content-length': '4' } }))
-assert.equal(await (await exact.handle(request(), small)).text(), 'four')
+assert.equal(answer.status, 503)
+assert.equal(answer.headers.get('registry-function-outcome'), 'unknown')
+const problem = await answer.json()
+assert.deepEqual([problem.code, problem.outcomeUnknown], ['function.busy', true])
+assert.deepEqual(logs.map(line => [line.level, line.message]), [
+  ['warn', "The function's error answer could not be sent with a known outcome. The answer status was changed to 503."],
+])
+`, compiled))
+  await t.test('bodyBytes bounds the UTF-8 bytes of a thrown FunctionProblem', () => runScript(setup + String.raw`
+const refused = defineFunction('renew', () => {
+  throw new FunctionProblem(422, 'application.invalid', 'Entrée refusée.')
+})
+const control = await refused.handle(request(), hostCall())
+const size = (await control.bytes()).byteLength
+const call = bodyBytes => refused.handle(request(), hostCall({ limits: { timeoutSeconds: 1, bodyBytes } }))
+const exact = await call(size)
+assert.equal(exact.status, 422)
+assert.equal((await exact.json()).code, 'application.invalid')
+assert.equal(logs.length, 0)
+const oversized = await call(size - 1)
+assert.equal(oversized.status, 503)
+assert.equal(oversized.headers.get('registry-function-outcome'), 'unknown')
+const problem = await oversized.json()
+assert.deepEqual([problem.code, problem.outcomeUnknown], ['function.busy', true])
+assert.equal(logs.length, 1)
+const warning = "The function's error answer could not be sent with a known outcome. The answer status was changed to 503."
+assert.ok(logs[0].level === 'warn' && logs[0].message === warning)
 `, compiled))
   await t.test('an oversized Coordinator upload is refused before the handler runs', () => runScript(setup + String.raw`
 const { functionHostAuthorizer, startFunctionHost } = await import(pathToFileURL(process.argv[3]))
@@ -2933,6 +3581,390 @@ abort.abort()
 finish.resolve()
 assert.deepEqual(await (await pending).json(), [true, true])
 `, compiled))
+})
+
+test('the function binding waits for the first chunk of a declared stream', async t => {
+  const { generate, compile } = previewProject(t)
+  const result = generate('--author-profile', 'licences=licence-holder', '--preview-function', 'renew=licence-registry:breg')
+  assert.equal(result.status, 0, result.stderr)
+  const compiled = compile()
+  const runStream = (script: string) => runScript(callFixtures + String.raw`
+import assert from 'node:assert/strict'
+import { mock } from 'node:test'
+import { pathToFileURL } from 'node:url'
+const releases = []
+let productDoor
+globalThis.fetch = async (url, init) => {
+  if (init.method === 'GET' && new URL(url).pathname === '/products/licence-registry/v1/records/licences') {
+    return productDoor()
+  }
+  const headers = new Headers(init.headers)
+  releases.push({
+    release: init.method === 'DELETE' && new URL(url).pathname === '/registry-call-pass',
+    status: headers.get('registry-function-status'),
+    ended: headers.get('registry-function-answer-ended'),
+  })
+  return new Response(null, { status: 204 })
+}
+const { defineFunction } = await import(new URL('server.js', pathToFileURL(process.argv[2] + '/')))
+// The request reaches the host with 1,500 ms of its first-byte budget left.
+const limits = { timeoutSeconds: 2, bodyBytes: 1048576, stream: { idleSeconds: 3, maximumSeconds: 8, productCalls: false } }
+const call = (handler, callLimits = limits, signal) => defineFunction('renew', handler).handle(
+  new Request('https://app.example/api/functions/renew', {
+    headers: platformHeaders({ 'registry-call-timeout': '1500' }), signal,
+  }), hostCall({ limits: callLimits }))
+const turn = () => new Promise(resolve => setImmediate(resolve))
+async function expectRelease(status, ended) {
+  await turn()
+  assert.equal(releases.length, 1, 'Expected exactly one release.')
+  const sent = releases.shift()
+  assert.ok(sent.release, 'Expected the pass release request.')
+  assert.ok(sent.status === String(status), 'The release must report the status sent.')
+  assert.ok(sent.ended === ended, 'The release must report ' + ended + '.')
+}
+async function openStream(work, callLimits = limits) {
+  const caller = new AbortController()
+  const cancellations = []
+  let signal, source, licences
+  const answer = await call((_request, ctx) => {
+    signal = ctx.signal
+    licences = ctx.asCaller.licences
+    if (work) ctx.afterResponse(work)
+    return new Response(new ReadableStream({
+      start(controller) { source = controller; controller.enqueue(Uint8Array.of(1)) },
+      cancel(reason) { cancellations.push(reason) },
+    }))
+  }, callLimits, caller.signal)
+  assert.equal(answer.status, 200)
+  const reader = answer.body.getReader()
+  assert.ok((await reader.read()).value?.[0] === 1)
+  return { caller, reader, signal, source, cancellations, licences }
+}
+const timesOut = pending => pending.then(() => false, error => error?.name === 'TimeoutError')
+async function expectCut(stream, timedOut) {
+  await turn()
+  assert.ok(stream.signal.aborted, 'The cut must abort the function signal.')
+  assert.equal(stream.cancellations.length, 1)
+  assert.ok(stream.cancellations[0]?.name === 'TimeoutError')
+  assert.ok(await timedOut, 'The answer must error instead of ending cleanly.')
+  const diagnostic = logs.shift()
+  if (diagnostic) assert.ok(diagnostic.level === 'error' && /deadline|idle|maximum/iu.test(diagnostic.message))
+}
+const guard = setTimeout(() => assert.fail('The binding did not settle.'), 3_000)
+const start = Date.now()
+mock.timers.enable({ apis: ['Date', 'setTimeout'], now: start })
+Object.defineProperty(performance, 'now', { value: () => Date.now() - start, configurable: true })
+try {
+  ${script}
+  await turn()
+  assert.equal(logs.length, 0)
+} finally {
+  delete performance.now
+  mock.timers.reset()
+  clearTimeout(guard)
+}
+`, compiled)
+  await t.test('late_first_chunk_is_504_and_nothing_was_sent', () => runStream(String.raw`
+const pending = call(() => new Response(new ReadableStream(), { headers: { 'content-disposition': 'attachment' } }))
+await turn()
+mock.timers.tick(1_499)
+const sent = await Promise.race([pending.then(() => true), turn().then(() => false)])
+assert.equal(sent, false, 'The binding sent an answer before the first chunk.')
+mock.timers.tick(1)
+const answer = await pending
+assert.equal(answer.status, 504)
+assert.ok(!answer.headers.has('content-disposition'))
+const problem = await answer.json().catch(() => assert.fail('The timeout problem was incomplete.'))
+assert.ok(problem.code === 'function.timeout' && problem.status === 504 && problem.outcomeUnknown === false)
+await turn()
+assert.equal(logs.length, 1)
+const diagnostic = logs.shift()
+assert.ok(diagnostic.level === 'error' && diagnostic.message === "The function did not answer by the call's deadline.")
+`))
+  await t.test('deadline_and_time_left_follow_the_running_clock', () => runStream(String.raw`
+let context, source
+const pending = call((_request, ctx) => {
+  context = ctx
+  return new Response(new ReadableStream({ start(controller) { source = controller } }))
+})
+await turn()
+const clock = () => [context.deadline.getTime() - start, context.timeLeft()]
+assert.deepEqual(clock(), [1_500, 1_500])
+mock.timers.tick(500)
+assert.deepEqual(clock(), [1_500, 1_000])
+source.enqueue(Uint8Array.of(1))
+const answer = await pending
+assert.equal(answer.status, 200)
+assert.deepEqual(clock(), [7_500, 7_000])
+mock.timers.tick(250)
+assert.deepEqual(clock(), [7_500, 6_750])
+source.close()
+assert.equal((await answer.bytes()).byteLength, 1)
+`))
+  await t.test('signal_survives_the_first_byte_deadline_of_a_started_stream', () => runStream(String.raw`
+let signal, source
+const answer = await call((_request, ctx) => {
+  signal = ctx.signal
+  return new Response(new ReadableStream({
+    start(controller) { source = controller; controller.enqueue(Uint8Array.of(1)) },
+  }))
+})
+const reader = answer.body.getReader()
+assert.ok((await reader.read()).value?.[0] === 1)
+mock.timers.tick(2_000)
+await turn()
+assert.equal(signal.aborted, false)
+source.enqueue(Uint8Array.of(2))
+source.close()
+assert.ok((await reader.read()).value?.[0] === 2)
+assert.equal((await reader.read()).done, true)
+`))
+  await t.test('product_call_after_timeout_without_product_calls_is_refused_call_ended', () => runStream(String.raw`
+const list = licences => licences.list('licence', { accessProfile: 'licence-officer' })
+async function expectRefusal(licences, status, callEnded) {
+  const error = await list(licences).then(() => undefined, reason => reason)
+  assert.ok(error?.status === status, 'The client must reject with the door status.')
+  assert.equal(error.code === 'session.call-ended', callEnded, 'Only the marked call-ended refusal should carry its code.')
+}
+let attempts = 0
+const refusal = (kind, title, status, marked = true) => () => {
+  attempts++
+  return Response.json({
+    type: 'https://id.registrystack.org/problems/registry-platform/session/' + kind, title, status, code: 'session.' + kind,
+  }, { status, headers: { 'content-type': 'application/problem+json', ...(marked && { 'registry-session-answer': '1' }) } })
+}
+productDoor = refusal('call-ended', 'Call ended', 403)
+for (const timeoutSeconds of [2, 3]) {
+  attempts = 0
+  const { reader, source, signal, licences } = await openStream(undefined, { ...limits, timeoutSeconds })
+  mock.timers.tick(1_501)
+  await turn()
+  assert.equal(signal.aborted, false)
+  assert.equal(logs.length, 0)
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    await expectRefusal(licences, 403, true)
+    assert.equal(attempts, attempt, 'Each attempt must reach the product door.')
+    assert.equal(logs.length, 1)
+  }
+  const diagnostic = logs.shift()
+  assert.ok(diagnostic.level === 'error' && diagnostic.function === 'renew' && diagnostic.callId === callId)
+  assert.ok(diagnostic.message ===
+    'The call pass ended after limits.timeoutSeconds (' + timeoutSeconds + ' s), so this product call was refused. ' +
+    'Declare limits.stream.productCalls: true to call a product for the whole stream.')
+  assert.equal(signal.aborted, false)
+  assert.equal(releases.length, 0)
+  source.enqueue(Uint8Array.of(2))
+  source.close()
+  assert.ok((await reader.read()).value?.[0] === 2)
+  assert.ok((await reader.read()).done)
+  await expectRelease(200, 'completed')
+}
+
+// Without a stream the same refusal still maps to the function's ordinary timeout.
+const ordinary = await call(async (_request, ctx) => {
+  await list(ctx.asCaller.licences)
+  return new Response(null, { status: 204 })
+}, { timeoutSeconds: limits.timeoutSeconds, bodyBytes: limits.bodyBytes })
+assert.equal(ordinary.status, 504)
+assert.ok((await ordinary.json()).code === 'function.timeout')
+await expectRelease(504, 'completed')
+assert.equal(logs.length, 0)
+
+// Neither a product imitating the door nor a session expiry warrants the advice.
+const { reader, source, licences } = await openStream()
+mock.timers.tick(1_501)
+attempts = 0
+productDoor = refusal('call-ended', 'Call ended', 403, false)
+await expectRefusal(licences, 403, false)
+productDoor = refusal('expired', 'Session expired', 401)
+await expectRefusal(licences, 401, false)
+assert.equal(attempts, 2)
+source.close()
+assert.ok((await reader.read()).done)
+await expectRelease(200, 'completed')
+`))
+  await t.test('only the verified door response carries a typed call-ended refusal', () => runStream(String.raw`
+const { RegistryError, Transport } = await import(new URL('../node_modules/@registrystack/client/dist/core.js',
+  pathToFileURL(process.argv[2] + '/')))
+const problem = { type: 'https://id.registrystack.org/problems/registry-platform/session/call-ended',
+  code: 'session.call-ended', status: 403 }
+const reply = (extra = {}, media = 'application/problem+json') => Response.json({ ...problem, ...extra }, {
+  status: 403, headers: { 'content-type': media, 'registry-session-answer': '1' },
+})
+for (const token of [undefined, () => pass]) {
+  const client = new Transport({ baseUrl: 'https://app.example', token, fetch: async () => reply() })
+  await assert.rejects(client.call({ method: 'GET', path: '/records', responses: {} }),
+    error => error instanceof RegistryError && error.status === 403 && error.code === undefined)
+}
+const { reader, source, licences } = await openStream()
+const list = () => licences.list('licence', { accessProfile: 'licence-officer' })
+productDoor = () => reply({ detail: 'Extra detail', traceId: callId, extra: true })
+await assert.rejects(list(), error => error instanceof RegistryError && error.kind === 'refused'
+  && error.code === problem.code && error.status === 403 && !error.outcomeUnknown
+  && error.detail === undefined && error.traceId === undefined && error.problem?.extra === undefined)
+for (const response of [
+  reply({ type: 'about:blank' }), reply({ status: 401 }), reply({ code: 'session.expired' }),
+  reply({}, 'application/json'), reply({ detail: 'x'.repeat(4096) }), reply({ extra: { value: pass } }),
+]) {
+  productDoor = () => response
+  await assert.rejects(list(), error => error instanceof RegistryError && error.status === 403
+    && error.code === undefined && !JSON.stringify(error).includes(pass))
+}
+source.close()
+assert.ok((await reader.read()).done)
+await expectRelease(200, 'completed')
+`))
+  await t.test('stream_answer_carries_x_accel_buffering_no_unless_set', () => runStream(String.raw`
+for (const [headers, expected] of [[{}, 'no'], [{ 'X-Accel-Buffering': 'yes' }, 'yes']]) {
+  const answer = await call(() => new Response(Uint8Array.of(1), { headers }))
+  assert.equal(answer.status, 200)
+  assert.ok(answer.headers.get('x-accel-buffering') === expected)
+  assert.equal((await answer.bytes()).byteLength, 1)
+}
+const empty = await call(() => new Response(null, { status: 204 }))
+assert.equal(empty.status, 204)
+assert.ok(empty.body === null)
+`))
+  await t.test('idle_gap_cuts_the_stream_and_reports_idle', () => runStream(String.raw`
+for (const slow of ['producer', 'reader']) {
+  const stream = await openStream()
+  const { reader, source } = stream
+  mock.timers.tick(2_000)
+  source.enqueue(Uint8Array.of(2))
+  assert.ok((await reader.read()).value?.[0] === 2)
+  // A pending read and a chunk waiting for a reader must both time out.
+  const pending = timesOut(slow === 'producer' ? reader.read() : reader.closed)
+  mock.timers.tick(2_999)
+  if (slow === 'reader') source.enqueue(Uint8Array.of(3))
+  await turn()
+  assert.equal(stream.signal.aborted, false)
+  assert.equal(releases.length, 0)
+  mock.timers.tick(1)
+  await expectCut(stream, pending)
+  await expectRelease(200, 'idle')
+}
+`))
+  await t.test('total_clock_cuts_the_stream_and_reports_max', () => runStream(String.raw`
+const stream = await openStream()
+// Keep resetting idle. The total still expires 7,500 ms after arrival.
+for (const gap of [2_000, 2_000, 2_000, 1_499]) {
+  mock.timers.tick(gap)
+  stream.source.enqueue(Uint8Array.of(2))
+  assert.ok((await stream.reader.read()).value?.[0] === 2)
+}
+assert.equal(stream.signal.aborted, true, 'The function gets advance notice of the total deadline.')
+assert.equal(releases.length, 0)
+const pending = timesOut(stream.reader.read())
+mock.timers.tick(1)
+await expectCut(stream, pending)
+await expectRelease(200, 'max')
+`))
+  await t.test('after_response_runs_after_the_stream_ends_however_it_ended', () => runStream(String.raw`
+for (const ended of ['completed', 'idle', 'caller-gone']) {
+  const work = Promise.withResolvers()
+  const stream = await openStream(work.promise)
+  mock.timers.tick(2_000)
+  await turn()
+  assert.equal(releases.length, 0)
+  if (ended === 'completed') {
+    stream.source.close()
+    assert.ok((await stream.reader.read()).done)
+  } else if (ended === 'idle') {
+    const pending = timesOut(stream.reader.read())
+    mock.timers.tick(1_000)
+    await expectCut(stream, pending)
+  } else {
+    stream.caller.abort()
+    await turn()
+    assert.ok(stream.signal.aborted)
+    assert.equal(stream.cancellations.length, 1)
+  }
+  await turn()
+  assert.equal(releases.length, 0, 'The binding must wait for afterResponse work.')
+  work.resolve()
+  await expectRelease(200, ended)
+}
+`))
+  await t.test('error_answer_of_a_streaming_function_is_read_whole', () => runStream(String.raw`
+const small = { ...limits, bodyBytes: 2 }
+let source
+const pending = call(() => new Response(new ReadableStream({
+  start(controller) { source = controller; controller.enqueue(Uint8Array.of(1)) },
+}), { status: 422 }), small)
+await turn()
+assert.equal(await Promise.race([pending.then(() => true), turn().then(() => false)]), false)
+source.enqueue(Uint8Array.of(2))
+source.close()
+const answer = await pending
+assert.equal(answer.status, 422)
+const bytes = await answer.bytes()
+assert.ok(bytes.length === 2 && bytes[0] === 1 && bytes[1] === 2)
+await expectRelease(422, 'completed')
+
+for (const mode of ['declared', 'read', 'stalled']) {
+  const headers = mode === 'declared' ? { 'content-length': '3' } : {}
+  const pending = call(() => new Response(new ReadableStream({
+    start(controller) {
+      controller.enqueue(Uint8Array.of(1))
+      if (mode === 'read') controller.enqueue(Uint8Array.of(2, 3))
+      if (mode !== 'stalled') controller.close()
+    },
+  }), { status: 400, headers }), small)
+  await turn()
+  if (mode === 'stalled') mock.timers.tick(1_500)
+  const answer = await pending
+  assert.equal(answer.status, 503)
+  assert.ok(answer.headers.get('registry-function-outcome') === 'unknown')
+  const problem = await answer.json().catch(() => assert.fail('The busy problem was incomplete.'))
+  assert.ok(problem.code === 'function.busy' && problem.outcomeUnknown === true)
+  const warning = logs.shift()
+  assert.ok(warning?.level === 'warn' && warning.message.startsWith("The function's error answer could not be sent"))
+  await expectRelease(503, mode === 'stalled' ? 'timeout' : 'completed')
+}
+`))
+  await t.test('release_names_the_first_cause', () => runStream(String.raw`
+const ordinary = { timeoutSeconds: limits.timeoutSeconds, bodyBytes: limits.bodyBytes }
+const empty = await call(() => new Response(null, { status: 204 }), ordinary)
+assert.equal(empty.status, 204)
+await expectRelease(204, 'completed')
+const plain = await openStream(undefined, ordinary)
+const pending = timesOut(plain.reader.read())
+mock.timers.tick(1_500)
+await expectCut(plain, pending)
+await expectRelease(200, 'timeout')
+
+const late = call(() => new Response(new ReadableStream()))
+await turn()
+mock.timers.tick(1_500)
+const timeout = await late
+assert.equal(timeout.status, 504)
+await timeout.bytes()
+assert.ok(logs.shift()?.level === 'error')
+await expectRelease(504, 'timeout')
+
+const cancelled = await openStream()
+await cancelled.reader.cancel()
+await turn()
+assert.ok(cancelled.signal.aborted)
+assert.equal(cancelled.cancellations.length, 1)
+await expectRelease(200, 'caller-gone')
+
+// A later disconnect and the cap on afterResponse work cannot replace a body failure.
+const work = Promise.withResolvers()
+const failed = await openStream(work.promise)
+const failure = new Error('fixture stream failure')
+failed.source.error(failure)
+await assert.rejects(failed.reader.read(), error => error === failure)
+failed.caller.abort()
+mock.timers.tick(7_499)
+await turn()
+assert.equal(releases.length, 0)
+mock.timers.tick(1)
+await expectRelease(200, 'failed')
+work.resolve()
+await turn()
+assert.equal(releases.length, 0)
+`))
 })
 
 test('a function gets a typed client per declared product and its own secrets, and its call ends after its afterResponse work', t => {

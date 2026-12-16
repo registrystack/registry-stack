@@ -1,0 +1,1224 @@
+{
+  "valid": [
+    {
+      "label": "ascending migrations with kind-only siblings",
+      "connections": {
+        "ledger": {
+          "kind": "postgres",
+          "migrations": {
+            "directory": "migrations/ledger",
+            "files": [
+              "0000_bootstrap.sql",
+              "0002_init.sql",
+              "0008_eight.sql",
+              "0009_nine.sql",
+              "0010_large-chunk_1.sql"
+            ]
+          }
+        },
+        "plain": {
+          "kind": "postgres"
+        },
+        "unused-tcp": {
+          "kind": "tcp"
+        }
+      }
+    },
+    {
+      "label": "empty migrations files",
+      "connections": {
+        "ledger": {
+          "kind": "postgres",
+          "migrations": {
+            "directory": "migrations/ledger",
+            "files": []
+          }
+        },
+        "unused-tcp": {
+          "kind": "tcp"
+        }
+      }
+    },
+    {
+      "label": "kind-only manifest",
+      "connections": {
+        "ledger": {
+          "kind": "postgres"
+        },
+        "unused-tcp": {
+          "kind": "tcp"
+        }
+      }
+    }
+  ],
+  "missingMappingFiles": [
+    ["0001_init.sql"],
+    []
+  ],
+  "refused": [
+    {"label": "null connections", "connections": null, "expected": "connections"},
+    {"label": "array connections", "connections": [], "expected": "connections"},
+    {"label": "string connections", "connections": "ledger", "expected": "connections"},
+    {"label": "empty connection name", "connections": {"": {"kind": "postgres"}}, "expected": "connection declaration"},
+    {"label": "digit-leading connection name", "connections": {"1ledger": {"kind": "postgres"}}, "expected": "connection declaration"},
+    {"label": "underscore connection name", "connections": {"_store": {"kind": "postgres"}}, "expected": "connection declaration"},
+    {"label": "internal underscore connection name", "connections": {"a_b": {"kind": "postgres"}}, "expected": "connection declaration"},
+    {"label": "trailing hyphen connection name", "connections": {"ledger-": {"kind": "postgres"}}, "expected": "connection declaration"},
+    {"label": "uppercase connection name", "connections": {"Ledger": {"kind": "postgres"}}, "expected": "connection declaration"},
+    {"label": "too long connection name", "connections": {"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa": {"kind": "postgres"}}, "expected": "connection declaration"},
+    {"label": "traversal connection name", "connections": {"../escape": {"kind": "postgres"}}, "expected": "connection declaration"},
+    {"label": "non-object connection entry", "connections": {"ledger": "postgres"}, "expected": "connection declaration"},
+    {"label": "unknown connection kind", "connections": {"ledger": {"kind": "udp"}}, "expected": "connection declaration"},
+    {"label": "missing connection kind", "connections": {"ledger": {}}, "expected": "connection declaration"},
+    {"label": "non-string connection kind", "connections": {"ledger": {"kind": 1}}, "expected": "connection declaration"},
+    {"label": "extra field on postgres", "connections": {"ledger": {"kind": "postgres", "extra": true}}, "expected": "unexpected field"},
+    {"label": "extra field on tcp", "connections": {"unused-tcp": {"kind": "tcp", "extra": true}}, "expected": "unexpected field"},
+    {"label": "extra field beside migrations", "connections": {"ledger": {"kind": "postgres", "migrations": {"directory": "migrations/ledger", "files": []}, "extra": true}}, "expected": "unexpected field"},
+    {"label": "migrations on tcp", "connections": {"unused-tcp": {"kind": "tcp", "migrations": {"directory": "migrations/unused-tcp", "files": []}}}, "expected": "postgres"},
+    {"label": "null migrations on tcp", "connections": {"unused-tcp": {"kind": "tcp", "migrations": null}}, "expected": "postgres"},
+    {"label": "null migrations", "connections": {"ledger": {"kind": "postgres", "migrations": null}}, "expected": "object"},
+    {"label": "array migrations", "connections": {"ledger": {"kind": "postgres", "migrations": []}}, "expected": "object"},
+    {"label": "string migrations", "connections": {"ledger": {"kind": "postgres", "migrations": "migrations/ledger"}}, "expected": "object"},
+    {"label": "missing directory", "connections": {"ledger": {"kind": "postgres", "migrations": {"files": []}}}, "expected": "directory and files"},
+    {"label": "missing files", "connections": {"ledger": {"kind": "postgres", "migrations": {"directory": "migrations/ledger"}}}, "expected": "directory and files"},
+    {"label": "extra field in migrations", "connections": {"ledger": {"kind": "postgres", "migrations": {"directory": "migrations/ledger", "files": [], "extra": 1}}}, "expected": "unexpected field"},
+    {"label": "null directory", "connections": {"ledger": {"kind": "postgres", "migrations": {"directory": null, "files": []}}}, "expected": "migrations/ledger"},
+    {"label": "non-string directory", "connections": {"ledger": {"kind": "postgres", "migrations": {"directory": 123, "files": []}}}, "expected": "migrations/ledger"},
+    {"label": "array directory", "connections": {"ledger": {"kind": "postgres", "migrations": {"directory": [], "files": []}}}, "expected": "migrations/ledger"},
+    {"label": "object directory", "connections": {"ledger": {"kind": "postgres", "migrations": {"directory": {}, "files": []}}}, "expected": "migrations/ledger"},
+    {"label": "wrong connection directory", "connections": {"ledger": {"kind": "postgres", "migrations": {"directory": "migrations/other", "files": ["0001_init.sql"]}}}, "expected": "migrations/ledger"},
+    {"label": "absolute directory", "connections": {"ledger": {"kind": "postgres", "migrations": {"directory": "/workspace/migrations/ledger", "files": []}}}, "expected": "migrations/ledger"},
+    {"label": "traversal directory", "connections": {"ledger": {"kind": "postgres", "migrations": {"directory": "../migrations/ledger", "files": []}}}, "expected": "migrations/ledger"},
+    {"label": "dotdot inside directory", "connections": {"ledger": {"kind": "postgres", "migrations": {"directory": "migrations/../ledger", "files": []}}}, "expected": "migrations/ledger"},
+    {"label": "dot prefix directory", "connections": {"ledger": {"kind": "postgres", "migrations": {"directory": "./migrations/ledger", "files": []}}}, "expected": "migrations/ledger"},
+    {"label": "trailing slash directory", "connections": {"ledger": {"kind": "postgres", "migrations": {"directory": "migrations/ledger/", "files": []}}}, "expected": "migrations/ledger"},
+    {"label": "static output as directory", "connections": {"ledger": {"kind": "postgres", "migrations": {"directory": "project/web/dist", "files": []}}}, "expected": "migrations/ledger"},
+    {"label": "null files", "connections": {"ledger": {"kind": "postgres", "migrations": {"directory": "migrations/ledger", "files": null}}}, "expected": "array"},
+    {"label": "string files", "connections": {"ledger": {"kind": "postgres", "migrations": {"directory": "migrations/ledger", "files": "0001_init.sql"}}}, "expected": "array"},
+    {"label": "object files", "connections": {"ledger": {"kind": "postgres", "migrations": {"directory": "migrations/ledger", "files": {}}}}, "expected": "array"},
+    {"label": "non-string file int", "connections": {"ledger": {"kind": "postgres", "migrations": {"directory": "migrations/ledger", "files": [7]}}}, "expected": "non-string migration file"},
+    {"label": "non-string file null", "connections": {"ledger": {"kind": "postgres", "migrations": {"directory": "migrations/ledger", "files": [null]}}}, "expected": "non-string migration file"},
+    {"label": "non-string file bool", "connections": {"ledger": {"kind": "postgres", "migrations": {"directory": "migrations/ledger", "files": [true]}}}, "expected": "non-string migration file"},
+    {"label": "invalid filename README", "connections": {"ledger": {"kind": "postgres", "migrations": {"directory": "migrations/ledger", "files": ["README.md"]}}}, "expected": "invalid migration file name"},
+    {"label": "invalid filename uppercase", "connections": {"ledger": {"kind": "postgres", "migrations": {"directory": "migrations/ledger", "files": ["0001_Upper.sql"]}}}, "expected": "invalid migration file name"},
+    {"label": "invalid filename 3 digits", "connections": {"ledger": {"kind": "postgres", "migrations": {"directory": "migrations/ledger", "files": ["001_short.sql"]}}}, "expected": "invalid migration file name"},
+    {"label": "invalid filename 5 digits", "connections": {"ledger": {"kind": "postgres", "migrations": {"directory": "migrations/ledger", "files": ["00001_long.sql"]}}}, "expected": "invalid migration file name"},
+    {"label": "invalid filename empty slug", "connections": {"ledger": {"kind": "postgres", "migrations": {"directory": "migrations/ledger", "files": ["0001_.sql"]}}}, "expected": "invalid migration file name"},
+    {"label": "invalid filename traversal", "connections": {"ledger": {"kind": "postgres", "migrations": {"directory": "migrations/ledger", "files": ["../0001_init.sql"]}}}, "expected": "invalid migration file name"},
+    {"label": "invalid filename subpath", "connections": {"ledger": {"kind": "postgres", "migrations": {"directory": "migrations/ledger", "files": ["sub/0001_init.sql"]}}}, "expected": "invalid migration file name"},
+    {"label": "invalid filename trailing newline", "connections": {"ledger": {"kind": "postgres", "migrations": {"directory": "migrations/ledger", "files": ["0001_init.sql\n"]}}}, "expected": "invalid migration file name"},
+    {"label": "invalid filename uppercase extension", "connections": {"ledger": {"kind": "postgres", "migrations": {"directory": "migrations/ledger", "files": ["0001_init.SQL"]}}}, "expected": "invalid migration file name"},
+    {"label": "duplicate exact filename", "connections": {"ledger": {"kind": "postgres", "migrations": {"directory": "migrations/ledger", "files": ["0001_init.sql", "0001_init.sql"]}}}, "expected": "duplicate migration version 0001"},
+    {"label": "duplicate adjacent version", "connections": {"ledger": {"kind": "postgres", "migrations": {"directory": "migrations/ledger", "files": ["0001_alpha.sql", "0001_beta.sql"]}}}, "expected": "duplicate migration version 0001"},
+    {"label": "duplicate non-adjacent version", "connections": {"ledger": {"kind": "postgres", "migrations": {"directory": "migrations/ledger", "files": ["0001_alpha.sql", "0002_mid.sql", "0001_beta.sql"]}}}, "expected": "duplicate migration version 0001"},
+    {"label": "duplicate zero version", "connections": {"ledger": {"kind": "postgres", "migrations": {"directory": "migrations/ledger", "files": ["0000_a.sql", "0000_b.sql"]}}}, "expected": "duplicate migration version 0000"},
+    {"label": "descending version order", "connections": {"ledger": {"kind": "postgres", "migrations": {"directory": "migrations/ledger", "files": ["0002_b.sql", "0001_a.sql"]}}}, "expected": "ascending version order"},
+    {"label": "descending to zero version", "connections": {"ledger": {"kind": "postgres", "migrations": {"directory": "migrations/ledger", "files": ["0001_a.sql", "0000_b.sql"]}}}, "expected": "ascending version order"},
+    {"label": "later version drop", "connections": {"ledger": {"kind": "postgres", "migrations": {"directory": "migrations/ledger", "files": ["0001_a.sql", "0003_c.sql", "0002_b.sql"]}}}, "expected": "ascending version order"}
+  ],
+  "ledgerVectors": [
+    {
+      "id": "no-table-declared-empty",
+      "label": "declared empty folder without a ledger table starts and writes nothing",
+      "scope": "runner",
+      "connection": "ledger",
+      "declaredMigrations": true,
+      "initialState": {
+        "tableExists": false,
+        "ledger": []
+      },
+      "files": [],
+      "fault": null,
+      "expected": {
+        "outcome": "ok",
+        "applied": [],
+        "skipped": [],
+        "tableExists": false,
+        "ddlAttempted": false,
+        "writesCommitted": false,
+        "createTableInFirstTx": false,
+        "finalLedger": [],
+        "appliedSqlCount": 0
+      }
+    },
+    {
+      "id": "empty-table-declared-empty",
+      "label": "declared empty folder with an empty ledger table starts and writes nothing",
+      "scope": "runner",
+      "connection": "ledger",
+      "declaredMigrations": true,
+      "initialState": {
+        "tableExists": true,
+        "ledger": []
+      },
+      "files": [],
+      "fault": null,
+      "expected": {
+        "outcome": "ok",
+        "applied": [],
+        "skipped": [],
+        "tableExists": true,
+        "ddlAttempted": false,
+        "writesCommitted": false,
+        "createTableInFirstTx": false,
+        "finalLedger": [],
+        "appliedSqlCount": 0
+      }
+    },
+    {
+      "id": "no-table-applies-all",
+      "label": "no ledger table applies all files in ascending order and creates ledger inside first transaction",
+      "scope": "runner",
+      "connection": "ledger",
+      "declaredMigrations": true,
+      "initialState": {
+        "tableExists": false,
+        "ledger": []
+      },
+      "files": [
+        {"name": "0001_people.sql", "contentUtf8": "CREATE TABLE people (id int primary key);\n"},
+        {"name": "0002_fees.sql", "contentUtf8": "CREATE TABLE fees (id int primary key);\n"},
+        {"name": "0003_audit.sql", "contentUtf8": "CREATE TABLE audit_entries (id int primary key);\n"}
+      ],
+      "fault": null,
+      "expected": {
+        "outcome": "ok",
+        "applied": ["0001_people.sql", "0002_fees.sql", "0003_audit.sql"],
+        "skipped": [],
+        "tableExists": true,
+        "ddlAttempted": true,
+        "writesCommitted": true,
+        "createTableInFirstTx": true,
+        "finalLedger": [
+          {"version": 1, "name": "0001_people.sql", "sha256": "0376b6c3de43aec7f0db5a27b358b04004407af5bb2cc7401c49725b87d2ab25"},
+          {"version": 2, "name": "0002_fees.sql", "sha256": "f5c3159e211bbace63638fdd9e60b624f8767abdcb342772c613016fbac6b55d"},
+          {"version": 3, "name": "0003_audit.sql", "sha256": "ad34b77e937b072735caf8330757ea82e5f03d53d4b96bf7703b391b328b0cbf"}
+        ],
+        "appliedSqlCount": 3
+      }
+    },
+    {
+      "id": "empty-table-applies-all",
+      "label": "empty existing ledger table applies all files in order without issuing ledger DDL",
+      "scope": "runner",
+      "connection": "ledger",
+      "declaredMigrations": true,
+      "initialState": {
+        "tableExists": true,
+        "ledger": []
+      },
+      "files": [
+        {"name": "0001_people.sql", "contentUtf8": "CREATE TABLE people (id int primary key);\n"},
+        {"name": "0002_fees.sql", "contentUtf8": "CREATE TABLE fees (id int primary key);\n"},
+        {"name": "0003_audit.sql", "contentUtf8": "CREATE TABLE audit_entries (id int primary key);\n"}
+      ],
+      "fault": null,
+      "expected": {
+        "outcome": "ok",
+        "applied": ["0001_people.sql", "0002_fees.sql", "0003_audit.sql"],
+        "skipped": [],
+        "tableExists": true,
+        "ddlAttempted": false,
+        "writesCommitted": true,
+        "createTableInFirstTx": false,
+        "finalLedger": [
+          {"version": 1, "name": "0001_people.sql", "sha256": "0376b6c3de43aec7f0db5a27b358b04004407af5bb2cc7401c49725b87d2ab25"},
+          {"version": 2, "name": "0002_fees.sql", "sha256": "f5c3159e211bbace63638fdd9e60b624f8767abdcb342772c613016fbac6b55d"},
+          {"version": 3, "name": "0003_audit.sql", "sha256": "ad34b77e937b072735caf8330757ea82e5f03d53d4b96bf7703b391b328b0cbf"}
+        ],
+        "appliedSqlCount": 3
+      }
+    },
+    {
+      "id": "exact-repeat-no-ddl-no-writes",
+      "label": "exact repeat matching ledger starts with no DDL and no writes",
+      "scope": "runner",
+      "connection": "ledger",
+      "declaredMigrations": true,
+      "initialState": {
+        "tableExists": true,
+        "ledger": [
+          {"version": 1, "name": "0001_people.sql", "sha256": "0376b6c3de43aec7f0db5a27b358b04004407af5bb2cc7401c49725b87d2ab25"},
+          {"version": 3, "name": "0003_audit.sql", "sha256": "ad34b77e937b072735caf8330757ea82e5f03d53d4b96bf7703b391b328b0cbf"}
+        ]
+      },
+      "files": [
+        {"name": "0001_people.sql", "contentUtf8": "CREATE TABLE people (id int primary key);\n"},
+        {"name": "0003_audit.sql", "contentUtf8": "CREATE TABLE audit_entries (id int primary key);\n"}
+      ],
+      "fault": null,
+      "expected": {
+        "outcome": "ok",
+        "applied": [],
+        "skipped": ["0001_people.sql", "0003_audit.sql"],
+        "tableExists": true,
+        "ddlAttempted": false,
+        "writesCommitted": false,
+        "createTableInFirstTx": false,
+        "finalLedger": [
+          {"version": 1, "name": "0001_people.sql", "sha256": "0376b6c3de43aec7f0db5a27b358b04004407af5bb2cc7401c49725b87d2ab25"},
+          {"version": 3, "name": "0003_audit.sql", "sha256": "ad34b77e937b072735caf8330757ea82e5f03d53d4b96bf7703b391b328b0cbf"}
+        ],
+        "appliedSqlCount": 0
+      }
+    },
+    {
+      "id": "new-file-above-highest-applied",
+      "label": "new file numbered above highest applied version applies only the new file",
+      "scope": "runner",
+      "connection": "ledger",
+      "declaredMigrations": true,
+      "initialState": {
+        "tableExists": true,
+        "ledger": [
+          {"version": 1, "name": "0001_people.sql", "sha256": "0376b6c3de43aec7f0db5a27b358b04004407af5bb2cc7401c49725b87d2ab25"},
+          {"version": 3, "name": "0003_audit.sql", "sha256": "ad34b77e937b072735caf8330757ea82e5f03d53d4b96bf7703b391b328b0cbf"}
+        ]
+      },
+      "files": [
+        {"name": "0001_people.sql", "contentUtf8": "CREATE TABLE people (id int primary key);\n"},
+        {"name": "0003_audit.sql", "contentUtf8": "CREATE TABLE audit_entries (id int primary key);\n"},
+        {"name": "0004_notes.sql", "contentUtf8": "CREATE TABLE notes (id int primary key);\n"}
+      ],
+      "fault": null,
+      "expected": {
+        "outcome": "ok",
+        "applied": ["0004_notes.sql"],
+        "skipped": ["0001_people.sql", "0003_audit.sql"],
+        "tableExists": true,
+        "ddlAttempted": false,
+        "writesCommitted": true,
+        "createTableInFirstTx": false,
+        "finalLedger": [
+          {"version": 1, "name": "0001_people.sql", "sha256": "0376b6c3de43aec7f0db5a27b358b04004407af5bb2cc7401c49725b87d2ab25"},
+          {"version": 3, "name": "0003_audit.sql", "sha256": "ad34b77e937b072735caf8330757ea82e5f03d53d4b96bf7703b391b328b0cbf"},
+          {"version": 4, "name": "0004_notes.sql", "sha256": "3aec7f899e7a1553cf666a082ff8f89f2bf53b2ff04938406b5a413b4ca4b0e1"}
+        ],
+        "appliedSqlCount": 1
+      }
+    },
+    {
+      "id": "retained-raw-bytes-bom-crlf-apply",
+      "label": "retained raw bytes with UTF-8 BOM and CRLF record the exact raw-byte sha256",
+      "scope": "runner",
+      "connection": "ledger",
+      "declaredMigrations": true,
+      "initialState": {
+        "tableExists": false,
+        "ledger": []
+      },
+      "files": [
+        {"name": "0001_raw.sql", "bytesHex": "efbbbf435245415445205441424c45207261775f6974656d732028696420696e74207072696d617279206b6579293b0d0a"}
+      ],
+      "fault": null,
+      "expected": {
+        "outcome": "ok",
+        "applied": ["0001_raw.sql"],
+        "skipped": [],
+        "tableExists": true,
+        "ddlAttempted": true,
+        "writesCommitted": true,
+        "createTableInFirstTx": true,
+        "finalLedger": [
+          {"version": 1, "name": "0001_raw.sql", "sha256": "5eb919ba633e5eec2333a879e85d891e897253aeb15836788a9a2c1e260ad9c5"}
+        ],
+        "appliedSqlCount": 1
+      }
+    },
+    {
+      "id": "retained-raw-bytes-bom-crlf-repeat",
+      "label": "exact repeat of retained raw bytes with UTF-8 BOM and CRLF writes nothing",
+      "scope": "runner",
+      "connection": "ledger",
+      "declaredMigrations": true,
+      "initialState": {
+        "tableExists": true,
+        "ledger": [
+          {"version": 1, "name": "0001_raw.sql", "sha256": "5eb919ba633e5eec2333a879e85d891e897253aeb15836788a9a2c1e260ad9c5"}
+        ]
+      },
+      "files": [
+        {"name": "0001_raw.sql", "bytesHex": "efbbbf435245415445205441424c45207261775f6974656d732028696420696e74207072696d617279206b6579293b0d0a"}
+      ],
+      "fault": null,
+      "expected": {
+        "outcome": "ok",
+        "applied": [],
+        "skipped": ["0001_raw.sql"],
+        "tableExists": true,
+        "ddlAttempted": false,
+        "writesCommitted": false,
+        "createTableInFirstTx": false,
+        "finalLedger": [
+          {"version": 1, "name": "0001_raw.sql", "sha256": "5eb919ba633e5eec2333a879e85d891e897253aeb15836788a9a2c1e260ad9c5"}
+        ],
+        "appliedSqlCount": 0
+      }
+    },
+    {
+      "id": "lower-gap-out-of-order",
+      "label": "unapplied file below highest applied version refuses with migrations.out-of-order and recovery example",
+      "scope": "runner",
+      "connection": "ledger",
+      "declaredMigrations": true,
+      "initialState": {
+        "tableExists": true,
+        "ledger": [
+          {"version": 1, "name": "0001_people.sql", "sha256": "0376b6c3de43aec7f0db5a27b358b04004407af5bb2cc7401c49725b87d2ab25"},
+          {"version": 3, "name": "0003_audit.sql", "sha256": "ad34b77e937b072735caf8330757ea82e5f03d53d4b96bf7703b391b328b0cbf"}
+        ]
+      },
+      "files": [
+        {"name": "0001_people.sql", "contentUtf8": "CREATE TABLE people (id int primary key);\n"},
+        {"name": "0002_fees.sql", "contentUtf8": "CREATE TABLE fees (id int primary key);\n"},
+        {"name": "0003_audit.sql", "contentUtf8": "CREATE TABLE audit_entries (id int primary key);\n"}
+      ],
+      "fault": null,
+      "expected": {
+        "outcome": "error",
+        "code": "migrations.out-of-order",
+        "file": "0002_fees.sql",
+        "version": 2,
+        "messageIncludes": [
+          "Connection ledger:",
+          "migration 0002_fees.sql is not applied, but version 0003 already is.",
+          "Renumber it above 0003, for example 0004_fees.sql."
+        ],
+        "messageExcludes": ["CREATE TABLE", "fees (id"],
+        "tableExists": true,
+        "ddlAttempted": false,
+        "writesCommitted": false,
+        "finalLedger": [
+          {"version": 1, "name": "0001_people.sql", "sha256": "0376b6c3de43aec7f0db5a27b358b04004407af5bb2cc7401c49725b87d2ab25"},
+          {"version": 3, "name": "0003_audit.sql", "sha256": "ad34b77e937b072735caf8330757ea82e5f03d53d4b96bf7703b391b328b0cbf"}
+        ],
+        "appliedSqlCount": 0
+      }
+    },
+    {
+      "id": "lower-gap-below-9999-no-impossible-filename",
+      "label": "unapplied file below version 9999 refuses with migrations.out-of-order without suggesting a five-digit filename",
+      "scope": "runner",
+      "connection": "ledger",
+      "declaredMigrations": true,
+      "initialState": {
+        "tableExists": true,
+        "ledger": [
+          {"version": 1, "name": "0001_people.sql", "sha256": "0376b6c3de43aec7f0db5a27b358b04004407af5bb2cc7401c49725b87d2ab25"},
+          {"version": 9999, "name": "9999_final.sql", "sha256": "420c169241c463d422cfe510cd4aa45f7b0466c6f96b7f80865e3a8196dec449"}
+        ]
+      },
+      "files": [
+        {"name": "0001_people.sql", "contentUtf8": "CREATE TABLE people (id int primary key);\n"},
+        {"name": "0002_fees.sql", "contentUtf8": "CREATE TABLE fees (id int primary key);\n"},
+        {"name": "9999_final.sql", "contentUtf8": "CREATE TABLE archive_final (id int primary key);\n"}
+      ],
+      "fault": null,
+      "expected": {
+        "outcome": "error",
+        "code": "migrations.out-of-order",
+        "file": "0002_fees.sql",
+        "version": 2,
+        "messageIncludes": [
+          "Connection ledger:",
+          "migration 0002_fees.sql is not applied, but version 9999 already is.",
+          "maximum"
+        ],
+        "messageExcludes": ["10000", "Renumber it above 9999", "CREATE TABLE"],
+        "tableExists": true,
+        "ddlAttempted": false,
+        "writesCommitted": false,
+        "finalLedger": [
+          {"version": 1, "name": "0001_people.sql", "sha256": "0376b6c3de43aec7f0db5a27b358b04004407af5bb2cc7401c49725b87d2ab25"},
+          {"version": 9999, "name": "9999_final.sql", "sha256": "420c169241c463d422cfe510cd4aa45f7b0466c6f96b7f80865e3a8196dec449"}
+        ],
+        "appliedSqlCount": 0
+      }
+    },
+    {
+      "id": "lower-gap-skips-existing-same-suffix-next-version",
+      "label": "out-of-order suggestion skips an existing pending file with the same next version and suffix",
+      "scope": "runner",
+      "connection": "ledger",
+      "declaredMigrations": true,
+      "initialState": {
+        "tableExists": true,
+        "ledger": [
+          {"version": 1, "name": "0001_people.sql", "sha256": "0376b6c3de43aec7f0db5a27b358b04004407af5bb2cc7401c49725b87d2ab25"},
+          {"version": 3, "name": "0003_audit.sql", "sha256": "ad34b77e937b072735caf8330757ea82e5f03d53d4b96bf7703b391b328b0cbf"}
+        ]
+      },
+      "files": [
+        {"name": "0001_people.sql", "contentUtf8": "CREATE TABLE people (id int primary key);\n"},
+        {"name": "0002_fees.sql", "contentUtf8": "CREATE TABLE fees (id int primary key);\n"},
+        {"name": "0003_audit.sql", "contentUtf8": "CREATE TABLE audit_entries (id int primary key);\n"},
+        {"name": "0004_fees.sql", "contentUtf8": "CREATE TABLE notes (id int primary key);\n"}
+      ],
+      "fault": null,
+      "expected": {
+        "outcome": "error",
+        "code": "migrations.out-of-order",
+        "file": "0002_fees.sql",
+        "version": 2,
+        "messageIncludes": [
+          "Connection ledger:",
+          "migration 0002_fees.sql is not applied, but version 0003 already is.",
+          "Renumber it above 0003, for example 0005_fees.sql."
+        ],
+        "messageExcludes": ["0004_fees.sql", "CREATE TABLE"],
+        "tableExists": true,
+        "ddlAttempted": false,
+        "writesCommitted": false,
+        "finalLedger": [
+          {"version": 1, "name": "0001_people.sql", "sha256": "0376b6c3de43aec7f0db5a27b358b04004407af5bb2cc7401c49725b87d2ab25"},
+          {"version": 3, "name": "0003_audit.sql", "sha256": "ad34b77e937b072735caf8330757ea82e5f03d53d4b96bf7703b391b328b0cbf"}
+        ],
+        "appliedSqlCount": 0
+      }
+    },
+    {
+      "id": "lower-gap-skips-existing-different-suffix-next-version",
+      "label": "out-of-order suggestion skips an existing pending file with the same next version and a different suffix",
+      "scope": "runner",
+      "connection": "ledger",
+      "declaredMigrations": true,
+      "initialState": {
+        "tableExists": true,
+        "ledger": [
+          {"version": 1, "name": "0001_people.sql", "sha256": "0376b6c3de43aec7f0db5a27b358b04004407af5bb2cc7401c49725b87d2ab25"},
+          {"version": 3, "name": "0003_audit.sql", "sha256": "ad34b77e937b072735caf8330757ea82e5f03d53d4b96bf7703b391b328b0cbf"}
+        ]
+      },
+      "files": [
+        {"name": "0001_people.sql", "contentUtf8": "CREATE TABLE people (id int primary key);\n"},
+        {"name": "0002_fees.sql", "contentUtf8": "CREATE TABLE fees (id int primary key);\n"},
+        {"name": "0003_audit.sql", "contentUtf8": "CREATE TABLE audit_entries (id int primary key);\n"},
+        {"name": "0004_notes.sql", "contentUtf8": "CREATE TABLE notes (id int primary key);\n"}
+      ],
+      "fault": null,
+      "expected": {
+        "outcome": "error",
+        "code": "migrations.out-of-order",
+        "file": "0002_fees.sql",
+        "version": 2,
+        "messageIncludes": [
+          "Connection ledger:",
+          "migration 0002_fees.sql is not applied, but version 0003 already is.",
+          "Renumber it above 0003, for example 0005_fees.sql."
+        ],
+        "messageExcludes": ["0004_fees.sql", "0004_notes.sql", "CREATE TABLE"],
+        "tableExists": true,
+        "ddlAttempted": false,
+        "writesCommitted": false,
+        "finalLedger": [
+          {"version": 1, "name": "0001_people.sql", "sha256": "0376b6c3de43aec7f0db5a27b358b04004407af5bb2cc7401c49725b87d2ab25"},
+          {"version": 3, "name": "0003_audit.sql", "sha256": "ad34b77e937b072735caf8330757ea82e5f03d53d4b96bf7703b391b328b0cbf"}
+        ],
+        "appliedSqlCount": 0
+      }
+    },
+    {
+      "id": "lower-gap-with-9999-pending-suggests-unused-0004",
+      "label": "out-of-order suggestion still uses available 0004 when 9999 is only pending in the bundle",
+      "scope": "runner",
+      "connection": "ledger",
+      "declaredMigrations": true,
+      "initialState": {
+        "tableExists": true,
+        "ledger": [
+          {"version": 1, "name": "0001_people.sql", "sha256": "0376b6c3de43aec7f0db5a27b358b04004407af5bb2cc7401c49725b87d2ab25"},
+          {"version": 3, "name": "0003_audit.sql", "sha256": "ad34b77e937b072735caf8330757ea82e5f03d53d4b96bf7703b391b328b0cbf"}
+        ]
+      },
+      "files": [
+        {"name": "0001_people.sql", "contentUtf8": "CREATE TABLE people (id int primary key);\n"},
+        {"name": "0002_fees.sql", "contentUtf8": "CREATE TABLE fees (id int primary key);\n"},
+        {"name": "0003_audit.sql", "contentUtf8": "CREATE TABLE audit_entries (id int primary key);\n"},
+        {"name": "9999_final.sql", "contentUtf8": "CREATE TABLE archive_final (id int primary key);\n"}
+      ],
+      "fault": null,
+      "expected": {
+        "outcome": "error",
+        "code": "migrations.out-of-order",
+        "file": "0002_fees.sql",
+        "version": 2,
+        "messageIncludes": [
+          "Connection ledger:",
+          "migration 0002_fees.sql is not applied, but version 0003 already is.",
+          "Renumber it above 0003, for example 0004_fees.sql."
+        ],
+        "messageExcludes": ["9999", "10000", "maximum", "CREATE TABLE"],
+        "tableExists": true,
+        "ddlAttempted": false,
+        "writesCommitted": false,
+        "finalLedger": [
+          {"version": 1, "name": "0001_people.sql", "sha256": "0376b6c3de43aec7f0db5a27b358b04004407af5bb2cc7401c49725b87d2ab25"},
+          {"version": 3, "name": "0003_audit.sql", "sha256": "ad34b77e937b072735caf8330757ea82e5f03d53d4b96bf7703b391b328b0cbf"}
+        ],
+        "appliedSqlCount": 0
+      }
+    },
+    {
+      "id": "lower-gap-no-unused-version-through-9999-pending",
+      "label": "out-of-order gives no specific example when 9998 is applied and 9999 is only pending in the bundle",
+      "scope": "runner",
+      "connection": "ledger",
+      "declaredMigrations": true,
+      "initialState": {
+        "tableExists": true,
+        "ledger": [
+          {"version": 1, "name": "0001_people.sql", "sha256": "0376b6c3de43aec7f0db5a27b358b04004407af5bb2cc7401c49725b87d2ab25"},
+          {"version": 9998, "name": "9998_penultimate.sql", "sha256": "c268dc59a16d87710650c210d01f1a53d3b1d7ff9e3ee53d3cd708b9134def72"}
+        ]
+      },
+      "files": [
+        {"name": "0001_people.sql", "contentUtf8": "CREATE TABLE people (id int primary key);\n"},
+        {"name": "0002_fees.sql", "contentUtf8": "CREATE TABLE fees (id int primary key);\n"},
+        {"name": "9998_penultimate.sql", "contentUtf8": "CREATE TABLE penultimate (id int primary key);\n"},
+        {"name": "9999_final.sql", "contentUtf8": "CREATE TABLE archive_final (id int primary key);\n"}
+      ],
+      "fault": null,
+      "expected": {
+        "outcome": "error",
+        "code": "migrations.out-of-order",
+        "file": "0002_fees.sql",
+        "version": 2,
+        "messageIncludes": [
+          "Connection ledger:",
+          "migration 0002_fees.sql is not applied, but version 9998 already is.",
+          "Renumber it above 9998."
+        ],
+        "messageExcludes": ["for example", "9999", "10000", "maximum", "CREATE TABLE"],
+        "tableExists": true,
+        "ddlAttempted": false,
+        "writesCommitted": false,
+        "finalLedger": [
+          {"version": 1, "name": "0001_people.sql", "sha256": "0376b6c3de43aec7f0db5a27b358b04004407af5bb2cc7401c49725b87d2ab25"},
+          {"version": 9998, "name": "9998_penultimate.sql", "sha256": "c268dc59a16d87710650c210d01f1a53d3b1d7ff9e3ee53d3cd708b9134def72"}
+        ],
+        "appliedSqlCount": 0
+      }
+    },
+    {
+      "id": "mixed-changed-beats-out-of-order",
+      "label": "mixed changed at version 0001 and out-of-order at version 0002 reports lowest version migrations.changed",
+      "scope": "runner",
+      "connection": "ledger",
+      "declaredMigrations": true,
+      "initialState": {
+        "tableExists": true,
+        "ledger": [
+          {"version": 1, "name": "0001_people.sql", "sha256": "0376b6c3de43aec7f0db5a27b358b04004407af5bb2cc7401c49725b87d2ab25"},
+          {"version": 3, "name": "0003_audit.sql", "sha256": "ad34b77e937b072735caf8330757ea82e5f03d53d4b96bf7703b391b328b0cbf"}
+        ]
+      },
+      "files": [
+        {"name": "0001_people.sql", "contentUtf8": "CREATE TABLE people (id bigint primary key);\n"},
+        {"name": "0002_fees.sql", "contentUtf8": "CREATE TABLE fees (id int primary key);\n"},
+        {"name": "0003_audit.sql", "contentUtf8": "CREATE TABLE audit_entries (id int primary key);\n"}
+      ],
+      "fault": null,
+      "expected": {
+        "outcome": "error",
+        "code": "migrations.changed",
+        "file": "0001_people.sql",
+        "version": 1,
+        "messageIncludes": [
+          "Connection ledger:",
+          "migration 0001_people.sql differs from the copy applied to the database.",
+          "Restore the applied content and put the change in a new file numbered above 0003."
+        ],
+        "messageExcludes": ["0002_fees.sql", "bigint"],
+        "tableExists": true,
+        "ddlAttempted": false,
+        "writesCommitted": false,
+        "finalLedger": [
+          {"version": 1, "name": "0001_people.sql", "sha256": "0376b6c3de43aec7f0db5a27b358b04004407af5bb2cc7401c49725b87d2ab25"},
+          {"version": 3, "name": "0003_audit.sql", "sha256": "ad34b77e937b072735caf8330757ea82e5f03d53d4b96bf7703b391b328b0cbf"}
+        ],
+        "appliedSqlCount": 0
+      }
+    },
+    {
+      "id": "mixed-missing-beats-out-of-order",
+      "label": "mixed missing at version 0001 and out-of-order at version 0002 reports lowest version migrations.missing",
+      "scope": "runner",
+      "connection": "ledger",
+      "declaredMigrations": true,
+      "initialState": {
+        "tableExists": true,
+        "ledger": [
+          {"version": 1, "name": "0001_people.sql", "sha256": "0376b6c3de43aec7f0db5a27b358b04004407af5bb2cc7401c49725b87d2ab25"},
+          {"version": 3, "name": "0003_audit.sql", "sha256": "ad34b77e937b072735caf8330757ea82e5f03d53d4b96bf7703b391b328b0cbf"}
+        ]
+      },
+      "files": [
+        {"name": "0002_fees.sql", "contentUtf8": "CREATE TABLE fees (id int primary key);\n"},
+        {"name": "0003_audit.sql", "contentUtf8": "CREATE TABLE audit_entries (id int primary key);\n"}
+      ],
+      "fault": null,
+      "expected": {
+        "outcome": "error",
+        "code": "migrations.missing",
+        "file": "0001_people.sql",
+        "version": 1,
+        "messageIncludes": [
+          "Connection ledger:",
+          "migration 0001_people.sql was applied to the database but is not in the bundle.",
+          "Restore the file exactly as applied."
+        ],
+        "messageExcludes": ["0002_fees.sql", "CREATE TABLE"],
+        "tableExists": true,
+        "ddlAttempted": false,
+        "writesCommitted": false,
+        "finalLedger": [
+          {"version": 1, "name": "0001_people.sql", "sha256": "0376b6c3de43aec7f0db5a27b358b04004407af5bb2cc7401c49725b87d2ab25"},
+          {"version": 3, "name": "0003_audit.sql", "sha256": "ad34b77e937b072735caf8330757ea82e5f03d53d4b96bf7703b391b328b0cbf"}
+        ],
+        "appliedSqlCount": 0
+      }
+    },
+    {
+      "id": "mixed-out-of-order-beats-changed",
+      "label": "mixed out-of-order at version 0002 and changed at version 0004 reports lowest version migrations.out-of-order",
+      "scope": "runner",
+      "connection": "ledger",
+      "declaredMigrations": true,
+      "initialState": {
+        "tableExists": true,
+        "ledger": [
+          {"version": 1, "name": "0001_people.sql", "sha256": "0376b6c3de43aec7f0db5a27b358b04004407af5bb2cc7401c49725b87d2ab25"},
+          {"version": 4, "name": "0004_notes.sql", "sha256": "3aec7f899e7a1553cf666a082ff8f89f2bf53b2ff04938406b5a413b4ca4b0e1"}
+        ]
+      },
+      "files": [
+        {"name": "0001_people.sql", "contentUtf8": "CREATE TABLE people (id int primary key);\n"},
+        {"name": "0002_fees.sql", "contentUtf8": "CREATE TABLE fees (id int primary key);\n"},
+        {"name": "0004_notes.sql", "contentUtf8": "CREATE TABLE notes (id bigint primary key);\n"}
+      ],
+      "fault": null,
+      "expected": {
+        "outcome": "error",
+        "code": "migrations.out-of-order",
+        "file": "0002_fees.sql",
+        "version": 2,
+        "messageIncludes": [
+          "Connection ledger:",
+          "migration 0002_fees.sql is not applied, but version 0004 already is.",
+          "Renumber it above 0004, for example 0005_fees.sql."
+        ],
+        "messageExcludes": ["0004_notes.sql", "bigint"],
+        "tableExists": true,
+        "ddlAttempted": false,
+        "writesCommitted": false,
+        "finalLedger": [
+          {"version": 1, "name": "0001_people.sql", "sha256": "0376b6c3de43aec7f0db5a27b358b04004407af5bb2cc7401c49725b87d2ab25"},
+          {"version": 4, "name": "0004_notes.sql", "sha256": "3aec7f899e7a1553cf666a082ff8f89f2bf53b2ff04938406b5a413b4ca4b0e1"}
+        ],
+        "appliedSqlCount": 0
+      }
+    },
+    {
+      "id": "mixed-out-of-order-beats-missing",
+      "label": "mixed out-of-order at version 0002 and missing at version 0004 reports lowest version migrations.out-of-order",
+      "scope": "runner",
+      "connection": "ledger",
+      "declaredMigrations": true,
+      "initialState": {
+        "tableExists": true,
+        "ledger": [
+          {"version": 1, "name": "0001_people.sql", "sha256": "0376b6c3de43aec7f0db5a27b358b04004407af5bb2cc7401c49725b87d2ab25"},
+          {"version": 4, "name": "0004_notes.sql", "sha256": "3aec7f899e7a1553cf666a082ff8f89f2bf53b2ff04938406b5a413b4ca4b0e1"}
+        ]
+      },
+      "files": [
+        {"name": "0001_people.sql", "contentUtf8": "CREATE TABLE people (id int primary key);\n"},
+        {"name": "0002_fees.sql", "contentUtf8": "CREATE TABLE fees (id int primary key);\n"}
+      ],
+      "fault": null,
+      "expected": {
+        "outcome": "error",
+        "code": "migrations.out-of-order",
+        "file": "0002_fees.sql",
+        "version": 2,
+        "messageIncludes": [
+          "Connection ledger:",
+          "migration 0002_fees.sql is not applied, but version 0004 already is.",
+          "Renumber it above 0004, for example 0005_fees.sql."
+        ],
+        "messageExcludes": ["0004_notes.sql", "CREATE TABLE"],
+        "tableExists": true,
+        "ddlAttempted": false,
+        "writesCommitted": false,
+        "finalLedger": [
+          {"version": 1, "name": "0001_people.sql", "sha256": "0376b6c3de43aec7f0db5a27b358b04004407af5bb2cc7401c49725b87d2ab25"},
+          {"version": 4, "name": "0004_notes.sql", "sha256": "3aec7f899e7a1553cf666a082ff8f89f2bf53b2ff04938406b5a413b4ca4b0e1"}
+        ],
+        "appliedSqlCount": 0
+      }
+    },
+    {
+      "id": "applied-file-missing",
+      "label": "missing applied file refuses with migrations.missing before applying later files",
+      "scope": "runner",
+      "connection": "ledger",
+      "declaredMigrations": true,
+      "initialState": {
+        "tableExists": true,
+        "ledger": [
+          {"version": 1, "name": "0001_people.sql", "sha256": "0376b6c3de43aec7f0db5a27b358b04004407af5bb2cc7401c49725b87d2ab25"},
+          {"version": 2, "name": "0002_fees.sql", "sha256": "f5c3159e211bbace63638fdd9e60b624f8767abdcb342772c613016fbac6b55d"}
+        ]
+      },
+      "files": [
+        {"name": "0001_people.sql", "contentUtf8": "CREATE TABLE people (id int primary key);\n"},
+        {"name": "0003_audit.sql", "contentUtf8": "CREATE TABLE audit_entries (id int primary key);\n"}
+      ],
+      "fault": null,
+      "expected": {
+        "outcome": "error",
+        "code": "migrations.missing",
+        "file": "0002_fees.sql",
+        "version": 2,
+        "messageIncludes": [
+          "Connection ledger:",
+          "migration 0002_fees.sql was applied to the database but is not in the bundle.",
+          "Restore the file exactly as applied."
+        ],
+        "messageExcludes": ["CREATE TABLE"],
+        "tableExists": true,
+        "ddlAttempted": false,
+        "writesCommitted": false,
+        "finalLedger": [
+          {"version": 1, "name": "0001_people.sql", "sha256": "0376b6c3de43aec7f0db5a27b358b04004407af5bb2cc7401c49725b87d2ab25"},
+          {"version": 2, "name": "0002_fees.sql", "sha256": "f5c3159e211bbace63638fdd9e60b624f8767abdcb342772c613016fbac6b55d"}
+        ],
+        "appliedSqlCount": 0
+      }
+    },
+    {
+      "id": "declared-empty-with-ledger-rows-missing",
+      "label": "declared empty folder with ledger rows refuses lowest missing version",
+      "scope": "runner",
+      "connection": "ledger",
+      "declaredMigrations": true,
+      "initialState": {
+        "tableExists": true,
+        "ledger": [
+          {"version": 1, "name": "0001_people.sql", "sha256": "0376b6c3de43aec7f0db5a27b358b04004407af5bb2cc7401c49725b87d2ab25"},
+          {"version": 2, "name": "0002_fees.sql", "sha256": "f5c3159e211bbace63638fdd9e60b624f8767abdcb342772c613016fbac6b55d"}
+        ]
+      },
+      "files": [],
+      "fault": null,
+      "expected": {
+        "outcome": "error",
+        "code": "migrations.missing",
+        "file": "0001_people.sql",
+        "version": 1,
+        "messageIncludes": [
+          "Connection ledger:",
+          "migration 0001_people.sql was applied to the database but is not in the bundle.",
+          "Restore the file exactly as applied."
+        ],
+        "messageExcludes": ["0002_fees.sql"],
+        "tableExists": true,
+        "ddlAttempted": false,
+        "writesCommitted": false,
+        "finalLedger": [
+          {"version": 1, "name": "0001_people.sql", "sha256": "0376b6c3de43aec7f0db5a27b358b04004407af5bb2cc7401c49725b87d2ab25"},
+          {"version": 2, "name": "0002_fees.sql", "sha256": "f5c3159e211bbace63638fdd9e60b624f8767abdcb342772c613016fbac6b55d"}
+        ],
+        "appliedSqlCount": 0
+      }
+    },
+    {
+      "id": "applied-file-renamed",
+      "label": "same-version rename with identical bytes refuses with migrations.changed and recovery text",
+      "scope": "runner",
+      "connection": "ledger",
+      "declaredMigrations": true,
+      "initialState": {
+        "tableExists": true,
+        "ledger": [
+          {"version": 1, "name": "0001_people.sql", "sha256": "0376b6c3de43aec7f0db5a27b358b04004407af5bb2cc7401c49725b87d2ab25"},
+          {"version": 2, "name": "0002_fees.sql", "sha256": "f5c3159e211bbace63638fdd9e60b624f8767abdcb342772c613016fbac6b55d"}
+        ]
+      },
+      "files": [
+        {"name": "0001_people.sql", "contentUtf8": "CREATE TABLE people (id int primary key);\n"},
+        {"name": "0002_charges.sql", "contentUtf8": "CREATE TABLE fees (id int primary key);\n"},
+        {"name": "0003_audit.sql", "contentUtf8": "CREATE TABLE audit_entries (id int primary key);\n"}
+      ],
+      "fault": null,
+      "expected": {
+        "outcome": "error",
+        "code": "migrations.changed",
+        "file": "0002_fees.sql",
+        "version": 2,
+        "messageIncludes": [
+          "Connection ledger:",
+          "version 0002 was applied as 0002_fees.sql but the bundle names it 0002_charges.sql.",
+          "Restore the applied name."
+        ],
+        "messageExcludes": ["CREATE TABLE"],
+        "tableExists": true,
+        "ddlAttempted": false,
+        "writesCommitted": false,
+        "finalLedger": [
+          {"version": 1, "name": "0001_people.sql", "sha256": "0376b6c3de43aec7f0db5a27b358b04004407af5bb2cc7401c49725b87d2ab25"},
+          {"version": 2, "name": "0002_fees.sql", "sha256": "f5c3159e211bbace63638fdd9e60b624f8767abdcb342772c613016fbac6b55d"}
+        ],
+        "appliedSqlCount": 0
+      }
+    },
+    {
+      "id": "applied-file-byte-drift-content",
+      "label": "modified applied file refuses with migrations.changed and highest-version recovery guidance",
+      "scope": "runner",
+      "connection": "ledger",
+      "declaredMigrations": true,
+      "initialState": {
+        "tableExists": true,
+        "ledger": [
+          {"version": 1, "name": "0001_people.sql", "sha256": "0376b6c3de43aec7f0db5a27b358b04004407af5bb2cc7401c49725b87d2ab25"},
+          {"version": 2, "name": "0002_fees.sql", "sha256": "f5c3159e211bbace63638fdd9e60b624f8767abdcb342772c613016fbac6b55d"},
+          {"version": 3, "name": "0003_audit.sql", "sha256": "ad34b77e937b072735caf8330757ea82e5f03d53d4b96bf7703b391b328b0cbf"}
+        ]
+      },
+      "files": [
+        {"name": "0001_people.sql", "contentUtf8": "CREATE TABLE people (id bigint primary key);\n"},
+        {"name": "0002_fees.sql", "contentUtf8": "CREATE TABLE fees (id int primary key);\n"},
+        {"name": "0003_audit.sql", "contentUtf8": "CREATE TABLE audit_entries (id int primary key);\n"},
+        {"name": "0004_notes.sql", "contentUtf8": "CREATE TABLE notes (id int primary key);\n"}
+      ],
+      "fault": null,
+      "expected": {
+        "outcome": "error",
+        "code": "migrations.changed",
+        "file": "0001_people.sql",
+        "version": 1,
+        "messageIncludes": [
+          "Connection ledger:",
+          "migration 0001_people.sql differs from the copy applied to the database.",
+          "Restore the applied content and put the change in a new file numbered above 0003."
+        ],
+        "messageExcludes": ["CREATE TABLE", "bigint"],
+        "tableExists": true,
+        "ddlAttempted": false,
+        "writesCommitted": false,
+        "finalLedger": [
+          {"version": 1, "name": "0001_people.sql", "sha256": "0376b6c3de43aec7f0db5a27b358b04004407af5bb2cc7401c49725b87d2ab25"},
+          {"version": 2, "name": "0002_fees.sql", "sha256": "f5c3159e211bbace63638fdd9e60b624f8767abdcb342772c613016fbac6b55d"},
+          {"version": 3, "name": "0003_audit.sql", "sha256": "ad34b77e937b072735caf8330757ea82e5f03d53d4b96bf7703b391b328b0cbf"}
+        ],
+        "appliedSqlCount": 0
+      }
+    },
+    {
+      "id": "applied-file-byte-drift-crlf",
+      "label": "CRLF-only line-ending drift on applied file refuses with migrations.changed",
+      "scope": "runner",
+      "connection": "ledger",
+      "declaredMigrations": true,
+      "initialState": {
+        "tableExists": true,
+        "ledger": [
+          {"version": 1, "name": "0001_people.sql", "sha256": "0376b6c3de43aec7f0db5a27b358b04004407af5bb2cc7401c49725b87d2ab25"}
+        ]
+      },
+      "files": [
+        {"name": "0001_people.sql", "contentUtf8": "CREATE TABLE people (id int primary key);\r\n"}
+      ],
+      "fault": null,
+      "expected": {
+        "outcome": "error",
+        "code": "migrations.changed",
+        "file": "0001_people.sql",
+        "version": 1,
+        "messageIncludes": [
+          "Connection ledger:",
+          "migration 0001_people.sql differs from the copy applied to the database.",
+          "Restore the applied content and put the change in a new file numbered above 0001."
+        ],
+        "messageExcludes": ["CREATE TABLE"],
+        "tableExists": true,
+        "ddlAttempted": false,
+        "writesCommitted": false,
+        "finalLedger": [
+          {"version": 1, "name": "0001_people.sql", "sha256": "0376b6c3de43aec7f0db5a27b358b04004407af5bb2cc7401c49725b87d2ab25"}
+        ],
+        "appliedSqlCount": 0
+      }
+    },
+    {
+      "id": "applied-file-byte-drift-at-9999",
+      "label": "modified applied file when version 9999 is applied refuses without suggesting a five-digit version",
+      "scope": "runner",
+      "connection": "ledger",
+      "declaredMigrations": true,
+      "initialState": {
+        "tableExists": true,
+        "ledger": [
+          {"version": 1, "name": "0001_people.sql", "sha256": "0376b6c3de43aec7f0db5a27b358b04004407af5bb2cc7401c49725b87d2ab25"},
+          {"version": 9999, "name": "9999_final.sql", "sha256": "420c169241c463d422cfe510cd4aa45f7b0466c6f96b7f80865e3a8196dec449"}
+        ]
+      },
+      "files": [
+        {"name": "0001_people.sql", "contentUtf8": "CREATE TABLE people (id bigint primary key);\n"},
+        {"name": "9999_final.sql", "contentUtf8": "CREATE TABLE archive_final (id int primary key);\n"}
+      ],
+      "fault": null,
+      "expected": {
+        "outcome": "error",
+        "code": "migrations.changed",
+        "file": "0001_people.sql",
+        "version": 1,
+        "messageIncludes": [
+          "Connection ledger:",
+          "migration 0001_people.sql differs from the copy applied to the database.",
+          "Restore the applied content.",
+          "9999",
+          "maximum"
+        ],
+        "messageExcludes": ["10000", "numbered above 9999", "bigint"],
+        "tableExists": true,
+        "ddlAttempted": false,
+        "writesCommitted": false,
+        "finalLedger": [
+          {"version": 1, "name": "0001_people.sql", "sha256": "0376b6c3de43aec7f0db5a27b358b04004407af5bb2cc7401c49725b87d2ab25"},
+          {"version": 9999, "name": "9999_final.sql", "sha256": "420c169241c463d422cfe510cd4aa45f7b0466c6f96b7f80865e3a8196dec449"}
+        ],
+        "appliedSqlCount": 0
+      }
+    },
+    {
+      "id": "first-file-failure-rolls-back-create-table",
+      "label": "first file failure without an existing ledger rolls back both SQL and CREATE TABLE",
+      "scope": "runner",
+      "connection": "ledger",
+      "declaredMigrations": true,
+      "initialState": {
+        "tableExists": false,
+        "ledger": []
+      },
+      "files": [
+        {"name": "0001_people.sql", "contentUtf8": "CREATE TABLE people (id int primary key);\n"},
+        {"name": "0002_fees.sql", "contentUtf8": "CREATE TABLE fees (id int primary key);\n"}
+      ],
+      "fault": {
+        "kind": "sql-error",
+        "file": "0001_people.sql"
+      },
+      "expected": {
+        "outcome": "error",
+        "code": "migrations.failed",
+        "file": "0001_people.sql",
+        "version": 1,
+        "messageIncludes": ["0001_people.sql"],
+        "messageExcludes": ["CREATE TABLE", "driver-internal-canary"],
+        "tableExists": false,
+        "ddlAttempted": true,
+        "writesCommitted": false,
+        "finalLedger": [],
+        "appliedSqlCount": 0
+      }
+    },
+    {
+      "id": "later-file-failure-keeps-earlier-commit",
+      "label": "failure on a later file rolls back only the failing file and stops before remaining files",
+      "scope": "runner",
+      "connection": "ledger",
+      "declaredMigrations": true,
+      "initialState": {
+        "tableExists": false,
+        "ledger": []
+      },
+      "files": [
+        {"name": "0001_people.sql", "contentUtf8": "CREATE TABLE people (id int primary key);\n"},
+        {"name": "0002_fees.sql", "contentUtf8": "CREATE TABLE fees (id int primary key);\n"},
+        {"name": "0003_audit.sql", "contentUtf8": "CREATE TABLE audit_entries (id int primary key);\n"}
+      ],
+      "fault": {
+        "kind": "sql-error",
+        "file": "0002_fees.sql"
+      },
+      "expected": {
+        "outcome": "error",
+        "code": "migrations.failed",
+        "file": "0002_fees.sql",
+        "version": 2,
+        "messageIncludes": ["0002_fees.sql"],
+        "messageExcludes": ["CREATE TABLE", "driver-internal-canary"],
+        "tableExists": true,
+        "ddlAttempted": true,
+        "writesCommitted": true,
+        "finalLedger": [
+          {"version": 1, "name": "0001_people.sql", "sha256": "0376b6c3de43aec7f0db5a27b358b04004407af5bb2cc7401c49725b87d2ab25"}
+        ],
+        "appliedSqlCount": 1
+      }
+    },
+    {
+      "id": "lock-timeout",
+      "label": "advisory lock timeout refuses with migrations.locked without touching the ledger",
+      "scope": "runner",
+      "connection": "ledger",
+      "declaredMigrations": true,
+      "initialState": {
+        "tableExists": false,
+        "ledger": []
+      },
+      "files": [
+        {"name": "0001_people.sql", "contentUtf8": "CREATE TABLE people (id int primary key);\n"}
+      ],
+      "fault": {
+        "kind": "lock-timeout"
+      },
+      "expected": {
+        "outcome": "error",
+        "code": "migrations.locked",
+        "file": null,
+        "version": null,
+        "messageIncludes": ["lock"],
+        "messageExcludes": ["CREATE TABLE", "driver-internal-canary"],
+        "tableExists": false,
+        "ddlAttempted": false,
+        "writesCommitted": false,
+        "finalLedger": [],
+        "appliedSqlCount": 0
+      }
+    },
+    {
+      "id": "declaration-removed-with-ledger-rows",
+      "label": "removed migrations declaration with existing ledger rows is skipped by host without connecting or locking",
+      "scope": "host",
+      "connection": "ledger",
+      "declaredMigrations": false,
+      "initialState": {
+        "tableExists": true,
+        "ledger": [
+          {"version": 1, "name": "0001_people.sql", "sha256": "0376b6c3de43aec7f0db5a27b358b04004407af5bb2cc7401c49725b87d2ab25"},
+          {"version": 2, "name": "0002_fees.sql", "sha256": "f5c3159e211bbace63638fdd9e60b624f8767abdcb342772c613016fbac6b55d"}
+        ]
+      },
+      "files": [],
+      "fault": null,
+      "expected": {
+        "outcome": "host-skip",
+        "connect": false,
+        "lockAcquired": false,
+        "ledgerRead": false,
+        "tableExists": true,
+        "ddlAttempted": false,
+        "writesCommitted": false,
+        "finalLedger": [
+          {"version": 1, "name": "0001_people.sql", "sha256": "0376b6c3de43aec7f0db5a27b358b04004407af5bb2cc7401c49725b87d2ab25"},
+          {"version": 2, "name": "0002_fees.sql", "sha256": "f5c3159e211bbace63638fdd9e60b624f8767abdcb342772c613016fbac6b55d"}
+        ],
+        "appliedSqlCount": 0,
+        "startupLog": "Connection ledger: no migrations declared.",
+        "hostBoundaryNotes": [
+          "Host startup and rstack dev must not open a database connection or invoke the migration runner when connections.<name>.migrations is absent.",
+          "Host startup and rstack dev must take no advisory lock, perform no ledger read or write, leave existing ledger rows and schema untouched, and log 'Connection ledger: no migrations declared.'."
+        ]
+      }
+    }
+  ],
+  "invalidLedgerVectors": [
+    {
+      "id": "invalid-ledger-malformed-name",
+      "label": "ledger row at version 3 with malformed name refuses with migrations.failed naming version 0003",
+      "connection": "ledger",
+      "ledger": [
+        {
+          "version": 3,
+          "name": "bad-ledger-name-canary",
+          "sha256": "ad34b77e937b072735caf8330757ea82e5f03d53d4b96bf7703b391b328b0cbf"
+        }
+      ],
+      "files": [
+        {
+          "name": "0001_people.sql",
+          "contentUtf8": "CREATE TABLE people (id int primary key);\n"
+        }
+      ],
+      "expected": {
+        "code": "migrations.failed",
+        "message": "The migration ledger for connection ledger contains an invalid entry at version 0003.",
+        "messageExcludes": [
+          "bad-ledger-name-canary",
+          "ad34b77e937b072735caf8330757ea82e5f03d53d4b96bf7703b391b328b0cbf",
+          "0001_people.sql",
+          "CREATE TABLE"
+        ]
+      }
+    },
+    {
+      "id": "invalid-ledger-unusable-version",
+      "label": "ledger row with unusable version 10000 refuses with migrations.failed without naming a version",
+      "connection": "ledger",
+      "ledger": [
+        {
+          "version": 10000,
+          "name": "10000_overflow_canary.sql",
+          "sha256": "0376b6c3de43aec7f0db5a27b358b04004407af5bb2cc7401c49725b87d2ab25"
+        }
+      ],
+      "files": [
+        {
+          "name": "0001_people.sql",
+          "contentUtf8": "CREATE TABLE people (id int primary key);\n"
+        }
+      ],
+      "expected": {
+        "code": "migrations.failed",
+        "message": "The migration ledger for connection ledger contains an invalid entry.",
+        "messageExcludes": [
+          "10000",
+          "10000_overflow_canary.sql",
+          "overflow_canary",
+          "0376b6c3de43aec7f0db5a27b358b04004407af5bb2cc7401c49725b87d2ab25",
+          "0001_people.sql",
+          "CREATE TABLE"
+        ]
+      }
+    },
+    {
+      "id": "invalid-ledger-duplicate-version",
+      "label": "two otherwise valid ledger rows with the same version refuse with migrations.failed naming the repeated version",
+      "connection": "ledger",
+      "ledger": [
+        {
+          "version": 2,
+          "name": "0002_fees.sql",
+          "sha256": "f5c3159e211bbace63638fdd9e60b624f8767abdcb342772c613016fbac6b55d"
+        },
+        {
+          "version": 2,
+          "name": "0002_duplicate_canary.sql",
+          "sha256": "ad34b77e937b072735caf8330757ea82e5f03d53d4b96bf7703b391b328b0cbf"
+        }
+      ],
+      "files": [
+        {
+          "name": "0001_people.sql",
+          "contentUtf8": "CREATE TABLE people (id int primary key);\n"
+        }
+      ],
+      "expected": {
+        "code": "migrations.failed",
+        "message": "The migration ledger for connection ledger contains an invalid entry at version 0002.",
+        "messageExcludes": [
+          "0002_fees.sql",
+          "0002_duplicate_canary.sql",
+          "duplicate_canary",
+          "f5c3159e211bbace63638fdd9e60b624f8767abdcb342772c613016fbac6b55d",
+          "ad34b77e937b072735caf8330757ea82e5f03d53d4b96bf7703b391b328b0cbf",
+          "0001_people.sql",
+          "CREATE TABLE"
+        ]
+      }
+    }
+  ]
+}

@@ -23,6 +23,8 @@ const POLL: Duration = Duration::from_millis(500);
 const MAX_FILES: usize = 8192;
 const MAX_DOCUMENT: u64 = registry_platform_yaml::MAXIMUM_DOCUMENT_BYTES as u64 + 1;
 const INPUT_SCAN_ERROR: &str = "Cannot read watched preview inputs.";
+const DEV_WIRING_RESTART_NEEDED: &str = "restart needed: development preview wiring changed";
+const MIGRATIONS_RESTART_NEEDED: &str = "restart needed: migration files changed";
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 struct BuildDiagnostic {
@@ -154,7 +156,7 @@ pub(super) fn add_status(root: &Path, report: &mut Value) -> Result<()> {
     Ok(())
 }
 
-#[derive(PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 struct ChangeStamp {
     inode: u64,
     length: u64,
@@ -163,28 +165,94 @@ struct ChangeStamp {
 
 type Snapshot = BTreeMap<PathBuf, Option<ChangeStamp>>;
 
-fn watch_file(project: &Path, relative: &Path, files: &mut Snapshot) -> Result<()> {
+fn watch_entry(
+    project: &Path,
+    relative: &Path,
+    files: &mut Snapshot,
+    max_files: usize,
+) -> Result<bool> {
     ensure!(
-        files.len() < MAX_FILES || files.contains_key(relative),
+        files.len() < max_files || files.contains_key(relative),
         "too many function build inputs"
     );
     let path = project.join(relative);
-    let metadata = match fs::symlink_metadata(path) {
-        Ok(metadata) => Some(ChangeStamp {
-            inode: metadata.ino(),
-            length: metadata.len(),
-            updated: (
-                metadata.mtime(),
-                metadata.mtime_nsec(),
-                metadata.ctime(),
-                metadata.ctime_nsec(),
-            ),
-        }),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+    let (metadata, is_dir) = match fs::symlink_metadata(path) {
+        Ok(metadata) => (
+            Some(ChangeStamp {
+                inode: metadata.ino(),
+                length: metadata.len(),
+                updated: (
+                    metadata.mtime(),
+                    metadata.mtime_nsec(),
+                    metadata.ctime(),
+                    metadata.ctime_nsec(),
+                ),
+            }),
+            metadata.is_dir(),
+        ),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => (None, false),
         Err(error) => return Err(error.into()),
     };
     files.insert(relative.to_owned(), metadata);
+    Ok(is_dir)
+}
+
+fn watch_file(project: &Path, relative: &Path, files: &mut Snapshot) -> Result<()> {
+    watch_entry(project, relative, files, MAX_FILES).map(|_| ())
+}
+
+fn watch_migration_tree(
+    project: &Path,
+    relative: &Path,
+    depth: usize,
+    files: &mut Snapshot,
+    max_files: usize,
+) -> Result<()> {
+    ensure!(depth <= 64, "migration directory is too deeply nested");
+    if !watch_entry(project, relative, files, max_files)? {
+        return Ok(());
+    }
+    for entry in fs::read_dir(project.join(relative))? {
+        let entry = entry?;
+        watch_migration_tree(
+            project,
+            &relative.join(entry.file_name()),
+            depth + 1,
+            files,
+            max_files,
+        )?;
+    }
     Ok(())
+}
+
+fn watch_migration_directory(
+    project: &Path,
+    relative: &Path,
+    files: &mut Snapshot,
+    max_files: usize,
+) -> Result<()> {
+    if let Some(parent) = relative.parent() {
+        let mut ancestor = PathBuf::new();
+        for component in parent.components() {
+            ancestor.push(component);
+            match fs::symlink_metadata(project.join(&ancestor)) {
+                Ok(metadata) if metadata.is_dir() => {}
+                Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error.into()),
+                Ok(_) | Err(_) => {
+                    // Stop before traversing a missing, non-directory, or symlinked
+                    // ancestor and record the migration directory as absent against
+                    // the startup baseline.
+                    ensure!(
+                        files.len() < max_files || files.contains_key(relative),
+                        "too many function build inputs"
+                    );
+                    files.insert(relative.to_owned(), None);
+                    return Ok(());
+                }
+            }
+        }
+    }
+    watch_migration_tree(project, relative, 0, files, max_files)
 }
 
 fn watch_functions(
@@ -536,6 +604,9 @@ pub(super) struct Watcher {
     inputs: BTreeSet<PathBuf>,
     secrets: BTreeSet<PathBuf>,
     session_file: Option<PathBuf>,
+    migration_directories: BTreeSet<PathBuf>,
+    migration_baseline: Snapshot,
+    migration_snapshot: Snapshot,
     snapshot: Snapshot,
     pending: Option<(u64, Value, Instant)>,
     session_plan: Option<Arc<BuildPlan>>,
@@ -584,6 +655,24 @@ impl Watcher {
                     .map(Path::to_owned)
             })
             .transpose()?;
+        let migration_directories = preview
+            .plan
+            .connections
+            .values()
+            .filter_map(|connection| connection.migrations.as_ref())
+            .map(|migrations| {
+                let relative = migrations
+                    .directory
+                    .strip_prefix(&input.project)
+                    .context("migration directory must stay inside the preview project")?
+                    .to_owned();
+                ensure!(
+                    safe_relative(&relative),
+                    "migration directory must be a safe relative project path"
+                );
+                Ok(relative)
+            })
+            .collect::<Result<BTreeSet<_>>>()?;
         let page = if input.strict || ui.dev.is_none() {
             Some((
                 ui.project.strip_prefix(&input.project)?.to_owned(),
@@ -605,6 +694,9 @@ impl Watcher {
             inputs: BTreeSet::new(),
             secrets: BTreeSet::new(),
             session_file,
+            migration_directories,
+            migration_baseline: BTreeMap::new(),
+            migration_snapshot: BTreeMap::new(),
             snapshot: BTreeMap::new(),
             pending: None,
             session_plan: None,
@@ -618,7 +710,10 @@ impl Watcher {
                 .as_ref()
                 .and_then(|preview| preview.secrets.as_ref()),
         );
-        watcher.snapshot = watcher.snapshot(&input.project)?;
+        let (snapshot, migration_snapshot) = watcher.snapshot(&input.project)?;
+        watcher.snapshot = snapshot;
+        watcher.migration_baseline = migration_snapshot.clone();
+        watcher.migration_snapshot = migration_snapshot;
         Ok(Some(watcher))
     }
 
@@ -631,7 +726,7 @@ impl Watcher {
             .collect();
     }
 
-    fn snapshot(&self, project: &Path) -> Result<Snapshot> {
+    fn snapshot(&self, project: &Path) -> Result<(Snapshot, Snapshot)> {
         let mut files = BTreeMap::new();
         for path in [Path::new("dev.yaml"), Path::new("service.yaml")]
             .into_iter()
@@ -661,7 +756,12 @@ impl Watcher {
                 }
             }
         }
-        Ok(files)
+        let mut migrations = BTreeMap::new();
+        let remaining = MAX_FILES.saturating_sub(files.len());
+        for directory in &self.migration_directories {
+            watch_migration_directory(project, directory, &mut migrations, remaining)?;
+        }
+        Ok((files, migrations))
     }
 
     pub(super) fn capture_initial_inputs(&mut self, artifact: &Path, project: &Path) -> Result<()> {
@@ -733,8 +833,8 @@ impl Watcher {
                 write_state(&self.root, &self.state)?;
             }
         }
-        let snapshot = match self.snapshot(&input.project) {
-            Ok(snapshot) => snapshot,
+        let (snapshot, migration_snapshot) = match self.snapshot(&input.project) {
+            Ok(snapshots) => snapshots,
             Err(_) => {
                 let error = BuildDiagnostic::input_scan();
                 if self.state.build_error.as_ref() != Some(&error) {
@@ -744,6 +844,7 @@ impl Watcher {
             }
         };
         if snapshot == self.snapshot
+            && migration_snapshot == self.migration_snapshot
             && self
                 .state
                 .build_error
@@ -762,28 +863,59 @@ impl Watcher {
                 .session_file
                 .as_ref()
                 .is_some_and(|path| self.snapshot.get(path) != snapshot.get(path));
+        let migrations_changed = migration_snapshot != self.migration_baseline;
         let mut tracked = self.snapshot.keys().cloned().collect::<BTreeSet<_>>();
         tracked.extend(snapshot.keys().cloned());
         let previous = std::mem::replace(&mut self.snapshot, snapshot);
+        let previous_migrations =
+            std::mem::replace(&mut self.migration_snapshot, migration_snapshot);
         let result = self.rebuild(
             input,
             products,
             run_deadline,
             reload_input_changed,
             service_declaration_changed,
+            migrations_changed,
         );
-        let post = match self.snapshot(&input.project) {
+        let (post, post_migrations) = match self.snapshot(&input.project) {
             Ok(post) => post,
             Err(_) => {
                 // Retry the same edit once the scan succeeds. Keep the
                 // active candidate and its declaration history intact.
                 self.snapshot = previous;
+                self.migration_snapshot = previous_migrations;
                 return self.publish_failure(BuildDiagnostic::input_scan());
             }
         };
         self.snapshot.retain(|path, _| post.contains_key(path));
         self.snapshot
             .extend(post.into_iter().filter(|(path, _)| !tracked.contains(path)));
+        let post_migrations_changed = post_migrations != self.migration_baseline;
+        self.migration_snapshot = post_migrations;
+        if post_migrations_changed {
+            let preserve_dev_restart =
+                self.state.restart_needed.as_deref() == Some(DEV_WIRING_RESTART_NEEDED);
+            let already_reported =
+                self.state.restart_needed.as_deref() == Some(MIGRATIONS_RESTART_NEEDED);
+            match result {
+                Ok(Some(Candidate { generation, .. })) => {
+                    self.discard_unactivated_generation(generation);
+                    return self.report_restart_needed(MIGRATIONS_RESTART_NEEDED.to_owned());
+                }
+                Ok(None) => {
+                    if !preserve_dev_restart && !already_reported {
+                        return self.report_restart_needed(MIGRATIONS_RESTART_NEEDED.to_owned());
+                    }
+                    return Ok(());
+                }
+                Err(error) => {
+                    if !preserve_dev_restart && !already_reported {
+                        self.set_restart_needed(MIGRATIONS_RESTART_NEEDED.to_owned());
+                    }
+                    return self.publish_failure(error);
+                }
+            }
+        }
         match result {
             Ok(Some(Candidate {
                 generation,
@@ -867,7 +999,15 @@ impl Watcher {
         run_deadline: Instant,
         reload_input_changed: bool,
         service_declaration_changed: bool,
+        migrations_changed: bool,
     ) -> std::result::Result<Option<Candidate>, BuildDiagnostic> {
+        if self
+            .build_error
+            .as_ref()
+            .is_some_and(|error| error.message == INPUT_SCAN_ERROR)
+        {
+            self.build_error = None;
+        }
         let (dev, _) = read_authored(&input.project, "dev.yaml")
             .map_err(|error| authored_failure("dev.yaml", &error))?;
         let (service_bytes, service_digest) =
@@ -918,7 +1058,9 @@ impl Watcher {
             service_for_reload(&self.service, service.as_ref(), using_live_declaration).clone();
         let dev_restart = dev_wiring(&dev) != dev_wiring(&self.dev);
         let restart = if dev_restart {
-            Some("restart needed: development preview wiring changed".to_owned())
+            Some(DEV_WIRING_RESTART_NEEDED.to_owned())
+        } else if migrations_changed {
+            Some(MIGRATIONS_RESTART_NEEDED.to_owned())
         } else if replace_session {
             None
         } else {
@@ -929,11 +1071,9 @@ impl Watcher {
             })
         };
         if let Some(message) = restart {
-            eprintln!("{message}");
-            self.state.restart_needed = Some(message);
-            self.refresh_diagnostic();
-            write_state(&self.root, &self.state).map_err(|_| BuildDiagnostic::generic())?;
-            if dev_restart || !session_pending || !reload_input_changed {
+            self.report_restart_needed(message)
+                .map_err(|_| BuildDiagnostic::generic())?;
+            if dev_restart || migrations_changed || !session_pending || !reload_input_changed {
                 return Ok(None);
             }
         } else {
@@ -996,7 +1136,7 @@ impl Watcher {
         {
             self.refused_declaration = Some(service_digest);
             return Err(BuildDiagnostic {
-                message: "The edited functions change product audiences, machine callers or connections. Stop the run and start it again to change that wiring.".to_owned(),
+                message: "The edited functions change product audiences, machine callers, webhook secrets or connections. Stop the run and start it again to change that wiring.".to_owned(),
                 ..BuildDiagnostic::generic()
             });
         }
@@ -1066,6 +1206,32 @@ impl Watcher {
                 })
             }),
         }))
+    }
+
+    fn set_restart_needed(&mut self, message: String) {
+        eprintln!("{message}");
+        self.state.restart_needed = Some(message);
+    }
+
+    fn report_restart_needed(&mut self, message: String) -> Result<()> {
+        self.set_restart_needed(message);
+        self.refresh_diagnostic();
+        write_state(&self.root, &self.state)
+    }
+
+    fn discard_unactivated_generation(&mut self, generation: u64) {
+        let directory = self.root.join(format!("generation-{generation}"));
+        match fs::remove_dir_all(directory) {
+            Ok(()) => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => {
+                self.state.attempted = generation;
+                eprintln!(
+                    "Cannot discard preview generation {generation} ({:?}).",
+                    error.kind()
+                );
+            }
+        }
     }
 
     fn publish_failure(&mut self, error: BuildDiagnostic) -> Result<()> {

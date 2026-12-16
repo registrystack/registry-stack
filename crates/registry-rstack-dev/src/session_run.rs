@@ -133,6 +133,8 @@ pub(super) struct SessionRuntime<'a> {
     pub public: SocketAddr,
     pub check: SocketAddr,
     pub pass: Option<SocketAddr>,
+    /// The check listener for served webhook functions, when any is served.
+    pub webhook: Option<SocketAddr>,
     pub person_audience: &'a str,
     pub modules: &'a [SessionModule<'a>],
     pub scopes: &'a [String],
@@ -229,6 +231,9 @@ impl SessionRuntime<'_> {
         if let Some(pass) = self.pass {
             document["passCheckListener"] = json!(pass);
         }
+        if let Some(webhook) = self.webhook {
+            document["webhookCheckListener"] = json!(webhook);
+        }
         if let Some(review) = &self.review {
             document["reviewCheckListener"] = json!(review.check);
             document["pages"][0]["upstream"] = json!({
@@ -243,6 +248,9 @@ impl SessionRuntime<'_> {
             });
             if let Some(pass) = self.pass {
                 service["passCheckPort"] = json!(pass.port());
+            }
+            if let Some(webhook) = self.webhook {
+                service["webhookCheckPort"] = json!(webhook.port());
             }
             let mut doors = json!({"review": review.relay});
             let mut gateway = json!({
@@ -291,7 +299,7 @@ mod tests {
             },
         ];
         let run = tempfile::tempdir().unwrap();
-        let runtime = SessionRuntime {
+        let mut runtime = SessionRuntime {
             run_id: "00000000000040008000000000000123",
             call_context: &PreviewCallContext::prepare(
                 run.path(),
@@ -302,6 +310,7 @@ mod tests {
             public: "127.0.0.1:41002".parse().unwrap(),
             check: "127.0.0.1:41003".parse().unwrap(),
             pass: None,
+            webhook: None,
             person_audience: "urn:registry",
             modules: &modules,
             scopes: &[],
@@ -349,6 +358,25 @@ mod tests {
             })
         );
         assert_eq!(document["pages"][0]["upstream"]["cluster"], "preview");
+        assert!(document.get("webhookCheckListener").is_none());
+
+        // A served webhook adds its own check listener, and the gateway
+        // service names its port.
+        runtime.pass = Some("127.0.0.1:41006".parse().unwrap());
+        runtime.webhook = Some("127.0.0.1:41007".parse().unwrap());
+        let document = runtime.document(Path::new("/private/run"));
+        assert_eq!(document["webhookCheckListener"], "127.0.0.1:41007");
+        assert_eq!(
+            document["gateway"]["service"],
+            json!({
+                "host": "127.0.0.1",
+                "publicPort": 41002,
+                "checkPort": 41003,
+                "reviewCheckPort": 41004,
+                "passCheckPort": 41006,
+                "webhookCheckPort": 41007,
+            })
+        );
     }
 
     #[test]
@@ -394,6 +422,7 @@ mod tests {
             public: listener,
             check: listener,
             pass: None,
+            webhook: None,
             person_audience: "urn:example:person",
             modules: &[],
             scopes: &[],

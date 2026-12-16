@@ -20,6 +20,12 @@ data:
     hostssl all                           postgres   ::/0          reject
     hostssl postgres,template0,template1  all        0.0.0.0/0     reject
     hostssl postgres,template0,template1  all        ::/0          reject
+    # Function roles authenticate only to function databases. CONNECT
+    # limits each role to its own database.
+    hostssl /^db_                         /^rw_      0.0.0.0/0     scram-sha-256
+    hostssl /^db_                         /^rw_      ::/0          scram-sha-256
+    hostssl all                           /^rw_      0.0.0.0/0     reject
+    hostssl all                           /^rw_      ::/0          reject
     hostssl all                           all        0.0.0.0/0     scram-sha-256
     hostssl all                           all        ::/0          scram-sha-256
     host    all                           all        0.0.0.0/0     reject

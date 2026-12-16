@@ -2,15 +2,18 @@
 // page, registers a synthetic business through the function host and reads
 // the Record back through the same session. Prints a JSON receipt.
 import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
 import { createHash, randomUUID, X509Certificate } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import { isAbsolute, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { setTimeout as pause } from 'node:timers/promises'
 import { registerBusiness } from '../../../../examples/business-registration/tests/browser-registration.mjs'
+import { eventually } from '../../../../examples/business-registration/tests/live-function-faults.mjs'
+import { functionStreamLogsMatch, proveFunctionStreams } from '../../../../examples/business-registration/tests/live-function-streams.mjs'
 import { callPage } from './browser-request.mjs'
 
-const [playwright, config, bundle] = process.argv.slice(2)
+const [playwright, config, bundle, namespace, applicationSelector] = process.argv.slice(2)
 if (![playwright, config, bundle].every(path => path && isAbsolute(path))) {
   throw new Error('Pass absolute paths to the Playwright module, the reference inputs and the frozen bundle.')
 }
@@ -56,6 +59,25 @@ try {
 
   const registrar = await signIn('/apply/', 'reference-registrar', 'REGISTRAR_PASSWORD', 'registrar')
   const { page } = registrar
+  const calls = await proveFunctionStreams({
+    appPort: new URL(origin).port, config,
+    async cookieHeader(path) {
+      const cookies = await page.context().cookies(origin + path)
+      return cookies.map(({ name, value }) => name + '=' + value).join('; ')
+    },
+  })
+  await eventually(() => {
+    // kubectl combines host outcomes and function logs on stdout. Keep diagnostics private.
+    let output
+    try {
+      output = execFileSync('kubectl', [
+        '-n', namespace, 'logs', '-l', applicationSelector, '--all-containers', '--tail=-1',
+      ], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 5_000, maxBuffer: 16 << 20 })
+    } catch {
+      throw new Error('Could not collect application logs.')
+    }
+    return functionStreamLogsMatch(calls, output)
+  }, 'The application logs did not confirm the streamed calls.')
 
   const manifest = JSON.parse(await readFile(join(bundle, 'manifest.json'), 'utf8'))
   const assets = {}

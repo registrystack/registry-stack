@@ -1,0 +1,68 @@
+[
+  {
+    "serviceId": "review-service",
+    "connection": "ledger",
+    "database": "db_review_service_ledger_cc39a497693bce77",
+    "role": "rw_review_service_ledger_cc39a497693bce77"
+  },
+  {
+    "serviceId": "review-service",
+    "connection": "_store",
+    "database": "db_review_service__store_1bea9173572174df",
+    "role": "rw_review_service__store_1bea9173572174df"
+  },
+  {
+    "serviceId": "review-service",
+    "connection": "store",
+    "database": "db_review_service_store_3b13b3e785aa33c5",
+    "role": "rw_review_service_store_3b13b3e785aa33c5"
+  },
+  {
+    "serviceId": "ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss",
+    "connection": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "database": "db_sssssssssssssssssssssssssssssssssssssssssss_52aa8c379c310550",
+    "role": "rw_sssssssssssssssssssssssssssssssssssssssssss_52aa8c379c310550"
+  },
+  {
+    "serviceId": "ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss",
+    "connection": "elsewhere",
+    "database": "db_sssssssssssssssssssssssssssssssssssssssssss_f8393e6fcb37ecd8",
+    "role": "rw_sssssssssssssssssssssssssssssssssssssssssss_f8393e6fcb37ecd8"
+  },
+  {
+    "serviceId": "ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss",
+    "connection": "_store",
+    "database": "db_sssssssssssssssssssssssssssssssssssssssssss_37b4d549756f3876",
+    "role": "rw_sssssssssssssssssssssssssssssssssssssssssss_37b4d549756f3876"
+  },
+  {
+    "serviceId": "ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssst",
+    "connection": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "database": "db_sssssssssssssssssssssssssssssssssssssssssss_dc255b953b4201d5",
+    "role": "rw_sssssssssssssssssssssssssssssssssssssssssss_dc255b953b4201d5"
+  },
+  {
+    "serviceId": "service-a",
+    "connection": "ledger",
+    "database": "db_service_a_ledger_4b4f7691e8f4d27b",
+    "role": "rw_service_a_ledger_4b4f7691e8f4d27b"
+  },
+  {
+    "serviceId": "service_a",
+    "connection": "ledger",
+    "database": "db_service_a_ledger_90b8206094d95ad4",
+    "role": "rw_service_a_ledger_90b8206094d95ad4"
+  },
+  {
+    "serviceId": "a-b",
+    "connection": "c",
+    "database": "db_a_b_c_4e84717d75bd540d",
+    "role": "rw_a_b_c_4e84717d75bd540d"
+  },
+  {
+    "serviceId": "a",
+    "connection": "b-c",
+    "database": "db_a_b_c_b88f83c840abe581",
+    "role": "rw_a_b_c_b88f83c840abe581"
+  }
+]

@@ -5,10 +5,39 @@ const publicResponses = new Map()
 const send = message => {
   if (process.connected) process.send(message)
 }
+const storeRequests = new Map()
+let storeSequence = 0
 let binding
 let host
 
-async function initialize({ name, module, options }) {
+// The host side of ctx.store. The dev parent holds the run's store and answers
+// only for the collections this function lists.
+function hostStore() {
+  const ask = (operation, collection, args) => new Promise((resolve, reject) => {
+    if (!process.connected) return reject(new Error('The dev store cannot be reached.'))
+    const id = ++storeSequence
+    storeRequests.set(id, { resolve, reject })
+    process.send({ kind: 'store', id, operation, collection, args }, error => {
+      if (!error) return
+      storeRequests.delete(id)
+      reject(error)
+    })
+  })
+  return Object.freeze(Object.fromEntries(['get', 'put', 'delete', 'list'].map(operation =>
+    [operation, (collection, ...args) => ask(operation, collection, args)])))
+}
+
+function freezeConnections(connections) {
+  if (!connections || typeof connections !== 'object') return
+  for (const value of Object.values(connections)) {
+    if (!value || typeof value !== 'object') continue
+    if (value.tls && typeof value.tls === 'object') Object.freeze(value.tls)
+    Object.freeze(value)
+  }
+  Object.freeze(connections)
+}
+
+async function initialize({ name, module, options, store }) {
   try {
     binding = (await import(pathToFileURL(module))).default
   } catch {
@@ -23,7 +52,8 @@ async function initialize({ name, module, options }) {
     send({ kind: 'invalid', reason: 'name', name: typeof binding.name === 'string' ? binding.name : undefined })
     return
   }
-  host = Object.freeze({ ...options, log: line => send({ kind: 'log', line }) })
+  freezeConnections(options?.connections)
+  host = Object.freeze({ ...options, ...(store === true && { store: hostStore() }), log: line => send({ kind: 'log', line }) })
   send({ kind: 'ready' })
 }
 
@@ -65,6 +95,13 @@ process.on('message', async message => {
   const { kind, id } = message
   if (kind === 'init') {
     await initialize(message)
+    return
+  }
+  if (kind === 'store-answer' || kind === 'store-failed') {
+    const request = storeRequests.get(id)
+    storeRequests.delete(id)
+    if (kind === 'store-answer') request?.resolve(message.result)
+    else request?.reject(new Error('The dev store refused the operation.'))
     return
   }
   if (kind === 'public-response-status') {

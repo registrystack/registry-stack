@@ -11,15 +11,16 @@ use registry_platform_config::identity_facts::{valid_resource_uri, valid_scope};
 use registry_platform_config::service_authoring::{ReviewToolFailure, ReviewToolOutput};
 use registry_platform_config::service_compiler::{
     self, CompiledCallers, CompiledFunction, CompiledServiceIdentity, PageCallers, ProductRef,
-    ServicePlan,
+    ServicePlan, WebhookCaller,
 };
 use registry_platform_config::service_roles::{roles_from_document, ServiceRoles};
 use registry_platform_config::session_functions::{
     clean_prefix, page_gateway_route_name, prefix_holds, CoordinatorCaller, FunctionCallers,
-    MachineCaller, PageCaller, PageMatch, PassCaps, ProductModule, PublicCaller, ResourceUri,
-    ServiceAuthority, ServiceCallsPerPerson, ServiceIdentity, SessionFunction,
-    SessionFunctionsBlock, SessionModule, SessionView, FUNCTIONS_PREFIX, MACHINE_FUNCTIONS_PREFIX,
-    RELEASE_PATH, SESSION_PREFIX, SESSION_RUNTIME_FORMAT,
+    FunctionStream, FunctionWebhook, MachineCaller, PageCaller, PageMatch, PassCaps, ProductModule,
+    PublicCaller, ResourceUri, ServiceAuthority, ServiceCallsPerPerson, ServiceIdentity,
+    SessionFunction, SessionFunctionsBlock, SessionModule, SessionView, WebhookDelivery,
+    FUNCTIONS_PREFIX, MACHINE_FUNCTIONS_PREFIX, RELEASE_PATH, SESSION_PREFIX,
+    SESSION_RUNTIME_FORMAT, WEBHOOK_FUNCTIONS_PREFIX,
 };
 use registry_platform_config::{AuthoredExpressions, SecretProvider, SecretReference};
 use registry_platform_yaml::{
@@ -292,7 +293,12 @@ pub(crate) fn session_functions_block(
             "Regenerate the deployment identity using this exact service file.",
         ));
     }
-    machine_wiring(session_doc, has_machine)?;
+    let has_webhook = compiled
+        .compiled_functions
+        .iter()
+        .any(|function| function.callers.webhook.is_some());
+    check_door_wiring(session_doc, has_machine, &MACHINE_DOOR, None)?;
+    check_door_wiring(session_doc, has_webhook, &WEBHOOK_DOOR, Some(&MACHINE_DOOR))?;
     let requires_call_context = compiled.compiled_functions.iter().any(|function| {
         let CompiledCallers {
             page,
@@ -300,8 +306,9 @@ pub(crate) fn session_functions_block(
             public_browse: _,
             machine,
             coordinator,
+            webhook,
         } = &function.callers;
-        page.is_some() || machine.is_some() || *coordinator
+        page.is_some() || machine.is_some() || *coordinator || webhook.is_some()
     });
     let call_context_key = call_context_wiring(session_doc, requires_call_context)?;
     let preview_root = session_doc
@@ -313,6 +320,7 @@ pub(crate) fn session_functions_block(
         session_doc,
         true,
         has_machine || preview_root,
+        has_webhook || preview_root,
         preview_root,
     )?;
     if let Some(audience) = &machine_audience {
@@ -378,15 +386,61 @@ pub(crate) fn session_functions_block(
     ))
 }
 
-fn machine_wiring(document: &Document, enabled: bool) -> Result<(), Report> {
-    const LISTENER: &str = "/machineCheckListener";
-    const PORT: &str = "/gateway/service/machineCheckPort";
-    let listener = document.root().pointer(LISTENER);
-    let port = document.root().pointer(PORT);
+/// A gateway check listener that Session opens only for one kind of caller.
+struct CheckDoor {
+    listener: &'static str,
+    port: &'static str,
+    listener_problem: [&'static str; 3],
+    port_problem: [&'static str; 3],
+}
+
+const MACHINE_DOOR: CheckDoor = CheckDoor {
+    listener: "machineCheckListener",
+    port: "machineCheckPort",
+    listener_problem: [
+        "function-machine-check-listener",
+        "a distinct loopback machineCheckListener is required exactly when machine or Coordinator callers are configured",
+        "Set machineCheckListener to a separate loopback socket when the service admits those callers.",
+    ],
+    port_problem: [
+        "function-machine-check-port",
+        "machineCheckPort must match the distinct machineCheckListener port",
+        "Configure the same separate port under gateway.service, or omit it when the listener is absent.",
+    ],
+};
+
+const WEBHOOK_DOOR: CheckDoor = CheckDoor {
+    listener: "webhookCheckListener",
+    port: "webhookCheckPort",
+    listener_problem: [
+        "function-webhook-check-listener",
+        "a distinct loopback webhookCheckListener is required exactly when webhook callers are configured",
+        "Set webhookCheckListener to a separate loopback socket when the service admits webhook callers.",
+    ],
+    port_problem: [
+        "function-webhook-check-port",
+        "webhookCheckPort must match the distinct webhookCheckListener port",
+        "Configure the same separate port under gateway.service, or omit it when the listener is absent.",
+    ],
+};
+
+/// Session opens `door` exactly when `enabled`, on a loopback socket and port
+/// that no other listener, including an `earlier` door, already uses.
+fn check_door_wiring(
+    document: &Document,
+    enabled: bool,
+    door: &CheckDoor,
+    earlier: Option<&CheckDoor>,
+) -> Result<(), Report> {
+    let listener_at = format!("/{}", door.listener);
+    let port_at = format!("/gateway/service/{}", door.port);
+    let listener = document.root().pointer(&listener_at);
+    let port = document.root().pointer(&port_at);
     let socket = listener
-        .map(|_| document.decode_at::<String>(LISTENER))
+        .map(|_| document.decode_at::<String>(&listener_at))
         .transpose()?
         .and_then(|address| address.parse::<SocketAddr>().ok());
+    let earlier_listener = earlier.map(|earlier| format!("/{}", earlier.listener));
     let occupied = [
         "/listener/bind",
         "/checkListener",
@@ -399,21 +453,23 @@ fn machine_wiring(document: &Document, enabled: bool) -> Result<(), Report> {
     let valid_socket = socket.is_some_and(|address| {
         address.ip().is_loopback()
             && address.port() != 0
-            && !occupied.iter().any(|pointer| {
-                document.root().pointer(pointer).is_some()
-                    && document
-                        .decode_at::<String>(pointer)
-                        .is_ok_and(|other| other.parse::<SocketAddr>() == Ok(address))
-            })
+            && !occupied
+                .into_iter()
+                .chain(earlier_listener.as_deref())
+                .any(|pointer| {
+                    document.root().pointer(pointer).is_some()
+                        && document
+                            .decode_at::<String>(pointer)
+                            .is_ok_and(|other| other.parse::<SocketAddr>() == Ok(address))
+                })
     });
     if (enabled && !valid_socket) || (!enabled && listener.is_some()) {
-        return Err(problem(
-            document, "function-machine-check-listener", LISTENER,
-            "a distinct loopback machineCheckListener is required exactly when machine or Coordinator callers are configured",
-            "Set machineCheckListener to a separate loopback socket when the service admits those callers.",
-        ));
+        let [code, message, action] = door.listener_problem;
+        return Err(problem(document, code, &listener_at, message, action));
     }
-    let port_value = port.map(|_| document.decode_at::<u16>(PORT)).transpose()?;
+    let port_value = port
+        .map(|_| document.decode_at::<u16>(&port_at))
+        .transpose()?;
     let occupied_ports = [
         "publicPort",
         "checkPort",
@@ -422,18 +478,18 @@ fn machine_wiring(document: &Document, enabled: bool) -> Result<(), Report> {
     ];
     if port_value != socket.map(|address| address.port())
         || port_value.is_some_and(|port| {
-            occupied_ports.iter().any(|member| {
-                document
-                    .decode_at::<u16>(&format!("/gateway/service/{member}"))
-                    .is_ok_and(|other| other == port)
-            })
+            occupied_ports
+                .into_iter()
+                .chain(earlier.map(|earlier| earlier.port))
+                .any(|member| {
+                    document
+                        .decode_at::<u16>(&format!("/gateway/service/{member}"))
+                        .is_ok_and(|other| other == port)
+                })
         })
     {
-        return Err(problem(
-            document, "function-machine-check-port", PORT,
-            "machineCheckPort must match the distinct machineCheckListener port",
-            "Configure the same separate port under gateway.service, or omit it when the listener is absent.",
-        ));
+        let [code, message, action] = door.port_problem;
+        return Err(problem(document, code, &port_at, message, action));
     }
     Ok(())
 }
@@ -639,6 +695,12 @@ impl Generation<'_> {
             .transpose()?;
         let machine = self.machine(function, service_id, &at)?;
         let coordinator = self.coordinator(function, &at)?;
+        let webhook = function
+            .callers
+            .webhook
+            .as_ref()
+            .map(|webhook| self.webhook(webhook))
+            .transpose()?;
         let mut clients: BTreeSet<_> = self
             .sign_ins
             .values()
@@ -671,14 +733,46 @@ impl Generation<'_> {
             prefix,
             timeout_seconds: BoundedU32::new(function.limits.timeout_seconds)
                 .expect("checked by the compiler"),
+            stream: function
+                .limits
+                .stream
+                .as_ref()
+                .map(|stream| FunctionStream {
+                    idle_seconds: BoundedU32::new(stream.idle_seconds)
+                        .expect("checked by the compiler"),
+                    maximum_seconds: BoundedU32::new(stream.maximum_seconds)
+                        .expect("checked by the compiler"),
+                    product_calls: stream.product_calls,
+                }),
             callers: FunctionCallers {
                 page,
                 public: function.callers.public.then_some(PublicCaller {}),
                 machine,
                 coordinator,
+                webhook,
             },
             as_caller,
             as_service,
+        })
+    }
+
+    /// Only Session receives the webhook secret, from its file provider.
+    fn webhook(&self, webhook: &WebhookCaller) -> Result<FunctionWebhook, Report> {
+        let file = format!("webhook-{}", webhook.secret);
+        if self.session.secret_providers.file.is_none() {
+            return Err(problem(
+                self.session_doc,
+                "function-webhook-secret",
+                "/secretProviders",
+                &format!("Session reads the webhook secret from the file {file} and declares no file provider"),
+                &format!("Declare secretProviders.file in Session and place the webhook secret in the file {file} under its root."),
+            ));
+        }
+        Ok(FunctionWebhook {
+            scheme: webhook.scheme,
+            secret_ref: SecretReference::parse(format!("secret:file/{file}"))
+                .expect("a webhook secret name forms a file reference"),
+            delivery: WebhookDelivery::Inline,
         })
     }
 
@@ -1128,6 +1222,7 @@ pub(super) fn check_route_prefixes(
     document: &Document,
     has_functions: bool,
     machine_enabled: bool,
+    webhook_enabled: bool,
     preview_root: bool,
 ) -> Result<(), Report> {
     let routes = session
@@ -1176,7 +1271,8 @@ pub(super) fn check_route_prefixes(
             let under_functions = prefix_holds(functions_bare, route.trim_end_matches('/'));
             let overlaps_functions = under_functions
                 || (has_functions && overlaps(FUNCTIONS_PREFIX))
-                || (machine_enabled && overlaps(MACHINE_FUNCTIONS_PREFIX));
+                || (machine_enabled && overlaps(MACHINE_FUNCTIONS_PREFIX))
+                || (webhook_enabled && overlaps(WEBHOOK_FUNCTIONS_PREFIX));
             let overlaps_session = overlaps(SESSION_PREFIX);
             if overlaps_functions {
                 let remedy = if route == "/" && base.starts_with("/pages/") {

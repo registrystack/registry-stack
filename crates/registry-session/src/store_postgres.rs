@@ -1,0 +1,1209 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! The PostgreSQL backend of the session store, not yet wired.
+//!
+//! # The renewal lock
+//!
+//! One replica at a time renews a session's tokens. It holds a
+//! transaction-level advisory lock keyed by the session, not a lock on the
+//! session row, for the length of the issuer call, so a sign-out's `DELETE`,
+//! a touch or a change of the chosen party never waits for the issuer. The
+//! lock ends with its transaction, on commit, on rollback, or when the
+//! holder's connection is lost.
+//!
+//! The key is the first eight bytes of the session key read as one `bigint`,
+//! in the one-argument space of the advisory locks. The two-argument space,
+//! which PostgreSQL keeps apart from it, is left to the migration lock.
+//!
+//! The lock's transaction sits idle while the issuer is asked, so it turns off
+//! `idle_in_transaction_session_timeout` for itself: a server default must not
+//! end it and release the lock in the middle of a refresh. The issuer call's
+//! own timeout bounds it instead.
+//!
+//! # Times
+//!
+//! The store's callers hold process instants. Rows and seals hold absolute
+//! times on the database's clock. A statement that reads or writes times also
+//! returns the database's `statement_timestamp()`, and the process instant
+//! taken as its answer arrives is paired with it. Each time is converted at its
+//! offset from that pair, never through the process's own wall clock.
+
+use std::time::{Duration, SystemTime};
+
+use time::OffsetDateTime;
+use tokio::time::{timeout_at, Instant};
+use tokio_postgres::error::SqlState;
+use tokio_postgres::{Row, Transaction};
+use zeroize::Zeroizing;
+
+use crate::store_seal::{open, Sealed, SealingKeys, Table};
+
+mod migrations;
+mod pending;
+mod review;
+mod sessions;
+
+/// The plaintext sealed in a taken `row` for the row `row_key` of `table`, or
+/// `None` if it does not open. Which check failed is not told. The row holds
+/// the key version, nonce and sealed bytes in its columns `first` to
+/// `first + 2`.
+fn opened_row(
+    keys: &SealingKeys,
+    table: Table,
+    row_key: &[u8; 32],
+    row: &Row,
+    first: usize,
+) -> Option<Zeroizing<Vec<u8>>> {
+    let sealed = Sealed {
+        key_version: u32::try_from(row.try_get::<_, i64>(first).ok()?).ok()?,
+        nonce: row.try_get(first + 1).ok()?,
+        sealed: row.try_get(first + 2).ok()?,
+    };
+    open(keys, table, row_key, &sealed).ok()
+}
+
+/// Why a renewal did not take the lock. Neither carries a value.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum RenewalLockError {
+    /// Another renewal of the same session holds the lock, or the deadline
+    /// passed before it was released.
+    Busy,
+    /// The database could not be asked.
+    Unavailable,
+}
+
+/// Takes the renewal lock of `session_key` for `transaction` if it is free
+/// now, for a caller whose token is still valid and need not wait.
+pub(crate) async fn try_renewal_lock(
+    transaction: &Transaction<'_>,
+    session_key: &[u8; 32],
+) -> Result<(), RenewalLockError> {
+    keep_idle_transaction(transaction).await?;
+    let row = transaction
+        .query_one(
+            "SELECT pg_try_advisory_xact_lock($1)",
+            &[&renewal_lock_key(session_key)],
+        )
+        .await
+        .map_err(|_| RenewalLockError::Unavailable)?;
+    if row.get::<_, bool>(0) {
+        Ok(())
+    } else {
+        Err(RenewalLockError::Busy)
+    }
+}
+
+/// Takes the renewal lock of `session_key` for `transaction`, waiting for it
+/// no later than `deadline`, for a caller whose token has expired. A deadline
+/// already past gives up at once. The deadline covers the whole call, its
+/// setup statements included: a lock taken only after it is `Busy`.
+///
+/// On any error the caller must end `transaction`. Statements sent before the
+/// deadline can still finish on the server afterwards, the lock included, and
+/// only the end of the transaction releases it.
+pub(crate) async fn wait_renewal_lock(
+    transaction: &Transaction<'_>,
+    session_key: &[u8; 32],
+    deadline: Instant,
+) -> Result<(), RenewalLockError> {
+    let millis = lock_timeout_millis(deadline.saturating_duration_since(Instant::now()))
+        .ok_or(RenewalLockError::Busy)?;
+    let wait = async {
+        keep_idle_transaction(transaction).await?;
+        transaction
+            .execute(
+                "SELECT set_config('lock_timeout', $1, true)",
+                &[&format!("{millis}ms")],
+            )
+            .await
+            .map_err(|_| RenewalLockError::Unavailable)?;
+        match transaction
+            .execute(
+                "SELECT pg_advisory_xact_lock($1)",
+                &[&renewal_lock_key(session_key)],
+            )
+            .await
+        {
+            Ok(_) => Ok(()),
+            Err(error) if error.code() == Some(&SqlState::LOCK_NOT_AVAILABLE) => {
+                Err(RenewalLockError::Busy)
+            }
+            Err(_) => Err(RenewalLockError::Unavailable),
+        }
+    };
+    timeout_at(deadline, wait)
+        .await
+        .unwrap_or(Err(RenewalLockError::Busy))?;
+    // The wait can finish on the poll that comes after its deadline.
+    if Instant::now() >= deadline {
+        return Err(RenewalLockError::Busy);
+    }
+    Ok(())
+}
+
+/// Stops a server default from ending `transaction` while it sits idle with
+/// the lock, for this transaction only.
+async fn keep_idle_transaction(transaction: &Transaction<'_>) -> Result<(), RenewalLockError> {
+    transaction
+        .execute(
+            "SELECT set_config('idle_in_transaction_session_timeout', '0', true)",
+            &[],
+        )
+        .await
+        .map(drop)
+        .map_err(|_| RenewalLockError::Unavailable)
+}
+
+/// The advisory lock key of a session: the first eight bytes of its key, read
+/// as one big-endian `bigint`.
+fn renewal_lock_key(session_key: &[u8; 32]) -> i64 {
+    let mut first = [0_u8; 8];
+    first.copy_from_slice(&session_key[..8]);
+    i64::from_be_bytes(first)
+}
+
+/// The `lock_timeout` for `remaining`, in whole milliseconds rounded up so a
+/// wait never ends early, and at most the largest PostgreSQL accepts. `None`
+/// when no time remains: `0` would mean waiting without limit.
+fn lock_timeout_millis(remaining: Duration) -> Option<u64> {
+    if remaining.is_zero() {
+        return None;
+    }
+    let millis = remaining.as_nanos().div_ceil(1_000_000);
+    let largest = u128::from(i32::MAX.unsigned_abs());
+    Some(u64::try_from(millis.min(largest)).unwrap_or(u64::MAX))
+}
+
+/// A time beyond what an absolute time or a process instant can hold. Carries
+/// no value.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct TimeOutOfRange;
+
+/// The process instant of a read and the database's `statement_timestamp()`
+/// returned by the same statement.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct ReadTime {
+    instant: std::time::Instant,
+    now: OffsetDateTime,
+}
+
+impl ReadTime {
+    /// Pairs the instant a statement's answer arrived with the
+    /// `statement_timestamp()` it returned.
+    pub(crate) fn new(
+        instant: std::time::Instant,
+        now: SystemTime,
+    ) -> Result<Self, TimeOutOfRange> {
+        Ok(Self {
+            instant,
+            now: absolute_time(now)?,
+        })
+    }
+
+    /// The absolute time of `at`, at its offset from the read.
+    pub(crate) fn absolute(
+        &self,
+        at: std::time::Instant,
+    ) -> Result<OffsetDateTime, TimeOutOfRange> {
+        match at.checked_duration_since(self.instant) {
+            Some(after) => moved(self.now, after, true),
+            None => moved(self.now, self.instant.duration_since(at), false),
+        }
+    }
+
+    /// The process instant of `at`, at its offset from the read.
+    pub(crate) fn instant(&self, at: OffsetDateTime) -> Result<std::time::Instant, TimeOutOfRange> {
+        let offset = at - self.now;
+        let by = offset.unsigned_abs();
+        if offset.is_negative() {
+            self.instant.checked_sub(by)
+        } else {
+            self.instant.checked_add(by)
+        }
+        .ok_or(TimeOutOfRange)
+    }
+}
+
+/// The absolute time of a `timestamptz` the database returned.
+pub(crate) fn absolute_time(at: SystemTime) -> Result<OffsetDateTime, TimeOutOfRange> {
+    match at.duration_since(SystemTime::UNIX_EPOCH) {
+        Ok(after) => moved(OffsetDateTime::UNIX_EPOCH, after, true),
+        Err(before) => moved(OffsetDateTime::UNIX_EPOCH, before.duration(), false),
+    }
+}
+
+/// `from` moved later or earlier by `by`.
+fn moved(
+    from: OffsetDateTime,
+    by: Duration,
+    later: bool,
+) -> Result<OffsetDateTime, TimeOutOfRange> {
+    let by = time::Duration::try_from(by).map_err(|_| TimeOutOfRange)?;
+    if later {
+        from.checked_add(by)
+    } else {
+        from.checked_sub(by)
+    }
+    .ok_or(TimeOutOfRange)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::future::Future;
+    use std::sync::{Arc, Mutex};
+    use std::time::Duration;
+
+    use sha2::{Digest, Sha256};
+    use tokio::time::{timeout, Instant};
+    use tokio_postgres::{Client, GenericClient, NoTls};
+    use tracing::instrument::WithSubscriber;
+    use tracing_subscriber::filter::Targets;
+    use tracing_subscriber::prelude::*;
+
+    use super::*;
+    use crate::store_seal::SealingKey;
+
+    pub(super) const UNREADABLE_READ_MESSAGE: &str =
+        "a stored session could not be opened with a configured sealing key and is treated as absent";
+    pub(super) const UNREADABLE_SWEEP_MESSAGE: &str =
+        "sessions that were over could not be opened and were removed without revoking their tokens";
+    pub(super) const V1_KEY_VERSION: u32 = 7;
+    pub(super) const V2_KEY_VERSION: u32 = 8;
+
+    /// How long any one database step of a test may take before the test fails
+    /// instead of hanging.
+    const GUARD: Duration = Duration::from_secs(10);
+
+    /// Unwraps `result`, naming only `what` on failure, so no database error,
+    /// connection string or value reaches the test output.
+    pub(super) fn ok<T, E>(result: Result<T, E>, what: &str) -> T {
+        result.unwrap_or_else(|_| panic!("{what}"))
+    }
+
+    fn v1_key() -> SealingKey {
+        SealingKey::new(V1_KEY_VERSION, Zeroizing::new([0x5a; 32]))
+    }
+
+    fn v2_key() -> SealingKey {
+        SealingKey::new(V2_KEY_VERSION, Zeroizing::new([0x6b; 32]))
+    }
+
+    pub(super) fn keys() -> SealingKeys {
+        ok(SealingKeys::new(v1_key(), None), "one key")
+    }
+
+    pub(super) fn rotating_keys() -> SealingKeys {
+        ok(
+            SealingKeys::new(v2_key(), Some(v1_key())),
+            "current and previous keys",
+        )
+    }
+
+    pub(super) fn v2_only_keys() -> SealingKeys {
+        ok(SealingKeys::new(v2_key(), None), "current key only")
+    }
+
+    #[derive(Clone, Default)]
+    struct LogSink(Arc<Mutex<Vec<u8>>>);
+
+    impl std::io::Write for LogSink {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            ok(self.0.lock(), "lock log sink").extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// Runs `future` under a scoped JSON tracing subscriber filtered to the
+    /// PostgreSQL store module target so driver and unrelated logs never leak
+    /// into assertions.
+    pub(super) async fn capture_store_logs<F, T>(future: F) -> (T, String, Vec<serde_json::Value>)
+    where
+        F: Future<Output = T>,
+    {
+        let sink = LogSink::default();
+        let writer = sink.clone();
+        let subscriber = tracing_subscriber::registry()
+            .with(
+                tracing_subscriber::fmt::layer()
+                    .json()
+                    .with_writer(move || writer.clone()),
+            )
+            .with(
+                Targets::new()
+                    .with_target("registry_session::store_postgres", tracing::Level::TRACE),
+            );
+        let output = future.with_subscriber(subscriber).await;
+        let raw = ok(
+            String::from_utf8(ok(sink.0.lock(), "read log sink").clone()),
+            "captured logs are utf8",
+        );
+        let events = raw
+            .lines()
+            .map(|line| ok(serde_json::from_str(line), "parse captured log event"))
+            .collect();
+        (output, raw, events)
+    }
+
+    pub(super) fn assert_unreadable_read_log(events: &[serde_json::Value]) {
+        assert_eq!(events.len(), 1);
+        assert_eq!(
+            events[0].get("level").and_then(serde_json::Value::as_str),
+            Some("ERROR")
+        );
+        let fields = ok(
+            events[0]
+                .get("fields")
+                .and_then(serde_json::Value::as_object)
+                .ok_or(()),
+            "captured read error fields",
+        );
+        assert_eq!(fields.len(), 1);
+        assert_eq!(
+            fields.get("message").and_then(serde_json::Value::as_str),
+            Some(UNREADABLE_READ_MESSAGE)
+        );
+    }
+
+    pub(super) fn assert_unreadable_sweep_log(events: &[serde_json::Value], expected_count: usize) {
+        assert_eq!(events.len(), 1);
+        assert_eq!(
+            events[0].get("level").and_then(serde_json::Value::as_str),
+            Some("ERROR")
+        );
+        let fields = ok(
+            events[0]
+                .get("fields")
+                .and_then(serde_json::Value::as_object)
+                .ok_or(()),
+            "captured sweep error fields",
+        );
+        assert_eq!(fields.len(), 2);
+        assert_eq!(
+            fields.get("message").and_then(serde_json::Value::as_str),
+            Some(UNREADABLE_SWEEP_MESSAGE)
+        );
+        assert_eq!(
+            fields.get("count").and_then(serde_json::Value::as_u64),
+            Some(ok(u64::try_from(expected_count), "sweep count fits u64"))
+        );
+    }
+
+    pub(super) async fn guarded<T>(future: impl Future<Output = T>, what: &str) -> T {
+        ok(timeout(GUARD, future).await, what)
+    }
+
+    /// A connection of its own to the disposable test server.
+    pub(super) async fn connect() -> Client {
+        let url = ok(
+            std::env::var("SESSION_TEST_DATABASE_URL"),
+            "SESSION_TEST_DATABASE_URL names a disposable local PostgreSQL test server",
+        );
+        let (client, connection) = ok(
+            guarded(tokio_postgres::connect(&url, NoTls), "connect in time").await,
+            "connect to the session test database",
+        );
+        tokio::spawn(async move {
+            // A test may end this connection on purpose. What that does to
+            // the client is asserted by the test, not here.
+            let _ended = connection.await;
+        });
+        client
+    }
+
+    /// A session key no other test uses, since advisory locks are shared by
+    /// the whole database.
+    pub(super) fn fresh_key() -> [u8; 32] {
+        let token = ok(crate::store::random_token(), "a random token");
+        Sha256::digest(token.as_bytes()).into()
+    }
+
+    /// A schema of its own on the test server, so tests never meet each
+    /// other's rows. Every connection it hands out resolves unqualified names
+    /// there.
+    pub(super) struct Scratch {
+        pub(super) name: String,
+    }
+
+    impl Scratch {
+        /// Creates a schema whose name starts with `prefix` and runs `tables`
+        /// in it, naming only `what` on failure.
+        pub(super) async fn create(prefix: &str, tables: &str, what: &str) -> Self {
+            let name = format!("{prefix}_{:016x}", renewal_lock_key(&fresh_key()));
+            let client = connect().await;
+            ok(
+                guarded(
+                    client.batch_execute(&format!(
+                        "CREATE SCHEMA {name}; SET search_path TO {name}; {tables}"
+                    )),
+                    "create the schema in time",
+                )
+                .await,
+                what,
+            );
+            Self { name }
+        }
+
+        /// Creates a scratch schema whose name starts with `prefix` and applies
+        /// the baseline store migrations (`STORE_MIGRATIONS`) to it.
+        pub(super) async fn migrated(prefix: &str) -> Self {
+            let schema = Self::create(prefix, "", "create a scratch store schema").await;
+            let mut client = schema.connect().await;
+            ok(
+                guarded(
+                    migrations::migrate(&mut client, migrations::STORE_MIGRATIONS),
+                    "apply baseline store migrations in time",
+                )
+                .await,
+                "apply baseline store migrations",
+            );
+            schema
+        }
+
+        /// Drops `constraints` on `table` in this fresh scratch schema so
+        /// defense-in-depth tests can exercise rows the baseline schema's
+        /// checks refuse.
+        pub(super) async fn relax_checks(&self, table: &str, constraints: &[&str]) {
+            let drops: Vec<String> = constraints
+                .iter()
+                .map(|constraint| format!("DROP CONSTRAINT {constraint}"))
+                .collect();
+            let client = self.connect().await;
+            ok(
+                guarded(
+                    client.batch_execute(&format!(
+                        "ALTER TABLE {}.{} {}",
+                        self.name,
+                        table,
+                        drops.join(", ")
+                    )),
+                    "relax check constraints in time",
+                )
+                .await,
+                "relax check constraints",
+            );
+        }
+
+        /// A connection of its own whose unqualified names resolve in this
+        /// schema.
+        pub(super) async fn connect(&self) -> Client {
+            let client = connect().await;
+            ok(
+                guarded(
+                    client.batch_execute(&format!("SET search_path TO {}", self.name)),
+                    "set the search path in time",
+                )
+                .await,
+                "set the search path",
+            );
+            client
+        }
+
+        pub(super) async fn drop(self) {
+            let client = connect().await;
+            ok(
+                guarded(
+                    client.batch_execute(&format!("DROP SCHEMA {} CASCADE", self.name)),
+                    "drop the schema in time",
+                )
+                .await,
+                "drop the scratch schema",
+            );
+        }
+    }
+
+    /// Makes every commit that deleted a row of `table` in `schema` fail. A
+    /// deferred trigger refuses each delete at commit, after the statement
+    /// has returned the rows it deleted.
+    pub(super) async fn refuse_commits(client: &Client, schema: &Scratch, table: &str) {
+        ok(
+            client
+                .batch_execute(&format!(
+                    "CREATE FUNCTION {name}.refuse_commit() RETURNS trigger \
+                     LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'synthetic refusal'; END $$; \
+                     CREATE CONSTRAINT TRIGGER refuse_commit AFTER DELETE ON {name}.{table} \
+                     DEFERRABLE INITIALLY DEFERRED FOR EACH ROW \
+                     EXECUTE FUNCTION {name}.refuse_commit()",
+                    name = schema.name
+                ))
+                .await,
+            "refuse commits that delete a row",
+        );
+    }
+
+    /// Keys and digests with the names the assertions use, so a failure
+    /// prints names and never bytes.
+    pub(super) struct Named(Vec<(&'static str, [u8; 32])>);
+
+    impl Named {
+        pub(super) fn new(names: &[&'static str]) -> Self {
+            Self(names.iter().map(|name| (*name, fresh_key())).collect())
+        }
+
+        pub(super) fn get(&self, name: &str) -> [u8; 32] {
+            ok(
+                self.0
+                    .iter()
+                    .find(|(known, _)| *known == name)
+                    .map(|(_, value)| *value)
+                    .ok_or(()),
+                "a named value",
+            )
+        }
+
+        pub(super) fn name(&self, value: &[u8]) -> &'static str {
+            ok(
+                self.0
+                    .iter()
+                    .find(|(_, known)| known.as_slice() == value)
+                    .map(|(name, _)| *name)
+                    .ok_or(()),
+                "a value the test named",
+            )
+        }
+
+        /// The names of `values`, sorted.
+        pub(super) fn names(&self, values: &[[u8; 32]]) -> Vec<&'static str> {
+            let mut names: Vec<_> = values.iter().map(|value| self.name(value)).collect();
+            names.sort_unstable();
+            names
+        }
+    }
+
+    /// Whether a renewal's key is free now. Outside a transaction the lock is
+    /// released again as the statement ends.
+    pub(super) async fn is_free(client: &Client, key: &[u8; 32]) -> bool {
+        let row = ok(
+            guarded(
+                client.query_one(
+                    "SELECT pg_try_advisory_xact_lock($1)",
+                    &[&renewal_lock_key(key)],
+                ),
+                "try the lock in time",
+            )
+            .await,
+            "try the lock",
+        );
+        row.get(0)
+    }
+
+    /// Opens a transaction on `holder`, takes the renewal advisory lock for
+    /// `key`, and checks from `probe` that the lock is held.
+    pub(super) async fn hold_renewal_lock<'a>(
+        holder: &'a mut Client,
+        probe: &Client,
+        key: &[u8; 32],
+    ) -> Transaction<'a> {
+        let held = ok(
+            guarded(
+                holder.transaction(),
+                "open renewal lock transaction in time",
+            )
+            .await,
+            "open renewal lock transaction",
+        );
+        assert_eq!(
+            guarded(try_renewal_lock(&held, key), "take renewal lock in time").await,
+            Ok(())
+        );
+        assert!(!is_free(probe, key).await, "renewal advisory lock is held");
+        held
+    }
+
+    /// Four bytes of `key` as PostgreSQL shows them in `pg_locks`.
+    fn half(key: &[u8; 32], at: usize) -> [u8; 4] {
+        ok(key[at..at + 4].try_into(), "four bytes")
+    }
+
+    async fn setting(client: &impl GenericClient, name: &str) -> String {
+        let row = ok(
+            guarded(
+                client.query_one("SELECT current_setting($1)", &[&name]),
+                "read a setting in time",
+            )
+            .await,
+            "read a setting",
+        );
+        row.get(0)
+    }
+
+    /// `now()` and times at known offsets from it, read by one statement, with
+    /// the process instant taken as its answer arrived.
+    async fn read_times(client: &Client, query: &str) -> (ReadTime, Vec<SystemTime>) {
+        let row = ok(
+            guarded(
+                client.query_one(query, &[]),
+                "read the database's times in time",
+            )
+            .await,
+            "read the database's times",
+        );
+        let read = ok(
+            ReadTime::new(Instant::now().into_std(), row.get(0)),
+            "the database's now() is in range",
+        );
+        let times = (1..row.len()).map(|at| row.get(at)).collect();
+        (read, times)
+    }
+
+    #[tokio::test]
+    async fn capture_store_logs_filters_to_the_store_module_target() {
+        let ((), _, events) = capture_store_logs(async {
+            tracing::error!(target: "tokio_postgres::connection", "driver noise");
+            tracing::warn!(target: "registry_session::check", "other module noise");
+            tracing::error!("{UNREADABLE_READ_MESSAGE}");
+        })
+        .await;
+        assert_unreadable_read_log(&events);
+    }
+
+    #[test]
+    fn an_instant_beyond_the_absolute_range_is_refused() {
+        let instant = std::time::Instant::now();
+        let read = ok(
+            ReadTime::new(instant, SystemTime::UNIX_EPOCH),
+            "the epoch is in range",
+        );
+        // Ten thousand years and more past the epoch, beyond what an absolute
+        // time holds.
+        let far = Duration::from_secs(400_000 * 365 * 24 * 60 * 60);
+        let later = ok(instant.checked_add(far).ok_or(()), "a far later instant");
+        assert_eq!(read.absolute(later), Err(TimeOutOfRange));
+        if let Some(earlier) = instant.checked_sub(far) {
+            assert_eq!(read.absolute(earlier), Err(TimeOutOfRange));
+        }
+        let beyond = SystemTime::UNIX_EPOCH + far;
+        assert_eq!(absolute_time(beyond), Err(TimeOutOfRange));
+        assert_eq!(ReadTime::new(instant, beyond).err(), Some(TimeOutOfRange));
+    }
+
+    #[tokio::test]
+    async fn database_times_read_with_now_convert_to_instants_at_their_offsets() {
+        let client = connect().await;
+        let (read, times) = read_times(
+            &client,
+            "SELECT now(), now() - interval '10 minutes', now() - interval '30.25 seconds', \
+             now() + interval '1 hour 0.5 seconds', now() + interval '0.000001 seconds'",
+        )
+        .await;
+        let issued = Duration::from_secs(600);
+        let expired = Duration::from_millis(30_250);
+        let expires = Duration::from_millis(3_600_500);
+        let soon = Duration::from_micros(1);
+        let expected = [
+            read.instant.checked_sub(issued),
+            read.instant.checked_sub(expired),
+            read.instant.checked_add(expires),
+            read.instant.checked_add(soon),
+        ];
+        for (time, expected) in times.into_iter().zip(expected) {
+            let expected = ok(expected.ok_or(()), "an instant at the offset");
+            let absolute = ok(absolute_time(time), "the database time is in range");
+            assert_eq!(read.instant(absolute), Ok(expected));
+            assert_eq!(read.absolute(expected), Ok(absolute));
+        }
+        assert_eq!(read.instant(read.now), Ok(read.instant));
+        assert_eq!(read.absolute(read.instant), Ok(read.now));
+    }
+
+    #[tokio::test]
+    async fn a_subsecond_sealed_time_round_trips_to_the_same_instant() {
+        let client = connect().await;
+        let (read, _) = read_times(&client, "SELECT now()").await;
+        let expires_at = ok(
+            read.instant
+                .checked_add(Duration::new(3_600, 123_456_789))
+                .ok_or(()),
+            "a later instant",
+        );
+        let issued_at = ok(
+            read.instant
+                .checked_sub(Duration::new(90, 987_654_321))
+                .ok_or(()),
+            "an earlier instant",
+        );
+        let payload = crate::store_payload::SessionPayload {
+            kind: "person".to_owned(),
+            issuer: "https://issuer.example".to_owned(),
+            subject: "subject".to_owned(),
+            external: false,
+            claims: serde_json::Map::new(),
+            grants: vec![crate::store_payload::GrantPayload {
+                audience: "registry".to_owned(),
+                access_token: "access".to_owned().into(),
+                expires_at: ok(read.absolute(expires_at), "the expiry is in range"),
+                issued_at: ok(read.absolute(issued_at), "the issue time is in range"),
+                refresh_token: None,
+            }],
+            acting_for: None,
+        };
+        let sealed = ok(payload.encode(), "the payload encodes");
+        let opened = ok(
+            crate::store_payload::SessionPayload::decode(&sealed),
+            "the payload decodes",
+        );
+        let grant = &opened.grants[0];
+        assert_eq!(read.instant(grant.expires_at), Ok(expires_at));
+        assert_eq!(read.instant(grant.issued_at), Ok(issued_at));
+    }
+
+    #[tokio::test]
+    async fn a_database_time_beyond_the_absolute_range_is_refused() {
+        let client = connect().await;
+        let (_, times) = read_times(
+            &client,
+            "SELECT now(), 'infinity'::timestamptz, '-infinity'::timestamptz, \
+             '294276-12-31 23:59:59+00'::timestamptz",
+        )
+        .await;
+        let refused: Vec<_> = times.into_iter().map(absolute_time).collect();
+        assert_eq!(refused, vec![Err(TimeOutOfRange); 3]);
+    }
+
+    #[test]
+    fn the_lock_timeout_is_the_remaining_time_rounded_up() {
+        assert_eq!(lock_timeout_millis(Duration::ZERO), None);
+        assert_eq!(lock_timeout_millis(Duration::from_nanos(1)), Some(1));
+        assert_eq!(lock_timeout_millis(Duration::from_millis(1)), Some(1));
+        assert_eq!(lock_timeout_millis(Duration::from_micros(1_001)), Some(2));
+        assert_eq!(
+            lock_timeout_millis(Duration::from_millis(2_500)),
+            Some(2_500)
+        );
+        assert_eq!(
+            lock_timeout_millis(Duration::from_secs(u64::MAX)),
+            Some(i32::MAX.unsigned_abs().into())
+        );
+    }
+
+    #[test]
+    fn the_renewal_lock_key_is_the_first_eight_bytes_as_a_bigint() {
+        let mut key = [0xee_u8; 32];
+        key[..8].copy_from_slice(&[0x80, 1, 2, 3, 4, 5, 6, 7]);
+        assert_eq!(
+            renewal_lock_key(&key),
+            i64::from_be_bytes([0x80, 1, 2, 3, 4, 5, 6, 7])
+        );
+    }
+
+    #[tokio::test]
+    async fn a_held_renewal_lock_refuses_a_second_try() {
+        let (mut holder, mut other) = (connect().await, connect().await);
+        let key = fresh_key();
+        let held = ok(holder.transaction().await, "open the holder's transaction");
+        assert_eq!(try_renewal_lock(&held, &key).await, Ok(()));
+
+        let trying = ok(other.transaction().await, "open the other transaction");
+        assert_eq!(
+            try_renewal_lock(&trying, &key).await,
+            Err(RenewalLockError::Busy)
+        );
+        ok(trying.rollback().await, "roll back the other transaction");
+        ok(held.commit().await, "commit the holder's transaction");
+    }
+
+    #[tokio::test]
+    async fn another_sessions_renewal_lock_is_independent() {
+        let (mut holder, mut other) = (connect().await, connect().await);
+        let held = ok(holder.transaction().await, "open the holder's transaction");
+        assert_eq!(try_renewal_lock(&held, &fresh_key()).await, Ok(()));
+
+        let trying = ok(other.transaction().await, "open the other transaction");
+        assert_eq!(try_renewal_lock(&trying, &fresh_key()).await, Ok(()));
+        let deadline = Instant::now() + Duration::from_secs(1);
+        assert_eq!(
+            wait_renewal_lock(&trying, &fresh_key(), deadline).await,
+            Ok(())
+        );
+        ok(trying.commit().await, "commit the other transaction");
+        ok(held.commit().await, "commit the holder's transaction");
+    }
+
+    #[tokio::test]
+    async fn the_renewal_lock_is_released_on_commit() {
+        let (mut holder, other) = (connect().await, connect().await);
+        let key = fresh_key();
+        let held = ok(holder.transaction().await, "open the holder's transaction");
+        assert_eq!(try_renewal_lock(&held, &key).await, Ok(()));
+        assert!(!is_free(&other, &key).await);
+
+        ok(held.commit().await, "commit the holder's transaction");
+        assert!(is_free(&other, &key).await);
+    }
+
+    #[tokio::test]
+    async fn the_renewal_lock_is_released_on_rollback() {
+        let (mut holder, other) = (connect().await, connect().await);
+        let key = fresh_key();
+        let held = ok(holder.transaction().await, "open the holder's transaction");
+        let deadline = Instant::now() + Duration::from_secs(1);
+        assert_eq!(wait_renewal_lock(&held, &key, deadline).await, Ok(()));
+        assert!(!is_free(&other, &key).await);
+
+        ok(held.rollback().await, "roll back the holder's transaction");
+        assert!(is_free(&other, &key).await);
+    }
+
+    #[tokio::test]
+    async fn the_renewal_lock_sets_its_timeouts_for_its_transaction_only() {
+        let mut client = connect().await;
+        ok(
+            client
+                .batch_execute(
+                    "SET idle_in_transaction_session_timeout = '5s'; SET lock_timeout = '7s'",
+                )
+                .await,
+            "set the connection's own timeouts",
+        );
+
+        let trying = ok(client.transaction().await, "open a trying transaction");
+        assert_eq!(try_renewal_lock(&trying, &fresh_key()).await, Ok(()));
+        assert_eq!(
+            setting(&trying, "idle_in_transaction_session_timeout").await,
+            "0"
+        );
+        ok(trying.commit().await, "commit the trying transaction");
+        assert_eq!(
+            setting(&client, "idle_in_transaction_session_timeout").await,
+            "5s"
+        );
+
+        let waiting = ok(client.transaction().await, "open a waiting transaction");
+        let deadline = Instant::now() + Duration::from_millis(2_500);
+        assert_eq!(
+            wait_renewal_lock(&waiting, &fresh_key(), deadline).await,
+            Ok(())
+        );
+        assert_eq!(
+            setting(&waiting, "idle_in_transaction_session_timeout").await,
+            "0"
+        );
+        let row = ok(
+            waiting
+                .query_one(
+                    "SELECT setting::bigint FROM pg_settings WHERE name = 'lock_timeout'",
+                    &[],
+                )
+                .await,
+            "read the lock timeout",
+        );
+        let millis: i64 = row.get(0);
+        assert!((1..=2_500).contains(&millis), "lock timeout {millis}ms");
+        ok(waiting.commit().await, "commit the waiting transaction");
+        assert_eq!(
+            setting(&client, "idle_in_transaction_session_timeout").await,
+            "5s"
+        );
+        assert_eq!(setting(&client, "lock_timeout").await, "7s");
+    }
+
+    #[tokio::test]
+    async fn the_renewal_lock_is_the_one_argument_key_of_the_first_eight_bytes() {
+        let (mut holder, other) = (connect().await, connect().await);
+        let key = fresh_key();
+        let pid: i32 = ok(
+            holder.query_one("SELECT pg_backend_pid()", &[]).await,
+            "a pid",
+        )
+        .get(0);
+        let held = ok(holder.transaction().await, "open the holder's transaction");
+        assert_eq!(try_renewal_lock(&held, &key).await, Ok(()));
+
+        let locks = ok(
+            other
+                .query(
+                    "SELECT classid::bigint, objid::bigint, objsubid::int FROM pg_locks \
+                     WHERE locktype = 'advisory' AND granted AND pid = $1",
+                    &[&pid],
+                )
+                .await,
+            "read the holder's advisory locks",
+        );
+        // A one-argument key shows its high and low halves with `objsubid` 1.
+        let expected = (
+            i64::from(u32::from_be_bytes(half(&key, 0))),
+            i64::from(u32::from_be_bytes(half(&key, 4))),
+            1_i32,
+        );
+        let found: Vec<(i64, i64, i32)> = locks
+            .iter()
+            .map(|row| (row.get(0), row.get(1), row.get(2)))
+            .collect();
+        assert_eq!(found, vec![expected]);
+
+        // The two-argument space, kept for the migration lock, does not
+        // meet a renewal's key even with the same bits.
+        let two_argument = ok(
+            other
+                .query_one(
+                    "SELECT pg_try_advisory_xact_lock($1, $2)",
+                    &[
+                        &i32::from_be_bytes(half(&key, 0)),
+                        &i32::from_be_bytes(half(&key, 4)),
+                    ],
+                )
+                .await,
+            "try the two-argument lock of the same bits",
+        );
+        assert!(two_argument.get::<_, bool>(0));
+        ok(held.commit().await, "commit the holder's transaction");
+    }
+
+    #[tokio::test]
+    async fn a_sign_out_delete_does_not_wait_for_a_held_renewal_lock() {
+        let schema = Scratch::migrated("session_lock").await;
+        let (mut holder, mut other) = (schema.connect().await, schema.connect().await);
+        let key = fresh_key();
+        sessions::tests::add_sealed_session(&other, &key, "target", 3_600, -120).await;
+
+        let held = ok(holder.transaction().await, "open the holder's transaction");
+        assert_eq!(try_renewal_lock(&held, &key).await, Ok(()));
+        let reread = ok(
+            held.query(
+                "SELECT session_key FROM sessions WHERE session_key = $1",
+                &[&key.as_slice()],
+            )
+            .await,
+            "re-read the row under the lock",
+        );
+        assert_eq!(reread.len(), 1);
+
+        let deleted = ok(
+            guarded(
+                other.execute(
+                    "DELETE FROM sessions WHERE session_key = $1",
+                    &[&key.as_slice()],
+                ),
+                "the sign-out DELETE answers while the renewal lock is held",
+            )
+            .await,
+            "sign out",
+        );
+        assert_eq!(deleted, 1);
+
+        let trying = ok(other.transaction().await, "open the other transaction");
+        assert_eq!(
+            try_renewal_lock(&trying, &key).await,
+            Err(RenewalLockError::Busy)
+        );
+        ok(trying.rollback().await, "roll back the other transaction");
+        ok(held.commit().await, "commit the holder's transaction");
+        schema.drop().await;
+    }
+
+    #[tokio::test]
+    async fn a_waiting_renewal_gives_up_at_its_deadline() {
+        let (mut holder, mut other) = (connect().await, connect().await);
+        let key = fresh_key();
+        let held = ok(holder.transaction().await, "open the holder's transaction");
+        assert_eq!(try_renewal_lock(&held, &key).await, Ok(()));
+
+        let waiting = ok(other.transaction().await, "open the waiting transaction");
+        let started = Instant::now();
+        let deadline = started + Duration::from_millis(400);
+        assert_eq!(
+            guarded(
+                wait_renewal_lock(&waiting, &key, deadline),
+                "a waiting renewal gives up instead of hanging",
+            )
+            .await,
+            Err(RenewalLockError::Busy)
+        );
+        let waited = started.elapsed();
+        assert!(
+            waited >= Duration::from_millis(350),
+            "gave up after {waited:?}"
+        );
+        assert!(waited < Duration::from_secs(3), "gave up after {waited:?}");
+
+        ok(
+            guarded(
+                waiting.rollback(),
+                "the database gives up the wait so the rollback answers",
+            )
+            .await,
+            "roll back the waiting transaction",
+        );
+        assert_eq!(
+            ok(
+                guarded(
+                    other.query_one("SELECT 1", &[]),
+                    "the connection answers in time"
+                )
+                .await,
+                "the connection stays usable"
+            )
+            .get::<_, i32>(0),
+            1
+        );
+        ok(held.commit().await, "commit the holder's transaction");
+    }
+
+    #[tokio::test]
+    async fn a_waiting_renewal_takes_the_lock_once_it_is_released() {
+        let (mut holder, mut other) = (connect().await, connect().await);
+        let key = fresh_key();
+        let held = ok(holder.transaction().await, "open the holder's transaction");
+        assert_eq!(try_renewal_lock(&held, &key).await, Ok(()));
+
+        let waiting = ok(other.transaction().await, "open the waiting transaction");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let release = async {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            ok(held.commit().await, "commit the holder's transaction");
+        };
+        let (taken, ()) = guarded(
+            async { tokio::join!(wait_renewal_lock(&waiting, &key, deadline), release) },
+            "the waiting renewal takes the released lock",
+        )
+        .await;
+        assert_eq!(taken, Ok(()));
+        ok(waiting.commit().await, "commit the waiting transaction");
+    }
+
+    #[tokio::test]
+    async fn a_renewal_whose_deadline_has_passed_gives_up_without_waiting() {
+        let mut client = connect().await;
+        let key = fresh_key();
+        let waiting = ok(client.transaction().await, "open the waiting transaction");
+        assert_eq!(
+            wait_renewal_lock(&waiting, &key, Instant::now()).await,
+            Err(RenewalLockError::Busy)
+        );
+        ok(
+            waiting.rollback().await,
+            "roll back the waiting transaction",
+        );
+        assert!(is_free(&client, &key).await);
+    }
+
+    #[tokio::test]
+    async fn a_free_renewal_lock_reached_after_the_deadline_is_busy() {
+        let (mut client, other) = (connect().await, connect().await);
+        let key = fresh_key();
+        let waiting = ok(client.transaction().await, "open the waiting transaction");
+        // A statement queued first on the same connection delays every step
+        // of the wait well past its deadline, whatever the timing.
+        let deadline = Instant::now() + Duration::from_millis(100);
+        let (slept, taken) = guarded(
+            async {
+                tokio::join!(
+                    biased;
+                    waiting.execute("SELECT pg_sleep(1)", &[]),
+                    wait_renewal_lock(&waiting, &key, deadline),
+                )
+            },
+            "the delayed wait answers",
+        )
+        .await;
+        ok(slept, "the queued sleep");
+        assert_eq!(taken, Err(RenewalLockError::Busy));
+
+        ok(
+            waiting.rollback().await,
+            "roll back the waiting transaction",
+        );
+        assert_eq!(
+            ok(
+                client.query_one("SELECT 1", &[]).await,
+                "the connection stays usable"
+            )
+            .get::<_, i32>(0),
+            1
+        );
+        assert!(is_free(&other, &key).await);
+    }
+
+    #[tokio::test]
+    async fn a_lost_connection_is_unavailable_not_busy() {
+        let (mut lost, mut other) = (connect().await, connect().await);
+        let key = fresh_key();
+        let pid: i32 = ok(
+            guarded(
+                lost.query_one("SELECT pg_backend_pid()", &[]),
+                "read backend pid in time",
+            )
+            .await,
+            "a pid",
+        )
+        .get(0);
+        let held = hold_renewal_lock(&mut lost, &other, &key).await;
+
+        let blocked = ok(
+            guarded(other.transaction(), "open blocked transaction in time").await,
+            "open blocked transaction",
+        );
+        assert_eq!(
+            guarded(
+                try_renewal_lock(&blocked, &key),
+                "check renewal lock exclusion in time",
+            )
+            .await,
+            Err(RenewalLockError::Busy)
+        );
+        ok(
+            guarded(blocked.rollback(), "roll back blocked transaction in time").await,
+            "roll back blocked transaction",
+        );
+
+        let ended = ok(
+            guarded(
+                other.query_one("SELECT pg_terminate_backend($1, 5000)", &[&pid]),
+                "end the other connection in time",
+            )
+            .await,
+            "end the other connection",
+        );
+        assert!(ended.get::<_, bool>(0));
+
+        // PostgreSQL releases the advisory lock when the holder's connection
+        // ends, even while the lost transaction handle stays alive here.
+        let reacquired = ok(
+            guarded(
+                other.transaction(),
+                "open reacquisition transaction in time",
+            )
+            .await,
+            "open reacquisition transaction",
+        );
+        assert_eq!(
+            guarded(
+                try_renewal_lock(&reacquired, &key),
+                "reacquire renewal lock after disconnect in time",
+            )
+            .await,
+            Ok(())
+        );
+
+        assert_eq!(
+            guarded(
+                try_renewal_lock(&held, &key),
+                "lost try_renewal_lock answers in time",
+            )
+            .await,
+            Err(RenewalLockError::Unavailable)
+        );
+        let deadline = Instant::now() + Duration::from_secs(1);
+        assert_eq!(
+            guarded(
+                wait_renewal_lock(&held, &key, deadline),
+                "lost wait_renewal_lock answers in time",
+            )
+            .await,
+            Err(RenewalLockError::Unavailable)
+        );
+
+        ok(
+            guarded(
+                reacquired.commit(),
+                "commit reacquisition transaction in time",
+            )
+            .await,
+            "commit reacquisition transaction",
+        );
+        assert!(is_free(&other, &key).await);
+    }
+}

@@ -7,6 +7,7 @@ import { generateKeyPairSync, randomBytes, randomUUID, sign } from 'node:crypto'
 import { chmod, copyFile, mkdir, readFile, symlink, writeFile } from 'node:fs/promises'
 import { isAbsolute, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
+import { writeSessionStoreInputs } from '../tests/session-store-inputs.mjs'
 
 const [root, yamlPath, service] = process.argv.slice(2)
 if (![root, yamlPath, service].every(path => path && isAbsolute(path)) || process.argv.length !== 5) {
@@ -48,6 +49,7 @@ for (const [name, value] of Object.entries(people)) {
 await write('session/secrets/review-desk-client', people.REVIEW_DESK_CLIENT_SECRET)
 await write('session/secrets/review-admin-client', people.REVIEW_ADMIN_CLIENT_SECRET)
 await write('session/secrets/audit-key', random())
+await writeSessionStoreInputs(root, write)
 await copyFile(new URL('thunderid.yaml', base), join(root, 'thunderid/bootstrap.yaml'))
 await chmod(join(root, 'thunderid/bootstrap.yaml'), 0o600)
 

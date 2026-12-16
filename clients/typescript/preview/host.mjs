@@ -82,6 +82,17 @@ function serviceCallerKey(value) {
   return undefined
 }
 
+// A delivery Session's webhook check admitted names a webhook service caller.
+function webhookCaller(value) {
+  if (value === null || !/^[A-Za-z0-9_-]{1,16384}$/u.test(value)) return false
+  try {
+    const caller = JSON.parse(Buffer.from(value, 'base64url').toString('utf8'))
+    return caller?.kind === 'service' && caller.via === 'webhook'
+  } catch {
+    return false
+  }
+}
+
 // The gateway reaches every function but those in `coordinatorOnly`, which no
 // page calls. Coordinator reaches only those in `machineFunctions`, which
 // declare a machine caller.
@@ -157,8 +168,12 @@ export async function startFunctionHost(handlers, {
         return new Response('Caller required', { status: 401 })
       }
       const machine = coordinator || request.headers.get(previewMachineHeader) === '1'
+      // The gateway relays a webhook delivery only to a function with a
+      // webhook caller, whatever its other callers.
+      const webhook = !machine && webhookCaller(request.headers.get(functionCallHeaders.caller))
       if (machine ? !(generation?.machineFunctions ?? machineFunctions).has(name)
-        : (generation?.policy.coordinatorFunctions ?? coordinatorOnly).has(name)) {
+        : webhook ? !(generation?.policy.webhookFunctions ?? new Set()).has(name)
+          : (generation?.policy.coordinatorFunctions ?? coordinatorOnly).has(name)) {
         return new Response('Not Found', { status: 404 })
       }
       const { headers } = request
@@ -181,16 +196,18 @@ export async function startFunctionHost(handlers, {
         headers.set('traceparent', callTraceparent(id))
         headers.set(functionCallHeaders.timeout, String(generation?.functionTimeouts[name] ?? timeoutFor(name)))
       }
-      if (machine) {
+      if (machine || webhook) {
         callerKey = serviceCallerKey(headers.get(functionCallHeaders.caller))
         if (callerKey === undefined) return new Response('Caller required', { status: 401 })
       }
       const publicCall = !machine && headers.get(functionCallHeaders.caller) === publicCallerHeader
       // The handler sees the call's public URL: the page's origin, when the
-      // gateway names it, and the function's public path.
+      // gateway names it, and the function's public path. A webhook's path
+      // never carries its token.
       const url = new URL(request.url)
       const below = url.pathname.slice(('/functions/' + name).length)
-      const publicRequest = new Request((origin ?? url.origin) + '/api/functions/' + name + below + url.search, {
+      const route = webhook ? '/api/webhooks/functions/' : '/api/functions/'
+      const publicRequest = new Request((origin ?? url.origin) + route + name + below + url.search, {
         method: request.method, headers, body: request.body, duplex: 'half', signal: request.signal,
       })
       const call = 'Function ' + name + ' call ' + headers.get(functionCallHeaders.id)

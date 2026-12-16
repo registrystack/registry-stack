@@ -90,6 +90,39 @@ test('a checked Session product upload keeps its known length instead of becomin
   ])
 })
 
+test('a checked Session product budget can reach 900 seconds without the answer margin', async t => {
+  const product = await listen(t, (_request, response) => response.writeHead(204).end())
+  let remaining = 900_000
+  const session = {
+    async passCheck() {
+      return { kind: 'allow', headers: new Headers({
+        authorization: 'Bearer checked-product-token',
+        [functionCallHeaders.id]: '1'.repeat(32),
+        [functionCallHeaders.timeout]: String(remaining),
+      }) }
+    },
+    accessActor() {
+      return { actor: 'renderer', profile: null }
+    },
+  }
+  const forward = createSessionPassForwarder({
+    session, products: { render: { origin: product.origin, kind: 'render' } },
+  })
+  const door = await listen(t, forward, { capture: false })
+  const swap = () => fetch(door.origin + '/products/render/v1/render', {
+    headers: { [functionDoorHeaders.authority]: 'caller' },
+  })
+  const timeout = t.mock.method(AbortSignal, 'timeout')
+  const accepted = await swap()
+  remaining = 900_001
+  const refused = await swap()
+  assert.equal(refused.status, 503)
+  assert.equal((await refused.json()).code, 'session.unavailable')
+  assert.equal(accepted.status, 204)
+  assert.equal(product.calls.length, 1)
+  assert.deepEqual(timeout.mock.calls.map(call => call.arguments[0]), [900_000])
+})
+
 test('a checked Session caller product call uses its remaining function deadline', { timeout: 1000 }, async t => {
   await checkProductDeadline(t, 'caller')
 })

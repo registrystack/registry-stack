@@ -1,14 +1,21 @@
 import staticTypes from './static-types.json' with { type: 'json' }
 import { configureEgressProxy, isValidRelayHost } from './egress-fetch.mjs'
+import {
+  ManifestConnectionsError,
+  MIGRATION_ERROR_CODES,
+  MigrationError,
+  parseManifestConnections,
+  runConnectionMigrations,
+} from './migrations.mjs'
+import { STORE_CLEANUP_BATCH, initialiseStore, postgresStore, removeExpiredEntries } from './store.mjs'
 import { createHash, randomUUID } from 'node:crypto'
 import { constants, realpathSync } from 'node:fs'
 import { lstat, open, readFile, readdir, realpath, unlink } from 'node:fs/promises'
 import { isBuiltin, registerHooks } from 'node:module'
-import { connect } from 'node:net'
+import { Socket, connect, isIPv6 } from 'node:net'
 import { dirname, extname, isAbsolute, join, relative, resolve as resolvePath, sep } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { promisify } from 'node:util'
-import { brotliDecompress, constants as zlibConstants, gunzip, inflate, inflateRaw, zstdDecompress } from 'node:zlib'
+import { Client as PgClient, Pool as PgPool } from 'pg'
 import { serve } from 'srvx/node'
 
 // Session's gateway sends admitted calls to the function listener with the public path,
@@ -19,42 +26,81 @@ const secretName = /^[a-z][a-z0-9-]{0,62}$/u
 const digestHex = /^[0-9a-f]{64}$/u
 const callIdHex = /^[0-9a-f]{32}$/u
 const maximumFunctions = 64
+const maximumFunctionTimeoutSeconds = 900
 // The manifest size rstack dev export-preview accepts.
 const maximumManifestBytes = 1024 * 1024
 // The largest request limit a manifest can declare. The binding enforces it on the live body.
 const maxFunctionBodySize = 8 * 1024 * 1024
-// The limit on a function's answer, once decoded, that the dev gateway and this host collect.
-const maxAnswerSize = 4 * 1024 * 1024
 const defaultSecretsDir = '/run/secrets/functions'
 const defaultConnectionsDir = '/run/connections/functions'
 const connectionSecretPrefix = 'connection-'
-const connectionName = /^[a-z][a-z0-9-]{0,29}$/u
+// The service store's mapping, credential and CA bundle file names. A connection's mapping ends
+// in .json and its credential starts with connection-, so no connection name can take them.
+const storeMountName = 'service-store'
+// The binding's collection name rule.
+const collectionName = /^[a-z](?:[a-z0-9-]{0,28}[a-z0-9])?$/u
+const storeCleanupIntervalMs = 10 * 60 * 1000
 const maximumConnectionBytes = 16 * 1024
+const maximumCaBundleBytes = 256 * 1024
+const defaultMigrationConnectTimeoutMs = 30_000
+const untrustedCertificateErrorCodes = new Set([
+  'ERR_TLS_CERT_ALTNAME_INVALID',
+  'ERR_TLS_CERT_ALTNAME_FORMAT',
+  'ERR_SSL_CERTIFICATE_VERIFY_FAILED',
+  'UNABLE_TO_GET_ISSUER_CERT',
+  'UNABLE_TO_GET_ISSUER_CERT_LOCALLY',
+  'UNABLE_TO_VERIFY_LEAF_SIGNATURE',
+  'DEPTH_ZERO_SELF_SIGNED_CERT',
+  'SELF_SIGNED_CERT_IN_CHAIN',
+  'CERT_HAS_EXPIRED',
+  'CERT_NOT_YET_VALID',
+  'CERT_REVOKED',
+  'CERT_SIGNATURE_FAILURE',
+  'CERT_UNTRUSTED',
+  'CERT_REJECTED',
+  'CERT_CHAIN_TOO_LONG',
+  'INVALID_CA',
+  'INVALID_PURPOSE',
+  'PATH_LENGTH_EXCEEDED',
+  'HOSTNAME_MISMATCH',
+  'CA_MD_TOO_WEAK',
+  'EE_KEY_TOO_SMALL',
+  'CA_KEY_TOO_SMALL',
+  'UNABLE_TO_GET_CRL',
+  'CRL_HAS_EXPIRED',
+  'CRL_NOT_YET_VALID',
+])
+const unreachableErrorCodes = new Set([
+  'ECONNREFUSED',
+  'ECONNRESET',
+  'ECONNABORTED',
+  'EPIPE',
+  'ETIMEDOUT',
+  'EHOSTUNREACH',
+  'EHOSTDOWN',
+  'ENETUNREACH',
+  'ENETDOWN',
+  'ENOTFOUND',
+  'EAI_AGAIN',
+  'EAI_NONAME',
+  'EAI_FAIL',
+  'ERR_SOCKET_CLOSED',
+  'ERR_TLS_HANDSHAKE_TIMEOUT',
+])
+const pemBeginLine = /^-----BEGIN ([A-Z0-9 ]+)-----\r?$/gmu
+const pemEndLine = /^-----END ([A-Z0-9 ]+)-----\r?$/gmu
+const pemCertificateBlock = /^-----BEGIN CERTIFICATE-----\r?\n(?:[A-Za-z0-9+/]+\r?\n)*(?:[A-Za-z0-9+/]+={0,2}\r?\n)-----END CERTIFICATE-----\r?$/gmu
 // The host's own answers outside a function call carry a short body, never error text.
 const answers = new Map([[401, 'Caller required'], [404, 'Not Found'], [405, 'Method Not Allowed']])
 // The methods a Fetch Request cannot carry.
 const forbiddenMethods = new Set(['CONNECT', 'TRACE', 'TRACK'])
 // The statuses whose answer has no body.
 const emptyStatuses = new Set([204, 205, 304])
-// The headers that frame the bytes a function answered with. The host sends the decoded bytes,
-// so it drops them and lets its server frame the answer.
-const answerFraming = ['connection', 'content-encoding', 'content-length', 'keep-alive', 'transfer-encoding']
+// The hop-by-hop headers stripped from a function's answer before the host frames it.
+// Content-Encoding stays intact so the caller receives the original bytes and coding.
+const answerHopByHop = ['connection', 'keep-alive', 'proxy-connection', 'te', 'trailer', 'transfer-encoding', 'upgrade']
 const problemType = 'https://id.registrystack.org/problems/registry-platform/function/'
 const functionOutcomeHeader = 'registry-function-outcome'
-// The content codings Node's fetch decodes, as leniently and to the same limits: an answer may
-// name five at most, and one naming any other coding passes as it is.
-const maxContentCodings = 5
-const decodeLimit = { maxOutputLength: maxAnswerSize }
-const zlibLenient = { ...decodeLimit, finishFlush: zlibConstants.Z_SYNC_FLUSH }
-const decodeGzip = bytes => promisify(gunzip)(bytes, zlibLenient)
-const answerDecoders = new Map([
-  ['gzip', decodeGzip],
-  ['x-gzip', decodeGzip],
-  // A deflate answer may come with or without its zlib wrapper.
-  ['deflate', bytes => bytes.length === 0 ? bytes : promisify((bytes[0] & 0x0f) === 8 ? inflate : inflateRaw)(bytes, zlibLenient)],
-  ['br', bytes => promisify(brotliDecompress)(bytes, { ...decodeLimit, finishFlush: zlibConstants.BROTLI_OPERATION_FLUSH })],
-  ['zstd', bytes => promisify(zstdDecompress)(bytes, { ...decodeLimit, finishFlush: zlibConstants.ZSTD_e_end })],
-])
 // The static files the rstack dev preview gateway serves: every file of these types below the
 // static output whose path segments are all plain names.
 const contentTypes = new Map(Object.entries(staticTypes))
@@ -81,18 +127,6 @@ const counted = (value, maximum) => Number.isInteger(value) && value >= 1 && val
 
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value)
 
-function connectionDeclarations(value) {
-  if (value === undefined) return new Map()
-  if (!object(value)) return undefined
-  const declarations = new Map()
-  for (const [name, entry] of Object.entries(value)) {
-    if (!connectionName.test(name) || !object(entry) || Object.keys(entry).length !== 1
-      || (entry.kind !== 'tcp' && entry.kind !== 'postgres')) return undefined
-    declarations.set(name, entry.kind)
-  }
-  return declarations
-}
-
 function connectionReferences(refs, declarations) {
   if (!Array.isArray(refs)) return undefined
   const names = new Set()
@@ -105,22 +139,48 @@ function connectionReferences(refs, declarations) {
   return [...names]
 }
 
+// Distinct collection names, each one the store declares.
+const collectionReferences = (refs, declared) => Array.isArray(refs)
+  && refs.every(name => typeof name === 'string' && collectionName.test(name) && declared.includes(name))
+  && new Set(refs).size === refs.length
+
+// The service's store collections, as export-preview writes them: absent, or one or more
+// distinct names. No collections means no store.
+function storeCollections(store) {
+  if (store === undefined) return []
+  if (!object(store) || Object.keys(store).length !== 1 || !Array.isArray(store.collections)
+    || store.collections.length === 0 || !collectionReferences(store.collections, store.collections)) return undefined
+  return store.collections
+}
+
 // The functions the manifest declares, as export-preview writes them: one item per function,
 // with its module at functions/<id>.mjs, the secrets it declared and its limits. Which caller
 // may call a function is Session's to check, not the host's.
-function functionItems(functions, declarations) {
+function functionItems(functions, declarations, collections) {
   if (!Array.isArray(functions) || functions.length > maximumFunctions) return undefined
   const items = functions.map(item => {
-    const { id, entry, secrets, timeoutSeconds, bodyBytes, concurrency } = item ?? {}
+    const { id, entry, secrets, timeoutSeconds, bodyBytes, concurrency, stream } = item ?? {}
     const connections = connectionReferences(item?.connections === undefined ? [] : item.connections, declarations)
-    const valid = connections && typeof id === 'string' && localId.test(id) && entry === `functions/${id}.mjs`
+    const store = item?.store === undefined ? [] : item.store
+    const valid = connections && collectionReferences(store, collections)
+      && typeof id === 'string' && localId.test(id) && entry === `functions/${id}.mjs`
       && Array.isArray(secrets) && secrets.every(name => typeof name === 'string' && secretName.test(name))
       && new Set(secrets).size === secrets.length
       && !secrets.some(name => name.startsWith(connectionSecretPrefix))
-      && counted(timeoutSeconds, 900) && counted(bodyBytes, maxFunctionBodySize)
+      && !(collections.length > 0 && secrets.includes(storeMountName))
+      && counted(timeoutSeconds, maximumFunctionTimeoutSeconds) && counted(bodyBytes, maxFunctionBodySize)
       && counted(concurrency?.perCaller, 64) && counted(concurrency?.total, 256)
       && concurrency.perCaller <= concurrency.total
-    return valid ? { id, secrets, connections, timeoutSeconds, bodyBytes, concurrency } : undefined
+    if (!valid) return undefined
+    const limits = { timeoutSeconds, bodyBytes }
+    if (stream !== undefined) {
+      if (!object(stream) || Object.keys(stream).length !== 3
+        || !counted(stream.idleSeconds, maximumFunctionTimeoutSeconds)
+        || !counted(stream.maximumSeconds, maximumFunctionTimeoutSeconds) || stream.maximumSeconds < timeoutSeconds
+        || typeof stream.productCalls !== 'boolean') return undefined
+      limits.stream = Object.freeze(stream)
+    }
+    return { id, secrets, connections, store, concurrency, limits: Object.freeze(limits) }
   })
   if (items.some(item => !item) || new Set(items.map(item => item.id)).size !== items.length) return undefined
   return items
@@ -174,18 +234,29 @@ async function readBundle(directory) {
     return buffer.subarray(0, length)
   })
   const manifest = parsedManifest(manifestBytes)
-  const connections = connectionDeclarations(manifest.connections)
-  const functions = connections && functionItems(manifest.functions, connections)
+  let manifestConnections
+  try {
+    manifestConnections = parseManifestConnections(manifest.connections)
+  } catch (error) {
+    if (error instanceof ManifestConnectionsError) manifestConnections = undefined
+    else throw error
+  }
+  const connections = manifestConnections?.connections
+  const collections = storeCollections(manifest.store)
+  const functions = connections && collections && functionItems(manifest.functions, connections, collections)
   const page = previewPage(manifest.preview)
   // A relative static output with no empty, current or parent segment.
   if (!functions || !page || typeof manifest.declarationDigest !== 'string' || !digestHex.test(manifest.declarationDigest)
     || typeof manifest.serviceId !== 'string' || !localId.test(manifest.serviceId)
     || typeof manifest.staticOutput !== 'string'
-    || !manifest.staticOutput.split('/').every(part => part && part !== '.' && part !== '..')) {
+    || !manifest.staticOutput.split('/').every(part => part && part !== '.' && part !== '..')
+    || (manifestConnections.migrations.size > 0
+      && (manifest.staticOutput === 'migrations' || manifest.staticOutput.startsWith('migrations/')))) {
     throw new HostError('Use a preview bundle from rstack dev export-preview.')
   }
   const modulePaths = functions.map(({ id }) => [id, 'functions/' + id + '.mjs'])
   const assetPaths = staticRoutes(paths, manifest.staticOutput)
+  const migrationPaths = manifestConnections.migrationPaths
   const retained = new Map()
   const required = new Set([...modulePaths, ...assetPaths].map(([, path]) => path))
   // The page is one of the files the host serves, as the rstack dev gateway requires. One the
@@ -195,7 +266,11 @@ async function readBundle(directory) {
     if (paths.includes(pagePath)) throw new HostError('The preview page is a file the host does not serve.')
     required.add(pagePath)
   }
-  // Use only the bytes hashed here for the manifest, modules and served assets.
+  for (const path of migrationPaths) {
+    if (required.has(path)) throw new HostError('Use a preview bundle from rstack dev export-preview.')
+    required.add(path)
+  }
+  // Use only the bytes hashed here for the manifest, modules, served assets and inventoried migrations.
   const hashes = []
   for (const path of paths) {
     const hash = createHash('sha256')
@@ -222,6 +297,9 @@ async function readBundle(directory) {
     root,
     functions,
     connections,
+    manifestConnections,
+    storeDeclared: collections.length > 0,
+    migrationBytes: new Map(migrationPaths.map(path => [path, retained.get(path)])),
     manifestDigest: createHash('sha256').update(manifestBytes).digest('hex'),
     declarationDigest: manifest.declarationDigest,
     serviceId: manifest.serviceId,
@@ -447,7 +525,7 @@ async function functionSecrets(functions, directory) {
 }
 
 // Read only a bounded regular file. Kubernetes projects ConfigMaps and Secrets through links.
-async function readConnectionJson(path, refused, ownerOnly = false) {
+async function readBoundedFile(path, maxBytes, refused, { ownerOnly = false } = {}) {
   try {
     const file = await open(path, constants.O_RDONLY | constants.O_NONBLOCK)
     try {
@@ -455,15 +533,15 @@ async function readConnectionJson(path, refused, ownerOnly = false) {
       if (!status.isFile() || (ownerOnly && (
         status.uid !== process.geteuid() || !(status.mode & 0o400) || (status.mode & 0o077)
       ))) throw refused
-      const buffer = Buffer.alloc(maximumConnectionBytes + 1)
+      const buffer = Buffer.alloc(maxBytes + 1)
       let length = 0
       while (length < buffer.length) {
         const { bytesRead } = await file.read(buffer, length, buffer.length - length, length)
         if (bytesRead === 0) break
         length += bytesRead
       }
-      if (length > maximumConnectionBytes) throw refused
-      return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(buffer.subarray(0, length)))
+      if (length > maxBytes) throw refused
+      return new TextDecoder('utf-8', { fatal: true }).decode(buffer.subarray(0, length))
     } finally {
       await file.close()
     }
@@ -471,6 +549,97 @@ async function readConnectionJson(path, refused, ownerOnly = false) {
     // Neither parser errors nor I/O errors belong in the host's startup output.
     throw refused
   }
+}
+
+async function readConnectionJson(path, refused, ownerOnly = false) {
+  const text = await readBoundedFile(path, maximumConnectionBytes, refused, { ownerOnly })
+  try {
+    return JSON.parse(text)
+  } catch {
+    throw refused
+  }
+}
+
+async function readConnectionCaBundle(path, refused) {
+  const text = await readBoundedFile(path, maximumCaBundleBytes, refused)
+  if (!text || /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/u.test(text) || text.includes('PRIVATE KEY')) {
+    throw refused
+  }
+  const begins = [...text.matchAll(pemBeginLine)]
+  const ends = [...text.matchAll(pemEndLine)]
+  const blocks = [...text.matchAll(pemCertificateBlock)]
+  if (begins.length === 0 || begins.length !== ends.length || blocks.length !== begins.length
+    || begins.some(match => match[1] !== 'CERTIFICATE')
+    || ends.some(match => match[1] !== 'CERTIFICATE')) {
+    throw refused
+  }
+  return text
+}
+
+function parseIpv6Groups(host) {
+  if (!/^[0-9a-f:]+$/u.test(host) || !isIPv6(host)) return null
+  const halves = host.split('::')
+  if (halves.length > 2) return null
+  const left = halves[0] ? halves[0].split(':') : []
+  const right = halves.length === 2 && halves[1] ? halves[1].split(':') : []
+  const missing = halves.length === 2 ? 8 - (left.length + right.length) : 0
+  if (missing < 0) return null
+  const groups = [...left, ...Array(missing).fill('0'), ...right]
+  if (groups.length !== 8) return null
+  return groups.map(part => Number.parseInt(part, 16))
+}
+
+function isBlockedIpv6(groups) {
+  const [g0, g1, g2, g3, g4, g5] = groups
+  return (g0 === 0 && g1 === 0 && g2 === 0 && g3 === 0 && g4 === 0 && (g5 === 0 || g5 === 0xffff))
+    || (g0 === 0 && g1 === 0 && g2 === 0 && g3 === 0 && g4 === 0xffff && g5 === 0)
+    || (g0 === 0x0064 && g1 === 0xff9b && ((g2 === 0 && g3 === 0 && g4 === 0 && g5 === 0) || g2 === 0x0001))
+    || g0 === 0x2002
+    || (g0 === 0xfd00 && g1 === 0x0ec2)
+    || (g0 & 0xffc0) === 0xfe80
+    || (g0 & 0xff00) === 0xff00
+}
+
+function isValidServerName(value) {
+  if (typeof value !== 'string') return false
+  if (isValidRelayHost(value)) return true
+  const groups = parseIpv6Groups(value)
+  return groups !== null && !isBlockedIpv6(groups)
+}
+
+function expectedConnectionCaBundleFile(secretsDirectory, name) {
+  return join(secretsDirectory, `${connectionSecretPrefix}${name}-ca.pem`)
+}
+
+// A mapping file's address. A postgres mapping names its CA bundle only at expectedCaFile.
+function parseConnectionMapping(kind, address, expectedCaFile, refused) {
+  if (!object(address) || !Object.hasOwn(address, 'kind') || address.kind !== kind
+    || !Object.hasOwn(address, 'host') || typeof address.host !== 'string'
+    || !isValidRelayHost(address.host)
+    || !Object.hasOwn(address, 'port') || !counted(address.port, 65535)) {
+    throw refused
+  }
+  const { host, port } = address
+  const relay = `${host}:${port}`
+  if (kind === 'tcp') {
+    if (Object.keys(address).length !== 3) throw refused
+    return Object.freeze({ kind, host, port, relay })
+  }
+  if (kind !== 'postgres') throw refused
+  const hasCaBundleFile = Object.hasOwn(address, 'caBundleFile')
+  if (Object.keys(address).length !== (hasCaBundleFile ? 6 : 5)) throw refused
+  if (!Object.hasOwn(address, 'database')) throw refused
+  const { database } = address
+  if (typeof database !== 'string' || !database || !database.isWellFormed()
+    || Buffer.byteLength(database) > 63 || /[\x00-\x1f\x7f]/u.test(database)) {
+    throw refused
+  }
+  if (!Object.hasOwn(address, 'serverName') || !isValidServerName(address.serverName)) throw refused
+  if (hasCaBundleFile && address.caBundleFile !== expectedCaFile) throw refused
+  return Object.freeze({
+    kind, host, port, relay, database, serverName: address.serverName,
+    ...(hasCaBundleFile && { caBundleFile: expectedCaFile }),
+  })
 }
 
 async function mountedConnections(declarations, directory, secretsDirectory) {
@@ -484,35 +653,314 @@ async function mountedConnections(declarations, directory, secretsDirectory) {
   for (const [name, kind] of declarations) {
     const invalidMapping = new HostError(`Connection ${name} is missing a valid mapping file.`)
     const address = await readConnectionJson(join(directory, name + '.json'), invalidMapping)
-    const postgres = kind === 'postgres'
-    if (!object(address) || address.kind !== kind || typeof address.host !== 'string'
-      || !isValidRelayHost(address.host) || !counted(address.port, 65535)
-      || Object.keys(address).length !== (postgres ? 4 : 3)) throw invalidMapping
-    const { host, port } = address
-    const relay = `${host}:${port}`
-    if (!postgres) {
-      connections.set(name, { value: Object.freeze({ kind, host, port }), redact: [], relay })
+    const mapping = parseConnectionMapping(kind, address, expectedConnectionCaBundleFile(secretsDirectory, name), invalidMapping)
+    if (kind !== 'postgres') {
+      connections.set(name, {
+        value: Object.freeze({ kind, host: mapping.host, port: mapping.port }),
+        redact: [],
+        relay: mapping.relay,
+      })
       continue
     }
-    const { database } = address
-    if (typeof database !== 'string' || !database || !database.isWellFormed()
-      || Buffer.byteLength(database) > 63 || /[\x00-\x1f\x7f]/u.test(database)) throw invalidMapping
-    const invalidCredential = new HostError(`Connection ${name} is missing a valid credential file.`)
-    const credential = await readConnectionJson(join(secretsDirectory, connectionSecretPrefix + name), invalidCredential, true)
-    if (!object(credential) || Object.keys(credential).length !== 2
-      || ![credential.user, credential.password].every(value => typeof value === 'string' && value && value.isWellFormed())) {
-      throw invalidCredential
-    }
-    const { user, password } = credential
-    const encodedPassword = encodeURIComponent(password)
-    const url = `postgresql://${encodeURIComponent(user)}:${encodedPassword}@${host}:${port}/${encodeURIComponent(database)}`
+    const { target, redact } = await postgresTarget(`Connection ${name}`, mapping, join(secretsDirectory, connectionSecretPrefix + name))
+    const { user, password, ca } = target
+    const tls = Object.freeze({
+      serverName: mapping.serverName,
+      ...(ca !== undefined && { ca }),
+    })
     connections.set(name, {
-      value: Object.freeze({ kind, url }),
-      redact: [url, encodeURIComponent(url), password, encodedPassword, encodeURIComponent(encodedPassword)],
-      relay,
+      value: Object.freeze({
+        kind,
+        host: mapping.host,
+        port: mapping.port,
+        database: mapping.database,
+        user,
+        password,
+        tls,
+      }),
+      redact,
+      relay: mapping.relay,
+      migration: target,
     })
   }
   return connections
+}
+
+// A PostgreSQL mapping's credential and CA bundle, read as the mapping names them, with the
+// spellings of the password a diagnostic may hold.
+async function postgresTarget(subject, mapping, credentialPath) {
+  const invalidCredential = new HostError(`${subject} is missing a valid credential file.`)
+  const credential = await readConnectionJson(credentialPath, invalidCredential, true)
+  if (!object(credential) || Object.keys(credential).length !== 2
+    || ![credential.user, credential.password].every(value => typeof value === 'string' && value && value.isWellFormed())) {
+    throw invalidCredential
+  }
+  let ca
+  if (mapping.caBundleFile !== undefined) {
+    const invalidCaBundle = new HostError(`${subject} is missing a valid CA bundle file.`)
+    ca = await readConnectionCaBundle(mapping.caBundleFile, invalidCaBundle)
+  }
+  const { user, password } = credential
+  const encodedPassword = encodeURIComponent(password)
+  const urlPassword = Object.assign(new URL('postgresql://host'), { password }).password
+  return {
+    target: Object.freeze({
+      host: mapping.host,
+      port: mapping.port,
+      database: mapping.database,
+      user,
+      password,
+      serverName: mapping.serverName,
+      ...(ca !== undefined && { ca }),
+    }),
+    redact: [
+      password,
+      encodedPassword,
+      encodeURIComponent(encodedPassword),
+      urlPassword,
+      encodeURIComponent(urlPassword),
+    ],
+  }
+}
+
+// The service store's mount, under its own names in the connections and secrets directories.
+async function mountedStore(directory, secretsDirectory) {
+  if (!isAbsolute(directory ?? '')) throw new HostError('Use an absolute function connections directory.')
+  if (!isAbsolute(secretsDirectory ?? '')) throw new HostError('Use an absolute function secrets directory.')
+  const invalidMapping = new HostError('The service store is missing a valid mapping file.')
+  const address = await readConnectionJson(join(directory, storeMountName), invalidMapping)
+  const mapping = parseConnectionMapping('postgres', address, join(secretsDirectory, storeMountName + '-ca.pem'), invalidMapping)
+  const { target, redact } = await postgresTarget('The service store', mapping, join(secretsDirectory, storeMountName))
+  return { target, redact, relay: mapping.relay }
+}
+
+// Connects TCP to the mapped relay while pg.Client uses the upstream serverName for TLS
+// verification and DNS-only SNI (pg sets options.servername from config.host when not an IP).
+class RelaySocket extends Socket {
+  #host
+  #port
+  constructor(host, port) {
+    super()
+    this.#host = host
+    this.#port = port
+  }
+  connect() {
+    return super.connect(this.#port, this.#host)
+  }
+}
+
+function errorCodes(error) {
+  const codes = new Set()
+  const seen = new Set()
+  const visit = current => {
+    if (!current || typeof current !== 'object' || seen.has(current)) return
+    seen.add(current)
+    if (typeof current.code === 'string') codes.add(current.code)
+    if (Array.isArray(current.errors)) {
+      for (const nested of current.errors) visit(nested)
+    }
+    if (current.cause) visit(current.cause)
+  }
+  visit(error)
+  return codes
+}
+
+const untrustedCertificate = error => [...errorCodes(error)].some(code => untrustedCertificateErrorCodes.has(code))
+
+const unreachable = error => [...errorCodes(error)].some(code => unreachableErrorCodes.has(code))
+  || error?.message === 'Connection terminated unexpectedly'
+  || error?.message === 'timeout expired'
+  // How a pg pool reports its connection timeout.
+  || error?.message === 'Connection terminated due to connection timeout'
+
+function classifyMigrationConnectError(name, error, hasCaBundle) {
+  if (untrustedCertificate(error)) {
+    const keyHint = `(connections.${name}.caBundleRef with Compose, functions.connections.${name}.caBundleKey in the chart)`
+    const message = hasCaBundle
+      ? `Connection ${name}: the database certificate is not valid for the mapped host or not issued by the configured CA bundle. Check that the bundle ${keyHint} holds the database's CA and that the certificate names the mapped host.`
+      : `Connection ${name}: the database certificate is not valid for the mapped host or not issued by a trusted authority. Set the connection's CA bundle to the database's CA ${keyHint}, or fix the certificate.`
+    return new MigrationError(
+      'migrations.untrusted-certificate',
+      message,
+      { connection: name },
+    )
+  }
+  if (unreachable(error)) {
+    return new MigrationError(
+      'migrations.unreachable',
+      `Connection ${name}: the host could not reach the database through its relay. Check that the relay and the database are running.`,
+      { connection: name },
+    )
+  }
+  return new MigrationError(
+    MIGRATION_ERROR_CODES.failed,
+    `Could not connect to connection ${name} for migrations.`,
+    { connection: name },
+  )
+}
+
+// The driver options for a mapped PostgreSQL target: verified TLS against the upstream
+// serverName, with the socket from stream connected to the mapped relay.
+function verifiedPgOptions(target, stream) {
+  return {
+    host: target.serverName,
+    port: target.port,
+    database: target.database,
+    user: target.user,
+    password: target.password,
+    sslnegotiation: 'postgres',
+    connectionTimeoutMillis: defaultMigrationConnectTimeoutMs,
+    stream,
+    ssl: {
+      rejectUnauthorized: true,
+      ...(target.ca !== undefined && { ca: target.ca }),
+    },
+  }
+}
+
+async function connectMigrationClient(name, target) {
+  let relaySocket
+  const client = new PgClient(verifiedPgOptions(target, () => {
+    relaySocket = new RelaySocket(target.host, target.port)
+    return relaySocket
+  }))
+  let asyncError
+  let asyncErrorReported = false
+  const destroyStreams = () => {
+    client.connection?.stream?.destroy()
+    relaySocket?.destroy()
+  }
+  // Capture asynchronous client errors (such as unsolicited backend errors or socket
+  // drops) so migrations fail closed without leaking raw driver text or crashing.
+  client.on('error', () => {
+    asyncError ??= new MigrationError(
+      MIGRATION_ERROR_CODES.failed,
+      `Connection ${name}: the database connection failed during migrations.`,
+      { connection: name },
+    )
+    destroyStreams()
+  })
+  try {
+    await client.connect()
+  } catch (error) {
+    // Do not await client.end() after a failed connect: pg leaves the raw socket open
+    // or already closed while waiting forever on its 'end' event.
+    destroyStreams()
+    throw classifyMigrationConnectError(name, error, target.ca !== undefined)
+  }
+  if (asyncError !== undefined) {
+    destroyStreams()
+    throw asyncError
+  }
+  return Object.freeze({
+    async query(...args) {
+      if (asyncError !== undefined) {
+        asyncErrorReported = true
+        throw asyncError
+      }
+      try {
+        const result = await client.query(...args)
+        if (asyncError !== undefined) {
+          asyncErrorReported = true
+          throw asyncError
+        }
+        return result
+      } catch (error) {
+        if (asyncError !== undefined) {
+          asyncErrorReported = true
+          throw asyncError
+        }
+        throw error
+      }
+    },
+    async end() {
+      try {
+        if (asyncError !== undefined) destroyStreams()
+        await client.end()
+      } finally {
+        destroyStreams()
+      }
+      if (asyncError !== undefined && !asyncErrorReported) {
+        asyncErrorReported = true
+        throw asyncError
+      }
+    },
+  })
+}
+
+// The service store's pool, on the same verified TLS and relay as a provided connection.
+function storePool(target) {
+  return new PgPool(verifiedPgOptions(target, () => new RelaySocket(target.host, target.port)))
+}
+
+// A store that cannot open is named, never with the driver's text.
+function storeOpenError(error, hasCaBundle, otherwise) {
+  if (untrustedCertificate(error)) {
+    return new HostError(hasCaBundle
+      ? "The service store: the database certificate is not valid for the mapped host or not issued by the configured CA bundle. Check that the store's CA bundle holds the database's CA and that the certificate names the mapped host."
+      : "The service store: the database certificate is not valid for the mapped host or not issued by a trusted authority. Set the store's CA bundle to the database's CA, or fix the certificate.")
+  }
+  if (unreachable(error)) {
+    return new HostError('The service store: the host could not reach the database through its relay. Check that the relay and the database are running.')
+  }
+  return new HostError(otherwise)
+}
+
+// Removes expired entries one batch at a time until a batch is not full.
+async function removeExpired(pool) {
+  while (await removeExpiredEntries(pool) === STORE_CLEANUP_BATCH) {
+    // Another full batch may follow.
+  }
+}
+
+// The host side of ctx.store as a function gets it: the four operations and no driver. A failure
+// reaches the function, and the host's log, with no driver text.
+function functionStore(store) {
+  const operation = name => async (...args) => {
+    try {
+      return await store[name](...args)
+    } catch {
+      console.error('The service store did not answer a function.')
+      throw new Error('The service store did not answer.')
+    }
+  }
+  return Object.freeze({ get: operation('get'), put: operation('put'), delete: operation('delete'), list: operation('list') })
+}
+
+// Opens the service store before the host serves: its layout, then the expired entries, then the
+// same removal every ten minutes. A store that cannot open ends its pool. Closing stops the
+// removal, waits for one under way and ends the pool.
+async function openStore(mount, connect) {
+  const pool = await connect(mount.target, storePool)
+  pool.on('error', () => console.error('The service store lost an idle connection.'))
+  const end = () => pool.end().catch(() => console.error('The service store could not close its connections.'))
+  const hasCaBundle = mount.target.ca !== undefined
+  try {
+    await initialiseStore(pool).catch(error => {
+      throw storeOpenError(error, hasCaBundle, 'The service store could not create its layout.')
+    })
+    await removeExpired(pool).catch(error => {
+      throw storeOpenError(error, hasCaBundle, 'The service store could not remove expired entries.')
+    })
+  } catch (error) {
+    await end()
+    throw error
+  }
+  let removing = Promise.resolve()
+  const timer = setInterval(() => {
+    removing = removing.then(() => removeExpired(pool))
+      .catch(() => console.error('The service store could not remove expired entries.'))
+  }, storeCleanupIntervalMs)
+  let closing
+  return {
+    store: functionStore(postgresStore(pool)),
+    redact: mount.redact,
+    close: () => closing ??= (async () => {
+      clearInterval(timer)
+      await removing
+      await end()
+    })(),
+  }
 }
 
 const diagnosticCredentials = [
@@ -551,21 +999,26 @@ function functionLog(name, scrub) {
   }
 }
 
-// A call gets the function's own secrets, relay endpoints, and limits. Session supplies
-// the pass with the request. Only the binding consumes it.
-function hostCalls(bundle, secrets, connections, productsUrl) {
-  return new Map(bundle.functions.map(({ id, connections: names, timeoutSeconds, bodyBytes }) => {
+// A call gets the function's own secrets, relay endpoints, and limits, and the service store
+// when it lists a collection. Session supplies the pass with the request. Only the binding
+// consumes it.
+function hostCalls(bundle, secrets, connections, productsUrl, store) {
+  return new Map(bundle.functions.map(({ id, connections: names, store: collections, limits }) => {
     const ownSecrets = secrets.get(id)
     const ownConnections = names.map(name => [name, connections.get(name)])
-    const scrub = diagnosticScrubber([...Object.values(ownSecrets), ...ownConnections.flatMap(([, item]) => item.redact)])
+    const ownStore = collections.length > 0 ? store : undefined
+    const scrub = diagnosticScrubber([
+      ...Object.values(ownSecrets), ...ownConnections.flatMap(([, item]) => item.redact), ...ownStore?.redact ?? [],
+    ])
     const call = Object.freeze({
       productsUrl,
       secrets: ownSecrets,
       connections: Object.freeze(Object.fromEntries(ownConnections.map(([name, item]) => [name, item.value]))),
+      ...(ownStore && { store: ownStore.store }),
       bundleDigest: bundle.digest,
       declarationDigest: bundle.declarationDigest,
       serviceId: bundle.serviceId,
-      limits: Object.freeze({ timeoutSeconds, bodyBytes }),
+      limits,
       log: functionLog(id, scrub),
     })
     return [id, { call, scrub }]
@@ -634,7 +1087,7 @@ function stopAnswer(stream, publicCall) {
   })
 }
 
-class AnswerTooLarge extends Error {}
+class ProblemTooLarge extends Error {}
 
 // A stream that hands out chunks at once, such as empty or one-byte chunks, resolves each read
 // as a microtask and would hold the event loop until it ends. The reader yields to the event
@@ -643,55 +1096,97 @@ class AnswerTooLarge extends Error {}
 // stalling the host, and is no boundary.
 const answerYieldReads = 64
 
-// A function's whole answer stream, at most 4 MiB, on either listener. The binding owns the
-// call's deadline, so the host sets no timer of its own. Past the limit, the stream is stopped.
-async function answerBytes(stream) {
-  if (stream === null) return Buffer.alloc(0)
+// The binding owns the whole-answer deadline. Read through the first byte here so a failure
+// before it can still become a problem. Only a problem to scrub needs the whole body.
+async function answerBody(stream, request, publicCall, problemLimit) {
   const reader = stream.getReader()
-  const chunks = []
-  let length = 0
+  let cancelled = false
+  const cancel = () => {
+    cancelled = true
+    stopAnswer(reader, publicCall)
+    reader.releaseLock()
+  }
   let reads = 0
-  let failed = false
-  try {
+  async function next() {
     for (;;) {
       reads += 1
       if (reads % answerYieldReads === 0) await new Promise(resolve => setImmediate(resolve))
-      const { done, value } = await reader.read().catch(error => {
-        failed = true
-        throw error
-      })
-      if (done) return Buffer.concat(chunks, length)
-      if (!(value instanceof Uint8Array)) throw new TypeError('A function answer streams bytes.')
-      if (value.byteLength === 0) continue
-      length += value.byteLength
-      if (length > maxAnswerSize) throw new AnswerTooLarge('The function answer exceeds 4 MiB.')
-      chunks.push(value)
+      if (cancelled) return null
+      const { done, value } = await reader.read()
+      if (done) return null
+      if (!(value instanceof Uint8Array)) {
+        cancel()
+        throw new TypeError('A function answer streams bytes.')
+      }
+      if (value.byteLength) return value
     }
-  } catch (error) {
-    // A stream that failed has stopped already.
-    if (!failed) stopAnswer(reader)
-    throw error
   }
-}
 
-// The answer bytes decoded from the content codings the answer names, outermost last.
-async function decodedAnswer(bytes, contentEncoding) {
-  const codings = contentEncoding ? contentEncoding.toLowerCase().split(',').map(coding => coding.trim()) : []
-  if (codings.length > maxContentCodings) throw new RangeError('The function answer names too many content codings.')
-  if (!codings.every(coding => answerDecoders.has(coding))) return bytes
-  let decoded = bytes
+  // Until srvx takes the stream, a disconnect must also interrupt a pending first read.
+  const { signal } = request
+  signal.addEventListener('abort', cancel, { once: true })
+  let streaming = false
   try {
-    for (const coding of codings.toReversed()) decoded = await answerDecoders.get(coding)(decoded)
-  } catch (error) {
-    if (error?.code === 'ERR_BUFFER_TOO_LARGE') throw new AnswerTooLarge('The decoded function answer exceeds 4 MiB.')
-    throw error
+    if (signal.aborted) cancel()
+    if (problemLimit !== undefined) {
+      const chunks = []
+      let length = 0
+      for (;;) {
+        const chunk = await next()
+        if (chunk === null) return Buffer.concat(chunks, length)
+        length += chunk.byteLength
+        if (length > problemLimit) {
+          cancel()
+          throw new ProblemTooLarge()
+        }
+        chunks.push(chunk)
+      }
+    }
+
+    const first = await next()
+    if (first === null) return null
+    // srvx reads again only when the socket drains. A cut must close the connection
+    // even while that read is paused, without a final chunk or a second answer.
+    const { res } = request.runtime.node
+    streaming = true
+    return new ReadableStream({
+      start(controller) {
+        controller.enqueue(first)
+        reader.closed.catch(error => {
+          controller.error(error)
+          reader.releaseLock()
+          res.destroy()
+        })
+      },
+      async pull(controller) {
+        const chunk = await next()
+        if (cancelled) return
+        if (chunk === null) {
+          reader.releaseLock()
+          controller.close()
+        } else {
+          controller.enqueue(chunk)
+        }
+      },
+      cancel,
+    }, { highWaterMark: 0 })
+  } finally {
+    signal.removeEventListener('abort', cancel)
+    if (!streaming && !cancelled) reader.releaseLock()
   }
-  return decoded
 }
 
-// Scrub the binding's optional diagnostics on its failure problem. Other responses pass through.
-function scrubFailureDiagnostics(body, headers, scrub) {
-  if (headers.get('content-type')?.split(';', 1)[0].trim().toLowerCase() !== 'application/problem+json') return body
+// Only an unencoded answer (absent Content-Encoding, or identity) is parsed for failure
+// diagnostic scrubbing; encoded answers pass through untouched.
+function unencodedAnswer(headers) {
+  const encoding = headers.get('content-encoding')
+  if (encoding === null) return true
+  return encoding.split(',').every(value => !value.trim() || value.trim().toLowerCase() === 'identity')
+}
+
+// Scrub the binding's optional diagnostics on its unencoded failure problem. Other responses
+// pass through untouched.
+function scrubFailureDiagnostics(body, scrub) {
   let answer
   try {
     answer = JSON.parse(body.toString('utf8'))
@@ -707,44 +1202,46 @@ function scrubFailureDiagnostics(body, headers, scrub) {
     changed ||= safe !== answer[name]
     answer[name] = safe
   }
-  return changed ? JSON.stringify(answer) : body
+  return changed ? Buffer.from(JSON.stringify(answer)) : body
 }
 
-// The caller gets the function's status, headers, cookies and redirects, and its decoded body
-// with failure diagnostics scrubbed. Past 4 MiB once decoded, the answer
-// is 500 function.answer-too-large, and read whole but not decodable, 500 function.failed, as
-// the rstack dev gateway answers both.
-async function functionAnswer(response, method, requestCallId, caller, scrub) {
+// The caller gets the function's status, headers, cookies, redirects and Content-Encoding, with
+// the original bytes as received and unencoded 500 failure diagnostics scrubbed.
+async function functionAnswer(response, request, requestCallId, caller, scrub, bodyBytes) {
   if (!(response instanceof Response) || response.status < 200 || response.status > 599) {
     throw new TypeError('A function answers with a Response of status 200 to 599.')
   }
   const answerCallId = response.headers.get('registry-call-id')
   const publicCall = caller === 'public'
   const callId = publicCall ? undefined : (callIdHex.test(answerCallId ?? '') ? answerCallId : requestCallId)
+  const headers = new Headers(response.headers)
+  for (const name of answerHopByHop) headers.delete(name)
   let body = null
-  if (emptyStatuses.has(response.status) || method === 'HEAD') {
+  if (emptyStatuses.has(response.status) || request.method === 'HEAD') {
     if (response.body !== null) stopAnswer(response.body, publicCall)
-  } else {
-    let bytes
+    headers.delete('content-length')
+    if (response.status === 205) headers.set('content-length', '0')
+  } else if (response.body !== null) {
+    const inspect = response.status === 500 && unencodedAnswer(headers)
+      && headers.get('content-type')?.split(';', 1)[0].trim().toLowerCase() === 'application/problem+json'
     try {
-      bytes = await answerBytes(response.body)
-      body = await decodedAnswer(bytes, response.headers.get('content-encoding'))
+      body = await answerBody(response.body, request, publicCall, inspect ? bodyBytes : undefined)
+      if (inspect) {
+        const safe = scrubFailureDiagnostics(body, scrub)
+        if (safe !== body) headers.delete('content-length')
+        body = safe
+      }
     } catch (error) {
-      if (error instanceof AnswerTooLarge) {
-        return problem(500, 'answer-too-large', 'Function answer too large', "The function's answer exceeds 4 MiB.", callId)
+      if (error instanceof ProblemTooLarge) {
+        return problem(500, 'failed', 'Function failed', 'The function failed before it answered.', callId)
       }
-      if (bytes === undefined) {
-        if (error?.name === 'TimeoutError') {
-          return timeoutAnswer(caller, callId, true)
-        }
-        throw error
+      if (error?.name === 'TimeoutError') {
+        return timeoutAnswer(caller, callId, true)
       }
-      return problem(500, 'failed', 'Function failed', "The function's answer could not be decoded.", callId)
+      throw error
     }
   }
-  const headers = new Headers(response.headers)
-  if (response.status === 500 && body !== null) body = scrubFailureDiagnostics(body, headers, scrub)
-  for (const name of answerFraming) headers.delete(name)
+  request.runtime.node.res.strictContentLength = headers.has('content-length')
   return new Response(body, { status: response.status, statusText: response.statusText, headers })
 }
 
@@ -821,7 +1318,7 @@ function publicAnswer(response) {
 }
 
 // One call at its public URL, with the headers the listener hands on. A slot covers reading
-// the request body and collecting the answer, including an answer that reaches its deadline.
+// the request body and sending the answer, including an answer that reaches its deadline.
 async function runFunction(host, name, request, { via: caller, key }, arrivedAt) {
   const publicCall = caller === 'public'
   const { headers } = request
@@ -869,7 +1366,7 @@ async function runFunction(host, name, request, { via: caller, key }, arrivedAt)
       }
       if (answered === undefined) {
         dispatched = true
-        answered = await functionAnswer(await module.handle(live, call), request.method, callId, caller, scrub)
+        answered = await functionAnswer(await module.handle(live, call), request, callId, caller, scrub, call.limits.bodyBytes)
       }
     } catch {
       // The status alone reports the failure: an error's text may hold a request value.
@@ -884,12 +1381,19 @@ async function runFunction(host, name, request, { via: caller, key }, arrivedAt)
     return host.draining ? lastOnConnection(answered) : answered
   } finally {
     publicStatus?.(500)
-    const left = state.callers.get(key) - 1
-    if (left === 0) state.callers.delete(key)
-    else state.callers.set(key, left)
-    state.inFlight -= 1
-    host.inFlight -= 1
-    if (host.draining && host.inFlight === 0) host.idle()
+    const release = () => {
+      const left = state.callers.get(key) - 1
+      if (left === 0) state.callers.delete(key)
+      else state.callers.set(key, left)
+      state.inFlight -= 1
+      host.inFlight -= 1
+      if (host.draining && host.inFlight === 0) host.idle()
+    }
+    // A ServerResponse closes once, after delivery or on disconnect. The caller
+    // may already have left while the binding was preparing its answer.
+    const { res } = request.runtime.node
+    if (res.closed) release()
+    else res.once('close', release)
   }
 }
 
@@ -1004,7 +1508,7 @@ async function clearStaleSocket(path) {
 export async function startHost(directory, expectedDigest, {
   functionsPort = 8300, pagesPort = 8200, publicOrigin, productsUrl,
   secretsDir = defaultSecretsDir, connectionsDir = defaultConnectionsDir, manifestSha256,
-  functionsListen, report = logOutcome,
+  functionsListen, report = logOutcome, connectMigration = connectMigrationClient, connectStore = storePool,
 } = {}) {
   const origin = checkedPublicOrigin(publicOrigin)
   const bundle = await readBundle(directory)
@@ -1016,16 +1520,24 @@ export async function startHost(directory, expectedDigest, {
   const door = functionListener ? checkedProductsUrl(productsUrl) : undefined
   const secrets = await functionSecrets(bundle.functions, secretsDir)
   const connections = await mountedConnections(bundle.connections, connectionsDir, secretsDir)
+  // A declared store needs its mapping whether or not a function lists a collection.
+  const storeMount = bundle.storeDeclared ? await mountedStore(connectionsDir, secretsDir) : undefined
   if (functionListener) {
-    configureEgressProxy(Array.from(connections.values(), item => item.relay), { productsDoor: door })
+    const relays = [...Array.from(connections.values(), item => item.relay), ...storeMount ? [storeMount.relay] : []]
+    configureEgressProxy(relays, { productsDoor: door })
   }
+  await runConnectionMigrations(bundle.manifestConnections, bundle.migrationBytes, {
+    connect: name => connectMigration(name, connections.get(name).migration, connectMigrationClient),
+  })
   if (functionListener?.node) await clearStaleSocket(functionListener.node.path)
+  const store = storeMount && await openStore(storeMount, connectStore)
   const checked = checkedModules(bundle.root, bundle.modules)
   let modules
   try {
     modules = await functionModules(bundle, checked.urls)
   } catch (error) {
     checked.deregister()
+    await store?.close()
     throw error
   }
   let idle
@@ -1033,7 +1545,7 @@ export async function startHost(directory, expectedDigest, {
   const host = {
     publicOrigin: origin,
     modules,
-    calls: hostCalls(bundle, secrets, connections, door),
+    calls: hostCalls(bundle, secrets, connections, door, store),
     concurrency: new Map(bundle.functions.map(({ id, concurrency }) => [id, {
       limits: concurrency, inFlight: 0, callers: new Map(),
     }])),
@@ -1068,6 +1580,7 @@ export async function startHost(directory, expectedDigest, {
         await Promise.all(listeners.map(listener => listener.close()))
       } finally {
         checked.deregister()
+        await store?.close()
       }
     })()
     return closing
@@ -1077,6 +1590,7 @@ export async function startHost(directory, expectedDigest, {
   } catch (error) {
     await Promise.allSettled(listeners.map(listener => listener.close(true)))
     checked.deregister()
+    await store?.close()
     throw error
   }
   return {
@@ -1136,7 +1650,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       process.on('uncaughtException', fault)
       process.on('unhandledRejection', fault)
     } catch (error) {
-      const message = error instanceof HostError
+      const message = error instanceof HostError || error instanceof MigrationError
         ? error.message
         : 'The reference host could not load its checked bundle or start its private listeners.'
       // The error code (for example ENOENT or EADDRINUSE) names the cause without file contents.

@@ -1678,9 +1678,18 @@ server.listen(Number(process.argv[2]), '127.0.0.1')
   console.log('Dev UI served pages and WebSockets at one signed-in address, kept API checks, and cleaned up on stop and exit.')
 }
 
+export const referenceHostFiles = Object.freeze([
+  'package.json',
+  'package-lock.json',
+  'host.mjs',
+  'migrations.mjs',
+  'static-types.json',
+  'egress-fetch.mjs',
+])
+
 async function installReferenceHost(host) {
   await mkdir(host)
-  for (const name of ['package.json', 'package-lock.json', 'host.mjs', 'static-types.json', 'egress-fetch.mjs']) {
+  for (const name of referenceHostFiles) {
     await cp(join(referenceHost, name), join(host, name))
   }
   await command('npm', ['ci', '--prefix', host, '--ignore-scripts', '--no-audit', '--no-fund'])

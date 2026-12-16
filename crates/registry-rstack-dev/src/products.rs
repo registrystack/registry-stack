@@ -283,6 +283,7 @@ pub(super) struct PreparedSession {
     public: LaunchListener,
     check: LaunchListener,
     pass: Option<LaunchListener>,
+    webhook: Option<LaunchListener>,
     review: Option<LaunchListener>,
     journey: Option<std::result::Result<esignet_preview::JourneyBinding, String>>,
 }
@@ -294,6 +295,7 @@ impl PreparedSession {
             public: self.public.deferred(),
             check: self.check.deferred(),
             pass: self.pass.as_ref().map(LaunchListener::deferred),
+            webhook: self.webhook.as_ref().map(LaunchListener::deferred),
             review: self.review.as_ref().map(LaunchListener::deferred),
             journey: self.journey.clone(),
         }
@@ -720,6 +722,7 @@ pub(super) struct ProductRunner<'a> {
     input: Arc<RunInput>,
     root: &'a Path,
     preview_project: Option<PathBuf>,
+    preview_artifact: Option<PathBuf>,
     preview_projects: BTreeMap<String, PathBuf>,
     prepared_casework_project: Option<PathBuf>,
     terminate: &'a AtomicBool,
@@ -907,6 +910,7 @@ impl<'a> ProductRunner<'a> {
             input,
             root,
             preview_project: None,
+            preview_artifact: None,
             preview_projects: BTreeMap::new(),
             prepared_casework_project: None,
             terminate,
@@ -1217,15 +1221,17 @@ impl<'a> ProductRunner<'a> {
         if let Some(preview) = &self.input.preview {
             self.function_connections = super::connections::start(
                 self.root,
-                &self.input.run_id,
+                &self.input,
                 &preview.plan,
-                &self.input.plan.connections,
+                self.preview_artifact.as_deref(),
                 docker,
+                &self.runtime,
                 || self.ensure_active(),
             )?;
             self.ensure_active()?;
         }
         self.issuer = Some(issuer.clone());
+        self.stage_session_store(database.as_deref_mut())?;
         if self.input.plan.jwks_uri().is_none() {
             for entry in self
                 .input
@@ -1381,6 +1387,22 @@ impl<'a> ProductRunner<'a> {
         self.children.push((kind.clone(), child));
         self.record_processes()?;
         self.ready(kind, &origin, readiness_path, READINESS_WAIT)
+    }
+
+    /// Session's own database and sealing key, staged once when the run
+    /// starts, so every Session process of the run reuses them.
+    fn stage_session_store(&self, database: Option<&mut Database>) -> Result<()> {
+        if self.input.session_binary.is_none() {
+            return Ok(());
+        }
+        let urls = database
+            .context(NEEDS_DATABASE)?
+            .provision(super::database::SESSION_LABEL, false, false)
+            .map_err(operational)?;
+        self.secret("session-runtime-url", urls.runtime.as_bytes())?;
+        self.secret("session-migration-url", urls.migration.as_bytes())?;
+        self.secret("session-sealing-key", random_key_bytes()?.as_slice())?;
+        Ok(())
     }
 
     fn singleton_urls(&self, urls: &BTreeMap<String, String>) -> BTreeMap<Product, String> {
@@ -1727,6 +1749,11 @@ impl<'a> ProductRunner<'a> {
             .map(LaunchListener::reserve)
             .transpose()
             .context("cannot rebind Session pass listener")?;
+        let webhook = launch
+            .webhook
+            .map(LaunchListener::reserve)
+            .transpose()
+            .context("cannot rebind Session webhook listener")?;
         let review = launch
             .review
             .map(LaunchListener::reserve)
@@ -1747,7 +1774,7 @@ impl<'a> ProductRunner<'a> {
             .arg(&launch.config)
             .stdout(log.try_clone()?)
             .stderr(log);
-        drop((public, check, pass, review));
+        drop((public, check, pass, webhook, review));
         let child = command
             .spawn()
             .context("cannot start Registry Session")
@@ -2054,7 +2081,7 @@ impl<'a> ProductRunner<'a> {
         Ok(command)
     }
 
-    pub(super) fn build_preview(&self, root: &Path, export: bool) -> Result<()> {
+    pub(super) fn build_preview(&mut self, root: &Path, export: bool) -> Result<()> {
         let preview = self
             .input
             .preview
@@ -2069,7 +2096,11 @@ impl<'a> ProductRunner<'a> {
                     "The built preview needs ui.build or the built-in src/page.ts and public/ in ui.project");
             }
         }
-        self.build_preview_into(&preview.plan, root, None, export, None, false)
+        self.build_preview_into(&preview.plan, root, None, export, None, false)?;
+        if !export {
+            self.preview_artifact = Some(root.to_path_buf());
+        }
+        Ok(())
     }
 
     pub(super) fn build_declared_ui(
@@ -2636,6 +2667,16 @@ impl<'a> ProductRunner<'a> {
             .as_ref()
             .map(|_| reserve(previous.and_then(|session| session.pass.as_ref())))
             .transpose()?;
+        let webhook = functions
+            .as_ref()
+            .filter(|functions| {
+                functions
+                    .entries
+                    .iter()
+                    .any(|function| function.callers.webhook.is_some())
+            })
+            .map(|_| reserve(previous.and_then(|session| session.webhook.as_ref())))
+            .transpose()?;
         let function_door = functions
             .as_ref()
             .and(self.review_door.as_ref())
@@ -2689,6 +2730,7 @@ impl<'a> ProductRunner<'a> {
             public: public.address,
             check: check.address,
             pass: pass.as_ref().map(|listener| listener.address),
+            webhook: webhook.as_ref().map(|listener| listener.address),
             person_audience: &primary.audience,
             modules: &modules,
             scopes: &scopes,
@@ -2713,6 +2755,9 @@ impl<'a> ProductRunner<'a> {
         }
         if let Some(pass) = settings.pass {
             run_config["passCheckOrigin"] = json!(format!("http://{pass}"));
+        }
+        if let Some(webhook) = settings.webhook {
+            run_config["webhookCheckOrigin"] = json!(format!("http://{webhook}"));
         }
         let mut service_products = serde_json::Map::new();
         for (role, references) in &keys {
@@ -2795,6 +2840,7 @@ impl<'a> ProductRunner<'a> {
                 public,
                 check,
                 pass,
+                webhook,
                 review,
                 journey,
             },
@@ -4262,9 +4308,10 @@ impl<'a> ProductRunner<'a> {
         Ok(())
     }
 
-    /// Copy each secret the served functions declare from its development
-    /// file into one owner-only run file, and name, for each function, the
-    /// files of its own secrets.
+    /// Copy each secret the served functions declare, and each secret their
+    /// webhooks name, from its development file into one owner-only run
+    /// file, and name, for each function, the files of its own secrets. A
+    /// webhook secret is for Session alone, so no function is named it.
     fn add_preview_function_secrets(
         &self,
         run_preview: &mut Value,
@@ -4273,12 +4320,16 @@ impl<'a> ProductRunner<'a> {
         suffix: &str,
     ) -> Result<()> {
         let declared = &build.declared_secrets;
-        if declared.is_empty() {
+        if declared.is_empty() && build.webhook_secrets.is_empty() {
             return Ok(());
         }
         let values = values.context("missing preview secret values")?;
         let mut files = BTreeMap::new();
-        for name in declared.values().flatten() {
+        for name in declared
+            .values()
+            .flatten()
+            .chain(build.webhook_secrets.values())
+        {
             if files.contains_key(name) {
                 continue;
             }
@@ -4293,6 +4344,9 @@ impl<'a> ProductRunner<'a> {
             ));
             write_private(&file, &value)?;
             files.insert(name, file);
+        }
+        if declared.is_empty() {
+            return Ok(());
         }
         run_preview["functionSecrets"] = json!(declared
             .iter()
@@ -8003,6 +8057,7 @@ mod tests {
             public: "127.0.0.1:41002".parse().unwrap(),
             check: "127.0.0.1:41003".parse().unwrap(),
             pass: Some("127.0.0.1:41004".parse().unwrap()),
+            webhook: None,
             person_audience: "urn:person",
             modules: &modules,
             scopes: &[],
@@ -11299,6 +11354,173 @@ exit 1
     }
 
     #[test]
+    fn a_webhook_secret_is_staged_owner_only_for_session_and_never_named_to_a_function() {
+        use std::os::unix::fs::PermissionsExt;
+        let project = tempfile::tempdir().unwrap();
+        let project_root = project.path().canonicalize().unwrap();
+        fs::create_dir(project_root.join("fixture")).unwrap();
+        for (name, value) in [("hookkey", "synthetic-hook\n"), ("mapkey", "map-value")] {
+            let file = project_root.join("fixture").join(name);
+            fs::write(&file, value).unwrap();
+            fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
+        }
+        let preview = |secrets: Value| {
+            Some(
+                serde_json::from_value(json!({
+                    "actor": "tester", "page": "/", "breg": {}, "secrets": secrets
+                }))
+                .unwrap(),
+            )
+        };
+        let run = tempfile::tempdir().unwrap();
+        let terminate = AtomicBool::new(false);
+        let file = |name: &str| {
+            run.path()
+                .join(format!("{}{name}", crate::preview::SECRET_FILE_PREFIX))
+        };
+        let stage = |build: crate::preview::BuildPlan, secrets: Value| {
+            let mut input = function_preview_input(Some(build));
+            input.project = project_root.clone();
+            input.plan.preview = preview(secrets);
+            let runner = ProductRunner::new(Arc::new(input), run.path(), &terminate).unwrap();
+            let mut run_preview = json!({});
+            runner
+                .add_preview_function_secrets(
+                    &mut run_preview,
+                    &runner.input.preview.as_ref().unwrap().plan,
+                    runner.input.plan.preview.as_ref().unwrap().secrets.as_ref(),
+                    "",
+                )
+                .unwrap();
+            run_preview
+        };
+
+        // A webhook secret alone is staged, and no function host input
+        // names it.
+        let run_preview = stage(
+            crate::preview::BuildPlan::serving(&[], &["receive"])
+                .naming_webhook_secret("receive", "hookkey"),
+            json!({"hookkey": "secret:file/hookkey"}),
+        );
+        assert!(run_preview.get("functionSecrets").is_none());
+        assert_eq!(
+            fs::read_to_string(file("hookkey")).unwrap(),
+            "synthetic-hook\n"
+        );
+        assert_eq!(
+            fs::metadata(file("hookkey")).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+
+        // Beside a function secret, functionSecrets names only the
+        // function's own.
+        let run_preview = stage(
+            crate::preview::BuildPlan::serving(&["lookup"], &["receive"])
+                .declaring_secrets("lookup", &["mapkey"])
+                .naming_webhook_secret("receive", "hookkey"),
+            json!({"hookkey": "secret:file/hookkey", "mapkey": "secret:file/mapkey"}),
+        );
+        assert_eq!(
+            run_preview["functionSecrets"],
+            json!({"lookup": {"mapkey": file("mapkey")}})
+        );
+        assert!(!run_preview.to_string().contains("hookkey"));
+        assert_eq!(
+            fs::read_to_string(file("hookkey")).unwrap(),
+            "synthetic-hook\n"
+        );
+    }
+
+    #[test]
+    fn a_served_webhook_gets_its_own_session_check_listener_only_when_declared() {
+        let plan = |webhook: bool| -> crate::preview::BuildPlan {
+            let function = |id: &str| {
+                json!({
+                    "id": id, "entry": format!("functions/{id}.mjs"), "secrets": [],
+                    "timeoutSeconds": 10, "bodyBytes": 65536,
+                    "concurrency": {"perCaller": 4, "total": 16}
+                })
+            };
+            let mut plan = json!({
+                "file": "/tmp/project/service.yaml",
+                "workspaceRoot": "/tmp/project",
+                "ui": {"project": "/tmp/project/web", "output": "/tmp/project/web/dist"},
+                "functions": {"lookup": "/tmp/project/functions/lookup/index.ts"},
+                "functionProducts": {"lookup": []},
+                "preview": {"actor": "tester", "page": "/", "breg": {}, "functions": ["lookup"]},
+                "machineFunctions": [],
+                "product": {"id": "registry", "member": "registry", "project": "/tmp/project",
+                    "audience": "registry", "profile": "reader"},
+                "declarationDigest": "0".repeat(64),
+                "manifestFunctions": [function("lookup")],
+            });
+            if webhook {
+                plan["functions"]["receive"] = json!("/tmp/project/functions/receive/index.ts");
+                plan["functionProducts"]["receive"] = json!([]);
+                plan["webhookSchemes"] = json!({"receive": "standard-webhooks"});
+                plan["webhookSecrets"] = json!({"receive": "hookkey"});
+                plan["manifestFunctions"]
+                    .as_array_mut()
+                    .unwrap()
+                    .push(function("receive"));
+            }
+            serde_json::from_value(plan).unwrap()
+        };
+        let terminate = AtomicBool::new(false);
+        let prepare = |webhook: bool| {
+            let run = tempfile::tempdir().unwrap();
+            let input = function_preview_input(Some(plan(webhook)));
+            let urls = input
+                .plan
+                .products
+                .iter()
+                .map(|entry| (entry.key().to_owned(), "http://127.0.0.1:1".to_owned()))
+                .collect::<BTreeMap<_, _>>();
+            let runner = ProductRunner::new(Arc::new(input), run.path(), &terminate).unwrap();
+            let build = &runner.input.preview.as_ref().unwrap().plan;
+            let (session, run_config, _) = runner
+                .prepare_preview_session(build, "http://127.0.0.1:2", &urls, None)
+                .unwrap();
+            let document: Value =
+                serde_json::from_slice(&fs::read(&session.config).unwrap()).unwrap();
+            drop(runner);
+            (run, session, run_config, document)
+        };
+
+        // A page function alone: no webhook listener anywhere.
+        let (_run, session, run_config, document) = prepare(false);
+        assert!(session.webhook.is_none());
+        assert!(run_config.get("webhookCheckOrigin").is_none());
+        assert!(document.get("webhookCheckListener").is_none());
+        assert!(document["passCheckListener"].is_string());
+
+        // A served webhook: its own loopback listener, named to Session and
+        // to the gateway.
+        let (_run, session, run_config, document) = prepare(true);
+        let webhook = session.webhook.as_ref().expect("webhook listener").address;
+        assert!(webhook.ip().is_loopback());
+        let others = [
+            session.public.address,
+            session.check.address,
+            session.pass.as_ref().expect("pass listener").address,
+        ];
+        assert!(!others.contains(&webhook));
+        assert_eq!(document["webhookCheckListener"], webhook.to_string());
+        assert_eq!(
+            run_config["webhookCheckOrigin"],
+            format!("http://{webhook}")
+        );
+        // Without the review gateway, no gateway service block names it.
+        assert!(document.get("gateway").is_none());
+
+        // A restart reuses the same address without holding it.
+        let rebound = session.rebind();
+        let rebound = rebound.webhook.as_ref().expect("rebound webhook listener");
+        assert_eq!(rebound.address, webhook);
+        assert!(rebound.reservation.is_none());
+    }
+
+    #[test]
     fn the_run_names_the_person_behind_each_preview_actor() {
         let mut input =
             function_preview_input(Some(crate::preview::BuildPlan::serving(&["lookup"], &[])));
@@ -12341,6 +12563,90 @@ exit 1
             &json!({"allowedClients": ["rstack-preview", "viewer"]}),
             &identity
         ));
+    }
+
+    const SESSION_STORE_FILES: [&str; 3] = [
+        "session-runtime-url",
+        "session-migration-url",
+        "session-sealing-key",
+    ];
+
+    #[test]
+    fn only_a_run_that_launches_session_stages_its_store() {
+        let scratch = tempfile::tempdir().unwrap();
+        let terminate = AtomicBool::new(false);
+        let runner =
+            ProductRunner::new(Arc::new(breg_input(false)), scratch.path(), &terminate).unwrap();
+        runner.stage_session_store(None).unwrap();
+        for name in SESSION_STORE_FILES {
+            assert!(!scratch.path().join(name).exists(), "{name} was staged");
+        }
+
+        let mut input = breg_input(false);
+        input.session_binary = Some(scratch.path().join("registry-session"));
+        let runner = ProductRunner::new(Arc::new(input), scratch.path(), &terminate).unwrap();
+        let error = runner.stage_session_store(None).unwrap_err();
+        assert_eq!(error.to_string(), NEEDS_DATABASE);
+        for name in SESSION_STORE_FILES {
+            assert!(!scratch.path().join(name).exists(), "{name} was staged");
+        }
+    }
+
+    /// `RSTACK_DEV_TEST_PLAINTEXT_DATABASE_URL` names a disposable loopback
+    /// PostgreSQL administrator URL with `?sslmode=disable`.
+    #[cfg(feature = "postgres-test")]
+    #[test]
+    fn a_run_that_launches_session_stages_private_per_run_store_files() {
+        let admin_url = std::env::var("RSTACK_DEV_TEST_PLAINTEXT_DATABASE_URL")
+            .expect("RSTACK_DEV_TEST_PLAINTEXT_DATABASE_URL names a plain loopback PostgreSQL URL");
+        let scratch = tempfile::tempdir().unwrap();
+        let terminate = AtomicBool::new(false);
+        let mut input = breg_input(false);
+        let mut bytes = [0_u8; 16];
+        getrandom::fill(&mut bytes).unwrap();
+        input.run_id = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
+        input.session_binary = Some(scratch.path().join("registry-session"));
+        let run_id = input.run_id.clone();
+        let runner = ProductRunner::new(Arc::new(input), scratch.path(), &terminate).unwrap();
+        let mut database = Database::connect(&admin_url, None, &run_id).unwrap();
+        // A kept volume names its retained databases by the project key.
+        database.set_project_key(Some("f".repeat(32)));
+
+        let staged = runner.stage_session_store(Some(&mut database));
+        let pending = database.pending_names();
+        let cleanup = database.cleanup();
+        staged.unwrap();
+        cleanup.unwrap();
+
+        let prefix = format!("rstack_{run_id}_session");
+        assert_eq!(
+            pending,
+            [
+                format!("{prefix}_migration"),
+                format!("{prefix}_runtime"),
+                prefix.clone()
+            ]
+        );
+        for name in SESSION_STORE_FILES {
+            let mode = fs::metadata(scratch.path().join(name))
+                .unwrap()
+                .permissions()
+                .mode();
+            assert_eq!(mode & 0o777, 0o600, "{name}");
+        }
+        for (name, role) in [
+            ("session-runtime-url", format!("{prefix}_runtime")),
+            ("session-migration-url", format!("{prefix}_migration")),
+        ] {
+            let url = fs::read_to_string(scratch.path().join(name)).unwrap();
+            assert_eq!(url::Url::parse(&url).unwrap().username(), role);
+        }
+        assert_eq!(
+            fs::read(scratch.path().join("session-sealing-key"))
+                .unwrap()
+                .len(),
+            32
+        );
     }
 
     #[test]

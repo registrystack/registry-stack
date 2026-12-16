@@ -169,7 +169,7 @@ COMPOSITIONS = {
 }
 
 
-def runner_files(script, profile, candidate, claim):
+def runner_files(script, profile, candidate, claim, *, scratch="/scratch", config="/reference/config"):
     """The files a runner's own compose_files block lists, in its order.
 
     The block runs from the top-level statement that first sets compose_files
@@ -187,7 +187,7 @@ def runner_files(script, profile, candidate, claim):
     program = block + '\nprintf "%s\\n" "${compose_files[@]}"\n'
     env = {"PATH": "/nonexistent", "recipe": str(RECIPE), "repo": str(REPO), "profile": profile or "",
            "candidate": "true" if candidate else "false", "claim": "true" if claim else "false",
-           "scratch": "/scratch", "REFERENCE_CONFIG": "/reference/config"}
+           "scratch": str(scratch), "REFERENCE_CONFIG": str(config)}
     listed = subprocess.run([BASH, "-euo", "pipefail", "-c", program], env=env, capture_output=True,
                             text=True)
     if listed.returncode:
@@ -387,6 +387,75 @@ class FunctionHostNetwork(unittest.TestCase):
                 self.assertFalse(service.get("volumes"))
                 self.assertTrue(service["read_only"])
 
+    def test_provided_ledger_in_the_staged_breg_compositions(self):
+        script = (RECIPE / "tests" / "run-reference.sh").read_text()
+        fixture = RECIPE / "tests" / "connections-manifest.json"
+        manifest = json.loads(fixture.read_text())
+        del manifest["connections"]["unused-tcp"]
+        manifest["connections"]["ledger"]["migrations"] = {
+            "directory": "migrations/ledger", "files": ["0001_registration_markers.sql"],
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            config = root / "input"
+            config.mkdir()
+            (root / "manifest.json").write_text(json.dumps(manifest))
+            (config / "connections.yaml").write_text(
+                "apiVersion: id.registrystack.org/formats/platform/connections/v1alpha1\n"
+                "kind: PlatformConnectionsConfig\n"
+                "connections:\n  ledger: {provided: true}\n"
+            )
+            result = subprocess.run(
+                ["python3", "-B", str(RECIPE / "render-connections.py"),
+                 "--manifest", root / "manifest.json", "--mapping", config / "connections.yaml",
+                 "--credential-directory", config / "connection-credentials"],
+                capture_output=True, text=True,
+            )
+            self.assertEqual(result.returncode, 0, "could not render the provided ledger")
+            (config / "connections.compose.json").write_text(result.stdout)
+            session = root / "timed-session.compose.yaml"
+            # Use the runner's literal Session overlay alongside the rendered ledger.
+            session.write_text(script.split("<<'YAML'\n", 1)[1].split("\nYAML\n", 1)[0])
+            for candidate in (False, True):
+                with self.subTest(candidate=candidate):
+                    files = runner_files(script, "breg", candidate, False, scratch=root, config=config)
+                    model = self.render(files, model=True, settings={"REFERENCE_CONFIG": str(config)})
+                    self.assert_provided_ledger(model, config)
+
+    def assert_provided_ledger(self, model, config):
+        relay = "connection-ledger"
+        provision = "connections-provision"
+        services = model["services"]
+        admin = config / "connections-admin" / "admin-database-url"
+        # A bind of the containing directory also exposes the administrator file.
+        readers = [(name, source, target, readonly) for name, service in services.items()
+                   for source, target, readonly in mounts(service)
+                   if admin == Path(source) or Path(source) in admin.parents]
+        self.assertTrue(readers == [(provision, str(admin), "/run/provision/admin-database-url", True)],
+                        "only the provisioner may mount the administrator file, read-only")
+        for name, service in services.items():
+            self.assertNotIn(provision, {source.split(":")[0] for source in service.get("volumes_from", [])}, name)
+        self.assert_egress_network(model, relays=(relay,))
+        self.assertEqual(set(services[relay]["networks"]), {"function-egress", "database"})
+        self.assertFalse(services[relay].get("ports"))
+        self.assertFalse(services[relay].get("volumes"))
+        self.assertEqual(set(services[provision]["networks"]), {"database"})
+        self.assertFalse(services[provision].get("profiles"))
+        self.assertEqual(services[provision]["restart"], "no")
+        health = services["postgres"]["healthcheck"]
+        self.assertFalse(health.get("disable"))
+        self.assertIn("pg_isready", health["test"])
+        for service, dependency, condition in (
+            (provision, "postgres", "service_healthy"),
+            (relay, provision, "service_completed_successfully"),
+            ("application", provision, "service_completed_successfully"),
+            ("application", relay, "service_started"),
+            ("application", "egress", "service_started"),
+        ):
+            rule = services[service]["depends_on"][dependency]
+            self.assertEqual(rule["condition"], condition, (service, dependency))
+            self.assertTrue(rule.get("required", True), (service, dependency))
+
     @unittest.skipUnless(REQUIRED and os.environ.get("REFERENCE_PROFILE") == "breg",
                          "the BReg reference host job runs the Docker connection proof")
     def test_postgres_tls_and_unmapped_destinations_on_the_isolated_bridge(self):
@@ -397,7 +466,12 @@ class FunctionHostNetwork(unittest.TestCase):
 
     def assert_runner_order(self, composition, script):
         _, profile, candidate = composition.runner
-        self.assertEqual(runner_files(script, profile, candidate, composition.claim), composition.files)
+        expected = composition.files
+        if profile == "breg":
+            expected += (Path("/scratch/timed-session.compose.yaml"),)
+            if not composition.claim:
+                expected += (Path("/reference/config/connections.compose.json"),)
+        self.assertEqual(runner_files(script, profile, candidate, composition.claim), expected)
 
     def assert_namespace(self, services, composition):
         # The host, or its stand-in, is present exactly where the table says.
@@ -467,6 +541,15 @@ class FunctionHostNetwork(unittest.TestCase):
         for name, composition in COMPOSITIONS.items():
             with self.subTest(composition=name):
                 self.assert_namespace(self.rendered[name], composition)
+
+    def test_only_the_edge_and_postgres_join_the_session_database_network(self):
+        for name, services in self.rendered.items():
+            with self.subTest(composition=name):
+                members = {service for service, spec in services.items()
+                           if "session-database" in spec.get("networks", {})}
+                self.assertEqual(members, {"edge", "postgres"})
+                self.assertNotIn("database", services["edge"]["networks"])
+                self.assertEqual(services["session"]["network_mode"], "service:edge")
 
     def test_the_claimant_provider_has_its_own_namespace(self):
         provider = self.rendered["breg claim"]["claimant-provider"]

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
+use registry_rstack_service::access_report::AccessReport;
 use serde_json::Value;
 use std::fs;
 use std::path::Path;
@@ -433,6 +434,91 @@ fn access_report_has_stable_text_and_json_and_filters_by_function() {
     );
 }
 
+fn daily_stream(stream: &str) -> String {
+    SERVICE.replace(
+        "  daily:\n",
+        &format!("  daily:\n    limits:\n      stream: {stream}\n"),
+    )
+}
+
+fn daily_report(root: &Path, service: &str) -> AccessReport {
+    fs::write(root.join("service.yaml"), service).unwrap();
+    let json = stdout(report(root, &["--function", "daily", "--format", "json"]));
+    let path = root.join("previous.json");
+    fs::write(&path, json).unwrap();
+    AccessReport::read_baseline(&path).unwrap()
+}
+
+#[test]
+fn access_report_shows_stream_and_marks_wider_values() {
+    let fixture = fixture();
+    let root = fixture.path();
+    let check = |field: &str, before: &AccessReport, after: &AccessReport| {
+        for (prior, current, direction) in [(before, after, "widened"), (after, before, "narrowed")]
+        {
+            let changes = serde_json::to_value(current.changes_from(prior)).unwrap();
+            assert_eq!(changes.as_array().unwrap().len(), 1, "{field}");
+            assert_eq!(changes[0]["direction"], direction, "{field}");
+        }
+    };
+
+    let plain = daily_report(root, SERVICE);
+    let service = daily_stream("{idleSeconds: 30, maximumSeconds: 300}");
+    let stream = daily_report(root, &service);
+    let human = stdout(report(root, &["--function", "daily"]));
+    for expected in [
+        "  Stream: idle 30 s, at most 300 s",
+        "  Product calls for the whole stream: no",
+    ] {
+        assert!(human.lines().any(|line| line == expected), "{expected}");
+    }
+
+    check("stream", &plain, &stream);
+    for (field, from, to) in [("idleSeconds", 30, 31), ("maximumSeconds", 300, 301)] {
+        let raised = service.replace(&format!("{field}: {from}"), &format!("{field}: {to}"));
+        check(field, &stream, &daily_report(root, &raised));
+    }
+}
+
+#[test]
+fn access_report_marks_product_calls_as_wider() {
+    let fixture = fixture();
+    let root = fixture.path();
+    let daily = |limits| daily_report(root, &daily_stream(limits));
+    let stream = daily("{idleSeconds: 30, maximumSeconds: 300}");
+    let json = serde_json::to_value(&stream).unwrap();
+    assert_eq!(
+        json["functions"][0]["limits"]["stream"]["productCalls"],
+        false
+    );
+    let long_pass = daily("{idleSeconds: 30, maximumSeconds: 300, productCalls: true}");
+    assert!(stdout(report(root, &["--function", "daily"]))
+        .lines()
+        .any(|line| line == "  Product calls for the whole stream: yes"));
+    assert_eq!(
+        serde_json::to_value(long_pass.changes_from(&stream)).unwrap(),
+        serde_json::json!([
+            {"direction": "widened", "detail": "daily admits product calls for the whole stream"}
+        ])
+    );
+    assert_eq!(
+        serde_json::to_value(stream.changes_from(&long_pass)).unwrap(),
+        serde_json::json!([
+            {"direction": "narrowed", "detail": "daily no longer admits product calls for the whole stream"}
+        ])
+    );
+
+    let mixed = daily("{idleSeconds: 20, maximumSeconds: 400, productCalls: true}");
+    assert_eq!(
+        serde_json::to_value(mixed.changes_from(&stream)).unwrap(),
+        serde_json::json!([
+            {"direction": "narrowed", "detail": "daily changes stream.idleSeconds from 30 to 20"},
+            {"direction": "widened", "detail": "daily changes stream.maximumSeconds from 300 to 400"},
+            {"direction": "widened", "detail": "daily admits product calls for the whole stream"}
+        ])
+    );
+}
+
 #[test]
 fn access_report_compares_json_and_historical_declarations() {
     let fixture = fixture();
@@ -628,6 +714,44 @@ fn access_report_shows_public_authority_and_compares_signed_and_public_baselines
             "{expected} missing from:\n{narrowed}"
         );
     }
+}
+
+#[test]
+fn access_report_shows_a_webhook_caller_and_marks_it_wider() {
+    let fixture = fixture();
+    let root = fixture.path();
+    let without = stdout(report(root, &["--format", "json"]));
+    fs::write(root.join("without.json"), &without).unwrap();
+
+    fs::write(
+        root.join("service.yaml"),
+        SERVICE.replace(
+            "callers: {machine: {}}",
+            "callers:\n      machine: {}\n      webhook: {scheme: standard-webhooks, secret: payment-webhook, delivery: inline}",
+        ),
+    )
+    .unwrap();
+    let human = stdout(report(root, &["--function", "daily"]));
+    assert!(
+        human.contains("\n  Webhook callers: a sender Session verifies\n"),
+        "{human}"
+    );
+    let json = stdout(report(root, &["--format", "json"]));
+    assert!(!json.contains("payment-webhook"), "{json}");
+    let with: Value = serde_json::from_str(&json).unwrap();
+    assert!(access_report_schema().is_valid(&with), "{with}");
+    assert_eq!(with["functions"][0]["callers"]["webhook"], true);
+    fs::write(root.join("with.json"), &json).unwrap();
+    assert_eq!(
+        stdout(report(root, &["--against", "without.json"])),
+        "widened: daily admits webhook callers\n"
+    );
+
+    fs::write(root.join("service.yaml"), SERVICE).unwrap();
+    assert_eq!(
+        stdout(report(root, &["--against", "with.json"])),
+        "narrowed: daily no longer admits webhook callers\n"
+    );
 }
 
 #[test]

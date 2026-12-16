@@ -35,7 +35,7 @@ pub struct Answer {
 }
 
 impl Answer {
-    pub async fn read(response: reqwest::Response, credential: &[u8]) -> Self {
+    pub async fn read(response: reqwest::Response, credential: &[u8]) -> Result<Self, CallError> {
         let has_marker = |marker: &[u8]| {
             response
                 .headers()
@@ -53,6 +53,27 @@ impl Answer {
                     .windows(credential.len())
                     .any(|part| part == credential)
         };
+        if let Some(coding) = response
+            .headers()
+            .get_all(header::CONTENT_ENCODING)
+            .iter()
+            .flat_map(|value| value.as_bytes().split(|&byte| byte == b','))
+            .map(<[u8]>::trim_ascii)
+            .find(|coding| !coding.is_empty() && !coding.eq_ignore_ascii_case(b"identity"))
+        {
+            if marked_unknown {
+                return Err(CallError::OutcomeUnknown);
+            }
+            let coding = std::str::from_utf8(coding)
+                .ok()
+                .filter(|value| value.bytes().all(|byte| byte.is_ascii_graphic()))
+                .filter(|value| !contains_credential(value.as_bytes()))
+                .unwrap_or("[omitted]");
+            return Err(CallError::EncodedAnswer {
+                status: status.as_u16(),
+                coding: coding.to_owned(),
+            });
+        }
         let location = if status.is_redirection() {
             response.headers().get(header::LOCATION).map(|value| {
                 value
@@ -84,13 +105,13 @@ impl Answer {
                 }
                 Ok(body)
             });
-        Self {
+        Ok(Self {
             status: status.as_u16(),
             location,
             outcome_unknown,
             confirmed_not_written,
             body,
-        }
+        })
     }
 }
 
@@ -113,6 +134,11 @@ pub enum CallError {
     Operational(&'static str),
     #[error("the function outcome is unknown")]
     OutcomeUnknown,
+    #[error(
+        "function-answer-encoded: the function answered HTTP {status} with Content-Encoding \
+         {coding}. rstack function call prints only an unencoded answer."
+    )]
+    EncodedAnswer { status: u16, coding: String },
 }
 
 impl CallError {
@@ -179,6 +205,10 @@ fn invoke_on_thread(caller_file: &Path, call: &Call<'_>) -> Result<Answer, CallE
         ))?;
     let mut request = Request::new(method, target.clone());
     request.headers_mut().insert("idempotency-key", key);
+    request.headers_mut().insert(
+        header::ACCEPT_ENCODING,
+        header::HeaderValue::from_static("identity"),
+    );
     if let Some(path) = call.body_file {
         let body = bounded_file(path, MAXIMUM_REQUEST_BYTES)
             .map_err(|_| Operational("cannot read --body within the 8 MiB request bound"))?;
@@ -266,7 +296,7 @@ fn invoke_on_thread(caller_file: &Path, call: &Call<'_>) -> Result<Answer, CallE
             .await
             .map_err(CallError::from_send)?;
         let credential = &authorization.as_bytes()[b"Bearer ".len()..];
-        Ok(Answer::read(response, credential).await)
+        Answer::read(response, credential).await
     })
 }
 

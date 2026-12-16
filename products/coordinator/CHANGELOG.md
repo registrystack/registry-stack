@@ -69,6 +69,17 @@
   gives `cancelled-after-effect`. Coordinator does not clean up the draft
   or fall back to service authority. An uncertain submission stays unknown.
 
+- **Breaking (#3002, #3030).** A flow step reads one complete function
+  answer. Remove `limits.stream` from functions with `callers.coordinator`,
+  or use a separate function for streaming. Hosts no longer decode answers.
+  Honour Coordinator's `Accept-Encoding: identity` and return unencoded JSON
+  within `maximumResponseBytes` (1 to 65,536 bytes, default 65,536).
+  After checking the outcome marker and HTTP status, Coordinator holds the
+  step as uncertain with `function-answer-encoded` if a body it needs to
+  read has any coding other than `identity`. An oversized unencoded body
+  still gives `external-invalid-response`. The function may have applied the
+  command. Use `retry-same` only while it still deduplicates the original key.
+
 ## 0.59.0
 
 - A Casework review producer connection can set `requestLink` with an

@@ -10,6 +10,7 @@ import { test } from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
 import { gzipSync } from 'node:zlib'
 import problemMarkers from '../../../../crates/registry-session/tests/fixtures/function-problem-markers.json' with { type: 'json' }
+import { assertRawBytesEqual, deterministicBytes, rawHttpRequest } from '../../../../deploy/examples/business-registration/tests/raw-http.mjs'
 import {
   functionCallHeaders as clientCallHeaders, functionDoorHeaders as clientDoorHeaders, createFunctionInvoker,
 } from '../../core.ts'
@@ -46,7 +47,10 @@ const refusal = async answer => [answer.status, answer.headers.get('registry-ses
 async function listen(t, handle) {
   const server = createServer(handle)
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
-  t.after(() => new Promise(resolve => server.close(resolve)))
+  t.after(() => new Promise(resolve => {
+    server.close(resolve)
+    server.closeAllConnections()
+  }))
   return 'http://127.0.0.1:' + server.address().port
 }
 
@@ -67,7 +71,7 @@ async function product(t, answer = () => ({ status: 200, body: '{}' })) {
 // A run with one officer gateway, its function host and the internal listener.
 async function functionRun(t, {
   handlers, products, functionProducts, functionProductAliases, functionTimeouts, functionActors, person = officer, passes = createCallPasses(),
-  functionServiceProducts, serviceProducts, declarationDigest = declaration,
+  functionServiceProducts, serviceProducts, declarationDigest = declaration, functionLimits, machine,
 }) {
   const root = await mkdtemp(join(tmpdir(), 'registry-preview-call-pass-'))
   t.after(() => rm(root, { recursive: true }))
@@ -77,7 +81,8 @@ async function functionRun(t, {
   const internal = await startCallListener({ passes, log })
   t.after(() => internal.close())
   const host = await startFunctionHost(new Map(Object.entries(handlers)), {
-    authorize: functionHostAuthorizer(hostKey), coordinatorOnly: new Set(), machineFunctions: new Set(), functionTimeouts, log,
+    authorize: functionHostAuthorizer(hostKey), coordinatorOnly: new Set(),
+    machineFunctions: new Set(Object.keys(machine?.functions ?? {})), functionTimeouts, log,
   })
   t.after(() => host.close())
   const gateway = await startPreviewGateway({
@@ -86,7 +91,7 @@ async function functionRun(t, {
       page: '/', functions: Object.keys(handlers), actors: { officer: {}, applicant: {} }, ...(functionActors && { functionActors }),
     },
     actor: 'officer', products, passes, functionProducts, functionProductAliases, functionTimeouts, person, log,
-    functionServiceProducts, serviceProducts, declarationDigest,
+    functionServiceProducts, serviceProducts, declarationDigest, functionLimits, machine,
   })
   t.after(() => gateway.close())
   const page = (path, { method = 'POST', headers = {}, body, redirect } = {}) => fetch(gateway.origin + path, {
@@ -631,25 +636,32 @@ test('the outbound function URL keeps the configured authority and the checked r
     products: officerProducts('http://127.0.0.1:9', 'http://127.0.0.1:9'),
   })
   const nativeFetch = globalThis.fetch
+  const nativeRequest = http.request
+  const fetchedHost = []
   const outbound = []
   t.mock.method(globalThis, 'fetch', (target, options) => {
-    if (String(target).startsWith(run.host.origin + '/')) {
-      outbound.push({ target, redirect: options.redirect })
-    }
+    if (String(target).startsWith(run.host.origin + '/')) fetchedHost.push(String(target))
     return nativeFetch(target, options)
+  })
+  t.mock.method(http, 'request', (target, options, callback) => {
+    if (target instanceof URL && target.origin === run.host.origin) {
+      outbound.push({ target, method: options?.method })
+    }
+    return nativeRequest(target, options, callback)
   })
   const search = '?reference=https%3A%2F%2Fexample.invalid%2Freport'
   const path = '/api/functions/probe/report'
   const response = await run.page(path + search)
   assert.equal(response.status, 200)
   assert.deepEqual(await response.json(), { url: run.gateway.origin + path + search })
+  assert.deepEqual(fetchedHost, [], 'function relay must use node:http, not fetch')
   assert.equal(outbound.length, 1)
-  const [{ target, redirect }] = outbound
+  const [{ target, method }] = outbound
   assert.ok(target instanceof URL, 'The relay sends a URL constructed from the configured origin')
   assert.equal(target.origin, run.host.origin)
   assert.equal(target.pathname, '/functions/probe/report')
   assert.equal(target.search, search)
-  assert.equal(redirect, 'manual')
+  assert.equal(method, 'POST')
 })
 
 test('a function call takes any method, subpaths and queries, with bodies up to 1 MiB', async t => {
@@ -712,57 +724,467 @@ test('a function answer that redirects reaches the page as the function gave it'
 // The type of a function problem names its suffix under this prefix.
 const functionProblem = 'https://id.registrystack.org/problems/registry-platform/function/'
 
-test('a function answer past 4 MiB once decoded, or one that does not decode, answers 500 with a function problem', async t => {
+test('a function answer reaches the page byte-identical across 4 MiB without decoding', async t => {
   const answerSize = 4 * 1024 * 1024
-  const { page, logs } = await functionRun(t, {
+  const plainBytes = deterministicBytes(answerSize + 1, 0x3030_0002)
+  const packedBytes = gzipSync(new Uint8Array(answerSize + 1))
+  const overWireBytes = gzipSync(deterministicBytes(answerSize - 64, 0x3030_0001))
+  assert.ok(packedBytes.length < answerSize, 'packed gzip should be under 4 MiB on wire')
+  assert.ok(overWireBytes.length > answerSize, 'incompressible gzip should exceed 4 MiB on wire')
+  // Only a declared Content-Length travels with the answer. Encoded bytes pass
+  // unchanged even when decoded > 4 MiB, corrupt, or using an unknown coding.
+  const cases = Object.entries({
+    sized: { bytes: plainBytes.subarray(0, answerSize) },
+    declared: { bytes: plainBytes },
+    'unknown-length': { bytes: plainBytes, stream: true },
+    'over-wire': { bytes: overWireBytes, encoding: 'gzip' },
+    packed: { bytes: packedBytes, encoding: 'gzip' },
+    corrupt: { bytes: Buffer.from('not a gzip stream'), encoding: 'gzip' },
+    unknown: { bytes: Buffer.from('opaque-coded-bytes'), encoding: 'x-custom-coding' },
+  })
+  const handlers = {}
+  for (const [path, { bytes, encoding, stream }] of cases) {
+    handlers[path] = () => {
+      const headers = new Headers()
+      if (encoding) headers.set('content-encoding', encoding)
+      if (!stream) headers.set('content-length', String(bytes.byteLength))
+      return new Response(stream ? new Blob([bytes]).stream() : bytes, { headers })
+    }
+  }
+  const { gateway, logs } = await functionRun(t, {
+    handlers,
+    products: officerProducts('http://127.0.0.1:9', 'http://127.0.0.1:9'),
+    functionProducts: {},
+  })
+  for (const [path, { bytes, encoding, stream }] of cases) {
+    await t.test(path, async () => {
+      const answer = await rawHttpRequest(gateway.origin + '/api/functions/' + path, {
+        method: 'POST', body: '',
+        headers: { origin: gateway.origin, 'registry-client': 'page', 'accept-encoding': 'gzip, x-custom-coding' },
+      })
+      assert.equal(answer.status, 200)
+      assert.equal(answer.headers['content-encoding'], encoding)
+      assert.equal(answer.headers['content-length'], stream ? undefined : String(bytes.byteLength))
+      assert.equal(answer.headers['x-content-type-options'], 'nosniff')
+      assert.equal(answer.headers[problemMarkers.header], undefined)
+      assert.match(answer.headers[functionCallHeaders.id] ?? '', callIdShape)
+      assertRawBytesEqual(answer.body, bytes, path)
+    })
+  }
+  assert.equal(logs.length, 0)
+})
+
+test('the function relay preserves Accept-Encoding including its absence', async t => {
+  const seen = []
+  const { gateway } = await functionRun(t, {
     handlers: {
-      sized: request => new Response(new Uint8Array(Number(new URL(request.url).searchParams.get('bytes'))).fill(97)),
-      packed: () => new Response(gzipSync(new Uint8Array(answerSize + 1)), { headers: { 'content-encoding': 'gzip' } }),
-      corrupt: () => new Response('not a gzip stream', { headers: { 'content-encoding': 'gzip' } }),
+      probe: request => {
+        seen.push(request.headers.get('accept-encoding'))
+        return new Response(null, { status: 204 })
+      },
     },
     products: officerProducts('http://127.0.0.1:9', 'http://127.0.0.1:9'),
     functionProducts: {},
   })
-  // An answer of 4 MiB exactly reaches the page.
-  const largest = await page('/api/functions/sized?bytes=' + answerSize)
-  assert.equal(largest.status, 200)
-  assert.equal((await largest.arrayBuffer()).byteLength, answerSize)
-  // One byte more is too large, sent as it is or compressed, and a body that does not decode fails.
-  const tooLarge = ['answer-too-large', 'Function answer too large', "The function's answer exceeds 4 MiB."]
-  const calls = []
-  for (const [path, [suffix, title, detail]] of [
-    ['sized?bytes=' + (answerSize + 1), tooLarge],
-    ['packed', tooLarge],
-    ['corrupt', ['failed', 'Function failed', "The function's answer could not be decoded."]],
-  ]) {
-    const answer = await page('/api/functions/' + path)
-    const callId = answer.headers.get(functionCallHeaders.id)
-    calls.push(callId)
-    assert.equal(answer.status, 500, path)
-    assert.match(callId ?? '', callIdShape)
-    assert.equal(answer.headers.get('content-type'), 'application/problem+json')
-    assert.equal(answer.headers.get('cache-control'), 'no-store')
-    assert.equal(answer.headers.get('x-content-type-options'), 'nosniff')
-    assert.deepEqual(await answer.json(), {
-      type: functionProblem + suffix, title, status: 500, code: 'function.' + suffix, detail, traceId: callId, outcomeUnknown: true,
-    })
+  for (const acceptEncoding of ['br, gzip;q=0.8', 'identity', 'x-custom', undefined]) {
+    const headers = { origin: gateway.origin, 'registry-client': 'page', ...(acceptEncoding !== undefined && { 'accept-encoding': acceptEncoding }) }
+    const answer = await rawHttpRequest(gateway.origin + '/api/functions/probe', { method: 'POST', headers, body: '' })
+    assert.equal(answer.status, 204)
   }
-  assert.deepEqual(logs, [
-    'Function sized call ' + calls[0] + ': its answer exceeds 4 MiB.',
-    'Function packed call ' + calls[1] + ': its answer exceeds 4 MiB.',
-    'Function corrupt call ' + calls[2] + ': its answer could not be decoded.',
-  ])
+  assert.deepEqual(seen, ['br, gzip;q=0.8', 'identity', 'x-custom', null])
 })
 
-test('a function answer cut at the call deadline reaches the page as the gateway\'s timeout', async t => {
-  const { page, logs } = await functionRun(t, {
+test('the function relay drops hop-by-hop headers and preserves content-encoding, outcome, cookies and empty-status lengths', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'registry-preview-hop-by-hop-'))
+  t.after(() => rm(root, { recursive: true }))
+  await writeFile(join(root, 'index.html'), '<p>Page</p>')
+  const payload = gzipSync(Buffer.from('conflict-body'))
+  const upstream = await listen(t, (request, response) => {
+    const url = new URL(request.url, 'http://127.0.0.1')
+    if (url.pathname === '/functions/encoded') {
+      response.writeHead(409, {
+        'content-type': 'text/plain',
+        'content-encoding': 'gzip',
+        'content-length': String(payload.byteLength),
+        'registry-function-outcome': 'unknown',
+        'registry-call-id': 'f'.repeat(32),
+        'registry-session-answer': '1',
+        'registry-function-product-refused': 'true',
+        connection: 'keep-alive, x-hop',
+        'keep-alive': 'timeout=5',
+        'proxy-connection': 'keep-alive',
+        te: 'trailers',
+        upgrade: 'h2c',
+        'set-cookie': ['__Host-registry-session=forged; Path=/', 'theme=dark; Path=/'],
+      })
+      response.write(payload.subarray(0, 8))
+      response.end(payload.subarray(8))
+      return
+    }
+    const status = Number(url.searchParams.get('status') ?? '200')
+    response.writeHead(status, {
+      'content-type': 'text/plain',
+      'content-encoding': 'gzip',
+      'keep-alive': 'timeout=5',
+      // Trailers require chunked framing, which the declared-length answer cannot use.
+      ...(status === 205 && { trailer: 'x-trailer' }),
+    }).end()
+  })
+  const gateway = await startPreviewGateway({
+    origin: null, port: 0, application: upstream, functionKey: hostKey, publicDirectory: root,
+    preview: { page: '/', functions: ['encoded', 'empty'], actors: { officer: {} } },
+    actor: 'officer', products: officerProducts('http://127.0.0.1:9', 'http://127.0.0.1:9'), person: officer, log() {},
+  })
+  t.after(() => gateway.close())
+  const encoded = await rawHttpRequest(gateway.origin + '/api/functions/encoded', {
+    method: 'POST', headers: { origin: gateway.origin, 'registry-client': 'page', 'accept-encoding': 'gzip' }, body: '',
+  })
+  assert.equal(encoded.status, 409)
+  assert.equal(encoded.headers['content-encoding'], 'gzip')
+  assert.equal(encoded.headers['content-length'], String(payload.byteLength))
+  assert.equal(encoded.headers['registry-function-outcome'], 'unknown')
+  assert.equal(encoded.headers['x-content-type-options'], 'nosniff')
+  assert.match(encoded.headers[functionCallHeaders.id] ?? '', callIdShape)
+  assert.notEqual(encoded.headers[functionCallHeaders.id], 'f'.repeat(32))
+  assert.deepEqual(encoded.headers['set-cookie'], ['theme=dark; Path=/'])
+  for (const name of ['keep-alive', 'proxy-connection', 'te', 'trailer', 'transfer-encoding', 'upgrade',
+    'registry-session-answer', 'registry-function-product-refused']) {
+    assert.equal(encoded.headers[name], undefined, name)
+  }
+  assert.ok(!String(encoded.headers.connection ?? '').toLowerCase().includes('x-hop'))
+  assertRawBytesEqual(encoded.body, payload, '409 gzip')
+
+  for (const [method, status, expectedLength] of [
+    ['POST', 204, undefined],
+    ['POST', 205, '0'],
+    ['POST', 304, undefined],
+    ['HEAD', 200, undefined],
+  ]) {
+    const answer = await rawHttpRequest(gateway.origin + '/api/functions/empty?status=' + status, {
+      method, headers: { ...(method === 'POST' && { origin: gateway.origin }), 'registry-client': 'page' },
+      body: method === 'POST' ? '' : undefined,
+    })
+    assert.equal(answer.status, status, `${method} ${status}`)
+    assert.equal(answer.headers['content-encoding'], 'gzip', `${method} ${status}`)
+    assert.equal(answer.headers['content-length'], expectedLength, `${method} ${status} length`)
+    assert.equal(answer.headers['keep-alive'], undefined, `${method} ${status} keep-alive`)
+    assert.equal(answer.headers.trailer, undefined, `${method} ${status} trailer`)
+    assert.equal(answer.headers['transfer-encoding'], undefined, `${method} ${status} transfer-encoding`)
+    assert.equal(answer.body.byteLength, 0, `${method} ${status} body`)
+  }
+})
+
+async function publicFunctionGateway(t, upstream, generations) {
+  const root = await mkdtemp(join(tmpdir(), 'registry-preview-public-encoded-'))
+  t.after(() => rm(root, { recursive: true }))
+  await writeFile(join(root, 'index.html'), '<p>Page</p>')
+  const callId = '2'.repeat(32)
+  const pass = 'rsp1_pubtest2_' + 'A'.repeat(43)
+  const publicCaller = Buffer.from(JSON.stringify({ kind: 'public', via: 'public' })).toString('base64url')
+  const session = {
+    async check() {
+      return {
+        kind: 'allow',
+        headers: new Headers({
+          [functionCallHeaders.pass]: pass,
+          [functionCallHeaders.id]: callId,
+          [functionCallHeaders.timeout]: '9000',
+          [functionCallHeaders.caller]: publicCaller,
+          traceparent: '00-' + callId + '-' + '3'.repeat(16) + '-01',
+        }),
+      }
+    },
+    async release() {},
+  }
+  const gateway = await startPreviewGateway({
+    origin: null, port: 0, productId: 'permits', breg: upstream, session, application: upstream, publicDirectory: root,
+    sessionProducts: { permits: { origin: upstream, kind: 'breg' } }, generations,
+    preview: { page: '/', functions: ['pub'], publicFunctions: ['pub'], actors: { officer: { breg: {} } } },
+    log() {},
+  })
+  t.after(() => gateway.close())
+  return gateway
+}
+
+test('a public function preserves Content-Encoding and raw bytes while stripping private and visitor headers', async t => {
+  const payload = gzipSync(Buffer.from('public-compressed'))
+  const seenInbound = []
+  const upstream = await listen(t, (request, response) => {
+    seenInbound.push({ ...request.headers })
+    response.writeHead(200, {
+      'content-type': 'text/plain',
+      'content-encoding': 'gzip',
+      'content-length': String(payload.byteLength),
+      'cache-control': 'public, max-age=60',
+      'set-cookie': 'theme=dark; Path=/',
+      'registry-function-outcome': 'unknown',
+      'registry-call-id': '1'.repeat(32),
+      'registry-session-answer': '1',
+      traceparent: '00-' + 'e'.repeat(32) + '-' + 'f'.repeat(16) + '-01',
+      'keep-alive': 'timeout=5',
+      'proxy-connection': 'keep-alive',
+    }).end(payload)
+  })
+  const gateway = await publicFunctionGateway(t, upstream)
+  for (const acceptEncoding of ['gzip', undefined]) {
+    const answer = await rawHttpRequest(gateway.origin + '/api/functions/pub', {
+      method: 'GET',
+      headers: {
+        cookie: 'visitor=secret',
+        authorization: 'Bearer visitor.secret',
+        'user-agent': 'visitor-agent',
+        ...(acceptEncoding !== undefined && { 'accept-encoding': acceptEncoding }),
+      },
+    })
+    assert.equal(answer.status, 200)
+    assert.equal(answer.headers['content-encoding'], 'gzip')
+    assert.equal(answer.headers['content-length'], String(payload.byteLength))
+    assert.equal(answer.headers['cache-control'], 'no-store')
+    assert.equal(answer.headers['x-content-type-options'], 'nosniff')
+    for (const name of ['set-cookie', 'registry-function-outcome', 'registry-call-id', 'registry-session-answer',
+      'traceparent', 'keep-alive', 'proxy-connection']) {
+      assert.equal(answer.headers[name], undefined, name)
+    }
+    assertRawBytesEqual(answer.body, payload, `public gzip ${acceptEncoding ?? 'absent'}`)
+  }
+  assert.deepEqual(seenInbound.map(h => h['accept-encoding']), ['gzip', undefined])
+  for (const inbound of seenInbound) {
+    for (const name of ['cookie', 'authorization', 'user-agent']) assert.equal(inbound[name], undefined, name)
+  }
+})
+
+const streamLimits = (idleSeconds, maximumSeconds) => ({
+  timeoutSeconds: 1, bodyBytes: maxRequestBodySize, concurrency: { perCaller: 1, total: 2 },
+  stream: { idleSeconds, maximumSeconds, productCalls: false },
+})
+
+async function publicResponse(t, send) {
+  const upstream = await listen(t, (request, response) => send(response))
+  const statuses = []
+  const released = Promise.withResolvers()
+  const generation = {
+    id: 1, functionTimeouts: { pub: 1000 }, functionLimits: { pub: streamLimits(5, 15) },
+    handlers: new Map([['pub', { expectPublicResponse: () => status => statuses.push(status) }]]),
+  }
+  const gateway = await publicFunctionGateway(t, upstream, {
+    current: () => generation, hold: () => released.resolve, warn() {},
+  })
+  return { url: gateway.origin + '/api/functions/pub', statuses, released: released.promise }
+}
+
+test('the public gateway reports the sent status once on a mid-body disconnect', async t => {
+  const { url, statuses, released } = await publicResponse(t, response => response.writeHead(200).write('x'))
+  const answer = await fetch(url)
+  assert.equal(answer.status, 200)
+  const reader = answer.body.getReader()
+  assert.deepEqual(await reader.read(), { done: false, value: new TextEncoder().encode('x') })
+  await reader.cancel()
+  await released
+  assert.deepEqual(statuses, [200])
+})
+
+test('the public gateway reports failure once on a disconnect before headers', async t => {
+  const caller = new AbortController()
+  const { url, statuses, released } = await publicResponse(t, () => caller.abort())
+  await assert.rejects(fetch(url, { signal: caller.signal }), { name: 'AbortError' })
+  await released
+  assert.deepEqual(statuses, [500])
+})
+
+test('the public gateway reports the completed status once', async t => {
+  const { url, statuses, released } = await publicResponse(t, response => response.writeHead(204).end())
+  const answer = await fetch(url)
+  assert.equal(answer.status, 204)
+  await released
+  assert.deepEqual(statuses, [204])
+})
+
+// A host without the binding's timers lets the gateway reach its own backstops.
+async function streamCall(t, limits, send, session) {
+  const root = await mkdtemp(join(tmpdir(), 'registry-preview-stream-'))
+  t.after(() => rm(root, { recursive: true }))
+  await writeFile(join(root, 'index.html'), '<p>Page</p>')
+  let timeLeft
+  const application = await listen(t, (request, response) => {
+    timeLeft = Number(request.headers[functionCallHeaders.timeout])
+    send(response)
+  })
+  const logs = []
+  const budget = limits.timeoutSeconds * 1000
+  const gateway = await startPreviewGateway({
+    port: 0, application, publicDirectory: root, person: officer, session,
+    preview: { page: '/', functions: ['feed'], actors: { officer: {} } },
+    actor: 'officer', products: officerProducts(application, application),
+    functionTimeouts: { feed: budget }, functionLimits: { feed: limits }, log: message => logs.push(message),
+  })
+  t.after(() => gateway.close())
+  const started = performance.now()
+  const answer = await fetch(gateway.origin + '/api/functions/feed', {
+    method: 'POST', headers: { origin: gateway.origin, 'registry-client': 'page' }, signal: AbortSignal.timeout(12_000),
+  })
+  // Neither the stream duration nor the gateway's margin extends the host's first-byte budget.
+  assert.ok(Number.isSafeInteger(timeLeft) && timeLeft > 0 && timeLeft <= budget, String(timeLeft))
+  return { answer, started, logs, timeLeft }
+}
+
+function assertBackstop(started, seconds) {
+  const elapsed = performance.now() - started
+  const expected = (seconds + 2) * 1000
+  assert.ok(elapsed >= expected - 500 && elapsed < expected + 1000, `expected a cut near ${expected} ms, got ${elapsed} ms`)
+}
+
+async function readCutStream({ answer, logs }) {
+  assert.equal(answer.status, 200)
+  const chunks = []
+  let lastChunkAt
+  await assert.rejects(async () => {
+    for await (const chunk of answer.body) {
+      lastChunkAt = performance.now()
+      chunks.push(chunk)
+    }
+  }, TypeError)
+  const callId = answer.headers.get(functionCallHeaders.id)
+  assert.deepEqual(logs, ['Function feed call ' + callId + ' did not answer in time.'])
+  return { bytes: Buffer.concat(chunks), lastChunkAt }
+}
+
+async function assertFeedTimeout({ answer, logs }) {
+  assert.equal(answer.status, 504)
+  const callId = answer.headers.get(functionCallHeaders.id)
+  const problem = await answer.json()
+  assert.deepEqual([problem.code, problem.traceId, problem.outcomeUnknown], ['function.timeout', callId, true])
+  assert.equal(answer.headers.get(problemMarkers.header), problemMarkers.cases.deadlineAfterDispatch.marker)
+  assert.deepEqual(logs, ['Function feed call ' + callId + ' did not answer in time.'])
+}
+
+// Session leaves 400 ms of the configured second. Keep the host silent at
+// the boundary so only the gateway's timer can interrupt the relay.
+function checkedAnswerClock(t) {
+  const callId = '8'.repeat(32)
+  const session = {
+    actor: async () => ({ kind: 'actor', actor: 'officer' }),
+    async check() {
+      // Start the clock after fetch has set up the caller's own timers.
+      t.mock.timers.enable({ apis: ['setTimeout'] })
+      return { kind: 'allow', headers: new Headers({
+        [functionCallHeaders.pass]: 'rsp1_foreign2_' + 'H'.repeat(43),
+        [functionCallHeaders.id]: callId,
+        [functionCallHeaders.timeout]: '400',
+        [functionCallHeaders.caller]: Buffer.from(JSON.stringify(officerCaller)).toString('base64url'),
+        traceparent: '00-' + callId + '-' + '7'.repeat(16) + '-01',
+      }) }
+    },
+    release: async () => assert.fail('The host releases a dispatched call'),
+  }
+  let now = 0
+  t.mock.method(performance, 'now', () => now)
+  function tick(ms) {
+    now += ms
+    t.mock.timers.tick(ms)
+  }
+  let abortedAt
+  const request = http.request
+  t.mock.method(http, 'request', (target, options, callback) => {
+    options.signal.addEventListener('abort', () => { abortedAt = now }, { once: true })
+    return request(target, options, callback)
+  })
+  function advanceToCut(expected) {
+    tick(expected - now - 1)
+    tick(1)
+    // Let a watchdog that wrongly restarts the full second finish too.
+    tick(600)
+  }
+  return { session, tick, advanceToCut, get abortedAt() { return abortedAt } }
+}
+
+for (const [kind, limits] of [['plain', { timeoutSeconds: 1 }], ['declared', streamLimits(6, 3)]]) {
+  test(`the ${kind} answer accepts a first byte inside the checked gateway margin`, async t => {
+    const clock = checkedAnswerClock(t)
+    const { answer, timeLeft, logs } = await streamCall(t, limits, response => {
+      clock.tick(2399)
+      response.end('within')
+    }, clock.session)
+    assert.equal(timeLeft, 400)
+    assert.equal(await answer.text(), 'within')
+    assert.deepEqual(logs, [])
+  })
+
+  test(`the ${kind} answer watchdog gives the checked first-byte budget two extra seconds`, async t => {
+    const clock = checkedAnswerClock(t)
+    const call = await streamCall(t, limits, () => clock.advanceToCut(2400), clock.session)
+    assert.equal(call.timeLeft, 400)
+    await assertFeedTimeout(call)
+    assert.equal(clock.abortedAt, 2400)
+  })
+}
+
+test('the declared answer watchdog keeps the checked total after the first chunk', async t => {
+  const clock = checkedAnswerClock(t)
+  const call = await streamCall(t, streamLimits(6, 3), response => {
+    clock.tick(300)
+    response.write('first')
+  }, clock.session)
+  assert.equal(call.timeLeft, 400)
+  // The binding adds the two seconds between timeoutSeconds and maximumSeconds.
+  clock.advanceToCut(4400)
+  const { bytes } = await readCutStream(call)
+  assertRawBytesEqual(bytes, Buffer.from('first'), 'writes before maximum')
+  assert.equal(clock.abortedAt, 4400)
+})
+
+test('the gateway carries a declared stream past the first-byte backstop', async t => {
+  const { answer, logs } = await streamCall(t, streamLimits(6, 10), response => {
+    response.write('first')
+    const timer = setTimeout(() => response.end('last'), 4000)
+    response.once('close', () => clearTimeout(timer))
+  })
+  assert.equal(answer.status, 200)
+  assertRawBytesEqual(await answer.bytes(), Buffer.from('firstlast'), 'complete stream')
+  assert.deepEqual(logs, [])
+})
+
+test('the gateway restarts the declared stream idle wait on data and cuts two seconds after idle', async t => {
+  const limits = streamLimits(2, 10)
+  const call = await streamCall(t, limits, response => {
+    response.write('first')
+    const timer = setTimeout(() => response.write('second'), 1500)
+    response.once('close', () => clearTimeout(timer))
+  })
+  const { bytes, lastChunkAt } = await readCutStream(call)
+  assertRawBytesEqual(bytes, Buffer.from('firstsecond'), 'writes before idle')
+  assertBackstop(lastChunkAt, limits.stream.idleSeconds)
+})
+
+test('the gateway cuts an active declared stream two seconds after its maximum', async t => {
+  const limits = streamLimits(1, 3)
+  const call = await streamCall(t, limits, response => {
+    response.write('x')
+    const timer = setInterval(() => response.write('x'), 500)
+    response.once('close', () => clearInterval(timer))
+  })
+  const { lastChunkAt } = await readCutStream(call)
+  assertBackstop(call.started, limits.stream.maximumSeconds)
+  assert.ok(lastChunkAt - call.started > limits.stream.maximumSeconds * 1000)
+})
+
+test('the gateway waits two extra seconds for the first byte of a declared stream', async t => {
+  const limits = streamLimits(6, 10)
+  const call = await streamCall(t, limits, response => response.flushHeaders())
+  assertBackstop(call.started, limits.timeoutSeconds)
+  await assertFeedTimeout(call)
+})
+
+function endlessRun(t, firstChunk) {
+  return functionRun(t, {
     handlers: {
       // As the binding does, the answer's body errors at the call's deadline, the time left the call names.
-      endless: request => {
+      endless: async request => {
         const timeLeft = Number(request.headers.get(functionCallHeaders.timeout))
+        // Simulate dispatch taking longer than the rounding of the remaining budget.
+        await delay(50)
         return new Response(new ReadableStream({
           start(controller) {
-            controller.enqueue(new TextEncoder().encode('first'))
+            if (firstChunk) controller.enqueue(firstChunk)
             setTimeout(() => controller.error(new DOMException("The answer did not end by the call's deadline.", 'TimeoutError')),
               timeLeft)
           },
@@ -773,6 +1195,30 @@ test('a function answer cut at the call deadline reaches the page as the gateway
     functionProducts: {},
     functionTimeouts: { endless: 300 },
   })
+}
+
+test('the gateway aborts a started answer at the call deadline', async t => {
+  const first = Buffer.from('first')
+  const { page, logs } = await endlessRun(t, first)
+  const started = performance.now()
+  const answer = await page('/api/functions/endless')
+  const callId = answer.headers.get(functionCallHeaders.id)
+  assert.equal(answer.status, 200)
+  assert.match(callId ?? '', callIdShape)
+  assert.equal(answer.headers.get(problemMarkers.header), null)
+  assert.equal(answer.headers.get('x-content-type-options'), 'nosniff')
+  const chunks = []
+  await assert.rejects(async () => {
+    for await (const chunk of answer.body) chunks.push(chunk)
+  }, TypeError)
+  assertRawBytesEqual(Buffer.concat(chunks), first, 'first write')
+  const elapsed = performance.now() - started
+  assert.ok(elapsed >= 290 && elapsed < 3000, String(elapsed))
+  assert.deepEqual(logs, ['Function endless call ' + callId + ' did not answer in time.'])
+})
+
+test('the gateway sends a complete timeout problem if the deadline passes before the first byte', async t => {
+  const { page, logs } = await endlessRun(t)
   const started = performance.now()
   const answer = await page('/api/functions/endless')
   const elapsed = performance.now() - started
@@ -783,6 +1229,7 @@ test('a function answer cut at the call deadline reaches the page as the gateway
   assert.equal(answer.headers.get('content-type'), 'application/problem+json')
   assert.equal(answer.headers.get('cache-control'), 'no-store')
   assert.equal(answer.headers.get('x-content-type-options'), 'nosniff')
+  assert.equal(answer.headers.get(problemMarkers.header), problemMarkers.cases.deadlineAfterDispatch.marker)
   assert.deepEqual(await answer.json(), {
     type: functionProblem + 'timeout', title: 'Function timed out', status: 504, code: 'function.timeout',
     detail: 'The function did not answer in time.', traceId: callId, outcomeUnknown: true,
@@ -790,29 +1237,28 @@ test('a function answer cut at the call deadline reaches the page as the gateway
   assert.deepEqual(logs, ['Function endless call ' + callId + ' did not answer in time.'])
 })
 
-test('an answer collected past the deadline fails even before the abort timer runs', async t => {
+test('an answer collected past the gateway backstop fails even before the abort timer runs', async t => {
   const { gateway, host } = await functionRun(t, {
     handlers: { draft: () => new Response('unexpected') },
     products: officerProducts('http://127.0.0.1:9', 'http://127.0.0.1:9'),
     functionProducts: {},
     functionTimeouts: { draft: 1000 },
   })
-  const networkFetch = globalThis.fetch
+  const nativeRequest = http.request
   const now = performance.now.bind(performance)
   let collected = false
-  t.mock.method(performance, 'now', () => now() + (collected ? 1001 : 0))
-  t.mock.method(globalThis, 'fetch', (address, options) => {
+  // Move past the one-second budget and the gateway's two-second margin.
+  t.mock.method(performance, 'now', () => now() + (collected ? 3001 : 0))
+  t.mock.method(http, 'request', (address, options, callback) => {
     assert.equal(new URL(address).origin, host.origin)
     assert.ok(!options.signal.aborted)
-    return new Response(new ReadableStream({
-      pull(stream) {
-        collected = true
-        stream.enqueue(Buffer.from('late'))
-        stream.close()
-      },
-    }))
+    const outbound = nativeRequest(address, options, callback)
+    outbound.once('response', upstream => {
+      upstream.once('data', () => { collected = true })
+    })
+    return outbound
   })
-  const answer = await networkFetch(gateway.origin + '/api/functions/draft', {
+  const answer = await fetch(gateway.origin + '/api/functions/draft', {
     method: 'POST', headers: { origin: gateway.origin, 'registry-client': 'page' },
   })
   assert.equal(answer.status, 504)
@@ -966,6 +1412,135 @@ test('a gateway holds at most 16 live passes, and answers busy above that until 
   assert.equal(passes.length, 16)
   assert.equal((await run.release(passes[0])).status, 204)
   assert.equal((await run.page('/api/functions/keep')).status, 204)
+})
+
+function feedMachine() {
+  const { publicKey, privateKey } = crypto.generateKeyPairSync('ec', { namedCurve: 'prime256v1' })
+  const issuer = 'https://preview-issuer.example'
+  const audience = 'urn:registry:service:preview:functions'
+  const now = Math.floor(Date.now() / 1000)
+  const encode = value => Buffer.from(JSON.stringify(value)).toString('base64url')
+  const signed = encode({ alg: 'ES256', typ: 'at+jwt' }) + '.' + encode({
+    iss: issuer, aud: audience, client_id: 'reader', scope: 'function:feed',
+    iat: now, exp: now + 300, registry_actor_kind: 'service',
+  })
+  const signature = crypto.sign('sha256', Buffer.from(signed), { key: privateKey, dsaEncoding: 'ieee-p1363' })
+  return {
+    config: { issuer, audience, jwk: publicKey.export({ format: 'jwk' }),
+      functions: { feed: { reader: { kind: 'machine', role: 'reader' } } } },
+    authorization: 'Bearer ' + signed + '.' + signature.toString('base64url'),
+  }
+}
+
+// Let the test send the host's DELETE independently of the answer.
+async function streamPassRun(t, capacity, limits = streamLimits(2, 3), machine) {
+  const clock = { now: 0 }
+  t.mock.method(performance, 'now', () => clock.now)
+  const permits = await product(t)
+  const products = officerProducts(permits.origin, permits.origin)
+  let pass
+  let timeLeft
+  const run = await functionRun(t, {
+    passes: createCallPasses(capacity),
+    handlers: {
+      feed: request => {
+        pass = request.headers.get(functionCallHeaders.pass)
+        timeLeft = Number(request.headers.get(functionCallHeaders.timeout))
+        return new Response(null, { status: 204 })
+      },
+      other: () => new Response(null, { status: 204 }),
+    },
+    products, machine: machine?.config,
+    functionServiceProducts: { feed: { role: 'reader', products: ['permits'] } },
+    serviceProducts: { reader: { permits: { ...products.permits, authorization: () => 'Bearer service.reader' } } },
+    functionProducts: { feed: ['permits'] },
+    functionTimeouts: { feed: limits.timeoutSeconds * 1000 },
+    functionLimits: { feed: limits },
+  })
+  // Spend 250 ms on the upload between admission and minting the pass.
+  const iterator = http.IncomingMessage.prototype.iterator
+  t.mock.method(http.IncomingMessage.prototype, 'iterator', function (options) {
+    clock.now += 250
+    return iterator.call(this, options)
+  }, { times: 1 })
+  const answer = machine
+    ? await fetch(run.gateway.origin + '/api/machine/functions/feed', {
+      method: 'POST', headers: { authorization: machine.authorization, 'idempotency-key': 'feed' },
+    })
+    : await run.page('/api/functions/feed')
+  assert.equal(answer.status, 204)
+  return { run, clock, pass, timeLeft, permits }
+}
+
+for (const caller of ['page', 'machine']) {
+  for (const productCalls of [true, false, undefined]) {
+    test(`local ${caller} stream product access with productCalls ${productCalls ?? 'omitted'}`, async t => {
+      const limits = streamLimits(30, 900)
+      if (productCalls === undefined) delete limits.stream.productCalls
+      else limits.stream.productCalls = productCalls
+      const machine = caller === 'machine' ? feedMachine() : undefined
+      const { run, clock, pass, timeLeft, permits } = await streamPassRun(t, {}, limits, machine)
+      assert.equal(timeLeft, 750)
+      const headers = { [functionDoorHeaders.authority]: machine ? 'service' : 'caller' }
+      const swap = () => run.internalCall(pass, permitsPath, { headers })
+      // Observe the product relay's budget without racing a real one-millisecond timer.
+      const timeout = t.mock.method(AbortSignal, 'timeout', () => new AbortController().signal)
+      const deadline = productCalls ? 900_000 : 1000
+      const times = productCalls ? [400, 1500, deadline - 1] : [400, deadline - 1]
+      const statuses = []
+      for (const at of times) {
+        clock.now = at
+        statuses.push((await swap()).status)
+      }
+      clock.now = deadline
+      assert.deepEqual(await refusal(await swap()), [403, '1', 'session.call-ended'])
+      assert.deepEqual({ statuses, budgets: timeout.mock.calls.map(call => call.arguments[0]) }, {
+        statuses: times.map(() => 200), budgets: times.map(at => deadline - at),
+      })
+      const credential = machine ? 'Bearer service.reader' : officerToken
+      assert.equal(permits.seen.length, times.length)
+      assert.ok(permits.seen.every(call => call.headers.authorization === credential))
+      assert.deepEqual(run.logs, [])
+    })
+  }
+}
+
+for (const [slot, capacity, next] of [
+  ['owner', { limit: 1 }, 'other'],
+  ['per-function', { perFunction: 1 }, 'feed'],
+  ['total', { total: 1 }, 'other'],
+]) {
+  test(`a declared stream refuses swaps at timeout but holds its ${slot} slot until late release`, async t => {
+    const { run, clock, pass } = await streamPassRun(t, capacity)
+    const admit = () => run.page('/api/functions/' + next)
+    assert.equal((await run.internalCall(pass, permitsPath)).status, 200)
+    clock.now = 1000
+    assert.deepEqual(await refusal(await run.internalCall(pass, permitsPath)), [403, '1', 'session.call-ended'])
+    clock.now = 1500
+    const busy = await admit()
+    assert.equal(busy.status, 503)
+    assert.deepEqual(await refusal(busy), [503, '1', 'session.busy'])
+    assert.equal((await run.release(pass)).status, 204)
+    assert.equal((await admit()).status, 204)
+  })
+}
+
+test('a declared stream without a release holds capacity until two seconds after its maximum', async t => {
+  const { run, clock } = await streamPassRun(t, { total: 1 })
+  // No swap looks up the expired pass. Admission alone must reclaim the slot.
+  clock.now = 4999
+  assert.equal((await run.page('/api/functions/other')).status, 503)
+  clock.now = 5000
+  assert.equal((await run.page('/api/functions/other')).status, 204)
+})
+
+test('an early stream release frees its slot and a duplicate leaves the next call alone', async t => {
+  const { run, pass } = await streamPassRun(t, { perFunction: 1 })
+  assert.equal((await run.release(pass)).status, 204)
+  assert.equal((await run.page('/api/functions/feed')).status, 204)
+  assert.deepEqual(await refusal(await run.internalCall(pass, permitsPath)), [403, '1', 'session.call-ended'])
+  assert.equal((await run.release(pass)).status, 204)
+  assert.equal((await run.page('/api/functions/feed')).status, 503)
 })
 
 test('the page invoker calls a function through the gateway, and tries a busy call once more under its key', async t => {
@@ -1136,11 +1711,16 @@ test('the gateway transport allows the longest function budget and keeps a tight
     configurations.push([this.requestTimeout, this.timeout, this.headersTimeout])
     return listenServer.apply(this, args)
   })
-  for (const functionTimeouts of [undefined, { page: 60_000 }, { page: 60_000, workflow: 900_000 }]) {
+  for (const { functionTimeouts, functionLimits } of [
+    {},
+    { functionTimeouts: { page: 60_000 } },
+    { functionTimeouts: { page: 60_000, workflow: 900_000 } },
+    { functionTimeouts: { page: 1000, workflow: 60_000 }, functionLimits: { page: streamLimits(30, 120) } },
+  ]) {
     const gateway = await startPreviewGateway({
       port: 0, application: 'http://127.0.0.1:9', publicDirectory: root, person: officer,
       preview: { page: '/', functions: ['page'], coordinatorFunctions: ['workflow'], actors: { officer: {} } },
-      actor: 'officer',
+      actor: 'officer', functionLimits,
       products: officerProducts('http://127.0.0.1:9', 'http://127.0.0.1:9'), functionTimeouts,
     })
     await gateway.close()
@@ -1149,6 +1729,7 @@ test('the gateway transport allows the longest function budget and keeps a tight
     [15_000, 15_000, 15_000],
     [65_000, 65_000, 15_000],
     [905_000, 905_000, 15_000],
+    [125_000, 125_000, 15_000],
   ])
 })
 
@@ -1188,7 +1769,7 @@ test('the pass store forgets a pass at its end or its deadline, and bounds the l
   assert.ok(passes.find(live).products.has('permits'))
   assert.equal(passes.find(expired), undefined)
   assert.equal(passes.find('x'.repeat(43)), undefined)
-  // An expired pass holds no place. A full owner gets none until one ends.
+  // An expired plain pass holds no place. A full owner gets none until one ends.
   const second = mint('officer', 'call-3')
   assert.ok(second)
   assert.equal(mint('officer', 'call-4'), undefined)

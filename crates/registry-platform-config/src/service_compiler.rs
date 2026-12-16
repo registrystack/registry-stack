@@ -12,7 +12,7 @@ use crate::{
 };
 use registry_platform_yaml::{
     ApiVersion, BoundedU32, Decoded, Diagnostic, Digest, Document, EnvelopeRule, Expect,
-    ExternalId, FormatSpec, LocalId, Reader, Report, Severity, Source, UniqueList, Url,
+    ExternalId, FormatSpec, LocalId, Reader, Related, Report, Severity, Source, UniqueList, Url,
     MAXIMUM_DOCUMENT_BYTES,
 };
 use serde::{de::IgnoredAny, Deserialize, Serialize};
@@ -37,9 +37,14 @@ const MAXIMUM_FUNCTION_TIMEOUT_SECONDS: u32 = 900;
 /// The longest timeout a function with a page caller may declare.
 pub const MAXIMUM_PAGE_FUNCTION_TIMEOUT_SECONDS: u32 = 60;
 
+const DEFAULT_STREAM_IDLE_SECONDS: u32 = 30;
+const DEFAULT_STREAM_MAXIMUM_SECONDS: u32 = 60;
+
 /// The largest request body a function takes when it declares no `bodyBytes`.
 pub const DEFAULT_FUNCTION_BODY_BYTES: u32 = 1_048_576;
 const MAXIMUM_FUNCTION_BODY_BYTES: u32 = 8_388_608;
+/// Session buffers a webhook body whole to verify it.
+const MAXIMUM_WEBHOOK_BODY_BYTES: u32 = 1_048_576;
 
 /// The calls one caller may have running at once when a function declares no
 /// `concurrency.perCaller`.
@@ -110,9 +115,8 @@ struct ServiceFile {
     #[serde(default)]
     #[cfg_attr(feature = "schema", schemars(schema_with = "connections_schema"))]
     connections: BTreeMap<LocalId, ConnectionDeclaration>,
-    /// Reserved for the service store.
-    #[cfg_attr(feature = "schema", schemars(skip))]
-    store: Option<IgnoredAny>,
+    /// The service's one store and its named collections, shared by the functions that list them.
+    store: Option<StoreDeclaration>,
     /// Path to the Session configuration, relative to this service file.
     session: Option<PathBuf>,
     /// Service role declarations shared with the identity deployment checker.
@@ -171,19 +175,37 @@ struct FunctionDeclaration {
     /// Reserved for declared schedules.
     #[cfg_attr(feature = "schema", schemars(skip))]
     schedule: Option<IgnoredAny>,
-    /// Reserved for a function's own store.
-    #[cfg_attr(feature = "schema", schemars(skip))]
-    store: Option<IgnoredAny>,
+    /// Names from the service's store collections that the function receives.
+    #[serde(default)]
+    #[cfg_attr(feature = "schema", schemars(schema_with = "collection_names_schema"))]
+    store: Option<UniqueList<LocalId>>,
+}
+
+/// The service's store: the collections its functions may list.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+struct StoreDeclaration {
+    /// Collection names, each following the connection name rule.
+    #[cfg_attr(feature = "schema", schemars(schema_with = "collection_names_schema"))]
+    collections: UniqueList<LocalId>,
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(
+    feature = "schema",
+    derive(schemars::JsonSchema),
+    schemars(extend(
+        "if" = {"required": ["migrations"]},
+        "then" = {"properties": {"kind": {"const": "postgres"}}}
+    ))
+)]
 struct ConnectionDeclaration {
     kind: ConnectionKind,
-    /// Reserved for SQL migrations.
-    #[cfg_attr(feature = "schema", schemars(skip))]
-    migrations: Option<IgnoredAny>,
+    /// Directory of ordered SQL migration files for a `postgres` connection, relative to this service file. Files must match `^[0-9]{4}_[a-z0-9_-]+\.sql$` with unique four-digit prefixes. Omit when the service manages no migrations for this connection.
+    #[cfg_attr(feature = "schema", schemars(extend("minLength" = 1)))]
+    migrations: Option<PathBuf>,
 }
 
 /// The private connection protocols a service can declare.
@@ -196,10 +218,23 @@ pub enum ConnectionKind {
 }
 
 /// A declaration projected into the plan and the bundle's manifest.
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct CompiledConnection {
     pub kind: ConnectionKind,
+    /// Validated ordered SQL migrations for a `postgres` connection, omitted when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub migrations: Option<CompiledMigrations>,
+}
+
+/// Validated SQL migration folder and ordered files for a `postgres` connection.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CompiledMigrations {
+    /// Canonicalized migration directory inside the workspace.
+    pub directory: PathBuf,
+    /// Validated SQL migration file names (`^[0-9]{4}_[a-z0-9_-]+\.sql$`) in ascending version order.
+    pub files: Vec<String>,
 }
 
 /// A function's connection in the bundle manifest.
@@ -232,9 +267,41 @@ struct CallersDeclaration {
     machine: Option<MachineCallersDeclaration>,
     /// Every Coordinator project of this service. Write `{}`.
     coordinator: Option<CoordinatorCallersDeclaration>,
-    /// Reserved for webhook callers.
+    /// A webhook sender. Session verifies each delivery before the function runs.
+    webhook: Option<WebhookDeclaration>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+struct WebhookDeclaration {
+    /// How Session verifies a delivery: `standard-webhooks` for a signed one, or `path-token` for a sender that signs nothing.
+    scheme: WebhookScheme,
+    /// The deployment secret Session verifies deliveries with, named like the entries of `secrets`. Only Session receives it, never the function.
+    #[cfg_attr(feature = "schema", schemars(extend("pattern" = "^[a-z][a-z0-9-]{0,62}$")))]
+    secret: String,
+    /// Write `inline`: the function runs during the sender's request and its answer goes to the sender.
+    #[cfg_attr(feature = "schema", schemars(required))]
+    delivery: Option<WebhookDelivery>,
+}
+
+/// How Session verifies a webhook delivery.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub enum WebhookScheme {
+    StandardWebhooks,
+    PathToken,
+}
+
+#[derive(Deserialize, PartialEq)]
+#[serde(rename_all = "kebab-case")]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+enum WebhookDelivery {
+    Inline,
+    /// Reserved for queued delivery.
     #[cfg_attr(feature = "schema", schemars(skip))]
-    webhook: Option<IgnoredAny>,
+    Queued,
 }
 
 #[derive(Deserialize)]
@@ -291,7 +358,7 @@ struct ServiceIdentityDeclaration {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 struct LimitsDeclaration {
-    /// Seconds one call may run, from 1 to 900. A function with a page caller may run at most 60. Omit for 10.
+    /// Seconds until the whole answer, or until its first byte when `stream` is declared. From 1 to 900, at most 60 for a page or public caller. Omit for 10.
     #[cfg_attr(
         feature = "schema",
         schemars(extend("default" = DEFAULT_FUNCTION_TIMEOUT_SECONDS))
@@ -305,15 +372,29 @@ struct LimitsDeclaration {
     body_bytes: Option<BoundedU32<1, MAXIMUM_FUNCTION_BODY_BYTES>>,
     /// How many calls may run at once. Omit for 8 per caller and 32 in all.
     concurrency: Option<ConcurrencyDeclaration>,
-    /// Reserved for streamed answers.
-    #[cfg_attr(feature = "schema", schemars(skip))]
-    stream: Option<IgnoredAny>,
+    /// Declare `stream: {}` for a streamed answer with default limits. Omit to apply `timeoutSeconds` to the whole answer. A Coordinator caller requires a whole answer.
+    stream: Option<StreamDeclaration>,
     /// Reserved for long jobs run in rounds.
     #[cfg_attr(feature = "schema", schemars(skip))]
     rounds: Option<IgnoredAny>,
     /// Reserved for a per-function limit on calls made as the service.
     #[cfg_attr(feature = "schema", schemars(skip))]
     service_calls_per_minute: Option<IgnoredAny>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+struct StreamDeclaration {
+    /// Seconds allowed between chunks, from 1 to 900. Omit for 30.
+    #[cfg_attr(feature = "schema", schemars(extend("default" = DEFAULT_STREAM_IDLE_SECONDS)))]
+    idle_seconds: Option<BoundedU32<1, MAXIMUM_FUNCTION_TIMEOUT_SECONDS>>,
+    /// Seconds for the whole answer, from `timeoutSeconds` to 900, at most 60 for a public function. Omit for 60.
+    #[cfg_attr(feature = "schema", schemars(extend("default" = DEFAULT_STREAM_MAXIMUM_SECONDS)))]
+    maximum_seconds: Option<BoundedU32<1, MAXIMUM_FUNCTION_TIMEOUT_SECONDS>>,
+    /// Allow product calls until `maximumSeconds`. If false or omitted, the pass expires at `timeoutSeconds`.
+    #[serde(default)]
+    product_calls: bool,
 }
 
 #[derive(Deserialize)]
@@ -349,6 +430,8 @@ pub struct CompiledFunction {
     pub secrets: Vec<LocalId>,
     /// Declared service connections that this function receives.
     pub connections: Vec<LocalId>,
+    /// Declared store collections that this function receives.
+    pub store: Vec<LocalId>,
     /// Host names it calls outside the service. Documentation only.
     pub outbound: Vec<String>,
     pub callers: CompiledCallers,
@@ -435,6 +518,16 @@ pub struct CompiledCallers {
     pub machine: Option<MachineCallers>,
     /// Every Coordinator project of the service may call it.
     pub coordinator: bool,
+    /// `None` when no webhook sender may call it. Delivery is inline.
+    pub webhook: Option<WebhookCaller>,
+}
+
+/// The webhook sender that may call a function.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WebhookCaller {
+    pub scheme: WebhookScheme,
+    /// The deployment secret only Session receives.
+    pub secret: LocalId,
 }
 
 /// The people who may call a function from a page.
@@ -486,6 +579,32 @@ pub struct CompiledLimits {
         schemars(with = "BoundedU32<1, MAXIMUM_FUNCTION_CONCURRENCY_TOTAL>")
     )]
     pub total: u32,
+    /// When present, the timeout covers only the wait for the first byte.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stream: Option<CompiledStream>,
+}
+
+/// Effective limits for a declared streaming answer.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CompiledStream {
+    /// Seconds allowed between chunks.
+    #[serde(deserialize_with = "read_function_limit::<_, MAXIMUM_FUNCTION_TIMEOUT_SECONDS>")]
+    #[cfg_attr(
+        feature = "schema",
+        schemars(with = "BoundedU32<1, MAXIMUM_FUNCTION_TIMEOUT_SECONDS>")
+    )]
+    pub idle_seconds: u32,
+    /// Seconds allowed for the whole answer.
+    #[serde(deserialize_with = "read_function_limit::<_, MAXIMUM_FUNCTION_TIMEOUT_SECONDS>")]
+    #[cfg_attr(
+        feature = "schema",
+        schemars(with = "BoundedU32<1, MAXIMUM_FUNCTION_TIMEOUT_SECONDS>")
+    )]
+    pub maximum_seconds: u32,
+    /// Whether product calls remain available for the whole stream.
+    pub product_calls: bool,
 }
 
 fn read_function_limit<'de, D: serde::Deserializer<'de>, const MAX: u32>(
@@ -642,9 +761,46 @@ fn connections_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Sc
     })
 }
 
-pub(crate) fn valid_connection_name(name: &LocalId) -> bool {
+#[cfg(feature = "schema")]
+fn collection_names_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
+    schemars::json_schema!({
+        "type": "array",
+        "items": connection_name_schema(generator),
+        "minItems": 1,
+        "uniqueItems": true,
+    })
+}
+
+/// Returns whether `name` satisfies the connection DNS-label grammar
+/// (`^[a-z](?:[a-z0-9-]{0,28}[a-z0-9])?$`).
+pub fn valid_connection_name(name: &LocalId) -> bool {
     let name = name.as_str();
     name.len() <= CONNECTION_NAME_MAXIMUM && !name.contains('_') && !name.ends_with('-')
+}
+
+/// Stable PostgreSQL database and role names (`db_<p>_<h>`, `rw_<p>_<h>`)
+/// derived from `<serviceId>/<connection>`.
+///
+/// The prefix takes the first 43 bytes of the pair with any non-ASCII
+/// alphanumeric byte replaced by `_`, followed by `_` and the first 16
+/// lower-case hex digits of the full pair's SHA-256 digest so truncated or
+/// normalised prefixes stay distinct within PostgreSQL's 63-byte limit.
+pub fn postgres_names(service: &str, connection: &str) -> (String, String) {
+    let qualified = format!("{service}/{connection}");
+    let digest = crate::sha256_uri(qualified.as_bytes());
+    let prefix: String = qualified
+        .bytes()
+        .take(43)
+        .map(|byte| {
+            if byte.is_ascii_alphanumeric() {
+                char::from(byte)
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let stem = format!("{prefix}_{}", &digest["sha256:".len()..][..16]);
+    (format!("db_{stem}"), format!("rw_{stem}"))
 }
 
 #[cfg(feature = "schema")]
@@ -724,6 +880,10 @@ pub struct ServicePlan {
     /// All declared private connections, including unused ones.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub connections: BTreeMap<LocalId, CompiledConnection>,
+    /// The store's declared collections, including unused ones. Empty when
+    /// the service declares no store.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub store: Vec<LocalId>,
     /// What each function receives from this service.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     function_access: BTreeMap<LocalId, Value>,
@@ -961,7 +1121,7 @@ pub fn plan(file: &Path, options: Options<'_>) -> Result<ServicePlan, Report> {
         })?;
         functions.insert(id.clone(), entry);
     }
-    let connections = resolve_connections(doc, input.connections, input.store.is_some())?;
+    let connections = resolve_connections(doc, input.connections, Some((directory, &workspace)))?;
     let (compiled_functions, warnings) = resolve_functions(
         doc,
         input.functions,
@@ -969,7 +1129,12 @@ pub fn plan(file: &Path, options: Options<'_>) -> Result<ServicePlan, Report> {
         &products,
         &roles,
         &connections,
+        input.store.as_ref(),
     )?;
+    let store = input
+        .store
+        .map(|store| store.collections.into_vec())
+        .unwrap_or_default();
     let function_access = compiled_functions
         .iter()
         .map(|function| {
@@ -984,6 +1149,9 @@ pub fn plan(file: &Path, options: Options<'_>) -> Result<ServicePlan, Report> {
                 "secrets": function.secrets,
                 "connections": function.connections,
             });
+            if !function.store.is_empty() {
+                access["store"] = json!(function.store);
+            }
             if let Some(identity) = &function.as_service {
                 access["asService"] =
                     json!({"role": identity.role, "products": names(&identity.products)});
@@ -1068,6 +1236,7 @@ pub fn plan(file: &Path, options: Options<'_>) -> Result<ServicePlan, Report> {
         ui,
         functions,
         connections,
+        store,
         function_access,
         compiled_functions,
         warnings,
@@ -1139,6 +1308,56 @@ impl FunctionFindings<'_> {
                 &format!("{key} is not available in this release."),
                 &format!("Remove {key}. It is reserved for a later release."),
             );
+        }
+    }
+
+    fn stream(
+        &mut self,
+        declaration: &StreamDeclaration,
+        callers: &CompiledCallers,
+        timeout_seconds: u32,
+    ) -> CompiledStream {
+        let maximum_seconds = declaration
+            .maximum_seconds
+            .map_or(DEFAULT_STREAM_MAXIMUM_SECONDS, BoundedU32::get);
+        if callers.coordinator {
+            self.add(
+                "/limits/stream",
+                "rstack.service.function-stream-caller",
+                "A streaming function cannot have a Coordinator caller.",
+                "Remove callers.coordinator, or remove limits.stream. A flow step reads one whole answer.",
+            );
+        }
+        if callers.webhook.is_some() {
+            self.add(
+                "/limits/stream",
+                "rstack.service.function-stream-caller",
+                "A streaming function cannot have a webhook caller.",
+                "Remove callers.webhook, or remove limits.stream. A webhook sender reads one whole answer.",
+            );
+        }
+        if maximum_seconds < timeout_seconds {
+            self.add(
+                "/limits/stream/maximumSeconds",
+                "rstack.service.function-limit-range",
+                "stream.maximumSeconds must not be below timeoutSeconds.",
+                "Raise stream.maximumSeconds, or lower timeoutSeconds. They default to 60 and 10.",
+            );
+        }
+        if callers.public && maximum_seconds > MAXIMUM_PAGE_FUNCTION_TIMEOUT_SECONDS {
+            self.add(
+                "/limits/stream/maximumSeconds",
+                "rstack.service.function-limit-range",
+                "stream.maximumSeconds must be between 1 and 60 for a public function.",
+                "Lower stream.maximumSeconds to 60 or less, or use a page or machine caller.",
+            );
+        }
+        CompiledStream {
+            idle_seconds: declaration
+                .idle_seconds
+                .map_or(DEFAULT_STREAM_IDLE_SECONDS, BoundedU32::get),
+            maximum_seconds,
+            product_calls: declaration.product_calls,
         }
     }
 
@@ -1284,12 +1503,32 @@ fn resolve_functions(
     products: &[Product],
     roles: &ServiceRoles,
     connections: &BTreeMap<LocalId, CompiledConnection>,
+    store: Option<&StoreDeclaration>,
 ) -> Result<(Vec<CompiledFunction>, Vec<Diagnostic>), Report> {
     let mut findings = FunctionFindings {
         doc,
         function: String::new(),
         found: Vec::new(),
     };
+    let collections = store
+        .and_then(|store| {
+            findings.list(
+                "/store/collections",
+                Some(store.collections.clone()),
+                "Leave store out, or list the collections its functions use.",
+            )
+        })
+        .unwrap_or_default();
+    for (index, name) in collections.iter().enumerate() {
+        if !valid_connection_name(name) {
+            findings.add(
+                &format!("/store/collections/{index}"),
+                "rstack.service.collection-name",
+                "A collection name must be a DNS label.",
+                "Use 1 to 30 lower-case letters, digits and hyphens, starting with a letter and ending with a letter or digit.",
+            );
+        }
+    }
     if !declarations.is_empty() && !has_service {
         findings.add(
             "/service",
@@ -1301,12 +1540,37 @@ fn resolve_functions(
     let has_coordinator = products
         .iter()
         .any(|product| product.product == "coordinator");
+    // Only Session receives a webhook secret, so no function may list it.
+    let webhook_secrets: BTreeSet<_> = declarations
+        .values()
+        .filter_map(|declaration| declaration.callers.as_ref()?.webhook.as_ref())
+        .map(|webhook| webhook.secret.clone())
+        .collect();
     let mut compiled = Vec::new();
     let mut used_connections = BTreeSet::new();
+    let mut used_collections = BTreeSet::new();
     for (id, declaration) in declarations {
         findings.function = format!("/functions/{}", id.as_str());
         findings.reserved("/schedule", declaration.schedule.is_some());
-        findings.reserved("/store", declaration.store.is_some());
+        let function_store = findings
+            .list(
+                "/store",
+                declaration.store,
+                "Leave store out, or list the store collections the function receives.",
+            )
+            .unwrap_or_default();
+        for (index, name) in function_store.iter().enumerate() {
+            if collections.contains(name) {
+                used_collections.insert(name.clone());
+            } else {
+                findings.add(
+                    &format!("/store/{index}"),
+                    "rstack.service.function-unknown-collection",
+                    &format!("{name} is not a store collection of this service."),
+                    "Use a name declared under store.collections in service.yaml.",
+                );
+            }
+        }
         let function_connections = findings
             .list(
                 "/connections",
@@ -1349,6 +1613,24 @@ fn resolve_functions(
                         "rstack.service.function-secret-reserved",
                         "The connection- prefix is reserved for connection credentials in the function secrets directory.",
                         "Use a secret name that starts with another prefix.",
+                    );
+                    return None;
+                }
+                if store.is_some() && name == "service-store" {
+                    findings.add(
+                        &format!("/secrets/{index}"),
+                        "rstack.service.function-secret-reserved",
+                        "The name service-store is reserved for the service store's credential in the function secrets directory.",
+                        "Use another secret name.",
+                    );
+                    return None;
+                }
+                if webhook_secrets.contains(&name) {
+                    findings.add(
+                        &format!("/secrets/{index}"),
+                        "rstack.service.function-secret-reserved",
+                        "This name is a webhook secret, which only Session receives.",
+                        "Use another secret name.",
                     );
                     return None;
                 }
@@ -1399,10 +1681,10 @@ fn resolve_functions(
                     public_browse: false,
                     machine: None,
                     coordinator: false,
+                    webhook: None,
                 }
             }
             Some(callers) => {
-                findings.reserved("/callers/webhook", callers.webhook.is_some());
                 if callers.page.is_none()
                     && callers.public.is_none()
                     && callers.machine.is_none()
@@ -1413,7 +1695,7 @@ fn resolve_functions(
                         "/callers",
                         "rstack.service.function-callers-required",
                         "callers names no caller.",
-                        "Declare public, page, machine or coordinator under callers, or remove callers to let any signed-in person call it from a page.",
+                        "Declare public, page, machine, coordinator or webhook under callers, or remove callers to let any signed-in person call it from a page.",
                     );
                 }
                 if callers.public.is_some() {
@@ -1446,6 +1728,36 @@ fn resolve_functions(
                         "Declare a Coordinator project under products, or remove callers.coordinator.",
                     );
                 }
+                let webhook = callers.webhook.and_then(|webhook| {
+                    match webhook.delivery {
+                        None => findings.add(
+                            "/callers/webhook",
+                            "config.missing-key",
+                            "callers.webhook.delivery is missing.",
+                            "Write delivery: inline.",
+                        ),
+                        Some(WebhookDelivery::Queued) => findings.add(
+                            "/callers/webhook/delivery",
+                            "rstack.service.function-not-available",
+                            "delivery: queued is not available in this release.",
+                            "Write delivery: inline.",
+                        ),
+                        Some(WebhookDelivery::Inline) => {}
+                    }
+                    let secret = secret_name(&webhook.secret);
+                    if secret.is_none() {
+                        findings.add(
+                            "/callers/webhook/secret",
+                            "rstack.service.function-secret-name",
+                            "This is not a valid secret name.",
+                            "Use 1 to 63 lower-case letters, digits and hyphens, starting with a letter.",
+                        );
+                    }
+                    Some(WebhookCaller {
+                        scheme: webhook.scheme,
+                        secret: secret?,
+                    })
+                });
                 CompiledCallers {
                     page: callers.page.map(|page| {
                         if page.roles.is_none() {
@@ -1475,12 +1787,12 @@ fn resolve_functions(
                         .public
                         .is_some_and(|public| public.browse == Some(PublicBrowseApproval::OwnerApproved)),
                     coordinator: callers.coordinator.is_some(),
+                    webhook,
                 }
             }
         };
         let limits = declaration.limits;
         if let Some(limits) = &limits {
-            findings.reserved("/limits/stream", limits.stream.is_some());
             findings.reserved("/limits/rounds", limits.rounds.is_some());
             findings.reserved(
                 "/limits/serviceCallsPerMinute",
@@ -1495,6 +1807,10 @@ fn resolve_functions(
             .as_ref()
             .and_then(|limits| limits.body_bytes)
             .map_or(DEFAULT_FUNCTION_BODY_BYTES, BoundedU32::get);
+        let stream = limits
+            .as_ref()
+            .and_then(|limits| limits.stream.as_ref())
+            .map(|stream| findings.stream(stream, &callers, timeout_seconds));
         let concurrency = limits.and_then(|limits| limits.concurrency);
         let per_caller = concurrency
             .as_ref()
@@ -1531,9 +1847,19 @@ fn resolve_functions(
             );
         }
 
+        if callers.webhook.is_some() && body_bytes > MAXIMUM_WEBHOOK_BODY_BYTES {
+            findings.add(
+                "/limits/bodyBytes",
+                "rstack.service.function-limit-range",
+                "bodyBytes must be between 1 and 1048576 for a webhook caller.",
+                "Lower bodyBytes to 1048576 or less. Session holds the whole webhook body to check its signature.",
+            );
+        }
+
         // A function acts as its caller only for a person.
         if (callers.public
-            || (callers.page.is_none() && (callers.machine.is_some() || callers.coordinator)))
+            || (callers.page.is_none()
+                && (callers.machine.is_some() || callers.coordinator || callers.webhook.is_some())))
             && !as_caller.is_empty()
         {
             findings.add(
@@ -1620,6 +1946,7 @@ fn resolve_functions(
             as_service,
             secrets,
             connections: function_connections,
+            store: function_store,
             outbound,
             callers,
             limits: CompiledLimits {
@@ -1627,6 +1954,7 @@ fn resolve_functions(
                 body_bytes,
                 per_caller,
                 total,
+                stream,
             },
         });
     }
@@ -1674,6 +2002,16 @@ fn resolve_functions(
             "Remove the unused connection or list it in a function that uses it.",
         );
     }
+    for (index, name) in collections.iter().enumerate() {
+        if !used_collections.contains(name) {
+            findings.warn(
+                &format!("/store/collections/{index}"),
+                "rstack.service.collection-unused",
+                &format!("No function lists the collection {name}."),
+                "Remove the unused collection or list it in a function that uses it.",
+            );
+        }
+    }
     if findings
         .found
         .iter()
@@ -1688,14 +2026,13 @@ fn resolve_functions(
 fn resolve_connections(
     doc: &Document,
     declarations: BTreeMap<LocalId, ConnectionDeclaration>,
-    store: bool,
+    workspace_paths: Option<(&Path, &Path)>,
 ) -> Result<BTreeMap<LocalId, CompiledConnection>, Report> {
     let mut findings = FunctionFindings {
         doc,
         function: String::new(),
         found: Vec::new(),
     };
-    findings.reserved("/store", store);
     let mut compiled = BTreeMap::new();
     for (name, declaration) in declarations {
         let at = format!("/connections/{name}");
@@ -1707,14 +2044,39 @@ fn resolve_connections(
                 "Use 1 to 30 lower-case letters, digits and hyphens, starting with a letter and ending with a letter or digit.",
             );
         }
-        findings.reserved(
-            &format!("{at}/migrations"),
-            declaration.migrations.is_some(),
-        );
+        let migrations = match declaration.migrations {
+            None => None,
+            Some(path) => {
+                let pointer = format!("{at}/migrations");
+                if declaration.kind != ConnectionKind::Postgres {
+                    findings.add(
+                        &pointer,
+                        "rstack.service.connection-migrations-kind",
+                        "Only postgres connections support migrations.",
+                        "Remove migrations from this tcp connection, or change kind to postgres.",
+                    );
+                    None
+                } else if let Some((directory, workspace)) = workspace_paths {
+                    resolve_migrations(doc, directory, workspace, &path, &pointer, &mut findings)
+                } else if path.as_os_str().is_empty() || path.is_absolute() {
+                    findings.found.extend(
+                        path_error(doc, &pointer, "directory inside the workspace")
+                            .into_diagnostics(),
+                    );
+                    None
+                } else {
+                    Some(CompiledMigrations {
+                        directory: path,
+                        files: Vec::new(),
+                    })
+                }
+            }
+        };
         compiled.insert(
             name,
             CompiledConnection {
                 kind: declaration.kind,
+                migrations,
             },
         );
     }
@@ -1723,6 +2085,183 @@ fn resolve_connections(
     } else {
         Err(doc.report_with(findings.found))
     }
+}
+
+fn resolve_migrations(
+    doc: &Document,
+    directory: &Path,
+    workspace: &Path,
+    path: &Path,
+    pointer: &str,
+    findings: &mut FunctionFindings<'_>,
+) -> Option<CompiledMigrations> {
+    let resolved = match resolve(doc, directory, workspace, path, pointer, true) {
+        Ok(resolved) => resolved,
+        Err(report) => {
+            findings.found.extend(report.into_diagnostics());
+            return None;
+        }
+    };
+    let read_dir = match fs::read_dir(&resolved) {
+        Ok(read_dir) => read_dir,
+        Err(_) => {
+            findings.add(
+                pointer,
+                "rstack.service.connection-migrations-read",
+                "The migrations directory could not be read.",
+                "Make the migrations directory readable inside the workspace.",
+            );
+            return None;
+        }
+    };
+    let mut entries = Vec::new();
+    for entry in read_dir {
+        match entry {
+            Ok(entry) => entries.push(entry),
+            Err(_) => {
+                findings.add(
+                    pointer,
+                    "rstack.service.connection-migrations-read",
+                    "An entry in the migrations directory could not be read.",
+                    "Check permissions on the migrations directory and its files.",
+                );
+                return None;
+            }
+        }
+    }
+    entries.sort_by_key(|entry| entry.file_name());
+    let mut ordered = BTreeMap::<u16, (String, PathBuf)>::new();
+    let before = findings.found.len();
+    for entry in entries {
+        let file_name = entry.file_name();
+        let entry_path = resolved.join(&file_name);
+        let Ok(file_type) = entry.file_type() else {
+            let mut diagnostic = doc.diagnostic_at_value(
+                Severity::Error,
+                "rstack.service.connection-migrations-read",
+                pointer,
+                "An entry in the migrations directory could not be inspected.",
+                "Check permissions on the migrations directory and its files.",
+            );
+            diagnostic.related.push(Related {
+                file: entry_path.display().to_string(),
+                line: None,
+                column: None,
+                path: String::new(),
+                message: "could not inspect this entry".into(),
+            });
+            findings.found.push(diagnostic);
+            continue;
+        };
+        if !file_type.is_file() {
+            let mut diagnostic = doc.diagnostic_at_value(
+                Severity::Error,
+                "rstack.service.connection-migration-file",
+                pointer,
+                "The migrations folder must contain only regular SQL files.",
+                "Remove subdirectories, symbolic links, or other non-regular entries from the migrations folder.",
+            );
+            diagnostic.related.push(Related {
+                file: entry_path.display().to_string(),
+                line: None,
+                column: None,
+                path: String::new(),
+                message: "not a regular file".into(),
+            });
+            findings.found.push(diagnostic);
+            continue;
+        }
+        let Some(name) = file_name.to_str() else {
+            let mut diagnostic = doc.diagnostic_at_value(
+                Severity::Error,
+                "rstack.service.connection-migration-file",
+                pointer,
+                "A file in the migrations folder does not match NNNN_name.sql.",
+                "Rename the file to match ^[0-9]{4}_[a-z0-9_-]+\\.sql$ (for example, 0001_init.sql) or remove it from the migrations folder.",
+            );
+            diagnostic.related.push(Related {
+                file: entry_path.display().to_string(),
+                line: None,
+                column: None,
+                path: String::new(),
+                message: "file name is not valid UTF-8".into(),
+            });
+            findings.found.push(diagnostic);
+            continue;
+        };
+        let Some(version) = migration_version(name) else {
+            let mut diagnostic = doc.diagnostic_at_value(
+                Severity::Error,
+                "rstack.service.connection-migration-file",
+                pointer,
+                "A file in the migrations folder does not match NNNN_name.sql.",
+                "Rename the file to match ^[0-9]{4}_[a-z0-9_-]+\\.sql$ (for example, 0001_init.sql) or remove it from the migrations folder.",
+            );
+            diagnostic.related.push(Related {
+                file: entry_path.display().to_string(),
+                line: None,
+                column: None,
+                path: String::new(),
+                message: "expected a file matching ^[0-9]{4}_[a-z0-9_-]+\\.sql$".into(),
+            });
+            findings.found.push(diagnostic);
+            continue;
+        };
+        if let Some((first_name, first_path)) = ordered.get(&version) {
+            let mut diagnostic = doc.diagnostic_at_value(
+                Severity::Error,
+                "rstack.service.connection-migration-duplicate",
+                pointer,
+                &format!("Migration number {version:04} is repeated by {first_name} and {name}."),
+                &format!(
+                    "Give {name} a distinct four-digit prefix or combine it with {first_name}."
+                ),
+            );
+            diagnostic.related.push(Related {
+                file: first_path.display().to_string(),
+                line: None,
+                column: None,
+                path: String::new(),
+                message: format!("first migration with number {version:04}"),
+            });
+            diagnostic.related.push(Related {
+                file: entry_path.display().to_string(),
+                line: None,
+                column: None,
+                path: String::new(),
+                message: format!("duplicate migration with number {version:04}"),
+            });
+            findings.found.push(diagnostic);
+            continue;
+        }
+        ordered.insert(version, (name.to_owned(), entry_path));
+    }
+    if findings.found.len() != before {
+        return None;
+    }
+    Some(CompiledMigrations {
+        directory: resolved,
+        files: ordered.into_values().map(|(name, _)| name).collect(),
+    })
+}
+
+/// Parse the 4-digit version prefix from a migration file matching
+/// `^[0-9]{4}_[a-z0-9_-]+\.sql$`.
+pub fn migration_version(name: &str) -> Option<u16> {
+    let stem = name.strip_suffix(".sql")?;
+    let bytes = stem.as_bytes();
+    if bytes.len() < 6 || bytes[4] != b'_' {
+        return None;
+    }
+    if !bytes[..4].iter().all(u8::is_ascii_digit) {
+        return None;
+    }
+    if !bytes[5..].iter().all(|byte| {
+        byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'_' | b'-')
+    }) {
+        return None;
+    }
+    stem[..4].parse().ok()
 }
 
 /// The warning for a page caller with no roles.

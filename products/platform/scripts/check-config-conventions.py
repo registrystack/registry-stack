@@ -926,7 +926,49 @@ def object_view(root: object, node: object) -> tuple[dict, set[str]]:
     return properties, required
 
 
-def schema_children(root: object, node: object, token: str) -> list[tuple[str, dict, bool]]:
+def conditional_branch(part: dict, token: str, instance: object) -> dict | None:
+    """Selected `then` or `else` branch for a simple sibling-presence `if`."""
+
+    if not isinstance(instance, dict):
+        return None
+    condition = part.get("if")
+    if not isinstance(condition, dict) or set(condition) != {"required"}:
+        return None
+    needed = condition.get("required")
+    if (
+        not isinstance(needed, list)
+        or not needed
+        or not all(isinstance(name, str) for name in needed)
+        or token in needed
+    ):
+        return None
+    branch = part.get("then" if all(name in instance for name in needed) else "else")
+    return branch if isinstance(branch, dict) else None
+
+
+def member_required(
+    root: object, node: object, token: str, instance: object = None, depth: int = 0
+) -> bool:
+    """Whether `token` is required at `node`, including selected simple `if` branches."""
+
+    if depth > 12:
+        return False
+    parts = expand(root, node)
+    if any(token in (part.get("required") or []) for part in parts):
+        return True
+    for part in parts:
+        branch = conditional_branch(part, token, instance)
+        if branch is not None and member_required(root, branch, token, instance, depth + 1):
+            return True
+    return any(
+        group and all(member_required(root, branch[0], token, instance, depth + 1) for branch in group)
+        for group in alternatives(root, node)
+    )
+
+
+def schema_children(
+    root: object, node: object, token: str, instance: object = None
+) -> list[tuple[str, dict, bool]]:
     """Children of a schema node for one document pointer token.
 
     Each child carries its schema pointer suffix and whether the token is
@@ -936,10 +978,7 @@ def schema_children(root: object, node: object, token: str) -> list[tuple[str, d
     parts = expand(root, node)
     groups = alternatives(root, node)
     flat = parts + [part for group in groups for branch in group for part in branch]
-    required = any(token in (part.get("required") or []) for part in parts) or any(
-        group and all(any(token in (part.get("required") or []) for part in branch) for branch in group)
-        for group in groups
-    )
+    required = member_required(root, node, token, instance)
     children: list[tuple[str, dict, bool]] = []
     for part in flat:
         if token == "*" or token.isdigit():
@@ -988,14 +1027,17 @@ def node_pointer(root: object, node: dict) -> str | None:
     return None
 
 
-def resolve_member(root: object, member: str) -> list[tuple[dict, list[bool]]] | None:
+def resolve_member(
+    root: object, member: str, document: object = None
+) -> list[tuple[dict, list[bool]]] | None:
     """Resolve a document pointer to the schema nodes that describe it."""
 
     current: list[tuple[dict, list[bool]]] = [(root, [])] if isinstance(root, dict) else []
+    value: object = document
     for token in split_pointer(member):
         following: list[tuple[dict, list[bool]]] = []
         for node, steps in current:
-            for suffix, child, required in schema_children(root, node, token):
+            for suffix, child, required in schema_children(root, node, token, value):
                 # Only a declared property is a member the schema can
                 # require. A list index or a map key names an entry.
                 named = suffix.startswith("properties/")
@@ -1003,6 +1045,12 @@ def resolve_member(root: object, member: str) -> list[tuple[dict, list[bool]]] |
         if not following:
             return None
         current = following
+        if isinstance(value, dict) and token in value:
+            value = value[token]
+        elif isinstance(value, list) and token.isdigit() and int(token) < len(value):
+            value = value[int(token)]
+        else:
+            value = None
     return current
 
 
@@ -1528,7 +1576,7 @@ class Lint:
                     continue
             if not isinstance(schema, dict) or case not in ("requiredText", "optionalText"):
                 continue
-            resolved = resolve_member(schema, str(member))
+            resolved = resolve_member(schema, str(member), document=document)
             if resolved is None:
                 self.error(f"{fid}: conformance {case} {member} does not resolve in the schema")
                 continue

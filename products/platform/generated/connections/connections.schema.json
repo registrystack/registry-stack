@@ -3,6 +3,10 @@
     "ConnectionMapping": {
       "additionalProperties": false,
       "dependentRequired": {
+        "caBundleRef": [
+          "database",
+          "credentialRef"
+        ],
         "credentialRef": [
           "database"
         ],
@@ -10,7 +14,23 @@
           "credentialRef"
         ]
       },
+      "else": {
+        "required": [
+          "host",
+          "port"
+        ]
+      },
+      "if": {
+        "required": [
+          "provided"
+        ]
+      },
       "properties": {
+        "caBundleRef": {
+          "$ref": "#/$defs/SecretReference",
+          "description": "Optional PostgreSQL CA bundle file under the deployment's credential directory. Omit to verify against the runtime's public trusted roots.",
+          "pattern": "^secret:file/"
+        },
         "credentialRef": {
           "$ref": "#/$defs/SecretReference",
           "description": "The PostgreSQL credential file under the deployment's credential directory.",
@@ -48,12 +68,16 @@
           "maximum": 65535,
           "minimum": 1,
           "type": "integer"
+        },
+        "provided": {
+          "const": true,
+          "description": "Set to `true`, with no other fields, to ask the deployment to provide a PostgreSQL database for this connection.",
+          "type": "boolean"
         }
       },
-      "required": [
-        "host",
-        "port"
-      ],
+      "then": {
+        "maxProperties": 1
+      },
       "type": "object"
     },
     "LocalId": {

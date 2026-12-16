@@ -1,10 +1,11 @@
 import { createHash } from 'node:crypto'
 import { lstat, readFile } from 'node:fs/promises'
-import { isIP } from 'node:net'
+import { SocketAddress, isIP } from 'node:net'
 import { basename, dirname, isAbsolute, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { isDeepStrictEqual } from 'node:util'
 import packageMetadata from '../package.json' with { type: 'json' }
+import { validateManifestConnections } from './migrations.mjs'
 
 export const schema = 'registry-stack.local-service-preview/v1'
 export const versionLine = 'registry-preview ' + packageMetadata.version
@@ -60,9 +61,13 @@ export const defaultFunctionTimeoutSeconds = 10
 export const maxPageFunctionTimeoutSeconds = 60
 export const maxFunctionTimeoutSeconds = 900
 
-// The functions the preview serves: those a page calls, then those only
-// machines call.
-const servedFunctions = preview => [...preview.functions, ...(preview.coordinatorFunctions ?? [])]
+// The functions a page or a machine may call: those a page calls, then those
+// only machines call.
+const callableFunctions = preview => [...preview.functions, ...(preview.coordinatorFunctions ?? [])]
+
+// The functions the preview serves: those a page or a machine may call, then
+// those only a webhook calls, each once.
+const servedFunctions = preview => [...new Set([...callableFunctions(preview), ...(preview.webhookFunctions ?? [])])]
 
 export const defaultFunctionBodyBytes = 1024 * 1024
 export const maxFunctionBodyBytes = 8 * defaultFunctionBodyBytes
@@ -80,21 +85,34 @@ export function manifestFunctionLimits(preview, items) {
       || !integer(item.concurrency?.total, item.concurrency.perCaller, 256))) {
     throw new Error('Expected one manifest item with valid timeout, body size and concurrency limits for each preview function.')
   }
-  return Object.fromEntries(items.map(({ id, timeoutSeconds, bodyBytes, concurrency }) =>
-    [id, { timeoutSeconds, bodyBytes, concurrency }]))
+  return Object.fromEntries(items.map(({ id, timeoutSeconds, bodyBytes, concurrency, stream }) => {
+    const limits = { timeoutSeconds, bodyBytes, concurrency }
+    if (stream !== undefined) {
+      const maximum = preview.publicFunctions?.includes(id) ? maxPageFunctionTimeoutSeconds : maxFunctionTimeoutSeconds
+      if (!plainObject(stream) || Object.keys(stream).length !== 3
+        || !integer(stream.idleSeconds, 1, maxFunctionTimeoutSeconds)
+        || !integer(stream.maximumSeconds, timeoutSeconds, maximum)
+        || typeof stream.productCalls !== 'boolean') {
+        throw new Error('Expected valid stream limits in the function manifest item.')
+      }
+      limits.stream = { ...stream }
+    }
+    return [id, limits]
+  }))
 }
 
 // The served functions Coordinator may call, from the plan's
 // `machineFunctions`: each function that declares a machine caller. A
 // function no page calls is served for a machine caller, so it is always
-// among them. A plan that names none names an empty list.
+// among them, unless only a webhook calls it. A plan that names none names
+// an empty list.
 export function machineFunctions(plan) {
-  const served = servedFunctions(plan.preview)
+  const served = callableFunctions(plan.preview)
   const declared = plan.machineFunctions ?? []
   if (!Array.isArray(declared) || new Set(declared).size !== declared.length
     || declared.some(name => !served.includes(name))
     || (plan.preview.coordinatorFunctions ?? []).some(name => !declared.includes(name))) {
-    throw new Error('Expected the served functions Coordinator may call, each once and with every function no page calls.')
+    throw new Error('Expected the served functions Coordinator may call, each once and with every function a machine calls and no page calls.')
   }
   return [...declared]
 }
@@ -193,6 +211,10 @@ export async function prepareRuntimeConfig({ artifact, deployment, run }) {
     throw new Error('The preview product or audience differs from the checked plan.')
   }
   const { authorizationFile, functionHost, actors, session } = run.preview
+  // Only Session's check verifies a webhook delivery.
+  if (session === undefined && (artifact.preview.webhookFunctions ?? []).length > 0) {
+    throw new Error('A preview that serves webhook functions needs Registry Session.')
+  }
   if (session !== undefined) {
     checkSession(artifact, run)
   } else if (artifact.preview?.actors === undefined) {
@@ -238,7 +260,7 @@ function checkSession(artifact, run) {
   const entries = plainObject(session) ? Object.entries(session) : []
   const keys = entries.map(([name]) => name)
   const allowedKeys = [
-    'publicOrigin', 'checkOrigin', 'passCheckOrigin', 'reviewCheckOrigin',
+    'publicOrigin', 'checkOrigin', 'passCheckOrigin', 'webhookCheckOrigin', 'reviewCheckOrigin',
     'actorProfiles', 'products', 'serviceProducts', 'reviewRelay', 'functionDoor',
     'moduleRoutes', 'pages', 'callerActors', 'browserOrigin', 'issuerUpstream',
   ]
@@ -263,9 +285,15 @@ function checkSession(artifact, run) {
       throw new Error('An HTTPS preview needs a canonical browser origin and its run-local issuer.')
     }
   }
-  const origins = ['publicOrigin', 'checkOrigin', 'passCheckOrigin', 'reviewCheckOrigin', 'issuerUpstream']
+  const origins = ['publicOrigin', 'checkOrigin', 'passCheckOrigin', 'webhookCheckOrigin', 'reviewCheckOrigin', 'issuerUpstream']
     .filter(name => session?.[name] !== undefined).map(name => sessionOrigin(session[name]))
   const needsPass = artifact.preview.functions.length > 0
+  // A served webhook function is checked on its own listener and uses its pass.
+  const needsWebhook = (artifact.preview.webhookFunctions ?? []).length > 0
+  const missingListener = needsPass && session?.passCheckOrigin === undefined ? 'pass check listener for page functions'
+    : needsWebhook && session?.passCheckOrigin === undefined ? 'pass check listener for webhook functions'
+      : needsWebhook && session?.webhookCheckOrigin === undefined ? 'webhook check listener for webhook functions'
+        : undefined
   const review = session?.reviewRelay
   const functionDoor = session?.functionDoor
   const reviewOrigin = plainObject(review) && Number.isInteger(review.port)
@@ -316,7 +344,7 @@ function checkSession(artifact, run) {
     || typeof session.publicOrigin !== 'string' || typeof session.checkOrigin !== 'string'
     || (session.passCheckOrigin !== undefined && typeof session.passCheckOrigin !== 'string')
     || (session.reviewCheckOrigin !== undefined && typeof session.reviewCheckOrigin !== 'string')
-    || (needsPass && session.passCheckOrigin === undefined)
+    || missingListener !== undefined || (!needsWebhook && session.webhookCheckOrigin !== undefined)
     || origins.includes(undefined) || new Set(origins).size !== origins.length || origins.some(origin => reserved.has(origin))
     || !validReview || !validFunctionDoor
     || aliases.length < 1 || profiles.length !== aliases.length || profiles.some(([alias]) => !aliases.includes(alias))
@@ -325,16 +353,18 @@ function checkSession(artifact, run) {
     || aliases.some(alias => Object.keys(artifact.preview.actors?.[alias] ?? { breg: artifact.preview.breg }).some(kind =>
       !products.some(([id, product]) => inventory.get(id) === kind && Object.hasOwn(product.actorProfiles, alias))))
     || authorizationFile !== undefined || actors !== undefined || reviewDoor !== undefined || people !== undefined) {
-    throw new Error(needsPass && session?.passCheckOrigin === undefined
-      ? 'The Session preview needs its pass check listener for page functions.'
+    throw new Error(missingListener !== undefined
+      ? 'The Session preview needs its ' + missingListener + '.'
       : 'The Session preview needs distinct checked listeners and one product mapping for each authored actor.')
   }
-  const bindings = serviceProductBindings(artifact, new Set(artifact.preview.functions))
+  // Session's pass carries the service identity of page and webhook functions.
+  const bindings = serviceProductBindings(artifact,
+    new Set([...artifact.preview.functions, ...(artifact.preview.webhookFunctions ?? [])]))
   const routed = new Map((artifact.routeProducts ?? []).map(product => [product.functionReference ?? product.id, product.id]))
   routed.set(artifact.product.id, artifact.product.id)
   const destinations = new Map(products.map(([id, product]) => [id, product.origin]))
   const serviceProducts = session.serviceProducts === undefined ? {} : session.serviceProducts
-  const invalidBinding = () => new Error('The Session preview needs checked service product bindings for each page function role and product.')
+  const invalidBinding = () => new Error('The Session preview needs checked service product bindings for each page and webhook function role and product.')
   if (!plainObject(serviceProducts) || Object.keys(serviceProducts).length !== bindings.size
     || (bindings.size > 0 && !localId.test(artifact.serviceId ?? ''))) throw invalidBinding()
   for (const [reference, product] of Object.entries(serviceProducts)) {
@@ -362,12 +392,7 @@ function checkSession(artifact, run) {
 function checkFunctionConnections(artifact, connections = {}) {
   if (!plainObject(connections)) throw new Error('Expected the preview function connections by name.')
   const used = new Map()
-  const inventory = artifact.connections === undefined ? {} : artifact.connections
-  if (!plainObject(inventory) || Object.entries(inventory).some(([name, connection]) =>
-    !/^[a-z](?:[a-z0-9-]{0,28}[a-z0-9])?$/u.test(name) || !plainObject(connection)
-    || Object.keys(connection).length !== 1 || !['postgres', 'tcp'].includes(connection.kind))) {
-    throw new Error('Invalid preview manifest connections inventory.')
-  }
+  const inventory = validateManifestConnections(artifact.connections)
   for (const item of artifact.functions ?? []) {
     const declared = item.connections === undefined ? [] : item.connections
     if (!Array.isArray(declared) || new Set(declared.map(entry => entry?.name)).size !== declared.length) {
@@ -423,10 +448,19 @@ export async function readFunctionConnections(preview, item) {
     }
     const { user, password } = credential
     const { port, database, caFile } = connection
-    const url = 'postgresql://' + encodeURIComponent(user) + ':' + encodeURIComponent(password)
-      + '@127.0.0.1:' + port + '/' + encodeURIComponent(database)
-      + '?sslmode=verify-full&sslrootcert=' + encodeURIComponent(caFile)
-    return [name, Object.freeze({ kind, url })]
+    const invalidCa = () => new Error('Cannot read the local PostgreSQL CA bundle for preview connection ' + name + '.')
+    let ca
+    try {
+      ca = new TextDecoder('utf-8', { fatal: true }).decode(await readFile(caFile))
+    } catch {
+      throw invalidCa()
+    }
+    if (!ca.trim()) {
+      throw invalidCa()
+    }
+    const host = new SocketAddress().address
+    const tls = Object.freeze({ serverName: host, ca })
+    return [name, Object.freeze({ kind, host, port, database, user, password, tls })]
   }))
   return Object.freeze(Object.fromEntries(entries))
 }
@@ -594,7 +628,7 @@ export async function configure({ artifact, deployment, runFile }) {
       for (const product of Object.values(actor.products)) await checkCredentialPath(product.authorizationFile, runFile)
     }
   }
-  const localFunctions = config.preview.session === undefined ? servedFunctions(artifact.preview) : machineFunctions(artifact)
+  const localFunctions = config.preview.session === undefined ? callableFunctions(artifact.preview) : machineFunctions(artifact)
   const expected = serviceProductBindings(artifact, new Set(localFunctions))
   const credentials = config.preview.functionServiceCredentials ?? {}
   const actual = Object.entries(credentials).flatMap(([role, products]) => Object.keys(products).map(id => [role, id]))

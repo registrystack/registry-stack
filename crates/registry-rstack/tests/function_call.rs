@@ -3,14 +3,33 @@
 use std::process::Command;
 use std::{fs, os::unix::fs::PermissionsExt};
 
+fn assert_answer_guidance(help: &str) {
+    assert!(help.contains("prints only unencoded answers up to 4 MiB"));
+    assert!(help.contains("For encoded answers, it exits with code 3 and writes nothing to stdout"));
+    assert!(help.contains("call the machine route directly with an HTTP client"));
+}
+
 #[test]
-fn help_explains_how_redirect_locations_are_printed() {
+fn function_call_reference_explains_answer_limits() {
+    let mut command = registry_rstack::command();
+    command.build();
+    let call = command
+        .find_subcommand("function")
+        .and_then(|function| function.find_subcommand("call"))
+        .expect("rstack function call");
+    let description = call.get_long_about().expect("function call description");
+    assert_answer_guidance(&description.to_string());
+}
+
+#[test]
+fn help_explains_answer_limits_and_how_redirect_locations_are_printed() {
     let output = Command::new(env!("CARGO_BIN_EXE_rstack"))
         .args(["function", "call", "--help"])
         .output()
         .unwrap();
     assert!(output.status.success(), "{output:?}");
     let help = String::from_utf8(output.stdout).unwrap();
+    assert_answer_guidance(&help);
     assert!(
         help.contains("Redirect locations show only the HTTP(S) origin (scheme, host, and port)."),
         "{help}"

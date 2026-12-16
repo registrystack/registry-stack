@@ -1403,8 +1403,14 @@ fn project_database_label(label: &str, kind: u8) -> bool {
             .all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f'))
 }
 
+/// The database of the run's Session, whose sealing key lives in the run
+/// directory, so its rows never outlive the run.
+pub(super) const SESSION_LABEL: &str = "session";
+
+/// Labels whose objects are named by the run, never retained on a kept
+/// volume, and dropped when the run stops or its recovery runs.
 pub(super) fn is_rehearsal_label(label: &str) -> bool {
-    label == "breg_test" || project_database_label(label, b't')
+    label == "breg_test" || label == SESSION_LABEL || project_database_label(label, b't')
 }
 
 fn validate_label(label: &str) -> Result<()> {
@@ -1418,6 +1424,7 @@ fn validate_label(label: &str) -> Result<()> {
             | "documents"
             | "coordinator"
             | "adapter"
+            | SESSION_LABEL
     ) || [b'p', b't', b'c']
         .into_iter()
         .any(|kind| project_database_label(label, kind))
@@ -1612,7 +1619,7 @@ fn ip_to_url_host(address: std::net::IpAddr) -> UrlHost<String> {
     }
 }
 
-fn tls_connector(ca_pem: Option<&[u8]>) -> Result<MakeRustlsConnect> {
+pub(super) fn tls_connector(ca_pem: Option<&[u8]>) -> Result<MakeRustlsConnect> {
     let provider = rustls::crypto::ring::default_provider();
     if provider.install_default().is_err()
         && rustls::crypto::CryptoProvider::get_default().is_none()
@@ -1663,7 +1670,7 @@ mod tests {
 
     #[test]
     fn only_owned_database_labels_are_accepted() {
-        for label in ["breg", "breg_test", "casework", "messaging"] {
+        for label in ["breg", "breg_test", "casework", "messaging", "session"] {
             assert!(validate_label(label).is_ok(), "refused {label}");
         }
         for invalid in ["", "breg-test", "casework_test", "postgres"] {
@@ -2455,6 +2462,29 @@ mod tests {
     }
 
     #[test]
+    fn the_session_database_is_per_run_with_two_roles_and_no_postgis() {
+        assert!(is_rehearsal_label(SESSION_LABEL));
+        for retained in ["breg", "casework", "messaging", "documents"] {
+            assert!(!is_rehearsal_label(retained), "{retained} is retained");
+        }
+        let prefix = format!("rstack_{RUN_ID}_session");
+        assert_eq!(
+            run_object_names(RUN_ID, SESSION_LABEL, false).unwrap(),
+            [
+                format!("{prefix}_migration"),
+                format!("{prefix}_runtime"),
+                prefix.clone()
+            ]
+        );
+        assert!(format!("{prefix}_migration").len() <= 63);
+        let names = Names::new(RUN_ID, SESSION_LABEL);
+        let session = product_database(&names, SESSION_LABEL, false, false);
+        assert!(matches!(session.layout, SchemaLayout::PublicForMigration));
+        assert!(!session.btree_gist);
+        assert!(session.spatial.is_none());
+    }
+
+    #[test]
     fn coordinator_apply_can_create_its_own_schema() {
         let names = Names::new(RUN_ID, "coordinator");
         let batches = Batches::new(
@@ -2663,7 +2693,7 @@ mod tests {
 /// holds only CREATEROLE and CREATEDB, like the administrator a developer
 /// gives `rstack dev`.
 #[cfg(all(test, feature = "postgres-test"))]
-mod postgres_tests {
+pub(crate) mod postgres_tests {
     use super::*;
     use registry_platform_provision::sql::quote_literal;
     use std::{
@@ -2672,7 +2702,7 @@ mod postgres_tests {
         thread,
     };
 
-    struct Server {
+    pub(crate) struct Server {
         runtime: Runtime,
         client: Client,
         _connection: AdminConnectionTask,
@@ -2685,7 +2715,7 @@ mod postgres_tests {
     }
 
     impl Server {
-        fn start() -> Self {
+        pub(crate) fn start() -> Self {
             let url = std::env::var("RSTACK_DEV_TEST_DATABASE_URL")
                 .expect("the postgres-test feature needs RSTACK_DEV_TEST_DATABASE_URL");
             let ca_file = std::env::var_os("RSTACK_DEV_TEST_DATABASE_CA")
@@ -2836,6 +2866,210 @@ mod postgres_tests {
                     eprintln!("could not clean up fixture object with {statement}");
                 }
             }
+        }
+    }
+
+    /// Isolated disposable database fixture for a non-admin role tracked by `Server`.
+    pub(crate) struct MigrationDb {
+        url: Zeroizing<String>,
+        database: String,
+        role: String,
+        password: Zeroizing<String>,
+    }
+
+    impl MigrationDb {
+        pub(crate) fn is_role(&self, candidate: &str) -> bool {
+            self.role == candidate
+        }
+    }
+
+    /// Temporary owner-only `ca_file` and `credential_file` backing one `HostInput::Postgres`.
+    pub(crate) struct MigrationHostInput {
+        _dir: tempfile::TempDir,
+        input: crate::connections::HostInput,
+    }
+
+    impl MigrationHostInput {
+        pub(crate) fn host_input(&self) -> &crate::connections::HostInput {
+            &self.input
+        }
+
+        pub(crate) fn assert_no_secret_leak(&self, db: &MigrationDb, text: &str, ctx: &str) {
+            let crate::connections::HostInput::Postgres {
+                port,
+                ca_file,
+                credential_file,
+                ..
+            } = &self.input
+            else {
+                unreachable!("migration fixture always builds HostInput::Postgres");
+            };
+            let port_text = port.to_string();
+            let dir = self._dir.path().to_string_lossy();
+            let ca = ca_file.to_string_lossy();
+            let cred = credential_file.to_string_lossy();
+            let needles: [&str; 8] = [
+                db.password.as_str(),
+                db.url.as_str(),
+                db.role.as_str(),
+                db.database.as_str(),
+                port_text.as_str(),
+                dir.as_ref(),
+                ca.as_ref(),
+                cred.as_ref(),
+            ];
+            assert!(
+                needles.iter().all(|s| !s.is_empty() && !text.contains(s)),
+                "{ctx}: refusal leaked fixture secret, identifier, port, or path"
+            );
+        }
+    }
+
+    pub(crate) struct RoleSession {
+        client: Option<Client>,
+        connection: Option<AdminConnectionTask>,
+    }
+
+    impl RoleSession {
+        pub(crate) fn client_mut(&mut self) -> &mut Client {
+            self.client.as_mut().expect("role session is open")
+        }
+
+        pub(crate) async fn close(mut self) {
+            drop(self.client.take());
+            match self.connection.take().expect("role session is open").await {
+                Ok(Ok(())) => {}
+                Ok(Err(_)) => panic!("migration test connection closed with a driver error"),
+                Err(_) => panic!("migration test connection task failed"),
+            }
+        }
+    }
+
+    impl Drop for RoleSession {
+        fn drop(&mut self) {
+            drop(self.client.take());
+            if let Some(connection) = self.connection.take() {
+                connection.abort();
+            }
+        }
+    }
+
+    impl Server {
+        pub(crate) fn block_on<F: Future>(&self, future: F) -> F::Output {
+            self.runtime.block_on(future)
+        }
+
+        /// Provision one unique isolated database and non-admin role with
+        /// CONNECT on the database and USAGE, CREATE on `public`. Call outside `block_on`.
+        pub(crate) fn create_migration_db(&self) -> MigrationDb {
+            use registry_platform_provision::sql::{
+                create_database_sql, database_access_sql, public_schema_sql,
+            };
+
+            let names = self.track(&Self::run_id(), "mig");
+            let (role, password) = (names.runtime_role, random_password().unwrap());
+            self.execute(&format!(
+                "CREATE ROLE {} LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE \
+                 NOINHERIT NOBYPASSRLS PASSWORD {}",
+                quote_identifier(&role),
+                quote_literal(&password),
+            ));
+            // CREATE DATABASE refuses to run inside a multi-statement batch.
+            self.execute(&create_database_sql(&names.database));
+            self.execute(&database_access_sql(&names.database, &role, &role));
+
+            let mut admin_url = self.url.clone();
+            admin_url.set_path(&format!("/{}", names.database));
+            self.block_on(async {
+                let mut admin = self.connect_verified_tls(admin_url.as_str()).await;
+                admin
+                    .client_mut()
+                    .batch_execute(&public_schema_sql(&role, &role))
+                    .await
+                    .unwrap();
+                admin.close().await;
+            });
+            let url = Zeroizing::new(self.url_as(&role, &password, &names.database));
+            MigrationDb {
+                url,
+                database: names.database,
+                role,
+                password,
+            }
+        }
+
+        /// Build temporary owner-only `ca_file` and `credential_file` matching
+        /// `docker::Docker::start_function_postgres` for a disposable non-admin DB.
+        pub(crate) fn migration_host_input(
+            &self,
+            db: &MigrationDb,
+            connection: &str,
+            ca_pem: Option<&[u8]>,
+            port_override: Option<u16>,
+        ) -> MigrationHostInput {
+            #[derive(Serialize)]
+            struct Credential<'a> {
+                user: &'a str,
+                password: &'a str,
+            }
+            let dir = tempfile::tempdir().unwrap();
+            let credential_file = dir.path().join(format!("connection-{connection}"));
+            let pg_dir = dir.path().join(format!("function-postgres-{connection}"));
+            crate::private_directory(&pg_dir).unwrap();
+            let ca_file = pg_dir.join("postgres-ca.crt");
+            crate::write_private(&ca_file, ca_pem.unwrap_or(&self.ca)).unwrap();
+            let credential = Zeroizing::new(
+                serde_json::to_vec(&Credential {
+                    user: &db.role,
+                    password: &db.password,
+                })
+                .unwrap(),
+            );
+            crate::write_private(&credential_file, &credential).unwrap();
+            MigrationHostInput {
+                _dir: dir,
+                input: crate::connections::HostInput::Postgres {
+                    port: port_override.unwrap_or_else(|| self.url.port().unwrap_or(5432)),
+                    database: db.database.clone(),
+                    ca_file,
+                    credential_file,
+                },
+            }
+        }
+
+        /// Open a verified-TLS session as the test role with no admin startup options.
+        pub(crate) async fn connect_migration_db(&self, db: &MigrationDb) -> RoleSession {
+            self.connect_verified_tls(&db.url).await
+        }
+
+        async fn connect_verified_tls(&self, url: &str) -> RoleSession {
+            let (mut config, endpoint) = admin_config(url).unwrap();
+            assert_eq!(endpoint.transport, DatabaseTransport::VerifiedTls);
+            assert!(
+                config.get_options().is_none(),
+                "migration test session must not carry admin startup options"
+            );
+            config.ssl_mode(SslMode::Require);
+            let (client, connection) = config
+                .connect(tls_connector(Some(&self.ca)).unwrap())
+                .await
+                .unwrap();
+            let mut session = RoleSession {
+                client: Some(client),
+                connection: Some(tokio::spawn(connection)),
+            };
+            let tls_sql = "SELECT COALESCE((SELECT ssl FROM pg_catalog.pg_stat_ssl \
+                           WHERE pid = pg_backend_pid()), false)";
+            assert!(
+                session
+                    .client_mut()
+                    .query_one(tls_sql, &[])
+                    .await
+                    .unwrap()
+                    .get::<_, bool>(0),
+                "migration test session must use TLS"
+            );
+            session
         }
     }
 
@@ -3464,5 +3698,107 @@ mod plaintext_postgres_tests {
         assert_eq!(recovery.pending_names(), names);
         recovery.cleanup().unwrap();
         assert!(recovery.pending_names().is_empty());
+    }
+
+    /// On a kept volume, Session's database stays per run beside a retained
+    /// product database, and a lost run's recovery drops it with its roles.
+    #[test]
+    fn a_session_database_is_per_run_beside_retained_ones_and_recovered_after_a_lost_run() {
+        let admin_url = std::env::var("RSTACK_DEV_TEST_PLAINTEXT_DATABASE_URL")
+            .expect("RSTACK_DEV_TEST_PLAINTEXT_DATABASE_URL names a plain loopback PostgreSQL URL");
+        let random_id = || {
+            let mut bytes = [0_u8; 16];
+            getrandom::fill(&mut bytes).unwrap();
+            bytes
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect::<String>()
+        };
+        let (run_id, project_key) = (random_id(), random_id());
+        let session = Names::new(&run_id, SESSION_LABEL);
+        let retained = Names::new(&project_key, "casework");
+
+        let runtime = Builder::new_current_thread().enable_all().build().unwrap();
+        let (admin, connection) = runtime
+            .block_on(tokio_postgres::connect(&admin_url, tokio_postgres::NoTls))
+            .unwrap();
+        let admin_task = runtime.spawn(connection);
+        let exists = |query: &str, name: &str| {
+            runtime
+                .block_on(admin.query_opt(query, &[&name]))
+                .unwrap()
+                .is_some()
+        };
+        let role_exists = |name: &str| exists("SELECT 1 FROM pg_roles WHERE rolname = $1", name);
+        let database_exists =
+            |name: &str| exists("SELECT 1 FROM pg_database WHERE datname = $1", name);
+
+        let mut database = Database::connect(&admin_url, None, &run_id).unwrap();
+        database.set_project_key(Some(project_key.clone()));
+        let urls = database.provision(SESSION_LABEL, false, false).unwrap();
+        let casework = database.provision("casework", false, false).unwrap();
+        for (url, role) in [
+            (&urls.migration, &session.migration_role),
+            (&urls.runtime, &session.runtime_role),
+            (&casework.runtime, &retained.runtime_role),
+        ] {
+            let parsed = Url::parse(url).unwrap();
+            assert_eq!(parsed.username(), role.as_str());
+            let (client, connection) = runtime
+                .block_on(tokio_postgres::connect(url, tokio_postgres::NoTls))
+                .expect("the provisioned role logs in");
+            let task = runtime.spawn(connection);
+            runtime.block_on(client.query_one("SELECT 1", &[])).unwrap();
+            drop(client);
+            task.abort();
+        }
+        let pending = database.pending_names();
+        for name in [
+            &session.migration_role,
+            &session.runtime_role,
+            &session.database,
+        ] {
+            assert!(pending.contains(name), "{name} is not owned by the run");
+        }
+        assert!(
+            pending.iter().all(|name| !name.contains(&project_key)),
+            "a retained object is owned by the run: {pending:?}"
+        );
+
+        // The supervisor is lost: nothing is cleaned up by the run itself.
+        let identity = database.recovery_identity().clone();
+        drop(database);
+        let mut recovery =
+            Database::connect_for_recovery(&admin_url, None, &run_id, &identity).unwrap();
+        recovery.adopt(SESSION_LABEL, false).unwrap();
+        recovery.cleanup().unwrap();
+        assert!(recovery.pending_names().is_empty());
+        for role in [&session.migration_role, &session.runtime_role] {
+            assert!(!role_exists(role), "{role} survived recovery");
+        }
+        assert!(!database_exists(&session.database));
+        assert!(
+            database_exists(&retained.database),
+            "recovery dropped kept data"
+        );
+
+        for statement in [
+            format!(
+                "DROP DATABASE IF EXISTS {} WITH (FORCE)",
+                quote_identifier(&retained.database)
+            ),
+            format!(
+                "DROP ROLE IF EXISTS {}",
+                quote_identifier(&retained.migration_role)
+            ),
+            format!(
+                "DROP ROLE IF EXISTS {}",
+                quote_identifier(&retained.runtime_role)
+            ),
+        ] {
+            runtime.block_on(admin.batch_execute(&statement)).unwrap();
+        }
+        drop(admin);
+        admin_task.abort();
     }
 }

@@ -108,7 +108,7 @@ image_args=()
 if [[ "${name}" == functions-host ]]; then
   build_context="${release_image_context}/${functions_source}"
   image_args+=(--build-arg "FUNCTIONS_HOST_VERSION=${version_label}")
-  for input in .dockerignore package.json package-lock.json host.mjs static-types.json egress-fetch.mjs; do
+  for input in .dockerignore package.json package-lock.json host.mjs migrations.mjs static-types.json egress-fetch.mjs; do
     if [[ ! -f "${build_context}/${input}" || -L "${build_context}/${input}" ]] ||
       ! cmp -s -- "${repo_root}/${functions_source}/${input}" "${build_context}/${input}"; then
       printf 'Functions host build context does not match release source: %s\n' "${input}" >&2

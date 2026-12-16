@@ -7,6 +7,12 @@
 //! from the two product URLs, so each credential is stored once. It never
 //! prints a password, a verifier or a URL.
 
+mod functions;
+
+#[cfg(feature = "schema")]
+pub use functions::function_report_schema_document;
+pub use functions::{run_function_provision, FunctionProvisionArgs};
+
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -24,7 +30,7 @@ use zeroize::Zeroizing;
 use crate::{
     admin_config_with_transport, execute_recording, render_script, verify_logins, AdminConfig,
     AdminConfigError, Failure, Mode, Needs, Outcome, Plan, PlanError, ProductDatabase,
-    ProvisionError, ProvisionTarget, RoleCredential, Scope, StatementOutcome,
+    ProvisionError, ProvisionTarget, RoleCredential, Scope, Statement, StatementOutcome,
 };
 
 pub const REPORT_API_VERSION: &str =
@@ -33,7 +39,7 @@ pub const REPORT_KIND: &str = "PlatformCliDatabaseProvisionReport";
 
 /// How the command writes its result. A tool maps its own global `--format`
 /// (`human | json`) onto this.
-#[derive(Default)]
+#[derive(Clone, Copy, Default, clap::ValueEnum)]
 pub enum OutputFormat {
     #[default]
     Human,
@@ -354,7 +360,21 @@ fn first_difference(left: &Endpoint, right: &Endpoint) -> Option<&'static str> {
     }
 }
 
-fn read_admin_url(args: &ProvisionArgs) -> Result<Zeroizing<String>, Refusal> {
+// The check before the open keeps a named pipe from blocking it.
+fn open_regular(path: &Path) -> std::io::Result<std::fs::File> {
+    if std::fs::metadata(path)?.is_file() {
+        let file = std::fs::File::open(path)?;
+        if file.metadata()?.is_file() {
+            return Ok(file);
+        }
+    }
+    Err(std::io::Error::other("not a regular file"))
+}
+
+fn read_admin_url(
+    file: Option<&Path>,
+    variable: Option<&str>,
+) -> Result<Zeroizing<String>, Refusal> {
     let unusable = |message: String, action: &str| {
         refuse(
             ReportStatus::UsageError,
@@ -364,20 +384,9 @@ fn read_admin_url(args: &ProvisionArgs) -> Result<Zeroizing<String>, Refusal> {
             action,
         )
     };
-    let raw = match (&args.admin_url_file, &args.admin_url_env) {
+    let raw = match (file, variable) {
         (Some(path), None) => {
-            // The check before the open keeps a named pipe from blocking it.
-            let read = std::fs::metadata(path).and_then(|metadata| {
-                if metadata.is_file() {
-                    std::fs::File::open(path)
-                } else {
-                    Err(std::io::Error::other("not a regular file"))
-                }
-            });
-            let read = read.and_then(|file| {
-                if !file.metadata()?.is_file() {
-                    return Err(std::io::Error::other("not a regular file"));
-                }
+            let read = open_regular(path).and_then(|file| {
                 let mut text = String::new();
                 file.take(MAXIMUM_ADMIN_URL_BYTES + 1)
                     .read_to_string(&mut text)
@@ -470,9 +479,14 @@ fn admin_refusal(section: &str, error: AdminConfigError) -> Refusal {
 
 /// What the report says about a refusal from the executor, with the exit
 /// class of its code.
-fn execution_refusal(tool: &str, transport: DatabaseTransport, error: &ProvisionError) -> Refusal {
+fn execution_refusal(
+    product_tool: Option<&str>,
+    transport: DatabaseTransport,
+    error: &ProvisionError,
+) -> Refusal {
     use ProvisionError as E;
     let (status, action) = match error {
+        E::FunctionPreflight { first, .. } => (first.status(), first.suggested_action.clone()),
         E::AdminConnectFailed { sqlstate } if sqlstate.as_deref() == Some("3D000") => (
             ReportStatus::OperationalFailure,
             "The database the administrator URL names does not exist. Name one that does, such \
@@ -506,11 +520,16 @@ fn execution_refusal(tool: &str, transport: DatabaseTransport, error: &Provision
         ),
         E::StatementNeedsPrivilege { .. } => (
             ReportStatus::DomainRefusal,
-            format!(
-                "run this statement as a role that has it, or run \"{tool} provision \
+            if let Some(tool) = product_tool {
+                format!(
+                    "run this statement as a role that has it, or run \"{tool} provision \
                  --print-sql\" and give the script to the database administrator, then run \
                  provision again"
-            ),
+                )
+            } else {
+                "Run provision again as an administrator that has the required privilege."
+                    .to_owned()
+            },
         ),
         E::RoleAttributesDiffer { .. } => (
             ReportStatus::DomainRefusal,
@@ -558,6 +577,13 @@ fn execution_refusal(tool: &str, transport: DatabaseTransport, error: &Provision
             "Upgrade the extension as a superuser, then run provision again.".to_owned(),
         ),
         E::RoleLoginFailed { sqlstate, .. } => match sqlstate.as_deref() {
+            Some("28P01") if product_tool.is_none() => (
+                ReportStatus::DomainRefusal,
+                "The server refused the password just set from the connection credential. \
+                 Check the server log and whether another administrator changed the password, \
+                 then run provision again."
+                    .to_owned(),
+            ),
             Some("28P01") => (
                 ReportStatus::DomainRefusal,
                 "The role exists with a different password. Set its password to the one in \
@@ -663,10 +689,10 @@ fn outcome_word(outcome: ReportOutcome) -> &'static str {
 /// The plan's statements with the outcome of each statement the executor
 /// reached, and `not-run` for the rest.
 fn report_statements(
-    plan: &Plan,
+    statements: &[Statement],
     reached: &[(&'static str, StatementOutcome)],
 ) -> Vec<ReportStatement> {
-    plan.statements()
+    statements
         .iter()
         .enumerate()
         .map(|(index, statement)| ReportStatement {
@@ -687,7 +713,7 @@ fn report_statements(
 struct Output<'a> {
     format: OutputFormat,
     version: &'static str,
-    declared: DeclaredPosture,
+    declared: Option<DeclaredPosture>,
     stdout: &'a mut dyn Write,
     stderr: &'a mut dyn Write,
 }
@@ -703,14 +729,17 @@ impl Output<'_> {
         }
     }
 
-    fn json(&mut self, report: &PlatformCliDatabaseProvisionReport) -> bool {
+    fn json(&mut self, report: &impl Serialize) -> bool {
         let Ok(value) = serde_json::to_value(report) else {
             return false;
         };
         let Ok(envelope) = Report::new(&value, self.version) else {
             return false;
         };
-        let envelope = envelope.with_posture(self.declared);
+        let envelope = match self.declared {
+            Some(declared) => envelope.with_posture(declared),
+            None => envelope,
+        };
         serde_json::to_writer_pretty(&mut *self.stdout, &envelope).is_ok()
             && writeln!(self.stdout).is_ok()
     }
@@ -766,7 +795,7 @@ fn run_with(
     let mut output = Output {
         format,
         version,
-        declared,
+        declared: Some(declared),
         stdout,
         stderr,
     };
@@ -861,7 +890,7 @@ fn run_with(
             return output.refusal(&report);
         }
     };
-    report.statements = report_statements(&plan, &[]);
+    report.statements = report_statements(plan.statements(), &[]);
 
     if args.print_sql {
         report.ok = true;
@@ -884,7 +913,10 @@ fn run_with(
         return output.refusal(&report);
     }
 
-    let admin_url = match read_admin_url(args) {
+    let admin_url = match read_admin_url(
+        args.admin_url_file.as_deref(),
+        args.admin_url_env.as_deref(),
+    ) {
         Ok(url) => url,
         Err(refusal) => {
             refused(&mut report, refusal);
@@ -933,7 +965,7 @@ fn run_with(
             report.executed = true;
             report.ok = true;
             report.status = ReportStatus::Complete;
-            report.statements = report_statements(&plan, &outcome.statements);
+            report.statements = report_statements(plan.statements(), &outcome.statements);
             let written = match output.format {
                 OutputFormat::Json => output.json(&report),
                 OutputFormat::Human => write_summary(output.stdout, &report, outcome.single_role),
@@ -943,10 +975,10 @@ fn run_with(
         Err(failure) => {
             report.executed =
                 !failure.reached.is_empty() || failure.error.may_have_run_statements();
-            report.statements = report_statements(&plan, &failure.reached);
+            report.statements = report_statements(plan.statements(), &failure.reached);
             refused(
                 &mut report,
-                execution_refusal(tool, input.transport, &failure.error),
+                execution_refusal(Some(tool), input.transport, &failure.error),
             );
             output.refusal(&report)
         }
@@ -1055,19 +1087,32 @@ pub fn run_provision_in_section(
 /// The JSON Schema of [`PlatformCliDatabaseProvisionReport`].
 #[cfg(feature = "schema")]
 pub fn report_schema_document() -> Result<String, serde_json::Error> {
-    const SCHEMA_ID: &str = "https://id.registrystack.org/schemas/platform/cli-database-provision-report/cli-database-provision-report.v1alpha1.schema.json";
+    provision_report_schema::<PlatformCliDatabaseProvisionReport>(
+        "https://id.registrystack.org/schemas/platform/cli-database-provision-report/cli-database-provision-report.v1alpha1.schema.json",
+        "Registry Stack CLI database provision report",
+        REPORT_API_VERSION,
+        REPORT_KIND,
+        "provision",
+    )
+}
+
+#[cfg(feature = "schema")]
+fn provision_report_schema<T: schemars::JsonSchema>(
+    id: &str,
+    title: &str,
+    api_version: &str,
+    kind: &str,
+    command: &str,
+) -> Result<String, serde_json::Error> {
     let mut settings = schemars::generate::SchemaSettings::draft2020_12();
     settings.contract = schemars::generate::Contract::Serialize;
-    let schema = settings
-        .into_generator()
-        .into_root_schema_for::<PlatformCliDatabaseProvisionReport>();
+    let schema = settings.into_generator().into_root_schema_for::<T>();
     let mut value = serde_json::to_value(schema)?;
-    value["$id"] = serde_json::Value::String(SCHEMA_ID.to_owned());
-    value["title"] =
-        serde_json::Value::String("Registry Stack CLI database provision report".to_owned());
-    value["properties"]["apiVersion"] = serde_json::json!({"const": REPORT_API_VERSION});
-    value["properties"]["kind"] = serde_json::json!({"const": REPORT_KIND});
-    value["properties"]["command"] = serde_json::json!({"const": "provision"});
+    value["$id"] = id.into();
+    value["title"] = title.into();
+    value["properties"]["apiVersion"] = serde_json::json!({"const": api_version});
+    value["properties"]["kind"] = serde_json::json!({"const": kind});
+    value["properties"]["command"] = serde_json::json!({"const": command});
     close_direct_output_structs(&mut value);
     state_native_integer_bounds(&mut value);
     Ok(serde_json::to_string_pretty(&value)? + "\n")

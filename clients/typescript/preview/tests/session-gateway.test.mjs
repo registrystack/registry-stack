@@ -1,7 +1,10 @@
 import { strict as assert } from 'node:assert'
-import { createServer } from 'node:http'
+import { createServer, IncomingMessage } from 'node:http'
 import { once } from 'node:events'
 import { test } from 'node:test'
+
+import { callerHeader, pageCaller, publicCallerHeader } from '../call-pass.mjs'
+import { startPreviewGateway } from '../gateway.mjs'
 
 const sessionProblemType = 'https://id.registrystack.org/problems/registry-platform/session/'
 const runNamespace = '00000000000040008000000000000123'
@@ -316,9 +319,9 @@ test('an authored actor lookup keeps its deadline through the private module che
   assert.deepEqual(peer.calls.map(call => call.url), ['/session/me', '/check/service/records/'])
 })
 
-test('a slow Session admission inside the page deadline holds its pass only until that deadline', { timeout: 2000 }, async t => {
+test('after slow Session admission the page deadline stops swaps but allows release', { timeout: 2000 }, async t => {
   const pass = 'rsp1_abcdefgh_' + 'D'.repeat(43)
-  const { session } = await gateway(t, async (request, response) => {
+  const { session, peer } = await gateway(t, async (request, response) => {
     if (request.url.startsWith('/check/')) {
       await new Promise(resolve => setTimeout(resolve, 50))
       response.writeHead(200, {
@@ -330,6 +333,10 @@ test('a slow Session admission inside the page deadline holds its pass only unti
       }).end()
       return
     }
+    if (request.method === 'DELETE' && request.url === '/pass/registry-call-pass') {
+      response.writeHead(204).end()
+      return
+    }
     response.writeHead(200, { 'x-envoy-auth-headers-to-remove': 'authorization', authorization: 'Bearer product' }).end()
   }, { timeoutMilliseconds: 3000 })
   const deadline = performance.now() + 300
@@ -337,7 +344,8 @@ test('a slow Session admission inside the page deadline holds its pass only unti
   assert.equal(admitted.kind, 'allow')
   assert.equal(admitted.headers.get('registry-call-pass'), pass)
 
-  const product = () => session.passCheck(request('/products/render/v1', { headers: { authorization: 'Bearer ' + pass } }))
+  const headers = { authorization: 'Bearer ' + pass, 'registry-function-answer-ended': 'idle' }
+  const product = () => session.passCheck(request('/products/render/v1', { headers }))
   const swap = await product()
   assert.equal(swap.kind, 'allow')
   assert(Number(swap.headers.get('registry-call-timeout')) <= 250, swap.headers.get('registry-call-timeout'))
@@ -345,6 +353,132 @@ test('a slow Session admission inside the page deadline holds its pass only unti
   const late = await product()
   assert.equal(late.kind, 'answer')
   assert.equal(late.response.status, 503)
+
+  const release = await session.passCheck(request('/registry-call-pass', { method: 'DELETE', headers }))
+  assert.equal(release.kind, 'answer')
+  assert.equal(release.response.status, 204)
+  assert.deepEqual(peer.calls.map(call => call.headers['registry-function-answer-ended']),
+    [undefined, undefined, undefined, 'idle'])
+})
+
+async function streamAdmission(t, stream, { publicCall = false, checked = 1000 } = {}) {
+  const clock = { now: 0 }
+  t.mock.method(performance, 'now', () => clock.now)
+  const pass = 'rsp1_abcdefgh_' + 'E'.repeat(43)
+  const caller = publicCall ? publicCallerHeader : callerHeader(pageCaller({
+    subject: 'applicant', issuer: 'https://issuer.example', signInKind: 'preview',
+  }))
+  const { session, peer } = await gateway(t, (incoming, response) => {
+    if (incoming.url === '/session/me') {
+      response.writeHead(200, { 'content-type': 'application/json' })
+        .end(JSON.stringify({ claims: { rstack_dev_actor: 'applicant' } }))
+      return
+    }
+    if (incoming.url === '/check/api/functions/feed') {
+      clock.now += 100
+      response.writeHead(200, {
+        'x-envoy-auth-headers-to-remove': 'cookie',
+        'registry-call-pass': pass,
+        'registry-call-id': '1'.repeat(32),
+        'registry-call-timeout': String(checked),
+        'registry-call-caller': caller,
+        traceparent: '00-' + '1'.repeat(32) + '-' + '2'.repeat(16) + '-01',
+      }).end()
+      return
+    }
+    if (incoming.method === 'DELETE' && incoming.url === '/pass/registry-call-pass') {
+      response.writeHead(204).end()
+      return
+    }
+    if (clock.now >= (stream.productCalls ? stream.maximumSeconds : 1) * 1000) {
+      response.writeHead(403, { 'content-type': 'application/problem+json', 'registry-session-answer': '1' })
+        .end(JSON.stringify({ status: 403, code: 'session.call-ended' }))
+      return
+    }
+    // The check can finish after the pass expires, even when Session allowed it.
+    clock.now += 25
+    response.writeHead(200, { 'x-envoy-auth-headers-to-remove': 'authorization', authorization: 'Bearer product' }).end()
+  })
+  const host = await listen(t, (_request, response) => response.writeHead(204).end())
+  const preview = await startPreviewGateway({
+    port: 0, application: host.origin, devUiUrl: new URL(host.origin), session,
+    sessionProducts: { permits: { origin: host.origin, kind: 'breg' } },
+    preview: { page: '/', functions: ['feed'], publicFunctions: publicCall ? ['feed'] : [], actors: { applicant: {} } },
+    functionTimeouts: { feed: 1000 }, functionLimits: { feed: { timeoutSeconds: 1, stream } },
+  })
+  t.after(() => preview.close())
+  const iterator = IncomingMessage.prototype.iterator
+  t.mock.method(IncomingMessage.prototype, 'iterator', function (options) {
+    clock.now += 200
+    return iterator.call(this, options)
+  }, { times: 1 })
+  const answer = await fetch(preview.origin + '/api/functions/feed', {
+    method: 'POST', headers: { origin: preview.origin, 'registry-client': 'page' }, body: '{}',
+  })
+  const headers = { authorization: 'Bearer ' + pass, 'registry-function-authority': publicCall ? 'service' : 'caller' }
+  const swap = () => session.passCheck(request('/products/permits/v1/records', { headers }))
+  const release = () => session.passCheck(request('/registry-call-pass', {
+    method: 'DELETE', headers: { authorization: 'Bearer ' + pass, 'registry-function-answer-ended': 'completed' },
+  }))
+  return { answer, host, clock, peer, swap, release }
+}
+
+for (const [name, stream, publicCall, deadline] of [
+  ['dev_session_gateway_accepts_a_900_second_pass', { maximumSeconds: 900, productCalls: true }, false, 900_000],
+  ['a public stream pass stops at 60 seconds', { maximumSeconds: 60, productCalls: true }, true, 60_000],
+  ['a page stream with productCalls false keeps a short pass', { maximumSeconds: 900, productCalls: false }, false, 1000],
+  ['a page stream without productCalls keeps a short pass', { maximumSeconds: 900 }, false, 1000],
+]) {
+  test(name, async t => {
+    const { answer, host, clock, peer, swap, release } = await streamAdmission(t, { idleSeconds: 30, ...stream }, { publicCall })
+    assert.equal(answer.status, 204)
+    // The admission check and upload spend 300 ms of the first second.
+    assert.equal(host.calls[0].headers['registry-call-timeout'], '700')
+    const first = await swap()
+    clock.now = deadline - 26 // The check spends 25 ms, leaving one.
+    const last = await swap()
+    const crossing = await swap()
+    const ended = await swap()
+    const released = await release()
+    assert.equal(released.response.status, 204)
+    const product = '/pass/products/permits/v1/records'
+    assert.deepEqual(peer.calls.filter(call => call.url.startsWith('/pass/')).map(call => call.url), [
+      product, product, product, product, '/pass/registry-call-pass',
+    ])
+    assert.equal(crossing.kind, 'answer')
+    assert.equal(crossing.response.status, 503)
+    assert.equal((await crossing.response.json()).code, 'session.unavailable')
+    assert.equal(ended.kind, 'answer')
+    assert.equal(ended.response.status, 403)
+    assert.equal((await ended.response.json()).code, 'session.call-ended')
+    assert.deepEqual([first, last].map(result => result.headers?.get('registry-call-timeout')), [
+      String(deadline - 325), '1',
+    ])
+  })
+}
+
+test('a shorter checked first-byte budget reduces the long pass and release ends it immediately', async t => {
+  const stream = { idleSeconds: 30, maximumSeconds: 900, productCalls: true }
+  const { answer, host, clock, swap, release } = await streamAdmission(t, stream, { checked: 600 })
+  assert.equal(answer.status, 204)
+  assert.equal(host.calls[0].headers['registry-call-timeout'], '400')
+  clock.now = 2000
+  const before = await swap()
+  assert.equal((await release()).response.status, 204)
+  const after = await swap()
+  assert.equal(after.kind, 'answer')
+  assert.equal(after.response.status, 503)
+  assert.equal((await after.response.json()).code, 'session.unavailable')
+  assert.equal(before.kind, 'allow')
+  assert.equal(before.headers.get('registry-call-timeout'), '897675')
+})
+
+test('a long pass never permits a page admission header above 60 seconds', async t => {
+  const stream = { idleSeconds: 30, maximumSeconds: 900, productCalls: true }
+  const { answer, host } = await streamAdmission(t, stream, { checked: 60_001 })
+  assert.equal(answer.status, 503)
+  assert.equal((await answer.json()).code, 'session.unavailable')
+  assert.equal(host.calls.length, 0)
 })
 
 test('a checked pass can be released only through the pinned private pass door', async t => {
@@ -356,9 +490,10 @@ test('a checked pass can be released only through the pinned private pass door',
   assert.deepEqual(peer.calls.map(call => ({ method: call.method, url: call.url, headers: {
     authorization: call.headers.authorization,
     status: call.headers['registry-function-status'],
+    answerEnded: call.headers['registry-function-answer-ended'],
   } })), [{
     method: 'DELETE', url: '/pass/registry-call-pass', headers: {
-      authorization: 'Bearer ' + pass, status: '413',
+      authorization: 'Bearer ' + pass, status: '413', answerEnded: undefined,
     },
   }])
 })

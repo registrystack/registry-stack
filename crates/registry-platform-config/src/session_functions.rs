@@ -10,6 +10,7 @@ use registry_platform_yaml::{
 };
 use serde::{Deserialize, Serialize};
 
+use crate::service_compiler::WebhookScheme;
 use crate::{SecretProvidersConfig, SecretReference};
 
 pub const SESSION_RUNTIME_FORMAT: FormatSpec<'static> = FormatSpec {
@@ -27,8 +28,9 @@ pub const SESSION_RUNTIME_FORMAT: FormatSpec<'static> = FormatSpec {
 pub const SESSION_PREFIX: &str = "/session/";
 pub const FUNCTIONS_PREFIX: &str = "/api/functions/";
 pub const MACHINE_FUNCTIONS_PREFIX: &str = "/api/machine/functions/";
-/// The path on the internal door at which a function host gives back a pass
-/// before its deadline.
+pub const WEBHOOK_FUNCTIONS_PREFIX: &str = "/api/webhooks/functions/";
+/// The path on the internal door where a function host releases a call,
+/// even if its pass has already expired.
 pub const RELEASE_PATH: &str = "/registry-call-pass";
 /// The longest module or page path prefix, in bytes.
 pub const MAXIMUM_PREFIX_BYTES: usize = 256;
@@ -145,7 +147,7 @@ pub struct SessionFunctionsBlock {
     /// The digest of the service declaration the functions were built from.
     /// A swap names it in bare hex and is refused when it differs.
     pub declaration_digest: Digest,
-    /// How many call passes may be live at once.
+    /// How many function calls may be in progress at once.
     #[serde(default)]
     pub passes: PassCaps,
     /// Dedicated audience for machine and Coordinator callers.
@@ -180,21 +182,21 @@ fn entries_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema
     schema
 }
 
-/// How many call passes may be live at once. A call over any bound is
-/// refused busy at once and mints nothing. A pass holds its slot until it is
-/// given back or its deadline passes.
+/// How many function calls may be in progress at once. A call over any bound
+/// is refused busy at once and mints nothing. A call holds its slot until
+/// release or the call deadline, even if its pass expires sooner.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 #[cfg_attr(feature = "schema", schemars(rename = "PassesConfig"))]
 pub struct PassCaps {
-    /// The most live passes one session holds. Default: 16.
+    /// The most calls in progress for one session. Default: 16.
     #[serde(default = "default_passes_per_session")]
     pub per_session: BoundedU32<1, MAXIMUM_PASSES_PER_SESSION>,
-    /// The most live passes of one function. Default: 64.
+    /// The most calls in progress for one function. Default: 64.
     #[serde(default = "default_passes_per_function")]
     pub per_function: BoundedU32<1, MAXIMUM_PASSES>,
-    /// The most live passes across every session and function. Default:
+    /// The most calls in progress across every session and function. Default:
     /// 1024.
     #[serde(default = "default_passes")]
     pub total: BoundedU32<1, MAXIMUM_PASSES>,
@@ -238,10 +240,53 @@ pub struct SessionFunction {
     pub as_service: Option<ServiceAuthority>,
     /// Who may call the function.
     pub callers: FunctionCallers,
-    /// How long one call may last: the pass's deadline. The gateway's route
-    /// waits two seconds more. Default: 10.
+    /// Seconds until the whole answer, or its first byte for a stream.
+    /// This also bounds the pass unless `stream.productCalls` is true.
+    /// The gateway waits two seconds more for the answer. Default: 10.
     #[serde(default = "default_function_seconds")]
     pub timeout_seconds: BoundedU32<1, MAXIMUM_FUNCTION_SECONDS>,
+    /// Write `{}` to stream with default limits. Omit for a whole answer.
+    #[serde(
+        default,
+        deserialize_with = "present_stream",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[cfg_attr(
+        feature = "schema",
+        schemars(with = "FunctionStream", skip_serializing_if = "Option::is_none")
+    )]
+    pub stream: Option<FunctionStream>,
+}
+
+/// Limits on a streaming answer.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct FunctionStream {
+    /// Seconds allowed between chunks. Default: 30.
+    #[serde(default = "default_stream_idle_seconds")]
+    pub idle_seconds: BoundedU32<1, MAXIMUM_FUNCTION_SECONDS>,
+    /// Seconds allowed for the whole answer. Default: 60.
+    #[serde(default = "default_stream_maximum_seconds")]
+    pub maximum_seconds: BoundedU32<1, MAXIMUM_FUNCTION_SECONDS>,
+    /// Allow product calls until `maximumSeconds`. If false or omitted,
+    /// the pass expires at `timeoutSeconds`.
+    #[serde(default)]
+    pub product_calls: bool,
+}
+
+fn present_stream<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<FunctionStream>, D::Error> {
+    FunctionStream::deserialize(deserializer).map(Some)
+}
+
+fn default_stream_idle_seconds() -> BoundedU32<1, MAXIMUM_FUNCTION_SECONDS> {
+    BoundedU32::new(30).expect("the default stream idle timeout is within its bounds")
+}
+
+fn default_stream_maximum_seconds() -> BoundedU32<1, MAXIMUM_FUNCTION_SECONDS> {
+    BoundedU32::new(60).expect("the default stream duration is within its bounds")
 }
 
 impl Identified for SessionFunction {
@@ -416,6 +461,37 @@ pub struct FunctionCallers {
     pub machine: Vec<MachineCaller>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub coordinator: Vec<CoordinatorCaller>,
+    /// A webhook sender. Session verifies each delivery before the function
+    /// runs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(
+        feature = "schema",
+        schemars(with = "FunctionWebhook", skip_serializing_if = "Option::is_none")
+    )]
+    pub webhook: Option<FunctionWebhook>,
+}
+
+/// A webhook sender and the secret Session verifies its deliveries with.
+/// The function never receives the secret.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[cfg_attr(feature = "schema", schemars(rename = "WebhookCallerConfig"))]
+pub struct FunctionWebhook {
+    pub scheme: WebhookScheme,
+    /// `secret:file/webhook-<name>` for the authored secret name, read
+    /// through Session's file provider.
+    pub secret_ref: SecretReference,
+    pub delivery: WebhookDelivery,
+}
+
+/// How a webhook delivery reaches the function. `inline`: during the
+/// sender's request, with the function's answer going to the sender.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "kebab-case")]
+pub enum WebhookDelivery {
+    Inline,
 }
 
 /// A public caller supplies no identity.
@@ -736,8 +812,9 @@ impl SessionView {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
-    fn decode(yaml: &str) -> SessionView {
+    fn document(yaml: &str) -> registry_platform_yaml::Document {
         let full = format!(
             "apiVersion: id.registrystack.org/formats/platform/session-runtime/v1alpha1\nkind: PlatformSessionRuntimeConfig\n{yaml}"
         );
@@ -746,9 +823,99 @@ mod tests {
                 full.as_bytes(),
                 &registry_platform_yaml::Expect::one(&SESSION_RUNTIME_FORMAT),
             )
-            .expect("valid SessionView fixture")
-            .decode()
-            .expect("decodes SessionView")
+            .expect("valid Session runtime fixture")
+    }
+
+    fn decode(yaml: &str) -> SessionView {
+        document(yaml).decode().expect("decodes SessionView")
+    }
+
+    #[test]
+    fn session_runtime_stream_is_checked_like_the_declaration() {
+        let functions = |stream: &str| {
+            let yaml = format!(
+                "functions:
+  declarationDigest: sha256:{}
+  entries:
+    visit:
+      prefix: /api/functions/visit
+      callers: {{page: {{signIns: [staff]}}}}
+      timeoutSeconds: 1
+      {stream}
+",
+                "0".repeat(64)
+            );
+            document(&yaml).decode_at::<SessionFunctionsBlock>("/functions")
+        };
+        let plain = serde_json::to_value(functions("").unwrap()).unwrap();
+        assert_eq!(
+            plain["entries"]["visit"],
+            json!({
+                "prefix": "/api/functions/visit",
+                "callers": {"page": {"signIns": ["staff"]}},
+                "asCaller": [],
+                "timeoutSeconds": 1
+            })
+        );
+        let report = functions("stream: null").unwrap_err();
+        let diagnostic = &report.diagnostics()[0];
+        assert_eq!(diagnostic.path, "/functions/entries/visit/stream");
+        assert_eq!(diagnostic.code, "config.null-value");
+        let mut explicit_null = plain;
+        explicit_null["entries"]["visit"]["stream"] = json!(null);
+        assert!(serde_json::from_value::<SessionFunctionsBlock>(explicit_null).is_err());
+
+        for (stream, idle, maximum, product_calls) in [
+            ("{}", 30, 60, false),
+            ("{idleSeconds: 900}", 900, 60, false),
+            ("{maximumSeconds: 1}", 30, 1, false),
+            (
+                "{idleSeconds: 1, maximumSeconds: 900, productCalls: false}",
+                1,
+                900,
+                false,
+            ),
+            ("{productCalls: true}", 30, 60, true),
+        ] {
+            let block = functions(&format!("stream: {stream}")).unwrap();
+            let encoded = serde_json::to_value(block).unwrap();
+            assert_eq!(
+                encoded["entries"]["visit"]["stream"],
+                json!({"idleSeconds": idle, "maximumSeconds": maximum, "productCalls": product_calls})
+            );
+        }
+
+        for (key, value, code) in [
+            ("idleSeconds", "0", "config.out-of-range"),
+            ("idleSeconds", "901", "config.out-of-range"),
+            ("maximumSeconds", "0", "config.out-of-range"),
+            ("maximumSeconds", "901", "config.out-of-range"),
+            ("idleSeconds", "'1'", "config.expected-integer"),
+            ("maximumSeconds", "1.5", "config.expected-integer"),
+            ("productCalls", "1", "config.expected-boolean"),
+            ("productCalls", "null", "config.null-value"),
+            ("idleSeconds", "null", "config.null-value"),
+            ("maximumSeconds", "null", "config.null-value"),
+            ("maxSeconds", "60", "config.unknown-key"),
+            ("idleSecond", "30", "config.unknown-key"),
+        ] {
+            let report = functions(&format!("stream: {{{key}: {value}}}")).unwrap_err();
+            let diagnostic = &report.diagnostics()[0];
+            assert_eq!(
+                diagnostic.path,
+                format!("/functions/entries/visit/stream/{key}")
+            );
+            assert_eq!(diagnostic.code, code);
+        }
+
+        #[cfg(feature = "schema")]
+        {
+            let schema = serde_json::to_value(schemars::schema_for!(FunctionStream)).unwrap();
+            let calls = &schema["properties"]["productCalls"];
+            assert_eq!(calls["type"], "boolean");
+            assert_eq!(calls["default"], false);
+            assert!(calls.get("const").is_none());
+        }
     }
 
     #[test]

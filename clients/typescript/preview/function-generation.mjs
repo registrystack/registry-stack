@@ -9,6 +9,7 @@ import { singleLogLine } from './log.mjs'
 
 const startupMs = 10_000
 const probeMs = 2_000
+const answerMarginMs = 2_000
 const runExecutable = promisify(execFile)
 const validTrace = /^[0-9a-f]{32}$/u
 
@@ -127,7 +128,9 @@ async function readBody(request, limit, signal) {
   }
 }
 
-async function startChild(entry, { name, module, host, log, scrub = value => value, caFiles = [] }, retired, sandbox) {
+const storeOperations = new Set(['get', 'put', 'delete', 'list'])
+
+async function startChild(entry, { name, module, host, store: collections = [], log, scrub = value => value }, retired, sandbox, store) {
   const metadata = await lstat(module).catch(() => undefined)
   if (!metadata?.isFile()) throw launchError(name)
   const sandboxed = sandbox.availability === 'bubblewrap'
@@ -140,8 +143,7 @@ async function startChild(entry, { name, module, host, log, scrub = value => val
     childModule = '/function.mjs'
     execPath = sandbox.executable
     const mounts = [...sandbox.mounts, '--ro-bind', await realpath(entry), childEntry, '--ro-bind', module, childModule]
-    for (const file of caFiles) mounts.push('--ro-bind', await realpath(file), file)
-    execArgv = [...sandboxArgs(mounts), ...[childEntry, childModule, ...caFiles].map(file => '--allow-fs-read=' + file)]
+    execArgv = [...sandboxArgs(mounts), ...[childEntry, childModule].map(file => '--allow-fs-read=' + file)]
   }
   const child = fork(childEntry, [], {
     execPath, execArgv, env: {}, stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
@@ -173,6 +175,22 @@ async function startChild(entry, { name, module, host, log, scrub = value => val
     if (!child.connected) return onError()
     child.send(message, error => { if (error) onError() })
   }
+  // The run's store keeps storage only: the binding in the child checks keys,
+  // values and options. A function reaches only the collections it lists.
+  const listed = new Set(store === undefined ? [] : collections)
+  const answerStore = async ({ id, operation, collection, args }) => {
+    let result
+    try {
+      if (!storeOperations.has(operation) || !listed.has(collection) || !Array.isArray(args)) {
+        throw new Error('Refused store operation.')
+      }
+      result = await store[operation](collection, ...args)
+    } catch {
+      send({ kind: 'store-failed', id })
+      return
+    }
+    send({ kind: 'store-answer', id, result })
+  }
 
   child.on('error', fail)
   child.once('close', () => {
@@ -183,6 +201,10 @@ async function startChild(entry, { name, module, host, log, scrub = value => val
   child.once('disconnect', fail)
   child.on('message', message => {
     if (!message || typeof message !== 'object') return
+    if (message.kind === 'store') {
+      void answerStore(message)
+      return
+    }
     if (message.kind === 'log') {
       const { line } = message
       if (typeof line?.message === 'string' && ['debug', 'info', 'warn', 'error'].includes(line.level)) {
@@ -197,7 +219,7 @@ async function startChild(entry, { name, module, host, log, scrub = value => val
   })
   const timer = setTimeout(fail, startupMs)
   try {
-    send({ kind: 'init', name, module: childModule, options: host })
+    send({ kind: 'init', name, module: childModule, options: host, store: listed.size > 0 })
     await ready.promise
   } catch (error) {
     stop()
@@ -206,19 +228,23 @@ async function startChild(entry, { name, module, host, log, scrub = value => val
     clearTimeout(timer)
   }
 
+  function retire() {
+    if (stopped) return
+    retired.add(stop)
+    // Each pending answer has its own watchdog. Once they drain, leave the
+    // binding time for afterResponse work and the final pass release.
+    if (calls.size) return
+    const remaining = lastDeadline - performance.now()
+    if (remaining <= 0 || !child.connected) stop()
+    else retireTimer = setTimeout(stop, Math.ceil(remaining))
+  }
+
   return {
     stop,
-    retire() {
-      const remaining = lastDeadline - performance.now()
-      if (remaining <= 0 || !child.connected) stop()
-      else {
-        retired.add(stop)
-        retireTimer = setTimeout(stop, Math.ceil(remaining))
-      }
-    },
+    retire,
     notStarted,
-    // The gateway owns the final status after it has decoded and bounded the
-    // answer. The receipt may arrive after the host has closed the stream.
+    // The gateway reports the status it sent, or 500 if the connection closed
+    // before headers. The receipt may arrive after the host closes the stream.
     expectPublicResponse(callId) {
       if (stopped || !child.connected || publicResponses.has(callId)) return
       const result = Promise.withResolvers()
@@ -232,27 +258,36 @@ async function startChild(entry, { name, module, host, log, scrub = value => val
     async handle(request, timeout, bodyBytes) {
       if (stopped || !child.connected) return disconnected(request)
       const deadline = performance.now() + timeout
-      const signal = AbortSignal.any([request.signal, AbortSignal.timeout(timeout)])
+      const upload = AbortSignal.any([request.signal, AbortSignal.timeout(timeout)])
       let body
       try {
-        body = await readBody(request, bodyBytes, signal)
+        body = await readBody(request, bodyBytes, upload)
       } catch (error) {
-        if (signal.aborted) return disconnected(request)
+        if (upload.aborted) return disconnected(request)
         throw error
       }
       if (body === undefined) return functionProblem(request, 413, 'body-too-large', 'Function body too large',
         'The request body exceeds the function limit.')
-      if (signal.aborted) return disconnected(request)
+      if (upload.aborted) return disconnected(request)
       if (stopped || !child.connected) return disconnected(request)
       const id = ++sequence
       const answer = Promise.withResolvers()
+      // The binding decides the cut first. As at the gateway, only the answer
+      // gets the margin and both deadlines count time already spent uploading.
+      const { timeoutSeconds, stream: limits } = host.limits
+      const firstDeadline = deadline + answerMarginMs
+      let restartIdle
+      let watchdog
+      let watchdogAt
       let streamController
       let responded = false
       let pull
       const finish = () => {
-        signal.removeEventListener('abort', abort)
+        clearTimeout(watchdog)
+        request.signal.removeEventListener('abort', abort)
         calls.delete(id)
         pull?.resolve()
+        if (retired.has(stop)) retire()
       }
       const failCall = error => {
         if (!calls.has(id)) return
@@ -264,13 +299,22 @@ async function startChild(entry, { name, module, host, log, scrub = value => val
         finish()
         if (child.connected) send({ kind: 'cancel', id })
       }
-      const abort = () => {
-        failCall(signal.reason)
+      const interrupt = reason => {
+        failCall(reason)
         if (child.connected) send({ kind: 'cancel', id })
+      }
+      const abort = () => interrupt(request.signal.reason)
+      const expire = () => interrupt(new DOMException('The call deadline passed.', 'TimeoutError'))
+      const armWatchdog = until => {
+        clearTimeout(watchdog)
+        watchdogAt = until
+        watchdog = setTimeout(expire, Math.ceil(until - performance.now()))
       }
       calls.set(id, {
         fail: failCall,
         receive(message) {
+          // A ready chunk must not rearm an expired timer before its callback runs.
+          if (performance.now() >= watchdogAt) return expire()
           try {
             switch (message.kind) {
               case 'answer': {
@@ -288,6 +332,12 @@ async function startChild(entry, { name, module, host, log, scrub = value => val
                 }) : null
                 const { status, statusText, headers } = message
                 const response = new Response(stream, { status, statusText, headers })
+                if (limits && status < 400) {
+                  const totalDeadline = firstDeadline + (limits.maximumSeconds - timeoutSeconds) * 1000
+                  const idleMs = limits.idleSeconds * 1000 + answerMarginMs
+                  restartIdle = () => armWatchdog(Math.min(totalDeadline, performance.now() + idleMs))
+                  lastDeadline = Math.max(lastDeadline, totalDeadline)
+                }
                 responded = true
                 answer.resolve(response)
                 if (!stream) finish()
@@ -298,6 +348,7 @@ async function startChild(entry, { name, module, host, log, scrub = value => val
                   throw new Error('Invalid preview function response chunk.')
                 }
                 streamController.enqueue(message.bytes)
+                restartIdle?.()
                 pull.resolve()
                 pull = undefined
                 break
@@ -314,10 +365,11 @@ async function startChild(entry, { name, module, host, log, scrub = value => val
           }
         },
       })
-      signal.addEventListener('abort', abort, { once: true })
+      request.signal.addEventListener('abort', abort, { once: true })
+      armWatchdog(firstDeadline)
       const headers = new Headers(request.headers)
       headers.set(functionCallHeaders.timeout, String(Math.max(0, Math.floor(deadline - performance.now()))))
-      lastDeadline = Math.max(lastDeadline, deadline)
+      lastDeadline = Math.max(lastDeadline, firstDeadline)
       const publicCall = headers.get(functionCallHeaders.caller) === publicCallerHeader
       send({ kind: 'call', id, url: request.url, method: request.method, headers: [...headers], body, publicCall })
       if (publicCall) {
@@ -333,8 +385,9 @@ async function startChild(entry, { name, module, host, log, scrub = value => val
 
 // The supervisor renames an owner-written pointer into the run directory only
 // after it has finished writing the immutable generation directory. An absent
-// pointer leaves the artifact selected when the preview started.
-export function createFunctionGenerations({ childEntry, pointer, load, initial = 1, onSandbox = async () => {}, onResult = async () => {}, log = console.error }) {
+// pointer leaves the artifact selected when the preview started. The store,
+// when given, outlives every generation, so a reload keeps its entries.
+export function createFunctionGenerations({ childEntry, pointer, load, store, initial = 1, onSandbox = async () => {}, onResult = async () => {}, log = console.error }) {
   const generations = new Map()
   const retired = new Set()
   let active
@@ -356,7 +409,7 @@ export function createFunctionGenerations({ childEntry, pointer, load, initial =
     }
     const capability = functions.length ? await sandbox : undefined
     if (closed) return
-    const settled = await Promise.allSettled(functions.map(item => startChild(childEntry, item, retired, capability)))
+    const settled = await Promise.allSettled(functions.map(item => startChild(childEntry, item, retired, capability, store)))
     const handlers = new Map()
     for (const [index, result] of settled.entries()) {
       if (result.status === 'fulfilled') handlers.set(functions[index].name, result.value)

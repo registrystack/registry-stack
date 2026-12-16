@@ -109,6 +109,111 @@
   See
   [the identity configuration guide](../../docs/site/src/content/docs/operate/advanced/generate-identity-configuration.mdx#give-a-staff-user-several-values).
 
+- **Breaking (#3002, #3030).** The development and reference hosts pass
+  successful function answers through as produced, preserving `Content-Encoding`
+  and `Content-Length` without decoding or enforcing the old 4 MiB cap.
+  Hosts no longer return `function.answer-too-large`. Honour the caller's
+  `Accept-Encoding` and treat a cut answer as an unknown outcome.
+  `limits.bodyBytes` (1 MiB by default, 1 byte to 8 MiB) still bounds requests
+  and buffered error bodies (HTTP 400 and above), counting bytes as sent.
+  An oversized error or one that fails to finish within `timeoutSeconds`
+  becomes `503 function.busy` with `outcomeUnknown: true`.
+
+- Without `limits.stream`, finish the whole answer within `limits.timeoutSeconds`.
+  This defaults to 10 seconds (1 to 60 for page or public callers, 1 to 900
+  otherwise). For longer answers, add `stream: {}` under `limits` and send the first
+  non-empty chunk within `timeoutSeconds`. The gap between chunks is limited
+  by `idleSeconds` (default 30, range 1 to 900). From admission,
+  `maximumSeconds` caps the total (default 60, at least `timeoutSeconds`,
+  at most 900 or 60 for public callers). Make product calls within
+  `timeoutSeconds` or set `limits.stream.productCalls: true` to allow them
+  until `maximumSeconds`.
+
+- In `rstack dev`, a two-second margin lets the binding return
+  `function.timeout` before the first byte even without `limits.stream`
+  (504 for page and public callers, 503 for machines and Coordinator).
+  Uploads, handlers and product calls get no extra time.
+
+- `rstack function call` requests `Accept-Encoding: identity` and prints only
+  complete, unencoded answers up to 4 MiB. For other codings it leaves stdout
+  empty and exits 3 with `function-answer-encoded` unless an unknown outcome
+  takes precedence. An oversized or incomplete 2xx answer without a confirmed
+  outcome also exits 3 as unknown. Reuse the same `--key` on retry. Use an
+  HTTP client on the machine route for streams, larger answers or encoded bodies.
+
+- Set `provided: true` on a function's PostgreSQL connection in the Compose
+  example to create its database and login before the application starts.
+  To provision connections directly, run `rstack service provision` with the
+  exported manifest and repeat `--provided` for each connection. Use
+  `--admin-url-file` or `--admin-url-env` to apply the SQL, or `--print-sql`
+  to review it without connecting.
+
+- Provision a PostgreSQL database and login per function connection with
+  `provided: true` in the Helm chart. Run the printed script for fresh
+  databases or a separate provisioning Job before upgrading. The reference
+  server reserves `rw_` roles for `db_` databases. Check existing role names
+  before upgrading. Removing a connection keeps its database and role.
+
+- Fix the mapped PostgreSQL relay Pod label so the reference database's
+  NetworkPolicy admits it. Both mapped and provided PostgreSQL relays now
+  carry the database-client label. Generic TCP relays do not carry it.
+
+- Keep a function's cursors, leases and records of handled events in
+  `ctx.store` (#3000). Declare `store: { collections: [...] }` in
+  `service.yaml` and list each function's collections under
+  `functions.<id>.store`. Functions that list the same collection share it.
+  Each collection offers `get`, `put` (with `ifAbsent`, `ifVersion` and `ttl`
+  in whole seconds), `delete` (with `ifVersion`) and `list`. A failed
+  condition gives `null` or `false`, and an expired entry is absent to every
+  operation. Errors are a `StoreError` with `store.invalid-key`,
+  `store.invalid-value`, `store.too-large` or `store.unavailable`. A store
+  write followed by an error answer makes the call's outcome unknown unless
+  the handler reports `outcomeUnknown: false`. A store write whose answer was
+  lost always does. `rstack service check` refuses a listed
+  collection the service does not declare with
+  `rstack.service.function-unknown-collection` and warns about an unused one
+  with `rstack.service.collection-unused`. `store` is no longer a reserved key.
+  `rstack dev` keeps the store in memory for the run, so it survives a
+  function reload and starts empty at the next `rstack dev start`. Test with
+  `memoryStore({ now })` from `@registrystack/client/functions/testing`. Each
+  `fakeContext` has its own store unless you pass one as `store`. The
+  reference Compose recipe provides the store as one PostgreSQL database per
+  service, with the step that provides connections, and its host refuses to
+  start without the store's mapping. A store needs the
+  `connections-admin/admin-database-url` file even in a service without
+  provided connections, and the renderer refuses to render until it exists.
+  A secret may not be named `service-store` in a service that declares a
+  store.
+
+- `rstack dev start` now runs declared `postgres` connection migrations
+  automatically at startup from the preview's staged raw bytes, before starting
+  the preview runtime. The supervisor migrates every declared `postgres`
+  connection in connection-name order (including connections that no function
+  lists) as each connection's derived non-admin role over verified TLS using
+  the run's own CA, while each function still receives only its listed
+  connections on `ctx.connections`. Per-connection status lines are written to
+  `<run>/logs/supervisor.log` only, leaving `rstack dev start` stdout and
+  `report.json` unchanged. Ephemeral development databases are removed on stop
+  or failed start, and in-run migration apply is left out: editing a declared
+  migration folder sets `functionReload.restartNeeded` to
+  `restart needed: migration files changed` until you stop and restart the run.
+  Migration failures exit 1 (`domain`) for `migrations.changed`,
+  `migrations.missing`, `migrations.out-of-order`, and `migrations.failed`, and
+  exit 3 (`operational`) for `migrations.locked`,
+  `migrations.untrusted-certificate`, and `migrations.unreachable` (with
+  development-specific guidance for connection failures and the standard
+  `; logs kept at <path>` suffix after the code when logs are retained).
+
+- BREAKING: Function `postgres` connections on `ctx.connections` now deliver a
+  frozen `PostgresConnection` object instead of a string, with verified TLS by
+  default in both `rstack dev` and deployment. Pass the connection object as
+  your driver's only argument. Use `new pg.Pool(ctx.connections.ledger)` with
+  `node-postgres` (`pg`) or `postgres(ctx.connections.ledger)` with
+  `postgres.js`. When dialing a relay by DNS name, `node-postgres` sends the
+  relay name in the TLS handshake (SNI) while certificate verification still
+  checks the mapped database identity. Use `postgres.js` if SNI routing depends
+  on the database name. `tcp` connections are unchanged (`{ host, port }`).
+
 ## 0.59.0
 
 - Set `emailVerified` on a native `rstack dev` preview person in `dev.yaml` to

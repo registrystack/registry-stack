@@ -247,8 +247,9 @@ chmod 0755 "$REFERENCE_CONFIG/trust"
 
 phase 'stage private inputs'
 node "$recipe/reviewed-notice/prepare-inputs.mjs" "$REFERENCE_CONFIG" "$yaml" "$service"
-install -d "$REFERENCE_CONFIG"/{gateway,gateway-checked,relay,products-relay,functions,doors/functions,session/audit} \
+install -d "$REFERENCE_CONFIG"/{gateway,gateway-checked,session/audit} \
   "$REFERENCE_CONFIG"/{breg,casework,coordinator,messaging}/audit
+mkdir -p "$REFERENCE_CONFIG"/{relay,products-relay,functions,doors/functions}
 
 phase 'package the service projects'
 projects="$scratch/projects"

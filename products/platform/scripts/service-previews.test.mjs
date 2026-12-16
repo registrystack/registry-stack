@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import { copyFile, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
+import { copyFile, lstat, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { replaceFile } from './service-preview-session-probes.mjs'
-import { command } from './test-service-previews.mjs'
+import { command, referenceHostFiles } from './test-service-previews.mjs'
 
 test('the lock CLI pins every service preview example to the local client archive', async t => {
   const examples = fileURLToPath(new URL('../examples/service-previews/', import.meta.url))
@@ -128,5 +128,33 @@ test('the eSignet preview DocumentsProject fixture matches the current project s
     assert.equal(report.ok, true)
     assert.equal(report.status, 'complete')
     assert.deepEqual(report.diagnostics, [])
+  }
+})
+
+test('reference host staging list includes migrations.mjs and every local host import', async () => {
+  assert.deepEqual(referenceHostFiles, [
+    'package.json',
+    'package-lock.json',
+    'host.mjs',
+    'migrations.mjs',
+    'static-types.json',
+    'egress-fetch.mjs',
+  ])
+  const hostDir = fileURLToPath(new URL('../../../deploy/examples/business-registration/', import.meta.url))
+  for (const name of referenceHostFiles) {
+    assert.ok((await lstat(join(hostDir, name))).isFile(), `Expected regular host file ${name}.`)
+  }
+  const hostSource = await readFile(join(hostDir, 'host.mjs'), 'utf8')
+  const localImports = [...hostSource.matchAll(/\bfrom\s+['"]\.\/([^'"]+)['"]/gu)].map(match => match[1])
+  assert.ok(localImports.includes('migrations.mjs'))
+  for (const imported of localImports) {
+    assert.ok(referenceHostFiles.includes(imported), `Missing local host import ${imported} from referenceHostFiles.`)
+  }
+  const dockerfile = await readFile(join(hostDir, 'Dockerfile'), 'utf8')
+  const copiedFiles = [...dockerfile.matchAll(/^COPY\s+(?!--)(.+)\s+\.\/$/gmu)]
+    .flatMap(match => match[1].split(/\s+/u))
+  assert.ok(copiedFiles.includes('migrations.mjs'), 'Expected Dockerfile to COPY migrations.mjs.')
+  for (const copied of copiedFiles) {
+    assert.ok(referenceHostFiles.includes(copied), `Missing Dockerfile host file ${copied} from referenceHostFiles.`)
   }
 })

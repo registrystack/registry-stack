@@ -4654,7 +4654,8 @@ on:
                 "node", "--test", "$recipe/tests/receipt.test.mjs", "$recipe/tests/routes.test.mjs",
                 "$recipe/tests/relays.test.mjs", "$recipe/tests/prepare-inputs.test.mjs",
                 "$recipe/tests/operator-steps.test.mjs", "$recipe/tests/coordinator.test.mjs",
-                "$recipe/tests/door-probe.test.mjs",
+                "$recipe/tests/door-probe.test.mjs", "$recipe/tests/provided-ledger.test.mjs",
+                "$recipe/tests/ledger-logs.test.mjs",
             ],
             [
                 "REFERENCE_CLIENT_PACKAGE=$client",
@@ -4675,6 +4676,13 @@ on:
                 "$client/node_modules/playwright-core/index.mjs", "$client/node_modules/yaml/dist/index.js",
                 "$RUNNER_TEMP/reference-host-receipt.json",
             ],
+            ["if", "[[", "$REFERENCE_PROFILE", "==", "breg", "]];", "then"],
+            [
+                "bash", "$recipe/tests/run-reference.sh", "$REFERENCE_PROFILE", "$RUNNER_TEMP/ci-binaries",
+                "$client/node_modules/playwright-core/index.mjs", "$client/node_modules/yaml/dist/index.js",
+                "$RUNNER_TEMP/reference-host-ledger-receipt.json",
+            ],
+            ["fi"],
         ])
         claim = next(
             step for step in job["steps"]
@@ -4826,6 +4834,7 @@ on:
             "products/platform/scripts/service-preview-session-probes.mjs",
             # The end-to-end export check serves the bundle with the reference host.
             "deploy/examples/business-registration/host.mjs",
+            "deploy/examples/business-registration/migrations.mjs",
             "deploy/examples/business-registration/egress-fetch.mjs",
             "deploy/examples/business-registration/static-types.json",
             "deploy/examples/business-registration/package.json",

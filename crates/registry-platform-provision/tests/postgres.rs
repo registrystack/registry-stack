@@ -23,6 +23,9 @@ use tokio_postgres::{config::SslMode, Client, Config};
 use tokio_postgres_rustls::MakeRustlsConnect;
 use url::Url;
 
+#[path = "support/function_provision.rs"]
+mod function_provision;
+
 /// One test at a time: concurrent `CREATE DATABASE` calls contend for
 /// `template1`.
 static SERIAL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
@@ -81,6 +84,18 @@ impl Drop for Raw {
 
 impl Raw {
     async fn connect(base: &Url, ca: &[u8], user: &str, password: &str, database: &str) -> Self {
+        Self::try_connect(base, ca, user, password, database)
+            .await
+            .unwrap_or_else(|_| panic!("test session failed"))
+    }
+
+    async fn try_connect(
+        base: &Url,
+        ca: &[u8],
+        user: &str,
+        password: &str,
+        database: &str,
+    ) -> Result<Self, tokio_postgres::Error> {
         let mut config = Config::new();
         config
             .host(base.host_str().expect("host"))
@@ -89,11 +104,11 @@ impl Raw {
             .password(password)
             .dbname(database)
             .ssl_mode(SslMode::Require);
-        let (client, connection) = config.connect(tls(ca)).await.expect("test session");
-        Self {
+        let (client, connection) = config.connect(tls(ca)).await?;
+        Ok(Self {
             client,
             task: tokio::spawn(connection),
-        }
+        })
     }
 
     async fn exec(&self, sql: &str) {
@@ -1655,7 +1670,7 @@ fn unquote(identifier: &str) -> String {
 /// Runs a printed script the way `psql` does: a `\connect` opens a new
 /// session that has none of the earlier `SET`s, and `\password` sets the
 /// password the administrator would have typed.
-async fn run_script(fixture: &Fixture, script: &str) {
+async fn run_script<'a>(fixture: &Fixture, script: &str, password_for: impl Fn(&str) -> &'a str) {
     let server = &fixture.server;
     let mut session = server
         .session(&fixture.admin_name(), &fixture.admin_password, "postgres")
@@ -1680,11 +1695,7 @@ async fn run_script(fixture: &Fixture, script: &str) {
         }
         if let Some(role) = line.strip_prefix("\\password ") {
             let role = unquote(role);
-            let password = if role == fixture.migration_name() {
-                &fixture.migration_password
-            } else {
-                &fixture.runtime_password
-            };
+            let password = password_for(&role);
             session
                 .exec(&format!(
                     "ALTER ROLE {} PASSWORD '{password}'",
@@ -1712,7 +1723,14 @@ async fn printed_script_gives_the_same_catalog() {
 
         let scripted = Fixture::new(NON_SUPERUSER_ADMIN).await;
         let script = render_script(&plan(&product, &scripted.target()).unwrap());
-        run_script(&scripted, &script).await;
+        run_script(&scripted, &script, |role| {
+            if role == scripted.migration_name() {
+                &scripted.migration_password
+            } else {
+                &scripted.runtime_password
+            }
+        })
+        .await;
         verify_logins(&scripted.admin(), &scripted.target())
             .await
             .unwrap();
@@ -1785,14 +1803,17 @@ fn assert_clean(texts: &[String], secrets: &[String]) {
     for text in texts {
         for secret in secrets {
             assert!(!secret.is_empty());
-            assert!(!text.contains(secret.as_str()), "a secret reached: {text}");
+            assert!(!text.contains(secret.as_str()), "a secret reached output");
         }
         assert!(
             !text.contains("SCRAM-SHA-256$"),
-            "a verifier reached: {text}"
+            "a verifier reached output"
         );
-        assert!(!text.contains("postgresql://"), "a URL reached: {text}");
-        assert!(!text.contains("PASSWORD"), "statement text reached: {text}");
+        assert!(
+            !text.contains("postgresql://") && !text.contains("postgres://"),
+            "a URL reached output"
+        );
+        assert!(!text.contains("PASSWORD"), "statement text reached output");
     }
 }
 

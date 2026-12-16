@@ -27,11 +27,18 @@ pub struct ConnectionsConfig {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ConnectionMapping {
+    /// Set to `true`, with no other fields, to ask the deployment to provide a PostgreSQL database for this connection.
+    #[serde(default)]
+    #[cfg_attr(feature = "schema", schemars(schema_with = "provided_schema"))]
+    pub provided: Option<bool>,
     /// A literal IP address or a lowercase DNS name.
+    #[serde(default)]
     #[cfg_attr(feature = "schema", schemars(schema_with = "host_schema"))]
-    pub host: String,
+    pub host: Option<String>,
     /// The upstream TCP port.
-    pub port: BoundedU32<1, 65535>,
+    #[serde(default)]
+    #[cfg_attr(feature = "schema", schemars(schema_with = "port_schema"))]
+    pub port: Option<BoundedU32<1, 65535>>,
     /// A PostgreSQL database name of 1 to 63 UTF-8 bytes.
     #[cfg_attr(
         feature = "schema",
@@ -46,6 +53,10 @@ pub struct ConnectionMapping {
     #[serde(default)]
     #[cfg_attr(feature = "schema", schemars(schema_with = "file_reference_schema"))]
     pub credential_ref: Option<SecretReference>,
+    /// Optional PostgreSQL CA bundle file under the deployment's credential directory. Omit to verify against the runtime's public trusted roots.
+    #[serde(default)]
+    #[cfg_attr(feature = "schema", schemars(schema_with = "file_reference_schema"))]
+    pub ca_bundle_ref: Option<SecretReference>,
 }
 
 /// Read the mapping without DNS resolution or access to the referenced files.
@@ -71,6 +82,62 @@ pub fn read_connections(file: &Path) -> Report {
                 "Use 1 to 30 lower-case letters, digits and hyphens, starting with a letter and ending with a letter or digit.",
             ));
         }
+        let has_target_member = mapping.host.is_some()
+            || mapping.port.is_some()
+            || mapping.database.is_some()
+            || mapping.credential_ref.is_some()
+            || mapping.ca_bundle_ref.is_some();
+        if let Some(provided) = mapping.provided {
+            if !provided {
+                findings.push(checked.error_at(
+                    KIND,
+                    "platform.connections.invalid-provided",
+                    &format!("{pointer}/provided"),
+                    "A provided connection mapping must set provided to true.",
+                    "Write provided: true with no other fields for a provided PostgreSQL database, or remove provided and supply host and port.",
+                ));
+            }
+            if has_target_member {
+                findings.push(checked.error_at_key(
+                    KIND,
+                    "platform.connections.provided-with-other-fields",
+                    &format!("{pointer}/provided"),
+                    "A provided connection mapping must not set any other member.",
+                    "Keep only provided: true, or remove provided and supply the destination fields.",
+                ));
+            }
+            continue;
+        }
+        match (&mapping.host, &mapping.port) {
+            (None, None) => {
+                findings.push(checked.error_at_key(
+                    KIND,
+                    "config.missing-key",
+                    &pointer,
+                    "A connection mapping requires either provided: true or both host and port.",
+                    "Write provided: true for a provided PostgreSQL database, or supply both host and port.",
+                ));
+            }
+            (None, Some(_)) => {
+                findings.push(checked.error_at_key(
+                    KIND,
+                    "config.missing-key",
+                    &pointer,
+                    "the required member `host` is missing",
+                    "Add `host`.",
+                ));
+            }
+            (Some(_), None) => {
+                findings.push(checked.error_at_key(
+                    KIND,
+                    "config.missing-key",
+                    &pointer,
+                    "the required member `port` is missing",
+                    "Add `port`.",
+                ));
+            }
+            (Some(_), Some(_)) => {}
+        }
         if mapping.database.is_some() != mapping.credential_ref.is_some() {
             findings.push(checked.error_at_key(
                 KIND,
@@ -78,6 +145,17 @@ pub fn read_connections(file: &Path) -> Report {
                 &pointer,
                 "A PostgreSQL mapping requires both database and credentialRef.",
                 "Supply both members for PostgreSQL. For TCP, omit both.",
+            ));
+        }
+        if mapping.ca_bundle_ref.is_some()
+            && (mapping.database.is_none() || mapping.credential_ref.is_none())
+        {
+            findings.push(checked.error_at_key(
+                KIND,
+                "platform.connections.ca-bundle-without-database",
+                &format!("{pointer}/caBundleRef"),
+                "A CA bundle applies only to a PostgreSQL mapping with both database and credentialRef.",
+                "Supply both database and credentialRef for PostgreSQL, or remove caBundleRef.",
             ));
         }
         let mut error = |code, pointer: &str, message, action| {
@@ -94,13 +172,15 @@ pub fn read_connections(file: &Path) -> Report {
                 );
             }
         }
-        if let Some((code, message)) = host_refusal(&mapping.host) {
-            error(
-                code,
-                &format!("{pointer}/host"),
-                message,
-                "Use a destination IP address or lowercase DNS name permitted by the deployment.",
-            );
+        if let Some(host) = mapping.host.as_deref() {
+            if let Some((code, message)) = host_refusal(host) {
+                error(
+                    code,
+                    &format!("{pointer}/host"),
+                    message,
+                    "Use a destination IP address or lowercase DNS name permitted by the deployment.",
+                );
+            }
         }
         if mapping.database.as_ref().is_some_and(|database| {
             database.is_empty()
@@ -123,6 +203,18 @@ pub fn read_connections(file: &Path) -> Report {
                 "platform.connections.credential-provider",
                 &format!("{pointer}/credentialRef"),
                 "The credential must refer to a file.",
+                "Write the reference as secret:file/name.",
+            );
+        }
+        if mapping
+            .ca_bundle_ref
+            .as_ref()
+            .is_some_and(|reference| reference.provider() != SecretProvider::File)
+        {
+            error(
+                "platform.connections.ca-bundle-provider",
+                &format!("{pointer}/caBundleRef"),
+                "The CA bundle must refer to a file.",
                 "Write the reference as secret:file/name.",
             );
         }
@@ -228,6 +320,19 @@ fn file_reference_schema(generator: &mut schemars::SchemaGenerator) -> schemars:
 }
 
 #[cfg(feature = "schema")]
+fn provided_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
+    schemars::json_schema!({
+        "type": "boolean",
+        "const": true,
+    })
+}
+
+#[cfg(feature = "schema")]
+fn port_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
+    generator.subschema_for::<BoundedU32<1, 65535>>()
+}
+
+#[cfg(feature = "schema")]
 fn host_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
     let label = "[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?";
     schemars::json_schema!({
@@ -261,12 +366,26 @@ pub fn schemas() -> Result<[(&'static str, String); 2], serde_json::Error> {
         KIND,
     );
     config["required"] = json!(["apiVersion", "kind", "connections"]);
-    config["$defs"]["ConnectionMapping"]["dependentRequired"] =
-        json!({"database": ["credentialRef"], "credentialRef": ["database"]});
-    config["$defs"]["ConnectionMapping"]["properties"]["credentialRef"]
-        .as_object_mut()
-        .expect("a reference has an object schema")
-        .remove("default");
+    config["$defs"]["ConnectionMapping"]["if"] = json!({
+        "required": ["provided"],
+    });
+    config["$defs"]["ConnectionMapping"]["then"] = json!({
+        "maxProperties": 1,
+    });
+    config["$defs"]["ConnectionMapping"]["else"] = json!({
+        "required": ["host", "port"],
+    });
+    config["$defs"]["ConnectionMapping"]["dependentRequired"] = json!({
+        "database": ["credentialRef"],
+        "credentialRef": ["database"],
+        "caBundleRef": ["database", "credentialRef"],
+    });
+    for member in ["provided", "host", "port", "credentialRef", "caBundleRef"] {
+        config["$defs"]["ConnectionMapping"]["properties"][member]
+            .as_object_mut()
+            .expect("each optional mapping member has an object schema")
+            .remove("default");
+    }
 
     let mut report = to_value(schemars::schema_for!(ConnectionsCheckReport<'static>))?;
     envelope(

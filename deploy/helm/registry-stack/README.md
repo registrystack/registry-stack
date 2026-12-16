@@ -32,8 +32,8 @@ This chart deploys nine independently controlled workloads:
 All workloads are off by default. Set both `enabled: true` and `serve: true`
 for a component before the chart renders its Deployment, Service, Ingress, and
 NetworkPolicy. Keeping `serve: false` makes an inactive staging release render
-no serving workload. BReg, Casework, and Evidence operation Jobs are separate,
-explicit render paths.
+no serving workload. Render operation Jobs separately, including the optional
+Job for provided function databases.
 
 Use the [deployment guide](../../README.md) for Ubuntu K3s and existing
 Kubernetes. Prepare the named inputs. Then test the selected release, its
@@ -770,7 +770,10 @@ The database manifests in `deploy/postgres` admit connections only from Pods
 labelled `registrystack.org/database-client: "true"`. The chart sets that
 label on BReg, Casework, Coordinator, Messaging, Document Store and App Kit
 serving Pods. It also sets it on the BReg, Casework, Coordinator, Messaging
-and Document Store operation Pods.
+and Document Store operation Pods, the function database provisioning Pod
+and every PostgreSQL relay Pod (mapped, provided or the service store's).
+Generic `tcp` relays do not declare a PostgreSQL destination and receive no
+database access through this label.
 Evidence and extension Pods do not carry it.
 
 A bounded test environment may lack real TLS names in cluster DNS, and an
@@ -784,6 +787,41 @@ rule an in-cluster issuer needs together.
 Each entry has `ip` and a non-empty `hostnames` list. Both default empty. Use
 normal DNS for production endpoint changes.
 
+### Streamed answers behind an ingress
+
+Without `limits.stream`, `timeoutSeconds` covers the upload and the whole
+answer. With `limits.stream`, it covers the upload and the wait for the first
+non-empty chunk or an empty answer. The host then limits the gap between
+chunks to `idleSeconds` and the total time from admission to `maximumSeconds`.
+Set `limits.stream.productCalls: true` only if the function needs to call its
+declared products past `timeoutSeconds`, up to `maximumSeconds`.
+
+Configure the ingress and every proxy in front of the gateway for the
+function paths they serve (`/api/functions/` and, for machine callers,
+`/api/machine/functions/`).
+
+1. Turn off response buffering so callers receive chunks as the host sends them.
+2. Set the read timeout above the largest `idleSeconds` in the service.
+   If any `timeoutSeconds` is longer, set it above that too.
+3. Set any total response timeout to at least the largest `maximumSeconds`.
+   For functions without `limits.stream`, allow the full `timeoutSeconds`.
+
+The chart sets no controller-specific annotations by default.
+`session.ingress.annotations` applies to the whole Session Ingress.
+For ingress-nginx with the default limits (10 seconds to start, 30 idle,
+60 total), merge this example into your Helm values for an enabled Session
+Ingress. The read and send timeouts are in seconds. Check any total timeout
+separately.
+
+```yaml
+session:
+  ingress:
+    annotations:
+      nginx.ingress.kubernetes.io/proxy-buffering: "off"
+      nginx.ingress.kubernetes.io/proxy-read-timeout: "65"
+      nginx.ingress.kubernetes.io/proxy-send-timeout: "65"
+```
+
 ## Configure function connections
 
 Set `functions.manifest` to the complete contents of `manifest.json` from
@@ -795,6 +833,168 @@ values file. The application checks that it starts with the same manifest.
 Add one `functions.connections` entry for every name in the manifest's
 `connections` map. Helm rejects missing and undeclared names.
 
+### Provide a PostgreSQL database per connection
+
+For a declared `postgres` connection, use `provided: true` alone to derive a
+database and login role from the manifest's `serviceId` and connection name.
+All provided databases in a release share one server. You can also
+[map existing destinations](#map-existing-destinations) in the same release.
+
+```yaml
+functions:
+  connections:
+    ledger: { provided: true }
+  provided:
+    host: "<database DNS name>"
+    port: 5432 # default
+    secretName: functions-provided
+    caBundleKey: ca.pem # omit for public roots
+```
+
+A service that declares `store` in `service.yaml` also gets the service
+store: one more provided database and login role on the same server. No
+`functions.connections` entry turns it on. The chart reads the declaration
+from `functions.manifest` and adds its relay and mounts. Set
+`functions.provided.host` and `secretName` even when no connection is
+provided. Helm refuses a store without them and names the missing key. The
+Secret holds the store's credential under the `service-store` key, in the
+same format as `connection-<name>`. Before serving, the function host
+creates the store's table and stops with a named error if it cannot reach
+the database.
+
+Use PostgreSQL 17 or later with verified TLS. The certificate must cover
+`functions.provided.host`. The administrator needs `CREATEROLE` and `CREATEDB`
+and owns the databases. The [reference server](../../postgres/postgres.yaml)
+refuses network logins as `postgres` and connections to `postgres`,
+`template0` and `template1`. Choose a different administrator and an
+existing database it can open on that server.
+
+**Before upgrading**, check existing logins. The reference server reserves
+`rw_` roles for `db_` databases. A mapped or product login starting with
+`rw_` will lose access to databases outside that prefix. Move it to a
+different role first. On your own server put equivalent rules in
+`pg_hba.conf` before general network access rules, retaining the rejection
+of non-TLS connections. These two rules cover both address families.
+Database `CONNECT` grants restrict each function role to its own database.
+
+```text
+hostssl /^db_ /^rw_ all scram-sha-256
+hostssl all   /^rw_ all reject
+```
+
+### Prepare credentials and provision before upgrading
+
+Use the exported manifest, `rstack` and a matching hosting tool such as
+`bregctl` from v0.60.0 or later. A managed installation selects an installed
+hosting tool automatically. With an unmanaged launcher, run
+`export RSTACK_BREGCTL_BIN=/absolute/path/to/bregctl` with the matching
+binary's path. Even `--print-sql` needs the tool and does not search `PATH`.
+
+Keep administrator URLs and passwords out of commands, Helm values and
+logs. In a private working directory, repeat
+`--provided` once per provided connection. The commands below show a
+manifest that also declares a store. Without a store, leave out `--store`.
+The provisioning Job adds it itself. For an upgrade, first restore
+the current credential files from your secret store. A connected run sets
+each role's password from its file, even for an existing role.
+
+```bash
+rstack service provision --manifest manifest.json --provided ledger --store \
+  --print-sql --credential-directory credentials > provision-functions.sql
+kubectl -n directory create secret generic functions-provided \
+  --from-file=credentials/ --from-file=ca.pem=database-ca.pem
+```
+
+Check that the first command succeeded before creating the Secret. Print
+mode creates missing `connection-<name>` and `service-store` files (mode
+`0600`) without reading or replacing existing ones. Each contains exactly
+`user` (the derived role) and `password` as JSON. Keep only those files in
+`credentials/`. The Secret
+uses the filenames as keys. For public roots omit the CA file argument and
+`caBundleKey`. A private CA key must not start with `connection-`. With a
+declared store it must also not be `service-store`. On upgrade,
+update the existing Secret through your secret manager, preserving unchanged
+keys. Keep local credentials in the secret store or remove the local copies
+after provisioning.
+
+Choose one way to provision before installing or upgrading the release.
+
+- **Fresh databases with psql.** Review the password-free script. Configure
+  your local PostgreSQL client for the administrator connection with
+  `sslmode=verify-full` and trusted roots, then run
+  `psql -X -f provision-functions.sql` in a terminal. At each `\password`
+  prompt enter the matching file's `password`. The script stops at the
+  first error. On upgrades print a separate script selecting only new
+  connections. For existing objects or a partial run, use a connected run.
+- **From a workstation with database access**, use the protected URL file
+  below. Omit `--ca-file` for system roots. This checks the markers before
+  making changes, sets passwords and verifies each login.
+- **From Kubernetes**, run the [provisioning Job](#provision-provided-databases)
+  with the same manifest and Secret. It performs the same connected checks.
+
+```bash
+rstack service provision --manifest manifest.json --provided ledger --store \
+  --admin-url-file admin-database-url --ca-file database-ca.pem \
+  --credential-directory credentials
+```
+
+Only after success run `helm upgrade --install` with the deployment values
+and no operation keys. Missing Secret keys block Pod startup. Inspect Pod
+events and restore the missing inputs. A refused login during migrations
+stops startup with `migrations.failed` before the host accepts calls.
+Without migrations for that connection the host can start and the driver
+reports the failure on first use. Check the Secret against the database
+and rerun provisioning. For certificate failures
+(`platform.provision.admin-connect-failed` or
+`migrations.untrusted-certificate`), check the server name and CA.
+
+### Rotate, remove and back up provided connections
+
+For rotation, generate a fresh file for the selected name in a separate
+empty directory with the print command. Replace just its
+`connection-<name>` Secret key, or `service-store` with `--store`. Then
+run a fresh provisioning Job or set the matching password with `\password`
+as administrator. Restart the
+application Deployment immediately. New connections can fail between the
+database password change and the restart because the host reads credentials
+at startup.
+
+Removing a mapping removes the relay, policy and mount on upgrade. Helm
+gives no database warning. A rename provisions a separate database and
+moves no data. Switching to a direct mapping also leaves the original
+database in place. With the updated manifest and mappings, run the Job or the
+connected command once with all remaining provided names. If no provided
+name or store remains, keep the server and trust settings and omit
+`--provided`, `--store` and `--credential-directory` from the command. This
+only lists retained databases for that service. Remove unused Secret keys
+yourself after cutover. Removing `ledger` from `review-service` produces
+this warning.
+
+```text
+warning: connection ledger is no longer provided. Its database "db_review_service_ledger_cc39a497693bce77" and role "rw_review_service_ledger_cc39a497693bce77" are kept. Nothing was dropped. Back up or drop the database yourself when you no longer need it. (platform.provision.database-retained)
+```
+
+Removing `store` from `service.yaml` works the same way. The upgrade with
+the new manifest removes the store's relay and mount. The next run warns
+that the store is no longer declared and keeps its database and role.
+Remove the `service-store` key yourself after cutover.
+
+For backups, list current database names offline, repeating `--provided`
+for every provided name. The list includes the store's database when the
+manifest declares one. Include the connected report's `retained` databases
+separately. Preserve role and database comments on restore. If a missing
+marker causes a collision, verify ownership and provenance before applying
+the diagnostic's `COMMENT` statement and retrying.
+
+```bash
+rstack service provision --manifest manifest.json --provided ledger --print-sql --format json
+```
+
+### Map existing destinations
+
+For an existing PostgreSQL database or a `tcp` destination, specify the
+destination directly.
+
 ```yaml
 functions:
   connections:
@@ -803,16 +1003,37 @@ functions:
       port: 5432
       database: ledger
       secretName: ledger-db
+      caBundleKey: ledger-ca.pem # optional, omit to use the host image's public roots
     mainframe:
       host: 10.20.0.7
       port: 3270
 ```
 
-For a PostgreSQL mapping, create the Secret named by `secretName` in the
-release namespace. Its `credentials.json` key holds a JSON object with
-`user` and `password`. The chart stages each credential in memory. It mounts
-the `0400` file owned by the host user under `/run/secrets/functions` in the
-application container. Restart the application after rotating a credential.
+For a directly mapped PostgreSQL database, create the Secret named by
+`secretName` in the release namespace. Its `credentials.json` key holds a JSON object with `user`
+and `password`. For a private CA, add the PEM bundle (`CERTIFICATE` blocks only,
+no private key, up to 256 KiB) as a separate key in the same Secret and set
+`caBundleKey` to that key name. Omit `caBundleKey` to trust the host image's
+public CA roots. Helm refuses `caBundleKey` on a `tcp` connection
+(`functions.connections.<name>.caBundleKey: for postgres connections only.`),
+`caBundleKey: credentials.json`, a missing `secretName`, and any unknown key
+(including Compose keys and TLS-bypass settings). Certificate verification
+cannot be disabled.
+
+### How the host uses both kinds of mapping
+
+The `stage-connection-credentials` init container copies each projected Secret
+file into an in-memory `emptyDir` at mode `0400`, owned by the application user
+and mounted read-only at `/run/secrets/functions` (`connection-<name>` and,
+when `caBundleKey` is set, `connection-<name>-ca.pem`). The immutable
+connections ConfigMap mounts `/run/connections/functions/<name>.json` read-only
+with `serverName` copied from `functions.connections.<name>.host` or
+`functions.provided.host` for provided connections and, when
+`caBundleKey` is set,
+`caBundleFile: /run/secrets/functions/connection-<name>-ca.pem`. Neither
+`SSL_CERT_FILE` nor `NODE_EXTRA_CA_CERTS` is set on the application container,
+and relay Pods mount no credentials or CA bundles. Restart the application
+Deployment after rotating a credential or CA bundle inside an existing Secret.
 
 The chart creates a separate relay Pod and headless Service per mapping.
 The application can reach the relays on their listen port. A numeric
@@ -828,9 +1049,121 @@ Enforcement depends on the cluster's network plugin. A live cluster test
 of the exclusions with an IPv6 DNS answer is planned. Use DNS you trust for
 your destinations.
 
-Use the relay endpoint from `ctx.connections` and configure the driver's
-expected certificate name for the upstream server. Keep normal CA and
-hostname verification enabled. The upstream server terminates TLS.
+The host separates runtime function calls from its startup migration runner:
+
+- **Function calls (`ctx.connections`):** For a `postgres` connection, the
+  `defineFunction` binding exposes one frozen `PostgresConnection` object in
+  both `rstack dev` and deployment, with no `kind`, `caBundleFile` path, or
+  migration metadata. Supply your own driver and pass the connection object as
+  its only argument. Use `new pg.Pool(ctx.connections.ledger)` with `pg` or
+  `postgres(ctx.connections.ledger)` with `postgres.js`. Its `host` and `port`
+  dial the per-mapping TCP relay Service, while `ssl` verifies the certificate
+  against the mapped database's `serverName` using the staged CA bundle from
+  `caBundleKey` or the driver's default trust roots. The relay forwards TCP
+  only and the upstream server terminates TLS.
+
+  When dialing a relay by DNS name, `node-postgres` (`pg`) sends the relay name
+  in the TLS handshake, while certificate verification still checks the mapped
+  database identity. Use `postgres.js` if routing depends on the database name.
+  Do not log connection objects or passwords. The host and binding scrub known
+  passwords from logs and diagnostics, while function code can still send
+  values it holds.
+
+  For a `tcp` connection, `ctx.connections` exposes a frozen `{ host, port }`
+  object only, and author code manages TLS. The host exempts each mapped relay
+  `host:port` from the egress proxy automatically, so `fetch` and `node:http`
+  calls over a `tcp` connection reach the approved relay directly. Functions in
+  a service share one Pod, process, and network, and each function's declared
+  list controls which connections appear on its `ctx.connections`.
+- **Host startup migrations:** Before opening its listeners (so before the
+  application Pod passes its readiness probe on port 9200), the shared function
+  host runs declared PostgreSQL migrations using the ConfigMap's `serverName`
+  and optional staged `caBundleFile` (or the host image's public roots when
+  omitted). It verifies the full ledger against the bundle before running any
+  migration SQL, then applies unapplied files in ascending order with one
+  transaction per file. If a later SQL file fails, its transaction rolls back
+  and later files do not run, while earlier files committed during the same
+  startup persist in the database and ledger. On
+  `migrations.untrusted-certificate`, the shared host names both the Compose and
+  chart CA bundle keys without repeating configured hosts, paths, or certificate
+  values. For a connection named `ledger`, startup writes one of:
+  - When `caBundleKey` is omitted (`caBundleFile` absent):
+    `Connection ledger: the database certificate is not valid for the mapped host or not issued by a trusted authority. Set the connection's CA bundle to the database's CA (connections.ledger.caBundleRef with Compose, functions.connections.ledger.caBundleKey in the chart), or fix the certificate. (migrations.untrusted-certificate)`
+  - When `caBundleKey` is set (`caBundleFile` present):
+    `Connection ledger: the database certificate is not valid for the mapped host or not issued by the configured CA bundle. Check that the bundle (connections.ledger.caBundleRef with Compose, functions.connections.ledger.caBundleKey in the chart) holds the database's CA and that the certificate names the mapped host. (migrations.untrusted-certificate)`
+  For provided connections use `functions.provided.caBundleKey` even when
+  the diagnostic names the direct mapping key. Update the appropriate
+  CA key or fix the certificate and restart the application Deployment. See
+  [Startup migrations for mapped PostgreSQL connections](../../examples/business-registration/README.md#startup-migrations-for-mapped-postgresql-connections)
+  for the full startup protocol, ledger checks, and recovery steps.
+
+## Provision provided databases
+
+After [preparing credentials](#prepare-credentials-and-provision-before-upgrading),
+create a separate Secret named `functions-database-admin` in the release
+namespace with just the `admin-database-url` key, using your secret manager.
+Reserve it for this Job. Use a non-`postgres` administrator and database
+on the reference server. Verify that the URL targets exactly
+`functions.provided.host` and `port`. Helm cannot inspect it and a DNS
+egress rule cannot enforce a single server name.
+
+The Job uses the first enabled image in order of BReg, Casework,
+Coordinator, Messaging and Document Store. Pin that image to v0.60.0 or
+later for the hosted provisioning command. If none is enabled, use the
+workstation procedure. The Job connects directly with verified TLS and
+denies ingress. Its init container stages the manifest ConfigMap, admin
+URL, optional CA and only the provided credentials in memory, mode `0400`.
+The tool reads them read-only under `/run/provision`. The application and
+relays never need the administrator Secret. When the manifest declares a
+store, the Job also stages `service-store` and passes `--store`, so the
+store's database and role are created with the others. A store-only
+service renders the Job the same way.
+
+Put the bundle manifest in `deployment-values.yaml` as `functions.manifest`.
+Set both operation keys only for this render. Use a unique operation name
+each time. Leaving the keys in release values installs an ordinary Job
+whose immutable fields can block later upgrades. There is no Helm hook.
+
+```bash
+helm template operation ./deploy/helm/registry-stack \
+  --namespace directory --values deployment-values.yaml \
+  --set-string functions.provided.operation.name=provision-001 \
+  --set-string functions.provided.operation.adminSecretName=functions-database-admin \
+  --show-only templates/functions-operation-job.yaml > provision-001.yaml
+```
+
+Review the ConfigMap, Job and NetworkPolicy. Check the Job's rendered
+`metadata.name` and adjust `job` if you override the default name.
+
+```bash
+job=operation-registry-stack-functions-provision-001
+kubectl -n directory apply -f provision-001.yaml
+kubectl -n directory wait --for=condition=complete --timeout=600s "job/$job"
+```
+
+Save the log even if the wait times out. A failed Job can leave the wait
+running until timeout. Check Pod events if staging failed. The Job gets
+one attempt with a 600-second deadline and a fixed 24-hour cleanup timer.
+
+```bash
+kubectl -n directory logs "job/$job" > provision-001.log
+```
+
+The log can mix the JSON report with warnings from standard error.
+Check `status`, `databases`, `retained` and `diagnostics`. Proceed to the
+release only on exit 0 (`complete`). For a refusal (1), usage error (2)
+or operational failure (3), leave the release unchanged. Check which
+steps ran, correct the cause and rerender with a fresh name. A partial
+run can have changed the database. See the
+[recovery table](../../../crates/registry-platform-provision/README.md#reading-the-report-and-recovering).
+
+After saving the report and confirming the Job has finished, clean up
+all three resources.
+
+```bash
+kubectl -n directory delete job,networkpolicy,configmap \
+  -l registrystack.org/operation-id=provision-001,app.kubernetes.io/component=functions-operation
+```
 
 ## Render one BReg operation
 
@@ -900,7 +1233,8 @@ default), and its Pod logs go with it. Save the report before then, for
 example with `kubectl logs job/<job-name> --namespace <namespace> >
 <operation-name>-report.json`. BReg, Casework and `evidence check` write JSON.
 Evidence authority commands write text. Store the file with the change record.
-Raise `ttlSecondsAfterFinished` only when you cannot collect it in time.
+Where configurable, raise `ttlSecondsAfterFinished` only when you cannot
+collect it in time. The function provisioning Job fixes it at 24 hours.
 
 Every operation Job runs one Pod, and Kubernetes never retries it. The chart
 fixes `backoffLimit: 0`, and it is not a setting. The Job's logs are therefore

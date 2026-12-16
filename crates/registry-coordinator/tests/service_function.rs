@@ -98,6 +98,117 @@ async fn a_call_posts_to_the_bound_function_with_the_function_host_credential() 
 }
 
 #[tokio::test]
+async fn function_calls_send_accept_encoding_identity() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/functions/draft-notice"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({})))
+        .mount(&server)
+        .await;
+    let result = connection(&server.uri())
+        .command(&body(), REQUEST_ID, false)
+        .await;
+    assert!(matches!(result, CallOutcome::Success(_)));
+    let requests = server.received_requests().await.unwrap();
+    assert_eq!(requests.len(), 1);
+    assert!(requests[0]
+        .headers
+        .get_all("accept-encoding")
+        .iter()
+        .eq(["identity"]));
+}
+
+async fn function_answer(response: ResponseTemplate, final_attempt: bool) -> CallOutcome {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/functions/draft-notice"))
+        .respond_with(response)
+        .expect(1)
+        .mount(&server)
+        .await;
+    connection(&server.uri())
+        .command(&body(), REQUEST_ID, final_attempt)
+        .await
+}
+
+#[tokio::test]
+async fn gzip_function_answer_is_uncertain_function_answer_encoded() {
+    // A gzipped empty JSON object would satisfy the schema if decoded.
+    let gzip =
+        b"\x1f\x8b\x08\x00\x00\x00\x00\x00\x00\x03\xab\xae\x05\x00\x43\xbf\xa6\xa3\x02\x00\x00\x00";
+    let mut failures = Vec::new();
+    for (case, response) in [
+        (
+            "gzip",
+            ResponseTemplate::new(200)
+                .insert_header("content-encoding", "gzip")
+                .set_body_bytes(gzip.as_slice()),
+        ),
+        (
+            "middle field before the bounded read",
+            ResponseTemplate::new(200)
+                .append_header("content-encoding", "identity")
+                .append_header("content-encoding", "br")
+                .append_header("content-encoding", "identity")
+                // One byte over the default maximumResponseBytes.
+                .set_body_bytes(vec![0; 65_537]),
+        ),
+        (
+            "mixed list",
+            ResponseTemplate::new(409)
+                .insert_header("content-encoding", "identity, , custom, identity")
+                .set_body_json(json!({})),
+        ),
+    ] {
+        let result = function_answer(response, false).await;
+        if !matches!(&result, CallOutcome::Uncertain { code } if code == "function-answer-encoded")
+        {
+            failures.push((case, describe(&result)));
+        }
+    }
+    assert!(failures.is_empty(), "{failures:?}");
+}
+
+#[tokio::test]
+async fn identity_content_encoding_is_read() {
+    let response = ResponseTemplate::new(200)
+        .append_header("content-encoding", "identity")
+        .append_header("content-encoding", ", \t IdEnTiTy \t, ,")
+        .set_body_json(json!({"accepted":true}));
+    let result = function_answer(response, false).await;
+    assert!(
+        matches!(&result, CallOutcome::Success(reply) if reply == &json!({"status":200,"body":{"accepted":true}})),
+        "{}",
+        describe(&result)
+    );
+}
+
+#[tokio::test]
+async fn encoded_503_keeps_its_status_class() {
+    let response = ResponseTemplate::new(503)
+        .insert_header("content-encoding", "gzip")
+        .insert_header("retry-after", "6");
+    assert!(matches!(
+        function_answer(response.clone(), false).await,
+        CallOutcome::UncertainRetryable { code, retry_after }
+            if code == "external-unavailable" && retry_after == Some(std::time::Duration::from_secs(6))
+    ));
+    assert!(matches!(
+        function_answer(response, true).await,
+        CallOutcome::Uncertain { code } if code == "external-uncertain"
+    ));
+
+    // An explicit unknown outcome takes precedence even over a rate limit.
+    let unknown = ResponseTemplate::new(429)
+        .insert_header("registry-function-outcome", "unknown")
+        .insert_header("content-encoding", "gzip");
+    assert!(matches!(
+        function_answer(unknown, false).await,
+        CallOutcome::UncertainRetryable { code, .. } if code == "external-uncertain"
+    ));
+}
+
+#[tokio::test]
 async fn a_coordinator_attempt_sends_run_metadata_only_in_run_headers() {
     let server = MockServer::start().await;
     Mock::given(method("POST"))

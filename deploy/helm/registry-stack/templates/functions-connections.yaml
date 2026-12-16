@@ -1,6 +1,17 @@
 {{- $root := . }}
 {{- $serve := and .Values.application.enabled .Values.application.serve }}
-{{- $mappings := .Values.functions.connections }}
+{{- $mappings := include "registry-stack.connectionMappings" .Values.functions | fromJson }}
+{{- with .Values.functions.provided }}
+{{- if .host }}
+{{- include "registry-stack.validateConnectionHost" (dict "host" .host "path" "functions.provided") }}
+{{- end }}
+{{- if and .caBundleKey (not .secretName) }}
+{{- fail "functions.provided.secretName: name the Kubernetes Secret that holds functions.provided.caBundleKey." }}
+{{- end }}
+{{- if hasPrefix "connection-" (.caBundleKey | default "") }}
+{{- fail "functions.provided.caBundleKey: use a key that does not start with connection-." }}
+{{- end }}
+{{- end }}
 {{- if or $serve $mappings .Values.functions.manifest }}
 {{- $manifest := fromJson (required "Supply the exported bundle manifest.json as functions.manifest." .Values.functions.manifest) }}
 {{- if not (kindIs "slice" $manifest.functions) }}
@@ -15,8 +26,55 @@
 {{- end }}
 {{- range $name, $ref := $declared }}
 {{- if or (not (regexMatch "^[a-z]([a-z0-9-]{0,28}[a-z0-9])?$" $name)) (not (kindIs "map" $ref))
-          (not (has (get $ref "kind") (list "postgres" "tcp"))) (ne (len $ref) 1) }}
+          (not (kindIs "string" (get $ref "kind"))) (not (has (get $ref "kind") (list "postgres" "tcp"))) }}
 {{- fail "functions.manifest has an invalid connection declaration." }}
+{{- end }}
+{{- $hasMigrations := hasKey $ref "migrations" }}
+{{- if ne (len $ref) (ternary 2 1 $hasMigrations) }}
+{{- fail (printf "functions.manifest connection %s carries an unexpected field." $name) }}
+{{- end }}
+{{- if $hasMigrations }}
+{{- if ne (get $ref "kind") "postgres" }}
+{{- fail (printf "functions.manifest only supports migrations on postgres connections (connection %s)." $name) }}
+{{- end }}
+{{- $migrations := get $ref "migrations" }}
+{{- if not (kindIs "map" $migrations) }}
+{{- fail (printf "functions.manifest migrations for connection %s must be an object." $name) }}
+{{- end }}
+{{- if or (not (hasKey $migrations "directory")) (not (hasKey $migrations "files")) }}
+{{- fail (printf "functions.manifest migrations for connection %s must declare directory and files." $name) }}
+{{- end }}
+{{- if ne (len $migrations) 2 }}
+{{- fail (printf "functions.manifest migrations for connection %s carries an unexpected field." $name) }}
+{{- end }}
+{{- $expectedDir := printf "migrations/%s" $name }}
+{{- $dir := get $migrations "directory" }}
+{{- if or (not (kindIs "string" $dir)) (ne $dir $expectedDir) }}
+{{- fail (printf "functions.manifest migrations directory for connection %s must be %s." $name $expectedDir) }}
+{{- end }}
+{{- $files := get $migrations "files" }}
+{{- if not (kindIs "slice" $files) }}
+{{- fail (printf "functions.manifest migrations files for connection %s must be an array." $name) }}
+{{- end }}
+{{- $seenVersions := dict }}
+{{- $previousVersion := "" }}
+{{- range $file := $files }}
+{{- if not (kindIs "string" $file) }}
+{{- fail (printf "functions.manifest lists a non-string migration file for connection %s." $name) }}
+{{- end }}
+{{- if not (regexMatch "^[0-9]{4}_[a-z0-9_-]+\\.sql$" $file) }}
+{{- fail (printf "functions.manifest lists an invalid migration file name for connection %s." $name) }}
+{{- end }}
+{{- $version := substr 0 4 $file }}
+{{- if hasKey $seenVersions $version }}
+{{- fail (printf "functions.manifest lists duplicate migration version %s for connection %s." $version $name) }}
+{{- end }}
+{{- if and $previousVersion (le $version $previousVersion) }}
+{{- fail (printf "functions.manifest migration files for connection %s must be in ascending version order." $name) }}
+{{- end }}
+{{- $_ := set $seenVersions $version true }}
+{{- $previousVersion = $version }}
+{{- end }}
 {{- end }}
 {{- if not (hasKey $mappings $name) }}
 {{- fail (printf "functions.connections.%s: missing deployment mapping." $name) }}
@@ -36,7 +94,7 @@
 {{- $blockedIPv4 := list "0.0.0.0/8" "127.0.0.0/8" "100.100.100.200/32" "168.63.129.16/32" "169.254.0.0/16" "224.0.0.0/4" "240.0.0.0/4" }}
 {{- /* A covering prefix excludes mapped addresses without a CIDR that Kubernetes refuses. */}}
 {{- $blockedIPv6 := list "::/96" "::fffe:0:0/95" "::ffff:0:0:0/96" "64:ff9b::/96" "64:ff9b:1::/48" "2002::/16" "fd00:ec2::/32" "fe80::/10" "ff00::/8" }}
-{{- $config := dict }}
+{{- $relays := list }}
 {{- range $name, $mapping := $mappings }}
 {{- if not (hasKey $declared $name) }}
 {{- fail (printf "functions.connections.%s: mapping for an undeclared connection." $name) }}
@@ -49,31 +107,28 @@
 {{- if not $mapping.secretName }}
 {{- fail (printf "functions.connections.%s.secretName: name the Kubernetes Secret for the database credential." $name) }}
 {{- end }}
+{{- if eq (default "" $mapping.caBundleKey) (default "credentials.json" $mapping.credentialKey) }}
+{{- fail (printf "functions.connections.%s.caBundleKey: use a separate Secret key for the CA bundle, not credentials.json." $name) }}
+{{- end }}
+{{- else if hasKey $mapping "caBundleKey" }}
+{{- fail (printf "functions.connections.%s.caBundleKey: for postgres connections only." $name) }}
 {{- else if or (hasKey $mapping "database") (hasKey $mapping "secretName") }}
 {{- fail (printf "functions.connections.%s: database and secretName are for postgres connections." $name) }}
 {{- end }}
+{{- $relays = append $relays (dict "root" $root "name" $name "mapping" $mapping "kind" $kind) }}
+{{- end }}
+{{- $store := include "registry-stack.serviceStore" .Values.functions | fromJson }}
+{{- if $store }}
+{{- $relays = append $relays (dict "root" $root "name" "service-store" "mapping" $store "kind" "postgres" "store" true) }}
+{{- end }}
+{{- range $ctx := $relays }}
+{{- $mapping := $ctx.mapping }}
+{{- $kind := $ctx.kind }}
 {{- $ipv4 := regexMatch "^[0-9]+[.][0-9]+[.][0-9]+[.][0-9]+$" $mapping.host }}
 {{- $ipv6 := contains ":" $mapping.host }}
-{{- $blockedLiteralIPv6 := false }}
-{{- if $ipv6 }}
-{{- $expanded := include "registry-stack.expandConnectionIPv6" $mapping.host }}
-{{- $blockedLiteralIPv6 = regexMatch "^((0000:){6}|(0000:){5}(fffe|ffff):|(0000:){4}ffff:0000:|0064:ff9b:|2002:|fd00:0ec2:|fe[89ab][0-9a-f]:|ff[0-9a-f]{2}:)" $expanded }}
-{{- end }}
-{{- if or (regexMatch "^(0[.]|127[.]|169[.]254[.]|22[4-9][.]|23[0-9][.]|24[0-9][.]|25[0-5][.])" $mapping.host)
-          (has $mapping.host (list "100.100.100.200" "168.63.129.16"))
-          $blockedLiteralIPv6
-          (regexMatch "(^|[.])localhost$|^metadata[.]|^metadata$" $mapping.host) }}
-{{- fail (printf "functions.connections.%s.host: use a destination outside loopback, link-local and metadata ranges." $name) }}
-{{- end }}
 {{- $dns := not (or $ipv4 $ipv6) }}
-{{- $ctx := dict "root" $root "name" $name "mapping" $mapping }}
 {{- $service := include "registry-stack.connectionName" $ctx }}
 {{- $port := 15432 }}
-{{- $info := dict "kind" $kind "host" $service "port" $port }}
-{{- if eq $kind "postgres" }}
-{{- $_ := set $info "database" $mapping.database }}
-{{- end }}
-{{- $_ := set $config (printf "%s.json" $name) (toJson $info) }}
 {{- if $serve }}
 {{- $listener := include "registry-stack.envoyTcpListener" (dict "name" "destination" "address" "0.0.0.0" "port" $port "cluster" "destination") | fromYaml }}
 {{- $cluster := include "registry-stack.envoyCluster" (dict "name" "destination" "type" (ternary "STRICT_DNS" "STATIC" $dns) "address" $mapping.host "port" (int $mapping.port)) | fromYaml }}
@@ -97,6 +152,9 @@ spec:
     metadata:
       labels:
         {{- include "registry-stack.connectionSelector" $ctx | nindent 8 }}
+        {{- if eq $kind "postgres" }}
+        registrystack.org/database-client: "true"
+        {{- end }}
     spec:
       automountServiceAccountToken: false
       securityContext:
@@ -190,12 +248,14 @@ spec:
           port: {{ $mapping.port }}
 {{- end }}
 {{- end }}
+{{- $connections := dict "root" . "mappings" $mappings }}
+{{- $config := include "registry-stack.connectionsConfigData" $connections | fromJson }}
 {{- if and $serve $config }}
 ---
 apiVersion: v1
 kind: ConfigMap
 metadata:
-  name: {{ include "registry-stack.connectionsConfigName" . }}
+  name: {{ include "registry-stack.connectionsConfigName" $connections }}
   namespace: {{ .Release.Namespace }}
 immutable: true
 data:

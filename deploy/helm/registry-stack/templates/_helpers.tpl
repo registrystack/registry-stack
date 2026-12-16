@@ -74,6 +74,21 @@
 {{- printf "%s-application" (include "registry-stack.fullname" . | trunc 51 | trimSuffix "-") }}
 {{- end }}
 
+{{- define "registry-stack.functionsOperationName" -}}
+{{- $suffix := printf "-functions-%s" .Values.functions.provided.operation.name -}}
+{{- printf "%s%s" (include "registry-stack.fullname" . | trunc (int (sub 63 (len $suffix))) | trimSuffix "-") $suffix }}
+{{- end }}
+
+{{- define "registry-stack.functionsOperationMetadata" -}}
+name: {{ include "registry-stack.functionsOperationName" . }}
+namespace: {{ .Release.Namespace }}
+labels:
+  {{- include "registry-stack.labels" . | nindent 2 }}
+  app.kubernetes.io/component: functions-operation
+  registry.stack/operation: provision
+  registrystack.org/operation-id: {{ .Values.functions.provided.operation.name | quote }}
+{{- end }}
+
 {{- define "registry-stack.functionsDoorEnabled" -}}
 {{- if and .Values.application.enabled .Values.application.serve -}}
 {{- $manifest := fromJson .Values.functions.manifest -}}
@@ -252,27 +267,161 @@ imagePullSecrets:
 {{- end }}
 
 
+{{- define "registry-stack.providedDatabase" -}}
+{{- $qualified := printf "%s/%s" .serviceId .name -}}
+{{- $prefix := regexReplaceAll "[^A-Za-z0-9]" (trunc 43 $qualified) "_" -}}
+{{- printf "db_%s_%s" $prefix (sha256sum $qualified | trunc 16) -}}
+{{- end -}}
+
+{{/* Keep explicit mappings byte-stable for existing relay selectors. Only
+provided connections override the default credentials.json key. */}}
+{{- define "registry-stack.connectionMappings" -}}
+{{- $manifest := fromJson (.manifest | default "{}") -}}
+{{- $server := .provided -}}
+{{- $mappings := dict -}}
+{{- range $name, $mapping := .connections -}}
+{{- if hasKey $mapping "provided" -}}
+{{- $ref := get ($manifest.connections | default dict) $name -}}
+{{- if and (kindIs "map" $ref) (eq $ref.kind "tcp") -}}
+{{- fail (printf "functions.connections.%s.provided: for postgres connections only." $name) -}}
+{{- end -}}
+{{- if not $mapping.provided -}}
+{{- fail (printf "functions.connections.%s.provided: write boolean true, or omit provided for a mapped connection." $name) -}}
+{{- end -}}
+{{- if ne (len $mapping) 1 -}}
+{{- fail (printf "functions.connections.%s.provided: cannot be combined with other fields." $name) -}}
+{{- end -}}
+{{- if or (not (kindIs "string" $manifest.serviceId)) (not (regexMatch "^[a-z][a-z0-9_-]{0,63}$" $manifest.serviceId)) -}}
+{{- fail "functions.manifest: serviceId is missing or is not a service id. A provided connection takes its database name from it." -}}
+{{- end -}}
+{{- if not $server.host -}}
+{{- fail "functions.provided.host: name the PostgreSQL server that holds provided databases." -}}
+{{- end -}}
+{{- if not $server.secretName -}}
+{{- fail "functions.provided.secretName: name the Kubernetes Secret that holds connection-<name> for each provided connection." -}}
+{{- end -}}
+{{- $database := include "registry-stack.providedDatabase" (dict "serviceId" $manifest.serviceId "name" $name) -}}
+{{- $mapping = dict "host" $server.host "port" $server.port "database" $database
+                    "secretName" $server.secretName "caBundleKey" $server.caBundleKey
+                    "credentialKey" (printf "connection-%s" $name) -}}
+{{- else -}}
+{{- include "registry-stack.validateConnectionHost" (dict "host" $mapping.host "path" (printf "functions.connections.%s" $name)) -}}
+{{- end -}}
+{{- $_ := set $mappings $name $mapping -}}
+{{- end -}}
+{{- toJson $mappings -}}
+{{- end -}}
+
+{{/* The declared service store resolved into the mapped form on the provided
+server, or an empty object. Its database comes from the connection part _store;
+every other name of the store is service-store. */}}
+{{- define "registry-stack.serviceStore" -}}
+{{- $manifest := fromJson (.manifest | default "{}") -}}
+{{- if hasKey $manifest "store" -}}
+{{- $store := $manifest.store -}}
+{{- if or (not (kindIs "map" $store)) (ne (len $store) 1) (not (kindIs "slice" $store.collections)) -}}
+{{- fail "functions.manifest store must be an object with a collections array." -}}
+{{- end -}}
+{{- if or (not (kindIs "string" $manifest.serviceId)) (not (regexMatch "^[a-z][a-z0-9_-]{0,63}$" $manifest.serviceId)) -}}
+{{- fail "functions.manifest: serviceId is missing or is not a service id. The service store takes its database name from it." -}}
+{{- end -}}
+{{- $server := .provided | default dict -}}
+{{- if not $server.host -}}
+{{- fail "store: the service store needs functions.provided.host. Name the PostgreSQL server that holds provided databases." -}}
+{{- end -}}
+{{- if not $server.secretName -}}
+{{- fail "store: the service store needs functions.provided.secretName. Name the Kubernetes Secret that holds the service-store key." -}}
+{{- end -}}
+{{- if eq (default "" $server.caBundleKey) "service-store" -}}
+{{- fail "functions.provided.caBundleKey: use a separate Secret key for the CA bundle, not service-store." -}}
+{{- end -}}
+{{- $database := include "registry-stack.providedDatabase" (dict "serviceId" $manifest.serviceId "name" "_store") -}}
+{{- dict "host" $server.host "port" $server.port "database" $database
+         "secretName" $server.secretName "caBundleKey" $server.caBundleKey
+         "credentialKey" "service-store" | toJson -}}
+{{- else -}}
+{{- dict | toJson -}}
+{{- end -}}
+{{- end -}}
+
 {{- define "registry-stack.connectionRevision" -}}
 {{- dict "release" (include "registry-stack.fullname" .root) "name" .name "mapping" .mapping | toJson | sha256sum | trunc 16 -}}
 {{- end -}}
 
+{{/* A relay context is root, name and mapping. The service store's also sets
+store, so its names never take a connection prefix or label. */}}
 {{- define "registry-stack.connectionName" -}}
 {{- $stem := printf "%s-conn-%s" (include "registry-stack.fullname" .root) .name -}}
+{{- if .store -}}
+{{- $stem = printf "%s-service-store" (include "registry-stack.fullname" .root) -}}
+{{- end -}}
 {{- printf "%s-%s" ($stem | trunc 46 | trimSuffix "-") (include "registry-stack.connectionRevision" .) -}}
 {{- end -}}
 
 {{- define "registry-stack.connectionSelector" -}}
 {{ include "registry-stack.selectorLabels" (dict "Chart" .root.Chart "Release" .root.Release "Values" .root.Values "component" "connection") }}
+{{- if .store }}
+registrystack.org/store: "true"
+{{- else }}
 registrystack.org/connection: {{ .name | quote }}
+{{- end }}
 registrystack.org/connection-revision: {{ include "registry-stack.connectionRevision" . | quote }}
 {{- end -}}
 
+{{- define "registry-stack.connectionsConfigData" -}}
+{{- $root := .root -}}
+{{- $manifest := fromJson ($root.Values.functions.manifest | default "{}") -}}
+{{- $declared := $manifest.connections | default dict -}}
+{{- $config := dict -}}
+{{- range $name, $mapping := .mappings -}}
+{{- if hasKey $declared $name -}}
+{{- $kind := (get $declared $name).kind -}}
+{{- $service := include "registry-stack.connectionName" (dict "root" $root "name" $name "mapping" $mapping) -}}
+{{- $info := dict "kind" $kind "host" $service "port" 15432 -}}
+{{- if eq $kind "postgres" -}}
+{{- $_ := set $info "database" $mapping.database -}}
+{{- $_ := set $info "serverName" $mapping.host -}}
+{{- with $mapping.caBundleKey -}}
+{{- $_ := set $info "caBundleFile" (printf "/run/secrets/functions/connection-%s-ca.pem" $name) -}}
+{{- end -}}
+{{- end -}}
+{{- $_ := set $config (printf "%s.json" $name) (toJson $info) -}}
+{{- end -}}
+{{- end -}}
+{{- $store := include "registry-stack.serviceStore" $root.Values.functions | fromJson -}}
+{{- if $store -}}
+{{- /* No .json suffix, so no connection's file can share its path. */ -}}
+{{- $service := include "registry-stack.connectionName" (dict "root" $root "name" "service-store" "mapping" $store "store" true) -}}
+{{- $info := dict "kind" "postgres" "host" $service "port" 15432 "database" $store.database "serverName" $store.host -}}
+{{- with $store.caBundleKey -}}
+{{- $_ := set $info "caBundleFile" "/run/secrets/functions/service-store-ca.pem" -}}
+{{- end -}}
+{{- $_ := set $config "service-store" (toJson $info) -}}
+{{- end -}}
+{{- toJson $config -}}
+{{- end -}}
+
 {{- define "registry-stack.connectionsConfigName" -}}
-{{- $name := include "registry-stack.applicationName" . -}}
-{{- $revision := dict "application" $name "mappings" .Values.functions.connections | toJson | sha256sum | trunc 16 -}}
+{{- $name := include "registry-stack.applicationName" .root -}}
+{{- $data := include "registry-stack.connectionsConfigData" . | fromJson -}}
+{{- $revision := dict "application" $name "data" $data "mappings" .mappings | toJson | sha256sum | trunc 16 -}}
 {{- printf "%s-connections-%s" ($name | trunc 34 | trimSuffix "-") $revision -}}
 {{- end -}}
 
+
+{{- define "registry-stack.validateConnectionHost" -}}
+{{- $blockedLiteralIPv6 := false -}}
+{{- if contains ":" .host -}}
+{{- $expanded := include "registry-stack.expandConnectionIPv6" .host -}}
+{{- $blockedLiteralIPv6 = regexMatch "^((0000:){6}|(0000:){5}(fffe|ffff):|(0000:){4}ffff:0000:|0064:ff9b:|2002:|fd00:0ec2:|fe[89ab][0-9a-f]:|ff[0-9a-f]{2}:)" $expanded -}}
+{{- end -}}
+{{- if or (regexMatch "^(0[.]|127[.]|169[.]254[.]|22[4-9][.]|23[0-9][.]|24[0-9][.]|25[0-5][.])" .host)
+          (has .host (list "100.100.100.200" "168.63.129.16"))
+          $blockedLiteralIPv6
+          (regexMatch "(^|[.])localhost$|^metadata[.]|^metadata$" .host) -}}
+{{- fail (printf "%s.host: use a destination outside loopback, link-local and metadata ranges." .path) -}}
+{{- end -}}
+{{- end -}}
 
 {{/* Expand a schema-checked IPv6 literal before comparing its leading groups. */}}
 {{- define "registry-stack.expandConnectionIPv6" -}}
