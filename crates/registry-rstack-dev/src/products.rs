@@ -11476,10 +11476,15 @@ exit 1
                 .iter()
                 .map(|entry| (entry.key().to_owned(), "http://127.0.0.1:1".to_owned()))
                 .collect::<BTreeMap<_, _>>();
-            let runner = ProductRunner::new(Arc::new(input), run.path(), &terminate).unwrap();
+            let mut runner = ProductRunner::new(Arc::new(input), run.path(), &terminate).unwrap();
+            let origin = "http://127.0.0.1:2";
+            // The preview gateway prepares the run's call-context keys
+            // before Session, as `prepare_preview_gateway` does.
+            runner.call_context =
+                Some(session_run::PreviewCallContext::prepare(run.path(), origin).unwrap());
             let build = &runner.input.preview.as_ref().unwrap().plan;
             let (session, run_config, _) = runner
-                .prepare_preview_session(build, "http://127.0.0.1:2", &urls, None)
+                .prepare_preview_session(build, origin, &urls, None)
                 .unwrap();
             let document: Value =
                 serde_json::from_slice(&fs::read(&session.config).unwrap()).unwrap();
