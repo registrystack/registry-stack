@@ -251,8 +251,8 @@ class GeneratedOpenApiTests(unittest.TestCase):
             self.assertEqual(entry["title"], properties["title"]["const"])
             self.assertEqual(entry["description"], properties["detail"]["const"])
             self.assertEqual(entry["httpStatuses"][0], properties["status"]["const"])
-        self.assertEqual(37, len(self.contract["entries"]))
-        self.assertEqual(88, len(self.openapi["components"]["schemas"]))
+        self.assertEqual(38, len(self.contract["entries"]))
+        self.assertEqual(89, len(self.openapi["components"]["schemas"]))
 
     def test_every_operation_answers_exactly_the_problems_it_was_mapped(self) -> None:
         for key, expected in GENERATOR.OPERATION_PROBLEMS.items():
@@ -653,6 +653,17 @@ class GeneratedOpenApiTests(unittest.TestCase):
             }
             self.assertEqual({403} if key in authenticated else set(), statuses, key)
 
+    def test_only_authenticated_operations_refuse_an_invalid_call_context_with_400(self) -> None:
+        authenticated = {
+            key for key in GENERATOR.ROUTE_HANDLERS if operation(self.openapi, key)["security"]
+        }
+        for key in GENERATOR.ROUTE_HANDLERS:
+            statuses = {
+                status for status, codes in codes_of(self.openapi, key).items()
+                if "call-context.invalid" in codes
+            }
+            self.assertEqual({400} if key in authenticated else set(), statuses, key)
+
     def test_only_an_authenticated_operation_answers_a_bearer_challenge(self) -> None:
         for key in GENERATOR.ROUTE_HANDLERS:
             item = operation(self.openapi, key)
@@ -1051,7 +1062,7 @@ class GeneratedOpenApiTests(unittest.TestCase):
         self.assertNotIn("failedCheck", ambiguous["properties"])
         self.assertEqual(["code", "detail", "status", "title", "traceId", "type"],
                          sorted(problem["required"]))
-        self.assertEqual(37, len(problem["properties"]["code"]["enum"]))
+        self.assertEqual(38, len(problem["properties"]["code"]["enum"]))
         httpsec = GENERATOR.production_source(ROOT, GENERATOR.HTTPSEC_SOURCE)
         http = GENERATOR.production_source(ROOT, GENERATOR.HTTP_SOURCE)
         body = GENERATOR.rust_struct_fields(httpsec, "ProblemBody")
