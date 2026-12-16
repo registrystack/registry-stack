@@ -38,14 +38,14 @@ class PrepareError(Exception):
     """An installation prerequisite was refused."""
 
 
-def database_password(url, role, namespace):
+def database_password(url, role, namespace, database="registry_breg"):
     try:
         parsed = urlsplit(url)
         expected_host = f"registry-postgres.{namespace}.svc.cluster.local"
         password = unquote(parsed.password or "")
         valid = (
             parsed.scheme in {"postgres", "postgresql"} and parsed.hostname == expected_host
-            and parsed.port in {None, 5432} and parsed.username == role and parsed.path == "/registry_breg"
+            and parsed.port in {None, 5432} and parsed.username == role and parsed.path == f"/{database}"
             and not parsed.query and not parsed.fragment and bool(password)
             and not any(character in password for character in "\r\n\0")
         )
@@ -220,6 +220,15 @@ def prepare(args):
     }
     if "migration-database-url" in runtime_secret:
         raise PrepareError("Keep the migration database credential out of the serving Secret.")
+    # Session's database is prepared only when its secrets are named, so an
+    # installation adds Session explicitly. Both URLs are checked before any change.
+    session_secrets = args.session_secrets
+    if session_secrets is not None:
+        if session_secrets.is_symlink() or not session_secrets.is_dir():
+            raise PrepareError(f"Supply a private input directory named {session_secrets.name}.")
+        for kind in ("migration", "runtime"):
+            url = input_file(session_secrets / f"{kind}-database-url", private=True).decode().strip()
+            passwords[f"session_{kind}"] = database_password(url, f"session_{kind}", args.namespace, "session")
     postgres = {
         "tls.crt": input_file(root / "pg-server.crt"),
         "tls.key": input_file(root / "pg-server.key", private=True),
@@ -293,8 +302,13 @@ def prepare(args):
 
     prepare_schema = "false" if args.for_restore else "true"
     postgres_command("-v", f"prepare_schema={prepare_schema}", data=(DEPLOY / "postgres/provision-breg.sql").read_text())
+    if session_secrets is not None:
+        postgres_command(data=(DEPLOY / "postgres/provision-session.sql").read_text())
     set_role_passwords(postgres_command, passwords)
-    print("Prepared the retained local PostgreSQL and BReg inputs.")
+    if session_secrets is not None:
+        print("Prepared the retained local PostgreSQL, BReg inputs and Session's database.")
+    else:
+        print("Prepared the retained local PostgreSQL and BReg inputs.")
 
 
 def main():
@@ -310,6 +324,9 @@ def main():
     parser.add_argument("--audit-size", default="2Gi")
     parser.add_argument("--package-size", default="1Gi")
     parser.add_argument("--for-restore", action="store_true", help="Prepare an empty database for a verified logical restore.")
+    parser.add_argument("--session-secrets", type=Path,
+                        help="Session's private secrets directory. Also prepare Session's database and roles from its "
+                             "migration-database-url and runtime-database-url.")
     args = parser.parse_args()
     if sys.platform != "linux" or os.geteuid() != 0 or args.node != socket.gethostname().split(".")[0]:
         parser.error("Run as root on the local Linux storage node.")
