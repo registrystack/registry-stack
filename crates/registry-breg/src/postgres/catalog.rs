@@ -2876,6 +2876,42 @@ mod tests {
     }
 
     #[test]
+    fn v058_unreferenced_membership_source_has_no_runtime_select() {
+        let registry = crate::generated_ddl::compile_membership_with_unreferenced_source();
+        let historical_ddl = crate::generated_ddl::generate_ddl_with_locks(
+            registry.entities(),
+            registry.physical_names(),
+            registry.actions(),
+            MembershipLocks::V058,
+        );
+        let historical =
+            ExpectedManagedCatalog::from_ddl(&registry, &historical_ddl, MembershipLocks::V058)
+                .v059_predecessor();
+        let current = ExpectedManagedCatalog::compiled(&registry);
+
+        let table_privileges = |catalog: &ExpectedManagedCatalog, entity_id: &str| {
+            let name = format!(
+                "registry_data.{}",
+                registry.entities()[entity_id].physical_table
+            );
+            catalog
+                .objects
+                .iter()
+                .find(|object| object.kind == ManagedObjectKind::Table && object.name == name)
+                .unwrap_or_else(|| panic!("catalog must inventory {name}"))
+                .runtime_privileges
+                .clone()
+        };
+        let select_only = BTreeSet::from(["SELECT".to_owned()]);
+        let empty = BTreeSet::new();
+
+        assert_eq!(table_privileges(&historical, "membership"), select_only);
+        assert_eq!(table_privileges(&historical, "reserve"), empty);
+        assert_eq!(table_privileges(&current, "membership"), select_only);
+        assert_eq!(table_privileges(&current, "reserve"), select_only);
+    }
+
+    #[test]
     fn v059_predecessor_inventory_differs_only_by_hook_function_and_delivery_deletes() {
         let registry = minimal_compiled_registry();
         let compiled = ExpectedManagedCatalog::compiled(&registry);
