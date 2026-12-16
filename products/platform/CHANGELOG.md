@@ -11,6 +11,13 @@
   `identity.deployment.unknown-audience` for an audience absent from all facts
   files and `identity.deployment.audience-name-taken` for a name another
   product already uses.
+  The deployment file refuses a malformed `audiences` entry with
+  `identity.deployment.invalid-audiences`.
+  `rstack identity check` accepts `--session-runtime-config FILE` with
+  `--facts` and then runs the same Session checks as generation. With `--facts`
+  alone, a deployment that lists Session exchange clients is no longer refused
+  with `identity.session.exchange-grant-unused`. The check reports the warning
+  `identity.session.runtime-not-checked` instead.
 
 ## 0.59.0
 

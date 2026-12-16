@@ -169,10 +169,20 @@ reads the `PlatformIdentityFacts` YAML file separately and checks its contents.
 - A facts file for each instance or a same-version binary for each product you ask the launcher
   to run. If a binary is missing, the command names the environment variable you can set to a
   verified binary. The launcher trusts that binary to write the facts.
+- One installed product component, for example from `rstack install breg`, when generation
+  creates a signing key for a Session exchange client or a function, or when you pass
+  `--reuse-keys-from`. Facts files alone are not enough then: the launcher runs that component's
+  tool to hold the keys. Without one, generation exits 1 and names the components you can install.
+  `rstack identity check` needs no product component.
 - The configuration file for each product the launcher runs. Include a project or package where its
   flags require one.
 - The deployment file, its companion `service.yaml`, and the public key files the deployment
   names, for example `identity-deployment.yaml` and `keys/case-portal.jwks.json`.
+
+{/* Evidence: crates/registry-rstack/src/identity.rs generate_thunderid(),
+    crates/registry-rstack/src/cli.rs hosted_identity(), resolve_dev_host(), no_dev_host(),
+    crates/registry-thunderid-tooling/src/identity_generate.rs without_function_keys(),
+    crates/registry-thunderid-tooling/src/identity_generate/functions.rs FunctionBindings, generated_clients(). */}
 
 ## Check the inputs
 
@@ -376,7 +386,8 @@ roles:
 ```
 
 Run the check from the directory containing the inputs. If it exits 0, generate the configuration.
-For generation, the launcher needs a product tool such as `bregctl` to create the exchange signing key.
+The check needs only `rstack`. Generation also needs one installed product component, such as
+`rstack install breg`, to create the exchange signing key, even when every register is a facts file.
 Choose an output directory that does not exist and keep its contents private.
 
 ```bash
