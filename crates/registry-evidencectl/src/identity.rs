@@ -6,12 +6,14 @@
 //! deployment target and the public client registrations.
 //!
 //! The facts name no path and no secret. The target is read for its
-//! `authentication.oidc` and `authority` members only; no secret reference in
-//! it is resolved.
+//! `authentication.oidc`, `authentication.callContext` and `authority`
+//! members only; no secret reference in it is resolved.
 use crate::{access, authored, normalized};
 use anyhow::{Context, Result};
 use registry_evidence_authoring::project::AuthorityKind;
-use registry_evidence_authoring::target::TargetAdmissionGate;
+use registry_evidence_authoring::target::{TargetAdmissionGate, TargetJwksSource};
+use registry_platform_config::{JwksSource, SecretReference, SecretResolver};
+use registry_platform_oidc::call_context_facts;
 use registry_thunderid_tooling::identity_facts::{
     self, AccessProfile, ActorKind, Admission, AssertionIssuer, AssertionMapping, ClaimType,
     ExchangeBinding, IdentityFacts,
@@ -355,14 +357,37 @@ fn deployed(project: &Path, target_path: &Path, issuer_id: Option<&str>) -> Resu
             id,
         });
     }
-    facts(&Inputs {
+    let mut stated = facts(&Inputs {
         issuer: issuer.issuer.as_str(),
         audience: &issuer.audience,
         allowed_clients,
         required_scopes: &required_scopes,
         claims: &claims,
         profiles,
-    })
+    })?;
+    // Target issuers fetch their keys at run time, so no issuer key set can
+    // be compared and none is read here.
+    let call_context = target
+        .authentication
+        .call_context
+        .as_ref()
+        .map(|context| SecretReference::parse(context.jwks_source.document_ref.as_str()))
+        .transpose()
+        .context("reading the call context key set reference")?;
+    let sources: Vec<_> = oidc
+        .issuers
+        .iter()
+        .map(|(id, issuer)| {
+            let TargetJwksSource::Uri { uri } = &issuer.jwks_source;
+            (id.as_str(), JwksSource::Uri { uri: uri.clone() })
+        })
+        .collect();
+    stated.call_context = call_context_facts(
+        call_context.as_ref(),
+        sources.iter().map(|(id, source)| (*id, source)),
+        &SecretResolver::disabled(),
+    );
+    Ok(stated)
 }
 
 /// Each member of `authentication.oidc.claims` and the platform name the

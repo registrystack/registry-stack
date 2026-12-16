@@ -7,13 +7,17 @@
 //! the clients, the task authority and the exchange clients the deployment uses.
 //!
 //! The facts name no path and no secret. The runtime file is read for its
-//! `authentication.oidc` and `taskAuthority` members only; no secret
-//! reference in it is resolved.
+//! `authentication.oidc`, `authentication.callContext` and `taskAuthority`
+//! members only. No secret is resolved: only public key sets this machine
+//! holds are read, to compare their keys.
 use crate::project::ProjectRefusal;
 use anyhow::{bail, Context, Result};
 use registry_casework::{CaseworkIssuer, RuntimeConfig};
 use registry_casework_core::{AccessProfile as ProjectProfile, CaseworkActsAs, CaseworkProject};
-use registry_platform_config::{DeclaredActorKind, DeclaredPosture};
+use registry_platform_config::{
+    CallContextVerifierConfig, DeclaredActorKind, DeclaredPosture, SecretResolver,
+};
+use registry_platform_oidc::call_context_facts;
 use registry_thunderid_tooling::identity_facts::{
     self, AccessProfile, ActorKind, Admission, AssertionIssuer, AssertionMapping, ClaimType,
     ExchangeBinding, IdentityFacts,
@@ -402,7 +406,23 @@ pub(crate) fn generate(
     if entry.core.scope_claim.get().as_str() != HOSTED_SCOPE_CLAIM {
         bail!(ProjectRefusal::ScopeClaimUnsupported);
     }
-    let facts = deployed(&runtime, entry, &policy);
+    let mut facts = deployed(&runtime, entry, &policy);
+    // A key set this machine cannot read is not compared, never refused.
+    let resolver = registry_casework::secret_resolver(&runtime, loaded.development.as_ref())
+        .unwrap_or_else(|_| SecretResolver::disabled());
+    facts.call_context = call_context_facts(
+        runtime
+            .authentication
+            .call_context()
+            .map(CallContextVerifierConfig::document_ref),
+        runtime
+            .authentication
+            .oidc
+            .issuers
+            .iter()
+            .map(|(id, entry)| (id.as_str(), &entry.core.provider.jwks_source)),
+        &resolver,
+    );
     let yaml = facts.to_yaml()?;
     // The facts must read back, so a document the generator would refuse is
     // never written.
@@ -526,6 +546,57 @@ mod tests {
         let report = report.to_string();
         assert!(!report.contains("task-agent"));
         assert!(!report.contains("casework.example.test"));
+    }
+
+    #[test]
+    fn a_runtime_without_a_call_context_verifier_states_no_call_context() {
+        let (facts, _) = run("tests/fixtures/identity/runtime-task-authority.yaml");
+        let read = identity_facts::read("facts", facts.as_bytes()).unwrap();
+        assert_eq!(read.call_context, None);
+        assert!(!facts.contains("callContext"), "{facts}");
+    }
+
+    /// The verifier's key set is not mounted and the issuer fetches its keys
+    /// at run time: the facts state the verifier as not compared, never a
+    /// refusal.
+    #[test]
+    fn a_call_context_verifier_whose_keys_are_unavailable_is_not_compared() {
+        let directory = crate::canonical_tempdir();
+        let runtime = directory.path().join("runtime.yaml");
+        let source = fs::read_to_string(manifest(
+            "tests/fixtures/identity/runtime-task-authority.yaml",
+        ))
+        .unwrap();
+        let anchor = "\naudit:\n";
+        assert_eq!(source.matches(anchor).count(), 1);
+        fs::write(
+            &runtime,
+            source.replace(
+                anchor,
+                "\n  callContext:\n    trustDomain: https://session.example.test\n    jwksSource:\n      type: static\n      documentRef: secret:file/session-call-context-jwks\naudit:\n",
+            ),
+        )
+        .unwrap();
+        let output = directory.path().join("facts.yaml");
+        generate(
+            &manifest(EXAMPLE),
+            &runtime,
+            &output,
+            None,
+            DeclaredPosture {
+                posture: registry_platform_config::Posture::Development,
+                source: registry_platform_config::PostureSource::Flag,
+            },
+        )
+        .unwrap();
+        let facts = fs::read_to_string(output).unwrap();
+        assert!(
+            facts.ends_with("callContext:\n  issuerKeys: not-compared\n"),
+            "{facts}"
+        );
+        for forbidden in ["secret:", "session-call-context", "/run/"] {
+            assert!(!facts.contains(forbidden), "{forbidden}: {facts}");
+        }
     }
 
     #[test]

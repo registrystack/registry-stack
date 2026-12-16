@@ -836,7 +836,12 @@ fn run_inner(cli: Cli) -> Result<i32, RenderProblem> {
             })?;
             let (loaded, _) = crate::runtime::load_with_positions(&runtime, declared)?;
             let bundle = Bundle::load_for_preview(&package)?;
-            let facts = crate::identity_facts::facts(&loaded.config, &bundle, issuer.as_deref())?;
+            let facts = crate::identity_facts::facts(
+                &loaded.config,
+                loaded.development.as_ref(),
+                &bundle,
+                issuer.as_deref(),
+            )?;
             crate::identity_facts::write(&facts, &output)?;
             println!("wrote {}", output.display());
             Ok(0)

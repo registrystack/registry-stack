@@ -257,6 +257,26 @@ fn the_maintained_fixture_states_golden_facts_without_paths_or_secrets() {
 }
 
 #[test]
+fn a_call_context_verifier_whose_keys_are_not_mounted_is_stated_as_not_compared() {
+    let scratch = tempfile::tempdir().unwrap();
+    let runtime = runtime(scratch.path());
+    // The secret root holds no call context key set, and the issuer's keys
+    // are fetched at run time.
+    edit_runtime(
+        &runtime,
+        "  authorityClaims:\n",
+        "  callContext:\n    trustDomain: https://session.example.test\n    jwksSource:\n      type: static\n      documentRef: secret:file/call-context.jwks.json\n  authorityClaims:\n",
+    );
+    let output = runtime.parent().unwrap().join("facts.yaml");
+    let (ok, stdout, stderr) = generate(&runtime, &output);
+    assert!(ok, "{stdout}\n{stderr}");
+    assert_eq!(
+        std::fs::read_to_string(&output).unwrap(),
+        format!("{GOLDEN}callContext:\n  issuerKeys: not-compared\n")
+    );
+}
+
+#[test]
 fn an_existing_output_is_refused_and_left_unchanged() {
     let scratch = tempfile::tempdir().unwrap();
     let runtime = runtime(scratch.path());

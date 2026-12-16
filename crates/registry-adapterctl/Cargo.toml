@@ -43,6 +43,7 @@ registry-payment-mifos-connector.workspace = true
 registry-platform-buildinfo.workspace = true
 registry-platform-config = { workspace = true, features = ["schema"] }
 registry-platform-httputil.workspace = true
+registry-platform-oidc.workspace = true
 registry-platform-provision = { workspace = true, features = ["cli"] }
 registry-platform-script.workspace = true
 registry-platform-yaml.workspace = true

@@ -9,7 +9,11 @@ use std::fs::OpenOptions;
 use std::io::Write as _;
 use std::path::Path;
 
-use registry_platform_config::{Admitted, CallerIssuerEntry, ClientRule};
+use registry_platform_config::{
+    Admitted, CallContextVerifierConfig, CallerIssuerEntry, ClientRule, DevelopmentWitness,
+    SecretResolver,
+};
+use registry_platform_oidc::call_context_facts;
 use registry_platform_yaml::Diagnostic;
 use registry_thunderid_tooling::identity_facts::{
     self, AccessProfile, Admission, ClaimType, IdentityFacts,
@@ -79,8 +83,11 @@ fn selected<'a>(
 }
 
 /// The facts the runtime and the package it serves state for one issuer.
+/// `witness` is the loader's, so key sets resolve as the runtime resolves
+/// them.
 pub(crate) fn facts(
     runtime: &RenderRuntime,
+    witness: Option<&DevelopmentWitness>,
     bundle: &Bundle,
     issuer: Option<&str>,
 ) -> Result<IdentityFacts, RenderProblem> {
@@ -112,6 +119,23 @@ pub(crate) fn facts(
             Some(requesters),
         ));
     }
+    // Every issuer entry is compared, not only the one these facts describe.
+    // Without a resolver no key set is read, so none is compared.
+    let resolver = runtime
+        .secret_providers
+        .resolver(witness)
+        .unwrap_or_else(|_| SecretResolver::disabled());
+    facts.call_context = call_context_facts(
+        runtime
+            .authentication
+            .call_context
+            .as_ref()
+            .map(CallContextVerifierConfig::document_ref),
+        oidc.issuers
+            .iter()
+            .map(|(id, entry)| (id.as_str(), &entry.core().provider.jwks_source)),
+        &resolver,
+    );
     facts.access_profiles.sort_by(|a, b| a.id.cmp(&b.id));
     // Read the document back through the facts reader so an invalid document
     // is refused here, not by the generator that consumes it.

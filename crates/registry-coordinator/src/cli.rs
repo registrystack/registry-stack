@@ -1111,8 +1111,15 @@ async fn execute(
                     .with_exit(2)
                 })?;
             let runtime = RuntimeConfig::load_with_posture(path, declared)?;
+            // A resolver that cannot be built leaves the call context key
+            // set not compared; the facts never refuse over it.
+            let secrets = runtime
+                .secret_providers
+                .resolver(runtime.development.as_ref())
+                .unwrap_or_else(|_| registry_platform_config::SecretResolver::disabled());
             identity_facts::write(
                 &deployment::config(&runtime)?.authentication,
+                &secrets,
                 issuer.as_deref(),
                 path,
                 output,

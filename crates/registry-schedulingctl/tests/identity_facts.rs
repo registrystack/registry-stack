@@ -642,6 +642,87 @@ roles:
     );
 }
 
+/// The runtime of `setup_runtime` with Session's call context verifier
+/// reading `session-public.json` under the secrets root.
+fn with_call_context(runtime: &Path) {
+    let text = std::fs::read_to_string(runtime).unwrap();
+    let marker = "authentication:\n  oidc:\n";
+    assert!(text.contains(marker));
+    std::fs::write(
+        runtime,
+        text.replace(
+            marker,
+            "authentication:\n  callContext:\n    trustDomain: https://session.example.test\n    jwksSource:\n      type: static\n      documentRef: secret:file/session-public.json\n  oidc:\n",
+        ),
+    )
+    .unwrap();
+}
+
+fn staff_facts(directory: &Path, runtime: &Path) -> identity_facts::IdentityFacts {
+    let out = directory.join("staff-facts.yaml");
+    let output = ctl(&[
+        "generate",
+        "identity-facts",
+        "--runtime-config",
+        runtime.to_str().unwrap(),
+        "--issuer",
+        "staff",
+        "--output",
+        out.to_str().unwrap(),
+    ]);
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    identity_facts::read("staff-facts.yaml", &std::fs::read(out).unwrap()).unwrap()
+}
+
+#[test]
+fn generate_identity_facts_omits_call_context_without_a_verifier() {
+    let dir = scratch();
+    let runtime = setup_runtime(dir.path(), TWO_ISSUER_OIDC);
+    assert_eq!(staff_facts(dir.path(), &runtime).call_context, None);
+}
+
+#[test]
+fn generate_identity_facts_states_an_unavailable_call_context_set_as_not_compared() {
+    let dir = scratch();
+    let runtime = setup_runtime(dir.path(), TWO_ISSUER_OIDC);
+    with_call_context(&runtime);
+    assert_eq!(
+        staff_facts(dir.path(), &runtime).call_context,
+        Some(identity_facts::CallContextFacts::NotCompared {})
+    );
+}
+
+#[test]
+fn generate_identity_facts_compares_the_call_context_set_with_every_issuer_entry() {
+    let dir = scratch();
+    let (head, tail) = TWO_ISSUER_OIDC
+        .rsplit_once("secret:file/jwks.json")
+        .unwrap();
+    let runtime = setup_runtime(
+        dir.path(),
+        &format!("{head}secret:file/partner.jwks.json{tail}"),
+    );
+    with_call_context(&runtime);
+    let session = std::str::from_utf8(TEST_PUBLIC_JWKS)
+        .unwrap()
+        .replace("test-client-key-1", "session-key-1");
+    for (name, bytes) in [
+        ("partner.jwks.json", TEST_PUBLIC_JWKS),
+        ("session-public.json", session.as_bytes()),
+    ] {
+        let path = dir.path().join("secrets").join(name);
+        std::fs::write(&path, bytes).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    assert_eq!(
+        staff_facts(dir.path(), &runtime).call_context,
+        Some(identity_facts::CallContextFacts::Reused {
+            issuer_id: "partners".to_owned(),
+            kid: Some("test-client-key-1".to_owned()),
+        })
+    );
+}
+
 #[test]
 fn generate_identity_facts_requires_issuer_with_two_entries() {
     let dir = scratch();

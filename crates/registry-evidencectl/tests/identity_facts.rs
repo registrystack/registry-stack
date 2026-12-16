@@ -168,6 +168,48 @@ fn the_standalone_example_states_its_oidc_settings_and_profile() {
 }
 
 #[test]
+fn a_target_without_a_call_context_verifier_states_no_call_context() {
+    let directory = tempfile::tempdir().unwrap();
+    let output = directory.path().join("facts.yaml");
+    report(&generate(&example(), &output));
+    let facts = fs::read_to_string(&output).unwrap();
+    assert!(!facts.contains("callContext"), "{facts}");
+}
+
+/// Target issuers fetch their keys at run time and the verifier's key set is
+/// not mounted: the facts state the verifier as not compared, never a
+/// refusal.
+#[test]
+fn a_call_context_verifier_whose_keys_are_unavailable_is_not_compared() {
+    let directory = tempfile::tempdir().unwrap();
+    let project = directory.path().join("project");
+    fs::create_dir(&project).unwrap();
+    copy_project(&project);
+    let target = project.join("local-target.yaml");
+    let text = fs::read_to_string(&target).unwrap();
+    let anchor = "\nconnections:\n";
+    assert_eq!(text.matches(anchor).count(), 1);
+    fs::write(
+        &target,
+        text.replace(
+            anchor,
+            "\n  callContext:\n    trustDomain: https://session.example.test\n    jwksSource:\n      type: static\n      documentRef: secret:file/session-call-context-jwks\nconnections:\n",
+        ),
+    )
+    .unwrap();
+    let output = directory.path().join("facts.yaml");
+    report(&generate(&project, &output));
+    let facts = fs::read_to_string(&output).unwrap();
+    assert!(
+        facts.ends_with("callContext:\n  issuerKeys: not-compared\n"),
+        "{facts}"
+    );
+    for forbidden in ["secret:", "session-call-context"] {
+        assert!(!facts.contains(forbidden), "{forbidden}: {facts}");
+    }
+}
+
+#[test]
 fn a_named_principal_claim_is_declared_and_required_on_every_token() {
     let directory = tempfile::tempdir().unwrap();
     let project = directory.path().join("project");

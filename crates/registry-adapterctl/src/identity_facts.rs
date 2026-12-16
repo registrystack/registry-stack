@@ -11,8 +11,9 @@ use registry_adapter::payments::config::{PaymentsConfig, API_VERSION, KIND};
 use registry_adapter_core::AdapterProject;
 use registry_cli_report::{ExplicitSettingLine, Report as CliReport};
 use registry_platform_config::{
-    Admitted, ClientRule, DeclaredPosture, RuntimeConfigLoader, RuntimeEnvelope,
+    Admitted, ClientRule, DeclaredPosture, RuntimeConfigLoader, RuntimeEnvelope, SecretResolver,
 };
+use registry_platform_oidc::call_context_facts;
 use registry_platform_yaml::{Diagnostic, Related, Report, Source};
 use registry_thunderid_tooling::identity_facts::{
     self, AccessProfile, Admission, ClaimType, IdentityFacts,
@@ -197,6 +198,7 @@ fn generate(args: &IdentityFactsArgs) -> Result<Generated, Refused> {
         .iter()
         .map(|setting| ExplicitSettingLine::from_found(setting, Some(&runtime_path)))
         .collect();
+    let development = runtime.development;
     let runtime = runtime.config;
     let mut issuers = runtime.oidc.set.iter();
     let issuer = match args.issuer.as_deref() {
@@ -337,6 +339,24 @@ fn generate(args: &IdentityFactsArgs) -> Result<Generated, Refused> {
     facts
         .access_profiles
         .sort_by(|first, second| first.id.cmp(&second.id));
+    // A key set this machine cannot read is not compared, never refused.
+    let resolver = runtime
+        .secret_providers
+        .as_ref()
+        .and_then(|providers| providers.resolver(development.as_ref()).ok())
+        .unwrap_or_else(SecretResolver::disabled);
+    facts.call_context = call_context_facts(
+        runtime
+            .authentication
+            .as_ref()
+            .map(|authentication| authentication.call_context.document_ref()),
+        runtime
+            .oidc
+            .set
+            .iter()
+            .map(|(id, entry)| (id.as_str(), &entry.core.provider.jwks_source)),
+        &resolver,
+    );
     let yaml = facts.to_yaml().map_err(|error| {
         refusal(
             "identity.facts.unstatable",

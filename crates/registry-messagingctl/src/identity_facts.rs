@@ -16,7 +16,7 @@ use std::path::Path;
 use registry_messaging::config::{IssuerConfig, RuntimeConfig};
 use registry_messaging::package::LoadedPackage;
 use registry_messaging_core::ActorKind;
-use registry_platform_config::CallerIssuerEntry;
+use registry_platform_config::{CallerIssuerEntry, SecretResolver};
 use registry_thunderid_tooling::identity_facts::{
     self, AccessProfile as FactsProfile, ActorKind as FactsActorKind, Admission, ClaimType,
     IdentityFacts,
@@ -200,6 +200,24 @@ pub(crate) fn facts(
         });
     }
     facts.access_profiles.sort_by(|a, b| a.id.cmp(&b.id));
+    // A resolver that cannot be built leaves the call context key set not
+    // compared; the facts never refuse over it.
+    facts.call_context = registry_platform_oidc::call_context_facts(
+        config
+            .authentication
+            .call_context
+            .as_ref()
+            .map(|context| context.document_ref()),
+        config
+            .authentication
+            .oidc
+            .issuers
+            .iter()
+            .map(|(id, entry)| (id.as_str(), &entry.core().provider.jwks_source)),
+        &config
+            .secret_resolver()
+            .unwrap_or_else(|_| SecretResolver::disabled()),
+    );
     // Read the document back through the facts reader so an invalid
     // document is refused here, not by the generator that consumes it.
     let yaml = facts.to_yaml().map_err(|_| FactsError::Encode)?;

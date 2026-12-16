@@ -57,6 +57,8 @@ fn runtime(home: &Path, issuers: &str, siblings: &str, sealed: bool) -> PathBuf 
 
 const STAFF: &str = "      staff:\n        issuer: https://id.example.test/realms/staff\n        audience: https://render.example.test\n        allowedClients: [portal, records-service]\n";
 const PARTNERS: &str = "      partners:\n        issuer: https://login.partner.example/v2.0\n        audience: https://render.example.test\n        allowedClients: [batch]\n";
+/// A call context verifier whose public key set is not on this machine.
+const CALL_CONTEXT: &str = "  callContext:\n    trustDomain: https://session.example.test\n    jwksSource:\n      type: static\n      documentRef: secret:file/call-context.jwks.json\n";
 
 fn generate(bundle: &Path, runtime: &Path, output: &Path, extra: &[&str]) -> Output {
     registry_render()
@@ -89,6 +91,32 @@ fn the_facts_state_the_issuer_the_clients_and_each_routes_scope() {
         std::fs::read_to_string(&output).unwrap(),
         "apiVersion: id.registrystack.org/formats/platform/identity-facts/v1\nkind: PlatformIdentityFacts\nproduct: render\nissuer: https://id.example.test/realms/staff\naudience: https://render.example.test\nallowedClients:\n- portal\n- records-service\naccessProfiles:\n- id: render\n  scopes:\n  - render:render\n- id: seal\n  scopes:\n  - render:seal\n  requesterClients:\n  - records-service\n"
     );
+}
+
+#[test]
+fn a_call_context_verifier_whose_keys_are_not_here_is_stated_as_not_compared() {
+    let temporary = tempfile::tempdir().unwrap();
+    let home = temporary.path().canonicalize().unwrap();
+    let package = bundle(&home, false);
+    let runtime = runtime(
+        &home,
+        &format!("{STAFF}{PARTNERS}{CALL_CONTEXT}"),
+        "",
+        false,
+    );
+    let output = home.join("facts.yaml");
+    let result = generate(&package, &runtime, &output, &["--issuer", "staff"]);
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let facts = std::fs::read_to_string(&output).unwrap();
+    assert!(
+        facts.ends_with("callContext:\n  issuerKeys: not-compared\n"),
+        "{facts}"
+    );
+    assert!(!facts.contains("secret:"), "{facts}");
 }
 
 #[test]

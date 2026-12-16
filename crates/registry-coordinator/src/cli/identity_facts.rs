@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 use crate::{access::AccessConfig, CoordinatorError, Result};
+use registry_platform_config::SecretResolver;
 use registry_thunderid_tooling::identity_facts::{
     self, AccessProfile, Admission, ClaimType, IdentityFacts,
 };
@@ -7,6 +8,7 @@ use std::{collections::BTreeMap, fs::OpenOptions, io::Write, path::Path};
 
 pub(super) fn write(
     access: &AccessConfig,
+    secrets: &SecretResolver,
     issuer: Option<&str>,
     runtime: &Path,
     output: &Path,
@@ -74,6 +76,17 @@ pub(super) fn write(
             refused_claims: Vec::new(),
         });
     }
+    facts.call_context = registry_platform_oidc::call_context_facts(
+        access
+            .call_context
+            .as_ref()
+            .map(|context| context.document_ref()),
+        access
+            .issuers
+            .iter()
+            .map(|(id, entry)| (id.as_str(), &entry.core.provider.jwks_source)),
+        secrets,
+    );
     let invalid = || {
         CoordinatorError::new(
             "access.configuration",

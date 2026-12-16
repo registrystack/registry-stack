@@ -112,6 +112,44 @@ fn a_two_profile_issuer_states_its_clients_and_profiles_as_golden_facts() {
 }
 
 #[test]
+fn a_call_context_verifier_whose_keys_are_not_mounted_is_stated_as_not_compared() {
+    let temporary = tempfile::tempdir().unwrap();
+    let (project, runtime) = starter(temporary.path());
+    two_issuers(&runtime);
+    // The starter's secret root is not on this machine, so neither key set
+    // can be read.
+    let text = std::fs::read_to_string(&runtime).unwrap();
+    assert!(text.contains("\naudit:\n"));
+    std::fs::write(
+        &runtime,
+        text.replacen(
+            "\naudit:\n",
+            "\n  callContext:\n    trustDomain: https://session.example.test\n    jwksSource:\n      type: static\n      documentRef: secret:file/call-context.jwks.json\naudit:\n",
+            1,
+        ),
+    )
+    .unwrap();
+    let output = runtime.parent().unwrap().join("facts.yaml");
+    let run = documentsctl(&[
+        "generate",
+        "identity-facts",
+        path(&project),
+        "--runtime-config",
+        path(&runtime),
+        "--output",
+        path(&output),
+        "--issuer",
+        "main",
+    ]);
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert!(run.status.success(), "{stderr}");
+    assert_eq!(
+        std::fs::read_to_string(&output).unwrap(),
+        format!("{GOLDEN_MAIN}callContext:\n  issuerKeys: not-compared\n")
+    );
+}
+
+#[test]
 fn without_a_project_the_facts_come_from_the_runtime_package() {
     let temporary = tempfile::tempdir().unwrap();
     let (project, runtime) = starter(temporary.path());

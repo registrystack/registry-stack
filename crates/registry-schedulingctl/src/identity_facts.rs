@@ -15,7 +15,7 @@ use std::path::Path;
 use anyhow::Result;
 use registry_platform_config::{
     sha256_uri, AllowedClients, CallerIssuerEntry, DeclaredActorKind, DeclaredPosture,
-    RESERVED_SCOPE_CLAIMS,
+    SecretResolver, RESERVED_SCOPE_CLAIMS,
 };
 use registry_scheduling::config::{IssuerConfig, RuntimeConfig};
 use registry_thunderid_tooling::identity_facts::{
@@ -287,6 +287,20 @@ pub(crate) fn facts(
         ));
     }
     facts.access_profiles.sort_by(|a, b| a.id.cmp(&b.id));
+    // A resolver that cannot be built leaves the call context key set not
+    // compared; the facts never refuse over it.
+    facts.call_context = registry_platform_oidc::call_context_facts(
+        config
+            .authentication
+            .call_context
+            .as_ref()
+            .map(|context| context.document_ref()),
+        oidc.issuers
+            .iter()
+            .map(|(id, entry)| (id.as_str(), &entry.core().provider.jwks_source)),
+        &registry_scheduling::runtime::secret_resolver(config)
+            .unwrap_or_else(|_| SecretResolver::disabled()),
+    );
 
     let yaml = facts.to_yaml().map_err(|_| FactsError::Encode)?;
     let validated = identity_facts::read("identity-facts", yaml.as_bytes()).map_err(|error| {
