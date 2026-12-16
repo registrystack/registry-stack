@@ -334,6 +334,67 @@ pub struct IdentityFacts {
     pub access_profiles: Vec<AccessProfile>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub assertion_issuers: Vec<AssertionIssuer>,
+    /// The product's `authentication.callContext` verifier, as
+    /// `registry_platform_oidc::call_context_facts` states it. Omitted: the
+    /// product verifies no call context.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub call_context: Option<CallContextFacts>,
+}
+
+/// How a product's access-token issuer keys compare with the public keys of
+/// its call context verifier. It carries the result only: no key, key set,
+/// thumbprint or reference.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(
+    remote = "Self",
+    rename_all = "kebab-case",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
+#[cfg_attr(
+    feature = "schema",
+    derive(schemars::JsonSchema),
+    schemars(!remote, tag = "issuerKeys")
+)]
+pub enum CallContextFacts {
+    /// Every issuer key set was read where the facts were written, and none
+    /// holds a call context key.
+    ComparedClean {},
+    /// No key set that was read holds a call context key, and at least one
+    /// was not compared: its keys are fetched at run time, or it could not
+    /// be read where the facts were written.
+    NotCompared {},
+    /// An issuer entry's key set holds a call context key.
+    Reused {
+        /// The issuer entry whose key set holds the key.
+        #[cfg_attr(feature = "schema", schemars(with = "registry_platform_yaml::LocalId"))]
+        issuer_id: String,
+        /// The key's `kid` in that key set, or in the call context key set
+        /// when the issuer's copy carries none.
+        #[serde(default)]
+        kid: Option<String>,
+    },
+}
+
+registry_platform_yaml::tagged_union!(CallContextFacts, tag = "issuerKeys");
+
+impl Serialize for CallContextFacts {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeMap;
+        let mut map = serializer.serialize_map(None)?;
+        match self {
+            Self::ComparedClean {} => map.serialize_entry("issuerKeys", "compared-clean")?,
+            Self::NotCompared {} => map.serialize_entry("issuerKeys", "not-compared")?,
+            Self::Reused { issuer_id, kid } => {
+                map.serialize_entry("issuerKeys", "reused")?;
+                map.serialize_entry("issuerId", issuer_id)?;
+                if let Some(kid) = kid {
+                    map.serialize_entry("kid", kid)?;
+                }
+            }
+        }
+        map.end()
+    }
 }
 
 impl IdentityFacts {
@@ -350,6 +411,7 @@ impl IdentityFacts {
             claims: BTreeMap::new(),
             access_profiles: Vec::new(),
             assertion_issuers: Vec::new(),
+            call_context: None,
         }
     }
 
@@ -468,7 +530,9 @@ pub fn valid_client_id(client: &str) -> bool {
         && ExternalId::new(client).is_ok()
 }
 
-fn valid_text(value: &str) -> bool {
+/// Bounded printable text: what a facts document accepts as a purpose or a
+/// call context `kid`.
+pub fn valid_text(value: &str) -> bool {
     !value.is_empty()
         && value.len() <= MAXIMUM_NAME_BYTES
         && value.bytes().all(|byte| byte.is_ascii_graphic())
@@ -907,6 +971,24 @@ fn check(document: &Document, facts: &IdentityFacts) -> Vec<Diagnostic> {
             }
         }
     }
+    if let Some(CallContextFacts::Reused { issuer_id, kid }) = &facts.call_context {
+        if LocalId::new(issuer_id.clone()).is_err() {
+            error(
+                "/callContext/issuerId",
+                "identity.facts.invalid-id",
+                "the issuer entry id is not a local identifier",
+                "Regenerate this product's identity facts.",
+            );
+        }
+        if kid.as_deref().is_some_and(|kid| !valid_text(kid)) {
+            error(
+                "/callContext/kid",
+                "identity.facts.invalid-id",
+                "the key id is not bounded printable text",
+                "Regenerate this product's identity facts.",
+            );
+        }
+    }
     found
 }
 
@@ -983,3 +1065,7 @@ pub fn valid_scope_token(value: &str) -> bool {
             byte == 0x21 || (0x23..=0x5b).contains(&byte) || (0x5d..=0x7e).contains(&byte)
         })
 }
+
+#[cfg(test)]
+#[path = "identity_facts_tests.rs"]
+mod tests;

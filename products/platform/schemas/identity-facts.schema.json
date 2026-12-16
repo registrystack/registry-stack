@@ -192,6 +192,64 @@
         }
       ]
     },
+    "CallContextFacts": {
+      "description": "How a product's access-token issuer keys compare with the public keys of\nits call context verifier. It carries the result only: no key, key set,\nthumbprint or reference.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "description": "Every issuer key set was read where the facts were written, and none\nholds a call context key.",
+          "properties": {
+            "issuerKeys": {
+              "const": "compared-clean",
+              "type": "string"
+            }
+          },
+          "required": [
+            "issuerKeys"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "No key set that was read holds a call context key, and at least one\nwas not compared: its keys are fetched at run time, or it could not\nbe read where the facts were written.",
+          "properties": {
+            "issuerKeys": {
+              "const": "not-compared",
+              "type": "string"
+            }
+          },
+          "required": [
+            "issuerKeys"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "An issuer entry's key set holds a call context key.",
+          "properties": {
+            "issuerId": {
+              "$ref": "#/$defs/LocalId",
+              "description": "The issuer entry whose key set holds the key."
+            },
+            "issuerKeys": {
+              "const": "reused",
+              "type": "string"
+            },
+            "kid": {
+              "description": "The key's `kid` in that key set, or in the call context key set\nwhen the issuer's copy carries none.",
+              "maxLength": 128,
+              "pattern": "^[!-~]+$",
+              "type": "string"
+            }
+          },
+          "required": [
+            "issuerKeys",
+            "issuerId"
+          ],
+          "type": "object"
+        }
+      ]
+    },
     "ClaimType": {
       "description": "The type of a claim's value.",
       "enum": [
@@ -272,6 +330,10 @@
     },
     "audience": {
       "type": "string"
+    },
+    "callContext": {
+      "$ref": "#/$defs/CallContextFacts",
+      "description": "The product's `authentication.callContext` verifier, as\n`registry_platform_oidc::call_context_facts` states it. Omitted: the\nproduct verifies no call context."
     },
     "claims": {
       "additionalProperties": {
