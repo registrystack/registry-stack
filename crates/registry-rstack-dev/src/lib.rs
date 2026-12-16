@@ -833,7 +833,13 @@ pub fn run(args: Args, stdout: &mut dyn Write, stderr: &mut dyn Write) -> ExitCo
             clean,
             json,
         } => {
-            let outcome = if recover {
+            let outcome = if (recover || clean) && !run_dir_name(&run_id) {
+                let option = if recover { "--recover" } else { "--clean" };
+                Err(Usage(format!(
+                    "{option} needs the run ID printed by rstack dev start. Find it with rstack dev status {run_id}"
+                ))
+                .into())
+            } else if recover {
                 recover_run(&run_id)
             } else {
                 stop_with_clean(&run_id, clean)
@@ -1166,12 +1172,10 @@ fn emit(output: &mut dyn Write, report: &Value, machine: bool) -> std::io::Resul
             writeln!(output, "  Skipped askOnStart because a journey failed.")?;
         } else {
             let command = ask["command"].as_str().expect("repeat command");
-            let (question, person) = command
-                .strip_prefix("rstack evidence ask ")
-                .and_then(|args| args.rsplit_once(" --as "))
-                .expect("Evidence ask arguments");
-            let question = question.replacen(" --subject ", " about ", 1);
-            write!(output, "  Asked {question} as {person}: ")?;
+            let member = |name: &str| ask[name].as_str().expect("askOnStart member");
+            let (definition, subject, person) =
+                (member("definition"), member("subject"), member("as"));
+            write!(output, "  Asked {definition} about {subject} as {person}: ")?;
             if let Some(answer) = ask["answer"].as_str() {
                 let purpose = ask["purpose"].as_str().expect("verified purpose");
                 writeln!(
@@ -1723,6 +1727,9 @@ fn finish_start(
             quote_shell_word(&ask.subject),
             ask.person
         );
+        result["definition"] = json!(ask.definition);
+        result["subject"] = json!(ask.subject);
+        result["as"] = json!(ask.person);
         result["command"] = json!(command);
         failed = result["ok"] == false;
         report["askOnStart"] = result;
@@ -2345,7 +2352,7 @@ fn worker(root: &Path, output: &mut dyn Write) -> Result<()> {
                 if state_exists && !input.clean {
                     check_daemon(state, &daemon)?;
                 }
-                engine.require_free_volume(key)?;
+                engine.require_free_volume(key, run_is_live)?;
                 let volume_exists = engine.has_project_volume(key)?;
                 products.ensure_active()?;
                 retained_volume = !input.clean && volume_exists;
@@ -3336,7 +3343,7 @@ fn clean_project(engine: &Docker, state: &Path, key: &str) -> Result<()> {
     let generation = read_private(&state.join("generation"))?
         .with_context(|| format!("missing project generation. {CLEAN_START_HINT}"))?;
     check_daemon(state, &engine.daemon_id()?)?;
-    engine.require_free_volume(key)?;
+    engine.require_free_volume(key, run_is_live)?;
     if engine.has_project_volume(key)? {
         ensure!(
             engine.volume_generation(key)?.as_bytes() == generation,
@@ -3405,8 +3412,9 @@ fn project_for_ended_run(root: &Path, run_id: &str) -> Result<Option<(String, Pa
 
 fn stop_with_clean(run_id: &str, clean: bool) -> Result<Value> {
     if !clean {
-        if run_id == "." {
-            let id = project_run_id(Path::new("."), &state_dir()?)?;
+        // Like status, anything that is not a run ID names a project.
+        if !run_dir_name(run_id) {
+            let id = project_run_id(Path::new(run_id), &state_dir()?)?;
             return stop(&id);
         }
         return stop(run_id);
@@ -3640,6 +3648,12 @@ fn simple_report(run_id: &str, status: &str) -> Value {
 /// Whether a supervisor that took its lock has since vanished. The lock file
 /// appears just before the lock is taken, so a first sighting is confirmed
 /// after one poll before it counts.
+/// Whether a run still has its supervisor, including one that is still starting.
+fn run_is_live(run_id: &str) -> bool {
+    run_dir(run_id)
+        .is_ok_and(|root| root.exists() && supervisor_gone(&root).is_ok_and(|gone| !gone))
+}
+
 fn supervisor_gone(root: &Path) -> Result<bool> {
     for attempt in 0..2 {
         if !root.join("worker.lock").exists() || supervisor_running(root)? {
@@ -4912,7 +4926,10 @@ exit {exit}
                 format!("rstack evidence ask adult-status --subject {subject} --as caller");
             assert_eq!(
                 report["askOnStart"],
-                json!({"command": command, "ok": true, "answer": answer, "purpose": "age-check"})
+                json!({
+                    "definition": "adult-status", "subject": subject, "as": "caller",
+                    "command": command, "ok": true, "answer": answer, "purpose": "age-check"
+                })
             );
             assert!(report.get("recovery").is_none());
             assert_eq!(
@@ -5006,6 +5023,7 @@ exit {exit}
             assert_eq!(
                 report["askOnStart"],
                 json!({
+                    "definition": "adult-status", "subject": "missing", "as": "caller",
                     "command": "rstack evidence ask adult-status --subject missing --as caller",
                     "ok": false, "diagnostics": expected_diagnostics
                 })
@@ -5083,6 +5101,11 @@ exit {exit}
         let command =
             "rstack evidence ask adult-status --subject 'two words --as other' --as caller";
         assert_eq!(report["askOnStart"]["command"], command);
+        assert_eq!(report["askOnStart"]["subject"], subject);
+        // The human line comes from the members, never from parsing the command text.
+        assert!(human.contains(&format!(
+            "  Asked adult-status about {subject} as caller: no (purpose age-check"
+        )));
         assert!(human.contains(&format!("  Repeat it with {command}\n")));
     }
 

@@ -804,6 +804,42 @@ fn recover_of_an_absent_run_reports_it_stopped() {
 }
 
 #[test]
+fn stop_takes_a_project_path_and_names_the_run_id_for_clean_and_recover() {
+    let scratch = tempfile::tempdir().unwrap();
+    let state = scratch.path().join("state");
+    let project = scratch.path().join("age-check");
+    fs::create_dir(&project).unwrap();
+    let project = utf8(&project);
+
+    // Like status, stop treats anything that is not a run ID as a project path.
+    let output = dev_json(&state, &["stop", project]);
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_error_envelope(&report, "domain");
+    let message = report["error"]["message"].as_str().unwrap();
+    assert!(
+        message.starts_with("There is no live run for this project."),
+        "{message}"
+    );
+
+    for option in ["--clean", "--recover"] {
+        for target in [".", project] {
+            let output = dev_json(&state, &["stop", target, option]);
+            assert_eq!(output.status.code(), Some(2), "{output:?}");
+            let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+            assert_error_envelope(&report, "usage");
+            let message = report["error"]["message"].as_str().unwrap();
+            assert_eq!(
+                message,
+                format!(
+                    "{option} needs the run ID printed by rstack dev start. Find it with rstack dev status {target}"
+                ),
+            );
+        }
+    }
+}
+
+#[test]
 fn recover_refuses_a_run_with_a_running_supervisor() {
     let scratch = tempfile::tempdir().unwrap();
     let state = scratch.path().join("state");
@@ -3281,13 +3317,19 @@ fn a_malformed_plan_names_its_field_before_allocating_run_state() {
 #[test]
 fn a_run_id_cannot_name_a_path() {
     let scratch = tempfile::tempdir().unwrap();
+    // Plain stop reads a non-ID as a project, so only the options that need a
+    // run ID still answer with it. None of them may touch the path.
+    for option in ["--clean", "--recover"] {
+        let result = dev_json(scratch.path(), &["stop", "../other-run", option]);
+        assert!(!result.status.success());
+        let report: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
+        assert!(report["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("run ID"));
+    }
     let result = dev_json(scratch.path(), &["stop", "../other-run"]);
     assert!(!result.status.success());
-    let report: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
-    assert!(report["error"]["message"]
-        .as_str()
-        .unwrap()
-        .contains("run ID"));
     assert_eq!(fs::read_dir(scratch.path()).unwrap().count(), 0);
 }
 

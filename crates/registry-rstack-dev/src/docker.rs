@@ -182,7 +182,8 @@ impl Docker {
         Ok(())
     }
 
-    pub(super) fn require_free_volume(&self, key: &str) -> Result<()> {
+    /// `live` says whether a run ID still has its supervisor.
+    pub(super) fn require_free_volume(&self, key: &str, live: impl Fn(&str) -> bool) -> Result<()> {
         let filter = format!("volume={}", volume_name(key));
         let held = self.run(
             &[
@@ -199,6 +200,10 @@ impl Docker {
         if let Some(holder) = held.lines().next() {
             let (run_id, name) = holder.rsplit_once(' ').unwrap_or(("", holder));
             if super::run_dir_name(run_id) {
+                // Recovery refuses a live supervisor, so name the stop that works.
+                if live(run_id) {
+                    anyhow::bail!("Run {run_id} is already live for this project. Use it, or stop it with rstack dev stop {run_id}");
+                }
                 anyhow::bail!("run {run_id} still holds this project's volume. Run rstack dev stop {run_id} --recover");
             }
             anyhow::bail!("container {name} holds this project's volume. Stop and remove it before starting this project");
@@ -1284,10 +1289,33 @@ mod tests {
         .unwrap();
         let error = fake
             .docker
-            .require_free_volume(RUN_ID)
+            .require_free_volume(RUN_ID, |_| false)
             .unwrap_err()
             .to_string();
         assert!(error.contains(&format!("rstack dev stop {RUN_ID} --recover")));
+    }
+
+    #[test]
+    fn held_volume_of_a_live_run_names_plain_stop() {
+        let fake = Fake::new();
+        fake.start(Image::for_plan(false)).unwrap();
+        fs::write(
+            fake.state().join("volume-holder"),
+            format!("{RUN_ID} rstack-dev-{RUN_ID}"),
+        )
+        .unwrap();
+        let error = fake
+            .docker
+            .require_free_volume(RUN_ID, |run_id| run_id == RUN_ID)
+            .unwrap_err()
+            .to_string();
+        // Recovery refuses a live supervisor, so a live holder is answered in one hop.
+        assert_eq!(
+            error,
+            format!(
+                "Run {RUN_ID} is already live for this project. Use it, or stop it with rstack dev stop {RUN_ID}"
+            )
+        );
     }
 
     #[test]
