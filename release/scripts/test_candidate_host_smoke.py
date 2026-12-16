@@ -275,10 +275,16 @@ class CandidateHostSmokeTest(TestCase):
                     "restoreReviewRequired": False,
                 },
             }
-            check = self.enterContext(mock.patch.object(inputs.subprocess, "check_output", return_value=json.dumps({
-                "ok": True, "command": "check", "status": "valid", "workflow": "reference-coordinator",
+            check_report = {
+                **json.loads(
+                    (ROOT / "products/coordinator/examples/formats/ctl-report.json").read_text()
+                ),
+                "workflow": "reference-coordinator",
                 "workflowRevision": DIGEST,
-            })))
+            }
+            check = self.enterContext(mock.patch.object(
+                inputs.subprocess, "check_output", return_value=json.dumps(check_report),
+            ))
             receipt.write_text(json.dumps(proof))
             inputs.verify_coordinator_receipt(stage, receipt)
             self.assertEqual(check.call_args.args[0], [
@@ -356,6 +362,24 @@ class CandidateHostSmokeTest(TestCase):
                 with self.assertRaises(inputs.CandidateError):
                     inputs.verify_coordinator_receipt(stage, receipt)
             receipt.write_text(json.dumps(proof))
+            for name, bad_report in (
+                ("missing-outcome", {k: v for k, v in check_report.items() if k != "outcome"}),
+                ("warnings-outcome", {**check_report, "outcome": "valid-with-warnings"}),
+                ("wrong-outcome", {**check_report, "outcome": "invalid"}),
+                ("legacy-status-only", {
+                    k: v for k, v in {**check_report, "status": "valid"}.items() if k != "outcome"
+                }),
+                ("legacy-status-with-outcome", {**check_report, "status": "valid"}),
+                ("wrong-status", {**check_report, "status": "domain-refusal"}),
+                ("missing-status", {k: v for k, v in check_report.items() if k != "status"}),
+            ):
+                with self.subTest(check_report=name):
+                    check.return_value = json.dumps(bad_report)
+                    with self.assertRaisesRegex(
+                        inputs.CandidateError, "valid reference workflow",
+                    ):
+                        inputs.verify_coordinator_receipt(stage, receipt)
+            check.return_value = json.dumps(check_report)
             tool.write_bytes(b"different binary")
             check.reset_mock()
             with self.assertRaisesRegex(inputs.CandidateError, "sha256 mismatch"):

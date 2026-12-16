@@ -134,7 +134,8 @@ def expected_coordinator_workflow(stage, binding):
         not isinstance(report, dict)
         or report.get("ok") is not True
         or report.get("command") != "check"
-        or report.get("status") != "valid"
+        or report.get("status") != "complete"
+        or report.get("outcome") != "valid"
         or not isinstance(report.get("workflow"), str)
         or not re.fullmatch(r"[a-z][a-z0-9_-]{0,63}", report["workflow"])
     ):
