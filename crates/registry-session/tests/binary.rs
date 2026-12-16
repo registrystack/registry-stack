@@ -4675,16 +4675,25 @@ async fn serving_reports_interrupted_audit_publication_to_operators() {
     owner_only(&root.join("citizen-secret"), b"fixture-client-secret");
 
     let schema = support::StoreSchema::create().await;
-    let text = with_store(include_str!(
-        "../../../products/platform/examples/session/runtime.yaml"
-    ))
-    .replace("10.0.0.5:8120", &public_address.to_string())
-    .replace("10.0.0.5:8121", &check_address.to_string())
-    .replace("/run/secrets", root.to_str().expect("fixture directory"))
-    .replace(
-        "/var/lib/session/audit.jsonl",
-        active.to_str().expect("audit path"),
-    );
+    // Use the harness's loopback database and secret files in place of
+    // the example's TLS connection.
+    let text = EXAMPLE_RUNTIME
+        .replace(
+            "secret:file/session-runtime-url",
+            "secret:file/session-store-runtime-url",
+        )
+        .replace(
+            "secret:file/session-migration-url",
+            "secret:file/session-store-migration-url",
+        )
+        .replace("      caBundleRef: secret:file/session-database-ca\n", "")
+        .replace("10.0.0.5:8120", &public_address.to_string())
+        .replace("10.0.0.5:8121", &check_address.to_string())
+        .replace("/run/secrets", root.to_str().expect("fixture directory"))
+        .replace(
+            "/var/lib/session/audit.jsonl",
+            active.to_str().expect("audit path"),
+        );
     let text = schema.configure(&root, &[0x33; 32], &text);
     let runtime = root.join("runtime.yaml");
     fs::write(&runtime, text).expect("runtime file");
@@ -4755,37 +4764,24 @@ async fn serving_reports_interrupted_audit_publication_to_operators() {
     schema.drop_schema().await;
 }
 
-/// `example` with the store block it requires when it does not hold one.
-fn with_store(example: &str) -> String {
-    if example.contains("\n  store:\n") {
-        example.to_owned()
-    } else {
-        example.replace(
-            "\nsession:\n",
-            "\nsession:\n  store:\n    database:\n      runtimeUrlRef: secret:file/session-store-runtime-url\n      \
-             migrationUrlRef: secret:file/session-store-migration-url\n    sealingKeys:\n      current:\n        \
-             version: 1\n        keyRef: secret:file/session-sealing-key\n",
-        )
-    }
-}
+const EXAMPLE_RUNTIME: &str =
+    include_str!("../../../products/platform/examples/session/runtime.yaml");
 
 fn standalone_runtime() -> String {
-    with_store(include_str!(
-        "../../../products/platform/examples/session/runtime.yaml"
-    ))
-    .replace("10.0.0.5", "127.0.0.1")
-    .replace(
-        "modules:\n",
-        "gateway:\n  service: {host: 127.0.0.1, publicPort: 8120, checkPort: 8121}\nmodules:\n",
-    )
-    .replace(
-        "    audience: person\n",
-        "    audience: person\n    upstream: {cluster: registry, prefixRewrite: /}\n",
-    )
-    .replace(
-        "    signIn: citizen\n",
-        "    signIn: citizen\n    upstream: {cluster: pages}\n",
-    )
+    EXAMPLE_RUNTIME
+        .replace("10.0.0.5", "127.0.0.1")
+        .replace(
+            "modules:\n",
+            "gateway:\n  service: {host: 127.0.0.1, publicPort: 8120, checkPort: 8121}\nmodules:\n",
+        )
+        .replace(
+            "    audience: person\n",
+            "    audience: person\n    upstream: {cluster: registry, prefixRewrite: /}\n",
+        )
+        .replace(
+            "    signIn: citizen\n",
+            "    signIn: citizen\n    upstream: {cluster: pages}\n",
+        )
 }
 
 /// Run `gateway envoy` on `runtime_text`, with the sentinel secrets in the
