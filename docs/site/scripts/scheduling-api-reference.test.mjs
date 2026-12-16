@@ -36,6 +36,15 @@ test('scheduling-api.json is the generated output of scheduling-api.yaml', () =>
   assert.deepEqual(JSON.parse(read('../src/data/generated/scheduling-api.json')), tables);
 });
 
+test('appointment changes and recovery use the wire fields for both booking paths', () => {
+  const contract = page.split('## Contract boundary')[1].split('## Authority profiles')[0];
+  assert.match(contract, /observedRevision/);
+  const recovery = page.split('## Recover an unknown outcome')[1].split('\n## ')[0];
+  for (const field of ['POST /v1/holds', 'admission', 'externalReferences']) {
+    assert.ok(recovery.includes(field), field);
+  }
+});
+
 test('a rejected client and a missing task grant need different remedies', () => {
   const rows = tables.find((table) => table.id === 'problem-codes').rows;
   const when = new Map(rows.map(([code, , detail]) => [code.replace(/`/g, ''), detail]));
