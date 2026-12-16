@@ -692,11 +692,13 @@ On Linux, `rstack dev` runs children inside a Bubblewrap sandbox when namespaces
 Without a sandbox, the child runs as your OS user and can read local run credentials (`start` and `status` print a notice).
 Use `rstack dev start PROJECT --strict` to serve the built UI and refuse to start functions unless the sandbox works.
 Changing function code or declared secret values reloads in place.
-Adding or removing functions or changing limits restarts Session and ends active browser sessions, so sign in again.
+When a function or limit change restarts Session within a run, browser sessions survive.
+Stopping and starting the whole run creates a new Session database, so sign in again.
 
 {/* Evidence: clients/typescript/preview/function-generation.mjs resolveSandbox, startChild;
     crates/registry-rstack-dev/src/lib.rs add_preview_sandbox_notice;
-    crates/registry-rstack-dev/src/reload.rs session_function_edit. */}
+    crates/registry-rstack-dev/src/reload.rs session_function_edit;
+    crates/registry-rstack-dev/src/session_run.rs every_preview_session_keeps_its_sessions_in_the_runs_one_store. */}
 
 ### Serve a public search
 
