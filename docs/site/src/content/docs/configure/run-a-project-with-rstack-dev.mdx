@@ -178,6 +178,9 @@ Key fields in `dev.yaml`:
 - `audiences`: distinct token audience URIs keyed by project ID. Optional `personAudience` names a shared page audience (BReg only, because Casework, Messaging, and Evidence cannot share it).
   If you run more than one instance of a product, use each project ID in the role's `accessProfiles` and the function's `asCaller`.
   For [hosted identity generation](../../operate/advanced/generate-identity-configuration/#several-instances-of-one-product), use the same IDs under `audiences` in the deployment file.
+  To preview those functions, set `preview.actors`.
+  The page client uses the first BReg project in ID order.
+  Journey steps and bindings that name a product by kind require a single instance of that kind.
 - `people`: synthetic test identities with `subject`, `roles` (defined in `service.yaml`), optional product-keyed `claims`, optional `tokenFixtures` for refusal tests, and optional `clientCredentials: true` for ES256 `client_credentials` test workloads. Those clients do not appear in browser sign-in pickers, and their tokens last up to 300 seconds.
 - `journeyFile`: project-relative path to the startup journeys file. Inline `journey` keys are refused. When the BReg project is `.`, keep this file outside `tests/` because `bregctl check` treats every YAML file under `tests/` as a BReg test.
 
@@ -252,7 +255,12 @@ If you must change the issuer port and can lose all retained data, run `rstack d
 ### Authored journey file
 
 The file named by `journeyFile` uses `apiVersion: id.registrystack.org/formats/rstack/journeys/v1alpha1` and `kind: RStackJourneys` (`products/platform/generated/dev/journeys.v1alpha1.schema.json`).
-It holds 1 to 16 journeys, 1 to 32 steps per journey, and at most 64 steps total (up to 512 HTTP requests and 8 MiB transferred per journey).
+Define 1 to 16 journeys with 1 to 32 steps each, up to 64 steps in total.
+Each journey can make up to 512 HTTP requests and transfer up to 8 MiB.
+
+If you test named projects through functions alone, you can set `journeys: []`.
+With [an issuer you run](#use-an-issuer-you-run), you must use this empty list because the local runner cannot issue its tokens.
+
 Journeys are snapshotted at `start`, run in order, and are skipped on restarts against kept data unless the file changed or you ran `--clean`.
 
 Each step names `product`, `method`, `path` (under `/v1/` or `/.well-known/registry-adapter/effective-contract`), `as` (omitted for Discovery), optional `body` (JSON) or `raw` (`contentType` and `base64`), optional headers (`If-Match`, `Idempotency-Key`, `Registry-Source-Profile`), `expect` (`status`, `json`, `checks`, `code`), optional `capture` (`pointer`, `header` for `etag`, `find`, `value` with optional `query`), and optional `poll` (`maximumWaitMilliseconds` up to 60000, `pollIntervalMilliseconds` 50 to 5000).

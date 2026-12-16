@@ -407,20 +407,26 @@ signIns:
       scopes: []
 ```
 
-Session verifies the external ID token and exchanges it at `issuer.token` per product audience,
-refusing sign-in if any exchange returns unrequested scopes. Add a matching `sessionExchangeClients`
-entry (`id`, `identityProvider`, `products`, `roles`) in `identity-deployment.yaml` and validate
-with `--session-runtime-config`.
-In `products`, use the product name for a single instance.
-For several instances, use their [names from `audiences`](../../operate/advanced/generate-identity-configuration/#several-instances-of-one-product).
+Session verifies the external ID token and exchanges it at `issuer.token` for each product audience.
+If any exchange fails or returns scopes you did not request, Session refuses the sign-in.
 
-On pinned ThunderID 1.0.3, the generator refuses non-empty
-exchange scopes (`identity.session.exchange-grant-unenforced`), so keep `roles: []` and empty
-scopes, keep scope-requiring products (Casework, Document Store, `evidence-oid4vp`) off this
-external kind, and give BReg a dedicated `human` `requesterClients`-bound profile with
-`requiredScopes: unrestricted` and `sub` ownership row boundary (isolate each external provider to
-its own Records so identical `sub` values across providers cannot collide, keep provider client
-registrations stable so `sub` does not change, cap product token lifetime at 3600s).
+In `identity-deployment.yaml`, add a `sessionExchangeClients` entry for each external sign-in kind.
+
+- Set `id` to `productTokens.clientId` and `identityProvider` to `identityProvider.id`.
+- In `products`, use the product name for a single instance. For several instances, use their [names from `audiences`](../../operate/advanced/generate-identity-configuration/#several-instances-of-one-product).
+- Set `roles: []` and validate the pairing with `--session-runtime-config`.
+
+In the Session file, `productTokens.scopes: []` requests no scopes for any audience.
+If you use a map, give each exact audience URI an empty list, including any Casework source audience.
+
+With ThunderID 1.0.3, the generator rejects non-empty exchange scopes (`identity.session.exchange-grant-unenforced`).
+Keep products that require scopes (Casework, Document Store and `evidence-oid4vp`) off this sign-in kind.
+
+For BReg, bind a dedicated `human` profile to `requesterClients`.
+Set `requiredScopes: unrestricted` and limit each person to their own rows using `sub`.
+Keep each provider’s Records separate because two providers can issue the same `sub`.
+Keep client registrations stable so `sub` stays the same.
+Limit product token lifetimes to 3,600 seconds.
 
 ### Scope hold and product paths
 
