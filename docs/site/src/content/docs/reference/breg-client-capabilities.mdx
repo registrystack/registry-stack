@@ -44,9 +44,8 @@ Read options take a request struct in Rust (`BRegListRequest`), keyword argument
 Mutations take positional arguments in all three languages.
 In Node.js, `startProposal`, `listProposals`, and `prepareProposal` take plain JSON objects (dicts in Python, typed values in Rust), and many methods have a `*Json` twin returning exact response text in `valueJson` for lossless number parsing.
 
-Only Rust offers `with_actor_statement` to derive a client that
-[states an actor for a party](../../configure/breg-access/#configure-a-service-profile-for-a-stated-actor).
-In 0.60 the Node and Python clients send neither a party nor an actor.
+Only Rust offers `with_actor_statement` to derive a client that [states an actor for a party](../../configure/breg-access/#configure-a-service-profile-for-a-stated-actor).
+In 0.60 the Node.js and Python clients send neither a party nor an actor.
 
 {/* Evidence: products/breg/contracts/client-capabilities.json,
     products/breg/scripts/check_client_capabilities.py,

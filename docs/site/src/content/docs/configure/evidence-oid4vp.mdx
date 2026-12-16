@@ -129,8 +129,11 @@ Principal binding and Session integration:
 - Each lookup selects one acquisition channel with no fallback, sending the session reference and presenting principal to Evidence (which calls `POST /v1/presentations/read` with its `evidenceCredentials` token).
   Evidence rejects principal mismatches with `503 source.unavailable`, and because Evidence cannot identify which relying party a session targeted, run one relying party per Evidence deployment serving wallet channels.
 - `POST /v1/sessions` refuses missing/empty `sub` (`403` `token-subject`) and delegated tokens carrying `act` or `may_act` (`401`).
-- With native Registry Session sign-in kinds, declare a Session module with `product: evidence-oid4vp` on a dedicated audience, add `requiredScope` to admitted sign-in kinds, list `oid4vp-applicant` in `sessionApps[].products` in `PlatformIdentityDeployment` (via `evidence-oid4vp generate identity-facts --role applicant`), and open sessions through Session `asCaller` (`actorKind: human`, listing each Session `clientId` in `applicantTokens.issuers.<id>.allowedClients`).
-  Standalone portals supply a non-delegated per-person token, while external Session sign-in kinds keep a shared service actor until external product-token exchange enforces scopes.
+- With native Registry Session sign-in kinds, declare a page-only Session module with `product: evidence-oid4vp` on a dedicated audience, add `requiredScope` to admitted sign-in kinds, list `oid4vp-applicant` in `sessionApps[].products` in `PlatformIdentityDeployment` (via `evidence-oid4vp generate identity-facts --role applicant`), and set `actorKind: human` with each admitted Session sign-in `clientId` in `applicantTokens.issuers.<id>.allowedClients`.
+- Do not list an `evidence-oid4vp` module under a Session function's `asCaller` or `asService.products`: the `service.yaml` compiler omits `evidence-oid4vp` from its nine callable product kinds.
+  `registry-session check` refuses `evidence-oid4vp` in non-public `asCaller` or `asService.products` (`platform.session-runtime.function-product-not-callable`) and in public `asService.products` (`platform.session-runtime.function-public-product`), and refuses `asCaller` on public functions (`platform.session-runtime.function-public-caller`).
+- Standalone portals outside Session supply a non-delegated per-person token whose `sub` is the resident, with `applicantTokens.issuers.<id>.allowedClients` naming that portal client.
+  Under external scope-free Session sign-in kinds, a standalone portal client outside Session functions uses a shared service actor (`actorKind: service` with a non-empty `sub`, which binds no resident at the session level) while external product-token exchange grants remain held.
 
 For `subjectLink: attribute-match`, declare `comparedClaim` (disclosed claim), `comparedSelector` (`role`, `profile`, `field`), and optional `normalisationProfile` (for example `name-match-v1`, omitted means exact byte comparison) under `acquisition.holderPresented`.
 On match, disclosed claims enter `exchange.body.values` with opaque `PresentedFacts` attached.
@@ -141,7 +144,12 @@ On mismatch, the verifier withholds `PresentedFacts`, the pack route receives `{
     crates/registry-evidence/src/wallet_presentation.rs, StatusMode, RawConfig, READ_PATH;
     crates/registry-evidence/src/wallet_channel_tests.rs, wrong_resident_verifier_not_found_is_source_unavailable_without_disclosure_or_canary_leak;
     crates/registry-evidence-oid4vp/src/service.rs, create_session;
-    crates/registry-session/src/{config,offline}.rs, ModuleProduct::EvidenceOid4vp. */}
+    crates/registry-session/src/{config,offline}.rs, ModuleProduct::EvidenceOid4vp;
+    crates/registry-session/src/config.rs, ModuleProduct::callable_product_kind;
+    crates/registry-session/src/config/functions.rs, session_refuses_function_reaching_evidence_oid4vp_module,
+    service_compiler_and_session_agree_on_callable_products;
+    crates/registry-session/tests/functions.rs, evidence_oid4vp_function_target_is_refused_before_starting_a_session;
+    crates/registry-platform-config/src/service_compiler.rs, ProductKind. */}
 
 ## Check, serve, and operate
 

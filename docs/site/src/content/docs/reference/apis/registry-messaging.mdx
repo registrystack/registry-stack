@@ -16,11 +16,11 @@ import ApiReferenceTable from '../../../../components/ApiReferenceTable.astro';
 
 Registry Messaging serves one HTTP contract for submitting, reading, and cancelling messages, previewing templates, and receiving provider delivery callbacks.
 This contract is an [experimental surface](../../api-stability/#experimental-surfaces) and may change in any minor release.
-Open the [generated Messaging API operations](../messaging/) for every route, parameter, schema, and reachable problem code (the runtime does not serve `openapi.json`, and `/metrics` lives only on the separate metrics listener).
+Open the [generated Messaging API operations](../messaging/) for routes, parameters and schemas (the runtime does not serve `openapi.json`, and `/metrics` lives only on the separate metrics listener).
 
 ## Contract boundary
 
-Caller routes require `Authorization: Bearer <token>` with an RFC 9068 `at+jwt` from the configured issuer for this deployment's audience and an admitted client (scopes from `scope` or the configured scope claim).
+Caller routes require `Authorization: Bearer <token>` with an RFC 9068 `at+jwt` from a configured issuer for its audience and an admitted client (scopes from `scope` or the configured scope claim).
 `/health` and `/ready` take no token (`GET /ready` returns `503 service.unavailable` when migrations or the active package ledger do not match).
 Refusals use the [shared RFC 9457 problem envelope](../../errors/#problem-envelope) under `https://id.registrystack.org/problems/registry-messaging/` with `Cache-Control: no-store` and `traceparent`.
 
@@ -68,6 +68,23 @@ Per-profile limits return `429` with `Retry-After` in seconds (or `503 service.u
     crates/registry-messaging/src/limits.rs, CallerLimits, LimitRefusal;
     crates/registry-messaging-core/src/problem.rs, QuotaExceeded, RateLimitExceeded. */}
 
+### Session call context
+
+After accepting the bearer and resolving its access profile, Messaging applies these checks in order:
+
+1. Without a [Session verifier](../../messaging-configuration/#verify-session-calls), Messaging ignores `Txn-Token`. With a verifier the header is optional, and a repeated or invalid `Txn-Token` returns `400 call-context.invalid`.
+2. If either `Registry-Acting-For` or `Registry-Acting-For-Actor` is present, Messaging returns `403 acting-for.unsupported`, with or without a verifier.
+3. If neither header is present but the verified context names a party, Messaging returns `400 call-context.invalid`.
+
+Neither refusal carries a `WWW-Authenticate` challenge or opens an audit entry.
+For an invalid context, use the response trace to [diagnose the refusal](../../../operate/messaging/#troubleshooting).
+
+{/* Evidence: crates/registry-messaging/src/auth.rs authenticate;
+    crates/registry-messaging/src/http.rs authenticate and problem_answer;
+    crates/registry-messaging-core/src/problem.rs ProblemCode;
+    crates/registry-platform-oidc/src/call_context.rs refuse_unsupported_acting_for;
+    crates/registry-platform-oidc/src/call_context/verification.rs verify_optional_header_at. */}
+
 ## Submission and message status
 
 `POST /v1/messages` takes a closed camelCase JSON object naming `senderProfile`, `to` (`{"email": ...}` or E.164 `{"phone": ...}`), either `template` (`id`, `version`, `locale`, `data` validated against the template JSON Schema) or direct `content` (`text`, plus `subject` for email), and optional `notBefore`, `expiresAt`, and `correlationId` (at most 128 bytes, no control chars).
@@ -104,7 +121,8 @@ Unparseable payloads return `422 callback.unreadable`, and store failures return
 
 ## Problem codes
 
-Every Messaging refusal carries a code and HTTP status from this closed catalogue (`request.not-found` answers undeclared paths).
+Read the response `code` alongside its HTTP status (`request.not-found` answers undeclared paths).
+For bearer routes, also check the [Session call context refusals](#session-call-context).
 
 <ApiReferenceTable id="problem-codes" source="messaging-api" />
 

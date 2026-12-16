@@ -15,12 +15,31 @@ This page states Registry Render's authentication refusal boundary and accepted 
 
 ## Authentication and refusal recording
 
-Production requires OIDC under `authentication.oidc.issuers` with explicit `allowedClients` (`act`, `may_act`, and `cnf` return `401`, denied callers `403`, unavailable JWKS `503`). Refusals increment `render_request_refusals_total{check}` across 45 closed checks (served on private `metricsListener` when configured, otherwise inspect rate-limited refusal logs, and audit failures answer as audit errors without incrementing, see [Refused requests](../#refused-requests)). Secret files follow [Secret files](../hardening-checklist/#secret-files) (use `mountPolicy: compose-native` only in dedicated single-identity containers).
+Production requires OIDC under `authentication.oidc.issuers` with explicit `allowedClients` (`act`, `may_act`, and `cnf` return `401`, denied callers `403`, unavailable JWKS `503`).
+
+The bearer determines access. [Session's signed call context](../../reference/render-configuration/#verify-session-call-context) adds audit attribution without granting permissions. The same checks apply to document inventory, rendering, and sealing when enabled:
+
+1. Render checks the bearer, including the required route scope for OIDC.
+2. With a verifier, Render accepts a missing `Txn-Token` but returns `400 call-context.invalid` for a repeated or invalid token. Without a verifier, Render ignores `Txn-Token`.
+3. Render returns `403 acting-for.unsupported` for either `Registry-Acting-For` or `Registry-Acting-For-Actor`, even without a verifier or with the loopback development key.
+4. A verified context naming a party without either header returns `400 call-context.invalid`.
+
+Neither context nor party refusals send a Bearer challenge. Render keeps the credential fingerprint in `record.caller`, uses no audit hash key, and omits `principalPseudonym` and `clientPseudonym`. The [audit context](../../operate/registry-render/#keep-the-audit-file) contains no token, raw identity, or party reference.
+
+Access refusals, including invalid call context and unsupported party headers, increment `render_request_refusals_total{check}` across 45 closed checks (served on private `metricsListener` when configured, otherwise inspect the log and audit entries, see [Refused requests](../#refused-requests)). The rate-limited `request refused` log line carries `failed_check` and the response trace ID. If Render cannot record an access refusal, it returns an audit failure and does not count the original refusal. The [early body checks](../../operate/registry-render/#keep-the-audit-file) keep their original response. Secret files follow [Secret files](../hardening-checklist/#secret-files) (use `mountPolicy: compose-native` only in dedicated single-identity containers).
+
+{/* Evidence: crates/registry-render/src/server.rs, router(), require_bearer, problem_answer;
+    products/render/generated/registry-render.openapi.json;
+    crates/registry-platform-oidc/src/call_context.rs, refuse_unsupported_acting_for;
+    crates/registry-platform-oidc/src/call_context/verification.rs, verify_optional_header, VerifiedCallContext::to_audit;
+    crates/registry-render/src/audit.rs, RenderAuditEvent;
+    crates/registry-platform-audit/src/call_context.rs, CallContextAudit. */}
 
 {/* Evidence: products/render/schemas/runtime.schema.json;
     crates/registry-render/src/auth.rs, verifier_failure, a_delegated_token_is_refused;
     crates/registry-render/src/auth/token_characterisation.rs;
-    crates/registry-render/src/server.rs each_refusal_is_counted_and_logged_under_its_check,
+    crates/registry-render/src/server.rs refuse_access, refuse_oversized_bodies, record_refusals,
+    each_refusal_is_counted_and_logged_under_its_check,
     refusal_answers_match_the_golden, name_failed_check and the_development_body_names_the_failed_check_and_production_does_not;
     crates/registry-render/tests/golden/authentication_refusals.json;
     crates/registry-platform-config/src/blocks.rs, COMPOSE_NATIVE_SECRET_MOUNT. */}

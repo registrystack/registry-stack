@@ -119,23 +119,17 @@ Key configuration rules:
 Set `functions.serviceId` whenever you declare `functions`.
 If any function admits a `page`, `machine`, or `coordinator` caller, Session requires a key to sign the call context.
 With public callers only or no functions, you can omit the key unless people need to [act for a party](#act-for-a-party).
-
-Add this top-level block to the runtime file when you need signing.
+Add this top-level block to the runtime file when you need signing:
 
 ```yaml
 callContext:
   signingKeyRef: secret:file/call-context-key
 ```
 
-Store one private JSON Web Key (JWK) in `call-context-key` under the file provider root.
-Restrict the file to the Session account.
-Use `kty: EC`, `crv: P-256`, and an explicit `alg: ES256`.
-Give the key a nonblank `kid` of at most 1024 bytes without control characters.
-
-Reserve this key for call contexts.
-Keep separate keys for sign-in, product token exchange, service identities, and development product signing.
-The offline `check` rejects a shared reference or an environment secret for the context key.
-Startup also refuses the same key in different files by comparing public key thumbprints.
+- Store one private JSON Web Key (JWK) in `call-context-key` under the file provider root, readable only by the Session account.
+  Use `kty: EC`, `crv: P-256`, an explicit `alg: ES256`, and a nonblank `kid` of at most 1024 bytes without control characters.
+- Reserve this key for call contexts. Keep separate keys for sign-in, product token exchange, service identities, and development product signing.
+  The offline `check` rejects a shared reference or an environment secret for the context key, and startup refuses the same key in different files by comparing public key thumbprints.
 
 {/* Evidence: crates/registry-session/src/config/functions.rs signing_key_required_when_a_function_admits_a_non_public_caller, service_id_required_with_a_functions_block;
     crates/registry-session/src/config.rs call_context_signing_key_requires_a_file_secret_provider, call_context_signing_key_refuses_reused_signer_references;
@@ -143,27 +137,21 @@ Startup also refuses the same key in different files by comparing public key thu
     crates/registry-session/src/runtime.rs load_call_context_signer, context_key_sharing_another_signer_key_refuses_to_start;
     crates/registry-platform-oidc/src/call_context/verification.rs is_valid_kid, MAX_CALL_CONTEXT_KID_BYTES. */}
 
-Run this command offline to obtain the public key for verifiers.
+Export the public key for verifiers offline:
 
 ```bash
 registry-session --runtime-config /etc/registry-session/runtime.yaml call-context public-jwks
 ```
 
-Session validates the runtime file and reads only the context key.
-It makes no network call and opens no listener or audit journal.
+Session validates the runtime file and reads only the context key, with no network call, listener, or audit journal.
 This export cannot detect a copy of the key in another file.
-On exit 0, share only standard output, a JSON Web Key Set (JWKS) containing the single public key.
-Keep the private file with Session.
+On exit 0, share only standard output, a JSON Web Key Set (JWKS) containing the single public key, and keep the private file with Session.
+Production is the default. For a development runtime, add `--posture development` before `call-context` (posture warnings go to standard error).
+If Session refuses the export, standard output stays empty. Read the diagnostic on standard error and retry after correcting the cause:
 
-Production is the default.
-For a development runtime, add `--posture development` before `call-context`.
-Posture warnings go to standard error.
-If Session refuses the export, standard output stays empty.
-Read the diagnostic on standard error and retry after correcting the cause.
-
-- Exit 1 covers an unreadable or invalid runtime file, a missing `callContext` block, or an unusable key.
+- Exit 1: an unreadable or invalid runtime file, a missing `callContext` block, or an unusable key.
   Check the file permissions and key fields. Production refuses a world-readable key file.
-- Exit 2 covers a missing `--runtime-config` or conflicting posture declarations.
+- Exit 2: a missing `--runtime-config` or conflicting posture declarations.
   Make sure `--posture` and `REGISTRY_STACK_POSTURE` agree if you set both.
 
 {/* Evidence: crates/registry-session/src/main.rs main;
@@ -293,10 +281,13 @@ matching `Origin`, and `Sec-Fetch-Site: same-origin`.
 
 Identify Session problems by BOTH `registry-session-answer: 1` and `type` prefix
 `https://id.registrystack.org/problems/registry-platform/session/` (`401 session.expired`, `403
-session.refused`, `503 session.unavailable`, `400 session.return-refused`, `429
-session.rate-limited`, `503 session.busy` with `Retry-After: 1`, `404/405/500`). A plain `403`
-without `registry-session-answer` is the CSRF filter rejecting a bad or missing `Origin`, not an
-expired session.
+session.refused`, `503 session.unavailable`, `400 session.return-refused`, `400
+session.acting-for-invalid` for an invalid party choice, `429 session.rate-limited`, `503
+session.busy` with `Retry-After: 1`, `404/405/500`). `acting-for.unsupported` (`403`) is the one
+Session problem outside the `session.` prefix, using
+`https://id.registrystack.org/problems/registry-platform/acting-for/unsupported` with the same
+marker. A plain `403` without `registry-session-answer` is the CSRF filter rejecting a bad or
+missing `Origin`, not an expired session.
 
 Sign out only via a top-level form `POST` to `/session/sign-out` (not `fetch`).
 
@@ -315,17 +306,14 @@ From the signed-in page, send `Registry-Client: page` on every request, includin
    On `200`, read the JSON response as `list`.
    Stop if the list is empty or its top-level `register` is missing or empty.
    Let the person select an item (`selected`) from `list.parties`.
-2. Send `PUT /session/acting-for` with `Content-Type: application/json`.
-   In the JSON object, set `register` to `list.register` and `party` to `selected.party`.
+2. Send `PUT /session/acting-for` with `Content-Type: application/json`, setting `register` to `list.register` and `party` to `selected.party`.
    The list supplies the register's audience so the page needs no environment-specific value.
-   Stop unless the response is `204`.
-   A refused choice can leave an earlier one in place.
-3. Read `GET /session/me` immediately.
+   Stop unless the response is `204`. A refused choice can leave an earlier one in place.
+3. Read `GET /session/me` immediately. It returns the sign-in kind, selected claims, and `actingFor` (`null` until a party is chosen).
    Proceed only on `200` with `actingFor.register` and `actingFor.party` matching the submitted pair exactly.
    If either differs or `actingFor` is `null`, ask the person to choose again.
 
-To switch, repeat steps 2 and 3 with another item from the same list.
-BReg refuses the list request while a party is chosen.
+To switch, repeat steps 2 and 3 with another item from the same list. BReg refuses the list request while a party is chosen.
 To return to the person's own name, send `DELETE /session/acting-for` and wait for `204`.
 Then `GET /session/me` reports `actingFor: null` and you can fetch a fresh list.
 
@@ -338,32 +326,35 @@ Then `GET /session/me` reports `actingFor: null` and you can fetch a fresh list.
     a_person_can_choose_switch_and_clear_a_party_without_re_signing_in,
     invalid_acting_for_choice_returns_bad_request_and_preserves_prior_choice. */}
 
-`PUT /session/acting-for` evaluates these checks in order and stops at the first failure:
+`PUT /session/acting-for` stops at the first failed check, in this order:
 
-- Failing the same-origin entry rule (matching sign-out: `Origin` equal to `publicOrigin`, or `Registry-Client: page` when `Origin` is absent, and `Sec-Fetch-Site: same-origin` when present) returns `403 session.refused`.
-- A missing or ended session returns `401 session.expired`.
-- An unconfigured `callContext.signingKeyRef` returns `403 acting-for.unsupported`.
-- A malformed, oversized (over 4 KiB), non-object, unknown-field, or duplicate-key JSON body, a non-canonical-lowercase UUID `party`, or a `register` that does not exactly match a configured `product: breg` module's resolved audience (including a BReg module with `signIns: []`, while a Session with no `breg` module refuses every `PUT`) returns `400 session.acting-for-invalid`.
-- An unavailable audit journal refuses a new party choice with `503 session.unavailable` because Session writes `acting-for-set` before storing the choice.
-- Other HTTP methods on `/session/acting-for` return `405 session.method-not-allowed`.
+1. Same-origin entry rule, as for sign-out (`Origin` equal to `publicOrigin`, or `Registry-Client: page` when `Origin` is absent, and `Sec-Fetch-Site: same-origin` when present): `403 session.refused`.
+2. Missing or ended session: `401 session.expired`.
+3. No `callContext.signingKeyRef`: `403 acting-for.unsupported`.
+4. A malformed, oversized (over 4 KiB), non-object, unknown-field, or duplicate-key JSON body, a `party` that is not a canonical lowercase UUID, or a `register` that does not exactly match a configured `product: breg` module's resolved audience: `400 session.acting-for-invalid`.
+   A BReg module with `signIns: []` counts. A Session with no `breg` module refuses every `PUT`.
+5. Unavailable audit journal: `503 session.unavailable`, because Session writes `acting-for-set` before storing the choice.
 
+Other HTTP methods on `/session/acting-for` return `405 session.method-not-allowed`.
 A failed choice leaves the earlier choice as it was.
 A clear (`DELETE /session/acting-for`) and a sign-out always work without the audit journal, while still requiring their normal checks (the same-origin entry rule for both, and a live session for `DELETE`).
-Repeating `PUT /session/acting-for` with the pair already stored, or sending `DELETE /session/acting-for` when no party is stored, is a `204` no-op that writes nothing to the journal and succeeds even during a journal outage.
-Session makes no mandate decision and looks nothing up at the register.
-Each product enforces mandate and access rules on calls.
+Repeating `PUT` with the pair already stored, or sending `DELETE` when no party is stored, is a `204` no-op that writes nothing to the journal and succeeds even during a journal outage.
+Session makes no mandate decision and looks nothing up at the register. Each product enforces mandate and access rules on calls.
 
 While a party is chosen, Session decides by each destination module's declared `product` alone:
 
 - Direct page calls and `asCaller` function swaps carry the party (a signed `Txn-Token` and `Registry-Acting-For`) only to modules declaring `product: breg` or `product: documents`.
 - `asService` function swaps carry `tctx.actingFor` in `Txn-Token` only to `product: coordinator`, without `Registry-Acting-For`, and omit the party on other products.
 - Direct page calls or `asCaller` swaps to any other module, including `coordinator` or a module that omits `product`, and Casework review reads fail with `403 acting-for.unsupported` before forwarding.
-  Do not clear the party around a call to an unsupported module: the choice is session-wide, so a concurrent call to a register would go out in the person's own name.
-- Leave `Registry-Acting-For`, `Registry-Acting-For-Actor`, and `Txn-Token` to Session.
-  If a page or function host supplies any of them, Session answers `403 session.refused`.
+- Leave `Registry-Acting-For`, `Registry-Acting-For-Actor`, and `Txn-Token` to Session. If a page or function host supplies any of them, Session answers `403 session.refused`.
+
+:::caution[Do not clear the party around a call to an unsupported module]
+The choice is session-wide, so a concurrent call to a register would go out in the person's own name.
+:::
 
 The chosen party stays on the session until replaced, cleared, or the session ends.
-Direct-call `Txn-Token` contexts expire 60 seconds after issue, while a function pass snapshots the choice at admission and keeps it until the pass ends (at most `timeoutSeconds`, up to 60 seconds, or session end), independent of any later `PUT` or `DELETE` on the session.
+Direct-call `Txn-Token` contexts expire 60 seconds after issue.
+A function pass snapshots the choice at admission and keeps it until the pass ends (at most `timeoutSeconds`, up to 60 seconds, or session end), independent of any later `PUT` or `DELETE` on the session.
 See [Acting for a party and the choice journal](../../security/session/#acting-for-a-party-and-the-choice-journal) for the audit journal contract and security boundaries.
 
 {/* Evidence: crates/registry-session/src/public.rs parse_acting_for, apply_acting_for_set,
@@ -408,7 +399,9 @@ signIns:
 ```
 
 Session verifies the external ID token and exchanges it at `issuer.token` for each product audience.
-If any exchange fails or returns scopes you did not request, Session refuses the sign-in.
+Session refuses the whole sign-in if any exchange is refused, or if the response `scope` parameter or the JWT `scope` or `scp` claim, wherever the issuer supplies one, names a different set of scopes than Session requested for that audience. Order does not matter.
+When Session requested scopes and the exchange supplies none of the three, Session also refuses the sign-in.
+A token without a `scope` or `scp` claim passes when the response `scope` parameter names the requested set.
 
 In `identity-deployment.yaml`, add a `sessionExchangeClients` entry for each external sign-in kind.
 
@@ -421,9 +414,12 @@ If you use a map, give each exact audience URI an empty list, including any Case
 
 With ThunderID 1.0.3, the generator rejects non-empty exchange scopes (`identity.session.exchange-grant-unenforced`).
 Keep products that require scopes (Casework, Document Store and `evidence-oid4vp`) off this sign-in kind.
+See [Scope hold and product paths](#scope-hold-and-product-paths) for owner review, the ThunderID 1.0.3 hold, and per-product paths.
 
 For BReg, bind a dedicated `human` profile to `requesterClients`.
 Set `requiredScopes: unrestricted` and limit each person to their own rows using `sub`.
+When a person acts in more than one capacity, give one such profile per capacity, each naming only this client in `requesterClients` and bounded by `sub`.
+Every request then names its profile with `accessProfile`. Without it, BReg answers `400 access-profile.ambiguous` when several profiles admit the route and none is its default.
 Keep each provider's Records separate because two providers can issue the same `sub`.
 Keep client registrations stable so `sub` stays the same.
 Limit product token lifetimes to 3,600 seconds.
@@ -505,6 +501,9 @@ and register the exact loopback callback URI in development posture.
 
 {/* Evidence: crates/registry-session/src/config.rs; crates/registry-session/src/issuer.rs;
     crates/registry-session/tests/external_identity.rs;
+    crates/registry-session/src/issuer.rs exchange_identity, exchange_scope_mismatch, exchange_token_accepted;
+    crates/registry-session/tests/external_identity.rs widened_exchange_response_or_claim_scope_refuses_the_whole_sign_in,
+    exchange_returning_fewer_scopes_than_requested_refuses_the_whole_sign_in, exchange_token_without_any_scope_when_scopes_were_requested_refuses_the_whole_sign_in;
     crates/registry-thunderid-tooling/src/identity_facts.rs merge_with_audiences;
     crates/registry-thunderid-tooling/fixtures/identity/registers/deployment.yaml;
     crates/registry-thunderid-tooling/src/identity_generate/session_exchange.rs project, apply, PINNED_ISSUER_ENFORCES_EXCHANGE_GRANTS;
@@ -516,10 +515,19 @@ and register the exact loopback callback URI in development posture.
   `signIns`.
 - Evidence OpenID4VP verifier route: declare `product: evidence-oid4vp` with a dedicated audience
   (never `person`), add `applicantTokens.requiredScope` to admitted native sign-in kinds' `scopes`,
-  list their `clientId` under verifier `allowedClients`, include `oid4vp-applicant` in
-  `sessionApps[].products` (generated via `--oid4vp-applicant-runtime-config`), and list the module
-  under a service function's `asCaller` so the resident's own verifier token swaps in matching
-  `registry-call-caller`.
+  list their `clientId` under verifier `allowedClients`, and include `oid4vp-applicant` in
+  `sessionApps[].products` (generated via `--oid4vp-applicant-runtime-config`). The module is a
+  page-only route for admitted native sign-in kinds (unadmitted kinds omit its audience at sign-in).
+- Do not list an `evidence-oid4vp` module under any function's `asCaller` or `asService.products`.
+  The `service.yaml` compiler admits only the nine callable product kinds and refuses
+  `evidence-oid4vp`. `registry-session check` mirrors them: it refuses `evidence-oid4vp` in
+  non-public `asCaller` or `asService.products` (`platform.session-runtime.function-product-not-callable`)
+  and in public `asService.products` (`platform.session-runtime.function-public-product`), and
+  refuses `asCaller` on public functions (`platform.session-runtime.function-public-caller`).
+- Standalone portals outside Session open verifier sessions directly with a non-delegated
+  per-person token whose `sub` is the resident. Under external scope-free sign-in kinds, keep a
+  shared service actor in a standalone portal client outside Session functions, as described in
+  [Scope hold and product paths](#scope-hold-and-product-paths).
 
 ### Configure Casework source reads
 
@@ -556,8 +564,11 @@ door's `/source/` route with the matching `accessProfile`. When upgrading, remov
 
 {/* Evidence: crates/registry-session/src/config/source_reads.rs;
     crates/registry-session/src/check/review_door.rs; crates/registry-session/src/gateway.rs;
-    crates/registry-session/src/config.rs, ModuleProduct::EvidenceOid4vp;
-    crates/registry-session/tests/functions.rs;
+    crates/registry-session/src/config.rs, ModuleProduct::EvidenceOid4vp, ModuleProduct::callable_product_kind;
+    crates/registry-session/src/config/functions.rs, session_refuses_function_reaching_evidence_oid4vp_module,
+    service_compiler_and_session_agree_on_callable_products;
+    crates/registry-session/tests/functions.rs, evidence_oid4vp_function_target_is_refused_before_starting_a_session;
+    crates/registry-platform-config/src/service_compiler.rs, ProductKind;
     deploy/helm/registry-stack/tests/test_chart_contract.py. */}
 
 ## Public rate limits and access logs

@@ -173,7 +173,7 @@ A project directory holds `dev.yaml` (`apiVersion: id.registrystack.org/formats/
 
 Key fields in `dev.yaml`:
 
-- `issuer`: the token issuer URI for local test tokens, or `run` when using a browser preview, declared application, Evidence plan, or Casework run-issuer binding. Fixed HTTP issuers are refused.
+- `issuer`: the token issuer URI for local test tokens, or `run` when using a browser preview, declared application, Evidence plan, Casework run-issuer binding, or [Document Store policy with representation](#document-store-mandate-checks). Fixed HTTP issuers are refused.
 - `products`: product directories, using `projects.<id>.path` for BReg, Coordinator, and Evidence (allowing multiple projects of those kinds with a sibling `service.yaml`), and a single `path` for other products. Omit `products` from `dev.yaml` when the sibling `service.yaml` declares them.
 - `audiences`: distinct token audience URIs keyed by project ID. Optional `personAudience` names a shared page audience (BReg only, because Casework, Messaging, and Evidence cannot share it).
   If you run more than one instance of a product, use each project ID in the role's `accessProfiles` and the function's `asCaller`.
@@ -190,7 +190,7 @@ Use matching tool versions: an incompatible owner report refuses startup until t
 {/* Evidence: crates/registry-platform-config/src/service_roles.rs RoleDocument::validate_references(), RoleDocument::validate_development_references();
     crates/registry-platform-config/src/service_compiler.rs project_dev;
     crates/registry-thunderid-tooling/src/identity_facts.rs merge_with_audiences;
-    crates/registry-rstack-dev/src/plan.rs journeyFile, schemaTestPeople, person_audience;
+    crates/registry-rstack-dev/src/plan.rs journeyFile, schemaTestPeople, person_audience, validate_run_issuer(), a_represented_policy_alone_allows_the_run_issuer;
     crates/registry-rstack-dev/src/dev_facts.rs load_product_facts, validate_offline_report;
     crates/registry-rstack-dev/src/roles.rs resolve;
     products/platform/generated/dev/dev.v1alpha1.schema.json RStackDev. */}
@@ -220,8 +220,11 @@ run `rstack evidence ask` after startup.
 
 To use BReg as the Evidence source in the same run, declare both projects in `service.yaml` and add [the Evidence source binding](../breg-evidence/#add-evidence-after-local-registry-use) on an `oauth2-private-key-jwt` connection.
 
+Like the other products, Evidence gets the run's Session call context verifier automatically, replacing any authored `authentication.callContext` in the generated target.
+If startup reports `Evidence project <id> already has .generated/secrets/session-call-context-jwks.`, rename that file in your project so the run can copy Session's public key set without overwriting different contents.
+
 {/* Evidence: crates/registry-rstack-dev/src/products.rs ask_on_start;
-    crates/registry-rstack-dev/src/evidence.rs activate_evidence, evidence_tags, local-target.yaml;
+    crates/registry-rstack-dev/src/evidence.rs activate_evidence, evidence_tags, local-target.yaml, point_target_at_run, copy_session_jwks;
     crates/registry-evidencectl/tests/request_verify.rs ask_preserves_non_boolean_values_without_a_yes_or_no_answer;
     products/evidence/examples/standalone/dev.yaml. */}
 
@@ -251,6 +254,26 @@ If you must change the issuer port and can lose all retained data, run `rstack d
     crates/registry-platform-config/src/service_compiler.rs connect_review;
     crates/registry-rstack-dev/src/bindings.rs bregReviewAuthority, caseworkContextProvider, humanSourceAuthentication;
     products/breg/acceptance/reviewed-evidence-journey/dev.yaml. */}
+
+### Document Store mandate checks
+
+For a [Registry Document Store policy with representation](../../reference/documents-configuration/#representative-access), set `issuer: run` in `dev.yaml` and match `representation.register` to the project ID under `products.breg.projects`.
+For each register, the runner selects exactly one service identity in `people`, whose BReg grant must carry exactly one scope.
+One [profile's `permissions.mandateChecks`](../../reference/breg-configuration/#mandate-checks) must cover every `mandateSources` entry across all policies naming that register.
+Leave `clientCredentials` unset and keep this identity separate from other bindings and preview actors.
+The runner generates the keys and runtime settings for both products.
+
+| `rstack dev check` code | What to change |
+| --- | --- |
+| `rstack.dev.mandate-register-not-in-run` | Correct `representation.register` in `documents.yaml` to match the BReg project ID or add that project to the run. |
+| `rstack.dev.mandate-check-identity` | Add a service identity with the required role to `people` in `dev.yaml` or remove the extra qualifying identity. |
+
+{/* Evidence: crates/registry-rstack-dev/src/plan.rs, mandate_checks(), validate_run_issuer(),
+    a_register_outside_the_run_is_refused_at_plan_check and a_represented_policy_alone_allows_the_run_issuer;
+    crates/registry-rstack-dev/src/roles.rs, resolve_mandate_identities();
+    crates/registry-rstack-dev/src/bindings.rs, mandate_bindings() and RuntimeBindings::prepare;
+    crates/registry-rstack-dev/src/products.rs, mandate_checks_bind_the_run_register_and_the_one_service_identity
+    and every_product_that_reads_a_call_context_gets_the_run_trust_domain_and_key_set. */}
 
 ### Authored journey file
 
@@ -361,6 +384,8 @@ Run previews only with trusted project code and synthetic data.
 :::
 
 In your own project, declare the UI and functions in `service.yaml` and configure `preview` (`page`, plus `actor` or `actors` with per-product routes) and `issuer: run` in `dev.yaml`.
+In the preview, a person acts under one access profile per product, even when a deployment lets the same person name several.
+To try a person who acts in more than one capacity, declare one synthetic person for each capacity, and check the combined person against the product directly.
 For a live frontend dev server (for example Vite), declare `ui.dev.command` and `ui.dev.url` in `service.yaml`.
 Omit `ui.dev` or pass `--strict` to serve built assets (`ui.build`).
 Check `failed/<run-id>/logs/ui-dev-runtime.log` if the dev server exits.

@@ -18,6 +18,7 @@ This page states Registry Casework's trust boundaries, operator obligations (1 t
 ## Scope and trust boundaries
 
 - **Authentication and delegation**: every authenticated route verifies the bearer token against `authentication.oidc.issuers.<id>` (use explicit `allowedClients` in production). `cnf` is refused (`401`), and `act` is admitted only for a delegated staff reader bound to its client's actor (nested `act` and `may_act` always `401`). Local `revokedKeyIds` blocks listed `kid` values at startup (`CASEWORK-RES-09`), and declared issuer/JWKS URIs are operator-trusted (`CASEWORK-RES-08`). Refusals increment private `casework_request_refusals_total{check}` across 45 closed checks (`409 review.task-not-held` and non-concealing absences are uncounted, see [Refused requests](../#refused-requests)).
+- **Signed call context** ([signed call context](../../reference/casework-configuration/#signed-call-context)): identifies who initiated a function call through Session. It grants no permissions and cannot replace the primary bearer. On ordinary requests, delegated staff reads and task-client calls, Casework checks the primary bearer first, then binds a verified `Txn-Token` to that exact bearer and the audience configured on the issuer entry that verified it. Neither a separate source bearer nor a represented person supplies this binding. Neither `400 call-context.invalid` nor `403 acting-for.unsupported` writes an audit entry. In development, `403 acting-for.unsupported` carries `failedCheck` value `operation`, while `400 call-context.invalid` omits `failedCheck` in both postures: the counter records the check category and the operator log gives the specific reason in `remedy`.
 - **Role separation and concealment**: producers submit requests and read results, never deciding. Reviewers decide under one human profile without unioning scopes (`CASEWORK-SEC-01`, `CASEWORK-SEC-02`). Lists, counts, ordering, and exact lookups enforce live source visibility first, concealing invisible or missing targets neutrally (`CASEWORK-SEC-03`, `CASEWORK-SEC-12`, `CASEWORK-SEC-32`). Decision receipts return only to their author. Supervisory discovery omits holder IDs and due dates, and accountability reads release only after durable audit (`CASEWORK-SEC-21`).
 - **Source disclosure (pair mode vs session mode)**:
   - **Pair mode** ([separate source credential](../../reference/casework-configuration/#separate-source-credential)): requires distinct `humanSourceAuthentication.audience`, `Registry-Source-Authorization`, and `Registry-Source-Profile` on current-source `GET`/`HEAD` reads (`401 source-authorization.required` or concealed `404` on single targets, while retired `Registry-Casework-Profile`/`Registry-Review-Profile` and repeated `accessProfile` return `400 request.invalid`). Source tokens are zeroised after the request and never cached. Note: on a single submitted-context target, sending a well-formed worthless source token lets authenticated staff distinguish submitted-context from current-source/missing targets (accepted residual over random UUIDs).
@@ -89,7 +90,11 @@ This page states Registry Casework's trust boundaries, operator obligations (1 t
     crates/registry-casework/src/service.rs verify_and_wrap;
     crates/registry-platform-httputil/src/lib.rs RefuseDevelopmentPeer;
     crates/registry-platform-httpsec/src/refusal_detail.rs, name_failed_check;
-    crates/registry-casework/tests/refusal_golden.rs. */}
+    crates/registry-casework/tests/refusal_golden.rs;
+    crates/registry-casework/src/http.rs authenticate_with_fit, authenticate_delegated_staff_read, task_client,
+    record_refusals, refusal_response;
+    crates/registry-casework/src/auth.rs verify_caller, verify_delegated_caller;
+    crates/registry-platform-oidc/src/call_context/verification.rs verify_token_at, failed_check, reason(). */}
 
 ## Operator obligations
 

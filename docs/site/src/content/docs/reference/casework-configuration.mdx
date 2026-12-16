@@ -50,12 +50,14 @@ Production refuses every development setting (`rstack dev` declares development)
 - **Database roles:** `database.runtimeUrlRef` serves `casework`, `plan`, `status`, and `doctor`, while only `caseworkctl apply` uses `database.migrationUrlRef`. Distinct roles run in `split` mode (runtime gets read-only ledger access), and a shared or privileged role is recorded as `single`.
 - **Database transport and timeouts:** `database.transport` defaults to `verified-tls` (`loopback-plaintext` for sockets/loopback/`localhost`, resolved once at startup, while `private-network-plaintext` is development-only). Default URL timeouts (all in seconds as Casework parses them, including Linux `tcp_user_timeout`): `connect_timeout=5`, `keepalives_idle=15`, `keepalives_interval=5`, `keepalives_retries=3`, `tcp_user_timeout=30`.
 - **Audit (`registry-casework-audit/v1`):** `audit.hashKeyRef` pseudonymises principals and identifiers. `audit.destination` is `file` (default, requiring `audit.path`, rotating at `rotateBytes` default 100 MiB and pruning after `retentionDays` default 90) or `stdout` (refuses file keys). `caseworkctl` writes to a sibling `<stem>.caseworkctl.<ext>` file or stderr. Audit is fail-closed: refused request entries open no transaction, and refused response entries return `503 service.unavailable` (leaving a committed change in place). The database holds no audit state.
+- **Audit request entries:** an audited HTTP request entry carries `record.traceId`, the [trace ID returned to the caller](../../operate/casework-retention/#keep-the-audit-file), even without a call-context verifier. It carries `record.callContext` only when Casework verified a signed context. Response entries, including an `unfinished` outcome, omit both fields. Before upgrading, update audit readers that reject unknown fields to accept both.
 
 {/* Evidence: crates/registry-platform-config/src/blocks.rs network_exposure;
     crates/registry-casework/src/config.rs MetricsListenerConfig, check_database, AuditConfig;
     crates/registry-casework/src/activation.rs grant_runtime_role, observe_role;
     crates/registry-casework/src/store.rs tcp_user_timeout, driver_config;
-    crates/registry-casework/src/audit.rs registry-casework-audit/v1;
+    crates/registry-casework/src/audit.rs registry-casework-audit/v1, published_audit_record, begin_with_schema;
+    crates/registry-casework/src/http.rs http_boundary;
     crates/registry-platform-audit/src/writer.rs for_process. */}
 
 ## Authentication
@@ -69,7 +71,7 @@ Declared issuer origins and `jwksSource.type: uri` endpoints may resolve to priv
 Discovery documents may name a same-origin private `jwks_uri`, never a cross-origin private one.
 Loopback HTTP needs no opt-in, while `allowInsecureHttp: true` is development-only and never permits HTTP on a cross-origin discovery `jwks_uri`.
 
-`jwksSource` defaults to `type: discovery` (replacing removed `jwksUri`), or accepts `type: uri`, `type: static` (`documentRef`, manual rotation), or development-only `type: test-issuer`.
+On an OIDC issuer entry, `jwksSource` defaults to `type: discovery` (replacing removed `jwksUri`), or accepts `type: uri`, `type: static` (`documentRef`, manual rotation), or development-only `type: test-issuer`.
 
 {/* Evidence: crates/registry-casework/src/config.rs OidcConfig, jwks_source;
     crates/registry-platform-config/src/blocks.rs allow_insecure_http;
@@ -95,48 +97,34 @@ Loopback HTTP needs no opt-in, while `allowInsecureHttp: true` is development-on
 
 ### Signed call context
 
-To record who initiated a function call through Session, add `authentication.callContext` alongside `authentication.oidc`.
-The verifier is optional.
+Optional `authentication.callContext`, set alongside `authentication.oidc`, verifies the context Session signs, so Casework records who initiated a function call through Session.
 `rstack dev` supplies the verifier settings and public keys for the run.
-Use matching versions of the runner and Casework because older Casework versions reject the `callContext` setting.
+Use matching runner and Casework versions: older Casework versions reject `callContext`.
 
-For your own deployment, set `trustDomain` to Session's public origin with a lower-case scheme and host.
-Omit any default port, trailing slash, path, query or fragment.
-Mount [Session's public ES256 key set](../../configure/session/#configure-call-context-signing) under `secretProviders.file.root`.
-Keep the private key with Session.
-Under `callContext`, set `jwksSource.type` to `static` and `jwksSource.documentRef` to the mounted file, for example `secret:file/session-jwks`.
-Issuer discovery and environment references cannot supply this key set.
-
-The offline configuration check does not read the file.
-If startup reports `casework.runtime.unreadable-jwks-secret` at `/authentication/callContext/jwksSource/documentRef`, check the mount, read permissions and public key format.
-Restart Casework after replacing the file because it loads the keys once.
-
-{/* Evidence: crates/registry-casework/src/config.rs AuthenticationConfig, check_runtime;
-    crates/registry-casework/src/runtime.rs serve_from_path;
-    crates/registry-platform-config/src/blocks.rs CallContextVerifierConfig, call_context_document_ref;
-    crates/registry-platform-oidc/src/call_context/verification.rs CallContextVerifier::from_config;
-    crates/registry-rstack-dev/src/products.rs project_config, every_product_that_reads_a_call_context_gets_the_run_trust_domain_and_key_set */}
+- **Your own deployment:** set `trustDomain` to Session's public origin with a lower-case scheme and host, and no default port, trailing slash, path, query or fragment. Mount [Session's public ES256 key set](../../configure/session/#configure-call-context-signing) under `secretProviders.file.root` (keep the private key with Session), then set `jwksSource.type: static` and `jwksSource.documentRef` to the mounted file, for example `secret:file/session-jwks`. Issuer discovery and environment references cannot supply this key set.
+- **Key loading:** the offline configuration check does not read the file. If startup reports `casework.runtime.unreadable-jwks-secret` at `/authentication/callContext/jwksSource/documentRef`, check the mount, read permissions and public key format. Casework loads the keys once, so restart it after replacing the file.
 
 Casework does not support acting for a party.
-After verifying the primary bearer, Casework checks the headers in order.
+After verifying the primary bearer, it checks the headers in order:
 
-1. Without a verifier, Casework ignores `Txn-Token`.
-   With a verifier, the header may be absent, but a repeated or invalid token returns `400 call-context.invalid`.
+1. Without a verifier, Casework ignores `Txn-Token`. With a verifier, the header may be absent, but a repeated or invalid token returns `400 call-context.invalid`.
 2. Either `Registry-Acting-For` or `Registry-Acting-For-Actor` returns `403 acting-for.unsupported`, even without a verifier.
 3. If neither header is present but the verified context names a party in `tctx.actingFor`, Casework returns `400 call-context.invalid`.
 
 Neither refusal issues a Bearer challenge or opens an audit entry.
-For `call-context.invalid`, look up the response trace ID in the [operator log](../../security/casework/#scope-and-trust-boundaries) and read `remedy`.
-Check the public key set, trust domain and clocks.
-The context must match the exact primary bearer and the audience of the issuer entry that verified it.
-The signed lifetime must be 1 to 60 seconds.
+For `call-context.invalid`, look up the response trace ID in the [operator log](../../security/casework/#scope-and-trust-boundaries), read `remedy`, then check the public key set, trust domain and clocks.
+The context must match the exact primary bearer and the audience of the issuer entry that verified it, with a signed lifetime of 1 to 60 seconds.
 The fixed 30-second clock tolerance applies only to expiry, a future issue time and any not-before time.
 
-{/* Evidence: crates/registry-casework/src/http.rs authenticate_with_fit, refusal_response;
+{/* Evidence: crates/registry-casework/src/config.rs AuthenticationConfig, check_runtime;
+    crates/registry-casework/src/runtime.rs serve_from_path;
+    crates/registry-casework/src/http.rs authenticate_with_fit, refusal_response;
     crates/registry-casework/src/auth.rs verify_caller;
+    crates/registry-platform-config/src/blocks.rs CallContextVerifierConfig, call_context_document_ref;
     crates/registry-platform-oidc/src/call_context.rs refuse_unsupported_acting_for, CALL_CONTEXT_CLOCK_LEEWAY_SECS;
-    crates/registry-platform-oidc/src/call_context/verification.rs verify_optional_header_at, verify_token_at;
-    crates/registry-platform-oidc/src/call_context/validation.rs validate_lifetime, validate_at */}
+    crates/registry-platform-oidc/src/call_context/verification.rs CallContextVerifier::from_config, verify_optional_header_at, verify_token_at;
+    crates/registry-platform-oidc/src/call_context/validation.rs validate_lifetime, validate_at;
+    crates/registry-rstack-dev/src/products.rs project_config, every_product_that_reads_a_call_context_gets_the_run_trust_domain_and_key_set. */}
 
 ## Delegated staff readers
 

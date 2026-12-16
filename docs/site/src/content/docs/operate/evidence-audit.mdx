@@ -110,21 +110,22 @@ completes and may return after expiry, a signed source's `validUntil` stays an i
 
 ### Match a response to an access attempt
 
-Before upgrading Evidence, update readers that reject unknown fields.
-Both `/v3` schemas allow two optional fields on `access-attempt` records only.
-Retained `/v2` entries, authorisation refusals, and terminal records omit both.
+Before upgrading Evidence, update audit readers that reject unknown fields. Both `/v3` schemas allow
+two optional fields on `access-attempt` records only. Retained `/v2` entries, authorisation
+refusals, and terminal records omit both.
 
-- Match `traceId` to the 32 hexadecimal digits of the trace ID in the response's `traceparent` header.
-  Evidence continues a valid incoming trace and generates one if the header is missing or invalid.
-- When Evidence verifies a Session call, `callContext` records `callerKind`, `via`, and `callId` with details specific to that call.
-  Principal and client pseudonyms use the same versioned prefix as requester handles.
-  Without verified context, Evidence omits the object.
+- `traceId` matches the 32 hexadecimal digits of the trace ID in the response's `traceparent`
+  header. Evidence continues a valid incoming trace and generates one if the header is missing or
+  invalid.
+- `callContext` records `callerKind`, `via`, and `callId`, with details specific to that call, when
+  Evidence verifies a Session call. Principal and client pseudonyms use the same versioned prefix as
+  requester handles. Without verified context, Evidence omits the object.
 
-Several operations can share a trace.
-Use the entry's `correlation`, which equals the record's `operation`, to find the matching terminal entry.
-`POST /v1/evidence` records one access attempt even for a holder-bound issuance batch.
-`POST /v1/evidence/batch` records one per item that reaches source access.
-Each attempt identifies the item in `itemIndices` and repeats the same `traceId` and, when present, `callContext`.
+Several operations can share a trace, so use the entry's `correlation`, which equals the record's
+`operation`, to find the matching terminal entry. `POST /v1/evidence` records one access attempt
+even for a holder-bound issuance batch. `POST /v1/evidence/batch` records one per item that reaches
+source access, each naming the item in `itemIndices` and repeating the same `traceId` and, when
+present, `callContext`.
 
 {/* Evidence: crates/registry-evidence/src/audit.rs, EvidenceAuditEvent and EvidenceRequestBatchAuditEvent;
     crates/registry-evidence/src/runtime.rs, execute_request_batch_source_stage;
@@ -174,7 +175,9 @@ Pack and static-page rules:
 - Public check entries (`registry.evidence.audit.public-check/v1`, `reason: public-check.activated`,
   no requester/signing fields) distinguish all five `404` misses (`no-match`, `ambiguous`,
   `unresolved`, `fact-missing`, `code-mismatch`) via `decision` and keyed `selectorBundlePseudonym`
-  without logging check codes, document numbers, client IPs, or headers.
+  without logging check codes, document numbers, client IPs, or headers. Evidence always starts a
+  fresh trace for a public check. Only the HTTP access attempt records the `traceId` returned in the
+  response's `traceparent`, and public check records never carry `callContext`.
 
 ### Generate check codes
 
@@ -260,6 +263,23 @@ Key rules beyond the
     crates/registry-adapter-engine/src/component/sqlite_extract.rs;
     crates/registry-evidence/tests/statement_source.rs;
     products/evidence/contracts/bundle.schema.yaml;
+    products/evidence/contracts/runtime.schema.yaml. */}
+
+### Caller authentication
+
+When Session calls Evidence, add `authentication.callContext` alongside `authentication.oidc` in the
+deployment target. Evidence verifies the signed call context separately from the access token.
+Set `trustDomain` to Session's public origin without a default port or trailing slash, and mount
+only Session's public JSON Web Key Set (JWKS) under `secretProviders.file.root`. For a file named
+`session-call-context-jwks`, set `jwksSource.type` to `static` and `jwksSource.documentRef` to
+`secret:file/session-call-context-jwks`.
+
+`evidencectl package` copies `authentication.callContext` unchanged into `runtime.yaml`, outside the
+governed bundle and target authority. Omit it if Session never calls Evidence.
+
+{/* Evidence: crates/registry-evidence-authoring/src/target_binding.rs, TargetCallContext;
+    crates/registry-evidencectl/src/normalized.rs, a_target_call_context_is_projected_into_the_runtime_unchanged
+    and a_target_call_context_never_enters_the_governed_bundle;
     products/evidence/contracts/runtime.schema.yaml. */}
 
 ## Next
