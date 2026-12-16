@@ -37,20 +37,33 @@ Every step runs `schedulingctl` or `scheduling` against one runtime file.
 
 From v0.44.0, releases publish both `scheduling` and `schedulingctl` for Linux amd64, Linux arm64,
 and macOS arm64. Published Linux binaries require GNU libc 2.34 or later.
-To download and run the installer, you need curl 7.76 or later, Bash, and `shasum` or `sha256sum` (`tar` on macOS).
+You need Bash and `shasum` or `sha256sum` (`tar` on macOS, plus curl 7.76 or later when downloading
+without verified local assets).
 
-Replace `<tag>` with the release tag including the leading `v` (from the docs version selector or a
-[numbered release](https://github.com/registrystack/registry-stack/releases/latest)):
+Choose a [numbered release](https://github.com/registrystack/registry-stack/releases/latest) and [verify its signature and files](https://github.com/registrystack/registry-stack/blob/main/release/VERIFY.md) before installing.
+Run these commands in the verified directory.
 
 ```sh
-tag='<tag>'
-curl -fsSL "https://github.com/registrystack/registry-stack/releases/download/${tag}/scheduling-install.sh" | bash
+SCHEDULING_ASSET_DIR="$PWD" bash scheduling-install.sh
 scheduling --version
 schedulingctl --version
 ```
 
-The installer defaults to `~/.local/bin`, checks `SHA256SUMS`, and refuses a `SCHEDULING_VERSION` that differs from its embedded tag.
-To authenticate the release, follow `release/VERIFY.md` at the tag you install and run the verified installer with `SCHEDULING_ASSET_DIR` pointing to the verified assets.
+The installer defaults to `~/.local/bin` (`SCHEDULING_INSTALL_DIR` overrides), checks `SHA256SUMS`,
+and refuses a `SCHEDULING_VERSION` that differs from its embedded tag.
+If your shell cannot find the commands, run `export PATH="$HOME/.local/bin:$PATH"`.
+
+If you want checksum checks alone without publisher verification, do not run the verified install.
+Replace `<tag>` with your numbered tag and run this in an empty directory:
+
+```sh
+tag='<tag>'
+curl -fsSLO "https://github.com/registrystack/registry-stack/releases/download/${tag}/scheduling-install.sh" &&
+  bash scheduling-install.sh
+scheduling --version
+schedulingctl --version
+```
+
 For a source build, build both binaries from `source_sha` in the release manifest.
 
 {/* Evidence: crates/registry-scheduling/install.sh, default_version, sha256_file(), asset_name(),
@@ -118,14 +131,19 @@ schedulingctl check ./scheduling --runtime-config /etc/registry-scheduling/runti
 ### Use Keycloak for catalogue reads
 
 Follow the [Keycloak issuer recipe](../advanced/connect-an-oidc-issuer/#keycloak), set `audience` to the Scheduling API client ID, give the calling service account a role on that client, and attach `scheduling:read` (or `readsScope`) as a default client scope.
-Verify with a client-credentials token against `GET /v1/locations` (expect HTTP `200`, `authentication.refused` indicates issuer, token type, audience, or `allowedClients` mismatch, and `profile.not-authorized` indicates a missing read scope).
-Holds and appointments also require a [Scheduling task grant](../../reference/scheduling-task-grants/), returning HTTP `403` `operation.not-authorized` without one.
+Call `GET /v1/locations` with a client-credentials token. Expect HTTP 200.
+
+- For `401 authentication.refused`, check the issuer, token type, expiry and audience.
+- For `403 profile.not-authorized`, check `allowedClients`, actor kind and read scope. A partial or expired task grant also blocks reads.
+- For `403 operation.not-authorized` when booking, check the [task grant](../../reference/scheduling-task-grants/) for the requested service, location and action.
 
 {/* Evidence: products/platform/journeys/own-provider.sh, write_keycloak_recipe,
     keycloak_default_scope, step_token, call_request;
     products/platform/journeys/keycloak/realm.json, scheduling-booking-agent;
     crates/registry-scheduling/src/auth.rs; crates/registry-scheduling/src/http.rs,
-    create_hold; products/scheduling/generated/registry-scheduling.openapi.json. */}
+    create_hold; crates/registry-scheduling/src/service.rs, require_permission();
+    crates/registry-scheduling/tests/postgres_commitments.rs, admission_class_refusals_answer_403_without_bearer_challenge;
+    products/scheduling/generated/registry-scheduling.openapi.json. */}
 
 ## Package and provision PostgreSQL
 

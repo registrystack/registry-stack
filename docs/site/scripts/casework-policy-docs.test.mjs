@@ -205,6 +205,25 @@ test('the page renders the authoring contracts and leaves the runtime contract t
   assert.ok(!render[1].includes("'runtime'"), 'the runtime contract belongs to reference/casework-configuration');
 });
 
+test('the local pairing keeps the facility identities and derives grant claims from service roles', () => {
+  const local = pairedTutorial.split('### Local development run')[1].split('### Deployment binding')[0];
+  assert.ok(local.includes('facility/dev.yaml'));
+  assert.ok(local.includes('facility/service.yaml'));
+  assert.doesNotMatch(local, /registry_(?:actor_kind|purpose|scopes)\s*:/);
+  const project = parse(readFileSync(resolve(repoRoot, 'products/breg/examples/facility/registry.yaml'), 'utf8'));
+  const snippets = new Map(yamlFences(local).map(({ title, body }) => [title, parse(body)]));
+  const plan = snippets.get('dev.yaml');
+  const identity = plan.people[plan.bindings.caseworkContextProvider.identity];
+  const role = snippets.get('service.yaml').roles[identity.roles[0]];
+  const status = project.accessProfiles['casework-review-status'];
+  assert.equal(role.actorKind, status.actorKind);
+  assert.deepEqual(role.accessProfiles.breg, ['casework-review-status']);
+  assert.ok(status.requesterClients.includes(identity.client));
+  assert.equal(plan.people.requester.subject, plan.bindings.bregReviewAuthority.runIssuerBinding.producer.expectedSubject);
+  assert.ok(plan.people.staff.roles.includes('proposal-reviewer'));
+  assert.ok(plan.people.staff.roles.includes('staff'));
+});
+
 test('the paired tutorial aligns the managed runtime routing key with the authored provider ID', () => {
   const starter = parse(
     readFileSync(resolve(repoRoot, examples, 'canonical-review/casework.yaml'), 'utf8'),

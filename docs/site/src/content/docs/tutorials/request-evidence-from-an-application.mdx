@@ -20,12 +20,10 @@ tutorial_test:
 import QuickstartMeta from '../../../components/QuickstartMeta.astro';
 import { Tabs, TabItem } from '@astrojs/starlight/components';
 
-Your application needs to know whether someone is an adult.
-Ask Registry Evidence for `adult-status` and use the verified answer without handling a date of birth.
+Ask Registry Evidence whether an applicant is at least 18 without receiving their birth date.
 
-This tutorial follows the **local development path** using the running `age-check` project, its `age-checker` test identity and a local verification file.
+For the **local exercise**, keep the `age-check` project running.
 For a **deployed service**, skip to [Create the client profile](#create-the-client-profile).
-Your operator supplies the provider keys and registers the application with the token issuer.
 
 ## Use the age checker
 
@@ -40,10 +38,9 @@ Your operator supplies the provider keys and registers the application with the 
   ]}
 />
 
-Use the `age-checker` test identity from [Control who can request evidence](../control-who-can-request-evidence/).
-In `dev.yaml`, `age-checker` holds a role whose access profile grants only `adult-status` for the purpose `age-check`.
+The `age-checker` test user in `dev.yaml` can ask only for `adult-status` for the purpose `age-check`.
 
-In `age-check`, request a short-lived token using the run ID from your latest `rstack dev start` (or run `rstack dev start .` if you stopped it).
+In `age-check`, use the run ID from `rstack dev status .`. If the service stopped, run `rstack dev start .` first.
 `rstack dev token` writes an owner-only header file containing a bearer token that expires after one hour or when the run stops.
 
 ```sh test-cwd="age-check"
@@ -63,7 +60,7 @@ Do not paste the bearer token into code or shell arguments.
 
 ## Prepare the request
 
-Use the Evidence URL and runtime file from the same run to prepare the local handoff files.
+Use the Evidence URL and runtime file from the same run.
 Pass `--header "@<age-headers>"` with the `@` prefix so `rstack` reads the token from the file.
 
 :::caution[Preparation copies a live bearer token]
@@ -79,8 +76,8 @@ rstack evidence request prepare --definition adult-status \
   --name age-checker
 ```
 
-This writes `request.json`, `verification.json` (the run's pinned public keys and verification policy) and `authorization.curl` under `.evidence/requests/age-checker/`.
-Your application reads only `../age-check/.evidence/requests/age-checker/verification.json` and `<age-headers>`, and generates a fresh single-use nonce for its live request.
+The command also writes `request.json` and `verification.json` in that directory.
+Your program reads the public keys and verification policy from `verification.json` and the token from `<age-headers>`. It generates its own request.
 
 {/* Evidence: crates/registry-evidencectl/src/request.rs, prepare_local and write_authorization;
     crates/registry-evidence-client/src/prepare.rs, PreparedEvidenceRequest. */}
@@ -291,9 +288,9 @@ rstack evidence client profile create \
 
 Keep `age-check-client.json` private because it points to your client signing key.
 [Install the matching native client](../../reference/client-api/#install-a-native-client) and load the profile directly.
-The client fetches tokens, generates a fresh nonce and sends the request.
-These examples refuse development services and verify the signature and request binding.
-They assume your provider offers `adult-status` for the synthetic record `adult`.
+The client fetches a token, sends a fresh request and checks the signature and request binding.
+Stop if verification fails or the answer is not a Boolean. You still do not know the applicant's age.
+These examples refuse development services. They assume your provider offers `adult-status` for the synthetic record `adult`.
 
 <Tabs syncKey="native-client">
 <TabItem label="Python">
@@ -303,7 +300,9 @@ from registry_client.evidence import EvidenceClient
 
 client = EvidenceClient.from_profile("age-check-client.json", refuse_development_peer=True)
 answer = client.request("adult-status", **{"record-id": "adult"})
-is_adult = answer.value is True
+if not isinstance(answer.value, bool):
+    raise ValueError("Expected a yes or no answer")
+is_adult = answer.value
 ```
 
 </TabItem>
@@ -317,7 +316,10 @@ const answer = await client.request({
   handle: 'adult-status',
   selectors: { 'record-id': 'adult' },
 });
-const isAdult = answer.value === true;
+if (typeof answer.value !== 'boolean') {
+  throw new TypeError('Expected a yes or no answer');
+}
+const isAdult = answer.value;
 ```
 
 </TabItem>
@@ -338,7 +340,9 @@ let answer = client.request(AudienceScopedRequest::new("adult-status", selectors
 let VerifiedAudienceScopedEvidence::Assertion(assertion) = answer else {
     return Err("expected a signed assertion".into());
 };
-let is_adult = assertion.value()? == &PublicValue::Boolean(true);
+let PublicValue::Boolean(is_adult) = assertion.value()? else {
+    return Err("expected a yes or no answer".into());
+};
 ```
 
 </TabItem>

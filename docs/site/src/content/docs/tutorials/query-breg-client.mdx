@@ -39,7 +39,7 @@ For a deployed registry, use [client credentials](../../configure/request-an-acc
 In `contacts`, use the `run_id` from [the running register](../change-a-registry-with-an-action/#find-the-running-register).
 If you opened a new terminal or restarted the register, run `rstack dev status .` (or `rstack dev start` if stopped) and set `run_id="<run-id>"`.
 
-Check the address for that run.
+Read the BReg URL for that run, because `rstack dev status .` prints only run IDs and states.
 
 ```sh test-cwd="contacts"
 rstack dev status "$run_id"
@@ -61,11 +61,10 @@ rstack dev token "$run_id" --as editor
 ```
 
 Export the address after `breg` and the file path after `breg headers`, keeping the quotes around both values.
-Handing the file path to your program via `EDITOR_FILE` keeps the bearer token out of source code and command arguments.
 
 :::caution[Keep the editor file private]
 Anyone who can read the file can use its bearer token until it expires.
-Point your program at the file without pasting the token into your code.
+Pass the file path through `EDITOR_FILE` instead of pasting the token into source code or command arguments.
 :::
 
 ```sh test-cwd="contacts"
@@ -444,15 +443,18 @@ let receipt = client.invoke_action(&action, &request, &key).await?;
 
 The registry checks that the contact still matches the target conditions before applying the change.
 If another caller edited the contact, read it again before deciding whether to retry.
-The idempotency key includes the revision so each edit gets its own key.
+Each program puts the current revision in its idempotency key so distinct edits get distinct keys.
 
-A timeout, dropped connection or gateway error (`502`, `503`, `504`) can hide a successful write.
-By default the client retries a keyed write up to twice with the same request.
+A timeout, dropped connection or gateway error (`502`, `503`, `504`) can hide a committed write.
+By default, the client retries a keyed write up to twice with the identical request.
 If the outcome is still uncertain, `BaseRegistryClientError` sets `outcome_unknown` (Python), `outcomeUnknown` (Node.js) or `is_outcome_unknown()` (Rust).
-Do not invent a new idempotency key after an unknown write.
-Read the contact first, or retry with the **same** key and identical body.
+**Read the contact before trying again.** Check whether the address changed.
+Do not rerun the change program while the outcome is unknown.
+It fetches fresh conditions. If the change succeeded, it will use the new revision to build a different key and could apply the edit twice.
+For recovery across restarts, save the prepared request before sending it.
+[Recover the saved request](../../reference/breg-client-capabilities/#recovery-after-a-restart) with the original key, inputs and conditions.
 Receipts stay available for 7 days by default.
-`410 idempotency.expired` means the write committed but its receipt has expired. Read the contact to check the result.
+`410 idempotency.expired` means an earlier write under that key committed, but its receipt expired.
 `409 idempotency.key-reused` means this key already identifies a different request.
 
 Replace `<record-id>` with the identifier your program printed when you added Ada.

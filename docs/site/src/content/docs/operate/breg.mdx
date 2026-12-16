@@ -68,20 +68,20 @@ Base Registry Engine (BReg) is pre-1.0: breaking changes carry `BREAKING:` entri
 
 ## Obtain the runtime
 
-Install matching `breg` and `bregctl` binaries (`linux-amd64`, `linux-arm64`, `macos-arm64`) on
-serving and operator hosts:
+Install matching `breg` and `bregctl` binaries on serving and operator hosts (Linux amd64, Linux arm64 or macOS arm64).
+Choose a [numbered release](https://github.com/registrystack/registry-stack/releases/latest) and [verify its signature and files](https://github.com/registrystack/registry-stack/blob/main/release/VERIFY.md) before installing.
+Run these commands in the verified directory.
 
 ```sh
-curl -fsSL https://github.com/registrystack/registry-stack/releases/latest/download/breg-install.sh | bash
+BREG_ASSET_DIR="$PWD" bash breg-install.sh
 breg --version
 bregctl --version
 ```
 
-The installer verifies `SHA256SUMS` atomically into `BREG_INSTALL_DIR` (default `~/.local/bin`).
-To pin a tag, download `breg-<tag>-install.sh` from that release. To verify publisher provenance,
-follow [Verify a release](https://github.com/registrystack/registry-stack/blob/main/release/VERIFY.md)
-and pass `BREG_ASSET_DIR`. Each release also publishes `ghcr.io/registrystack/breg:<tag>`
-(`linux/amd64`): pin the digest from `registry-stack-<tag>-release-manifest.json` (see
+The installer verifies `SHA256SUMS` and places both binaries atomically into `BREG_INSTALL_DIR`
+(default `~/.local/bin`). If your shell cannot find them, run `export PATH="$HOME/.local/bin:$PATH"`.
+Each release also publishes `ghcr.io/registrystack/breg:<tag>` (`linux/amd64`): pin the digest
+from `registry-stack-<tag>-release-manifest.json` (see
 [Serve the container image](#serve-the-container-image)). Use one release version across test,
 package, activation, and serving.
 

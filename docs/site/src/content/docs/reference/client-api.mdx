@@ -201,7 +201,10 @@ A keyed mutation on Base Registry Engine (BReg), Casework<DocsetProduct product=
 - a timeout or broken connection after sending the request, or
 - a protocol failure (`3xx`, oversized, malformed, or contract-violating response).
 
-Outcomes are known after local input or configuration errors, failed connections before send (including TLS and connect timeouts), token acquisition failures, and typed `4xx` refusals (including `410 idempotency.expired`, which means the original write committed and its receipt aged out).
+Clients classify an attempt as settled (`is_outcome_unknown()` is `false`) after local input or configuration errors, token failures, and typed `4xx` refusals.
+Connections that fail before send, including TLS and connect timeouts, are settled too.
+A `410 idempotency.expired` stops retries. The key stays spent, but the original receipt is gone.
+In Scheduling even a refusal can spend the key. [Check the appointment](../apis/registry-scheduling/#recover-an-unknown-outcome) before assuming someone is booked.
 
 By default, native clients resend the exact request (same key, headers, and body) up to twice on a `5xx` unknown outcome, timeout, broken exchange, or `5xx` protocol failure.
 Waits are 250 ms then 500 ms, or the server's delta-seconds `Retry-After` if longer and at most 5 seconds.
@@ -210,12 +213,14 @@ Each attempt gets the full request timeout.
 Configure the count (0 to 2) with `with_maximum_mutation_retries` in Rust, `maximum_mutation_retries` in Python, or `maximumMutationRetries` in Node.js.
 Check the outcome classification with `is_outcome_unknown()` (Rust), `outcome_unknown` (Python), or `outcomeUnknown` (Node.js).
 
-Reads and unkeyed mutations are never resent.
-Specifically:
+Clients never resend reads or unkeyed writes.
 
-- **Scheduling** resends hold create, appointment create, reschedule, and cancel. Hold release carries no key and is never resent.
-- **Casework** resends keyed task and Directory mutations (`mutation_class()` is `Ambiguous` when `is_outcome_unknown()` is true, and `503` waits 5 seconds for `Retry-After: 5`). Producer review request create and cancel, grant revocation, and previews are never resent.
-- **Recovery after exhausted retries:** resend the identical request with the same key within the service's receipt retention window (`retention.receiptRetentionDays`). Never generate a fresh key for an unknown outcome, because a fresh key can apply the write twice. If a later resend is refused, the client preserves the earlier unknown-outcome error. Past receipt retention (`410 idempotency.expired`), reconcile by reading the target resource rather than retrying with a new key.
+- **Scheduling** retries hold creation, booking, rescheduling, cancellation and attendance recording. Hold release and receipt lookup get one attempt.
+- **Casework** retries keyed task and Directory changes. It waits five seconds for `Retry-After: 5` on a `503`. It never retries producer review request creation or cancellation, grant revocation or previews. An unknown outcome has `mutation_class()` of `Ambiguous`.
+
+If retries run out, reuse the exact request and key within `retention.receiptRetentionDays`.
+A later refusal leaves the original error unresolved. Once the receipt expires, read the resource before deciding what to do.
+A new key can apply a change twice.
 
 {/* Evidence: crates/registry-platform-httputil/src/client/retry.rs, retry_keyed_mutation,
     classify_keyed_attempt, RetryAfter,
@@ -223,7 +228,11 @@ Specifically:
     crates/registry-breg/src/mutation/action.rs, execute_immediate_action_after_attempt;
     crates/registry-breg/src/postgres/statistics.rs, map_statistics_error;
     crates/registry-breg/src/idempotency.rs, IdempotencyPolicy and lock_and_load;
-    crates/registry-scheduling-core/src/problem.rs, IdempotencyExpired and IdempotencyKeyReused;
+    crates/registry-scheduling-core/src/problem.rs, IdempotencyExpired, IdempotencyKeyReused, ReceiptUnresolved;
+    crates/registry-scheduling/src/store.rs, appointment_receipt, record_refused_attempt, replay_stored_attempt;
+    crates/registry-scheduling/tests/postgres_commitments.rs,
+    original_appointment_receipt_is_readable_without_a_grant_and_never_creates_capacity,
+    a_refused_attempt_never_resolves_an_original_appointment_receipt;
     crates/registry-casework/src/http.rs, IdempotencyKeyReused, Retry-After on 503;
     crates/registry-breg-client/src/error.rs, fails_before_commit, is_outcome_unknown, IdempotencyExpired;
     crates/registry-breg-client/src/config.rs, with_maximum_mutation_retries;
@@ -231,6 +240,7 @@ Specifically:
     crates/registry-breg-client-node/client.d.ts, maximumMutationRetries, outcomeUnknown;
     `crates/registry-breg-client-py/python/registry_breg_client/__init__.pyi`, maximum_mutation_retries, outcome_unknown;
     crates/registry-scheduling-client/src/error.rs, is_outcome_unknown;
+    crates/registry-scheduling-client/src/client.rs, create_hold, release_hold, create_appointment, appointment_receipt, reschedule_appointment, cancel_appointment, record_attendance;
     crates/registry-casework-client/src/error.rs, is_outcome_unknown, resend_may_settle, mutation_class;
     crates/registry-casework-client/src/client.rs, send_keyed_json, send_keyed_empty, create_or_recover_review_request, cancel_review_request;
     crates/registry-platform-httputil/src/client/outbound.rs, send_failure_kind. */}
@@ -871,8 +881,8 @@ See the [Messaging API](../apis/registry-messaging/) for idempotency replay rule
 ## Registry Scheduling
 
 The Scheduling client reads the catalogue and availability, explains availability, manages holds, and books, reschedules, cancels, and reads appointments.
-Hold create, appointment create, reschedule, and cancel take a caller-chosen idempotency key that the client never generates.
-See the [Registry Scheduling API](../apis/registry-scheduling/) for authority profiles, task grants, and problem codes.
+Hold create, appointment create, reschedule, cancel, and attendance recording take a caller-chosen idempotency key that the client never generates.
+See the [Registry Scheduling API](../apis/registry-scheduling/) for authority profiles, task grants, recovery, and problem codes.
 
 ```rust
 use registry_scheduling_client::{SchedulingClient, SchedulingClientConfig, PeerPolicy};

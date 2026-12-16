@@ -36,6 +36,16 @@ test('scheduling-api.json is the generated output of scheduling-api.yaml', () =>
   assert.deepEqual(JSON.parse(read('../src/data/generated/scheduling-api.json')), tables);
 });
 
+test('a rejected client and a missing task grant need different remedies', () => {
+  const rows = tables.find((table) => table.id === 'problem-codes').rows;
+  const when = new Map(rows.map(([code, , detail]) => [code.replace(/`/g, ''), detail]));
+  assert.match(when.get('profile.not-authorized'), /allowedClients/);
+  assert.match(when.get('operation.not-authorized'), /missing.*grant|grant.*missing/i);
+  const operator = read('../src/content/docs/operate/scheduling.mdx');
+  const keycloak = operator.split('### Use Keycloak for catalogue reads')[1].split('\n## ')[0];
+  assert.match(keycloak, /profile\.not-authorized[^\n]*allowedClients/);
+});
+
 test('every problem code row matches the product problem catalogue', () => {
   const document = JSON.parse(read('../../../products/scheduling/generated/registry-scheduling.openapi.json'));
   const catalogue = new Map();

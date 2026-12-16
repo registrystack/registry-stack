@@ -39,8 +39,8 @@ audit journal shipped to append-only storage. Registry Render is pre-1.0 and
 
 Releases from v0.44.0 publish `registry-render` for Linux amd64, Linux arm64, and macOS arm64
 (v0.38.0 to v0.43.0 published Linux amd64 only). Choose a
-[numbered release](https://github.com/registrystack/registry-stack/releases/latest), verify its tag with `release/VERIFY.md`,
-keep a backup binary for rollback, and install:
+[numbered release](https://github.com/registrystack/registry-stack/releases/latest) and [verify its signature and files](https://github.com/registrystack/registry-stack/blob/main/release/VERIFY.md).
+Keep the previous binary for rollback. For Linux amd64, run the following in the verified directory.
 
 ```sh
 tag="${TAG:?set TAG to a published tag that includes Registry Render}"
@@ -256,22 +256,39 @@ For development sealing, set `assuranceProfile: local`, run `check` and `serve` 
 signed PDF `/Reason (Registry Stack test seal: not an official document)`. Never copy a test seal
 runtime into production.
 
-To generate a standalone signed specimen and paired temporary `test-root.pem` (90-day PAdES B-B)
-for reviewers, run:
+### Create a test-signed PDF
+
+To generate a standalone signed specimen and paired temporary `test-root.pem` for reviewers, first
+prepare the bundle. After `registry-render init ./letter`, add `seal: registry-office` to the
+`letter` entry in `letter/render.yaml`. Use a fresh output directory for each specimen so
+`document.pdf` stays paired with its temporary `test-root.pem`:
 
 ```bash
 registry-render test-seal --posture development --bundle ./letter --type letter \
   --data ./letter/fixtures/data.json --output ./letter-specimen
+```
+
+Open `letter-specimen/document.pdf` and review the test notice. The test seal uses PAdES B-B
+without a trusted timestamp and validates during the certificate's 90-day lifetime.
+
+Validate the specimen only against its paired `test-root.pem` rather than adding that root to a
+shared trust store. Run the offline validator from a Registry Stack source checkout:
+
+```bash
 uv run --script products/render/scripts/validate-seal.py \
   --pdf ./letter-specimen/document.pdf --trust-root ./letter-specimen/test-root.pem
 ```
 
-See the [fictional Population extract](../../examples/population-extract/issued/TEST-DBCF-00BC-A93D-ABB7-3A99/document.pdf),
-its [verification page](../../examples/population-extract/verify/), and
-`products/render/examples/specimen-verification/` for a scannable QR specimen.
+To try a published sample, open the [fictional Population extract](../../examples/population-extract/issued/TEST-DBCF-00BC-A93D-ABB7-3A99/document.pdf)
+and check its reference on the [verification page](../../examples/population-extract/verify/).
+Pass its [public test certificate](../../examples/population-extract/issued/TEST-DBCF-00BC-A93D-ABB7-3A99/test-root.pem)
+to `validate-seal.py` to check the signature. Run `products/render/examples/specimen-verification/`
+from a source checkout to issue your own scannable QR specimen.
 
 {/* Evidence: crates/registry-render/src/test_seal.rs; crates/registry-render/tests/test_seal.rs;
-    products/render/examples/specimen-verification/. */}
+    products/render/scripts/validate-seal.py;
+    products/render/examples/specimen-verification/;
+    docs/site/src/pages/examples/population-extract/verify.astro. */}
 
 ### Make a test seal in ten minutes
 
