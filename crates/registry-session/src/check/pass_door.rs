@@ -47,7 +47,7 @@ use crate::config::{ModuleConfig, ModuleProduct, RELEASE_PATH};
 use crate::grants::Grants;
 use crate::journal::{Action, CallFacts, Outcome};
 use crate::pass::{Lookup, PassGrant, PassHolder, Release};
-use crate::store::View;
+use crate::store::{StoreError, View};
 use crate::wire::{ProblemKind, ANSWER_MARKER_HEADER, ANSWER_MARKER_VALUE, TRACEPARENT_HEADER};
 use crate::wire::{
     BUNDLE_DIGEST_HEADER, DECLARATION_DIGEST_HEADER, FUNCTION_AUTHORITY_HEADER,
@@ -660,8 +660,14 @@ impl<G: Grants> Checker<G> {
         }
         // A session that is over ends its passes: the swap is answered as
         // for a pass that stopped working.
-        let Some(live) = self.inner.store.read(session, false) else {
-            return (Answer::Decided(Decision::Expired), Counted::Refused);
+        let live = match self.inner.store.read(session, false).await {
+            Ok(Some(live)) => live,
+            Ok(None) => return (Answer::Decided(Decision::Expired), Counted::Refused),
+            Err(StoreError::Unavailable) => {
+                return self
+                    .refuse_swap(grant, facts, SwapRefusal::UNAVAILABLE)
+                    .await;
+            }
         };
         // A swap the journal cannot record is refused before the issuer is
         // asked to renew the token.
@@ -732,7 +738,7 @@ impl<G: Grants> Checker<G> {
             }
             return (Answer::Decided(Decision::Unavailable), Counted::Refused);
         }
-        if let Err(refusal) = self.swap_liveness(grant, pass) {
+        if let Err(refusal) = self.swap_liveness(grant, pass).await {
             return self.refuse_swap(grant, facts, refusal).await;
         }
         if let Err(error) = inner.passes.charge_service_call(pass).await {
@@ -757,7 +763,7 @@ impl<G: Grants> Checker<G> {
                 .refuse_swap(grant, facts, SwapRefusal::UNAVAILABLE)
                 .await;
         };
-        let live = match self.swap_liveness(grant, pass) {
+        let live = match self.swap_liveness(grant, pass).await {
             Ok(live) => live,
             Err(refusal) => return self.refuse_swap(grant, facts, refusal).await,
         };
@@ -788,14 +794,18 @@ impl<G: Grants> Checker<G> {
 
     /// Read the session of a person's pass, and check that the pass is still
     /// live. Answers the read, for a person's pass.
-    fn swap_liveness(&self, grant: &PassGrant, pass: &str) -> Result<Option<View>, SwapRefusal> {
+    async fn swap_liveness(
+        &self,
+        grant: &PassGrant,
+        pass: &str,
+    ) -> Result<Option<View>, SwapRefusal> {
         let live = match &grant.holder {
-            PassHolder::Person { session, .. } => Some(
-                self.inner
-                    .store
-                    .read(session, false)
-                    .ok_or(SwapRefusal::EXPIRED)?,
-            ),
+            PassHolder::Person { session, .. } => match self.inner.store.read(session, false).await
+            {
+                Ok(Some(live)) => Some(live),
+                Ok(None) => return Err(SwapRefusal::EXPIRED),
+                Err(StoreError::Unavailable) => return Err(SwapRefusal::UNAVAILABLE),
+            },
             PassHolder::Service { .. } | PassHolder::Public { .. } => None,
         };
         if !matches!(self.inner.passes.lookup(pass), Lookup::Live(_)) {
@@ -959,7 +969,7 @@ impl<G: Grants> Checker<G> {
         else {
             return (Answer::Decided(Decision::Unavailable), Counted::Refused);
         };
-        if let Err(refusal) = self.swap_liveness(handoff.grant, pass) {
+        if let Err(refusal) = self.swap_liveness(handoff.grant, pass).await {
             let _ = self
                 .journal_swap(
                     handoff.grant,
@@ -1136,7 +1146,7 @@ mod tests {
     use super::*;
     use crate::clock::Clock;
     use crate::pass::PassProduct;
-    use crate::store::SessionKey;
+    use crate::store::{at_once, random_token, Session, SessionKey};
 
     const CASEWORK: &str = "https://casework.example/api";
 
@@ -1739,7 +1749,7 @@ mod tests {
         assert_eq!(lines.responses("function-swap").len(), 3);
 
         harness.clock.advance(Duration::from_secs(10));
-        harness.store.reap();
+        harness.store.reap().await;
         let mut end = the_end(&harness, &lines).await;
         let object = end.as_object_mut().expect("record");
         assert!(object.remove("clientPseudonym").is_some());
@@ -1756,7 +1766,7 @@ mod tests {
         );
         // Nothing ends it again.
         harness.swap(&pass, "/pass/products/permits/records").await;
-        harness.store.reap();
+        harness.store.reap().await;
         harness
             .checker
             .live_calls()
@@ -1785,7 +1795,7 @@ mod tests {
                 .release(&pass, &[("registry-function-status", sent)])
                 .await;
             harness.clock.advance(Duration::from_secs(10));
-            harness.store.reap();
+            harness.store.reap().await;
             let end = the_end(&harness, &lines).await;
             assert_eq!(end["ended"], "released", "{sent}");
             assert_eq!(
@@ -1811,7 +1821,7 @@ mod tests {
                 assert_eq!(reply.code(), "session.call-ended");
                 2
             } else {
-                harness.store.reap();
+                harness.store.reap().await;
                 1
             };
             let end = the_end(&harness, &lines).await;
@@ -1823,7 +1833,7 @@ mod tests {
             );
             assert!(end.get("status").is_none());
             harness.swap(&pass, "/pass/products/permits/records").await;
-            harness.store.reap();
+            harness.store.reap().await;
             the_end(&harness, &lines).await;
         }
     }
@@ -1836,10 +1846,7 @@ mod tests {
         let harness = harness(&lines);
         let (pass, cookie) = harness.pass_for("citizen").await;
         three_swaps(&harness, &pass).await;
-        harness
-            .store
-            .remove(&SessionKey::of_cookie(&cookie))
-            .expect("signed out");
+        harness.end(&cookie).expect("signed out");
         let reply = harness.swap(&pass, "/pass/products/permits/records").await;
         assert_eq!(reply.code(), "session.expired");
         // A release after the session ended does not change why it ended.
@@ -1847,7 +1854,7 @@ mod tests {
             .release(&pass, &[("registry-function-status", "200")])
             .await;
         harness.clock.advance(Duration::from_secs(10));
-        harness.store.reap();
+        harness.store.reap().await;
         let end = the_end(&harness, &lines).await;
         assert_eq!(end["ended"], "session-ended");
         assert_eq!(end["swaps"], json!({"breg": {"ok": 2, "refused": 2}}));
@@ -1888,7 +1895,7 @@ mod tests {
         );
         assert_eq!(harness.checker.passes().live(), 0);
         calls.end_all(Duration::from_secs(5)).await;
-        harness.store.reap();
+        harness.store.reap().await;
         assert_eq!(lines.responses("function-end").len(), 2);
     }
 
@@ -1954,7 +1961,7 @@ mod tests {
             .await;
         harness.swap(&pass, "/pass/products/permits/bn-20261").await;
         harness.clock.advance(Duration::from_secs(10));
-        harness.store.reap();
+        harness.store.reap().await;
         harness.ends_settled().await;
         let audit = lines.text();
         assert!(audit.contains("\"action\":\"function-swap\""), "{audit}");
@@ -2277,6 +2284,8 @@ mod tests {
             harness
                 .store
                 .read(&SessionKey::of_cookie(&cookie), true)
+                .await
+                .expect("store")
                 .is_none(),
             "idle since the page call"
         );
@@ -2287,10 +2296,7 @@ mod tests {
         let lines = AuditLines::default();
         let harness = harness(&lines);
         let (pass, cookie) = harness.pass_for("citizen").await;
-        harness
-            .store
-            .remove(&SessionKey::of_cookie(&cookie))
-            .expect("signed out");
+        harness.end(&cookie).expect("signed out");
         let reply = harness.swap(&pass, "/pass/products/permits/records").await;
         assert_eq!(reply.status, StatusCode::UNAUTHORIZED);
         assert_eq!(reply.code(), "session.expired");
@@ -2315,11 +2321,7 @@ mod tests {
 
         let cookie = harness.sign_in_short("citizen", Duration::from_secs(10));
         let pass = harness.pass_of(&cookie).await;
-        let refresh = harness
-            .store
-            .renewal_read(&SessionKey::of_cookie(&cookie), PERSON)
-            .map(|read| read.refresh_token)
-            .expect("refresh");
+        let refresh = harness.refresh_token(&cookie, PERSON);
         harness
             .issuer
             .revoke("citizen", &refresh)
@@ -2348,10 +2350,7 @@ mod tests {
         let harness = harness(&lines);
         let (pass, cookie) = harness.pass_for("citizen").await;
         let (kept, _) = harness.pass_for("citizen").await;
-        harness
-            .store
-            .remove(&SessionKey::of_cookie(&cookie))
-            .expect("signed out");
+        harness.end(&cookie).expect("signed out");
         assert_eq!(
             harness.checker.passes().lookup(&pass),
             crate::pass::Lookup::SessionEnded
@@ -2386,9 +2385,233 @@ mod tests {
                 deadline: harness.checker.passes().now() + Duration::from_secs(10),
             })
             .expect("minted");
-        harness.store.reap();
+        harness.store.reap().await;
         assert_eq!(harness.checker.passes().find(orphan.expose()), None);
         assert!(harness.checker.passes().find(&kept).is_some());
+    }
+
+    /// A live pass of a person's session, minted outside a page call.
+    fn person_grant(harness: &Harness, session: SessionKey) -> PassGrant {
+        PassGrant {
+            holder: PassHolder::Person {
+                session,
+                kind: "citizen".to_owned(),
+                principal: "person-pseudonym".to_owned(),
+                acting_for: None,
+            },
+            function: "renew".to_owned(),
+            as_caller: vec![PassProduct {
+                product: "permits".to_owned(),
+                module: "breg".to_owned(),
+            }],
+            as_service: None,
+            call_id: "call".to_owned(),
+            deadline: harness.checker.passes().now() + Duration::from_secs(10),
+        }
+    }
+
+    /// The reap names the sessions that are gone among those the pass table
+    /// held when it asked. A session that signs in and gets a pass while the
+    /// store answers is not among them, so its pass stays.
+    #[tokio::test]
+    async fn a_reap_ends_only_the_passes_of_sessions_named_gone() {
+        let lines = AuditLines::default();
+        let harness = harness(&lines);
+        let (kept, _) = harness.pass_for("citizen").await;
+        let orphan = harness
+            .checker
+            .passes()
+            .mint(person_grant(&harness, SessionKey::of_cookie("gone")))
+            .expect("minted");
+        let newcomer = SessionKey::of_cookie("newcomer");
+        let fresh_grant = person_grant(&harness, newcomer);
+        let session = Session::new(
+            "citizen".to_owned(),
+            "https://id.example".to_owned(),
+            "newcomer".to_owned(),
+            serde_json::Map::new(),
+            Vec::new(),
+            harness.clock.now() + Duration::from_secs(3600),
+        );
+        let (store, passes) = (harness.store.clone(), harness.checker.passes().clone());
+        let (minted_tx, minted_rx) = std::sync::mpsc::channel();
+        harness.store.before_next_ended_among(move || {
+            let _ = at_once(store.insert(&newcomer, session))
+                .expect("store")
+                .expect("room");
+            let pass = passes.mint(fresh_grant).expect("minted");
+            minted_tx.send(pass).expect("the test waits for the pass");
+        });
+        harness.store.reap().await;
+        let fresh = minted_rx
+            .try_recv()
+            .expect("minted while the store answered");
+        assert_eq!(harness.checker.passes().find(orphan.expose()), None);
+        assert!(harness.checker.passes().find(&kept).is_some());
+        assert!(
+            harness.checker.passes().find(fresh.expose()).is_some(),
+            "the pass of a session that signed in meanwhile stays"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_reap_with_the_store_unavailable_still_ends_passes_past_their_deadline() {
+        captured_logs();
+        let lines = AuditLines::default();
+        let harness = harness(&lines);
+        let (pass, _) = harness.pass_for("citizen").await;
+        harness.clock.advance(Duration::from_secs(10));
+        harness.store.fail_every(true);
+        assert_eq!(harness.store.reap().await, (0, 0));
+        harness.store.fail_every(false);
+        // The reap itself let the pass go: its end is written before any call
+        // presents it again.
+        harness.ends_settled().await;
+        let ends = lines.responses("function-end");
+        assert_eq!(ends.len(), 1, "the end of the pass is written: {ends:?}");
+        assert_eq!(
+            harness.checker.passes().lookup(&pass),
+            crate::pass::Lookup::Ended
+        );
+        assert!(captured_logs().contains("the session store is unavailable"));
+    }
+
+    /// Section 8 of the store ruling: a store that cannot be reached answers
+    /// `503 session.unavailable` at every door. A page route does not send
+    /// the browser to sign in, and nothing answers as for an ended session.
+    #[tokio::test]
+    async fn every_door_answers_unavailable_when_the_store_fails() {
+        let unavailable = |reply: &Reply, door: &str| {
+            assert_eq!(reply.status, StatusCode::SERVICE_UNAVAILABLE, "{door}");
+            assert_eq!(reply.code(), "session.unavailable", "{door}");
+            assert_eq!(reply.authorization(), None, "{door}");
+            assert_eq!(reply.header("location"), None, "{door}");
+        };
+
+        // The check listener: a page route, a module check and a page
+        // function admission.
+        let lines = AuditLines::default();
+        let harness = harness(&lines);
+        let (pass, cookie) = harness.pass_for("citizen").await;
+        let session = harness.cookie_header(&cookie);
+        for (door, target) in [
+            ("page route", "/check/apply/form"),
+            ("module check", "/check/api/registry/records"),
+        ] {
+            let headers = [("cookie", session.as_str())];
+            let answered = harness.call("GET", target, &headers).await;
+            assert_eq!(answered.status, StatusCode::OK, "{door}");
+            harness.store.fail_next();
+            unavailable(&harness.call("GET", target, &headers).await, door);
+        }
+        harness.store.fail_next();
+        let admission = harness.function(&cookie, "POST").await;
+        unavailable(&admission, "function admission");
+        assert_eq!(admission.header("registry-call-pass"), None);
+
+        // The pass listener: the swap is journaled as unavailable.
+        harness.store.fail_next();
+        let swap = harness.swap(&pass, "/pass/products/permits/records").await;
+        unavailable(&swap, "pass swap");
+        let swaps = lines.responses("function-swap");
+        let [refused] = swaps.as_slice() else {
+            panic!("one refused swap: {swaps:?}");
+        };
+        assert_eq!(refused["outcome"], "unavailable");
+        assert_eq!(refused["reason"], "unavailable");
+        assert_eq!(
+            harness
+                .swap(&pass, "/pass/products/permits/records")
+                .await
+                .status,
+            StatusCode::OK,
+            "the pass still works once the store answers"
+        );
+
+        // The review listener: the source swap is audited as unavailable.
+        let lines = AuditLines::default();
+        let review = Harness::with_functions(
+            include_str!("../../tests/gateway/runtime-review.yaml"),
+            &lines,
+        );
+        let staff = review.sign_in("staff");
+        let bearer = review.bearer(&staff, CASEWORK);
+        let bearer = bearer.to_str().expect("bearer");
+        let router = crate::check::review_router(review.checker.clone());
+        let target = "/review/source/v1/registry?accessProfile=reviewer";
+        let headers = [("authorization", bearer)];
+        let answered = review.send(&router, "GET", target, &headers).await;
+        assert_eq!(answered.status, StatusCode::OK);
+        review.store.fail_next();
+        unavailable(
+            &review.send(&router, "GET", target, &headers).await,
+            "review swap",
+        );
+        let swaps = lines.responses("source-swap");
+        let [_allowed, failed] = swaps.as_slice() else {
+            panic!("an allowed and a failed source swap: {swaps:?}");
+        };
+        assert_eq!(failed["outcome"], "unavailable");
+        assert_eq!(failed["reason"], "unavailable");
+
+        // The public listener: who-am-I, the start of a sign-in and its
+        // callback.
+        let public = crate::signin::tests::production(false, false);
+        let me = |cookie: &str| {
+            crate::signin::tests::send(
+                &public.router,
+                crate::signin::tests::get("/session/me", Some(cookie)),
+            )
+        };
+        let signed_in = random_token().expect("cookie");
+        let _ = public
+            .store
+            .insert(
+                &SessionKey::of_cookie(&signed_in),
+                Session::new(
+                    "citizen".to_owned(),
+                    "https://id.example".to_owned(),
+                    "person-1".to_owned(),
+                    serde_json::Map::new(),
+                    Vec::new(),
+                    harness.clock.now() + Duration::from_secs(3600),
+                ),
+            )
+            .await
+            .expect("store")
+            .expect("room");
+        let signed_in = format!("{}={signed_in}", crate::config::SESSION_COOKIE);
+        assert_eq!(me(&signed_in).await.status(), StatusCode::OK);
+        public.store.fail_next();
+        unavailable(&reply(me(&signed_in).await).await, "who-am-I");
+
+        let start = || {
+            crate::signin::tests::send(
+                &public.router,
+                crate::signin::tests::get("/session/sign-in?return=%2Fapply%2F", None),
+            )
+        };
+        public.store.fail_next();
+        unavailable(&reply(start().await).await, "sign-in start");
+        let started = start().await;
+        assert_eq!(started.status(), StatusCode::FOUND);
+        let flow = crate::signin::tests::pair(&crate::signin::tests::cookie_named(
+            &started,
+            crate::config::FLOW_COOKIE,
+        ));
+        public.store.fail_next();
+        let callback = reply(
+            crate::signin::tests::send(
+                &public.router,
+                crate::signin::tests::get("/session/callback?code=c&state=s", Some(&flow)),
+            )
+            .await,
+        )
+        .await;
+        assert_eq!(callback.status, StatusCode::SERVICE_UNAVAILABLE);
+        let page = String::from_utf8(callback.body.clone()).expect("utf-8");
+        assert!(page.contains("sign-in-unavailable"), "{page}");
+        assert_eq!(callback.header("location"), None);
     }
 
     /// The token leaves only if the pass and its session still live once a
@@ -2408,10 +2631,7 @@ mod tests {
                 async {
                     harness.issuer.refresh_started().await;
                     if sign_out {
-                        harness
-                            .store
-                            .remove(&SessionKey::of_cookie(&cookie))
-                            .expect("signed out");
+                        harness.end(&cookie).expect("signed out");
                     } else {
                         let released = harness
                             .door(
@@ -2475,7 +2695,9 @@ mod tests {
         let (pass, cookie) = harness.pass_for("citizen").await;
         let store = harness.store.clone();
         let key = SessionKey::of_cookie(&cookie);
-        lines.on_next_write(move || assert!(store.remove(&key).is_some()));
+        lines.on_next_write(move || {
+            assert!(at_once(store.remove(&key)).expect("store").is_some());
+        });
         let reply = harness.swap(&pass, "/pass/products/permits/records").await;
         assert_eq!(reply.status, StatusCode::UNAUTHORIZED);
         assert_eq!(reply.code(), "session.expired");
@@ -2499,7 +2721,9 @@ mod tests {
         fx.service_server
             .as_ref()
             .expect("a token server")
-            .on_next_token(move || assert!(store.remove(&key).is_some()));
+            .on_next_token(move || {
+                assert!(at_once(store.remove(&key)).expect("store").is_some());
+            });
         let reply = fx
             .harness
             .service_swap(&admitted.pass, SWAP_BREG.target)
@@ -3166,7 +3390,7 @@ mod tests {
             .await;
         assert_eq!(released.status, StatusCode::NO_CONTENT);
         harness.clock.advance(Duration::from_secs(5));
-        harness.store.reap();
+        harness.store.reap().await;
         let end = the_end(&harness, &lines).await;
         assert_eq!(end["ended"], "released");
         assert_eq!(end["swaps"], json!({"breg": {"ok": 1, "refused": 6}}));
@@ -3533,8 +3757,7 @@ mod tests {
             assert_eq!(person.sign_in, "citizen", "{label}: signIn");
             let (expected_issuer, expected_subject) = self
                 .harness
-                .store
-                .read(&SessionKey::of_cookie(&self.cookie), false)
+                .view(&self.cookie)
                 .map(|view| (view.issuer, view.subject))
                 .expect("live session person");
             assert!(
@@ -3856,7 +4079,7 @@ mod tests {
         if audit.advance_before_reap {
             harness.clock.advance(Duration::from_secs(10));
         }
-        harness.store.reap();
+        harness.store.reap().await;
         let end = the_end(harness, lines).await;
         assert!(
             end["ended"].as_str() == Some(audit.ended),
@@ -3921,8 +4144,7 @@ mod tests {
         captured_logs();
         let raw_bearer = session_raw_bearer(harness, cookie);
         let (_issuer, subject) = harness
-            .store
-            .read(&SessionKey::of_cookie(cookie), false)
+            .view(cookie)
             .map(|view| (view.issuer, view.subject))
             .expect("live session person");
         let target = format!("/pass/products/permits/records?name={SIGNING_FAIL_QUERY_CANARY}");
@@ -4006,8 +4228,7 @@ mod tests {
         let (admitted, cookie) = harness.pass_for("citizen").await;
         let mut grant = harness.checker.passes().find(&admitted).expect("live pass");
         let (sign_in_issuer, subject) = harness
-            .store
-            .read(&SessionKey::of_cookie(&cookie), false)
+            .view(&cookie)
             .map(|view| (view.issuer, view.subject))
             .expect("live session person");
         let raw_bearer = session_raw_bearer(&harness, &cookie);
@@ -4154,16 +4375,13 @@ mod tests {
                 .set_wall_base(wall_time(SYNTHETIC_WALL_SECS, 0));
 
             let (pass, cookie) = harness.pass_for("citizen").await;
-            let session_key = SessionKey::of_cookie(&cookie);
             let grant = harness.checker.passes().find(&pass).expect("live pass");
             let (_issuer, subject) = harness
-                .store
-                .read(&session_key, false)
+                .view(&cookie)
                 .map(|view| (view.issuer, view.subject))
                 .expect("live session person");
             let token = harness
-                .store
-                .read(&session_key, false)
+                .view(&cookie)
                 .and_then(|view| view.access(PERSON))
                 .expect("selected bearer")
                 .token;
@@ -4191,6 +4409,7 @@ mod tests {
             let live = harness
                 .checker
                 .swap_liveness(&grant, &pass)
+                .await
                 .unwrap_or_else(|_| {
                     panic!("{label}: expected live pass and session before signing")
                 });
@@ -4200,7 +4419,7 @@ mod tests {
             if expire_pass {
                 harness.clock.advance(Duration::from_secs(10));
             } else {
-                harness.store.remove(&session_key).expect("signed out");
+                harness.end(&cookie).expect("signed out");
             }
 
             let (answer, counted) = harness
@@ -4792,18 +5011,15 @@ mod tests {
                 .clock
                 .set_wall_base(wall_time(SYNTHETIC_WALL_SECS, 0));
             let cookie = harness.sign_in("citizen");
-            let key = SessionKey::of_cookie(&cookie);
             let (_issuer, subject) = harness
-                .store
-                .read(&key, false)
+                .view(&cookie)
                 .map(|view| (view.issuer, view.subject))
                 .expect("live person");
             let person_bearers = targets
                 .iter()
                 .filter_map(|target| {
                     harness
-                        .store
-                        .read(&key, false)
+                        .view(&cookie)
                         .and_then(|view| view.access(target.audience))
                 })
                 .map(|access| {
@@ -4826,15 +5042,12 @@ mod tests {
         }
 
         fn set_party(&self, choice: &ActingForContext) -> String {
-            assert!(self
-                .harness
-                .store
-                .set_acting_for(&self.key(), Some(choice.clone())));
+            assert!(self.harness.choose(&self.key(), choice.clone()));
             expected_admission_party_reference(ADMISSION_AUDIT_KEY, choice)
         }
 
         fn clear_party(&self) {
-            assert!(self.harness.store.clear_acting_for(&self.key()).is_some());
+            assert!(self.harness.clear_choice(&self.key()).is_some());
         }
 
         async fn admit(&self, label: &str, expected_party: Option<(&str, &str)>) -> AdmittedPass {
@@ -4910,7 +5123,7 @@ mod tests {
 
         async fn reap_passes(&self) {
             self.harness.clock.advance(Duration::from_secs(10));
-            self.harness.store.reap();
+            self.harness.store.reap().await;
             self.harness.ends_settled().await;
         }
 
@@ -5145,8 +5358,7 @@ mod tests {
                 );
                 if let Some(person_access) = self
                     .harness
-                    .store
-                    .read(&self.key(), false)
+                    .view(&self.cookie)
                     .and_then(|view| view.access(target.audience))
                 {
                     assert!(
@@ -5366,8 +5578,9 @@ mod tests {
                 WithholdTrigger::EndSession => {
                     let store = self.harness.store.clone();
                     let key = self.key();
-                    self.lines
-                        .on_next_write(move || assert!(store.remove(&key).is_some()));
+                    self.lines.on_next_write(move || {
+                        assert!(at_once(store.remove(&key)).expect("store").is_some());
+                    });
                 }
             }
             let refusal = case.trigger.refusal();
@@ -6011,11 +6224,11 @@ mod tests {
                     service_role: (authority == SERVICE_AUTHORITY).then_some(SERVICE_ROLE),
                 };
                 let token = BearerToken::new("synthetic-signing-refusal-bearer").expect("token");
-                let live = fx.harness.store.read(&fx.key(), false);
+                let live = fx.harness.view(&fx.cookie);
                 if expire_pass {
                     fx.harness.clock.advance(Duration::from_secs(10));
                 } else {
-                    assert!(fx.harness.store.remove(&fx.key()).is_some());
+                    assert!(fx.harness.end(&fx.cookie).is_some());
                 }
 
                 captured_logs();

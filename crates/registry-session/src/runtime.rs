@@ -273,7 +273,7 @@ impl Service {
             let mut ticker = tokio::time::interval(REAP_INTERVAL);
             loop {
                 ticker.tick().await;
-                reaper.reap();
+                reaper.reap().await;
             }
         });
         let mut checker = Checker::new(config.clone(), store.clone(), issuer.clone())

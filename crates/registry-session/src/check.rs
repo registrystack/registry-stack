@@ -46,7 +46,7 @@ use crate::pass::{BootId, MintError, Pass, PassGrant, PassHolder, PassProduct, P
 use crate::public_calls::{PublicCalls, PublicOutcome};
 use crate::store::{
     random_token, well_formed_token, Access, Grant, RenewalGuard, RenewalRead, SessionKey, Store,
-    View,
+    StoreError, View,
 };
 use crate::wire::{
     problem, ProblemKind, ANSWER_MARKER_HEADER, ANSWER_MARKER_VALUE, CALL_CALLER_HEADER,
@@ -708,7 +708,14 @@ impl<G: Grants> Checker<G> {
         let key = BrowserCookie::Session
             .read(config, headers)
             .map(SessionKey::of_cookie);
-        let live = key.and_then(|key| self.inner.store.read(&key, true).map(|live| (key, live)));
+        let live = match key {
+            Some(key) => match self.inner.store.read(&key, true).await {
+                Ok(live) => live.map(|live| (key, live)),
+                // A store that cannot be reached is never a signed-out person.
+                Err(StoreError::Unavailable) => return Decision::Unavailable,
+            },
+            None => None,
+        };
         let Some((key, live)) = live else {
             return match route {
                 Route::Module(_) | Route::Function(_) => Decision::Expired,
@@ -1134,7 +1141,7 @@ impl<G: Grants> Checker<G> {
             return Decision::Refused;
         };
         if !supports_direct_acting_for(module.product) {
-            return match held_access(&self.inner.store, key, live, audience) {
+            return match held_access(&self.inner.store, key, live, audience).await {
                 Ok(_) => Decision::ActingForUnsupported,
                 Err(decision) => decision,
             };
@@ -1234,7 +1241,7 @@ impl<G: Grants> Checker<G> {
         match self.audience_decision(key, live, audience, deadline).await {
             Some(decision) => decision,
             // A renewal ran: the session is read again after it.
-            None => single_decision(&self.inner.store, key, audience),
+            None => single_decision(&self.inner.store, key, audience).await,
         }
     }
 
@@ -1247,7 +1254,7 @@ impl<G: Grants> Checker<G> {
         audience: &str,
         deadline: Instant,
     ) -> Option<Decision> {
-        let access = match held_access(&self.inner.store, key, live, audience) {
+        let access = match held_access(&self.inner.store, key, live, audience).await {
             Ok(access) => access,
             Err(decision) => return Some(decision),
         };
@@ -1282,10 +1289,11 @@ impl<G: Grants> Checker<G> {
         let held = if valid && access.retry_after.is_some_and(|after| after > now) {
             return Freshness::Current;
         } else {
-            match inner.store.try_lock_renewal(key) {
-                Some(guard) => Some(guard),
-                None if valid => return Freshness::Current,
-                None => None,
+            match inner.store.try_lock_renewal(key).await {
+                Ok(Some(guard)) => Some(guard),
+                Ok(None) if valid => return Freshness::Current,
+                Ok(None) => None,
+                Err(StoreError::Unavailable) => return Freshness::Failed,
             }
         };
         // The renewal runs in its own task: if the gateway times the caller
@@ -1304,7 +1312,8 @@ impl<G: Grants> Checker<G> {
                 tracing::error!(panicked = error.is_panic(), "a session renewal task failed");
                 Freshness::Failed
             }
-            Ok(Ok(())) | Err(_) => Freshness::Reread,
+            Ok(Ok(Err(StoreError::Unavailable))) => Freshness::Failed,
+            Ok(Ok(Ok(()))) | Err(_) => Freshness::Reread,
         }
     }
 }
@@ -1317,20 +1326,21 @@ pub(crate) enum Freshness {
     /// A renewal ran, or the deadline passed while it ran: read the session's
     /// tokens again.
     Reread,
-    /// The renewal task failed.
+    /// The renewal task failed, or the store could not be reached.
     Failed,
 }
 
-fn single_decision(store: &Store, key: &SessionKey, audience: &str) -> Decision {
-    match store.read(key, false) {
-        Some(live) => view_decision(store, key, &live, audience),
-        None => Decision::Expired,
+async fn single_decision(store: &Store, key: &SessionKey, audience: &str) -> Decision {
+    match store.read(key, false).await {
+        Ok(Some(live)) => view_decision(store, key, &live, audience).await,
+        Ok(None) => Decision::Expired,
+        Err(StoreError::Unavailable) => Decision::Unavailable,
     }
 }
 
 /// The decision for `audience` from the read `live`, with no renewal.
-fn view_decision(store: &Store, key: &SessionKey, live: &View, audience: &str) -> Decision {
-    match held_access(store, key, live, audience) {
+async fn view_decision(store: &Store, key: &SessionKey, live: &View, audience: &str) -> Decision {
+    match held_access(store, key, live, audience).await {
         Ok(access) if access.expires_at > live.now => Decision::allow(Some(access.token)),
         Ok(_) => Decision::Unavailable,
         Err(decision) => decision,
@@ -1339,7 +1349,7 @@ fn view_decision(store: &Store, key: &SessionKey, live: &View, audience: &str) -
 
 /// The token `live` holds for `audience`, or the answer when it holds none it
 /// can use. A token that expired and cannot be renewed ends the session.
-fn held_access(
+async fn held_access(
     store: &Store,
     key: &SessionKey,
     live: &View,
@@ -1348,10 +1358,10 @@ fn held_access(
     match live.grant(audience) {
         Grant::Held(access) => Ok(access),
         Grant::Missing => Err(Decision::Refused),
-        Grant::Over => {
-            store.end_expired(key);
-            Err(Decision::Expired)
-        }
+        Grant::Over => match store.end_expired(key).await {
+            Ok(()) => Err(Decision::Expired),
+            Err(StoreError::Unavailable) => Err(Decision::Unavailable),
+        },
     }
 }
 
@@ -1360,7 +1370,8 @@ fn renew_before(config: &RuntimeConfig) -> Duration {
 }
 
 /// Hold the session's renewal lock (taking it when `held` is empty), then use
-/// the token another caller already renewed, or renew it.
+/// the token another caller already renewed, or renew it. A store that cannot
+/// be reached fails the caller's check.
 async fn renew<G: Grants>(
     inner: Arc<Inner<G>>,
     key: SessionKey,
@@ -1368,7 +1379,7 @@ async fn renew<G: Grants>(
     kind: String,
     held: Option<RenewalGuard>,
     deadline: Instant,
-) {
+) -> Result<(), StoreError> {
     let _held = match held {
         Some(guard) => guard,
         None => {
@@ -1376,37 +1387,44 @@ async fn renew<G: Grants>(
             inner
                 .lock_requests
                 .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            let Some(guard) = inner.store.lock_renewal(&key, deadline).await else {
-                return;
+            let Some(guard) = inner.store.lock_renewal(&key, deadline).await? else {
+                return Ok(());
             };
             guard
         }
     };
     if Instant::now() < deadline {
-        renew_locked(&inner, &key, &audience, &kind).await;
+        renew_locked(&inner, &key, &audience, &kind).await?;
     }
+    Ok(())
 }
 
-async fn renew_locked<G: Grants>(inner: &Inner<G>, key: &SessionKey, audience: &str, kind: &str) {
+async fn renew_locked<G: Grants>(
+    inner: &Inner<G>,
+    key: &SessionKey,
+    audience: &str,
+    kind: &str,
+) -> Result<(), StoreError> {
     let store = &inner.store;
-    // The renewal must stay with the person the session signed in.
+    // The renewal must stay with the person the session signed in. A read
+    // that fails asks the issuer nothing.
     let Some(RenewalRead {
         now,
         access,
         refresh_token,
         subject,
-    }) = store.renewal_read(key, audience)
+    }) = store.renewal_read(key, audience).await?
     else {
-        return;
+        return Ok(());
     };
     if now < access.renew_at(renew_before(&inner.config)) {
-        return;
+        return Ok(());
     }
     if access.retry_after.is_some_and(|after| after > now) {
-        return;
+        return Ok(());
     }
     let Ok(permit) = inner.refresh_permits.try_acquire() else {
-        return;
+        return Ok(());
     };
     let result = inner
         .grants
@@ -1415,9 +1433,10 @@ async fn renew_locked<G: Grants>(inner: &Inner<G>, key: &SessionKey, audience: &
     drop(permit);
     match result {
         Ok(renewed) => {
-            match store.apply_renewed(key, audience, renewed) {
-                Ok(()) => {}
-                Err(gone) => {
+            let rotated = renewed.refresh_token.clone();
+            match store.apply_renewed(key, audience, renewed).await {
+                Ok(Ok(())) => Ok(()),
+                Ok(Err(gone)) => {
                     // The session ended during the renewal. The rotated
                     // refresh token would stay live at the issuer, so it goes
                     // to the revocation queue: the renewal lock and the
@@ -1425,18 +1444,24 @@ async fn renew_locked<G: Grants>(inner: &Inner<G>, key: &SessionKey, audience: &
                     if let Some(rotated) = gone.refresh_token {
                         store.revoke_later(kind, vec![rotated]);
                     }
+                    Ok(())
+                }
+                Err(error) => {
+                    // The store could not take the rotated token: it is
+                    // revoked, as for a session that ended.
+                    store.revoke_later(kind, rotated.into_iter().collect());
+                    Err(error)
                 }
             }
         }
         Err(GrantError::Refused) => {
-            if let Some(session) = store.remove(key) {
+            if let Some(session) = store.remove(key).await? {
                 store.release(&session);
                 record_ended(inner, &session).await;
             }
+            Ok(())
         }
-        Err(GrantError::Unavailable) => {
-            store.note_unavailable(key);
-        }
+        Err(GrantError::Unavailable) => store.note_unavailable(key).await,
     }
 }
 
@@ -1759,7 +1784,7 @@ pub(crate) mod tests {
     use super::*;
     use crate::clock::{Clock, ManualClock};
     use crate::grants::fake::FakeIssuer;
-    use crate::store::{random_token, Access, AudienceGrant, Session};
+    use crate::store::{at_once, random_token, Access, AudienceGrant, ChoiceStored, Session};
     use crate::wire::{CALL_CONTEXT_HEADERS, SOURCE_AUTHORIZATION_HEADER};
 
     fn assert_allow_context_headers(
@@ -2133,9 +2158,8 @@ pub(crate) mod tests {
                 audiences,
                 self.clock.now() + Duration::from_secs(lifetime),
             );
-            let _ = self
-                .store
-                .insert(&SessionKey::of_cookie(&cookie), session)
+            let _ = at_once(self.store.insert(&SessionKey::of_cookie(&cookie), session))
+                .expect("store")
                 .expect("room");
             cookie
         }
@@ -2144,10 +2168,49 @@ pub(crate) mod tests {
             format!("{SESSION_COOKIE}={cookie}")
         }
 
+        /// The session behind `cookie`, read without touching it.
+        pub(crate) fn view(&self, cookie: &str) -> Option<View> {
+            at_once(self.store.read(&SessionKey::of_cookie(cookie), false)).expect("store")
+        }
+
+        /// End the session behind `cookie`, as a sign-out does.
+        pub(crate) fn end(&self, cookie: &str) -> Option<Session> {
+            at_once(self.store.remove(&SessionKey::of_cookie(cookie))).expect("store")
+        }
+
+        /// The refresh token a renewal of `audience` would read.
+        pub(crate) fn refresh_token(
+            &self,
+            cookie: &str,
+            audience: &str,
+        ) -> crate::grants::RefreshToken {
+            at_once(
+                self.store
+                    .renewal_read(&SessionKey::of_cookie(cookie), audience),
+            )
+            .expect("store")
+            .map(|read| read.refresh_token)
+            .expect("refresh")
+        }
+
+        /// Choose `choice` for the session behind `key`, over the choice it
+        /// holds. Whether it was stored.
+        pub(crate) fn choose(&self, key: &SessionKey, choice: ActingForContext) -> bool {
+            let held = at_once(self.store.read(key, false))
+                .expect("store")
+                .and_then(|view| view.acting_for);
+            at_once(self.store.set_acting_for(key, held.as_ref(), choice)).expect("store")
+                == ChoiceStored::Stored
+        }
+
+        /// Clear the choice of the session behind `key`.
+        pub(crate) fn clear_choice(&self, key: &SessionKey) -> Option<Option<ActingForContext>> {
+            at_once(self.store.clear_acting_for(key)).expect("store")
+        }
+
         /// The `Authorization` value the session holds for `audience`.
         pub(crate) fn bearer(&self, cookie: &str, audience: &str) -> HeaderValue {
-            self.store
-                .read(&SessionKey::of_cookie(cookie), false)
+            self.view(cookie)
                 .and_then(|view| view.access(audience))
                 .expect("a token")
                 .token
@@ -3002,10 +3065,7 @@ pub(crate) mod tests {
         harness.clock.advance(Duration::from_secs(lifetime));
         let module = harness.get(&cookie, "/check/api/registry/records").await;
         assert_problem(&module, StatusCode::UNAUTHORIZED, "session.expired");
-        assert!(harness
-            .store
-            .read(&SessionKey::of_cookie(&cookie), true)
-            .is_none());
+        assert!(harness.view(&cookie).is_none());
         let page = harness.get(&cookie, "/check/apply/form").await;
         assert_eq!(page.status, StatusCode::FOUND);
     }
@@ -3239,8 +3299,8 @@ pub(crate) mod tests {
         }
     }
 
-    #[test]
-    fn the_backoff_doubles_from_five_seconds_to_at_most_sixty_and_a_renewal_clears_it() {
+    #[tokio::test]
+    async fn the_backoff_doubles_from_five_seconds_to_at_most_sixty_and_a_renewal_clears_it() {
         let harness_clock = Arc::new(ManualClock::new());
         let store = Store::new(harness_clock.clone(), 4, 4);
         let issuer = FakeIssuer::new(harness_clock.clone());
@@ -3259,22 +3319,22 @@ pub(crate) mod tests {
             }],
             harness_clock.now() + Duration::from_secs(3600),
         );
+        let key = SessionKey::of_cookie("c");
         let _ = store
-            .insert(&SessionKey::of_cookie("c"), session)
+            .insert(&key, session)
+            .await
+            .expect("store")
             .expect("room");
-        assert!(store
-            .read(&SessionKey::of_cookie("c"), false)
-            .and_then(|view| view.access(PERSON))
-            .expect("access")
-            .retry_after
-            .is_none());
-        for seconds in [5, 10, 20, 40, 60, 60, 60] {
-            store.note_unavailable(&SessionKey::of_cookie("c"));
-            let retry_after = store
-                .read(&SessionKey::of_cookie("c"), false)
+        let access = |store: &Store| {
+            at_once(store.read(&key, false))
+                .expect("store")
                 .and_then(|view| view.access(PERSON))
                 .expect("access")
-                .retry_after;
+        };
+        assert!(access(&store).retry_after.is_none());
+        for seconds in [5, 10, 20, 40, 60, 60, 60] {
+            store.note_unavailable(&key).await.expect("store");
+            let retry_after = access(&store).retry_after;
             assert_eq!(
                 retry_after,
                 Some(harness_clock.now() + Duration::from_secs(seconds))
@@ -3286,14 +3346,11 @@ pub(crate) mod tests {
             refresh_token: None,
         };
         store
-            .apply_renewed(&SessionKey::of_cookie("c"), PERSON, renewed)
+            .apply_renewed(&key, PERSON, renewed)
+            .await
+            .expect("store")
             .expect("stored");
-        assert!(store
-            .read(&SessionKey::of_cookie("c"), false)
-            .and_then(|view| view.access(PERSON))
-            .expect("access")
-            .retry_after
-            .is_none());
+        assert!(access(&store).retry_after.is_none());
     }
 
     #[tokio::test]
@@ -3397,42 +3454,24 @@ pub(crate) mod tests {
         let harness = Harness::new();
         let absolute = harness.sign_in("citizen");
         let idle = harness.sign_in("citizen");
-        let absolute_token = harness
-            .store
-            .renewal_read(&SessionKey::of_cookie(&absolute), PERSON)
-            .map(|read| read.refresh_token)
-            .expect("refresh");
-        let idle_token = harness
-            .store
-            .renewal_read(&SessionKey::of_cookie(&idle), PERSON)
-            .map(|read| read.refresh_token)
-            .expect("refresh");
+        let absolute_token = harness.refresh_token(&absolute, PERSON);
+        let idle_token = harness.refresh_token(&idle, PERSON);
         // One session is used once and then left idle. The other keeps being
         // used until its absolute deadline.
         let idle_lifetime = harness.config.session.idle_lifetime_seconds();
+        let used = |cookie: &str| {
+            at_once(harness.store.read(&SessionKey::of_cookie(cookie), true)).expect("store")
+        };
         harness.clock.advance(Duration::from_secs(1000));
-        assert!(harness
-            .store
-            .read(&SessionKey::of_cookie(&absolute), true)
-            .is_some());
+        assert!(used(&absolute).is_some());
         harness
             .clock
             .advance(Duration::from_secs(idle_lifetime - 1000));
-        assert!(
-            harness
-                .store
-                .read(&SessionKey::of_cookie(&idle), true)
-                .is_none(),
-            "idle for its lifetime"
-        );
+        assert!(used(&idle).is_none(), "idle for its lifetime");
         until_revoked(&harness, 1).await;
         assert!(harness.issuer.family_revoked(&idle_token));
         assert!(!harness.issuer.family_revoked(&absolute_token));
-        while harness
-            .store
-            .read(&SessionKey::of_cookie(&absolute), true)
-            .is_some()
-        {
+        while used(&absolute).is_some() {
             harness.clock.advance(Duration::from_secs(1000));
         }
         until_revoked(&harness, 2).await;
@@ -3443,16 +3482,8 @@ pub(crate) mod tests {
     async fn a_refused_renewal_revokes_the_refresh_tokens_of_the_other_audiences() {
         let harness = Harness::new();
         let cookie = harness.sign_in("staff");
-        let person = harness
-            .store
-            .renewal_read(&SessionKey::of_cookie(&cookie), PERSON)
-            .map(|read| read.refresh_token)
-            .expect("refresh");
-        let casework = harness
-            .store
-            .renewal_read(&SessionKey::of_cookie(&cookie), CASEWORK)
-            .map(|read| read.refresh_token)
-            .expect("refresh");
+        let person = harness.refresh_token(&cookie, PERSON);
+        let casework = harness.refresh_token(&cookie, CASEWORK);
         harness
             .issuer
             .revoke("staff", &person)
@@ -4006,7 +4037,7 @@ pub(crate) mod tests {
                     "subject": format!("subject-{cookie}"),
                     "issuer": "https://id.example",
                     "signInKind": "citizen",
-                    "claims": harness.store.read(&SessionKey::of_cookie(&cookie), false).map(|view| view.claims).expect("claims"),
+                    "claims": harness.view(&cookie).map(|view| view.claims).expect("claims"),
                 },
             })
         );
@@ -4471,11 +4502,7 @@ pub(crate) mod tests {
         captured_logs();
         let harness = Harness::new();
         let cookie = harness.sign_in("staff");
-        let person = harness
-            .store
-            .renewal_read(&SessionKey::of_cookie(&cookie), PERSON)
-            .map(|read| read.refresh_token)
-            .expect("refresh");
+        let person = harness.refresh_token(&cookie, PERSON);
         let access = harness.bearer(&cookie, PERSON);
         let session = harness.cookie_header(&cookie);
         harness.get(&cookie, "/check/api/registry/records").await;
@@ -4518,11 +4545,7 @@ pub(crate) mod tests {
     async fn a_session_ended_during_a_renewal_has_its_rotated_token_revoked() {
         let harness = Harness::new();
         let cookie = harness.sign_in("citizen");
-        let original = harness
-            .store
-            .renewal_read(&SessionKey::of_cookie(&cookie), PERSON)
-            .map(|read| read.refresh_token)
-            .expect("refresh");
+        let original = harness.refresh_token(&cookie, PERSON);
         harness.clock.advance(Duration::from_secs(250));
         harness.issuer.close_gate();
         let request = Request::builder()
@@ -4536,6 +4559,8 @@ pub(crate) mod tests {
         assert!(harness
             .store
             .remove(&SessionKey::of_cookie(&cookie))
+            .await
+            .expect("store")
             .is_some());
         harness.issuer.open_gate();
         let reply = reply(call.await.expect("task")).await;
@@ -4544,6 +4569,32 @@ pub(crate) mod tests {
         until_revoked(&harness, 1).await;
         assert_eq!(harness.issuer.revoke_calls(), 1);
         assert!(harness.issuer.family_revoked(&original));
+    }
+
+    /// The issuer rotated the refresh token, and the store could not take
+    /// it: the rotated token is revoked, and the call fails closed.
+    #[tokio::test]
+    async fn a_renewal_whose_store_step_fails_revokes_the_rotated_token() {
+        captured_logs();
+        let harness = Harness::new();
+        let cookie = harness.sign_in("citizen");
+        let original = harness.refresh_token(&cookie, PERSON);
+        harness.clock.advance(Duration::from_secs(250));
+        harness.issuer.close_gate();
+        let call = spawn_get(&harness, &cookie, "/check/api/registry/records");
+        harness.issuer.refresh_started().await;
+        // The next store call is the renewal's store step.
+        harness.store.fail_next();
+        harness.issuer.open_gate();
+        assert_problem(
+            &reply_of(call).await,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "session.unavailable",
+        );
+        assert_eq!(harness.issuer.refresh_calls(), 1);
+        until_revoked(&harness, 1).await;
+        assert!(harness.issuer.family_revoked(&original));
+        assert!(captured_logs().contains("the session store is unavailable"));
     }
 
     #[tokio::test]
@@ -4595,11 +4646,7 @@ pub(crate) mod tests {
             seen.push(token);
             assert_eq!(harness.issuer.refresh_calls(), round);
         }
-        let refresh = harness
-            .store
-            .renewal_read(&SessionKey::of_cookie(&cookie), PERSON)
-            .map(|read| read.refresh_token)
-            .expect("refresh");
+        let refresh = harness.refresh_token(&cookie, PERSON);
         assert!(!harness.issuer.family_revoked(&refresh));
     }
 
@@ -4608,11 +4655,7 @@ pub(crate) mod tests {
         let harness = Harness::new();
         let cookie = harness.sign_in("citizen");
         let old = harness.bearer(&cookie, PERSON);
-        let first_refresh = harness
-            .store
-            .renewal_read(&SessionKey::of_cookie(&cookie), PERSON)
-            .map(|read| read.refresh_token)
-            .expect("refresh");
+        let first_refresh = harness.refresh_token(&cookie, PERSON);
         harness.clock.advance(Duration::from_secs(250));
         harness.issuer.close_gate();
         let router = harness.router.clone();
@@ -4634,11 +4677,7 @@ pub(crate) mod tests {
         })
         .await
         .expect("the renewal finished and was stored");
-        let rotated = harness
-            .store
-            .renewal_read(&SessionKey::of_cookie(&cookie), PERSON)
-            .map(|read| read.refresh_token)
-            .expect("refresh");
+        let rotated = harness.refresh_token(&cookie, PERSON);
         assert_ne!(rotated.expose(), first_refresh.expose());
         // The next renewal presents the rotated token, not the used one.
         harness.clock.advance(Duration::from_secs(250));
@@ -4652,11 +4691,7 @@ pub(crate) mod tests {
     async fn invalid_grant_ends_the_session() {
         let harness = Harness::new();
         let cookie = harness.sign_in("citizen");
-        let refresh = harness
-            .store
-            .renewal_read(&SessionKey::of_cookie(&cookie), PERSON)
-            .map(|read| read.refresh_token)
-            .expect("refresh");
+        let refresh = harness.refresh_token(&cookie, PERSON);
         harness
             .issuer
             .revoke("citizen", &refresh)
@@ -4665,10 +4700,7 @@ pub(crate) mod tests {
         harness.clock.advance(Duration::from_secs(250));
         let reply = harness.get(&cookie, "/check/api/registry/records").await;
         assert_problem(&reply, StatusCode::UNAUTHORIZED, "session.expired");
-        assert!(harness
-            .store
-            .read(&SessionKey::of_cookie(&cookie), true)
-            .is_none());
+        assert!(harness.view(&cookie).is_none());
         let page = harness.get(&cookie, "/check/apply/form").await;
         assert_eq!(page.status, StatusCode::FOUND);
     }
@@ -4677,11 +4709,7 @@ pub(crate) mod tests {
     async fn a_reused_refresh_token_ends_the_session() {
         let harness = Harness::new();
         let cookie = harness.sign_in("citizen");
-        let refresh = harness
-            .store
-            .renewal_read(&SessionKey::of_cookie(&cookie), PERSON)
-            .map(|read| read.refresh_token)
-            .expect("refresh");
+        let refresh = harness.refresh_token(&cookie, PERSON);
         // Someone else spends the token first.
         harness
             .issuer
@@ -4691,10 +4719,7 @@ pub(crate) mod tests {
         harness.clock.advance(Duration::from_secs(250));
         let reply = harness.get(&cookie, "/check/api/registry/records").await;
         assert_problem(&reply, StatusCode::UNAUTHORIZED, "session.expired");
-        assert!(harness
-            .store
-            .read(&SessionKey::of_cookie(&cookie), true)
-            .is_none());
+        assert!(harness.view(&cookie).is_none());
     }
 
     #[tokio::test]
@@ -4715,13 +4740,7 @@ pub(crate) mod tests {
             StatusCode::SERVICE_UNAVAILABLE,
             "session.unavailable",
         );
-        assert!(
-            harness
-                .store
-                .read(&SessionKey::of_cookie(&cookie), true)
-                .is_some(),
-            "the session is kept"
-        );
+        assert!(harness.view(&cookie).is_some(), "the session is kept");
         // The refresh token was never spent, so the issuer coming back recovers
         // once the backoff has passed.
         harness.issuer.set_unavailable(false);
@@ -4743,10 +4762,7 @@ pub(crate) mod tests {
         harness.clock.advance(Duration::from_secs(60));
         let reply = harness.get(&cookie, "/check/api/registry/records").await;
         assert_problem(&reply, StatusCode::UNAUTHORIZED, "session.expired");
-        assert!(harness
-            .store
-            .read(&SessionKey::of_cookie(&cookie), true)
-            .is_none());
+        assert!(harness.view(&cookie).is_none());
         assert_eq!(harness.issuer.refresh_calls(), 0);
     }
 
@@ -4799,10 +4815,7 @@ pub(crate) mod tests {
         let cookie = harness.sign_in("citizen");
         let old = harness.bearer(&cookie, PERSON);
         let read = |harness: &Harness| {
-            let live = harness
-                .store
-                .read(&SessionKey::of_cookie(&cookie), false)
-                .expect("live");
+            let live = harness.view(&cookie).expect("live");
             let access = live.access(PERSON).expect("the session holds the audience");
             (live, access)
         };
@@ -4842,10 +4855,7 @@ pub(crate) mod tests {
         let limited = Harness::with_refresh_limit(0);
         let cookie = limited.sign_in("citizen");
         limited.clock.advance(Duration::from_secs(250));
-        let live = limited
-            .store
-            .read(&SessionKey::of_cookie(&cookie), false)
-            .expect("live");
+        let live = limited.view(&cookie).expect("live");
         let access = live.access(PERSON).expect("the session holds the audience");
         let fresh = limited
             .checker
@@ -5421,8 +5431,7 @@ pub(crate) mod tests {
         let key = SessionKey::of_cookie(&cookie);
         let session = harness.cookie_header(&cookie);
         let (_issuer, subject) = harness
-            .store
-            .read(&key, false)
+            .view(&cookie)
             .map(|view| (view.issuer, view.subject))
             .expect("signed-in person");
         let page_headers = [
@@ -5474,12 +5483,12 @@ pub(crate) mod tests {
 
         let party = "00000000-0000-4000-8000-000000000001";
         assert!(
-            harness.store.set_acting_for(
+            harness.choose(
                 &key,
-                Some(ActingForContext {
+                ActingForContext {
                     register: PERSON.to_owned(),
                     party: party.to_owned(),
-                }),
+                },
             ),
             "live session accepts acting-for choice"
         );
@@ -5664,8 +5673,7 @@ pub(crate) mod tests {
         fn set_party(&self, label: &str, cookie: &str) {
             assert!(
                 self.harness
-                    .store
-                    .set_acting_for(&SessionKey::of_cookie(cookie), Some(direct_party_choice())),
+                    .choose(&SessionKey::of_cookie(cookie), direct_party_choice()),
                 "{label}: live session accepts acting-for choice"
             );
         }
@@ -5673,13 +5681,12 @@ pub(crate) mod tests {
         fn clear_party(&self, cookie: &str) {
             let key = SessionKey::of_cookie(cookie);
             assert!(
-                self.harness.store.clear_acting_for(&key) == Some(Some(direct_party_choice())),
+                self.harness.clear_choice(&key) == Some(Some(direct_party_choice())),
                 "clearing acting-for choice removes stored pair"
             );
             assert!(
                 self.harness
-                    .store
-                    .read(&key, true)
+                    .view(cookie)
                     .expect("live")
                     .acting_for
                     .is_none(),
@@ -5841,8 +5848,7 @@ pub(crate) mod tests {
             );
             let (expected_issuer, expected_subject) = self
                 .harness
-                .store
-                .read(&SessionKey::of_cookie(cookie), false)
+                .view(cookie)
                 .map(|view| (view.issuer, view.subject))
                 .expect("live session person");
             assert!(
@@ -6158,9 +6164,7 @@ pub(crate) mod tests {
         let harness = Harness::with_functions(&runtime, &lines);
         let citizen = harness.sign_in_short("citizen", Duration::from_secs(10));
         let key = SessionKey::of_cookie(&citizen);
-        assert!(harness
-            .store
-            .set_acting_for(&key, Some(direct_party_choice())));
+        assert!(harness.choose(&key, direct_party_choice()));
         let cookie = harness.cookie_header(&citizen);
         let page_headers = [
             ("cookie", cookie.as_str()),
@@ -6219,10 +6223,10 @@ pub(crate) mod tests {
                     harness.clock.now() + Duration::from_secs(300),
                 ),
             )
+            .await
+            .expect("store")
             .expect("room");
-        assert!(harness
-            .store
-            .set_acting_for(&grantless_key, Some(direct_party_choice())));
+        assert!(harness.choose(&grantless_key, direct_party_choice()));
         let grantless_cookie = harness.cookie_header(&grantless);
         let missing = harness
             .call(
@@ -6263,17 +6267,16 @@ pub(crate) mod tests {
             let cookie = harness.sign_in("citizen");
             let key = SessionKey::of_cookie(&cookie);
             let (_issuer, subject) = harness
-                .store
-                .read(&key, false)
+                .view(&cookie)
                 .map(|view| (view.issuer, view.subject))
                 .expect("person");
             let raw_bearer = raw_bearer_of(label, &harness.bearer(&cookie, PERSON)).to_owned();
-            assert!(harness.store.set_acting_for(
+            assert!(harness.choose(
                 &key,
-                Some(ActingForContext {
+                ActingForContext {
                     register: PERSON.to_owned(),
                     party: party.to_owned(),
-                }),
+                },
             ));
             let session = harness.cookie_header(&cookie);
             let reply = harness
@@ -6609,7 +6612,7 @@ pub(crate) mod tests {
         );
 
         // 2. Chosen party: function-admit ok names both pair members; host gets no bearer or context.
-        assert!(harness.store.set_acting_for(&key, Some(choice.clone())));
+        assert!(harness.choose(&key, choice.clone()));
         let with_party = harness.function(&cookie, "POST").await;
         let party_call_id = assert_admitted_host_headers_omit_bearer_context_and_party(
             "with-party",
@@ -6633,7 +6636,7 @@ pub(crate) mod tests {
         assert_eq!(party_admit["callerKind"], "person");
 
         // 3. After clear: next admission carries no party members.
-        assert!(harness.store.clear_acting_for(&key) == Some(Some(choice)));
+        assert!(harness.clear_choice(&key) == Some(Some(choice)));
         let cleared = harness.function(&cookie, "POST").await;
         let cleared_call_id = assert_admitted_host_headers_omit_bearer_context_and_party(
             "after-clear",
@@ -6682,9 +6685,7 @@ pub(crate) mod tests {
         // 1. Known caller whose sign-in kind the function does not admit.
         let staff = harness.sign_in("staff");
         let staff_key = SessionKey::of_cookie(&staff);
-        assert!(harness
-            .store
-            .set_acting_for(&staff_key, Some(choice.clone())));
+        assert!(harness.choose(&staff_key, choice.clone()));
         let refused = harness.function(&staff, "POST").await;
         let refused_call_id = assert_refused_admission_omits_pass_bearer_context_and_party(
             "staff-with-party",
@@ -6705,7 +6706,7 @@ pub(crate) mod tests {
         assert_eq!(refused_record["signIn"], "staff");
 
         // Clearing the party omits party members from subsequent refusals.
-        assert!(harness.store.clear_acting_for(&staff_key) == Some(Some(choice.clone())));
+        assert!(harness.clear_choice(&staff_key) == Some(Some(choice.clone())));
         let refused_after_clear = harness.function(&staff, "POST").await;
         let cleared_refused_call_id = assert_refused_admission_omits_pass_bearer_context_and_party(
             "staff-after-clear",
@@ -6733,7 +6734,7 @@ pub(crate) mod tests {
                 StatusCode::OK
             );
         }
-        assert!(harness.store.set_acting_for(&citizen_key, Some(choice)));
+        assert!(harness.choose(&citizen_key, choice));
         let busy = harness.function(&citizen, "POST").await;
         let busy_call_id = assert_refused_admission_omits_pass_bearer_context_and_party(
             "citizen-busy-with-party",
@@ -6757,12 +6758,8 @@ pub(crate) mod tests {
         // without minting a pass or leaking the chosen party.
         let citizen_unavailable = harness.sign_in("citizen");
         let citizen_unavailable_key = SessionKey::of_cookie(&citizen_unavailable);
-        assert!(harness
-            .store
-            .set_acting_for(&citizen_unavailable_key, Some(direct_party_choice())));
-        assert!(harness
-            .store
-            .set_acting_for(&staff_key, Some(direct_party_choice())));
+        assert!(harness.choose(&citizen_unavailable_key, direct_party_choice()));
+        assert!(harness.choose(&staff_key, direct_party_choice()));
         let live_before = harness.checker.passes().live();
         lines.fail();
         let unavailable_allow = harness.function(&citizen_unavailable, "POST").await;
@@ -6810,7 +6807,7 @@ pub(crate) mod tests {
         let key = SessionKey::of_cookie(&cookie);
 
         // 1. Admit with first party chosen.
-        assert!(harness.store.set_acting_for(&key, Some(first.clone())));
+        assert!(harness.choose(&key, first.clone()));
         let first_reply = harness.function(&cookie, "POST").await;
         assert_admitted_host_headers_omit_bearer_context_and_party(
             "snapshot-first",
@@ -6833,7 +6830,7 @@ pub(crate) mod tests {
 
         // 2. Replacing the session's party leaves the admitted pass untouched,
         // while a new admission snapshots the replacement.
-        assert!(harness.store.set_acting_for(&key, Some(second.clone())));
+        assert!(harness.choose(&key, second.clone()));
         assert!(
             pass_acting_for(&first_pass).as_ref() == Some(&first),
             "first pass snapshot must survive session replacement"
@@ -6852,7 +6849,7 @@ pub(crate) mod tests {
 
         // 3. Clearing the session's party leaves both admitted passes untouched,
         // while a later admission snapshots None.
-        assert!(harness.store.clear_acting_for(&key) == Some(Some(second.clone())));
+        assert!(harness.clear_choice(&key) == Some(Some(second.clone())));
         assert!(
             pass_acting_for(&first_pass).as_ref() == Some(&first),
             "first pass snapshot must survive session clear"

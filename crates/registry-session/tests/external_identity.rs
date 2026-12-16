@@ -92,7 +92,7 @@ async fn one_browser_hop_exchanges_the_verified_identity_for_all_audiences() {
         .set_cookie(SESSION_COOKIE)
         .expect("cleared cookie")
         .contains("Max-Age=0"));
-    assert_eq!(harness.store.session_count(), 0);
+    assert_eq!(harness.store.session_count().await.expect("store"), 0);
     assert_eq!(provider.token_calls(), 1);
     assert_eq!(harness.issuer.token_calls(), 2);
     assert_eq!(provider.revoke_calls(), 0);
@@ -221,7 +221,7 @@ async fn refusing_the_second_exchange_keeps_even_the_first_audience_out_of_the_s
         let answer = harness.sign_in_attempt("/staff/", "person").await;
         assert_eq!(answer.status, StatusCode::BAD_REQUEST);
         assert!(answer.cookie_pair(SESSION_COOKIE).is_none());
-        assert_eq!(harness.store.session_count(), 0);
+        assert_eq!(harness.store.session_count().await.expect("store"), 0);
         let requests = harness.issuer.take_exchange_requests();
         assert_eq!(requests.len(), 2);
         assert!(!harness.audit_text().contains(&requests[0]["subject_token"]));
@@ -231,7 +231,7 @@ async fn refusing_the_second_exchange_keeps_even_the_first_audience_out_of_the_s
     ]);
     let signed = harness.sign_in("/staff/", "person").await;
     assert_eq!(signed.hops, 1);
-    assert_eq!(harness.store.session_count(), 1);
+    assert_eq!(harness.store.session_count().await.expect("store"), 1);
     assert_eq!(harness.issuer.refresh_calls(), 0);
     assert_eq!(harness.issuer.revoke_calls(), 0);
 }
@@ -256,7 +256,7 @@ async fn casework_source_exchange_requires_the_source_to_be_the_only_audience() 
     let response = harness.sign_in_attempt("/staff/", "reviewer").await;
     assert_eq!(response.status, StatusCode::BAD_REQUEST);
     assert!(response.cookie_pair(SESSION_COOKIE).is_none());
-    assert_eq!(harness.store.session_count(), 0);
+    assert_eq!(harness.store.session_count().await.expect("store"), 0);
     let requests = harness.issuer.take_exchange_requests();
     assert_eq!(requests.len(), 1);
     assert_eq!(requests[0]["resource"], PERSON_AUDIENCE);
@@ -315,7 +315,7 @@ async fn product_expiry_during_sign_in_audit_prevents_session_admission() {
     let refused = harness.sign_in_attempt("/staff/", "person").await;
     assert_eq!(refused.status, StatusCode::BAD_REQUEST);
     assert!(refused.cookie_pair(SESSION_COOKIE).is_none());
-    assert_eq!(harness.store.session_count(), 0);
+    assert_eq!(harness.store.session_count().await.expect("store"), 0);
     assert_eq!(harness.issuer.token_calls(), 2);
 }
 
@@ -457,11 +457,11 @@ async fn earliest_product_expiry_ends_the_session_at_all_doors_and_in_the_reaper
     .await;
     assert_eq!(function.status, StatusCode::UNAUTHORIZED);
     assert_eq!(function.json()["code"], "session.expired");
-    assert_eq!(harness.store.reap().1, 1);
+    assert_eq!(harness.store.reap().await.1, 1);
     audit
         .wait_for(|text| text.matches("\"action\":\"session-ended\"").count() >= 3)
         .await;
-    assert_eq!(harness.store.session_count(), 0);
+    assert_eq!(harness.store.session_count().await.expect("store"), 0);
     assert_eq!(provider.token_calls(), 3);
     assert_eq!(harness.issuer.token_calls(), 6);
 }
@@ -478,7 +478,7 @@ async fn repeat_sign_in_uses_the_same_issuer_subject_pair_and_audit_pseudonym() 
     for _ in 0..4 {
         sessions.push(harness.sign_in("/staff/", "repeat-person").await);
     }
-    assert_eq!(harness.store.session_count(), 3);
+    assert_eq!(harness.store.session_count().await.expect("store"), 3);
     let expired = harness.get("/session/me", Some(&sessions[0].cookie)).await;
     assert_eq!(expired.status, StatusCode::UNAUTHORIZED);
     for session in &sessions[1..] {
@@ -502,7 +502,7 @@ async fn repeat_sign_in_uses_the_same_issuer_subject_pair_and_audit_pseudonym() 
     let legacy = harness.sign_in("/apply/", "repeat-person").await;
     let live = harness.get("/session/me", Some(&legacy.cookie)).await;
     assert_eq!(live.json()["claims"]["sub"], "repeat-person");
-    assert_eq!(harness.store.session_count(), 4);
+    assert_eq!(harness.store.session_count().await.expect("store"), 4);
     let audit = harness.audit_text();
     let legacy_pseudonym = audit
         .lines()
@@ -586,7 +586,7 @@ async fn widened_exchange_response_or_claim_scope_refuses_the_whole_sign_in() {
         let answer = harness.sign_in_attempt("/staff/", "person").await;
         assert_eq!(answer.status, StatusCode::BAD_REQUEST);
         assert!(answer.cookie_pair(SESSION_COOKIE).is_none());
-        assert_eq!(harness.store.session_count(), 0);
+        assert_eq!(harness.store.session_count().await.expect("store"), 0);
         let requests = harness.issuer.take_exchange_requests();
         assert_eq!(requests.len(), 2);
     }
@@ -614,7 +614,7 @@ async fn widened_exchange_response_or_claim_scope_refuses_the_whole_sign_in() {
     ]);
     let signed = harness.sign_in("/staff/", "person").await;
     assert_eq!(signed.hops, 1);
-    assert_eq!(harness.store.session_count(), 1);
+    assert_eq!(harness.store.session_count().await.expect("store"), 1);
 }
 
 #[tokio::test]
@@ -654,7 +654,7 @@ async fn exchange_returning_fewer_scopes_than_requested_refuses_the_whole_sign_i
         let answer = harness.sign_in_attempt("/staff/", "person").await;
         assert_eq!(answer.status, StatusCode::BAD_REQUEST);
         assert!(answer.cookie_pair(SESSION_COOKIE).is_none());
-        assert_eq!(harness.store.session_count(), 0);
+        assert_eq!(harness.store.session_count().await.expect("store"), 0);
         assert_eq!(harness.issuer.take_exchange_requests().len(), 2);
     }
 
@@ -664,7 +664,7 @@ async fn exchange_returning_fewer_scopes_than_requested_refuses_the_whole_sign_i
         json!({"scope": "casework:read casework:work"}),
     ]);
     assert_eq!(harness.sign_in("/staff/", "person").await.hops, 1);
-    assert_eq!(harness.store.session_count(), 1);
+    assert_eq!(harness.store.session_count().await.expect("store"), 1);
 }
 
 #[tokio::test]
@@ -683,7 +683,7 @@ async fn exchange_token_without_any_scope_when_scopes_were_requested_refuses_the
         let answer = harness.sign_in_attempt("/staff/", "person").await;
         assert_eq!(answer.status, StatusCode::BAD_REQUEST);
         assert!(answer.cookie_pair(SESSION_COOKIE).is_none());
-        assert_eq!(harness.store.session_count(), 0);
+        assert_eq!(harness.store.session_count().await.expect("store"), 0);
         assert_eq!(harness.issuer.take_exchange_requests().len(), exchanges);
     }
 }
@@ -710,7 +710,7 @@ async fn exchange_scope_mismatch_log_names_audience_missing_and_extra_but_no_tok
     ]);
     let answer = harness.sign_in_attempt("/staff/", "person").await;
     assert_eq!(answer.status, StatusCode::BAD_REQUEST);
-    assert_eq!(harness.store.session_count(), 0);
+    assert_eq!(harness.store.session_count().await.expect("store"), 0);
 
     let text = captured_logs();
     // The shared subscriber colours field names; compare the plain text.
@@ -778,7 +778,7 @@ async fn invalid_scope_from_one_audience_exchange_refuses_the_whole_sign_in() {
     let answer = harness.sign_in_attempt("/staff/", "person").await;
     assert_eq!(answer.status, StatusCode::BAD_REQUEST);
     assert!(answer.cookie_pair(SESSION_COOKIE).is_none());
-    assert_eq!(harness.store.session_count(), 0);
+    assert_eq!(harness.store.session_count().await.expect("store"), 0);
     let requests = harness.issuer.take_exchange_requests();
     assert_eq!(requests.len(), 2);
 }
@@ -830,7 +830,7 @@ async fn empty_exchange_scope_request_refuses_any_returned_response_or_claim_sco
         let answer = harness.sign_in_attempt("/staff/", "person").await;
         assert_eq!(answer.status, StatusCode::BAD_REQUEST);
         assert!(answer.cookie_pair(SESSION_COOKIE).is_none());
-        assert_eq!(harness.store.session_count(), 0);
+        assert_eq!(harness.store.session_count().await.expect("store"), 0);
         let requests = harness.issuer.take_exchange_requests();
         assert_eq!(requests.len(), 1);
     }
@@ -850,5 +850,5 @@ async fn empty_exchange_scope_request_refuses_any_returned_response_or_claim_sco
     ]);
     let signed = harness.sign_in("/staff/", "person").await;
     assert_eq!(signed.hops, 1);
-    assert_eq!(harness.store.session_count(), 1);
+    assert_eq!(harness.store.session_count().await.expect("store"), 1);
 }

@@ -17,7 +17,7 @@ use super::{
 };
 use crate::grants::Grants;
 use crate::journal::{CallFacts, Journal, Outcome};
-use crate::store::{ReviewMatch, SessionKey, Store};
+use crate::store::{ReviewMatch, SessionKey, Store, StoreError};
 use crate::wire::ProblemKind;
 
 /// The prefix Envoy adds to a review check.
@@ -111,36 +111,41 @@ fn bearer(headers: &HeaderMap) -> Option<&str> {
 
 /// Re-check that `bearer` still uniquely names live session `key` and that no
 /// party has been chosen on it, preserving ambiguous and expired precedence.
-fn review_session_still_allowed(
+async fn review_session_still_allowed(
     store: &Store,
     bearer: &str,
     key: &SessionKey,
 ) -> Result<(), (Decision, &'static str)> {
-    match store.review_read(bearer) {
-        ReviewMatch::One(current, live) if current == *key => match live.acting_for {
+    match store.review_read(bearer).await {
+        Ok(ReviewMatch::One(current, live)) if current == *key => match live.acting_for {
             Some(_) => Err((
                 Decision::ActingForUnsupported,
                 ProblemKind::ActingForUnsupported.suffix(),
             )),
             None => Ok(()),
         },
-        ReviewMatch::Ambiguous => Err((Decision::Refused, "refused")),
-        _ => Err((Decision::Expired, "expired")),
+        Ok(ReviewMatch::Ambiguous) => Err((Decision::Refused, "refused")),
+        Ok(_) => Err((Decision::Expired, "expired")),
+        Err(StoreError::Unavailable) => Err((Decision::Unavailable, "unavailable")),
     }
 }
 
 /// The decision for `audience` after a renewal, from a fresh read of `bearer`
 /// through the index: the Casework credential can expire, or a session can
 /// end, or a party can be chosen while the source grant is being renewed.
-fn review_decision_after_renewal(
+async fn review_decision_after_renewal(
     store: &Store,
     bearer: &str,
     key: &SessionKey,
     audience: &str,
 ) -> Decision {
-    match store.review_read(bearer) {
+    let matched = match store.review_read(bearer).await {
+        Ok(matched) => matched,
+        Err(StoreError::Unavailable) => return Decision::Unavailable,
+    };
+    match matched {
         ReviewMatch::One(current, live) if current == *key => {
-            let decision = view_decision(store, key, &live, audience);
+            let decision = view_decision(store, key, &live, audience).await;
             let allowed = matches!(
                 decision,
                 Decision::Allow {
@@ -168,8 +173,8 @@ impl<G: Grants> Checker<G> {
             return Decision::Refused;
         };
         let store = &self.inner.store;
-        let matched = store.review_read(bearer);
-        if matches!(matched, ReviewMatch::Missing) {
+        let matched = store.review_read(bearer).await;
+        if matches!(matched, Ok(ReviewMatch::Missing)) {
             return Decision::Expired;
         }
         let config = &self.inner.config;
@@ -188,6 +193,12 @@ impl<G: Grants> Checker<G> {
         let Some(journal) = &self.inner.journal else {
             tracing::error!("the review check has no audit journal");
             return Decision::Unavailable;
+        };
+        let matched = match matched {
+            Ok(matched) => matched,
+            Err(StoreError::Unavailable) => {
+                return audited_review(journal, None, None, facts, Decision::Unavailable).await;
+            }
         };
         let ReviewMatch::One(key, live) = matched else {
             return audited_review(journal, None, None, facts, Decision::Refused).await;
@@ -226,7 +237,7 @@ impl<G: Grants> Checker<G> {
                 .await
             {
                 Some(decision) => decision,
-                None => review_decision_after_renewal(store, bearer, &key, audience),
+                None => review_decision_after_renewal(store, bearer, &key, audience).await,
             }
         };
         if !matches!(
@@ -253,7 +264,7 @@ impl<G: Grants> Checker<G> {
                 return Decision::Unavailable;
             }
         };
-        let Err((refused, reason)) = review_session_still_allowed(store, bearer, &key) else {
+        let Err((refused, reason)) = review_session_still_allowed(store, bearer, &key).await else {
             return decision;
         };
         if let Err(error) = journal
@@ -343,7 +354,7 @@ mod tests {
 
     use super::*;
     use crate::check::tests::{AuditLines, Harness, Reply, PERSON};
-    use crate::store::{random_token, AudienceGrant, Session, SessionKey};
+    use crate::store::{at_once, random_token, AudienceGrant, ChoiceStored, Session, SessionKey};
     use crate::wire::{
         ProblemKind, ANSWER_MARKER_HEADER, ANSWER_MARKER_VALUE, CALL_CONTEXT_HEADERS,
     };
@@ -499,10 +510,7 @@ mod tests {
     async fn review_door_while_party_chosen_audits_source_swap_with_unsupported_reason_and_no_party(
     ) {
         let fx = ReviewFixture::new(Some(Duration::from_secs(10)));
-        assert!(fx
-            .harness
-            .store
-            .set_acting_for(&fx.key, Some(party_choice())));
+        assert!(fx.harness.choose(&fx.key, party_choice()));
         // Move past the renewal threshold so an allowed read would renew.
         fx.harness.clock.advance(Duration::from_secs(6));
 
@@ -535,16 +543,13 @@ mod tests {
         assert_eq!(swaps[1]["reason"], "refused");
 
         // 3. Clearing the party restores ordinary review reads.
-        assert!(fx.harness.store.clear_acting_for(&fx.key).is_some());
+        assert!(fx.harness.clear_choice(&fx.key).is_some());
         let allowed = fx.get(REGISTRY).await;
         assert_eq!(allowed.status, StatusCode::OK);
         assert!(allowed.authorization().is_some());
 
         // 4. Journal failure while party chosen fails closed with 503 session.unavailable.
-        assert!(fx
-            .harness
-            .store
-            .set_acting_for(&fx.key, Some(party_choice())));
+        assert!(fx.harness.choose(&fx.key, party_choice()));
         fx.lines.fail();
         let down = fx.get(REGISTRY).await;
         assert_eq!(down.status, StatusCode::SERVICE_UNAVAILABLE);
@@ -559,7 +564,8 @@ mod tests {
         let store = fx.harness.store.clone();
         let key = fx.key;
         fx.lines.on_next_write(move || {
-            assert!(store.set_acting_for(&key, Some(party_choice())));
+            let stored = at_once(store.set_acting_for(&key, None, party_choice()));
+            assert_eq!(stored, Ok(ChoiceStored::Stored));
         });
         let withheld = fx.get(REGISTRY).await;
         assert_unsupported_refusal("party chosen during audit", &withheld);
@@ -574,36 +580,35 @@ mod tests {
 
         // 2. Ambiguous bearer plus chosen party during audit preserves 403 session.refused.
         let fx = ReviewFixture::new(None);
-        let access = fx
-            .harness
-            .store
-            .read(&fx.key, false)
+        let access = at_once(fx.harness.store.read(&fx.key, false))
+            .expect("store")
             .and_then(|view| view.access(CASEWORK))
             .expect("grant");
         let store = fx.harness.store.clone();
         let key = fx.key;
         fx.lines.on_next_write(move || {
-            assert!(store.set_acting_for(&key, Some(party_choice())));
+            let stored = at_once(store.set_acting_for(&key, None, party_choice()));
+            assert_eq!(stored, Ok(ChoiceStored::Stored));
             let other = SessionKey::of_cookie(&random_token().expect("cookie"));
-            let _ = store
-                .insert(
-                    &other,
-                    Session::new(
-                        "staff".into(),
-                        "https://id.example".into(),
-                        "another-reviewer".into(),
-                        Map::new(),
-                        vec![AudienceGrant {
-                            audience: CASEWORK.into(),
-                            access_token: access.token,
-                            expires_at: access.expires_at,
-                            issued_at: access.issued_at,
-                            refresh_token: None,
-                        }],
-                        access.expires_at,
-                    ),
-                )
-                .expect("room");
+            let _ = at_once(store.insert(
+                &other,
+                Session::new(
+                    "staff".into(),
+                    "https://id.example".into(),
+                    "another-reviewer".into(),
+                    Map::new(),
+                    vec![AudienceGrant {
+                        audience: CASEWORK.into(),
+                        access_token: access.token,
+                        expires_at: access.expires_at,
+                        issued_at: access.issued_at,
+                        refresh_token: None,
+                    }],
+                    access.expires_at,
+                ),
+            ))
+            .expect("store")
+            .expect("room");
         });
         let ambiguous = fx.get(REGISTRY).await;
         assert_eq!(ambiguous.status, StatusCode::FORBIDDEN);
@@ -618,7 +623,7 @@ mod tests {
         let store = fx.harness.store.clone();
         let key = fx.key;
         fx.lines.on_next_write(move || {
-            assert!(store.remove(&key).is_some());
+            assert!(at_once(store.remove(&key)).expect("store").is_some());
         });
         let expired = fx.get(REGISTRY).await;
         assert_eq!(expired.status, StatusCode::UNAUTHORIZED);

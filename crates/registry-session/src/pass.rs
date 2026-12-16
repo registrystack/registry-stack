@@ -684,18 +684,10 @@ impl PassTable {
         self.inner().end_session(session)
     }
 
-    /// Keep only the passes of the sessions `live` admits.
-    pub fn retain_sessions(&self, live: impl Fn(&SessionKey) -> bool) {
-        let mut inner = self.inner();
-        let gone: Vec<SessionKey> = inner
-            .per_session
-            .keys()
-            .filter(|session| !live(session))
-            .copied()
-            .collect();
-        for session in &gone {
-            inner.end_session(session);
-        }
+    /// The sessions the table holds live passes for.
+    #[must_use]
+    pub fn sessions(&self) -> Vec<SessionKey> {
+        self.inner().per_session.keys().copied().collect()
     }
 
     /// What `pass` is. One past its deadline is let go.
@@ -1042,8 +1034,12 @@ pub(crate) mod tests {
         assert!(table.find(b.expose()).is_some());
         assert_eq!(table.revoke_session(&SessionKey::of_cookie("a")), 0);
         let c = table.mint(grant(&clock, "c", 10)).expect("minted");
-        let kept = SessionKey::of_cookie("c");
-        table.retain_sessions(|session| *session == kept);
+        let mut held = table.sessions();
+        held.sort_unstable();
+        let mut expected = vec![SessionKey::of_cookie("b"), SessionKey::of_cookie("c")];
+        expected.sort_unstable();
+        assert_eq!(held, expected, "the sessions with live passes");
+        table.revoke_session(&SessionKey::of_cookie("b"));
         assert_eq!(table.lookup(b.expose()), Lookup::SessionEnded);
         assert!(table.find(c.expose()).is_some());
         // The passes of ended sessions hold no slot of their session.

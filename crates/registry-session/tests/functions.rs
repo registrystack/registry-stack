@@ -1114,7 +1114,7 @@ async fn each_pass_ends_once_in_the_journal() {
 
     // The sweep lets the given-back pass go at its deadline.
     clock.advance(Duration::from_secs(10));
-    harness.store.reap();
+    harness.store.reap().await;
     let first = ends(&sink, 1).await;
     assert_eq!(first.len(), 1, "{first:?}");
     assert_eq!(first[0]["ended"], "released");
