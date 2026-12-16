@@ -43,12 +43,12 @@ Run these commands in the verified directory.
 
 ```sh test-skip="installs release assets; the runner serves the binaries under test"
 MESSAGING_ASSET_DIR="$PWD" bash messaging-install.sh
+export PATH="${MESSAGING_INSTALL_DIR:-$HOME/.local/bin}:$PATH"
 messaging --version
 messagingctl --version
 ```
 
-The installer places both binaries into `MESSAGING_INSTALL_DIR` (default `~/.local/bin`). If your
-shell cannot find them, run `export PATH="$HOME/.local/bin:$PATH"`.
+Check that both versions match your chosen release.
 
 Deploy the container image by digest, mounting package, runtime file, and secrets read-only and
 the audit path writable.

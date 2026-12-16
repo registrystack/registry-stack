@@ -37,12 +37,12 @@ Run these commands in the verified directory.
 
 ```sh
 CASEWORK_ASSET_DIR="$PWD" bash casework-install.sh
+export PATH="${CASEWORK_INSTALL_DIR:-$HOME/.local/bin}:$PATH"
 casework --version
 caseworkctl --version
 ```
 
-The installer places both binaries into `CASEWORK_INSTALL_DIR` (default `~/.local/bin`).
-If your shell cannot find them, run `export PATH="$HOME/.local/bin:$PATH"`.
+Check that both versions match your chosen release.
 The container image carries both binaries, defaults to serving `/etc/registry-casework/runtime.yaml`, and runs operator commands with `--entrypoint /usr/local/bin/caseworkctl`.
 Pin the image digest, mount the package, runtime file, and secret root read-only, and mount durable writable storage for audit.
 

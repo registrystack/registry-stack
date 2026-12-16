@@ -23,27 +23,17 @@ Job commands use the maintained KoboToolbox example (`products/adapter/examples/
 
 Releases include `adapter` and `adapterctl` for Linux amd64, Linux arm64 and macOS arm64. There is no container image.
 Choose a [numbered release](https://github.com/registrystack/registry-stack/releases/latest) and [verify its signature and files](https://github.com/registrystack/registry-stack/blob/main/release/VERIFY.md) before installing.
-In the verified directory, choose either the standalone binaries or the [managed component](../../configure/run-a-project-with-rstack-dev/#install-or-update-rstack).
-
-### Standalone binaries
+The commands below use the standalone `adapter` and `adapterctl` binaries.
+A managed installation puts only `rstack` on your command path. Install the standalone pair from the verified directory.
 
 ```sh
 ADAPTER_ASSET_DIR="$PWD" bash adapter-install.sh
+export PATH="${ADAPTER_INSTALL_DIR:-$HOME/.local/bin}:$PATH"
 adapter --version
 adapterctl --version
 ```
 
-The installer places both binaries into `ADAPTER_INSTALL_DIR` (default `~/.local/bin`). If your
-shell cannot find them, run `export PATH="$HOME/.local/bin:$PATH"`.
-
-### Managed component
-
-Use the same release as your active `rstack` installation.
-
-```sh
-rstack --asset-dir "$PWD" install adapter
-rstack adapter --version
-```
+Check that both versions match your chosen release before provisioning.
 
 `adapter-job` has no release binary: build it from source (see
 [Build the job host](#build-the-job-host)). Pass absolute paths to `adapter serve`,
@@ -52,7 +42,8 @@ user or root must own each file and its ancestors, with other-write denied in ev
 group-write denied in production.
 
 {/* Evidence: release/scripts/test_additional_installers.py; crates/registry-adapter/install.sh;
-    release/VERIFY.md; crates/registry-rstack/src/cli.rs; docs/site/src/data/cli-reference.yaml;
+    release/VERIFY.md; crates/registry-rstack/src/store.rs, public_link;
+    crates/registry-rstack/src/cli.rs; docs/site/src/data/cli-reference.yaml;
     crates/registry-adapter/src/serve.rs, load_serve_configuration;
     crates/registry-adapter-engine/src/load.rs, read_runtime;
     crates/registry-adapter-job/src/main.rs, load_runtime. */}

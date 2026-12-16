@@ -161,6 +161,11 @@ test('after the refusal the reader can continue with the same age checker in the
   assert.ok(refusal.code.includes('--header "@<age-headers>"'));
 });
 
+test('a returning reader can recover the Evidence URL and runtime file before request preparation', () => {
+  const setup = application.split('rstack evidence request prepare')[0];
+  assert.match(setup, /rstack dev status \.[\s\S]*rstack dev status <run-id>/);
+});
+
 test('each deployed age check rejects an unexpected value before interpreting the answer', () => {
   const deployed = application.split('rstack evidence client profile create')[1];
   assert.match(deployed, /isinstance\(answer\.value, bool\)[\s\S]*?raise /);

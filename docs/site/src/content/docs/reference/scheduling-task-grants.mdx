@@ -13,7 +13,8 @@ standards_referenced: []
 
 A task grant gives an institutional agent bounded authority to commit Registry Scheduling capacity under its own principal. It never decides eligibility, carries no catalogue or availability read authority, and never turns the agent into the approving human.
 
-Commitment and read authorities are disjoint: product scopes authorise reads (and the explain scope authorises explain diagnostics), while commitments require a valid task grant (no product scope required). One token may carry both, and each route checks only its own authority. Scheduling has no guest-booking route, and a grant does not create one.
+A read scope lets you check the catalogue. It cannot reserve capacity. A commitment needs a valid task grant even if the caller has read access.
+One token can carry both. An incomplete or expired grant [blocks even a read](../apis/registry-scheduling/#task-grants). There is no guest-booking route.
 
 ## Claim set and scheduling bounds
 

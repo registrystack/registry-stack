@@ -40,7 +40,8 @@ For a **deployed service**, skip to [Create the client profile](#create-the-clie
 
 The `age-checker` test user in `dev.yaml` can ask only for `adult-status` for the purpose `age-check`.
 
-In `age-check`, use the run ID from `rstack dev status .`. If the service stopped, run `rstack dev start .` first.
+In `age-check`, find the run ID with `rstack dev status .`. If the service stopped, run `rstack dev start .` first.
+Run `rstack dev status <run-id>` with that ID. Keep the URL after `evidence` and the path after `Runtime config evidence` for the next step.
 `rstack dev token` writes an owner-only header file containing a bearer token that expires after one hour or when the run stops.
 
 ```sh test-cwd="age-check"
@@ -56,11 +57,11 @@ Keep the header file private and pass its path wherever you see `<age-headers>`.
 Do not paste the bearer token into code or shell arguments.
 
 {/* Evidence: crates/registry-rstack-dev/src/issuer.rs, token_expiry;
-    crates/registry-rstack-dev/src/lib.rs, token_from_report. */}
+    crates/registry-rstack-dev/src/lib.rs, emit, runtimeConfigs and token_from_report. */}
 
 ## Prepare the request
 
-Use the Evidence URL and runtime file from the same run.
+Replace `<evidence-url>` and `<runtime-file>` with the values from the same run.
 Pass `--header "@<age-headers>"` with the `@` prefix so `rstack` reads the token from the file.
 
 :::caution[Preparation copies a live bearer token]

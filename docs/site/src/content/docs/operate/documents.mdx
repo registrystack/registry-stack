@@ -44,27 +44,17 @@ Registry Stack release.
 The Document Store is in [Beta](../../reference/api-stability/#experimental-surfaces). Releases
 from v0.57.0 publish `documents` and `documentsctl` for Linux amd64, Linux arm64, and macOS arm64.
 Choose a [numbered release](https://github.com/registrystack/registry-stack/releases/latest) and [verify its signature and files](https://github.com/registrystack/registry-stack/blob/main/release/VERIFY.md) before installing.
-In the verified directory, choose either the standalone binaries or the [managed component](../../configure/run-a-project-with-rstack-dev/#install-or-update-rstack).
-
-### Standalone binaries
+The commands below use the standalone `documents` and `documentsctl` binaries.
+A managed installation puts only `rstack` on your command path. Install the standalone pair from the verified directory.
 
 ```sh test-skip="installs release assets; the runner serves the binaries under test"
 DOCUMENTS_ASSET_DIR="$PWD" bash documents-install.sh
+export PATH="${DOCUMENTS_INSTALL_DIR:-$HOME/.local/bin}:$PATH"
 documents --version
 documentsctl --version
 ```
 
-The installer places both binaries into `DOCUMENTS_INSTALL_DIR` (default `~/.local/bin`). If your
-shell cannot find them, run `export PATH="$HOME/.local/bin:$PATH"`.
-
-### Managed component
-
-Use the same release as your active `rstack` installation.
-
-```sh test-skip="installs release assets; the runner serves the binaries under test"
-rstack --asset-dir "$PWD" install documents
-rstack documents --version
-```
+Check that both versions match your chosen release before provisioning.
 
 Each release from v0.57.0 also publishes `ghcr.io/registrystack/documents:<tag>` (`linux/amd64`,
 UID/GID 65532, port 8116, default command
@@ -81,6 +71,7 @@ and [Known limitations](../../explanation/known-limitations/) for supported host
 {/* Evidence: release/scripts/release_roster.py, DOCUMENTS_FIRST_RELEASE,
     DOCUMENTS_IMAGE_FIRST_RELEASE, ADDITIONAL_PLATFORM_BUILDS and ADDITIONAL_INSTALLERS;
     release/scripts/rstack_components.py, documents; crates/registry-documents/install.sh;
+    crates/registry-rstack/src/store.rs, public_link;
     release/VERIFY.md; release/docker/Dockerfile.documents; release/scripts/release_candidate.py,
     DOCUMENTS_RUNTIME_IMAGE_NAMES; deploy/helm/registry-stack/values.yaml, documents;
     deploy/helm/registry-stack/templates/documents-deployment.yaml;
