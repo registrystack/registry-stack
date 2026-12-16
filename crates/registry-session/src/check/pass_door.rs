@@ -47,6 +47,7 @@ use crate::config::{ModuleConfig, ModuleProduct, RELEASE_PATH};
 use crate::grants::Grants;
 use crate::journal::{Action, CallFacts, Outcome};
 use crate::pass::{Lookup, PassGrant, PassHolder, Release};
+use crate::store::View;
 use crate::wire::{ProblemKind, ANSWER_MARKER_HEADER, ANSWER_MARKER_VALUE, TRACEPARENT_HEADER};
 use crate::wire::{
     BUNDLE_DIGEST_HEADER, DECLARATION_DIGEST_HEADER, FUNCTION_AUTHORITY_HEADER,
@@ -659,7 +660,7 @@ impl<G: Grants> Checker<G> {
         }
         // A session that is over ends its passes: the swap is answered as
         // for a pass that stopped working.
-        let Some(live) = self.inner.store.still_live(session) else {
+        let Some(live) = self.inner.store.read(session, false) else {
             return (Answer::Decided(Decision::Expired), Counted::Refused);
         };
         // A swap the journal cannot record is refused before the issuer is
@@ -690,11 +691,10 @@ impl<G: Grants> Checker<G> {
             // A renewal the issuer refused ended the session.
             other => return (Answer::Decided(other), Counted::Refused),
         }
-        // A renewal can take a while: the pass may have been released, or
-        // its session ended, meanwhile.
+        // A renewal can take a while: the pass may have been released
+        // meanwhile. Its session was read again after any renewal.
         match self.inner.passes.lookup_swap(pass, product) {
-            Lookup::Live(_) if self.inner.store.still_live(session).is_some() => {}
-            Lookup::Live(_) => return (Answer::Decided(Decision::Expired), Counted::Refused),
+            Lookup::Live(_) => {}
             Lookup::SessionEnded => return (Answer::Decided(Decision::Expired), Counted::Already),
             _ => return (Answer::Decided(Decision::CallEnded), Counted::Already),
         }
@@ -703,7 +703,7 @@ impl<G: Grants> Checker<G> {
             audience,
             service_role: None,
         };
-        self.record_swap(&handoff, module.product, pass, facts, decision)
+        self.record_swap(&handoff, Some(&live), module.product, pass, facts, decision)
             .await
     }
 
@@ -757,9 +757,10 @@ impl<G: Grants> Checker<G> {
                 .refuse_swap(grant, facts, SwapRefusal::UNAVAILABLE)
                 .await;
         };
-        if let Err(refusal) = self.swap_liveness(grant, pass) {
-            return self.refuse_swap(grant, facts, refusal).await;
-        }
+        let live = match self.swap_liveness(grant, pass) {
+            Ok(live) => live,
+            Err(refusal) => return self.refuse_swap(grant, facts, refusal).await,
+        };
         if grant.holder.is_public() {
             return (
                 Answer::Swapped {
@@ -776,6 +777,7 @@ impl<G: Grants> Checker<G> {
         };
         self.record_swap(
             &handoff,
+            live.as_ref(),
             module.product,
             pass,
             facts,
@@ -784,16 +786,22 @@ impl<G: Grants> Checker<G> {
         .await
     }
 
-    fn swap_liveness(&self, grant: &PassGrant, pass: &str) -> Result<(), SwapRefusal> {
-        if let PassHolder::Person { session, .. } = &grant.holder {
-            if self.inner.store.still_live(session).is_none() {
-                return Err(SwapRefusal::EXPIRED);
-            }
-        }
+    /// Read the session of a person's pass, and check that the pass is still
+    /// live. Answers the read, for a person's pass.
+    fn swap_liveness(&self, grant: &PassGrant, pass: &str) -> Result<Option<View>, SwapRefusal> {
+        let live = match &grant.holder {
+            PassHolder::Person { session, .. } => Some(
+                self.inner
+                    .store
+                    .read(session, false)
+                    .ok_or(SwapRefusal::EXPIRED)?,
+            ),
+            PassHolder::Service { .. } | PassHolder::Public { .. } => None,
+        };
         if !matches!(self.inner.passes.lookup(pass), Lookup::Live(_)) {
             return Err(SwapRefusal::CALL_ENDED);
         }
-        Ok(())
+        Ok(live)
     }
 
     /// Record a refused swap, then give its answer; one the journal cannot
@@ -823,10 +831,12 @@ impl<G: Grants> Checker<G> {
     }
 
     /// Sign the call context for a verified non-public swap using the injected
-    /// clock and the selected bearer token without its `Bearer ` prefix.
+    /// clock and the selected bearer token without its `Bearer ` prefix. `live`
+    /// is the read the swap decided on, for a person's pass.
     async fn sign_swap_context(
         &self,
         handoff: &SwapHandoff<'_>,
+        live: Option<&View>,
         token: &BearerToken,
         acting_for: Option<&ActingForContext>,
     ) -> Result<SignedCallContext, SwapRefusal> {
@@ -851,7 +861,9 @@ impl<G: Grants> Checker<G> {
             declaration_digest: declaration_digest.to_owned(),
         };
         let person_identity = match &handoff.grant.holder {
-            PassHolder::Person { session, .. } => self.inner.store.person(session),
+            PassHolder::Person { .. } => {
+                live.map(|live| (live.issuer.clone(), live.subject.clone()))
+            }
             PassHolder::Service { .. } | PassHolder::Public { .. } => None,
         };
         let input = swap_signing_input(handoff, function, person_identity, acting_for)?;
@@ -885,10 +897,12 @@ impl<G: Grants> Checker<G> {
     /// release. An unsupported destination or signing refusal is recorded as a
     /// refused swap without party members before returning without a
     /// credential; a later liveness refusal refers to the authorization's
-    /// audit correlation and preserves the same keyed party members.
+    /// audit correlation and preserves the same keyed party members. `live`
+    /// is the read the swap decided on, for a person's pass.
     async fn record_swap(
         &self,
         handoff: &SwapHandoff<'_>,
+        live: Option<&View>,
         product: Option<ModuleProduct>,
         pass: &str,
         facts: CallFacts,
@@ -915,7 +929,7 @@ impl<G: Grants> Checker<G> {
             Err(refusal) => return self.refuse_swap(handoff.grant, facts, refusal).await,
         };
         let context = match self
-            .sign_swap_context(handoff, &token, party.signed())
+            .sign_swap_context(handoff, live, &token, party.signed())
             .await
         {
             Ok(context) => context,
@@ -2262,7 +2276,7 @@ mod tests {
         assert!(
             harness
                 .store
-                .live(&SessionKey::of_cookie(&cookie))
+                .read(&SessionKey::of_cookie(&cookie), true)
                 .is_none(),
             "idle since the page call"
         );
@@ -2303,7 +2317,8 @@ mod tests {
         let pass = harness.pass_of(&cookie).await;
         let refresh = harness
             .store
-            .refresh_token(&SessionKey::of_cookie(&cookie), PERSON)
+            .renewal_read(&SessionKey::of_cookie(&cookie), PERSON)
+            .map(|read| read.refresh_token)
             .expect("refresh");
         harness
             .issuer
@@ -2423,6 +2438,81 @@ mod tests {
                 "sign out: {sign_out}"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn a_swap_reads_the_store_before_and_after_its_audit_only() {
+        let lines = AuditLines::default();
+        let harness = harness(&lines);
+        let (pass, _cookie) = harness.pass_for("citizen").await;
+        let before = harness.store.reads();
+        let reply = harness.swap(&pass, "/pass/products/permits/records").await;
+        assert_eq!(reply.status, StatusCode::OK);
+        assert!(reply.authorization().is_some());
+        assert_eq!(harness.store.reads() - before, 2, "a swap as the caller");
+
+        // A service swap on a person's pass reads once more, after its token
+        // fetch.
+        let fx = ActingForSwapFixture::with_service_tokens().await;
+        let admitted = fx.admit("service", None).await;
+        let before = fx.harness.store.reads();
+        let reply = fx
+            .harness
+            .service_swap(&admitted.pass, SWAP_BREG.target)
+            .await;
+        assert_eq!(reply.status, StatusCode::OK);
+        assert_eq!(
+            fx.harness.store.reads() - before,
+            3,
+            "a swap as the service"
+        );
+    }
+
+    #[tokio::test]
+    async fn sign_out_while_the_swap_audit_is_written_withholds_the_credential() {
+        let lines = AuditLines::default();
+        let harness = harness(&lines);
+        let (pass, cookie) = harness.pass_for("citizen").await;
+        let store = harness.store.clone();
+        let key = SessionKey::of_cookie(&cookie);
+        lines.on_next_write(move || assert!(store.remove(&key).is_some()));
+        let reply = harness.swap(&pass, "/pass/products/permits/records").await;
+        assert_eq!(reply.status, StatusCode::UNAUTHORIZED);
+        assert_eq!(reply.code(), "session.expired");
+        assert_eq!(reply.authorization(), None);
+        let swaps = lines.responses("function-swap");
+        let [allowed, withheld] = swaps.as_slice() else {
+            panic!("an allowed and a withheld swap: {swaps:?}");
+        };
+        assert_eq!(allowed["outcome"], "ok");
+        assert_eq!(withheld["outcome"], "refused");
+        assert_eq!(withheld["reason"], "expired");
+        assert!(withheld["credentialWithheldFor"].is_string());
+    }
+
+    #[tokio::test]
+    async fn sign_out_during_a_service_token_fetch_refuses_the_swap() {
+        let fx = ActingForSwapFixture::with_service_tokens().await;
+        let admitted = fx.admit("service", None).await;
+        let store = fx.harness.store.clone();
+        let key = fx.key();
+        fx.service_server
+            .as_ref()
+            .expect("a token server")
+            .on_next_token(move || assert!(store.remove(&key).is_some()));
+        let reply = fx
+            .harness
+            .service_swap(&admitted.pass, SWAP_BREG.target)
+            .await;
+        assert_eq!(reply.status, StatusCode::UNAUTHORIZED);
+        assert_eq!(reply.code(), "session.expired");
+        assert_eq!(reply.authorization(), None);
+        let swaps = fx.lines.responses("function-swap");
+        let [refused] = swaps.as_slice() else {
+            panic!("one refused swap: {swaps:?}");
+        };
+        assert_eq!(refused["outcome"], "refused");
+        assert_eq!(refused["reason"], "expired");
     }
 
     /// A journal that can no longer record refuses the swap before the
@@ -3444,7 +3534,8 @@ mod tests {
             let (expected_issuer, expected_subject) = self
                 .harness
                 .store
-                .person(&SessionKey::of_cookie(&self.cookie))
+                .read(&SessionKey::of_cookie(&self.cookie), false)
+                .map(|view| (view.issuer, view.subject))
                 .expect("live session person");
             assert!(
                 expected_subject != self.journal_pseudonym,
@@ -3649,6 +3740,8 @@ mod tests {
         outcome: Option<&'a str>,
         ended: &'a str,
         advance_before_reap: bool,
+        /// The refusal follows an allowed record whose credential it withholds.
+        withheld: bool,
     }
 
     async fn assert_refused_signing_reply(
@@ -3689,20 +3782,32 @@ mod tests {
             })
             .filter(|entry| entry["record"]["action"] == "function-swap")
             .collect();
-        assert_eq!(swap_entries.len(), 2, "{label}: one swap request+response");
-        assert!(
-            swap_entries
-                .iter()
-                .all(|entry| entry["record"]["outcome"] != "ok"),
-            "{label}: refusal at signing must record no allowed swap"
-        );
         let swap_responses: Vec<&Value> = swap_entries
             .iter()
             .filter(|entry| entry["phase"] == "response")
-            .map(|entry| &entry["record"])
             .collect();
-        assert_eq!(swap_responses.len(), 1, "{label}: one swap response");
-        let swap = swap_responses[0];
+        let (allowed, swap) = if audit.withheld {
+            assert_eq!(
+                swap_entries.len(),
+                4,
+                "{label}: two swap request+response pairs"
+            );
+            let [allowed, withheld] = swap_responses.as_slice() else {
+                panic!("{label}: an allowed and a withheld swap response");
+            };
+            assert_eq!(allowed["record"]["outcome"], "ok", "{label}: allowed swap");
+            (Some(*allowed), &withheld["record"])
+        } else {
+            assert_eq!(swap_entries.len(), 2, "{label}: one swap request+response");
+            assert!(
+                swap_entries
+                    .iter()
+                    .all(|entry| entry["record"]["outcome"] != "ok"),
+                "{label}: refusal at signing must record no allowed swap"
+            );
+            assert_eq!(swap_responses.len(), 1, "{label}: one swap response");
+            (None, &swap_responses[0]["record"])
+        };
         assert!(
             swap["outcome"]
                 .as_str()
@@ -3736,10 +3841,17 @@ mod tests {
             swap["callId"].as_str() == Some(expected.call_id),
             "{label}: swap callId mismatch"
         );
-        assert!(
-            swap.get("credentialWithheldFor").is_none(),
-            "{label}: refusal at signing occurs before any allowed swap record"
-        );
+        match allowed {
+            Some(allowed) => assert_eq!(
+                swap.get("credentialWithheldFor"),
+                Some(&allowed["correlation"]),
+                "{label}: the refusal withholds the allowed swap's credential"
+            ),
+            None => assert!(
+                swap.get("credentialWithheldFor").is_none(),
+                "{label}: refusal at signing occurs before any allowed swap record"
+            ),
+        }
 
         if audit.advance_before_reap {
             harness.clock.advance(Duration::from_secs(10));
@@ -3810,7 +3922,8 @@ mod tests {
         let raw_bearer = session_raw_bearer(harness, cookie);
         let (_issuer, subject) = harness
             .store
-            .person(&SessionKey::of_cookie(cookie))
+            .read(&SessionKey::of_cookie(cookie), false)
+            .map(|view| (view.issuer, view.subject))
             .expect("live session person");
         let target = format!("/pass/products/permits/records?name={SIGNING_FAIL_QUERY_CANARY}");
         let response = harness.swap(pass, &target).await;
@@ -3823,6 +3936,7 @@ mod tests {
                 outcome: None,
                 ended: "deadline",
                 advance_before_reap: true,
+                withheld: false,
             },
             expected,
         )
@@ -3893,7 +4007,8 @@ mod tests {
         let mut grant = harness.checker.passes().find(&admitted).expect("live pass");
         let (sign_in_issuer, subject) = harness
             .store
-            .person(&SessionKey::of_cookie(&cookie))
+            .read(&SessionKey::of_cookie(&cookie), false)
+            .map(|view| (view.issuer, view.subject))
             .expect("live session person");
         let raw_bearer = session_raw_bearer(&harness, &cookie);
 
@@ -4043,11 +4158,13 @@ mod tests {
             let grant = harness.checker.passes().find(&pass).expect("live pass");
             let (_issuer, subject) = harness
                 .store
-                .person(&session_key)
+                .read(&session_key, false)
+                .map(|view| (view.issuer, view.subject))
                 .expect("live session person");
             let token = harness
                 .store
-                .access(&session_key, PERSON)
+                .read(&session_key, false)
+                .and_then(|view| view.access(PERSON))
                 .expect("selected bearer")
                 .token;
             let raw_bearer = session_raw_bearer(&harness, &cookie);
@@ -4071,11 +4188,15 @@ mod tests {
             };
 
             // Earlier liveness checks pass before signing begins.
-            assert!(
-                harness.checker.swap_liveness(&grant, &pass).is_ok(),
-                "{label}: expected live pass and session before signing"
-            );
+            let live = harness
+                .checker
+                .swap_liveness(&grant, &pass)
+                .unwrap_or_else(|_| {
+                    panic!("{label}: expected live pass and session before signing")
+                });
 
+            // Signing uses the swap's earlier read, so a session that ended
+            // since is found after the audit, which withholds the credential.
             if expire_pass {
                 harness.clock.advance(Duration::from_secs(10));
             } else {
@@ -4086,6 +4207,7 @@ mod tests {
                 .checker
                 .record_swap(
                     &handoff,
+                    live.as_ref(),
                     module.product,
                     &pass,
                     facts,
@@ -4108,6 +4230,7 @@ mod tests {
                     outcome: Some("refused"),
                     ended: expected_ended,
                     advance_before_reap: !expire_pass,
+                    withheld: !expire_pass,
                 },
                 SigningFailureExpectation {
                     label,
@@ -4352,10 +4475,15 @@ mod tests {
         runtime
     }
 
+    /// A hook the token server runs once.
+    type TokenHook = Arc<std::sync::Mutex<Option<Box<dyn FnOnce() + Send>>>>;
+
     struct ServiceTokenServer {
         issuer: String,
         secrets_dir: tempfile::TempDir,
         issued: Arc<std::sync::Mutex<Vec<String>>>,
+        /// Run once when the next token is asked for.
+        next_token: TokenHook,
         server: tokio::task::AbortHandle,
     }
 
@@ -4384,11 +4512,14 @@ mod tests {
             let counter = Arc::new(AtomicU64::new(0));
             let route_issuer = issuer.clone();
             let route_issued = issued.clone();
+            let next_token: TokenHook = Arc::default();
+            let route_next_token = next_token.clone();
             let app = Router::new().route(
                 "/oauth2/token",
                 post(move |body: Bytes| {
                     let route_issuer = route_issuer.clone();
                     let route_issued = route_issued.clone();
+                    let route_next_token = route_next_token.clone();
                     let counter = counter.clone();
                     async move {
                         let form: HashMap<String, String> =
@@ -4415,6 +4546,9 @@ mod tests {
                         );
                         let token = format!("{header}.{claims}.synthetic-service-sig");
                         route_issued.lock().expect("issued").push(token.clone());
+                        if let Some(hook) = route_next_token.lock().expect("next token").take() {
+                            hook();
+                        }
                         axum::Json(json!({
                             "token_type": "Bearer",
                             "access_token": token,
@@ -4441,6 +4575,7 @@ mod tests {
                 issuer,
                 secrets_dir,
                 issued,
+                next_token,
                 server,
             }
         }
@@ -4467,6 +4602,11 @@ mod tests {
 
         fn issued_tokens(&self) -> Vec<String> {
             self.issued.lock().expect("issued").clone()
+        }
+
+        /// Run `hook` once while the next token is being issued.
+        fn on_next_token(&self, hook: impl FnOnce() + Send + 'static) {
+            *self.next_token.lock().expect("next token") = Some(Box::new(hook));
         }
     }
 
@@ -4653,10 +4793,19 @@ mod tests {
                 .set_wall_base(wall_time(SYNTHETIC_WALL_SECS, 0));
             let cookie = harness.sign_in("citizen");
             let key = SessionKey::of_cookie(&cookie);
-            let (_issuer, subject) = harness.store.person(&key).expect("live person");
+            let (_issuer, subject) = harness
+                .store
+                .read(&key, false)
+                .map(|view| (view.issuer, view.subject))
+                .expect("live person");
             let person_bearers = targets
                 .iter()
-                .filter_map(|target| harness.store.access(&key, target.audience))
+                .filter_map(|target| {
+                    harness
+                        .store
+                        .read(&key, false)
+                        .and_then(|view| view.access(target.audience))
+                })
                 .map(|access| {
                     raw_bearer_of("fixture", &access.token.authorization_header_value()).to_owned()
                 })
@@ -4994,7 +5143,11 @@ mod tests {
                     Some(SERVICE_CLIENT),
                     "{label}: service token client_id"
                 );
-                if let Some(person_access) = self.harness.store.access(&self.key(), target.audience)
+                if let Some(person_access) = self
+                    .harness
+                    .store
+                    .read(&self.key(), false)
+                    .and_then(|view| view.access(target.audience))
                 {
                     assert!(
                         actual_auth != person_access.token.authorization_header_value(),
@@ -5164,6 +5317,42 @@ mod tests {
             );
         }
 
+        /// The R4 pair after `before`: the allowed swap record, then the
+        /// linked record that withholds its credential for `refusal`.
+        fn assert_withheld_pair_after(
+            &self,
+            label: &str,
+            before: usize,
+            ok_expected: SwapJournalExpectation<'_>,
+            refusal: ExpectedRefusal,
+        ) {
+            let entries = self.assert_swap_entries_after(label, before, 4);
+            let [ok_req, ok_resp, withheld_req, withheld_resp] = entries.as_slice() else {
+                unreachable!();
+            };
+            let auth_corr = Self::assert_swap_pair_records(
+                &format!("{label} ok"),
+                ok_req,
+                ok_resp,
+                ok_expected,
+            );
+            let withheld_corr = Self::assert_swap_pair_records(
+                &format!("{label} withheld"),
+                withheld_req,
+                withheld_resp,
+                SwapJournalExpectation {
+                    outcome: refusal.outcome,
+                    reason: Some(refusal.problem.suffix()),
+                    withheld_for: Some(&auth_corr),
+                    ..ok_expected
+                },
+            );
+            assert_ne!(
+                auth_corr, withheld_corr,
+                "{label}: withheld record must have distinct correlation"
+            );
+        }
+
         async fn assert_withheld_swap(&self, case: WithheldSwapCase<'_>, redacted: &[&str]) {
             captured_logs();
             let before = self.lines.text().lines().count();
@@ -5187,40 +5376,19 @@ mod tests {
                 .await;
             Self::assert_swap_refusal_reply(case.label, &reply, refusal);
 
-            let entries = self.assert_swap_entries_after(case.label, before, 4);
-            let [ok_req, ok_resp, withheld_req, withheld_resp] = entries.as_slice() else {
-                unreachable!();
-            };
-            let ok_expected = SwapJournalExpectation {
-                call_id: &case.admitted.call_id,
-                authority: case.authority,
-                target: case.target,
-                outcome: "ok",
-                reason: None,
-                withheld_for: None,
-                party: case.party,
-            };
-            let auth_corr = Self::assert_swap_pair_records(
-                &format!("{} ok", case.label),
-                ok_req,
-                ok_resp,
-                ok_expected,
-            );
-            let withheld_corr = Self::assert_swap_pair_records(
-                &format!("{} withheld", case.label),
-                withheld_req,
-                withheld_resp,
+            self.assert_withheld_pair_after(
+                case.label,
+                before,
                 SwapJournalExpectation {
-                    outcome: refusal.outcome,
-                    reason: Some(refusal.problem.suffix()),
-                    withheld_for: Some(&auth_corr),
-                    ..ok_expected
+                    call_id: &case.admitted.call_id,
+                    authority: case.authority,
+                    target: case.target,
+                    outcome: "ok",
+                    reason: None,
+                    withheld_for: None,
+                    party: case.party,
                 },
-            );
-            assert_ne!(
-                auth_corr, withheld_corr,
-                "{}: withheld record must have distinct correlation",
-                case.label
+                refusal,
             );
 
             let body_text = std::str::from_utf8(&reply.body)
@@ -5804,8 +5972,10 @@ mod tests {
             fx.assert_journal_redacted(&[&admitted], &redacted_refs);
         }
 
-        // 2. Pass deadline or session end at signing (prior to allowed record):
-        // refusal omits party members and credentials.
+        // 2. Pass deadline at signing (prior to allowed record): refusal omits
+        // party members and credentials. A session that ends after the swap's
+        // read is found after the audit: the allowed and withheld pair keep
+        // the signed party and withhold the credential.
         let choice = direct_party_choice();
         for (kind_label, expire_pass, refusal) in [
             ("deadline-at-signing", true, ExpectedRefusal::CALL_ENDED),
@@ -5841,6 +6011,7 @@ mod tests {
                     service_role: (authority == SERVICE_AUTHORITY).then_some(SERVICE_ROLE),
                 };
                 let token = BearerToken::new("synthetic-signing-refusal-bearer").expect("token");
+                let live = fx.harness.store.read(&fx.key(), false);
                 if expire_pass {
                     fx.harness.clock.advance(Duration::from_secs(10));
                 } else {
@@ -5854,6 +6025,7 @@ mod tests {
                     .checker
                     .record_swap(
                         &handoff,
+                        live.as_ref(),
                         module.product,
                         &admitted.pass,
                         facts,
@@ -5863,16 +6035,36 @@ mod tests {
                 assert!(matches!(counted, Counted::Refused), "{label}: counted");
                 let response = reply(answer.into_response()).await;
                 ActingForSwapFixture::assert_swap_refusal_reply(&label, &response, refusal);
-                fx.assert_latest_swap_pair(
-                    &label,
-                    before,
-                    SwapJournalExpectation::for_refusal(
-                        &admitted.call_id,
-                        authority,
-                        target,
+                if expire_pass {
+                    fx.assert_latest_swap_pair(
+                        &label,
+                        before,
+                        SwapJournalExpectation::for_refusal(
+                            &admitted.call_id,
+                            authority,
+                            target,
+                            refusal,
+                        ),
+                    );
+                } else {
+                    // Signing uses the swap's earlier read, so a session that
+                    // ended since is found after the audit: the allowed record
+                    // and its linked withheld record, both naming the party.
+                    fx.assert_withheld_pair_after(
+                        &label,
+                        before,
+                        SwapJournalExpectation {
+                            call_id: &admitted.call_id,
+                            authority,
+                            target,
+                            outcome: "ok",
+                            reason: None,
+                            withheld_for: None,
+                            party: Some((PERSON, &expected_ref)),
+                        },
                         refusal,
-                    ),
-                );
+                    );
+                }
                 let body_text = std::str::from_utf8(&response.body).expect("utf-8 body");
                 let logs = captured_logs();
                 fx.assert_no_leaks(

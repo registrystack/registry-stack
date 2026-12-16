@@ -12,8 +12,8 @@ use axum::Router;
 use tokio::time::Instant;
 
 use super::{
-    clean_path, has_forbidden_call_context_header, healthy, readiness, single_header, Checker,
-    Decision,
+    clean_path, has_forbidden_call_context_header, healthy, readiness, single_header,
+    view_decision, Checker, Decision,
 };
 use crate::grants::Grants;
 use crate::journal::{CallFacts, Journal, Outcome};
@@ -116,17 +116,45 @@ fn review_session_still_allowed(
     bearer: &str,
     key: &SessionKey,
 ) -> Result<(), (Decision, &'static str)> {
-    match store.review_session(bearer) {
-        ReviewMatch::One(current) if current == *key => match store.still_live(key) {
-            Some(current) if current.acting_for.is_some() => Err((
+    match store.review_read(bearer) {
+        ReviewMatch::One(current, live) if current == *key => match live.acting_for {
+            Some(_) => Err((
                 Decision::ActingForUnsupported,
                 ProblemKind::ActingForUnsupported.suffix(),
             )),
-            Some(_) => Ok(()),
-            None => Err((Decision::Expired, "expired")),
+            None => Ok(()),
         },
         ReviewMatch::Ambiguous => Err((Decision::Refused, "refused")),
         _ => Err((Decision::Expired, "expired")),
+    }
+}
+
+/// The decision for `audience` after a renewal, from a fresh read of `bearer`
+/// through the index: the Casework credential can expire, or a session can
+/// end, or a party can be chosen while the source grant is being renewed.
+fn review_decision_after_renewal(
+    store: &Store,
+    bearer: &str,
+    key: &SessionKey,
+    audience: &str,
+) -> Decision {
+    match store.review_read(bearer) {
+        ReviewMatch::One(current, live) if current == *key => {
+            let decision = view_decision(store, key, &live, audience);
+            let allowed = matches!(
+                decision,
+                Decision::Allow {
+                    authorization: Some(_)
+                }
+            );
+            if allowed && live.acting_for.is_some() {
+                Decision::ActingForUnsupported
+            } else {
+                decision
+            }
+        }
+        ReviewMatch::Ambiguous => Decision::Refused,
+        _ => Decision::Expired,
     }
 }
 
@@ -140,7 +168,7 @@ impl<G: Grants> Checker<G> {
             return Decision::Refused;
         };
         let store = &self.inner.store;
-        let matched = store.review_session(bearer);
+        let matched = store.review_read(bearer);
         if matches!(matched, ReviewMatch::Missing) {
             return Decision::Expired;
         }
@@ -161,13 +189,10 @@ impl<G: Grants> Checker<G> {
             tracing::error!("the review check has no audit journal");
             return Decision::Unavailable;
         };
-        let ReviewMatch::One(key) = matched else {
+        let ReviewMatch::One(key, live) = matched else {
             return audited_review(journal, None, None, facts, Decision::Refused).await;
         };
-        let Some(live) = store.still_live(&key) else {
-            return audited_review(journal, None, None, facts, Decision::Expired).await;
-        };
-        let (_, person) = match self.caller_pseudonym(&key) {
+        let (_, person) = match self.caller_pseudonym(&live) {
             Ok(known) => known,
             Err(decision) => {
                 return audited_review(journal, Some(&live.kind), None, facts, decision).await;
@@ -196,22 +221,12 @@ impl<G: Grants> Checker<G> {
             let Some(audience) = config.audience_of(&reads.source_audience) else {
                 return Decision::Unavailable;
             };
-            let decision = self.audience_call(&key, &live, audience, deadline).await;
-            // The Casework credential can expire, or a session can end, or a
-            // party can be chosen while the source grant is being renewed.
-            match review_session_still_allowed(store, bearer, &key) {
-                Ok(()) => decision,
-                Err((Decision::ActingForUnsupported, _))
-                    if !matches!(
-                        decision,
-                        Decision::Allow {
-                            authorization: Some(_)
-                        }
-                    ) =>
-                {
-                    decision
-                }
-                Err((refused, _)) => refused,
+            match self
+                .audience_decision(&key, &live, audience, deadline)
+                .await
+            {
+                Some(decision) => decision,
+                None => review_decision_after_renewal(store, bearer, &key, audience),
             }
         };
         if !matches!(
@@ -559,7 +574,12 @@ mod tests {
 
         // 2. Ambiguous bearer plus chosen party during audit preserves 403 session.refused.
         let fx = ReviewFixture::new(None);
-        let access = fx.harness.store.access(&fx.key, CASEWORK).expect("grant");
+        let access = fx
+            .harness
+            .store
+            .read(&fx.key, false)
+            .and_then(|view| view.access(CASEWORK))
+            .expect("grant");
         let store = fx.harness.store.clone();
         let key = fx.key;
         fx.lines.on_next_write(move || {

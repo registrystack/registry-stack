@@ -701,7 +701,7 @@ async fn open_session<G: Grants + Redeemer>(
     if let Some(held) = previous.and_then(|held| app.store.remove(&SessionKey::of_cookie(held))) {
         end_audited(app, &held).await;
     }
-    if external && app.store.still_live(&key).is_none() {
+    if external && app.store.read(&key, false).is_none() {
         return Step::Failed {
             failure: Failure::Refused,
             return_to: Some(return_to),

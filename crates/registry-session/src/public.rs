@@ -28,7 +28,7 @@ use crate::grants::{Grants, Redeemer};
 use crate::journal::{Action, Journal, Outcome};
 use crate::pages;
 use crate::signin;
-use crate::store::{Live, SessionKey, Store};
+use crate::store::{SessionKey, Store};
 use crate::wire::{problem, ProblemKind};
 
 /// The one key of the global sign-in limit.
@@ -164,10 +164,13 @@ pub(crate) fn html(status: StatusCode, body: String) -> Response {
 async fn me<G: Grants + Redeemer>(State(app): State<Arc<App<G>>>, headers: HeaderMap) -> Response {
     let cookie = BrowserCookie::Session.read(&app.config, &headers);
     let found = cookie.map(SessionKey::of_cookie).and_then(|key| {
-        let live = app.store.live(&key)?;
-        let claims = app.store.claims(&key)?;
-        let person = app.store.person(&key)?;
-        Some((live.kind, live.acting_for, claims, person))
+        let live = app.store.read(&key, true)?;
+        Some((
+            live.kind,
+            live.acting_for,
+            live.claims,
+            (live.issuer, live.subject),
+        ))
     });
     let Some((kind, acting_for, claims, (issuer, subject))) = found else {
         return problem(ProblemKind::Expired, StatusCode::UNAUTHORIZED);
@@ -242,7 +245,7 @@ fn reaches_breg_register(config: &RuntimeConfig, register: &str) -> bool {
 fn acting_for_session<G>(
     app: &App<G>,
     headers: &HeaderMap,
-) -> Result<(SessionKey, Live), (ProblemKind, StatusCode)> {
+) -> Result<SessionKey, (ProblemKind, StatusCode)> {
     if !same_origin(headers, &app.config.origin()) {
         return Err((ProblemKind::Refused, StatusCode::FORBIDDEN));
     }
@@ -250,10 +253,10 @@ fn acting_for_session<G>(
         return Err((ProblemKind::Expired, StatusCode::UNAUTHORIZED));
     };
     let key = SessionKey::of_cookie(cookie);
-    let Some(live) = app.store.live(&key) else {
+    if app.store.read(&key, true).is_none() {
         return Err((ProblemKind::Expired, StatusCode::UNAUTHORIZED));
-    };
-    Ok((key, live))
+    }
+    Ok(key)
 }
 
 /// Wait for the per-session choice lock before spawning so a caller that gives
@@ -261,14 +264,15 @@ fn acting_for_session<G>(
 /// run `work` in a task that owns it so cancellation cannot leave an
 /// incomplete operation or an entry without its store step.
 async fn run_under_choice_lock<F>(
-    choice: Arc<tokio::sync::Mutex<()>>,
+    store: &Store,
+    key: &SessionKey,
     work: F,
     failure_message: &'static str,
 ) -> Response
 where
     F: Future<Output = Response> + Send + 'static,
 {
-    let guard = choice.lock_owned().await;
+    let guard = store.lock_choice(key).await;
     let handle = tokio::spawn(async move {
         let _guard = guard;
         work.await
@@ -289,8 +293,8 @@ async fn set_acting_for<G: Grants + Redeemer>(
     body: Body,
     has_call_context_signer: bool,
 ) -> Response {
-    let (key, live) = match acting_for_session(&app, &headers) {
-        Ok(session) => session,
+    let key = match acting_for_session(&app, &headers) {
+        Ok(key) => key,
         Err((kind, status)) => return problem(kind, status),
     };
     if !has_call_context_signer {
@@ -302,8 +306,10 @@ async fn set_acting_for<G: Grants + Redeemer>(
     if !reaches_breg_register(&app.config, &choice.register) {
         return problem(ProblemKind::ActingForInvalid, StatusCode::BAD_REQUEST);
     }
+    let store = app.store.clone();
     run_under_choice_lock(
-        live.choice,
+        &store,
+        &key,
         async move { apply_acting_for_set(&app, key, choice).await },
         "an acting-for change task ended without an answer",
     )
@@ -315,16 +321,13 @@ async fn apply_acting_for_set<G>(
     key: SessionKey,
     choice: ActingForContext,
 ) -> Response {
-    let Some(current) = app.store.still_live(&key) else {
+    let Some(current) = app.store.read(&key, false) else {
         return problem(ProblemKind::Expired, StatusCode::UNAUTHORIZED);
     };
     if current.acting_for.as_ref() == Some(&choice) {
         return StatusCode::NO_CONTENT.into_response();
     }
-    let Some((issuer, subject)) = app.store.person(&key) else {
-        return problem(ProblemKind::Expired, StatusCode::UNAUTHORIZED);
-    };
-    let Ok(person) = app.journal.person_at(&issuer, &subject) else {
+    let Ok(person) = app.journal.person_at(&current.issuer, &current.subject) else {
         tracing::error!("a person pseudonym could not be derived");
         return problem(ProblemKind::Internal, StatusCode::INTERNAL_SERVER_ERROR);
     };
@@ -363,12 +366,14 @@ async fn clear_acting_for<G: Grants + Redeemer>(
     State(app): State<Arc<App<G>>>,
     headers: HeaderMap,
 ) -> Response {
-    let (key, live) = match acting_for_session(&app, &headers) {
-        Ok(session) => session,
+    let key = match acting_for_session(&app, &headers) {
+        Ok(key) => key,
         Err((kind, status)) => return problem(kind, status),
     };
+    let store = app.store.clone();
     run_under_choice_lock(
-        live.choice,
+        &store,
+        &key,
         async move { apply_acting_for_clear(&app, key).await },
         "an acting-for clear task ended without an answer",
     )
@@ -376,16 +381,17 @@ async fn clear_acting_for<G: Grants + Redeemer>(
 }
 
 async fn apply_acting_for_clear<G>(app: &App<G>, key: SessionKey) -> Response {
-    let Some(current) = app.store.still_live(&key) else {
+    let Some(current) = app.store.read(&key, false) else {
         return problem(ProblemKind::Expired, StatusCode::UNAUTHORIZED);
     };
-    let identity = app.store.person(&key);
     let Some(removed) = app.store.clear_acting_for(&key) else {
         return problem(ProblemKind::Expired, StatusCode::UNAUTHORIZED);
     };
     if let Some(removed) = removed {
-        let person =
-            identity.and_then(|(issuer, subject)| app.journal.person_at(&issuer, &subject).ok());
+        let person = app
+            .journal
+            .person_at(&current.issuer, &current.subject)
+            .ok();
         match person {
             Some(person) => {
                 if app
@@ -571,6 +577,15 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn session_me_reads_the_store_once() {
+        let (fixture, cookie, _key) = signed_in_fixture(false);
+        let before = fixture.store.reads();
+        let me = read_me(&fixture.router, &cookie).await;
+        assert_eq!(me["signIn"], "citizen");
+        assert_eq!(fixture.store.reads() - before, 1);
+    }
+
+    #[tokio::test]
     async fn acting_for_set_survives_a_caller_that_gives_up() {
         let (fixture, cookie, key) = signed_in_fixture(true);
         let (writing_tx, writing_rx) = tokio::sync::oneshot::channel::<()>();
@@ -618,8 +633,7 @@ mod tests {
 
         // Waiting for the session choice lock waits for the detached task to
         // finish both journal halves and the store update.
-        let choice = fixture.store.still_live(&key).expect("session live").choice;
-        let held = tokio::time::timeout(BOUNDED_WAIT, choice.clone().lock_owned())
+        let held = tokio::time::timeout(BOUNDED_WAIT, fixture.store.lock_choice(&key))
             .await
             .expect("detached task releases choice lock");
 
@@ -670,9 +684,9 @@ mod tests {
         .await;
         drop(queued);
         // Yield once while `held` is still owned so any erroneously spawned
-        // task would queue on `choice` ahead of the barrier below.
+        // task would queue on the choice lock ahead of the barrier below.
         tokio::task::yield_now().await;
-        let mut barrier = Box::pin(choice.lock_owned());
+        let mut barrier = Box::pin(fixture.store.lock_choice(&key));
         std::future::poll_fn(|cx| {
             assert!(
                 barrier.as_mut().poll(cx).is_pending(),

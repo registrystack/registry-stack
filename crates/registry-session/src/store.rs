@@ -314,29 +314,92 @@ impl fmt::Debug for Session {
     }
 }
 
-/// What the check needs from a live session.
+/// One read of a live session, taken at one instant: what a door decides
+/// with. It holds no refresh token and no lock.
 #[derive(Clone)]
-pub struct Live {
+pub struct View {
     pub kind: String,
     pub(crate) external: bool,
-    /// Held by whoever renews this session's tokens, so one renewal runs at a
-    /// time.
-    pub renewal: Arc<tokio::sync::Mutex<()>>,
-    /// Held by whoever changes this session's acting-for choice, so one change
-    /// runs at a time.
-    pub(crate) choice: Arc<tokio::sync::Mutex<()>>,
+    pub(crate) issuer: String,
+    pub(crate) subject: String,
+    pub(crate) claims: Map<String, Value>,
     /// The party the person chose to act for in this session, if any.
     pub(crate) acting_for: Option<ActingForContext>,
+    /// The instant of the read.
+    pub(crate) now: Instant,
+    grants: Vec<ViewGrant>,
 }
 
-impl fmt::Debug for Live {
+#[derive(Clone)]
+struct ViewGrant {
+    audience: String,
+    access: Access,
+    refreshable: bool,
+}
+
+/// What a view holds for one audience.
+pub(crate) enum Grant {
+    /// The session holds no token for the audience.
+    Missing,
+    /// The token expired and cannot be renewed, so the session is over.
+    Over,
+    /// The token, current or due for renewal.
+    Held(Access),
+}
+
+impl View {
+    /// The token the session held for `audience` at the read.
+    pub(crate) fn grant(&self, audience: &str) -> Grant {
+        let Some(grant) = self.grants.iter().find(|grant| grant.audience == audience) else {
+            return Grant::Missing;
+        };
+        if grant.access.expires_at <= self.now && !grant.refreshable {
+            return Grant::Over;
+        }
+        Grant::Held(grant.access.clone())
+    }
+
+    /// The token the session held for `audience` at the read, expired or
+    /// not.
+    #[cfg(test)]
+    pub(crate) fn access(&self, audience: &str) -> Option<Access> {
+        self.grants
+            .iter()
+            .find(|grant| grant.audience == audience)
+            .map(|grant| grant.access.clone())
+    }
+}
+
+impl fmt::Debug for View {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
-            .debug_struct("Live")
+            .debug_struct("View")
             .field("kind", &self.kind)
             .field("external", &self.external)
             .finish_non_exhaustive()
     }
+}
+
+/// What a renewal reads under the session's renewal lock: the token it may
+/// renew, the refresh token to renew it with, and the person it must stay
+/// with.
+pub(crate) struct RenewalRead {
+    pub(crate) now: Instant,
+    pub(crate) access: Access,
+    pub(crate) refresh_token: RefreshToken,
+    pub(crate) subject: String,
+}
+
+/// The renewal lock of one session, held while its tokens are renewed, so
+/// one renewal runs at a time.
+pub struct RenewalGuard {
+    _held: tokio::sync::OwnedMutexGuard<()>,
+}
+
+/// The choice lock of one session, held while its chosen party changes, so
+/// one change runs at a time.
+pub struct ChoiceGuard {
+    _held: tokio::sync::OwnedMutexGuard<()>,
 }
 
 /// An access token and when it expires.
@@ -347,12 +410,6 @@ pub struct Access {
     pub issued_at: Instant,
     /// When the session may ask the issuer again, after a failure to reach it.
     pub retry_after: Option<Instant>,
-}
-
-pub(crate) enum CheckedAccess<const N: usize> {
-    Gone,
-    Missing,
-    Present { now: Instant, grants: [Access; N] },
 }
 
 impl Access {
@@ -410,7 +467,7 @@ type Key = SessionKey;
 pub(crate) enum ReviewMatch {
     Missing,
     Ambiguous,
-    One(SessionKey),
+    One(SessionKey, Box<View>),
 }
 
 type BearerDigest = [u8; 32];
@@ -538,6 +595,9 @@ pub struct Store {
     expiry_journal: Option<Arc<Journal>>,
     /// How many sessions the store has admitted, which orders them.
     admitted: AtomicU64,
+    /// How many reads the store has answered, which the read-count tests pin.
+    #[cfg(test)]
+    reads: std::sync::atomic::AtomicUsize,
 }
 
 /// How often a full store is swept for sessions that are over.
@@ -556,7 +616,21 @@ impl Store {
             ended: None,
             expiry_journal: None,
             admitted: AtomicU64::new(0),
+            #[cfg(test)]
+            reads: std::sync::atomic::AtomicUsize::new(0),
         }
+    }
+
+    /// Count one read of the store.
+    fn count_read(&self) {
+        #[cfg(test)]
+        self.reads.fetch_add(1, Ordering::SeqCst);
+    }
+
+    /// How many reads the store has answered.
+    #[cfg(test)]
+    pub(crate) fn reads(&self) -> usize {
+        self.reads.load(Ordering::SeqCst)
     }
 
     /// End the call passes of each session with it, and sweep those of
@@ -843,24 +917,33 @@ impl Store {
         outcome
     }
 
-    /// The live session behind `key`, which this request now counts as
-    /// using. A session past its absolute deadline or unused for the idle
-    /// lifetime is removed, its refresh tokens queued for revocation, and not
-    /// returned.
-    pub fn live(&self, key: &SessionKey) -> Option<Live> {
-        self.live_touching(key, true)
+    /// The live session behind `key`, read at one instant. With `touch` the
+    /// request counts as using it; a use that is not the person's own, such
+    /// as a function host swapping a call pass, does not keep the session
+    /// from going idle. A session past its absolute deadline or unused for
+    /// the idle lifetime is removed, its refresh tokens queued for
+    /// revocation, and not returned.
+    pub fn read(&self, key: &SessionKey, touch: bool) -> Option<View> {
+        self.count_read();
+        let key = *key;
+        let now = self.now();
+        let mut sessions = lock(&self.sessions);
+        if self.over(sessions.entries.get(&key)?, now) {
+            self.end(sessions, &key);
+            return None;
+        }
+        let session = sessions.entries.get_mut(&key)?;
+        if touch {
+            session.last_seen = now;
+        }
+        Some(Self::view(session, now))
     }
 
-    /// [`Store::live`] for a use that is not the person's own, such as a
-    /// function host swapping a call pass: it does not keep the session
-    /// from going idle.
-    pub fn still_live(&self, key: &SessionKey) -> Option<Live> {
-        self.live_touching(key, false)
-    }
-
-    /// Find a still-valid Casework credential without touching last-seen.
-    /// A session past its idle or absolute deadline ends here as on a cookie read.
-    pub(crate) fn review_session(&self, bearer: &str) -> ReviewMatch {
+    /// Find a still-valid Casework credential, and the one live session that
+    /// holds it, in one read without touching last-seen. A session past its
+    /// idle or absolute deadline ends here as on a cookie read.
+    pub(crate) fn review_read(&self, bearer: &str) -> ReviewMatch {
+        self.count_read();
         let now = self.now();
         let mut sessions = lock(&self.sessions);
         let Some(candidates) = sessions
@@ -870,20 +953,22 @@ impl Store {
         else {
             return ReviewMatch::Missing;
         };
-        let mut found = ReviewMatch::Missing;
+        let mut holders = Vec::new();
         let mut over = Vec::new();
         for (key, expires_at) in candidates {
             if let Some(session) = sessions.entries.get(key) {
                 if self.over(session, now) {
                     over.push(*key);
                 } else if *expires_at > now {
-                    found = match found {
-                        ReviewMatch::Missing => ReviewMatch::One(*key),
-                        _ => ReviewMatch::Ambiguous,
-                    };
+                    holders.push(*key);
                 }
             }
         }
+        let found = match holders.as_slice() {
+            [] => ReviewMatch::Missing,
+            [key] => ReviewMatch::One(*key, Box::new(Self::view(&sessions.entries[key], now))),
+            _ => ReviewMatch::Ambiguous,
+        };
         let ended: Vec<_> = over.iter().filter_map(|key| sessions.take(key)).collect();
         drop(sessions);
         for session in &ended {
@@ -892,29 +977,76 @@ impl Store {
         found
     }
 
-    fn live_touching(&self, key: &SessionKey, touch: bool) -> Option<Live> {
-        let key = *key;
-        let now = self.now();
-        let mut sessions = lock(&self.sessions);
-        if self.over(sessions.entries.get(&key)?, now) {
-            let ended = sessions.take(&key);
-            drop(sessions);
-            if let Some(ended) = ended {
-                self.expire(&ended);
-            }
-            return None;
-        }
-        let session = sessions.entries.get_mut(&key)?;
-        if touch {
-            session.last_seen = now;
-        }
-        Some(Live {
+    fn view(session: &Session, now: Instant) -> View {
+        View {
             kind: session.kind.clone(),
             external: session.external,
-            renewal: session.renewal.clone(),
-            choice: session.choice.clone(),
+            issuer: session.issuer.clone(),
+            subject: session.subject.clone(),
+            claims: session.claims.clone(),
             acting_for: session.acting_for.clone(),
-        })
+            now,
+            grants: session
+                .audiences
+                .iter()
+                .map(|grant| ViewGrant {
+                    audience: grant.audience.clone(),
+                    access: Self::access_from_grant(session, grant),
+                    refreshable: grant.refresh_token.is_some(),
+                })
+                .collect(),
+        }
+    }
+
+    /// Take the session behind `key` out of `sessions` and expire it once
+    /// the lock is let go.
+    fn end(&self, mut sessions: MutexGuard<'_, Sessions>, key: &Key) {
+        let ended = sessions.take(key);
+        drop(sessions);
+        if let Some(ended) = ended {
+            self.expire(&ended);
+        }
+    }
+
+    /// End the session behind `key`, which a door found holding an expired
+    /// token it cannot renew. Its refresh tokens are queued for revocation,
+    /// as for any session that ends without a sign-out.
+    pub(crate) fn end_expired(&self, key: &SessionKey) {
+        self.end(lock(&self.sessions), key);
+    }
+
+    /// The session's renewal lock, when no other renewal holds it.
+    pub(crate) fn try_lock_renewal(&self, key: &SessionKey) -> Option<RenewalGuard> {
+        let renewal = lock(&self.sessions).entries.get(key)?.renewal.clone();
+        let held = renewal.try_lock_owned().ok()?;
+        Some(RenewalGuard { _held: held })
+    }
+
+    /// The session's renewal lock, waited for until `until`. Nothing is
+    /// answered when the session is gone or the wait ran out.
+    pub(crate) async fn lock_renewal(
+        &self,
+        key: &SessionKey,
+        until: tokio::time::Instant,
+    ) -> Option<RenewalGuard> {
+        let renewal = lock(&self.sessions).entries.get(key)?.renewal.clone();
+        let held = tokio::time::timeout_at(until, renewal.lock_owned())
+            .await
+            .ok()?;
+        Some(RenewalGuard { _held: held })
+    }
+
+    /// The session's choice lock. A session that is gone has no change to
+    /// order: its lock is its own, and the read under it finds no session.
+    pub(crate) async fn lock_choice(&self, key: &SessionKey) -> ChoiceGuard {
+        let choice = lock(&self.sessions)
+            .entries
+            .get(key)
+            .map(|session| session.choice.clone())
+            .unwrap_or_default();
+        ChoiceGuard {
+            _held: choice.lock_owned().await,
+        }
     }
 
     /// Update or clear the party the person chose to act for on a live session.
@@ -960,21 +1092,6 @@ impl Store {
         Some(std::mem::replace(&mut session.acting_for, acting_for))
     }
 
-    /// The access token the session holds for `audience`.
-    pub fn access(&self, key: &SessionKey, audience: &str) -> Option<Access> {
-        let sessions = lock(&self.sessions);
-        let session = sessions.entries.get(key)?;
-        Self::session_access(session, audience)
-    }
-
-    fn session_access(session: &Session, audience: &str) -> Option<Access> {
-        let grant = session
-            .audiences
-            .iter()
-            .find(|grant| grant.audience == audience)?;
-        Some(Self::access_from_grant(session, grant))
-    }
-
     fn access_from_grant(session: &Session, grant: &AudienceGrant) -> Access {
         Access {
             token: grant.access_token.clone(),
@@ -984,57 +1101,30 @@ impl Store {
         }
     }
 
-    /// Observe liveness and every required grant at one point in time.
-    pub(crate) fn checked_access<const N: usize>(
-        &self,
-        key: &SessionKey,
-        audiences: [&str; N],
-    ) -> CheckedAccess<N> {
+    /// What a renewal of `audience` reads under the session's renewal lock.
+    /// A session that is over ends here as on any read. Nothing is answered
+    /// when the session, its token for `audience` or its refresh token is
+    /// gone.
+    pub(crate) fn renewal_read(&self, key: &SessionKey, audience: &str) -> Option<RenewalRead> {
+        self.count_read();
         let key = *key;
-        let mut sessions = lock(&self.sessions);
         let now = self.now();
-        let Some(session) = sessions.entries.get(&key) else {
-            return CheckedAccess::Gone;
-        };
-        let grants = audiences.map(|audience| {
-            session
-                .audiences
-                .iter()
-                .find(|grant| grant.audience == audience)
-        });
-        let unrefreshable = grants
-            .iter()
-            .flatten()
-            .any(|grant| grant.expires_at <= now && grant.refresh_token.is_none());
-        if self.over(session, now) || unrefreshable {
-            let ended = sessions.take(&key);
-            drop(sessions);
-            if let Some(ended) = ended {
-                self.expire(&ended);
-            }
-            return CheckedAccess::Gone;
-        }
-        if grants.iter().any(Option::is_none) {
-            return CheckedAccess::Missing;
-        }
-        CheckedAccess::Present {
-            now,
-            grants: grants
-                .map(|grant| Self::access_from_grant(session, grant.expect("complete grant set"))),
-        }
-    }
-
-    /// The refresh token the session holds for `audience`, if it has one.
-    pub fn refresh_token(&self, key: &SessionKey, audience: &str) -> Option<RefreshToken> {
         let sessions = lock(&self.sessions);
-        sessions
-            .entries
-            .get(key)?
+        let session = sessions.entries.get(&key)?;
+        if self.over(session, now) {
+            self.end(sessions, &key);
+            return None;
+        }
+        let grant = session
             .audiences
             .iter()
-            .find(|grant| grant.audience == audience)?
-            .refresh_token
-            .clone()
+            .find(|grant| grant.audience == audience)?;
+        Some(RenewalRead {
+            now,
+            access: Self::access_from_grant(session, grant),
+            refresh_token: grant.refresh_token.clone()?,
+            subject: session.subject.clone(),
+        })
     }
 
     /// Store a renewal for `audience`: the new access token and expiry, and
@@ -1098,20 +1188,6 @@ impl Store {
                 retry_after: now + delay,
             });
         }
-    }
-
-    /// The issuer and subject of the live session's person.
-    pub fn person(&self, key: &SessionKey) -> Option<(String, String)> {
-        let sessions = lock(&self.sessions);
-        let session = sessions.entries.get(key)?;
-        (session.deadline > self.now()).then(|| (session.issuer.clone(), session.subject.clone()))
-    }
-
-    /// The allow-listed who-am-I claims of the live session.
-    pub fn claims(&self, key: &SessionKey) -> Option<Map<String, Value>> {
-        let sessions = lock(&self.sessions);
-        let session = sessions.entries.get(key)?;
-        (session.deadline > self.now()).then(|| session.claims.clone())
     }
 
     /// End the session and return it, so the caller can revoke its tokens.
@@ -1294,18 +1370,20 @@ mod tests {
                 session_for(&clock, "https://id.example", "p1"),
             )
             .expect("room");
-        let live = store.live(&SessionKey::of_cookie("a")).expect("live");
+        let live = store.read(&SessionKey::of_cookie("a"), true).expect("live");
         assert_eq!(live.kind, "citizen");
-        assert!(store.live(&SessionKey::of_cookie("unknown")).is_none());
+        assert!(store
+            .read(&SessionKey::of_cookie("unknown"), true)
+            .is_none());
         clock.advance(Duration::from_secs(3599));
-        assert!(store.live(&SessionKey::of_cookie("a")).is_some());
+        assert!(store.read(&SessionKey::of_cookie("a"), true).is_some());
         clock.advance(Duration::from_secs(1));
-        assert!(store.live(&SessionKey::of_cookie("a")).is_none());
+        assert!(store.read(&SessionKey::of_cookie("a"), true).is_none());
         assert_eq!(store.session_count(), 0, "an expired session is removed");
     }
 
-    #[test]
-    fn the_renewal_lock_is_one_per_session() {
+    #[tokio::test]
+    async fn the_renewal_lock_is_one_per_session() {
         let (clock, store) = store(4, 1);
         let _ = store
             .insert(
@@ -1319,24 +1397,29 @@ mod tests {
                 session_for(&clock, "https://id.example", "p2"),
             )
             .expect("room");
-        let first = store
-            .live(&SessionKey::of_cookie("a"))
-            .expect("live")
-            .renewal;
-        assert!(Arc::ptr_eq(
-            &first,
-            &store
-                .live(&SessionKey::of_cookie("a"))
-                .expect("live")
-                .renewal
-        ));
-        assert!(!Arc::ptr_eq(
-            &first,
-            &store
-                .live(&SessionKey::of_cookie("b"))
-                .expect("live")
-                .renewal
-        ));
+        let (a, b) = (SessionKey::of_cookie("a"), SessionKey::of_cookie("b"));
+        let held = store.try_lock_renewal(&a).expect("free");
+        assert!(
+            store.try_lock_renewal(&a).is_none(),
+            "one renewal at a time"
+        );
+        assert!(
+            store.try_lock_renewal(&b).is_some(),
+            "each session has its own"
+        );
+        let until = tokio::time::Instant::now() + Duration::from_millis(10);
+        assert!(
+            store.lock_renewal(&a, until).await.is_none(),
+            "a waiter gives up at its deadline"
+        );
+        drop(held);
+        let until = tokio::time::Instant::now() + Duration::from_secs(5);
+        assert!(store.lock_renewal(&a, until).await.is_some());
+        assert!(store.remove(&a).is_some());
+        assert!(
+            store.try_lock_renewal(&a).is_none(),
+            "a session that is gone"
+        );
     }
 
     #[test]
@@ -1349,7 +1432,8 @@ mod tests {
             )
             .expect("room");
         let access = store
-            .access(&SessionKey::of_cookie("a"), "urn:person")
+            .read(&SessionKey::of_cookie("a"), false)
+            .and_then(|view| view.access("urn:person"))
             .expect("person token");
         assert_eq!(
             access.token.authorization_header_value(),
@@ -1357,20 +1441,24 @@ mod tests {
         );
         assert_eq!(access.expires_at, clock.now() + Duration::from_secs(300));
         assert!(store
-            .access(&SessionKey::of_cookie("a"), "urn:missing")
+            .read(&SessionKey::of_cookie("a"), false)
+            .and_then(|view| view.access("urn:missing"))
             .is_none());
         assert!(store
-            .access(&SessionKey::of_cookie("unknown"), "urn:person")
+            .read(&SessionKey::of_cookie("unknown"), false)
+            .and_then(|view| view.access("urn:person"))
             .is_none());
         assert_eq!(
             store
-                .refresh_token(&SessionKey::of_cookie("a"), "urn:person")
+                .renewal_read(&SessionKey::of_cookie("a"), "urn:person")
+                .map(|read| read.refresh_token)
                 .expect("refresh")
                 .expose(),
             "refresh-person"
         );
         assert!(store
-            .refresh_token(&SessionKey::of_cookie("a"), "urn:other")
+            .renewal_read(&SessionKey::of_cookie("a"), "urn:other")
+            .map(|read| read.refresh_token)
             .is_none());
     }
 
@@ -1397,7 +1485,8 @@ mod tests {
             )
             .is_ok());
         let access = store
-            .access(&SessionKey::of_cookie("a"), "urn:person")
+            .read(&SessionKey::of_cookie("a"), false)
+            .and_then(|view| view.access("urn:person"))
             .expect("token");
         assert_eq!(
             access.token.authorization_header_value(),
@@ -1406,7 +1495,8 @@ mod tests {
         assert_eq!(access.expires_at, later);
         assert_eq!(
             store
-                .refresh_token(&SessionKey::of_cookie("a"), "urn:person")
+                .renewal_read(&SessionKey::of_cookie("a"), "urn:person")
+                .map(|read| read.refresh_token)
                 .expect("refresh")
                 .expose(),
             "refresh-new"
@@ -1417,7 +1507,8 @@ mod tests {
             .is_ok());
         assert_eq!(
             store
-                .refresh_token(&SessionKey::of_cookie("a"), "urn:person")
+                .renewal_read(&SessionKey::of_cookie("a"), "urn:person")
+                .map(|read| read.refresh_token)
                 .expect("refresh")
                 .expose(),
             "refresh-new"
@@ -1449,10 +1540,16 @@ mod tests {
                 session_for(&clock, "https://id.example", "p1"),
             )
             .expect("room");
-        let claims = store.claims(&SessionKey::of_cookie("a")).expect("claims");
+        let claims = store
+            .read(&SessionKey::of_cookie("a"), false)
+            .map(|view| view.claims)
+            .expect("claims");
         assert_eq!(claims.len(), 1);
         assert_eq!(claims["sub"], "p1");
-        assert!(store.claims(&SessionKey::of_cookie("unknown")).is_none());
+        assert!(store
+            .read(&SessionKey::of_cookie("unknown"), false)
+            .map(|view| view.claims)
+            .is_none());
     }
 
     #[test]
@@ -1468,7 +1565,7 @@ mod tests {
         let tokens = removed.refresh_tokens();
         assert_eq!(tokens.len(), 1);
         assert_eq!(tokens[0].expose(), "refresh-person");
-        assert!(store.live(&SessionKey::of_cookie("a")).is_none());
+        assert!(store.read(&SessionKey::of_cookie("a"), true).is_none());
         assert!(store.remove(&SessionKey::of_cookie("a")).is_none());
     }
 
@@ -1490,10 +1587,10 @@ mod tests {
         let (replaced, held) = cookies.split_at(cookies.len() - MAXIMUM_SESSIONS_PER_PERSON);
         assert!(replaced
             .iter()
-            .all(|cookie| store.live(&SessionKey::of_cookie(cookie)).is_none()));
+            .all(|cookie| store.read(&SessionKey::of_cookie(cookie), true).is_none()));
         assert!(held
             .iter()
-            .all(|cookie| store.live(&SessionKey::of_cookie(cookie)).is_some()));
+            .all(|cookie| store.read(&SessionKey::of_cookie(cookie), true).is_some()));
         let replaced = store
             .insert(
                 &SessionKey::of_cookie("b"),
@@ -1517,8 +1614,8 @@ mod tests {
             )
             .expect("a full store still replaces");
         assert_eq!(replaced.len(), 1);
-        assert!(store.live(&SessionKey::of_cookie(&held[0])).is_none());
-        assert!(store.live(&SessionKey::of_cookie("b")).is_some());
+        assert!(store.read(&SessionKey::of_cookie(&held[0]), true).is_none());
+        assert!(store.read(&SessionKey::of_cookie("b"), true).is_some());
     }
 
     #[test]
@@ -1539,7 +1636,7 @@ mod tests {
             )
             .expect("room");
         assert!(replaced.is_empty());
-        assert!(store.live(&SessionKey::of_cookie("x0")).is_some());
+        assert!(store.read(&SessionKey::of_cookie("x0"), true).is_some());
     }
 
     #[test]
@@ -1559,7 +1656,7 @@ mod tests {
                 session_for(&clock, "https://id.example", "a"),
             )
             .expect("replaces the oldest");
-        assert!(store.live(&SessionKey::of_cookie("a0")).is_none());
+        assert!(store.read(&SessionKey::of_cookie("a0"), true).is_none());
         assert_eq!(replaced.sessions().count(), 1);
         assert!(replaced
             .sessions()
@@ -1567,7 +1664,7 @@ mod tests {
         store
             .remove(&SessionKey::of_cookie("new"))
             .expect("the new session");
-        assert!(store.live(&SessionKey::of_cookie("a0")).is_none());
+        assert!(store.read(&SessionKey::of_cookie("a0"), true).is_none());
     }
 
     #[test]
@@ -1586,8 +1683,8 @@ mod tests {
                 session_for(&clock, "https://id.example", "b"),
             )
             .expect("the expired session made room");
-        assert!(store.live(&SessionKey::of_cookie("new")).is_some());
-        assert!(store.live(&SessionKey::of_cookie("old")).is_none());
+        assert!(store.read(&SessionKey::of_cookie("new"), true).is_some());
+        assert!(store.read(&SessionKey::of_cookie("old"), true).is_none());
     }
 
     #[test]
@@ -1606,7 +1703,7 @@ mod tests {
             )
             .is_err());
         assert_eq!(store.session_count(), 1);
-        assert!(store.live(&SessionKey::of_cookie("a")).is_some());
+        assert!(store.read(&SessionKey::of_cookie("a"), true).is_some());
     }
 
     #[test]
@@ -1654,14 +1751,14 @@ mod tests {
             )
             .expect("room");
         clock.advance(Duration::from_secs(599));
-        assert!(store.live(&SessionKey::of_cookie("a")).is_some());
+        assert!(store.read(&SessionKey::of_cookie("a"), true).is_some());
         clock.advance(Duration::from_secs(599));
         assert!(
-            store.live(&SessionKey::of_cookie("a")).is_some(),
+            store.read(&SessionKey::of_cookie("a"), true).is_some(),
             "the check at 599 s counted as use"
         );
         clock.advance(Duration::from_secs(600));
-        assert!(store.live(&SessionKey::of_cookie("a")).is_none());
+        assert!(store.read(&SessionKey::of_cookie("a"), true).is_none());
         assert_eq!(store.session_count(), 0);
     }
 
@@ -1691,7 +1788,7 @@ mod tests {
             Exhausted
         );
         clock.advance(Duration::from_secs(300));
-        assert!(store.live(&SessionKey::of_cookie("a")).is_some());
+        assert!(store.read(&SessionKey::of_cookie("a"), true).is_some());
         clock.advance(Duration::from_secs(400));
         // "b" was last used 700 s ago, "a" 400 s ago.
         let _ = store
@@ -1700,9 +1797,9 @@ mod tests {
                 session_for(&clock, "https://id.example", "p3"),
             )
             .expect("the idle session made room");
-        assert!(store.live(&SessionKey::of_cookie("b")).is_none());
-        assert!(store.live(&SessionKey::of_cookie("a")).is_some());
-        assert!(store.live(&SessionKey::of_cookie("c")).is_some());
+        assert!(store.read(&SessionKey::of_cookie("b"), true).is_none());
+        assert!(store.read(&SessionKey::of_cookie("a"), true).is_some());
+        assert!(store.read(&SessionKey::of_cookie("c"), true).is_some());
         assert_eq!(
             store
                 .insert(
@@ -1735,11 +1832,12 @@ mod tests {
             clock.advance(Duration::from_secs(11));
             match operation {
                 "reap" => assert_eq!(store.reap().1, 1),
-                "cookie" => assert!(store.live(&key).is_none()),
-                "unrefreshable" => assert!(matches!(
-                    store.checked_access(&key, ["urn:other"]),
-                    CheckedAccess::Gone
-                )),
+                "cookie" => assert!(store.read(&key, true).is_none()),
+                "unrefreshable" => {
+                    let view = store.read(&key, false).expect("live");
+                    assert!(matches!(view.grant("urn:other"), Grant::Over));
+                    store.end_expired(&key);
+                }
                 "renewed" => assert!(store
                     .apply_renewed(
                         &key,
@@ -1804,10 +1902,10 @@ mod tests {
         );
         assert_eq!(store.session_count(), 3);
         clock.advance(Duration::from_secs(600));
-        assert!(store.live(&SessionKey::of_cookie("d")).is_none());
-        let _ = store.live(&SessionKey::of_cookie("e"));
-        let _ = store.live(&SessionKey::of_cookie("a"));
-        let _ = store.live(&SessionKey::of_cookie("b"));
+        assert!(store.read(&SessionKey::of_cookie("d"), true).is_none());
+        let _ = store.read(&SessionKey::of_cookie("e"), true);
+        let _ = store.read(&SessionKey::of_cookie("a"), true);
+        let _ = store.read(&SessionKey::of_cookie("b"), true);
         assert_eq!(store.session_count(), 0);
         assert_eq!(indexed(&store), 0);
     }
@@ -1990,10 +2088,10 @@ mod tests {
         let key_a = insert_session(&store, &clock, "session-a");
         let key_b = insert_session(&store, &clock, "session-b");
         let check = |key: &SessionKey, want: Option<&ActingForContext>, label: &str| {
-            let live = store.live(key).expect(label);
-            let still = store.still_live(key).expect(label);
+            let live = store.read(key, true).expect(label);
+            let still = store.read(key, false).expect(label);
             assert!(live.acting_for.as_ref() == want, "{label} live");
-            assert!(still.acting_for.as_ref() == want, "{label} still_live");
+            assert!(still.acting_for.as_ref() == want, "{label} read");
             live
         };
         let first = acting_for("urn:register:alpha", "11111111-1111-4111-8111-111111111111");
@@ -2038,8 +2136,8 @@ mod tests {
             }
             assert!(!store.set_acting_for(&key, Some(choice.clone())), "{label}");
             assert!(!store.set_acting_for(&key, None), "{label} clear");
-            assert!(store.still_live(&key).is_none(), "{label} still_live");
-            assert!(store.live(&key).is_none(), "{label} live");
+            assert!(store.read(&key, false).is_none(), "{label} read");
+            assert!(store.read(&key, true).is_none(), "{label} live");
             assert_eq!(store.session_count(), 0, "{label} not resurrected");
         }
     }
@@ -2051,49 +2149,45 @@ mod tests {
         let register = "urn:register:debug-canary";
         let party = "33333333-3333-4333-8333-333333333333";
         assert!(store.set_acting_for(&key, Some(acting_for(register, party))));
-        let live = store.live(&key).expect("live");
+        let live = store.read(&key, true).expect("live");
         let session = store.remove(&key).expect("session");
         let (live_dbg, session_dbg) = (format!("{live:?}"), format!("{session:?}"));
-        for (kind, text) in [("Live", live_dbg), ("Session", session_dbg)] {
+        for (kind, text) in [("View", live_dbg), ("Session", session_dbg)] {
             for (field, raw) in [("party", party), ("register", register)] {
                 assert!(!text.contains(raw), "{kind} debug leaked raw {field}");
             }
         }
     }
 
-    #[test]
-    fn acting_for_choice_lock_is_per_session_and_independent_from_renewal() {
+    /// Whether the choice lock of `key` is held elsewhere.
+    async fn choice_held(store: &Store, key: &SessionKey) -> bool {
+        tokio::time::timeout(Duration::from_millis(10), store.lock_choice(key))
+            .await
+            .is_err()
+    }
+
+    #[tokio::test]
+    async fn acting_for_choice_lock_is_per_session_and_independent_from_renewal() {
         let (clock, store) = store(4, 1);
         let key_a = insert_session(&store, &clock, "choice-a");
         let key_b = insert_session(&store, &clock, "choice-b");
-        let live_a = store.live(&key_a).expect("live a");
-        let still_a = store.still_live(&key_a).expect("still_live a");
-        let live_b = store.live(&key_b).expect("live b");
 
-        assert!(Arc::ptr_eq(&live_a.choice, &still_a.choice));
-        assert!(Arc::ptr_eq(
-            &live_a.choice,
-            &store.live(&key_a).expect("live a again").choice
-        ));
-        assert!(!Arc::ptr_eq(&live_a.choice, &live_b.choice));
-        assert!(!Arc::ptr_eq(&live_a.choice, &live_a.renewal));
-
-        let choice_guard = live_a.choice.try_lock().expect("lock choice a");
-        assert!(live_a.choice.try_lock().is_err());
-        assert!(live_a.renewal.try_lock().is_ok());
-        assert!(live_b.choice.try_lock().is_ok());
-        assert!(store.live(&key_a).is_some());
-        assert!(store.still_live(&key_a).is_some());
+        let choice_guard = store.lock_choice(&key_a).await;
+        assert!(choice_held(&store, &key_a).await);
+        assert!(store.try_lock_renewal(&key_a).is_some());
+        assert!(!choice_held(&store, &key_b).await);
+        assert!(store.read(&key_a, true).is_some());
+        assert!(store.read(&key_a, false).is_some());
         assert!(store.remove(&key_a).is_some());
-        drop(choice_guard);
 
-        let renewal_guard = live_b.renewal.try_lock().expect("lock renewal b");
-        assert!(live_b.choice.try_lock().is_ok());
+        let renewal_guard = store.try_lock_renewal(&key_b).expect("lock renewal b");
+        assert!(!choice_held(&store, &key_b).await);
         drop(renewal_guard);
 
+        // A fresh session under the same key has a choice lock of its own.
         let _ = insert_session(&store, &clock, "choice-a");
-        let replaced_a = store.live(&key_a).expect("fresh session a");
-        assert!(!Arc::ptr_eq(&live_a.choice, &replaced_a.choice));
+        assert!(!choice_held(&store, &key_a).await);
+        drop(choice_guard);
     }
 
     #[test]
@@ -2107,18 +2201,19 @@ mod tests {
         assert_eq!(store.clear_acting_for(&key_a), Some(None));
         assert!(store.set_acting_for(&key_a, Some(first.clone())));
         assert!(store.set_acting_for(&key_b, Some(second.clone())));
-        let snap = store.live(&key_a).expect("snapshot");
+        let snap = store.read(&key_a, true).expect("snapshot");
 
         assert_eq!(store.clear_acting_for(&key_a), Some(Some(first.clone())));
         assert_eq!(store.clear_acting_for(&key_a), Some(None));
         assert_eq!(snap.acting_for.as_ref(), Some(&first));
-        assert_eq!(store.live(&key_a).expect("live a").acting_for, None);
+        assert_eq!(store.read(&key_a, true).expect("live a").acting_for, None);
+        assert_eq!(store.read(&key_a, false).expect("read a").acting_for, None);
         assert_eq!(
-            store.still_live(&key_a).expect("still_live a").acting_for,
-            None
-        );
-        assert_eq!(
-            store.live(&key_b).expect("live b").acting_for.as_ref(),
+            store
+                .read(&key_b, true)
+                .expect("live b")
+                .acting_for
+                .as_ref(),
             Some(&second)
         );
     }
@@ -2151,8 +2246,8 @@ mod tests {
                 clock.advance(Duration::from_secs(advance));
             }
             assert_eq!(store.clear_acting_for(&key), None, "{label}");
-            assert!(store.still_live(&key).is_none(), "{label} still_live");
-            assert!(store.live(&key).is_none(), "{label} live");
+            assert!(store.read(&key, false).is_none(), "{label} read");
+            assert!(store.read(&key, true).is_none(), "{label} live");
             assert_eq!(store.session_count(), 0, "{label} not resurrected");
         }
 
