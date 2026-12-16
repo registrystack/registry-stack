@@ -467,8 +467,8 @@ enum DevCommand {
     /// Stop a development environment.
     #[command(after_help = "Example:\n  rstack dev stop 0123456789abcdef0123456789abcdef")]
     Stop {
-        /// Run ID returned by rstack dev start. A dot selects the current
-        /// project's only live run.
+        /// Run ID returned by rstack dev start. A project directory, such as
+        /// the default dot, selects that project's only live run.
         #[arg(value_name = "RUN_ID", default_value = ".")]
         run_id: String,
         /// Release the processes, databases and roles of a run whose supervisor
