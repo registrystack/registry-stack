@@ -17,7 +17,7 @@ standards_referenced: []
 
 ## Scope and trust boundaries
 
-- **Cookies and in-memory state**: the browser holds only a host-only, `HttpOnly`, `SameSite=Lax`, `Secure` cookie (non-`Secure` only in loopback HTTP previews). Sessions and pending sign-ins live in bounded memory on a single replica. Same-origin page scripts can still make calls through the signed-in browser (`SESSION-RES-07`).
+- **Cookies and server state**: the browser holds only a host-only, `HttpOnly`, `SameSite=Lax`, `Secure` cookie (non-`Secure` only in loopback HTTP previews). Session stores sessions and pending sign-ins in PostgreSQL. Both survive a restart. Same-origin page scripts can still make calls through the signed-in browser (`SESSION-RES-07`).
 - **Gateway mediation**: on signed-in routes, Envoy queries Session's unauthenticated check listener (reachable only from Envoy), attaches the module's audience-bound bearer token, and strips cookies. Page upstreams receive neither cookies nor bearer tokens. An exact root page applies its check only to `/`. On Casework modules, checks refuse `Registry-Source-Profile` and strip `Registry-Source-Authorization` unless configured under `sourceReads`.
 - **Sign-in, renewal, and posture**: sign-in uses PKCE, state, nonce, single-use callbacks, and audience verification across every required module before opening a session. Access-token and renewed ID-token `sub` must match the signed-in person (mismatches end the session and revoke refresh tokens). Production refuses `registry_posture: development` tokens at sign-in and renewal. Development adds `Registry-Posture: development` on every listener.
 - **Cross-site protection**: module and function requests with `Sec-Fetch-Site: cross-site` or `same-site` (including sibling subdomains) are refused on every method. Writes require the exact page header and same-origin checks.
@@ -70,15 +70,44 @@ standards_referenced: []
     crates/registry-documents-core/src/project.rs AccessProfile;
     crates/registry-evidence-oid4vp/src/config.rs TokenIssuerConfig;
     crates/registry-session/src/check/review_door.rs decide_review, review_router;
-    crates/registry-session/src/store.rs ReviewIndex, review_session, apply_renewed;
+    crates/registry-session/src/store.rs ReviewIndex, review_read, apply_renewed;
     crates/registry-session/src/config/source_reads.rs SourceReadsConfig;
     crates/registry-session/src/gateway.rs review_listener;
     crates/registry-session/src/check/review_door_tests.rs the_review_door_swaps_only_the_three_profile_bound_reads. */}
 
+### Stored sign-ins and sessions
+
+Keep the sealing keys separate from PostgreSQL. A database reader can see row counts, times, key versions,
+renewal failure counts and digests of cookies, people and Casework bearers.
+Session seals the following values before writing them.
+
+- A pending sign-in holds its kind, return path, ordered audiences, current step, state, nonce and PKCE verifier.
+  Once known, it includes the subject, allowed claims and grants from completed steps.
+- A session holds its sign-in kind, issuer, subject, external sign-in flag, claims, grants and chosen register and party.
+- Each grant includes the audience, access token, any refresh token, issue time and expiry.
+
+The database alone cannot reveal the raw cookie, tokens or sealed identity and party details.
+If the store fails after an `acting-for-set` journal entry with outcome `ok`, the entry alone cannot establish
+which party took effect. Confirm the choice with `GET /session/me` once the store is reachable.
+
+{/* Evidence: crates/registry-session/src/store_payload.rs PendingSignInPayload, SessionPayload, GrantPayload;
+    crates/registry-session/src/store_seal.rs; crates/registry-session/src/store_postgres/migrations.rs;
+    crates/registry-session/src/store_postgres/sessions/choice.rs; crates/registry-session/README.md. */}
+
+### Webhook delivery
+
+Restrict `webhookCheckListener` to Envoy. Session verifies the original body, timestamp and event ID for
+`standard-webhooks`. With `path-token`, anyone who learns the full URL can submit a delivery.
+Exclude the path from proxy logs and tracing. Use a separate verifier secret for each provider.
+Verified deliveries run under the function's service authority. A retry can run the function again.
+Use a stable event identifier from the provider to protect writes. A path-token delivery gets a new call ID on each attempt.
+
+{/* Evidence: crates/registry-session/src/check/webhook_door.rs; crates/registry-session/tests/webhook.rs. */}
+
 ### Signed and machine service function calls
 
 - **Admission**: signed page calls to `/api/functions/<id>` require an active admitted session, exact page header, same-origin `Origin`, and `Sec-Fetch-Site: same-origin` on every method. Machine/Coordinator callers authenticate on the dedicated machine route/audience (`scope` + client list), receiving verified run metadata and deadline while Envoy strips the bearer before forwarding.
-- **Short-lived call passes**: Session never attaches a product token directly to a function host. It issues a 256-bit `rsp1_` pass (stored only by SHA-256 digest, bound to process start ID, session, sign-in kind, function, call ID, a deadline of at most 60 s, and declared products, capped per session, per function, and globally). The function host calls products only via Envoy's internal listener (`/products/<product>`), which swaps the pass at Session's private loopback pass door for the person's product token. Sign-out or refused renewal revokes every pass immediately.
+- **Short-lived call passes**: Session never attaches a product token directly to a function host. It issues a 256-bit `rsp1_` pass (stored only by SHA-256 digest, bound to process start ID, session, sign-in kind, function, call ID, a deadline set by the function, and declared products, capped per session, per function, and globally). The function host calls products only via Envoy's internal listener (`/products/<product>`), which swaps the pass at Session's private loopback pass door for the person's product token. Sign-out or refused renewal revokes the session's passes immediately. A stream already in progress can continue to its total time limit.
 - **Fail-closed audit and header stripping**: admission, swaps, and post-admission refusals write pseudonymised audit entries before releasing passes or tokens (journal outage returns `503 session.unavailable` for function calls, swaps, and new party choices (`PUT /session/acting-for`), while browser calls to products, no-op choice requests, party clears (`DELETE /session/acting-for`), and sign-outs keep working, sets `/readyz` `"journal": "unavailable"`, and logs `journal-resumed` on recovery without restart). Envoy strips inbound/outbound `registry-call-*` headers (reattaching `Registry-Call-Id` where allowed) and strips upstream `Set-Cookie` targeting service cookies.
 
 {/* Evidence: crates/registry-session/src/check/machine_door.rs MachineVerifier, machine_admission;
@@ -102,11 +131,11 @@ standards_referenced: []
 No call leaves Session carrying a party unless Session's audit journal already holds an entry naming that person and that party. See [Act for a party](../../configure/session/#act-for-a-party) for the HTTP choice procedure and destination rules.
 
 - **Journal before store**: a new choice (`PUT /session/acting-for` setting or switching the pair) writes both halves of `acting-for-set` before storing the choice. If the journal cannot take either half, Session answers `503 session.unavailable`, stores nothing, and leaves any earlier choice unchanged. If the session ends between the journal write and storing the choice, Session answers `401 session.expired` and writes a best-effort compensating `acting-for-set` entry (`outcome: refused`, `reason: expired`). No-op requests (`PUT` of the already-stored pair, `DELETE` with no stored choice) write nothing and succeed (`204`) even during a journal outage.
-- **Clears and sign-out**: `DELETE /session/acting-for` removes the stored choice first, then writes `acting-for-cleared`. A clear and a sign-out are never refused for the journal (both still require the same-origin entry rule, and `DELETE` a live session). A failed clear write is logged in fixed text, and the later `journal-resumed` entry marks the window in which a clear can be missing.
+- **Clears and sign-out** require a reachable store. `DELETE /session/acting-for` removes the stored choice first, then writes `acting-for-cleared`. A clear and a sign-out are never refused for the journal (both still require the same-origin entry rule, and `DELETE` a live session). A failed clear write is logged in fixed text, and the later `journal-resumed` entry marks the window in which a clear can be missing.
 - **Per-session choice lock**: an async lock per session, separate from token renewal, serialises `PUT` and `DELETE` within one session so entries match the order changes took effect. Once acquired, the handler finishes in a detached task, so a caller that disconnects cannot leave a journal entry without its store step. A caller that disconnects while waiting for the lock never queues a delayed change. `GET /session/me` and sign-out never take this lock.
 - **No mandate decision**: Session performs no mandate lookup and makes no mandate decision. It accepts `register` only when it equals the exact resolved audience of a configured `product: breg` module (including one with `signIns: []`), so `actingForRegister` is a configured audience name rather than caller-supplied free text in Session's journal and downstream audit logs.
 - **Keyed party references**: party records carry `actingForRegister` in clear and `actingForReference` as a keyed reference over `[register, party]` under the journal's audit key and class label `session-acting-for-v1`, never the raw party UUID. Like `principalPseudonym`, keyed party references are scoped to one log's own audit key and do not compare across logs. When `acting-for-set` replaces a different stored pair on the same session, it adds `previousActingForRegister` and `previousActingForReference`. First choices, choices after a clear, and a separate session's first choice omit them. The journal names no session identifier, so entries from two concurrent sessions of one person interleave under one `principalPseudonym`, and `previous*` distinguishes a replacement from another session's first choice.
-- **Choice, pass and direct lifetimes**: a choice stays active until replaced, cleared, or the session ends. A direct-call `Txn-Token` lives for 60 s (`iat + 60`). A function pass snapshots the chosen party at admission and keeps it until the pass ends (released, reaches `timeoutSeconds` up to 60 s, or its session ends), with each swap's `Txn-Token` capped at `min(iat + 60, ceil(wall_now + remaining))`. A pass admitted before an `acting-for-cleared` entry still carries its snapshotted party, so a `function-swap` with party members can follow `acting-for-cleared`.
+- **Choice, pass and direct lifetimes**: a choice stays active until replaced, cleared, or the session ends. A direct-call `Txn-Token` lives for 60 s (`iat + 60`). A function pass snapshots the chosen party at admission and keeps it until the pass ends (released, reaches `timeoutSeconds` or the extended `maximumSeconds` with `stream.productCalls: true`, or its session ends), with each swap's `Txn-Token` capped at `min(iat + 60, ceil(wall_now + remaining))`. A pass admitted before an `acting-for-cleared` entry still carries its snapshotted party, so a `function-swap` with party members can follow `acting-for-cleared`.
 - **What the journal omits**: no-ops (including while the journal is failing), `PUT` requests refused before the journal, and direct page calls (including direct calls refused with `403 acting-for.unsupported`) write nothing. Ending a session while a party is chosen (sign-out, expiry, eviction, or refused renewal) writes no `acting-for-cleared` entry, because the choice ends with the session. On `function-swap`, party members appear only when Session signed that party into the swap's call context (`asCaller` to `breg` or `documents`, `asService` to `coordinator`, on both `ok` and any linked `credentialWithheldFor` refusal). Swaps refused with `acting-for.unsupported`, signing refusals, and non-Coordinator `asService` swaps carry no party members on `function-swap` (the `function-admit` with the same `callId` names the party). `source-swap` (including a review-door refusal with `acting-for.unsupported`), `function-end`, `sign-in`, `sign-out`, `session-ended`, and `service-token` carry no party members.
 - **Caller-supplied context headers**: Session refuses caller-supplied `Registry-Acting-For`, `Registry-Acting-For-Actor`, or `Txn-Token` before forwarding, even when the value is empty. Pages, function hosts, and Casework review requests receive `403 session.refused`. Machine and Coordinator callers receive `401 session.refused` with `WWW-Authenticate: Bearer`. Every allow answer either overwrites a header with Session's own value or removes it, never both, and Session never sets `Registry-Acting-For-Actor`. Assembled gateway verification protects those three header names from operator filters and access logs.
 
@@ -188,12 +217,12 @@ No call leaves Session carrying a party unless Session's audit journal already h
 Secret files follow [Secret files](../hardening-checklist/#secret-files) (use `mountPolicy: compose-native` only in dedicated single-identity containers).
 
 1. **Protect secrets and keep them out of `runtime.yaml`** (restrict `secretProviders.file.root` to needed roots).
-2. **Run one replica** (session state is in-memory per process).
+2. **Run one replica**. Restarting clears function passes and in-memory locks.
 3. **Isolate all private Session check listeners to the gateway**: run Session and Envoy in the same host/pod over cleartext loopback. The assembled verifier rejects colliding host/DNS/loopback/wildcard/`named_port` endpoints in Envoy config, but cannot see NAT, port forwarding, or network policy.
 4. **Regenerate and verify assembled Envoy configuration after every runtime change**: the verifier rejects pre-match path rewrites, credential-copying headers/reply mappers, `CEL`/`TYPED_CEL`/`COALESCE`/`SECRET`/`FILE_CONTENT` formatters, `upstream_http_filters`, extra managers reaching private Session listeners, and code/tap extensions when doors are active (keep secrets out of Envoy's environment because `%ENVIRONMENT(...)%` stays allowed). For standalone assemblies, re-export the inventory.
 5. **Terminate TLS in front of the public listener** (TLS 1.2+ on standalone HTTPS assemblies). `development-loopback` and `cookieNamespace` are development-only.
 6. **Declare every host HTTP filter in `gateway.hostFilters`** (retaining per-route only via `upstream.keepHostFilters` without altering path, route cache, or `Authorization`).
-7. **Apply per-client rate limiting, body caps, timeouts, and bot/DoS controls at ingress** because `globalSignIn` and `globalPublic` do not distinguish client IPs.
+7. **Apply per-client rate limiting, body caps, timeouts, and bot/DoS controls at ingress** because `globalSignIn` and `globalPublic` do not distinguish client IPs. For streams, disable buffering, set the read timeout above `idleSeconds` and allow at least `maximumSeconds` in total. All visitors to a public stream share `concurrency.perCaller`.
 8. **Use a top-level form POST to `/session/sign-out`** and treat local and IdP sign-out as separate outcomes.
 9. **Keep Envoy access logs free of credentials and queries**: use literal + stream-stat formats, disable router logs and tracing on managers serving public routes, and exclude public request details from function logs.
 10. **Run function hosts outside the Session/Envoy network namespace**: `passCheckListener` must stay loopback (unreachable by function hosts), and `gateway.internalDoors.functions` must be a non-loopback Unix socket or isolated network shared only with function hosts.
@@ -208,9 +237,9 @@ Secret files follow [Secret files](../hardening-checklist/#secret-files) (use `m
 
 ## Accepted residuals
 
-- **`SESSION-RES-01` (restart loses sessions)**: in-memory sessions and pending sign-ins clear on restart. Plan restarts as sign-in interruptions.
-- **`SESSION-RES-02` (single replica)**: cookies are valid only on the replica that created them. Run one replica.
-- **`SESSION-RES-03` (unrevoked refresh tokens on stop)**: stopping loses refresh tokens and queued revocations. Bound refresh lifetimes at the issuer.
+- **`SESSION-RES-01` (missing sealing key)**. Losing a key makes the rows it sealed unreadable. Keep keys available across restarts and follow the [rotation procedure](../../configure/session/#set-up-the-session-database).
+- **`SESSION-RES-02` (single replica)**. Function passes belong to one process. Run one replica and let calls finish before a restart.
+- **`SESSION-RES-03` (unrevoked refresh tokens on stop)**. A stop can lose queued revocations. Bound refresh lifetimes at the issuer.
 - **`SESSION-RES-04` (provider sign-out depends on provider)**: end-session redirect sends client ID and post-logout URI without ID-token hint. Verify provider behaviour.
 - **`SESSION-RES-05` (`fetch` sign-out skips IdP logout)**: cannot navigate top-level browser session. Use a top-level form POST (obligation 8).
 - **`SESSION-RES-06` (trusted declared issuer endpoints)**: access-token audience/subject and renewed ID-token subject checks read token-endpoint payloads without re-verifying signatures. Protect runtime config and TLS.
@@ -219,7 +248,7 @@ Secret files follow [Secret files](../hardening-checklist/#secret-files) (use `m
 - **`SESSION-RES-09` (non-durable revocation queue)**: full queues or issuer outages leave refresh tokens active until expiry. Monitor revocation logs and cap issuer lifetimes.
 - **`SESSION-RES-10` (page checks skip issuer)**: IdP session revocation is not seen on page routes until local lifetime expires or a module renewal fails. Bound local lifetimes.
 - **`SESSION-RES-13` (source audience required at sign-in)**: with Casework `sourceReads`, missing BReg audience fails sign-in. Grant it to admitted staff clients and verify receipts.
-- **`SESSION-RES-15` (signed function pass window)**: a function host (or anyone stealing its pass with internal-door access) acts as the person across declared modules until the pass (at most 60 s) ends. Run trusted code, keep `timeoutSeconds` short, release passes early, and isolate the internal door (obligation 10).
+- **`SESSION-RES-15` (signed function pass window)**: a function host (or anyone stealing its pass with internal-door access) acts as the person across declared modules until the pass ends. Keep `timeoutSeconds` short. `stream.productCalls: true` can extend that authority to `maximumSeconds`, up to 900 seconds for a signed page. Run trusted code, release passes early and isolate the internal door (obligation 10).
 - **`SESSION-RES-16` (pending public audit counts)**: abrupt stop, shutdown grace over 5 s (`CALL_ENDS_GRACE`), or stalled journal drops in-memory counts (at most two UTC minutes held, while new public calls still fail closed `503`). Stop gracefully, alert on `/readyz` `"journal": "unavailable"`, and inspect downstream BReg and Scheduling audits.
 - **`SESSION-RES-17` (shared public bucket and pass pool)**: all unsigned routes share `rateLimits.globalPublic` (separate from `globalSignIn`), and public passes share `functions.passes.total`. Enforce per-IP ingress limits and keep `passes.perFunction` below `passes.total` (obligation 7).
 
