@@ -1683,6 +1683,7 @@ export const referenceHostFiles = Object.freeze([
   'package-lock.json',
   'host.mjs',
   'migrations.mjs',
+  'store.mjs',
   'static-types.json',
   'egress-fetch.mjs',
 ])
