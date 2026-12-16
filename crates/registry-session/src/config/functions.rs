@@ -458,6 +458,14 @@ fn stream_findings(
             "Remove callers.coordinator, or remove stream. A flow step reads one whole answer.",
         ));
     }
+    if function.callers.webhook.is_some() {
+        findings.push(Finding::new(
+            "platform.session-runtime.function-stream-caller",
+            &format!("{base}/stream"),
+            "a streaming function cannot have a webhook caller",
+            "Remove callers.webhook, or remove stream. A webhook sender reads one whole answer.",
+        ));
+    }
     let maximum = &format!("{base}/stream/maximumSeconds");
     if stream.maximum_seconds.get() < function.timeout_seconds.get() {
         findings.push(Finding::new(
@@ -2904,6 +2912,15 @@ roles:
     fn a_webhook_function_keeps_the_caller_rules() {
         let valid = with_webhooks();
         let webhook_only = "      callers:\n        webhook: {scheme: standard-webhooks";
+        for id in ["receive", "notify"] {
+            let entry = format!("    {id}:\n");
+            let streaming = format!("{entry}      stream: {{maximumSeconds: 120}}\n");
+            refused(
+                &valid.replace(&entry, &streaming),
+                &code("function-stream-caller"),
+                &format!("/functions/entries/{id}/stream"),
+            );
+        }
         // A webhook delivery has no person whose authority a product could
         // be reached with.
         refused(
