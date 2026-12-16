@@ -14630,12 +14630,13 @@ fn list_failure(error: anyhow::Error) -> FailureReport {
             SuggestedAction::CorrectCommandUsage,
         ),
     };
-    source_failure(
-        "list",
-        diagnostic(code, "list", &error.to_string()),
-        artifact,
-        action,
-    )
+    // A decoding error can quote private values from the captured run, as in evidencectl ask.
+    let message = if error.is::<serde_json::Error>() {
+        "Cannot read this development run. Check rstack dev status .".to_owned()
+    } else {
+        error.to_string()
+    };
+    source_failure("list", diagnostic(code, "list", &message), artifact, action)
 }
 
 fn write_list_success(
@@ -14683,7 +14684,7 @@ fn write_list_success(
     lines.blank();
     lines.prose(
         0,
-        "In the starter, the rowBoundaries rule shows only records whose jurisdiction matches the officer's district.",
+        "The access rules in registry.yaml decide which records each person sees.",
     );
     write_result(stdout.write_all(lines.finish().as_bytes()), stderr)
 }
@@ -19341,6 +19342,19 @@ mod tests {
         }
     }
 
+    #[test]
+    fn list_reports_an_unreadable_run_without_quoting_its_files() {
+        // A decoding error can quote private values from the captured run, as in evidencectl ask.
+        let decode = serde_json::from_str::<u8>("\"synthetic-canary\"").unwrap_err();
+        let failure = list_failure(anyhow::Error::from(decode));
+        let rendered = serde_json::to_string(&failure).unwrap();
+        assert!(!rendered.contains("synthetic-canary"), "{rendered}");
+        assert_eq!(
+            failure.diagnostics[0].message,
+            "Cannot read this development run. Check rstack dev status ."
+        );
+    }
+
     #[tokio::test]
     async fn list_uses_the_run_profile_and_reports_only_visible_records() {
         use axum::{http::HeaderMap, http::Uri, routing::get, Json, Router};
@@ -19413,10 +19427,13 @@ mod tests {
             "label",
             "Example contact",
             "zone-a",
-            "rowBoundaries",
+            "The access rules in registry.yaml decide which records each person sees.",
         ] {
-            assert!(human.contains(field));
+            assert!(human.contains(field), "{human}");
         }
+        // The command runs against any project, so it never describes the starter's rule.
+        assert!(!human.contains("starter"), "{human}");
+        assert!(!human.contains("district"), "{human}");
         let report: Value =
             serde_json::from_str(&render("entries", &page, OutputFormat::Json)).unwrap();
         assert_eq!(report["kind"], CTL_REPORT_KIND);
@@ -19425,7 +19442,8 @@ mod tests {
         assert_eq!(report["items"][0]["domainData"]["label"], "Example contact");
         let empty = render("contacts", &contacts, OutputFormat::Human);
         assert!(empty.contains("no visible contacts"));
-        assert!(empty.contains("rowBoundaries"));
+        assert!(empty
+            .contains("The access rules in registry.yaml decide which records each person sees."));
         assert!(!empty.contains("Example contact"));
         assert!(!empty.contains("zone-a"));
         let report: Value =
