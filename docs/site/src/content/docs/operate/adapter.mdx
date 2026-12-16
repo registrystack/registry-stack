@@ -50,6 +50,18 @@ group-write denied in production.
 
 ## Provision PostgreSQL
 
+A facade that serves only reads keeps no state, so it needs no PostgreSQL. Leave the `database`
+block out of its runtime file. `adapterctl provision` then reports that there is nothing to
+provision and connects to nothing. A facade that serves a write keeps idempotency custody and
+asynchronous and resumable progress in PostgreSQL, and the payment module keeps payment state there.
+Both refuse to start without a `database` block, and the refusal names why.
+
+{/* Evidence: crates/registry-adapter/tests/read_only_audit_served.rs
+    a_read_only_project_answers_without_a_database_and_pairs_its_audit_entries,
+    a_project_that_serves_a_write_without_a_database_is_refused_at_startup;
+    crates/registry-adapterctl/tests/provision_cli.rs
+    a_runtime_without_a_database_has_nothing_to_provision_and_says_so. */}
+
 Put `database.migrationUrlRef` and `database.runtimeUrlRef` in their secret files, then run
 `adapterctl provision` once as a PostgreSQL role holding `CREATEROLE` and `CREATEDB` (superuser is
 not required):
@@ -77,9 +89,9 @@ on startup.
 
 ## Grant the runtime database role
 
-Stop every Adapter process of an earlier release before starting this release against the same
-journal database: earlier processes cannot write once journal migrations run. Each new request
-journal and disbursement audit row records the process's declared posture.
+Each new disbursement audit row records the process's declared posture. The facade's audit journal
+is a file or standard output, as [Audit and data minimisation](../../configure/adapter/#audit-and-data-minimisation)
+describes, and needs no grant.
 
 `adapter serve` migrates through `database.migrationUrlRef` and serves through
 `database.runtimeUrlRef` (resolving plaintext hostnames once at startup, `load_balance_hosts=random`
@@ -91,12 +103,8 @@ schema.
 Equivalent facade grants (`adapter` = migration schema, `runtime` = runtime role):
 
 ```sql
--- Every deployment
-GRANT USAGE ON SCHEMA adapter TO runtime;
-GRANT INSERT, SELECT, DELETE ON adapter_journal_events TO runtime;
-GRANT SELECT ON adapter_schema_migrations TO runtime;
-
 -- Deployments serving any write
+GRANT USAGE ON SCHEMA adapter TO runtime;
 GRANT SELECT, INSERT, UPDATE, DELETE
   ON adapter_idempotency_entries, adapter_idempotency_resumes TO runtime;
 
@@ -122,18 +130,18 @@ GRANT USAGE ON SEQUENCE adapter_g2p_events_sequence_seq TO runtime;
 ```
 
 `adapter serve` never grants on `adapter_idempotency_schema_migrations` and never revokes grants
-when features are removed. It skips automatic grants and refuses startup in two cases, requiring
+when features are removed. A read-only deployment that still declares a `database` block grants
+nothing. It skips automatic grants and refuses startup in two cases, requiring
 you to run the SQL above manually:
 
 - The runtime role lacks a privilege and has plain members that would inherit it (an `ADMIN OPTION`
   creator role without its own members does not block automatic grants).
 - The migration role does not own a table it must grant on.
 
-{/* Evidence: crates/registry-adapter/src/journal/migrations/0600_declared_posture.sql;
-    crates/registry-adapter/src/payments/g2p_store.rs; crates/registry-adapter/src/payments/store.rs;
+{/* Evidence: crates/registry-adapter/src/payments/g2p_store.rs; crates/registry-adapter/src/payments/store.rs;
     crates/registry-adapter/src/serve.rs, runtime_requirements, grant_runtime_privileges;
-    crates/registry-adapter/src/journal.rs; crates/registry-adapter/src/idempotent.rs;
-    crates/registry-adapter/tests/postgres_journal_retention_served.rs. */}
+    crates/registry-adapter/src/idempotent.rs;
+    crates/registry-adapter/tests/postgres_runtime_grants_served.rs. */}
 
 ## Operate an ingestion job
 
@@ -390,7 +398,8 @@ accept, or release command: resolve outcomes in BReg or Coordinator directly.
 Unauthenticated `GET` and `HEAD` probes serve `/health` (`200 {"status":"ok"}`, no DB query) and
 `/ready` (`200 {"status":"ready", "posture", "developmentSettings"}` or `503 {"status":"not-ready"}`,
 with `Cache-Control: no-store`, plus `Registry-Posture: development` in development) on facade,
-payments, and job hook listeners. `/ready` verifies local schema migrations, runtime DB grants,
+payments, and job hook listeners. On the facade, `/ready` also verifies that the audit journal
+still accepts entries. `/ready` verifies local schema migrations, runtime DB grants,
 matching recorded pass posture (on job hook listeners), active pass loop, and non-shutdown state
 without contacting upstreams. Facade bindings cannot use `/health` or `/ready`
 (`adapter.project.reserved-facade-path`). On a job hook sharing those paths, `GET`/`HEAD` serve
@@ -403,8 +412,9 @@ The ingestion job host (`adapter-job`) exposes them only during `adapter-job pas
 `/metrics` only.
 
 {/* Evidence: crates/registry-adapter/src/facade.rs; crates/registry-adapter/src/payments/http.rs;
-    crates/registry-adapter/src/journal.rs;
-    crates/registry-adapter/tests/postgres_journal_retention_served.rs;
+    crates/registry-adapter/src/audit.rs FacadeAudit;
+    crates/registry-adapter/tests/read_only_audit_served.rs;
+    crates/registry-adapter/tests/postgres_runtime_grants_served.rs;
     crates/registry-adapter-job/src/main.rs;
     crates/registry-adapter-job/src/hook_ingress.rs HookIngressPlan, HookReadiness;
     crates/registry-adapter-job/src/metrics.rs;
@@ -490,8 +500,8 @@ Facade series:
 | `adapter_http_requests_total` | counter | `route`, `method`, `status` (`1xx`..`5xx`, `other`) | Answered facade requests |
 | `adapter_upstream_failures_total` | counter | `class` (`upstream`, `upstream.http`, `upstream.timeout`, `upstream.connection`, `upstream.malformed`, `upstream.too-large`, `upstream.redirect`, `breaker.open`, `throttle.rejected`, `credential.rejected`, `egress.refused`) | Failed upstream exchanges, polls, and recovery checks |
 | `adapter_request_refusals_total` | counter | `check` (45 shared failed-check labels, initialised at zero) | Refused facade and payment requests (also logged up to 5/min per check without caller values) |
-| `adapter_journal_write_failures_total` | counter | none | Failed audit journal writes causing internal errors |
-| `adapter_retention_sweep_failures_total` | counter | `store` (`journal`, `idempotency`, `other`) | Failed retention sweep batches |
+| `adapter_journal_write_failures_total` | counter | none | Audit journal entries the writer refused, causing internal errors |
+| `adapter_retention_sweep_failures_total` | counter | `store` (`idempotency`, `other`) | Failed idempotency retention sweep batches (the audit file rotates and expires inside the writer) |
 
 Job host series:
 

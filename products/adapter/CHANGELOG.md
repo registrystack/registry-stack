@@ -14,7 +14,7 @@
 - BREAKING: A write commits its stored response in PostgreSQL before its final
   audit entry, so the two are no longer one transaction. A crash or audit
   failure between them answers the caller with an error and leaves the
-  exchange `unfinished` in the journal. A retry with the same key replays the
+  exchange with no `completed` entry. A retry with the same key replays the
   committed response without a fresh send.
 - PostgreSQL is required only for state. A facade that serves only reads runs
   without a `database` block, and `adapterctl provision` reports that it has

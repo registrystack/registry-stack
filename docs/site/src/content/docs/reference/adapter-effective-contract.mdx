@@ -30,7 +30,7 @@ adapter effective-contract \
 
 `--profile` and `--pack` have the same beside-the-project defaults as `adapter serve`.
 The command validates and loads the artifacts and the runtime binding without opening a listener,
-connecting to the journal database, or probing an upstream source.
+connecting to a database, opening the audit journal, or probing an upstream source.
 Secret references that the loader normally resolves, including static upstream credentials, must still
 resolve.
 
@@ -156,8 +156,8 @@ A successful response is the export envelope plus:
 {"readiness":{"ready":true,"configuration":"ready","journal":"ready"}}
 ```
 
-The endpoint returns `adapter.contract.unavailable` when it cannot query the journal or when the live
-migration set differs from the set the binary supports.
+The endpoint returns `adapter.contract.unavailable` when the audit journal no longer accepts
+entries. `journal` names that audit journal, a file or standard output, not a database.
 A gateway pins the expected `digest` and reads the protected runtime document when it establishes
 catalogue readiness.
 A mismatch or unavailable readiness prevents the catalogue from being served.
@@ -168,7 +168,7 @@ facade check.
 {/* Evidence: crates/registry-adapter-engine/src/effective_contract.rs WELL_KNOWN_PATH,
     RuntimeContractResponse, RuntimeReadiness;
     crates/registry-adapter/tests/effective_contract_live.rs
-    protected_readback_is_the_cached_offline_contract_and_checks_journal_readiness. */}
+    protected_readback_is_the_cached_offline_contract_and_checks_audit_readiness. */}
 
 ## Per-request contract pin
 

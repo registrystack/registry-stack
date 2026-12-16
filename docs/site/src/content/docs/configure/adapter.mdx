@@ -36,7 +36,7 @@ An Adapter deployment combines registered `v1alpha1` YAML artifacts:
 - `AdapterProfile`: versioned wire contract (operations, methods, paths, request/response envelopes, pagination, problem mapping). `breg-records` v1 mirrors the `/v1/records/{type}` surface of Base Registry Engine (BReg). For built-in GovStack Consultation and Write, see [GovStack Consultation and Write](../adapter-consultation/).
 - `AdapterPack`: versioned source-system pack declaring endpoints, authentication kinds, route templates, internal `direct:` routes, code maps, digest-pinned Rhai scripts, and required engine capabilities.
 - `AdapterProject`: top-level project declaring record types, version-and-digest pins for profile and packs, `templatedRoutes`, operation bindings, and access profiles.
-- `AdapterRuntimeConfig`: operator-owned facade runtime file (endpoint `baseUrl`s, TLS, secret refs, `cursorKeyRef`, `allowedPrivateCidrs`, listener, optional `metricsListener`, PostgreSQL, OIDC, audit retention).
+- `AdapterRuntimeConfig`: operator-owned facade runtime file (endpoint `baseUrl`s, TLS, secret refs, `cursorKeyRef`, `allowedPrivateCidrs`, listener, optional `metricsListener`, PostgreSQL, OIDC, and the [audit journal](#audit-and-data-minimisation)). The `database` block is required only when the deployment keeps state: it serves a write or hosts payments. A deployment that serves only reads runs without one.
 - `AdapterJobRuntimeConfig`: operator-owned job host runtime file (`endpoints`, `sources`, `store`, `destinations`, `secretProviders`, `hookIngress`, optional `metricsListener`). Refuses a facade runtime config.
 - `AdapterJob`, `AdapterFixture`, `AdapterMapping`, `AdapterPreviewExpectations`, and generated `AdapterEffectiveContract`.
 
@@ -143,6 +143,7 @@ For fixed GovStack synchronous Create (`create-one`) and conditional Update (`co
 ### Response custody
 
 The PostgreSQL idempotency store is the only place the facade retains response bodies, erased on the configured retention window by a supervised sweep.
+The audit journal is a separate file or stream and holds no bodies.
 Keep `runtime.id` stable across artifact upgrades and distinct across deployments sharing a database.
 Migrations refuse legacy artifact-namespaced or unrecoverable response custody rather than erasing spent keys or inventing request IDs.
 
@@ -150,7 +151,7 @@ Migrations refuse legacy artifact-namespaced or unrecoverable response custody r
 
 ### Asynchronous writes
 
-Asynchronous writes (`successStatus: 202`, profile `asyncCompletion` + opaque `{statusId}` `statusPath`, project `status-link` or `bounded-wait`, source `acceptedId` + safe `statusRoute` + optional safe `uncertaintyRecovery`) commit the rendered `202`, expiry, source ID, caller/artifact authority, and `exchangeAccepted` journal row in one PostgreSQL transaction.
+Asynchronous writes (`successStatus: 202`, profile `asyncCompletion` + opaque `{statusId}` `statusPath`, project `status-link` or `bounded-wait`, source `acceptedId` + safe `statusRoute` + optional safe `uncertaintyRecovery`) commit the rendered `202`, expiry, source ID, and caller/artifact authority in one PostgreSQL transaction. The value-free `exchangeAccepted` audit entry follows that commit, so an acceptance that custody does not hold is never recorded as accepted.
 Status GETs reauthenticate the original caller under current profiles and perform one safe poll.
 Recovery pins the SHA-256 digest of every write/status/uncertainty endpoint `baseUrl` (excluding credentials so credentials can rotate): changing a `baseUrl` pauses polling (returning the stored `202` or `409` without `Retry-After`) until the original URL is restored or the deadline expires.
 
@@ -200,7 +201,7 @@ The facade and payment handlers stop at the first failed check:
 | `call-context.invalid` | `400` `facade.invalid-request` | `400` `bad-request` | `422` `adapter.payment.invalid-request` |
 | `acting-for.unsupported` | `403` `facade.forbidden` | `403` `forbidden` | `403` `adapter.payment.forbidden` |
 
-Neither refusal sends `WWW-Authenticate` or writes a journal or payment row.
+Neither refusal sends `WWW-Authenticate` or writes an audit entry or payment row.
 The rate-limited log line names the code alongside the failed check. For `call-context.invalid`, use the reason in the log to check the keys, trust domain, and clocks.
 The verifier's reason stays in the log even in development. Only the party header refusal adds `failedCheck`, with the value `operation`, to development refusal bodies.
 
@@ -211,7 +212,7 @@ The verifier's reason stays in the log even in development. Only the party heade
     crates/registry-adapter/src/govstack/consultation/mod.rs;
     crates/registry-adapter/src/payments/http.rs;
     crates/registry-adapter/tests/records_get_served.rs;
-    crates/registry-adapter/tests/postgres_journal_retention_served.rs. */}
+    crates/registry-adapter/tests/postgres_runtime_grants_served.rs. */}
 
 ### Upstream authentication
 
@@ -228,11 +229,38 @@ Pack endpoints declare one `authentication` kind from the same vocabulary Eviden
 
 ## Audit and data minimisation
 
-Adapter writes a synchronous, value-free PostgreSQL audit journal before releasing responses (`exchangeCreated`, `exchangeSending`, `exchangeSent`, `exchangeRedelivery`, `exchangeFailureHandled`, `breakerRefused`, `breakerFallback`, `exchangeCompleted`, `exchangeFailed`, `resumeStepStarted`, `resumeStepCheckpointed`, and `callRefused` for verified caller `403`/`404`, `401` is logged only).
-No request bodies, response bodies, field values, or filled query strings are ever written to the journal.
-Retention uses `audit.retentionDays` separately from idempotency response custody.
+Adapter writes a synchronous, value-free audit journal through the platform audit writer, the same writer BReg uses. The runtime `audit` block takes the shared members:
 
-{/* Evidence: crates/registry-adapter/tests/postgres_journal.rs the_journal_refuses_unknown_kinds_and_oversized_details, retention_deletes_expired_rows_in_bounded_oldest_first_batches. */}
+```yaml
+audit:
+  hashKeyRef: secret:file/adapter-audit-hash-key
+  destination: file
+  path: /var/lib/registry-adapter/audit/audit.jsonl
+  rotateBytes: 104857600
+  retentionDays: 90
+```
+
+- `hashKeyRef` names the secret that keys caller references. It is required, and the key is at least 32 bytes.
+- `destination` is `file`, the default, or `stdout`.
+- `path` is the absolute path of the active file. It is required with `file` and refused with `stdout`.
+- `rotateBytes` and `retentionDays` default to 100 MiB and 90 days, and are refused with `stdout`. [Audit retention](../../operate/retention-and-persistent-state/#audit-retention) covers rotation, expiry and a stalled `stdout` collector.
+
+Each exchange writes a pair of entries under the `adapter-audit/v1` schema, correlated by the exchange ID:
+
+- The request entry holds `exchangeCreated`. It is made durable before any source I/O. If the destination cannot take it, the call answers `500` and the source is never contacted.
+- The response entry holds every later event and the outcome: `completed`, `failed`, `accepted` or `answered`. Its event kinds are `exchangeSending`, `exchangeSent`, `exchangeRedelivery`, `exchangeFailureHandled`, `breakerRefused`, `breakerFallback`, `exchangeAccepted`, `exchangeCompleted`, `exchangeFailed`, `resumeStepStarted` and `resumeStepCheckpointed`.
+- A verified caller's `403` or `404` is one entry with the `callRefused` event and the outcome `refused`, so probing is auditable. A `401` is logged only, because no verified caller exists to name.
+- An exchange that stops before its response, for example on cancellation, is recorded `unfinished`. After a crash, its request entry stands alone. Either way the auditor sees an exchange that did not finish.
+- A write the destination refuses stops the writer. Later calls answer `500` and readiness answers `503` until a restart.
+
+A write commits its stored response, acceptance or recovery state in PostgreSQL first and writes its response entry after that commit. The two are not one transaction. A crash or audit failure between them leaves the attempt with no `completed` entry, while custody holds the committed response. A retry with the same key replays that response without a fresh send. When custody does not commit, no entry records the write as accepted or completed.
+
+Each entry names the operation, the caller as a keyed `hmac-sha256:` reference, the declared posture, and per event the kind, route ID and instant. No request bodies, response bodies, field values, filled query strings, tokens or secrets are ever written.
+
+{/* Evidence: crates/registry-adapter/src/audit.rs tests;
+    crates/registry-adapter/tests/read_only_audit_served.rs a_read_only_project_answers_without_a_database_and_pairs_its_audit_entries, an_unwritable_audit_destination_refuses_the_call_before_any_source_io;
+    crates/registry-adapter/tests/postgres_served_write.rs an_audit_failure_after_custody_commits_is_replayed_after_restart_without_a_fresh_send, a_custody_commit_failure_records_no_false_completion_and_never_reexecutes;
+    crates/registry-adapter/tests/postgres_security_boundaries.rs assert_no_markers. */}
 
 For each exchange with verified [call context](#verify-call-context-from-session), only `exchangeCreated` carries `detail.callContext`, including exchanges opened for invalid requests, asynchronous status checks, and GovStack capabilities.
 Each status exchange records the status request's own context. Join later events by exchange ID.
@@ -342,7 +370,7 @@ An invalid context returns `422` `adapter.payment.invalid-request` without `fail
     crates/registry-platform-httpsec/src/server.rs TraceContext;
     crates/registry-platform-oidc/src/call_context/verification.rs to_audit;
     crates/registry-platform-audit/src/call_context.rs;
-    crates/registry-adapter/tests/postgres_journal_retention_served.rs assert_payment_event. */}
+    crates/registry-adapter/tests/postgres_runtime_grants_served.rs assert_payment_event. */}
 
 ## Next
 
