@@ -842,7 +842,7 @@ const APPROVED_CHECK_RUNTIME: &str =
 
 fn check_acting_for(root: &TempDir, expected: &[(&str, &str)]) -> Value {
     let output = std::process::Command::new(env!("CARGO_BIN_EXE_coordinatorctl"))
-        .args(["--format", "json", "check", "--project"])
+        .args(["--format", "json", "check"])
         .arg(root.path())
         .env_remove("COORDINATOR_TEST_DATABASE_URL")
         .output()
