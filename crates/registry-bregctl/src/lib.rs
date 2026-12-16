@@ -14640,6 +14640,77 @@ fn write_list_success(
     write_result(stdout.write_all(lines.finish().as_bytes()), stderr)
 }
 
+fn format_unreadable_lookup_selector_note(note: &Value) -> String {
+    let required_str = |key: &str| {
+        let value = note
+            .get(key)
+            .and_then(Value::as_str)
+            .unwrap_or_else(|| panic!("unreadable lookup note is missing string `{key}`"));
+        assert!(
+            !value.is_empty(),
+            "unreadable lookup note has empty `{key}`"
+        );
+        value
+    };
+    let record_type = required_str("recordType");
+    let profile = required_str("profile");
+    let selector = required_str("selector");
+    let lookup_index = note
+        .get("lookupIndex")
+        .and_then(Value::as_u64)
+        .expect("unreadable lookup note is missing integer `lookupIndex`");
+    let value_origin = required_str("valueOrigin");
+    let fields = note
+        .get("unreadableFields")
+        .and_then(Value::as_array)
+        .expect("unreadable lookup note is missing array `unreadableFields`")
+        .iter()
+        .map(|field| {
+            let name = field
+                .as_str()
+                .expect("unreadable lookup note `unreadableFields` entries must be strings");
+            assert!(
+                !name.is_empty(),
+                "unreadable lookup note `unreadableFields` entry must not be empty"
+            );
+            name
+        })
+        .collect::<Vec<_>>();
+    assert!(
+        !fields.is_empty(),
+        "unreadable lookup note `unreadableFields` must not be empty"
+    );
+    let (noun, verb) = if fields.len() == 1 {
+        ("field", "is")
+    } else {
+        ("fields", "are")
+    };
+    let field_list = fields.join(", ");
+    let source = note.get("source").map(|source| {
+        let file = source
+            .get("file")
+            .and_then(Value::as_str)
+            .expect("unreadable lookup note `source` is missing string `file`");
+        let pointer = source
+            .get("pointer")
+            .and_then(Value::as_str)
+            .expect("unreadable lookup note `source` is missing string `pointer`");
+        assert!(
+            !file.is_empty() && pointer.starts_with('/'),
+            "unreadable lookup note `source` must carry a non-empty file and JSON pointer"
+        );
+        (file, pointer)
+    });
+    match source {
+        Some((file, pointer)) => format!(
+            "lookups[{lookup_index}] selector {selector} ({value_origin}) on record type {record_type} profile {profile}: selector {noun} {field_list} {verb} not in readableFields (not returned in domainData; {file} {pointer})"
+        ),
+        None => format!(
+            "lookups[{lookup_index}] selector {selector} ({value_origin}) on record type {record_type} profile {profile}: selector {noun} {field_list} {verb} not in readableFields (not returned in domainData)"
+        ),
+    }
+}
+
 fn write_source_preparation(
     report: &Value,
     format: OutputFormat,

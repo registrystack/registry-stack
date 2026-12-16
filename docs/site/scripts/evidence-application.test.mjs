@@ -15,6 +15,19 @@ const access = 'control-who-can-request-evidence';
 const accessPage = tutorial(access);
 const { steps: accessSteps, errors: accessErrors } = readJourney(accessPage);
 
+test('local requests select a definition explicitly and ask keeps its short form', () => {
+  const credential = readFileSync(new URL('../src/content/docs/configure/enable-sd-jwt-vc.mdx', import.meta.url), 'utf8');
+  for (const [page, definitions] of [
+    [accessPage, ['adult-status', 'residence-region']],
+    [application, ['adult-status']],
+    [credential, ['adult-status']],
+  ]) {
+    const requests = [...page.matchAll(/^rstack evidence request prepare (.+?) \\$/gm)];
+    assert.deepEqual(requests.map(([, selector]) => selector), definitions.map((id) => '--definition ' + id));
+  }
+  assert.match(accessPage, /^rstack evidence ask residence-region --subject adult --as region-router$/m);
+});
+
 test('the first answer can be repeated without a separate register or caller credentials', () => {
   const { steps: journey, errors } = readJourney(tutorial('first-evidence-assertion'));
   assert.deepEqual(errors, []);
@@ -78,7 +91,7 @@ test('the two applications use values from the development run without parsing t
   assert.equal(accessSteps[denied].exit, 1);
 
   // The direct HTTP check is a separate request. Never send a prepared nonce twice.
-  const prepared = accessSteps.find((step) => step.code?.includes('request prepare residence-region'));
+  const prepared = accessSteps.find((step) => step.code?.includes('request prepare --definition residence-region'));
   assert.ok(prepared.code.includes('--header "@<region-headers>"'));
   const sends = accessSteps.filter((step) => step.code?.includes('--input .evidence/requests/region-request/request.json'));
   assert.equal(sends.length, 1);

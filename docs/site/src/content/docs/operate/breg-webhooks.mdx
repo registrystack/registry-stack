@@ -55,6 +55,90 @@ Retries and replays keep that identity, so acknowledge duplicates without acting
     crates/registry-rstack-dev/src/lib.rs, bregHookSink;
     products/breg/examples/webhook-receiver/receiver.py. */}
 
+### Sample a Proposal lifecycle hook
+
+Use the same command for a Proposal lifecycle hook declared under
+`actions.<action-id>.execution.proposal.hooks`.
+Pass the hook's declared `id` to `--event`, not the wire `type` (`proposal.<transition>`).
+Passing an undeclared name or a wire event type such as `proposal.cancelled` fails with
+`hook.sample.event-refused` and lists the declared event IDs in your project.
+This example uses a hook with declared `id` `local` on the `correct-name` Action.
+Substitute your own project directory and hook ID.
+If two Actions share a hook ID, pass the compiled delivery ID instead, such as
+`events.proposals.correct-name.local.webhook`:
+
+```sh test-skip="needs your own registry project with a Proposal hook"
+bregctl --format json hook sample ./my-registry --event local
+```
+
+`bregctl` selects the first transition matched by the hook's `transitions` list in canonical order
+(`started` when `transitions` is omitted).
+This excerpt of `request.body` shows the Proposal-specific fields when `local` filters to
+`cancelled`.
+The omitted outer fields (`id`, `source`, `time`, and `causation`) and the Standard Webhooks
+headers keep the same structure as the Record sample:
+
+```json
+{
+  "type": "proposal.cancelled",
+  "dataschema": "https://id.registrystack.org/contracts/breg/proposal-event/v1",
+  "subject": {
+    "proposalReference": "/v1/proposals/00000000-0000-4000-8000-000000000002",
+    "proposalRevision": 1
+  },
+  "data": {
+    "actionId": "correct-name",
+    "actionRevision": "sha256:d4ffd1ea922d7c4fa74bc344b458f518656b89af8826e69f6fd45c88baff52fc",
+    "authorityKind": "caller",
+    "effectDigest": null,
+    "fromState": "draft",
+    "proposalId": "00000000-0000-4000-8000-000000000002",
+    "revision": 1,
+    "state": "cancelled",
+    "submissionVersion": 1,
+    "systemApplyGrantRevision": null,
+    "transition": "cancelled",
+    "turn": "nobody"
+  }
+}
+```
+
+In this excerpt, `actionId` and `actionRevision` come from the compiled Action.
+`proposalId` and `proposalReference` use the fixed sample UUID.
+A Proposal event differs from a Record event in four places:
+
+- `type` is `proposal.<transition>`, not the hook's declared `id`.
+- `dataschema` is the shared Proposal schema
+  `https://id.registrystack.org/contracts/breg/proposal-event/v1`, not a per-event
+  `urn:breg:event-schema:...` URN.
+- `subject` carries `proposalReference` (`/v1/proposals/<proposal-id>`) and `proposalRevision`,
+  not `recordReference` and `recordRevision`.
+- `data` carries closed, value-free Proposal metadata instead of `recordType`, `recordId`, or
+  `values`.
+  A `proposal.messaged` event also adds `messageFrom` (`party` or `official`).
+
+A receiver that takes both kinds must check `dataschema` and `subject` before reading `data`:
+
+- For a Record event, match the per-event `urn:breg:event-schema:...` schema and read
+  `subject.recordReference`, `subject.recordRevision`, `data.recordType`, and `data.recordId`.
+  Use `data.revision` to order events for one Record.
+- For a Proposal event, match `https://id.registrystack.org/contracts/breg/proposal-event/v1`,
+  `type` (`proposal.<transition>`), `subject.proposalReference`, and `subject.proposalRevision`.
+  Read `data.actionId`, `data.proposalId`, `data.transition`, and `data.state`, and use
+  `data.revision` to order events for one Proposal.
+  Do not read `data.recordType`, `data.recordId`, or `data.values` from a Proposal event.
+
+{/* Evidence: crates/registry-bregctl/src/lib.rs, HookSampleArgs, hook_sample(), and
+    unavailable_hook_event();
+    crates/registry-bregctl/src/hook_lifecycle.rs, sample() and synthetic_field_value();
+    crates/registry-bregctl/tests/proposal_hooks.rs,
+    native_observers_load_owned_assets_generate_schema_and_sample_the_real_transition;
+    crates/registry-breg/tests/support/proposal_hooks_model.rs, local_hook() and url_hook();
+    crates/registry-breg/src/proposal_hooks.rs, PROPOSAL_EVENT_SCHEMA, proposal_event_schema(),
+    and matching_transitions();
+    crates/registry-breg/src/proposal_events.rs, insert_proposal_lifecycle_event();
+    crates/registry-platform-hooks/src/envelope.rs, EventSubject and HookEnvelope. */}
+
 ## Declare an event and when it fires
 
 The example declares this hook on the `service` [Record type](../../reference/glossary/#record-type) in `registry.yaml`.

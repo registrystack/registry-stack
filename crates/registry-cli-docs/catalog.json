@@ -20850,7 +20850,7 @@
             },
             {
               "display": "--profile <PROFILE>",
-              "description": "Pass --profile local with --openapi, --transport or --starter",
+              "description": "Pass --profile local with --openapi, --transport or --template-dir",
               "always_required": false,
               "repeatable": false,
               "default_values": [],
@@ -20901,7 +20901,7 @@
             },
             {
               "kind": "requires-all",
-              "when": "--starter <STARTER>",
+              "when": "--template-dir <DIR>",
               "arguments": [
                 "--profile <PROFILE>"
               ]
@@ -20910,7 +20910,7 @@
               "kind": "requires-all",
               "when": "--profile <PROFILE>",
               "arguments": [
-                "<--openapi <OPENAPI>|--transport <TRANSPORT>|--starter <STARTER>>"
+                "<--openapi <OPENAPI>|--transport <TRANSPORT>|--template-dir <DIR>>"
               ]
             },
             {

@@ -3142,7 +3142,7 @@ impl LocalIdentity {
         let name = product.name();
         let explicit = match product {
             Product::Breg => "rstack breg api '/v1/records/TYPE?accessProfile=PROFILE' --url URL --header @FILE",
-            Product::Evidence => "rstack evidence request prepare DEFINITION --purpose PURPOSE --subject ROLE:FIELD=VALUE --name NAME --evidence-url URL --header @HEADER_FILE --runtime-config RUNTIME_FILE --posture development",
+            Product::Evidence => "rstack evidence request prepare --definition ID --purpose PURPOSE --subject ROLE:FIELD=VALUE --name NAME --evidence-url URL --header @HEADER_FILE --runtime-config RUNTIME_FILE --posture development",
             _ => unreachable!("local identities are only requested for BReg and Evidence"),
         };
         let entries: Vec<_> = input
@@ -5011,7 +5011,8 @@ exit {exit}
   rstack dev token {RUN_ID} --as caller
   {recovery}
 ",
-                    host = Ipv4Addr::LOCALHOST
+                    host = Ipv4Addr::LOCALHOST,
+                    lines = lines
                 )
             );
         }
@@ -5725,7 +5726,8 @@ exit {exit}
             "{error}"
         );
         assert!(
-            error.contains("rstack evidence request prepare") && error.contains("--evidence-url"),
+            error.contains("rstack evidence request prepare --definition ID")
+                && error.contains("--evidence-url"),
             "{error}"
         );
     }

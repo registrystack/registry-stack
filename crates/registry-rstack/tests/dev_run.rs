@@ -5206,7 +5206,7 @@ impl SyntheticSource {
         copy_tree(&example_project("evidence/examples/standalone"), &starter);
         remove_source_mocks(&starter);
         let init = Command::new(host("evidencectl"))
-            .args(["init", "--profile", "local", "--starter"])
+            .args(["init", "--profile", "local", "--template-dir"])
             .arg(&starter)
             .arg(project)
             .env_remove("REGISTRY_STACK_POSTURE")

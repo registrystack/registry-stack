@@ -1226,7 +1226,7 @@ mod tests {
         let sources = [
             "--openapi <OPENAPI>",
             "--transport <TRANSPORT>",
-            "--starter <STARTER>",
+            "--template-dir <DIR>",
         ];
         assert!(!evidencectl_init.constraints.iter().any(|constraint| {
             matches!(

@@ -135,7 +135,7 @@
   them as optional informational notes under `unreadableLookupSelectorFields`
   and in plain text, adding authored `source` locations for projects and
   omitting `source` on `--package` instead of inventing a path. See
-  [bregctl explain output](https://docs.registrystack.org/reference/bregctl-explain/#access)
+  [bregctl explain output](https://docs.registrystack.org/configure/breg-access/#unreadable-lookup-selector-fields)
   for the note fields and format details.
 - `bregctl prepare-source` reports `applied: false` on inspection and preview
   without taking a write lock. A successful apply reports `applied: true`.

@@ -35,7 +35,7 @@ The source client can look up a record by code or registration number and read i
 It cannot read the private label.
 
 ```sh
-rstack evidence init ./evidence --starter ./teaching-inputs/offline-starter --profile local
+rstack evidence init ./evidence --template-dir ./teaching-inputs/offline-starter --profile local
 rstack evidence test ./evidence --target ./evidence/local-target.yaml --posture development
 ```
 
@@ -55,7 +55,7 @@ rstack breg generate evidence-source ./registry \
 ```
 
 ```sh
-rstack evidence source import ./registry-status-export --project ./evidence
+rstack evidence source import --export ./registry-status-export ./evidence
 ```
 
 The import adds the source without granting access or deciding what the answer means.
@@ -88,7 +88,7 @@ Use the Evidence project to set who can ask each question.
 ### Bind the lookup and test it
 
 ```sh
-rstack evidence target new ./configured-target --local --project ./evidence
+rstack evidence target new ./configured-target ./evidence --local
 ```
 
 In `configured-target/target.yaml`, keep the existing extract connection.
@@ -360,8 +360,8 @@ If the request succeeds, keep traffic off and correct the source client or the p
 Export the revised lookup to a fresh directory. Review the differences before you apply the change.
 
 ```sh
-rstack evidence source diff ./exports/registry-status-next --project ./evidence
-rstack evidence source update ./exports/registry-status-next --project ./evidence
+rstack evidence source diff --export ./exports/registry-status-next ./evidence
+rstack evidence source update --export ./exports/registry-status-next ./evidence
 ```
 
 The optional source export contract in the Evidence authoring projects reference (in the repository at your release tag) defines checksums, explicit customisation resolutions, shared artifact ownership, and interrupted-update recovery.

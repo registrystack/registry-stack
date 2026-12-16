@@ -1518,6 +1518,48 @@ synthetic claims to preview a decision without a token or a database. To prove t
     crates/registry-bregctl/tests/cli.rs, explain_access_human_reports_profile_gates_permissions_and_target_row_reach();
     crates/registry-breg/src/access_preview.rs. */}
 
+### Unreadable lookup selector fields
+
+A lookup can select on a field the profile cannot read, for example in a Record-ID-only lookup.
+The report prints each such field beside `lookups` under `unreadable lookup fields`, and states
+that the listed selector field is not returned in `domainData`.
+This is a note only, with no `bregctl check` warning and no suppression or acceptance entry.
+
+With `--format json`, the Record profile entry (`recordTypes[].profiles[]`) carries the same notes in
+an optional `unreadableLookupSelectorFields` array.
+`bregctl` omits the array when every granted lookup selector field is in the profile's resolved
+`readableFields`.
+Each entry carries `recordType`, `profile`, `selector`, the zero-based `lookupIndex` into
+`lookups[]`, `valueOrigin` (`request` or `verified-claim`), and a non-empty `unreadableFields`.
+Project inspection adds `source` with the authored `file` (`registry.yaml` or
+`modules/<id>/module.yaml`) and the JSON `pointer` to `lookups/<index>`.
+Package inspection (`bregctl explain access --package <dir>`) omits `source` instead of inventing
+an authored path.
+
+By contrast, a Record permission with `lookup` in `operations` and omitted or empty `lookups` fails
+`bregctl check` and project-backed `bregctl explain`.
+The refusal uses `breg.access-profile.lookup-grants-required` at the exact authored permission
+location.
+To resolve it, list only the intended selector or selectors under `lookups`, or remove `lookup`
+from `operations` when unused.
+
+{/* Evidence: products/breg/contracts/explain/AccessExplanation.schema.json,
+    unreadableLookupSelectorFields, lookupIndex, unreadableFields;
+    crates/registry-breg/src/access.rs, inspect_record_profile, UnreadableLookupSelectorFieldNote;
+    crates/registry-breg/src/compiler.rs, validate_lookup_permissions, access_profile_path;
+    crates/registry-bregctl/src/check.rs, attach_access_lookup_sources,
+    resolve_record_lookup_source, action_for;
+    crates/registry-bregctl/src/lib.rs, explain_access_package,
+    format_unreadable_lookup_selector_note;
+    crates/registry-breg/tests/access_configuration.rs,
+    lookup_operation_without_lookups_is_refused_for_omitted_and_empty_grants,
+    explain_access_reports_unreadable_lookup_selector_fields_without_inventing_source;
+    crates/registry-bregctl/tests/explain_contract.rs,
+    access_contract_pins_optional_unreadable_lookup_selector_notes_and_v2_compatibility;
+    crates/registry-bregctl/tests/cli.rs,
+    check_places_lookup_permission_errors_at_exact_authored_pointers_lines_and_columns,
+    explain_access_reports_unreadable_lookup_selector_fields_for_projects_modules_and_packages. */}
+
 ## Export read permissions as ODRL
 
 Run the export from the directory containing the [facility project](../breg/#start-from-the-facility-template).

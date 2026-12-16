@@ -263,7 +263,7 @@ test('renders required groups and conditional requirements', () => {
     {
       kind: 'requires-all',
       when: '--profile <PROFILE>',
-      arguments: ['<--openapi <OPENAPI>|--transport <TRANSPORT>|--starter <STARTER>>'],
+      arguments: ['<--openapi <OPENAPI>|--transport <TRANSPORT>|--template-dir <DIR>>'],
     },
     {
       kind: 'required-one-or-more',
@@ -280,7 +280,7 @@ test('renders required groups and conditional requirements', () => {
   assert.match(page, /Exactly one of `--left`, `--right` is required\./u);
   assert.match(page, /One or more of `--scope`, `--role` are required\./u);
   assert.match(page, /`--right` is present \| `--detail` is required\./u);
-  assert.ok(page.includes('| `--profile <PROFILE>` is present | `<--openapi <OPENAPI>\\|--transport <TRANSPORT>\\|--starter <STARTER>>` is required. |'));
+  assert.ok(page.includes('| `--profile <PROFILE>` is present | `<--openapi <OPENAPI>\\|--transport <TRANSPORT>\\|--template-dir <DIR>>` is required. |'));
   assert.match(page, /`--left` and `--right` cannot be used together\./u);
   assert.match(page, /Always required/u);
   assert.doesNotMatch(page, /Repeatable/u);
