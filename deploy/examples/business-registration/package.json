@@ -10,7 +10,7 @@
     "undici": "7.30.5"
   },
   "scripts": {
-    "test": "node --test tests/host.test.mjs tests/host-pass.test.mjs tests/migrations.test.mjs",
+    "test": "node --test tests/host.test.mjs tests/host-pass.test.mjs tests/migrations.test.mjs tests/store.test.mjs",
     "test:functions": "node --test tests/functions.test.mjs tests/function-parity.test.mjs"
   },
   "devDependencies": {
