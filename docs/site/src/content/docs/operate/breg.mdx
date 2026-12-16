@@ -879,6 +879,56 @@ BReg resolves it once when the verifier is constructed, so rotation requires a r
 
 {/* Evidence: crates/registry-breg/src/runtime_config.rs, OidcJwksSource::from_block(). */}
 
+### Verify Session call contexts
+
+Configure `authentication.callContext` when Registry Session signs the party a person selected, or when an access profile grants `mandateChecks`.
+If any profile grants `mandateChecks` without it, `bregctl check <project> --runtime-config <file>` and startup refuse the configuration with `breg.runtime.mandate-checks-without-call-context` at `/authentication/callContext`.
+
+1. Follow [Configure call context signing](../../configure/session/#configure-call-context-signing) to export Session's public key set.
+   Mount only the public output under `secretProviders.file.root`.
+2. Add the block under `authentication`, beside `oidc`:
+
+   ```yaml
+   authentication:
+     callContext:
+       trustDomain: https://session.example.test
+       jwksSource:
+         type: static
+         documentRef: secret:file/session-context-jwks
+   ```
+
+   Set `trustDomain` to Session's public origin. Only `static` is supported.
+   The fields follow the [Session verification keys](../../reference/documents-configuration/#session-verification-keys) of the Document Store.
+3. Restart `breg`. `bregctl check` does not read the key set. Startup does.
+   If startup refuses `/authentication/callContext/jwksSource/documentRef`, check file access and the exported set.
+
+BReg reads the key set once at startup and never refreshes it.
+For a planned rotation, export the next key with a fresh `kid`.
+Combine the current and next public keys in one JWKS `keys` array.
+Mount it and restart every BReg instance before switching Session to the next signer.
+
+When the Document Store asks this register to check a mandate, both verify the same signed context.
+Mount the combined set and restart every Document Store instance too.
+Switch Session to the next signer only once both services trust the next public key.
+If the register missed the rotation, it answers the Document Store with `400 call-context.invalid`.
+The Document Store then returns `503 mandate.unavailable` with `register-rejected-request` in its log.
+For `400 call-context.invalid` after rotation, restore the combined set and restart any instance that missed it.
+
+Keep the previous key until every context it signed has expired.
+Allow for the 60-second lifetime and 30 seconds of clock leeway.
+Then mount the next set alone and restart each verifier again.
+See [Verify Session call contexts](../documents/#verify-session-call-contexts) for the Document Store side.
+
+{/* Evidence: crates/registry-breg/src/runtime_config.rs, call_context_verifier, check_mandate_checks, runtime_stand_in;
+    crates/registry-breg/src/startup.rs, with_call_context_verifier;
+    crates/registry-breg/src/auth.rs, invalid_context;
+    crates/registry-breg/src/api/mandate_checks.rs, verify_forwarded_token_at;
+    crates/registry-breg/tests/runtime_config.rs, check_refuses_mandate_checks_without_a_call_context_key,
+    call_context_loads_the_mounted_session_key_set_only_at_startup,
+    call_context_without_mandate_grants_allows_distinct_audiences_and_a_deferred_origin;
+    crates/registry-platform-oidc/src/call_context.rs, MAX_CALL_CONTEXT_LIFETIME_SECS, CALL_CONTEXT_CLOCK_LEEWAY_SECS;
+    crates/registry-platform-oidc/src/mandate.rs, RegisterRejectedRequest. */}
+
 ### Set the log level
 
 The top-level `logLevel` accepts `error`, `warn`, or `info` and defaults to `info`.

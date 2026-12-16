@@ -285,6 +285,42 @@ Read the diagnostic on standard error and retry after correcting the cause.
     call_context_public_jwks_refuses_missing_or_invalid_config_with_empty_stdout,
     call_context_public_jwks_refuses_unusable_key_with_empty_stdout_and_value_free_diagnostics. */}
 
+### Rotate the call context key
+
+Session reads its context key, and every verifier reads Session's public key set, only at startup.
+Every verifier must trust the next key before Session signs with it.
+A verifier still holding only the current set answers `400 call-context.invalid` and logs the reason `unknown-kid`. The response does not name the reason.
+
+1. Store the next private key in a new file under the file provider root, with the same key requirements and a fresh `kid`.
+2. Export its public key with `call-context public-jwks` from a copy of the runtime file whose `callContext.signingKeyRef` names the new file.
+   Combine the current and next public keys in one JWKS `keys` array.
+3. Mount the combined set and restart every instance of each product that sets `authentication.callContext`:
+   - [Base Registry Engine (BReg)](../../operate/breg/#verify-session-call-contexts)
+   - [Registry Casework](../../reference/casework-configuration/#signed-call-context)
+   - [Registry Coordinator](../../reference/coordinator-configuration/#acting-for-a-party)
+   - [Document Store](../../operate/documents/#verify-session-call-contexts), including the mandate register behind it
+   - [Evidence](../../operate/evidence-audit/#caller-authentication)
+   - [Registry Messaging](../../reference/messaging-configuration/#verify-session-calls)
+   - [Registry Render](../../reference/render-configuration/#verify-session-call-context)
+   - [Registry Scheduling](../../security/scheduling/#scope-and-trust-boundaries)
+   - [Registry Adapter](../../configure/adapter/#verify-call-context-from-session)
+4. Point `callContext.signingKeyRef` at the new file and restart Session.
+   Session keeps sessions only in memory, so this restart signs everyone out. Plan it as a sign-in interruption.
+   Restarting the verifiers in step 3 ends no sessions.
+5. Keep the previous public key until every context it signed has expired: the 60-second lifetime plus 30 seconds of clock leeway.
+   Then mount the next set alone and restart each verifier again.
+
+If a verifier answers `400 call-context.invalid` after the switch, restore the combined set on it and restart its instances.
+
+{/* Evidence: crates/registry-session/src/runtime.rs load_call_context_signer, build_with_clock, call_context_public_jwks;
+    crates/registry-platform-oidc/src/call_context/verification.rs CallContextVerifier::from_config, CallContextKeySet::from_jwks_bytes, UnknownKeyId, CallContextVerificationError::reason;
+    crates/registry-session/src/store.rs Store;
+    crates/registry-platform-oidc/src/call_context.rs MAX_CALL_CONTEXT_LIFETIME_SECS, CALL_CONTEXT_CLOCK_LEEWAY_SECS;
+    crates/registry-breg/src/runtime_config.rs; crates/registry-casework/src/config.rs; crates/registry-coordinator/src/access.rs;
+    crates/registry-documents/src/config.rs; crates/registry-evidence/src/runtime.rs; crates/registry-messaging/src/runtime.rs;
+    crates/registry-render/src/auth.rs callers; crates/registry-scheduling/src/config.rs call_context_verifier; crates/registry-adapter/src/serve.rs;
+    docs/site/src/content/docs/operate/documents.mdx. */}
+
 ## 2. Declare the identity application
 
 In your identity deployment file, declare the same `personAudience` and a session application for each sign-in kind.
@@ -729,7 +765,9 @@ Session verifies the ID token for `citizen-pages` after one browser round trip a
 Use a list in `productTokens.scopes` to request the same scopes for every admitted audience.
 For different requests, key the map by the exact audience URIs. Include every admitted audience, including any Casework source audience. Write `[]` where the exchange should omit the scope parameter.
 The Session check names any missing or unexpected audience in the map.
-Session refuses the whole sign-in if any exchange is refused or returns a response `scope` parameter or JWT `scope` or `scp` claim carrying a scope Session did not request for that audience.
+Session refuses the whole sign-in if any exchange is refused, or if the response `scope` parameter or the JWT `scope` or `scp` claim, wherever the issuer supplies one, names a different set of scopes than Session requested for that audience. Order does not matter.
+When Session requested scopes and the exchange supplies none of the three, Session also refuses the sign-in.
+A token without a `scope` or `scp` claim passes when the response `scope` parameter names the requested set.
 
 In `identity-deployment.yaml`, add a `sessionExchangeClients` entry for every external sign-in kind with `id`, `identityProvider`, `products`, and `roles`:
 
@@ -750,8 +788,9 @@ Register each product audience as a ThunderID resource server.
 See [Scope hold and product paths](#scope-hold-and-product-paths) for owner review, the ThunderID 1.0.3 hold, and per-product paths.
 
 {/* Evidence: crates/registry-session/src/config.rs product_token_scope_findings, audience_set;
-    crates/registry-session/src/issuer.rs exchange_identity, exchange_token_accepted;
-    crates/registry-session/tests/external_identity.rs product_exchange_scopes_follow_the_requested_audience, widened_exchange_response_or_claim_scope_refuses_the_whole_sign_in;
+    crates/registry-session/src/issuer.rs exchange_identity, exchange_scope_mismatch, exchange_token_accepted;
+    crates/registry-session/tests/external_identity.rs product_exchange_scopes_follow_the_requested_audience, widened_exchange_response_or_claim_scope_refuses_the_whole_sign_in,
+    exchange_returning_fewer_scopes_than_requested_refuses_the_whole_sign_in, exchange_token_without_any_scope_when_scopes_were_requested_refuses_the_whole_sign_in;
     crates/registry-thunderid-tooling/src/identity_deployment.rs SessionExchangeClient;
     crates/registry-thunderid-tooling/src/identity_facts.rs merge_with_audiences;
     crates/registry-thunderid-tooling/fixtures/identity/registers/deployment.yaml;
@@ -786,8 +825,9 @@ It refuses any grant that resolves to non-empty scopes with `identity.session.ex
 External sign-in kinds stay scope-free until a proven issuer enforces exchange grants.
 With `roles: []` and only unscoped products, the generator's plain-language summary line names the sign-in kind and the products reachable without scopes, and does not list roles.
 The registry owner must check those listed products against the expected list and review `roles` in `identity-deployment.yaml` (and `identity-receipt.json`).
-Session refuses the whole sign-in if any exchange fails or returns any scope Session did not request for that audience.
+Session refuses the whole sign-in if any exchange fails or returns scopes that differ from those Session requested for that audience: an extra scope, a missing scope, or, when Session requested scopes, no scope at all.
 With empty scope requests, any returned scope refuses the sign-in.
+The Session log names the sign-in kind, the audience, and the missing and extra scope names, never the token.
 
 When the generator reports `identity.session.exchange-grant-unenforced`, take these steps:
 
@@ -827,7 +867,10 @@ Before approving an `asService` path to Casework or the Document Store, or a sha
 In each case, the owner accepts the retained limit that per-person separation lives in reviewed code rather than in a signed product policy.
 
 {/* Evidence: crates/registry-thunderid-tooling/src/identity_generate/session_exchange.rs PINNED_ISSUER_ENFORCES_EXCHANGE_GRANTS, apply, format_exchange_report_line;
-    crates/registry-session/src/issuer.rs exchange_identity, exchange_scopes_within_request, exchange_scope_claim_accepted;
+    crates/registry-session/src/issuer.rs exchange_identity, exchange_scope_mismatch, exchange_scope_claim_accepted;
+    crates/registry-session/tests/external_identity.rs exchange_returning_fewer_scopes_than_requested_refuses_the_whole_sign_in,
+    exchange_token_without_any_scope_when_scopes_were_requested_refuses_the_whole_sign_in,
+    exchange_scope_mismatch_log_names_audience_missing_and_extra_but_no_token;
     crates/registry-session/src/config.rs ModuleProduct::callable_product_kind;
     crates/registry-session/src/config/functions.rs session_refuses_function_reaching_evidence_oid4vp_module, service_compiler_and_session_agree_on_callable_products;
     crates/registry-session/src/check/pass_door.rs swap_service, record_swap;
