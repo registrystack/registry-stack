@@ -137,6 +137,7 @@ test('reference host staging list includes migrations.mjs and every local host i
     'package-lock.json',
     'host.mjs',
     'migrations.mjs',
+    'store.mjs',
     'static-types.json',
     'egress-fetch.mjs',
   ])
