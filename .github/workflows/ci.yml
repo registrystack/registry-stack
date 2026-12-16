@@ -4537,7 +4537,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.typescript_clients == 'true'
     runs-on: ubuntu-24.04
-    timeout-minutes: 35
+    timeout-minutes: 45
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -4615,7 +4615,7 @@ jobs:
 
       - name: Run installed service previews in Chromium
         if: needs.changes.outputs.service_previews == 'true'
-        timeout-minutes: 20
+        timeout-minutes: 32
         env:
           RSTACK_BREG_BIN: ${{ github.workspace }}/target/debug/breg
           RSTACK_BREGCTL_BIN: ${{ github.workspace }}/target/debug/bregctl

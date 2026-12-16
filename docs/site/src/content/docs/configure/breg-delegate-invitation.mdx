@@ -226,14 +226,15 @@ Every request names its profile with `accessProfile`, because BReg answers `400 
 ## What was checked
 
 - In `rstack dev`: the resident issued and cleared a code in the page, the delegate redeemed it and read the party, and the resident listed and ended the delegation. The delegate's next read was refused with `404`.
-- Against BReg with PostgreSQL: two concurrent redemptions, of which one wins and one gets `412`, replay, digest clearing, absence of the code from stored data, revisions and audit, expiry, withdrawal by the resident for their own party and by the registrar, a wrong party, an overlapping delegation, and ending by the party, the delegate and the registrar. A resident who tries to withdraw another party's invitation gets `412 precondition.failed` with no change, and the invitation stays `open` with its digest still resolving. A delegate who tries to end another delegate's row gets `412` and nothing changes.
-- In the function host: the uniform refusal, its minimum delay, and refusal of callers other than a signed-in page person.
+- Against BReg with PostgreSQL, one concurrent redemption wins and the other gets `412`. The test covers replay, digest clearing, expiry, a wrong party and an overlapping delegation. The resident can withdraw an invitation for their own party. The registrar can also withdraw it. A resident who tries to withdraw another party's invitation gets `412 precondition.failed`. The invitation stays `open` and its digest still resolves. The party, delegate and registrar can each end the delegation. A delegate who tries to end another delegate's row gets `412` and nothing changes.
+- The issue function sends BReg only the digest of the code. The function tests also check the uniform refusal, its minimum delay and the requirement for a signed-in page caller.
 - On a copy of the example: removing the two roles, generating the identity and the Session functions block, and the `--check` run against the untouched receipt.
 
 The recipe was not run behind a deployed Session with a real external provider.
 
 {/* Evidence: products/platform/scripts/test-service-previews.mjs delegateInvitation;
     products/breg/scripts/test-delegate-invitation.py compete, end_and_check, redemption_state, withdraw_and_check;
+    products/platform/examples/service-previews/delegate-invitation/functions/issue-invitation/issue.test.mjs;
     products/platform/examples/service-previews/delegate-invitation/functions/redeem-invitation/redeem.test.mjs;
     products/platform/examples/service-previews/delegate-invitation/functions/redeem-invitation/redeem-host.test.mjs;
     products/platform/examples/service-previews/delegate-invitation/project/tests/journeys.yaml. */}

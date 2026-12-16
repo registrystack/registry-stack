@@ -67,6 +67,7 @@
   The batch writer adds `traceId` separately.
 
 - Set `authentication.callContext` in the Evidence target to verify Session calls. `rstack dev` supplies the verifier automatically.
+- BREAKING: Evidence now refuses an authenticated request carrying `Registry-Acting-For` or `Registry-Acting-For-Actor` with HTTP 403 `acting-for.unsupported`, where 0.59 ignored both headers. Migration: remove them from requests to Evidence.
 - BREAKING: `evidence-oid4vp` does not support representation and now refuses
   any protected request (`POST /v1/sessions`, `GET /v1/sessions/{reference}`,
   and `POST /v1/presentations/read`) carrying either `Registry-Acting-For` or

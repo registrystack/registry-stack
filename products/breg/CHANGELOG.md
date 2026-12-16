@@ -83,6 +83,11 @@
   `rstack identity generate`) now refuse BReg mandate check grants the public
   service identity can reach and stated actor grants on selected BReg profiles,
   and require `mandateChecks` in `bregctl explain access` reports.
+- BREAKING: When BReg verifies Session's call context (`Txn-Token`), a request
+  that also carries `Registry-Acting-For-Actor` gets HTTP 400
+  `request.acting-for-statement-not-accepted`, even for a matching party.
+  Migration: remove `Registry-Acting-For-Actor` from requests that carry
+  Session's context.
 
 - BREAKING: Rebuilding a 0.59 project can change its compiled revision even
   when its records and actions are unchanged. Registry Manifest now omits
