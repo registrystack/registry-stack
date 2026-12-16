@@ -375,6 +375,7 @@ function fixture(t, args = composeArgs, scratch = '/') {
     if (path === join(config, 'connections-admin/admin-database-url')) return state.admin
     if (path === join(config, 'connection-credentials/connection-ledger')) return JSON.stringify(state.credential)
     if (state.passwordFiles?.has(path)) return state.passwordFiles.get(path)
+    if (state.mappingFiles?.has(path)) return state.mappingFiles.get(path)
     if (path === join(config, 'connections.compose.json')) return 'overlay\n'
     if (path !== join(bundle, 'migrations/ledger', name)) throw new Error('Unexpected input')
     return state.bytes
@@ -2807,7 +2808,9 @@ test('rendering the last mapping against the sibling keeps the provided inputs a
   verifyRetention(input, state.application)
   assert.ok(isDeepStrictEqual(snapshot(), original))
   assert.ok(!Object.hasOwn(mapped.services, 'connections-provision'))
-  assert.ok(JSON.parse(mapped.configs['connection-ledger'].content).database === sibling)
+  const mappedFile = mapped.configs['connection-ledger'].file
+  assert.ok(mappedFile.startsWith(join(input, 'connection-mappings', 'connection-ledger.')))
+  assert.ok(JSON.parse(fs.readFileSync(mappedFile, 'utf8')).database === sibling)
   assert.ok(mapped.services.application.volumes.some(mount => mount.source === join(directory, 'connection-sibling.json')
     && mount.target === '/run/secrets/functions/connection-ledger'))
   assert.ok(state.script === firstRead)
@@ -2821,8 +2824,9 @@ test('retention rejects an inexact warning, a provisioner or lost ledger evidenc
     + 'Back up or drop the database yourself, then delete connection-ledger from the credential directory to stop this warning.\n'
   const mapped = {
     services: { application: {}, 'connection-ledger': {} },
-    configs: { 'connection-ledger': { content: JSON.stringify({ database: sibling }) } },
+    configs: { 'connection-ledger': { file: join(config, 'connection-mappings/connection-ledger.json') } },
   }
+  state.mappingFiles = new Map([[mapped.configs['connection-ledger'].file, JSON.stringify({ database: sibling })]])
   const result = { status: 0, stdout: JSON.stringify(mapped), stderr: warning }
   state.renderMapped = () => result
   t.mock.method(fs, 'writeFileSync', (path, _data, options) => {

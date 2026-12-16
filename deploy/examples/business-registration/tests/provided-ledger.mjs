@@ -570,7 +570,8 @@ export function proveProvidedLedger({ composeArgs, applicationContainer, bundle,
         + 'Back up or drop the database yourself, then delete connection-ledger from the credential directory to stop this warning.\n'
       if (render.stderr !== warning) throw new Error('Expected the retention warning.')
       const { services, configs } = JSON.parse(render.stdout)
-      const mapped = JSON.parse(configs['connection-ledger'].content)
+      // Compose mounts the mapping from this file into the read-only application.
+      const mapped = JSON.parse(fs.readFileSync(configs['connection-ledger'].file.replaceAll('$$', '$'), 'utf8'))
       if (Object.hasOwn(services, 'connections-provision') || mapped.database !== sibling.database) {
         throw new Error('Expected a mapped ledger.')
       }

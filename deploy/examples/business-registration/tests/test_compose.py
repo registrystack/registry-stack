@@ -377,11 +377,17 @@ class ComposeReference(unittest.TestCase):
                 "--manifest", str(connections_fixture.MANIFEST),
                 "--mapping", str(mapping),
                 "--credential-directory", "/reference/credentials",
+                "--mapping-directory", str(Path(tmp) / "connection-mappings"),
             ], capture_output=True, text=True)
             self.assertEqual(rendered.returncode, 0, rendered.stderr)
             overlay = Path(tmp) / "connections.compose.json"
             overlay.write_text(rendered.stdout)
             merged = self.render(overlay)
+            # Compose mounts each mapping from its file into the read-only application.
+            documents = {
+                name: json.loads(Path(merged["configs"][name]["file"]).read_text())
+                for name in ("connection-ledger", "connection-unused-tcp")
+            }
         app = merged["services"]["application"]
         mounts = {mount["target"]: mount for mount in app["volumes"]}
         self.assertEqual(mounts["/run/secrets/functions/connection-ledger"]["source"], "/reference/credentials/ledger-db")
@@ -392,11 +398,11 @@ class ComposeReference(unittest.TestCase):
         self.assertFalse(ca_mount.get("bind", {}).get("create_host_path", False))
         for relay_name in ("connection-ledger", "connection-unused-tcp"):
             self.assertFalse(merged["services"][relay_name].get("volumes"))
-        self.assertEqual(json.loads(merged["configs"]["connection-ledger"]["content"]), {
+        self.assertEqual(documents["connection-ledger"], {
             "kind": "postgres", "host": "connection-ledger", "port": 15432,
             "database": "ledger", "serverName": ledger["host"],
             "caBundleFile": "/run/secrets/functions/connection-ledger-ca.pem",
         })
-        self.assertEqual(json.loads(merged["configs"]["connection-unused-tcp"]["content"]), {
+        self.assertEqual(documents["connection-unused-tcp"], {
             "kind": "tcp", "host": "connection-unused-tcp", "port": 15432,
         })
