@@ -1401,6 +1401,11 @@ fn check_with_a_session_runtime_and_no_facts_is_refused() {
 }
 
 fn check_with_session_runtime(extra_client: &str) -> Output {
+    check_with_session_runtime_text(extra_client, "")
+}
+
+/// The check with the registers' runtime, `extra_runtime` appended to it.
+fn check_with_session_runtime_text(extra_client: &str, extra_runtime: &str) -> Output {
     let workspace = Workspace::new();
     let fixture = registers_fixture();
     let deployment = fs::read_to_string(fixture.join("deployment.yaml")).unwrap();
@@ -1408,6 +1413,9 @@ fn check_with_session_runtime(extra_client: &str) -> Output {
     for file in ["service.yaml", "keys/farm-office.jwks.json"] {
         fs::copy(fixture.join(file), workspace.path("deployment").join(file)).unwrap();
     }
+    let runtime = workspace.path("session-runtime.yaml");
+    let text = fs::read_to_string(fixture.join("session-runtime.yaml")).unwrap();
+    fs::write(&runtime, text + extra_runtime).unwrap();
     workspace.rstack(
         &[
             "--format",
@@ -1422,7 +1430,7 @@ fn check_with_session_runtime(extra_client: &str) -> Output {
             "--facts",
             fixture.join("facts-vehicles.yaml").to_str().unwrap(),
             "--session-runtime-config",
-            fixture.join("session-runtime.yaml").to_str().unwrap(),
+            runtime.to_str().unwrap(),
         ],
         None,
     )
@@ -1453,6 +1461,52 @@ fn check_with_the_session_runtime_file_still_refuses_an_unused_exchange_client()
     let error = &diagnostics[0];
     assert_eq!(error["code"], "identity.session.exchange-grant-unused");
     assert_eq!(error["path"], "/sessionExchangeClients/1/id");
+}
+
+#[test]
+fn check_with_the_session_runtime_file_judges_its_functions_by_id() {
+    // Session's own shape: functions keyed by id. The public function is
+    // exempt, the signed one reaches farmers, whose facts state no verifier.
+    let functions = "
+functions:
+  declarationDigest: sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd
+  entries:
+    apply:
+      prefix: /api/functions/apply
+      asCaller:
+        - {product: farmers, module: farmers}
+      callers:
+        page:
+          signIns: [citizen]
+    lookup:
+      prefix: /api/functions/lookup
+      asService:
+        role: lookup
+        products:
+          - {product: vehicles, module: vehicles}
+      callers:
+        public: {}
+";
+    let run = check_with_session_runtime_text("", functions);
+    assert_eq!(run.status.code(), Some(1));
+    let report: serde_json::Value = serde_json::from_slice(&run.stdout).unwrap();
+    let diagnostics = report["diagnostics"].as_array().unwrap();
+    assert_eq!(diagnostics.len(), 1, "{report}");
+    let error = &diagnostics[0];
+    assert_eq!(
+        error["code"],
+        "identity.session.call-context-verifier-missing"
+    );
+    assert_eq!(error["path"], "/functions/entries/apply/asCaller/0");
+    let runtime = fs::read_to_string(registers_fixture().join("session-runtime.yaml")).unwrap();
+    // The appended text starts on the line after the runtime's last.
+    let line = runtime.lines().count()
+        + 1
+        + functions
+            .lines()
+            .position(|line| line.contains("module: farmers}"))
+            .unwrap();
+    assert_eq!(error["source"]["line"], line);
 }
 
 #[test]

@@ -550,22 +550,66 @@ fn a_scope_free_exchange_audience_counts_toward_the_server_limit_without_a_runti
     }
 }
 
-/// The runtime's functions: `signed`, then a public function that reaches
-/// vehicles.
+/// The runtime's functions, keyed by id as Session writes them: `signed` as
+/// `apply`, then a public function `lookup` that reaches vehicles.
 fn with_functions(case: &mut Registers, signed: Value) {
     let mut runtime = parse(&case.runtime);
-    runtime["functions"] = json!({"entries": [
-        signed,
-        {
-            "id": "lookup",
+    runtime["functions"] = json!({"entries": {
+        "apply": signed,
+        "lookup": {
             "callers": {"public": {}},
             "asService": {
                 "role": "lookup",
                 "products": [{"product": "vehicles", "module": "vehicles"}]
             }
         }
-    ]});
+    }});
     case.runtime = runtime.to_string();
+}
+
+/// The check of `case` with its runtime, through files as an operator passes
+/// them.
+fn check_registers_with_runtime(case: &Registers) -> registry_platform_yaml::Report {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::create_dir(root.join("keys")).unwrap();
+    let key = "keys/farm-office.jwks.json";
+    fs::write(root.join(key), fixture(&format!("registers/{key}"))).unwrap();
+    let mut facts = Vec::new();
+    for (name, text) in &case.facts {
+        let path = root.join(format!("{name}.yaml"));
+        fs::write(&path, text).unwrap();
+        facts.push(path);
+    }
+    for (name, text) in [
+        ("deployment.yaml", &case.deployment),
+        ("service.yaml", &case.service),
+        ("session-runtime.yaml", &case.runtime),
+    ] {
+        fs::write(root.join(name), text).unwrap();
+    }
+    crate::identity_check::check_file_with_session_runtime(
+        &root.join("deployment.yaml"),
+        &facts,
+        Some(&root.join("session-runtime.yaml")),
+    )
+    .report
+}
+
+/// The code and path of each diagnostic, and whether it is placed in its file.
+fn placed(report: &registry_platform_yaml::Report) -> Vec<(String, String, bool)> {
+    report
+        .diagnostics()
+        .iter()
+        .map(|diagnostic| {
+            let source = diagnostic.source.as_ref();
+            (
+                diagnostic.code.clone(),
+                diagnostic.path.clone(),
+                source.is_some_and(|source| source.line.is_some() && source.column.is_some()),
+            )
+        })
+        .collect()
 }
 
 fn with_call_context(case: &mut Registers, name: &'static str, member: Value) {
@@ -588,7 +632,6 @@ fn every_product_a_signed_function_reaches_states_a_call_context_verifier() {
     with_functions(
         &mut case,
         json!({
-            "id": "apply",
             "callers": {"page": {"signIns": ["citizen"]}},
             "asCaller": [{"product": "farmers", "module": "farmers"}],
             "asService": {
@@ -607,12 +650,20 @@ fn every_product_a_signed_function_reaches_states_a_call_context_verifier() {
         missing.code,
         "identity.session.call-context-verifier-missing"
     );
-    assert_eq!(missing.path, "/functions/entries/0/asService/products/0");
+    assert_eq!(missing.path, "/functions/entries/apply/asService/products/0");
     assert!(missing.message.contains("land"), "{}", missing.message);
     assert_eq!(
         missing.source.as_ref().unwrap().file,
         "session-runtime.yaml"
     );
+    // The check reads the same runtime and places the same finding.
+    let expected = vec![(
+        missing.code.clone(),
+        missing.path.clone(),
+        true,
+    )];
+    assert_eq!(placed(&report), expected);
+    assert_eq!(placed(&check_registers_with_runtime(&case)), expected);
 
     // Keys fetched at run time, or unreadable where the facts were written,
     // were not compared. That is no finding.
@@ -630,7 +681,7 @@ fn every_product_a_signed_function_reaches_states_a_call_context_verifier() {
         missing.code,
         "identity.session.call-context-verifier-missing"
     );
-    assert_eq!(missing.path, "/functions/entries/0/asCaller/0");
+    assert_eq!(missing.path, "/functions/entries/apply/asCaller/0");
     assert!(missing.message.contains("farmers"), "{}", missing.message);
 }
 
@@ -640,7 +691,6 @@ fn a_reused_call_context_key_is_refused_once_with_its_product_issuer_entry_and_k
     with_functions(
         &mut case,
         json!({
-            "id": "apply",
             "callers": {"page": {"signIns": ["citizen"]}},
             "asCaller": [{"product": "vehicles", "module": "vehicles"}],
             "asService": {
@@ -659,7 +709,10 @@ fn a_reused_call_context_key_is_refused_once_with_its_product_issuer_entry_and_k
         panic!("{report}");
     };
     assert_eq!(reused.code, "identity.session.call-context-key-reused");
-    assert_eq!(reused.path, "/functions/entries/0/asCaller/0");
+    assert_eq!(reused.path, "/functions/entries/apply/asCaller/0");
+    let expected = vec![(reused.code.clone(), reused.path.clone(), true)];
+    assert_eq!(placed(&report), expected);
+    assert_eq!(placed(&check_registers_with_runtime(&case)), expected);
     for named in ["vehicles", "vehicle-office", "context-2026"] {
         assert!(reused.message.contains(named), "{}", reused.message);
     }
@@ -710,7 +763,6 @@ fn a_destination_in_the_shared_person_audience_resolves_to_its_own_product() {
     with_functions(
         &mut case,
         json!({
-            "id": "apply",
             "callers": {"page": {"signIns": ["staff"]}},
             "asCaller": [{"product": "records", "module": "records"}]
         }),
@@ -736,7 +788,7 @@ fn a_destination_in_the_shared_person_audience_resolves_to_its_own_product() {
         missing.code,
         "identity.session.call-context-verifier-missing"
     );
-    assert_eq!(missing.path, "/functions/entries/0/asCaller/0");
+    assert_eq!(missing.path, "/functions/entries/apply/asCaller/0");
     assert!(missing.message.contains("documents"), "{}", missing.message);
 
     case.facts.insert("farmers", farmers.to_string());
@@ -770,7 +822,6 @@ fn a_reach_no_facts_describe() -> Registers {
     with_functions(
         &mut case,
         json!({
-            "id": "apply",
             "callers": {"page": {"signIns": ["staff"]}},
             "asCaller": [{"product": "records", "module": "records"}]
         }),
@@ -787,7 +838,14 @@ fn assert_missing_facts_named(report: &registry_platform_yaml::Report) {
         missing.code,
         "identity.session.call-context-verifier-missing"
     );
-    assert_eq!(missing.path, "/functions/entries/0/asCaller/0");
+    assert_eq!(missing.path, "/functions/entries/apply/asCaller/0");
+    assert!(
+        missing
+            .source
+            .as_ref()
+            .is_some_and(|source| source.line.is_some() && source.column.is_some()),
+        "{report}"
+    );
     assert!(missing.message.contains("records"), "{}", missing.message);
     assert!(
         missing.suggested_action.contains("documents"),
@@ -808,31 +866,9 @@ fn generation_names_the_module_of_a_reach_no_facts_describe() {
 
 #[test]
 fn the_check_names_the_module_of_a_reach_no_facts_describe() {
-    let case = a_reach_no_facts_describe();
-    let dir = tempfile::tempdir().unwrap();
-    let root = dir.path();
-    fs::create_dir(root.join("keys")).unwrap();
-    let key = "keys/farm-office.jwks.json";
-    fs::write(root.join(key), fixture(&format!("registers/{key}"))).unwrap();
-    let mut facts = Vec::new();
-    for (name, text) in &case.facts {
-        let path = root.join(format!("{name}.yaml"));
-        fs::write(&path, text).unwrap();
-        facts.push(path);
-    }
-    for (name, text) in [
-        ("deployment.yaml", &case.deployment),
-        ("service.yaml", &case.service),
-        ("session-runtime.yaml", &case.runtime),
-    ] {
-        fs::write(root.join(name), text).unwrap();
-    }
-    let check = crate::identity_check::check_file_with_session_runtime(
-        &root.join("deployment.yaml"),
-        &facts,
-        Some(&root.join("session-runtime.yaml")),
-    );
-    assert_missing_facts_named(&check.report);
+    assert_missing_facts_named(&check_registers_with_runtime(
+        &a_reach_no_facts_describe(),
+    ));
 }
 
 #[test]
@@ -927,22 +963,41 @@ fn the_check_names_the_unchecked_runtime_once_for_a_deployment_whose_functions_s
     // With the runtime file, the check judges each reached product instead.
     let mut runtime = parse(&case.runtime);
     runtime["signIns"] = json!({"staff": {"clientId": "staff-portal"}});
+    runtime["functions"] = json!({"entries": {"apply": {
+        "callers": {"page": {"signIns": ["staff"]}},
+        "asCaller": [{"product": "farmers", "module": "farmers"}]
+    }}});
+    let session = root.join("session-runtime.yaml");
+    fs::write(&session, runtime.to_string()).unwrap();
+    let report = check(&service, &without_exchange, &facts, Some(&session));
+    assert_eq!(
+        placed(&report),
+        [(
+            "identity.session.call-context-verifier-missing".to_owned(),
+            "/functions/entries/apply/asCaller/0".to_owned(),
+            true
+        )],
+        "{report}"
+    );
+
+    // Session keys its functions by id and refuses a list of them. So does
+    // the check, on the runtime file itself.
     runtime["functions"] = json!({"entries": [{
         "id": "apply",
         "callers": {"page": {"signIns": ["staff"]}},
         "asCaller": [{"product": "farmers", "module": "farmers"}]
     }]});
-    let session = root.join("session-runtime.yaml");
     fs::write(&session, runtime.to_string()).unwrap();
     let report = check(&service, &without_exchange, &facts, Some(&session));
-    let [missing] = report.diagnostics() else {
+    let [refused] = report.diagnostics() else {
         panic!("{report}");
     };
+    assert_eq!(refused.code, "config.invalid-type");
+    assert_eq!(refused.path, "/functions/entries");
     assert_eq!(
-        missing.code,
-        "identity.session.call-context-verifier-missing"
+        refused.source.as_ref().unwrap().file,
+        session.display().to_string()
     );
-    assert_eq!(missing.path, "/functions/entries/0/asCaller/0");
 
     // A deployment whose only function is public signs no call context.
     service["functions"] = json!({"lookup": {

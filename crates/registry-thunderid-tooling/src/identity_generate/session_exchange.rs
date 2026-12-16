@@ -53,7 +53,7 @@ struct Functions {
     #[serde(default)]
     service_identities: Vec<registry_platform_config::session_functions::ServiceIdentity>,
     #[serde(default)]
-    entries: Vec<Function>,
+    entries: BTreeMap<LocalId, Function>,
     #[serde(flatten)]
     _other: BTreeMap<String, serde::de::IgnoredAny>,
 }
@@ -378,11 +378,10 @@ pub(super) fn project(source: Option<Source<'_>>) -> Result<Projection, ToolingE
     }
     // Session refuses a reach whose module is absent, has no product, or
     // uses the person audience without declaring it; this check skips one.
-    for (index, function) in runtime
+    for (id, function) in runtime
         .functions
         .iter()
-        .flat_map(|functions| functions.entries.iter())
-        .enumerate()
+        .flat_map(|functions| &functions.entries)
         .filter(|(_, function)| function.callers.public.is_none())
     {
         let reaches = function
@@ -412,7 +411,7 @@ pub(super) fn project(source: Option<Source<'_>>) -> Result<Projection, ToolingE
             };
             if let (Some(product), Some(audience)) = (&module.product, audience) {
                 result.destinations.push(Destination {
-                    pointer: format!("/functions/entries/{index}/{at}"),
+                    pointer: format!("/functions/entries/{}/{at}", id.as_str()),
                     module: reach.module.clone(),
                     product: product.clone(),
                     audience: audience.clone(),
@@ -1007,7 +1006,67 @@ fn format_exchange_report_line(
 
 #[cfg(test)]
 mod tests {
-    use super::format_exchange_report_line;
+    use super::{format_exchange_report_line, project, Severity, Source};
+
+    /// A runtime Session itself reads and ships, with a function that reaches
+    /// two products as its caller. A fixture of this crate cannot stand in for
+    /// it: one that shared the projection's mistake would pass.
+    #[test]
+    fn a_shipped_session_runtime_with_functions_is_read_by_function_id() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../registry-session/tests/gateway/runtime-functions.yaml"
+        );
+        let text = std::fs::read_to_string(path).unwrap();
+        let projection = project(Some(Source {
+            label: "runtime-functions.yaml",
+            bytes: text.as_bytes(),
+        }))
+        .map_err(|error| error.to_string())
+        .unwrap();
+        let document = projection.session_document.as_ref().unwrap();
+        let line_of = |needle: &str| {
+            text.lines()
+                .position(|line| line.contains(needle))
+                .map(|index| index + 1)
+        };
+        let reached: Vec<_> = projection
+            .destinations
+            .iter()
+            .map(|destination| {
+                let placed = document.diagnostic_at_value(
+                    Severity::Error,
+                    "test",
+                    &destination.pointer,
+                    "",
+                    "",
+                );
+                (
+                    destination.pointer.as_str(),
+                    destination.product.as_str(),
+                    destination.audience.as_str(),
+                    placed.source.and_then(|source| source.line),
+                )
+            })
+            .collect();
+        assert_eq!(
+            reached,
+            [
+                (
+                    "/functions/entries/renew/asCaller/0",
+                    "breg",
+                    "https://api.example/person",
+                    line_of("module: registry}"),
+                ),
+                (
+                    "/functions/entries/renew/asCaller/1",
+                    "casework",
+                    "https://casework.example/api",
+                    line_of("module: casework}"),
+                ),
+            ]
+        );
+    }
 
     #[test]
     fn format_exchange_report_line_uses_grammatical_product_and_role_lists() {
