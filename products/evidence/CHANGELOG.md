@@ -59,6 +59,11 @@
   For `registry.evidence.audit.public-check/v1` access attempts, accept
   optional `traceId` only. Schema versions stay the same. Omit absent fields
   instead of writing `null`.
+- BREAKING: Before upgrading, update closed audit readers to accept optional
+  `record.traceId` on `registry-evidence-oid4vci-audit/v1` and
+  `registry-evidence-oid4vp-audit/v1` records. Both front ends write it for
+  audited HTTP calls. Schema versions stay the same. The field is omitted when
+  absent, never written as `null`.
 - BREAKING: Rust callers constructing `EvidenceAuditEvent` or
   `EvidenceRequestBatchAuditEvent` must supply `call_context` (`Option<CallContextAudit>`).
   Only `EvidenceAuditEvent` also gains `trace_id` (`Option<TraceId>`).
