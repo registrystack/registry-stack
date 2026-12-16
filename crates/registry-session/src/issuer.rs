@@ -305,22 +305,62 @@ fn exchange_deadline(
     Some(deadline.min(issuance_deadline))
 }
 
-fn exchange_scopes_within_request(granted: &[String], requested: &[String]) -> bool {
-    granted
+fn same_scope_set<S: AsRef<str>>(stated: &[S], requested: &[String]) -> bool {
+    stated
         .iter()
-        .all(|scope| requested.iter().any(|allowed| allowed == scope))
+        .all(|scope| requested.iter().any(|allowed| allowed == scope.as_ref()))
+        && requested
+            .iter()
+            .all(|scope| stated.iter().any(|given| given.as_ref() == scope))
 }
 
 fn exchange_scope_claim_accepted(claim: Option<&Value>, requested: &[String]) -> bool {
     let Some(claim) = claim else {
         return true;
     };
-    let Some(tokens) = scope_claim_tokens(claim) else {
-        return false;
-    };
-    tokens
-        .iter()
-        .all(|scope| requested.iter().any(|allowed| allowed == scope))
+    scope_claim_tokens(claim).is_some_and(|tokens| same_scope_set(&tokens, requested))
+}
+
+/// The requested scope names the exchange left out and the names it added,
+/// from the first of the response `scope` parameter and the token's `scope`
+/// and `scp` claims that differs from the request. A non-empty request
+/// answered with no scope anywhere misses every requested scope. A malformed
+/// claim is left to `exchange_token_accepted`, which refuses it.
+fn exchange_scope_mismatch(
+    granted: Option<&[String]>,
+    claims: &Value,
+    requested: &[String],
+) -> Option<(Vec<String>, Vec<String>)> {
+    let claimed: Vec<Vec<&str>> = ["scope", "scp"]
+        .into_iter()
+        .filter_map(|name| claims.get(name))
+        .filter_map(scope_claim_tokens)
+        .collect();
+    let stated_nowhere =
+        granted.is_none() && claims.get("scope").is_none() && claims.get("scp").is_none();
+    if stated_nowhere {
+        return (!requested.is_empty()).then(|| (requested.to_vec(), Vec::new()));
+    }
+    let statements = granted
+        .map(|scopes| scopes.iter().map(String::as_str).collect::<Vec<_>>())
+        .into_iter()
+        .chain(claimed);
+    statements
+        .filter(|stated| !same_scope_set(stated, requested))
+        .map(|stated| {
+            let missing = requested
+                .iter()
+                .filter(|scope| !stated.contains(&scope.as_str()))
+                .cloned()
+                .collect();
+            let extra = stated
+                .iter()
+                .filter(|scope| !requested.iter().any(|wanted| wanted == *scope))
+                .map(|scope| (*scope).to_owned())
+                .collect();
+            (missing, extra)
+        })
+        .next()
 }
 
 fn exchange_token_accepted(
@@ -610,15 +650,25 @@ impl Redeemer for HttpIssuer {
             return Err(GrantError::Refused);
         };
         let (_, requested_scopes) = exchange.configured_resource_and_scopes();
-        if issued
-            .granted_scopes
-            .as_deref()
-            .is_some_and(|granted| !exchange_scopes_within_request(granted, requested_scopes))
-        {
+        let header = issued.access_token.authorization_header_value();
+        // An unreadable token is refused by `exchange_token_accepted` below.
+        let mismatch = header
+            .to_str()
+            .ok()
+            .and_then(|value| value.strip_prefix("Bearer "))
+            .and_then(jwt_claims)
+            .and_then(|claims| {
+                exchange_scope_mismatch(issued.granted_scopes.as_deref(), &claims, requested_scopes)
+            });
+        if let Some((missing, extra)) = mismatch {
+            // Scope names are configuration, not personal data. The token is
+            // never logged.
             tracing::warn!(
                 sign_in_kind = kind,
                 audience = resource,
-                "the product token exchange returned an unrequested scope"
+                ?missing,
+                ?extra,
+                "the product token exchange returned scopes that differ from the request"
             );
             return Err(GrantError::Refused);
         }
@@ -1453,6 +1503,15 @@ pub(crate) mod tests {
         assert!(!check(
             json!({"aud": resource, "sub": subject, "scp": ["records:read"]}),
             &[]
+        ));
+        let both = vec!["records:read".to_owned(), "records:write".to_owned()];
+        assert!(!check(
+            json!({"aud": resource, "sub": subject, "scope": "records:read"}),
+            &both
+        ));
+        assert!(check(
+            json!({"aud": resource, "sub": subject, "scp": "records:write records:read"}),
+            &both
         ));
     }
 }

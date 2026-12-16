@@ -8,7 +8,7 @@ use axum::http::StatusCode;
 use registry_platform_crypto::{generate_private_jwk, GeneratedKeyAlgorithm};
 use serde_json::{json, Value};
 use support::{
-    external_kind, page, AuditSink, FakeIssuer, Fault, Harness, Options, TestClock,
+    captured_logs, external_kind, page, AuditSink, FakeIssuer, Fault, Harness, Options, TestClock,
     CASEWORK_AUDIENCE, EXCHANGE_CLIENT, FLOW_COOKIE, PERSON_AUDIENCE, SESSION_COOKIE, STAFF_CLIENT,
 };
 
@@ -126,6 +126,13 @@ async fn product_exchange_scopes_follow_the_requested_audience() {
             &scopes,
         )
         .await;
+        // The issuer answers each audience with exactly the scopes it was asked for.
+        harness.issuer.exchange_answers(
+            expected
+                .iter()
+                .map(|scope| scope.map_or(json!({}), |scope| json!({"scope": scope})))
+                .collect(),
+        );
         harness.sign_in("/staff/", "external-reviewer").await;
         let requests = harness.issuer.take_exchange_requests();
         assert_eq!(requests.len(), 2);
@@ -324,6 +331,9 @@ async fn configured_exchange_scopes_are_sent_only_to_the_product_issuer() {
         ..Options::default()
     })
     .await;
+    harness
+        .issuer
+        .exchange_answers(vec![json!({"scope": "records:read review:read"}); 2]);
     assert_eq!(harness.sign_in("/staff/", "person").await.hops, 1);
     let requests = harness.issuer.take_exchange_requests();
     assert_eq!(requests.len(), 2);
@@ -605,6 +615,154 @@ async fn widened_exchange_response_or_claim_scope_refuses_the_whole_sign_in() {
     let signed = harness.sign_in("/staff/", "person").await;
     assert_eq!(signed.hops, 1);
     assert_eq!(harness.store.session_count(), 1);
+}
+
+#[tokio::test]
+async fn exchange_returning_fewer_scopes_than_requested_refuses_the_whole_sign_in() {
+    // In a two-product sign-in, a narrowed scope set on one audience (in the
+    // response scope parameter or the token's scope or scp claim) refuses
+    // the whole sign-in and keeps no grant.
+    let scopes = format!(
+        "{{{PERSON_AUDIENCE}: [records:read], {CASEWORK_AUDIENCE}: [casework:work, casework:read]}}"
+    );
+    let (harness, _) = setup_with_product_scopes(Options::default(), &scopes).await;
+    let narrowed_claim = harness.issuer.machine_jwt(
+        "at+jwt",
+        json!({"sub": "person", "aud": CASEWORK_AUDIENCE, "scope": "casework:work"}),
+    );
+    let narrowed_scp = harness.issuer.machine_jwt(
+        "at+jwt",
+        json!({"sub": "person", "aud": CASEWORK_AUDIENCE, "scp": ["casework:work"]}),
+    );
+    let narrowed_claim_exact_response = harness.issuer.machine_jwt(
+        "at+jwt",
+        json!({"sub": "person", "aud": CASEWORK_AUDIENCE, "scope": "casework:read"}),
+    );
+    for second_answer in [
+        json!({"scope": "casework:work"}),
+        json!({"scope": ""}),
+        json!({"access_token": narrowed_claim}),
+        json!({"access_token": narrowed_scp}),
+        json!({
+            "access_token": narrowed_claim_exact_response,
+            "scope": "casework:work casework:read",
+        }),
+    ] {
+        harness
+            .issuer
+            .exchange_answers(vec![json!({"scope": "records:read"}), second_answer]);
+        let answer = harness.sign_in_attempt("/staff/", "person").await;
+        assert_eq!(answer.status, StatusCode::BAD_REQUEST);
+        assert!(answer.cookie_pair(SESSION_COOKIE).is_none());
+        assert_eq!(harness.store.session_count(), 0);
+        assert_eq!(harness.issuer.take_exchange_requests().len(), 2);
+    }
+
+    // The same scopes in another order are the requested set.
+    harness.issuer.exchange_answers(vec![
+        json!({"scope": "records:read"}),
+        json!({"scope": "casework:read casework:work"}),
+    ]);
+    assert_eq!(harness.sign_in("/staff/", "person").await.hops, 1);
+    assert_eq!(harness.store.session_count(), 1);
+}
+
+#[tokio::test]
+async fn exchange_token_without_any_scope_when_scopes_were_requested_refuses_the_whole_sign_in() {
+    // A non-empty request answered by a token that states no scope in the
+    // response or in a claim refuses the whole sign-in, on either audience.
+    let scopes =
+        format!("{{{PERSON_AUDIENCE}: [records:read], {CASEWORK_AUDIENCE}: [casework:work]}}");
+    let (harness, _) = setup_with_product_scopes(Options::default(), &scopes).await;
+    // A refused first audience stops before the second exchange.
+    for (answers, exchanges) in [
+        (vec![json!({"scope": "records:read"}), json!({})], 2),
+        (vec![json!({}), json!({"scope": "casework:work"})], 1),
+    ] {
+        harness.issuer.exchange_answers(answers);
+        let answer = harness.sign_in_attempt("/staff/", "person").await;
+        assert_eq!(answer.status, StatusCode::BAD_REQUEST);
+        assert!(answer.cookie_pair(SESSION_COOKIE).is_none());
+        assert_eq!(harness.store.session_count(), 0);
+        assert_eq!(harness.issuer.take_exchange_requests().len(), exchanges);
+    }
+}
+
+#[tokio::test]
+async fn exchange_scope_mismatch_log_names_audience_missing_and_extra_but_no_token() {
+    captured_logs();
+    let scopes = format!(
+        "{{{PERSON_AUDIENCE}: [records:read], {CASEWORK_AUDIENCE}: [casework:mismatch-kept, casework:mismatch-missing]}}"
+    );
+    let (harness, _) = setup_with_product_scopes(Options::default(), &scopes).await;
+    let token = harness.issuer.machine_jwt(
+        "at+jwt",
+        json!({
+            "sub": "person",
+            "aud": CASEWORK_AUDIENCE,
+            "jti": "scope-mismatch-log-token",
+            "scope": "casework:mismatch-kept casework:mismatch-extra",
+        }),
+    );
+    harness.issuer.exchange_answers(vec![
+        json!({"scope": "records:read"}),
+        json!({"access_token": token}),
+    ]);
+    let answer = harness.sign_in_attempt("/staff/", "person").await;
+    assert_eq!(answer.status, StatusCode::BAD_REQUEST);
+    assert_eq!(harness.store.session_count(), 0);
+
+    let text = captured_logs();
+    // The shared subscriber colours field names; compare the plain text.
+    let plain = |line: &str| {
+        let mut out = String::new();
+        let mut escape = false;
+        for character in line.chars() {
+            match (escape, character) {
+                (false, '\u{1b}') => escape = true,
+                (false, _) => out.push(character),
+                (true, 'm') => escape = false,
+                (true, _) => {}
+            }
+        }
+        out
+    };
+    let line = text
+        .lines()
+        .map(plain)
+        .find(|line| {
+            line.contains("the product token exchange returned scopes that differ from the request")
+                && line.contains("casework:mismatch-missing")
+        })
+        .expect("one operator line names the scope mismatch");
+    assert!(
+        line.contains("sign_in_kind="),
+        "the line names the sign-in kind"
+    );
+    assert!(
+        line.contains(CASEWORK_AUDIENCE),
+        "the line names the audience"
+    );
+    assert!(line.contains("missing="), "the line names missing scopes");
+    assert!(line.contains("extra="), "the line names extra scopes");
+    assert!(
+        line.contains("casework:mismatch-extra"),
+        "the line names the extra scope"
+    );
+    assert!(
+        !line.contains("casework:mismatch-kept"),
+        "a matching scope is not named"
+    );
+    let signature = token.rsplit('.').next().expect("signature");
+    assert!(!text.contains(&token), "the logs carry no product token");
+    assert!(
+        !text.contains(signature),
+        "the logs carry no token signature"
+    );
+    assert!(
+        !text.contains("scope-mismatch-log-token"),
+        "the logs carry no token claim"
+    );
 }
 
 #[tokio::test]
