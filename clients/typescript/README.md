@@ -1017,6 +1017,14 @@ npm --prefix clients/typescript run build
 `test` runs the Node tests. `test:deno` runs the transport and delivery tests
 under Deno and needs Deno installed.
 
+To run the live tests, build the product and operator binaries from the same
+checkout and build the client as above. You also need Docker, Python 3,
+Node.js 24, Deno and Playwright's Chromium.
+Set `SESSION_TEST_DATABASE_URL` to a disposable PostgreSQL database on
+loopback without TLS. Registry Session uses one role for both migrations
+and runtime access. From the repository root, run
+`npm --prefix clients/typescript run test:live -- --require-deno`.
+
 For repository maintenance, use `npm run generate` to refresh committed examples
 and `npm run check:generated` to verify them. The `--local-imports` flag is for
 maintaining individual examples in this repository. In your application, use

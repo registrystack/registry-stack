@@ -124,6 +124,42 @@ export function writeTextAuditKey(path: string): void {
   writePrivateFile(path, randomBytes(32).toString('hex'))
 }
 
+const sessionTestDatabaseEnv = 'SESSION_TEST_DATABASE_URL'
+
+// Session keeps its sessions in its own PostgreSQL database. The live suite
+// takes a disposable test database from the environment and never passes the
+// variable on to a child process.
+export function sessionTestDatabaseUrl(source: NodeJS.ProcessEnv = process.env): string {
+  const url = source[sessionTestDatabaseEnv]
+  if (!url) {
+    throw new Error(
+      `Set ${sessionTestDatabaseEnv} to a disposable test PostgreSQL database on a loopback address ` +
+      'for registry-session. One role runs its migrations and its runtime.',
+    )
+  }
+  return url
+}
+
+// Writes the database URL and a raw 32-byte sealing key as private files in
+// `secretsDir`, and returns the runtime file's `session` member, which names
+// them by reference only.
+export function writeSessionStore(secretsDir: string, databaseUrl: string): string {
+  writePrivateFile(join(secretsDir, 'store-database-url'), databaseUrl)
+  writePrivateFile(join(secretsDir, 'store-sealing-key'), randomBytes(32))
+  return stringify({
+    session: {
+      store: {
+        database: {
+          runtimeUrlRef: 'secret:file/store-database-url',
+          migrationUrlRef: 'secret:file/store-database-url',
+          transport: 'loopback-plaintext',
+        },
+        sealingKeys: { current: { version: 1, keyRef: 'secret:file/store-sealing-key' } },
+      },
+    },
+  })
+}
+
 type IssuerEndpoints = Pick<LocalIssuer, 'origin' | 'jwksUri'>
 
 export function oid4vpTokenRoles(issuer: IssuerEndpoints, audience: string): string {
@@ -1087,6 +1123,7 @@ export interface StartLiveEnvironmentOptions {
 export async function startLiveEnvironment(options: StartLiveEnvironmentOptions = {}): Promise<LiveEnvironment> {
   const signal = options.signal
   throwIfAborted(signal)
+  const sessionDatabaseUrl = sessionTestDatabaseUrl()
   const binaries = resolveBinaries()
   // Canonicalize the scratch root because Registry Stack config loaders refuse
   // paths that cross symbolic links (such as /var -> /private/var on macOS).
@@ -1441,7 +1478,7 @@ export async function startLiveEnvironment(options: StartLiveEnvironmentOptions 
       'audit:',
       '  hashKeyRef: secret:file/audit-key',
       `  path: ${join(sessionAuditDir, 'audit.jsonl')}`,
-      '',
+      writeSessionStore(sessionSecrets, sessionDatabaseUrl),
     ].join('\n'))
     const sessionProc = spawn(
       binaries.registrySession!,

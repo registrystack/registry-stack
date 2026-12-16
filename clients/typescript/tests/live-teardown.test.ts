@@ -648,7 +648,7 @@ test('the CLI exits 1 and preserves recovery state while an owned rstack child s
     import { dirname, join } from 'node:path'
     const stateDir = process.env.RSTACK_DEV_STATE_DIR
     const [action, run] = process.argv.slice(5)
-    for (const name of ['RSTACK_DEV_DATABASE_URL', 'DOCKER_HOST', 'LIVE_TEST_AMBIENT_CREDENTIAL']) {
+    for (const name of ['RSTACK_DEV_DATABASE_URL', 'SESSION_TEST_DATABASE_URL', 'DOCKER_HOST', 'LIVE_TEST_AMBIENT_CREDENTIAL']) {
       assert.ok(!(name in process.env), name + ' reached the fixture subprocess')
     }
     assert.equal(process.env.DOCKER_CONFIG, join(dirname(stateDir), '.docker'))
@@ -692,6 +692,7 @@ test('the CLI exits 1 and preserves recovery state while an owned rstack child s
     env: {
       TMPDIR: root, PATH: root, CARGO_TARGET_DIR: target, RSTACK_BIN: rstack,
       RSTACK_DEV_DATABASE_URL: 'unused-test-database',
+      SESSION_TEST_DATABASE_URL: 'unused-session-test-database',
       DOCKER_HOST: 'unused-test-docker-host',
       LIVE_TEST_AMBIENT_CREDENTIAL: 'synthetic-test-sentinel',
     },
