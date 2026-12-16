@@ -1395,7 +1395,7 @@ fn predecessor_sources_still_refuse_an_unrelated_retired_key() {
     assert!(error.diagnostics()[0].path.ends_with(".changeControl"));
 }
 
-fn v058_membership_successor(fixture: &str) -> (VerifiedPredecessorPackage, PreparedPackage) {
+fn load_v058_membership_predecessor(fixture: &str) -> (VerifiedPredecessorPackage, Value) {
     let archive = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests/fixtures")
         .join(fixture)
@@ -1410,7 +1410,11 @@ fn v058_membership_successor(fixture: &str) -> (VerifiedPredecessorPackage, Prep
         .unwrap()
         .to_json_value();
     project["recordTypes"]["membership"]["membership"]["profiles"] = json!(["clerk"]);
+    (seal, project)
+}
 
+fn v058_membership_successor(fixture: &str) -> (VerifiedPredecessorPackage, PreparedPackage) {
+    let (seal, project) = load_v058_membership_predecessor(fixture);
     let successor = prepare_package(PackageBuildRequest {
         from_package_digest: Some(seal.package_digest().to_owned()),
         migration_plan: PackageMigrationPlanInput::SuccessorFromBaseline {
@@ -1429,7 +1433,7 @@ fn membership_lock_statements(statements: &[DdlStatement]) -> Vec<&DdlStatement>
         .collect()
 }
 
-fn assert_v058_membership_refresh(successor: &PreparedPackage) -> &DdlStatement {
+fn assert_v058_function_drops_guarded_and_plan_rebuilt(successor: &PreparedPackage) {
     let plan = &successor.manifest().migration_plan;
     for statement in &plan.statements {
         if statement.sql.starts_with("DROP FUNCTION ") {
@@ -1446,7 +1450,12 @@ fn assert_v058_membership_refresh(successor: &PreparedPackage) -> &DdlStatement 
         canonicalize_json(&json!(rebuilt)).unwrap(),
         successor.file_bytes()["database/migration-plan.json"]
     );
+}
 
+fn assert_v058_membership_refresh(successor: &PreparedPackage) -> &DdlStatement {
+    assert_v058_function_drops_guarded_and_plan_rebuilt(successor);
+
+    let plan = &successor.manifest().migration_plan;
     let lock = crate::membership::lock_function_name("clerk", "membership");
     let generated = membership_lock_statements(&successor.registry().ddl().statements);
     assert_eq!(generated.len(), 1);
@@ -1486,6 +1495,246 @@ fn v058_with_apply_drops_the_boolean_membership_lock_before_creating_its_replace
     assert!(archived[0].sql.contains("(uuid) RETURNS boolean"));
     let generated = assert_v058_membership_refresh(&successor);
     assert_eq!(generated.id, archived[0].id);
+}
+
+#[test]
+fn v058_without_apply_guards_retiring_the_absent_membership_lock() {
+    use crate::migration_plan::{
+        ArtifactDigestBinding, MigrationRehearsalReceipt, RehearsalFixture, ReviewedChangeCover,
+        ReviewedMigrationAssertionDescriptor, ReviewedMigrationDescriptor, ReviewedMigrationFile,
+        ReviewedMigrationObject, ReviewedMigrationObjectKind, ReviewedMigrationRecovery,
+        ReviewedMigrationSource, ReviewedMigrationStepDescriptor,
+    };
+
+    let (seal, mut project) = load_v058_membership_predecessor("v0.58.0-membership-predecessor");
+    assert!(membership_lock_statements(&seal.manifest.migration_plan.statements).is_empty());
+
+    // Retire the membership source and drop clerk's membership boundaries so
+    // the successor no longer needs the membership lock v0.58.0 never installed.
+    project["recordTypes"]
+        .as_object_mut()
+        .unwrap()
+        .remove("membership");
+    let unrestricted_targets = json!([
+        {"recordType": "target", "rowBoundaries": "unrestricted"},
+        {"recordType": "organization", "rowBoundaries": "unrestricted"}
+    ]);
+    project["accessProfiles"]["clerk"]["permissions"]["actions"][0]["targets"] =
+        unrestricted_targets.clone();
+    project["accessProfiles"]["clerk"]["permissions"]["proposals"][0]["targets"] =
+        unrestricted_targets;
+
+    let request = membership_request(&project);
+    let candidate = prepare_package(request.clone()).unwrap();
+    let change_set = compiled_registry_change_set_from_baseline(
+        seal.migration_baseline(),
+        candidate.registry(),
+        seal.package_digest(),
+    );
+
+    let mut access_covers = change_set
+        .changes
+        .iter()
+        .filter(|change| change.class == CompiledRegistryChangeClass::AccessOrDisclosureChange)
+        .map(ReviewedChangeCover::from)
+        .collect::<Vec<_>>();
+    access_covers.sort();
+    assert!(!access_covers.is_empty());
+
+    let access_base = "modules/core/migrations/a-action-policy";
+    let access_descriptor = ReviewedMigrationDescriptor {
+        id: "a-action-policy".to_owned(),
+        change_class: CompiledRegistryChangeClass::AccessOrDisclosureChange,
+        covers: access_covers,
+        recovery: ReviewedMigrationRecovery::ExactTargetResume,
+        history: None,
+        lock_timeout_ms: 10_000,
+        statement_timeout_ms: 60_000,
+        steps: Vec::new(),
+        pre_assertions: Vec::new(),
+        post_assertions: Vec::new(),
+        rehearsal_receipt_path: format!("{access_base}/rehearsal.json"),
+        backup_binding_path: None,
+    };
+    let access_descriptor_bytes = canonicalize_json(&json!(access_descriptor)).unwrap();
+    let access_receipt = MigrationRehearsalReceipt {
+        prior_package_digest: seal.package_digest().to_owned(),
+        prior_schema_fingerprint: seal.schema_fingerprint().to_owned(),
+        plan_sha256: digest(&access_descriptor_bytes),
+        sql_sha256: Vec::new(),
+        assertion_sha256: Vec::new(),
+        fixture_inventory: Vec::new(),
+        postgres_major: 17,
+        row_assertions: Vec::new(),
+        final_schema_fingerprint: request.schema_fingerprint.clone(),
+    };
+    let access_review = ReviewedMigrationSource {
+        module_id: "core".to_owned(),
+        descriptor: ReviewedMigrationFile {
+            path: format!("{access_base}/descriptor.json"),
+            bytes: access_descriptor_bytes,
+        },
+        files: vec![ReviewedMigrationFile {
+            path: access_descriptor.rehearsal_receipt_path,
+            bytes: canonicalize_json(&json!(access_receipt)).unwrap(),
+        }],
+    };
+
+    let mut destructive_covers = change_set
+        .changes
+        .iter()
+        .filter(|change| change.class == CompiledRegistryChangeClass::DestructiveOrIrreversible)
+        .map(ReviewedChangeCover::from)
+        .collect::<Vec<_>>();
+    destructive_covers.sort();
+    assert_eq!(destructive_covers.len(), 1);
+    assert_eq!(
+        destructive_covers[0].code,
+        CompiledRegistryChangeCode::EntityRemoved
+    );
+
+    let membership_table = seal.migration_baseline().entities["membership"]
+        .physical_table
+        .clone();
+    let target_table = seal.migration_baseline().entities["target"]
+        .physical_table
+        .clone();
+    let retire_base = "modules/core/migrations/b-retire-membership";
+    let step_path = format!("{retire_base}/steps/drop-membership.sql");
+    let pre_path = format!("{retire_base}/assertions/pre.sql");
+    let post_path = format!("{retire_base}/assertions/post.sql");
+    let fixture_path = format!("{retire_base}/fixtures/representative.jsonl");
+    let step_sql = format!("DROP TABLE registry_data.{membership_table}").into_bytes();
+    let pre_sql = format!("SELECT pg_catalog.count(*) >= 0 FROM registry_data.{membership_table}")
+        .into_bytes();
+    let post_sql =
+        format!("SELECT pg_catalog.count(*) >= 0 FROM registry_data.{target_table}").into_bytes();
+    let fixture_bytes = b"{\"fixture\":\"representative\"}\n".to_vec();
+
+    let retire_descriptor = ReviewedMigrationDescriptor {
+        id: "b-retire-membership".to_owned(),
+        change_class: CompiledRegistryChangeClass::DestructiveOrIrreversible,
+        covers: destructive_covers,
+        recovery: ReviewedMigrationRecovery::ExactTargetResume,
+        history: None,
+        lock_timeout_ms: 10_000,
+        statement_timeout_ms: 60_000,
+        steps: vec![ReviewedMigrationStepDescriptor::TransactionalSql {
+            id: "drop-membership".to_owned(),
+            sql_path: step_path.clone(),
+            objects: vec![ReviewedMigrationObject {
+                schema: "registry_data".to_owned(),
+                table: membership_table.clone(),
+                entity_id: "membership".to_owned(),
+                kind: ReviewedMigrationObjectKind::RecordType,
+                member_id: None,
+                physical_name: membership_table,
+            }],
+            affected_rows: None,
+        }],
+        pre_assertions: vec![ReviewedMigrationAssertionDescriptor {
+            id: "pre".to_owned(),
+            sql_path: pre_path.clone(),
+        }],
+        post_assertions: vec![ReviewedMigrationAssertionDescriptor {
+            id: "post".to_owned(),
+            sql_path: post_path.clone(),
+        }],
+        rehearsal_receipt_path: format!("{retire_base}/rehearsal.json"),
+        backup_binding_path: Some(format!("{retire_base}/backup.json")),
+    };
+    let retire_descriptor_bytes = canonicalize_json(&json!(retire_descriptor)).unwrap();
+    let retire_receipt = MigrationRehearsalReceipt {
+        prior_package_digest: seal.package_digest().to_owned(),
+        prior_schema_fingerprint: seal.schema_fingerprint().to_owned(),
+        plan_sha256: digest(&retire_descriptor_bytes),
+        sql_sha256: vec![ArtifactDigestBinding {
+            path: step_path.clone(),
+            sha256: digest(&step_sql),
+        }],
+        assertion_sha256: vec![
+            ArtifactDigestBinding {
+                path: pre_path.clone(),
+                sha256: digest(&pre_sql),
+            },
+            ArtifactDigestBinding {
+                path: post_path.clone(),
+                sha256: digest(&post_sql),
+            },
+        ],
+        fixture_inventory: vec![RehearsalFixture {
+            id: "representative".to_owned(),
+            path: fixture_path.clone(),
+            sha256: digest(&fixture_bytes),
+            row_count: 1,
+        }],
+        postgres_major: 17,
+        row_assertions: Vec::new(),
+        final_schema_fingerprint: request.schema_fingerprint.clone(),
+    };
+    let retire_review = ReviewedMigrationSource {
+        module_id: "core".to_owned(),
+        descriptor: ReviewedMigrationFile {
+            path: format!("{retire_base}/descriptor.json"),
+            bytes: retire_descriptor_bytes,
+        },
+        files: vec![
+            ReviewedMigrationFile {
+                path: step_path,
+                bytes: step_sql,
+            },
+            ReviewedMigrationFile {
+                path: pre_path,
+                bytes: pre_sql,
+            },
+            ReviewedMigrationFile {
+                path: post_path,
+                bytes: post_sql,
+            },
+            ReviewedMigrationFile {
+                path: fixture_path,
+                bytes: fixture_bytes,
+            },
+            ReviewedMigrationFile {
+                path: retire_descriptor.rehearsal_receipt_path,
+                bytes: canonicalize_json(&json!(retire_receipt)).unwrap(),
+            },
+        ],
+    };
+
+    let successor = prepare_package(PackageBuildRequest {
+        from_package_digest: Some(seal.package_digest().to_owned()),
+        migration_plan: PackageMigrationPlanInput::ReviewedSuccessorFromBaseline {
+            prior_baseline: Box::new(seal.migration_baseline().clone()),
+            prior_schema_fingerprint: seal.schema_fingerprint().to_owned(),
+            migrations: vec![access_review, retire_review],
+        },
+        ..request
+    })
+    .unwrap();
+
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path().join("successor");
+    successor.publish_to_directory(&root).unwrap();
+    let context = PackageLoadContext {
+        posture: registry_platform_config::Posture::Development,
+    };
+    let verified = load_package(&root, &context).unwrap();
+    assert!(membership_lock_statements(&verified.registry().ddl().statements).is_empty());
+
+    let lock = crate::membership::lock_function_name("clerk", "membership");
+    let planned = membership_lock_statements(&successor.manifest().migration_plan.statements);
+    assert_eq!(planned.len(), 1);
+    assert_eq!(planned[0].id, format!("registry_context.{lock}.drop"));
+    assert_eq!(planned[0].kind, DdlStatementKind::Function);
+    assert_eq!(
+        planned[0].sql,
+        format!(
+            "DROP FUNCTION IF EXISTS registry_context.{}(uuid)",
+            quote_identifier(&lock)
+        )
+    );
+    assert_v058_function_drops_guarded_and_plan_rebuilt(&successor);
 }
 
 #[test]
