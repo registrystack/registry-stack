@@ -246,6 +246,45 @@ async fn product_read(
     jti
 }
 
+/// The store files `rstack dev` stages in a run's private root, which the
+/// current Session's file provider resolves.
+const STORE_FILES: [&str; 3] = [
+    "session-runtime-url",
+    "session-migration-url",
+    "session-sealing-key",
+];
+
+/// The store block a current Session reads from those files.
+const STORE_CONFIG: &str = "session:
+  store:
+    database:
+      runtimeUrlRef: secret:file/session-runtime-url
+      migrationUrlRef: secret:file/session-migration-url
+      transport: loopback-plaintext
+    sealingKeys:
+      current:
+        version: 1
+        keyRef: secret:file/session-sealing-key
+";
+
+/// One disposable loopback role serves both references. Each journey seals
+/// under a fresh raw key, so rows another journey left never open as its own.
+fn stage_store_fixture(root: &std::path::Path, url: &str) {
+    for name in &STORE_FILES[..2] {
+        super::super::write_private(&root.join(name), url.as_bytes()).unwrap();
+    }
+    let mut key = Zeroizing::new([0_u8; 32]);
+    getrandom::fill(key.as_mut_slice()).unwrap();
+    super::super::write_private(&root.join(STORE_FILES[2]), key.as_slice()).unwrap();
+}
+
+fn stage_test_store(root: &std::path::Path) {
+    let Ok(url) = std::env::var("SESSION_TEST_DATABASE_URL").map(Zeroizing::new) else {
+        panic!("SESSION_TEST_DATABASE_URL names a disposable loopback PostgreSQL role");
+    };
+    stage_store_fixture(root, &url);
+}
+
 #[test]
 #[ignore = "requires the released v0.53.0 executable via REGISTRY_SESSION_BIN"]
 fn released_session_signs_in_refreshes_and_revokes_at_the_run_issuer() {
@@ -253,17 +292,19 @@ fn released_session_signs_in_refreshes_and_revokes_at_the_run_issuer() {
 }
 
 #[test]
-#[ignore = "requires the current executable via REGISTRY_SESSION_BIN"]
+#[ignore = "requires the current executable via REGISTRY_SESSION_BIN and SESSION_TEST_DATABASE_URL"]
 fn preview_session_renews_after_access_expiry_and_revokes_on_sign_out() {
     run_session_journey(env!("CARGO_PKG_VERSION"), Some(RUN_ID));
 }
 
 #[test]
-#[ignore = "requires REGISTRY_SESSION_BIN and installed TypeScript client dependencies"]
+#[ignore = "requires REGISTRY_SESSION_BIN, SESSION_TEST_DATABASE_URL and installed TypeScript client dependencies"]
 fn public_origin_signs_in_reads_writes_and_signs_out_via_the_preview_gateway() {
     let scratch = tempfile::tempdir().unwrap();
     let root = scratch.path().join("run");
     crate::private_directory(&root).unwrap();
+    // `ProductRunner::start` stages these, and this journey does not call it.
+    stage_test_store(&root);
     let artifact = scratch.path().join("preview");
     fs::create_dir(&artifact).unwrap();
     fs::create_dir(artifact.join("public")).unwrap();
@@ -345,6 +386,10 @@ fn public_origin_signs_in_reads_writes_and_signs_out_via_the_preview_gateway() {
     let terminate = AtomicBool::new(false);
     let mut runner =
         crate::products::ProductRunner::new(Arc::new(input), &root, &terminate).unwrap();
+    // The test role is a plain loopback PostgreSQL URL.
+    runner.assume_staged_session_store(
+        registry_platform_config::DatabaseTransport::LoopbackPlaintext,
+    );
     let issuer = Arc::new(Issuer::create(&root).unwrap());
     let jwk = serde_json::from_value(issuer.public_jwks()["keys"][0].clone()).unwrap();
     let server = runner
@@ -526,6 +571,11 @@ fn run_session_journey(expected_version: &str, namespace: Option<&str>) {
         let namespace_config = namespace
             .map(|run| format!("cookieNamespace: {run}\n"))
             .unwrap_or_default();
+        // The released executable keeps sessions in memory and reads no store.
+        let store_config = namespace.map_or("", |_| {
+            stage_test_store(&secrets);
+            STORE_CONFIG
+        });
         let state_cookie_name = namespace.map_or_else(
             || "__Host-registry-signin".to_owned(),
             |run| format!("registry-signin-{run}"),
@@ -571,7 +621,7 @@ signIns:
 audit:
   hashKeyRef: secret:file/audit
   path: '{}'
-",
+{store_config}",
                 secrets.display(),
                 audit.join("log.jsonl").display()
             ),
@@ -968,4 +1018,28 @@ async fn public_gateway_journey(
     assert!(verify_product_read(&headers, jwk, issuer, true).is_some());
     journeys.sign_out_all().await.unwrap();
     product_task.abort();
+}
+
+#[test]
+fn store_fixture_names_one_role_twice_and_seals_under_a_fresh_key() {
+    let url = "postgresql://session_test@127.0.0.1/session_test?sslmode=disable";
+    let mut keys = Vec::new();
+    for _ in 0..2 {
+        let root = tempfile::tempdir().unwrap();
+        stage_store_fixture(root.path(), url);
+        for name in STORE_FILES {
+            let mode = fs::metadata(root.path().join(name))
+                .unwrap()
+                .permissions()
+                .mode();
+            assert_eq!(mode & 0o777, 0o600, "{name}");
+        }
+        for name in &STORE_FILES[..2] {
+            assert_eq!(fs::read_to_string(root.path().join(name)).unwrap(), url);
+        }
+        let key = fs::read(root.path().join(STORE_FILES[2])).unwrap();
+        assert_eq!(key.len(), 32);
+        keys.push(key);
+    }
+    assert_ne!(keys[0], keys[1]);
 }

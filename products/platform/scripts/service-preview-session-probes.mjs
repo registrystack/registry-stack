@@ -472,7 +472,7 @@ roles:
     run = first.run_id
     const origin = loopback(first.application)
     const context = await browser.newContext()
-    let page = await signIn(context, origin, 'registrar')
+    const page = await signIn(context, origin, 'registrar')
     const call = () => page.evaluate(async key => {
       const response = await fetch('/api/functions/session-probe', {
         method: 'POST', headers: { Accept: 'application/json', 'Idempotency-Key': key, 'Registry-Client': 'page' },
@@ -494,12 +494,12 @@ roles:
       assert.equal(body.caller.person.claims.rstack_dev_actor, 'registrar')
       assert.ok(body.records > 0, 'The signed product read through the function must succeed.')
     }
-    async function signInAgain() {
-      const stale = await requestJson(context, origin, '/session/me')
-      assert.equal(stale.status, 401, 'Session must reject a cookie from before restart.')
-      assert.equal(stale.body.code, 'session.expired')
-      await page.close()
-      page = await signIn(context, origin, 'registrar')
+    // Session keeps its sessions in the run's database, so the cookie from
+    // before a restart still names the person who signed in.
+    async function keptAcrossRestart() {
+      const kept = await requestJson(context, origin, '/session/me')
+      assert.equal(kept.status, 200, 'Session must keep a cookie from before restart.')
+      assert.equal(kept.body?.claims?.rstack_dev_actor, 'registrar')
       await assertProductRead()
     }
     async function statusWhen(predicate, reason) {
@@ -554,7 +554,7 @@ roles:
       await replace(entry, source)
     }
     const added = await published(1, 2)
-    await signInAgain()
+    await keptAcrossRestart()
     await assertFunction()
     if (forwarded) {
       assert.ok(added >= 3, `Expected a fresh generation after the failed first build, got ${added}.`)
@@ -564,7 +564,7 @@ roles:
 
     await replace(file, serviceWithFunction(3))
     const limited = await published(added, 3)
-    await signInAgain()
+    await keptAcrossRestart()
     await assertFunction()
 
     const hotCode = source.replace('records: items.length', 'records: items.length, codeReloaded: true')
@@ -597,13 +597,13 @@ roles:
     )
     const restoredRuntime = JSON.parse(await readFile(restored.runtimeConfigs.session, 'utf8'))
     assert.equal(restoredRuntime.functions.entries['session-probe'].timeoutSeconds, 3)
-    await signInAgain()
+    await keptAcrossRestart()
     await assertFunction()
     assert.equal((await call()).body.codeReloaded, true)
 
     await replace(file, withoutFunctions)
     await published(hot)
-    await signInAgain()
+    await keptAcrossRestart()
     assert.equal((await call()).status, 404)
     const stopped = await dev('stop', run, '--clean')
     assert.equal(stopped.status, 'stopped')

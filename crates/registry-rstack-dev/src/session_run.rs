@@ -10,7 +10,7 @@ use std::{
 };
 
 use anyhow::{ensure, Context, Result};
-use registry_platform_config::session_functions::SessionFunctionsBlock;
+use registry_platform_config::{session_functions::SessionFunctionsBlock, DatabaseTransport};
 use registry_platform_crypto::{generate_private_jwk, GeneratedKeyAlgorithm};
 use serde_json::{json, Value};
 
@@ -25,6 +25,10 @@ pub(super) const CLIENT_SECRET: &str = "session-client-secret";
 pub(super) const AUDIT_KEY: &str = "session-audit-key";
 pub(super) const RUNTIME_FILE: &str = "session-runtime.json";
 pub(super) const CALL_CONTEXT_KEY: &str = "session-call-context-key";
+/// The file prefix of the run's Session database URLs, staged once per run.
+pub(super) const STORE: &str = "session";
+/// The run's Session sealing key, 32 random bytes staged once per run.
+pub(super) const SEALING_KEY: &str = "session-sealing-key";
 const CALL_CONTEXT_JWKS: &str = "session-call-context-jwks";
 
 /// Shared by the run's product verifiers and every preview Session generation.
@@ -135,6 +139,8 @@ pub(super) struct SessionRuntime<'a> {
     pub pass: Option<SocketAddr>,
     /// The check listener for served webhook functions, when any is served.
     pub webhook: Option<SocketAddr>,
+    /// How Session reaches the run's database, where it keeps its sessions.
+    pub store: DatabaseTransport,
     pub person_audience: &'a str,
     pub modules: &'a [SessionModule<'a>],
     pub scopes: &'a [String],
@@ -215,6 +221,15 @@ impl SessionRuntime<'_> {
                 }
             },
             "me": {"claims": ["sub", "name", "email", "email_verified", "rstack_dev_actor"]},
+            // Every Session process of the run reuses the database and key
+            // staged when the run started, so sessions outlive a restart.
+            "session": {"store": {
+                "database": super::products::database_config(run, STORE, self.store),
+                "sealingKeys": {"current": {
+                    "version": 1,
+                    "keyRef": format!("secret:file/{SEALING_KEY}"),
+                }},
+            }},
             "audit": {
                 "hashKeyRef": format!("secret:file/{AUDIT_KEY}"),
                 "path": run.join("session-audit.jsonl"),
@@ -311,6 +326,7 @@ mod tests {
             check: "127.0.0.1:41003".parse().unwrap(),
             pass: None,
             webhook: None,
+            store: DatabaseTransport::LoopbackPlaintext,
             person_audience: "urn:registry",
             modules: &modules,
             scopes: &[],
@@ -423,6 +439,7 @@ mod tests {
             check: listener,
             pass: None,
             webhook: None,
+            store: DatabaseTransport::LoopbackPlaintext,
             person_audience: "urn:example:person",
             modules: &[],
             scopes: &[],
@@ -442,5 +459,67 @@ mod tests {
         assert!(replacement.get("rateLimits").is_none());
         assert!(replacement["callContext"] == document["callContext"]);
         assert!(std::fs::read(run.path().join(CALL_CONTEXT_JWKS)).unwrap() == jwks);
+    }
+
+    #[test]
+    fn every_preview_session_keeps_its_sessions_in_the_runs_one_store() {
+        let run = tempfile::tempdir().unwrap();
+        let listener = "127.0.0.1:4300".parse().unwrap();
+        let mut runtime = SessionRuntime {
+            run_id: "00000000000040008000000000000123",
+            call_context: &PreviewCallContext::prepare(
+                run.path(),
+                &format!("http://{}:4301", Ipv4Addr::LOCALHOST),
+            )
+            .unwrap(),
+            issuer: "http://127.0.0.1:4302",
+            public: listener,
+            check: listener,
+            pass: None,
+            webhook: None,
+            store: DatabaseTransport::LoopbackPlaintext,
+            person_audience: "urn:example:person",
+            modules: &[],
+            scopes: &[],
+            functions: None,
+            review: None,
+            function_gateway: None,
+        };
+        let sealing_keys = json!({
+            "current": {"version": 1, "keyRef": "secret:file/session-sealing-key"}
+        });
+        let document = runtime.document(run.path());
+        assert_eq!(
+            document["session"],
+            json!({"store": {
+                "database": {
+                    "runtimeUrlRef": "secret:file/session-runtime-url",
+                    "migrationUrlRef": "secret:file/session-migration-url",
+                    "transport": "loopback-plaintext",
+                },
+                "sealingKeys": sealing_keys,
+            }})
+        );
+        // A replacement generation reuses the same database and key.
+        runtime.webhook = Some("127.0.0.1:4303".parse().unwrap());
+        assert_eq!(runtime.document(run.path())["session"], document["session"]);
+
+        // Over verified TLS, the run's CA is named when it has one.
+        runtime.store = DatabaseTransport::VerifiedTls;
+        let tls = runtime.document(run.path());
+        assert_eq!(
+            tls["session"]["store"]["database"],
+            json!({
+                "runtimeUrlRef": "secret:file/session-runtime-url",
+                "migrationUrlRef": "secret:file/session-migration-url",
+            })
+        );
+        write_private(&run.path().join("postgres-ca"), b"test-ca-pem").unwrap();
+        let tls = runtime.document(run.path());
+        assert_eq!(
+            tls["session"]["store"]["database"]["caBundleRef"],
+            "secret:file/postgres-ca"
+        );
+        assert_eq!(tls["session"]["store"]["sealingKeys"], sealing_keys);
     }
 }
