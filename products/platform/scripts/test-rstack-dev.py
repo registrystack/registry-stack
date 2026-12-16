@@ -530,15 +530,15 @@ def verify_evidence_alone(root, bin_dir):
         report = dev(bin_dir, env, checkout, "start", ".")
         run = report["run_id"]
         try:
-            assert report["scenarios"][0]["result"] == "passed"
-            assert "sourceMocks" not in report
-            assert list(report["products"]) == ["evidence"]
-            assert report["database"] == {"mode": "none"}
+            assert report["scenarios"][0]["result"] == "passed", report
+            assert "sourceMocks" not in report, report
+            assert list(report["products"]) == ["evidence"], report
+            assert report["database"] == {"mode": "none"}, report
             headers = credential(bin_dir, env, checkout, run, "caller")
             status, body = get_body(
                 report["products"]["evidence"] + "/v1/evidence-definitions", headers
             )
-            assert status == 200 and "adult-status" in body, status
+            assert status == 200 and "adult-status" in body, (status, body)
         finally:
             stopped = dev(bin_dir, env, checkout, "stop", run)
         assert stopped["status"] == "stopped", stopped
@@ -559,10 +559,10 @@ def verify_evidence_alone(root, bin_dir):
     run = report["run_id"]
     try:
         [journey] = report["scenarios"]
-        assert journey["id"] == "discover-definitions" and journey["result"] == "passed"
+        assert journey["id"] == "discover-definitions" and journey["result"] == "passed", journey
         [step] = journey["steps"]
-        assert step["id"] == "list-definitions" and step["status"] == 200
-        assert report["database"] == {"mode": "none"}
+        assert step["id"] == "list-definitions" and step["status"] == 200, step
+        assert report["database"] == {"mode": "none"}, report
     finally:
         stopped = dev(bin_dir, env, checkout, "stop", run)
     assert stopped["status"] == "stopped", stopped
