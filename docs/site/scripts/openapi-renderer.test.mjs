@@ -93,7 +93,7 @@ test('the published Evidence problem variants project the prohibited diagnostic 
   const original = JSON.parse(readFileSync(source, 'utf8'));
   const { Problem } = projectOpenApiForRenderer(original).components.schemas;
   const variants = original.components.schemas.Problem.oneOf;
-  assert.equal(variants.filter((variant) => variant.properties.failedCheck === false).length, 7);
+  assert.equal(variants.filter((variant) => variant.properties.failedCheck === false).length, 8);
   for (const [index, variant] of variants.entries()) {
     const projected = Problem.oneOf[index];
     if (variant.properties.failedCheck === false) {
