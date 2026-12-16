@@ -4,9 +4,10 @@ import unittest
 from pathlib import Path
 
 POSTGRES = Path(__file__).resolve().parents[1] / "postgres"
-# BReg's roles, the identity example's role and a product an adopter adds.
-PRODUCT_ROLES = ("registry_runtime", "registry_migration", "registry_identity", "casework_runtime")
-PRODUCT_DATABASES = ("registry_breg", "thunderid_config", "thunderid_entity", "registry_casework")
+# BReg's roles, Session's, the identity example's role and a product an adopter adds.
+PRODUCT_ROLES = ("registry_runtime", "registry_migration", "session_migration", "session_runtime",
+                 "registry_identity", "casework_runtime")
+PRODUCT_DATABASES = ("registry_breg", "session", "thunderid_config", "thunderid_entity", "registry_casework")
 SHARED_DATABASES = ("postgres", "template0", "template1")
 ADDRESSES = ("10.42.0.7", "fd00::7")
 CONNECTION_TYPES = {"local", "host", "hostssl", "hostnossl"}
@@ -65,8 +66,8 @@ def hba_method(connection, database, role, address=None):
     return None
 
 
-def provisioning_sql():
-    return (POSTGRES / "provision-breg.sql").read_text()
+def provisioning_sql(name="provision-breg.sql"):
+    return (POSTGRES / name).read_text()
 
 
 def database_names(listing):
@@ -128,16 +129,30 @@ class DatabasePrivilegesTest(unittest.TestCase):
         self.assertNotRegex(sql, r"(?i)\bGRANT\b[^;]*\bTO\s+PUBLIC\b")
 
     def test_provisioning_can_run_again(self):
-        lines = provisioning_sql().splitlines()
-        for number, line in enumerate(lines):
-            if not re.match(r"(SELECT ')?CREATE\b", line):
-                continue
-            with self.subTest(line=line):
-                guarded = "IF NOT EXISTS" in line or (
-                    line.startswith("SELECT 'CREATE ") and lines[number + 1].startswith("WHERE NOT EXISTS ")
-                    and lines[number + 1].endswith("\\gexec")
-                )
-                self.assertTrue(guarded)
+        for name in ("provision-breg.sql", "provision-session.sql"):
+            lines = provisioning_sql(name).splitlines()
+            for number, line in enumerate(lines):
+                if not re.match(r"(SELECT ')?CREATE\b", line):
+                    continue
+                with self.subTest(name=name, line=line):
+                    guarded = "IF NOT EXISTS" in line or (
+                        line.startswith("SELECT 'CREATE ") and lines[number + 1].startswith("WHERE NOT EXISTS ")
+                        and lines[number + 1].endswith("\\gexec")
+                    )
+                    self.assertTrue(guarded)
+
+    def test_session_migration_owns_the_session_database_and_the_runtime_role_may_only_connect(self):
+        sql = provisioning_sql("provision-session.sql")
+        self.assertIn("SELECT 'CREATE DATABASE session OWNER session_migration'\n", sql)
+        self.assertRegex(sql, r"(?m)^REVOKE ALL ON DATABASE session FROM PUBLIC;$")
+        self.assertEqual(re.findall(r"(?m)^GRANT ([A-Z, ]+) ON DATABASE ([a-z0-9_, ]+) TO ([a-z0-9_, ]+);$", sql),
+                         [("CONNECT", "session", "session_runtime")])
+        self.assertNotRegex(sql, r"(?i)\bGRANT\b[^;]*\bTO\s+PUBLIC\b")
+        self.assertNotRegex(sql, r"(?i)\b(registry_breg|registry_runtime|registry_migration)\b")
+
+    def test_an_existing_session_database_with_another_owner_is_refused(self):
+        sql = provisioning_sql("provision-session.sql")
+        self.assertRegex(sql, r"WHERE datname = 'session'\s+AND pg_get_userbyid\(datdba\) <> 'session_migration'")
 
 
 if __name__ == "__main__":

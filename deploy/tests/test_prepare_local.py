@@ -1,8 +1,10 @@
+import io
 import json
 import os
 import sys
 import tempfile
 import unittest
+from contextlib import redirect_stdout
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -143,6 +145,157 @@ class InputFileTest(unittest.TestCase):
             input_file(key, private=True)
         key.chmod(0o600)
         self.assertEqual(input_file(key, private=True), b"synthetic")
+
+
+SESSION_HOST = "registry-postgres.directory.svc.cluster.local:5432"
+
+
+class SessionDatabaseTest(unittest.TestCase):
+    """--session-secrets adds Session's database and roles. Without it nothing changes."""
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name) / "inputs"
+        self.sessions = Path(temporary.name) / "session-secrets"
+        self.write("values.json", json.dumps({"breg": {
+            "enabled": True, "serve": True,
+            "package": {"existingClaim": "breg-package"}, "audit": {"existingClaim": "breg-audit"},
+            "runtimeConfig": {"configMapName": "breg-runtime-v1"},
+            "runtimeSecrets": {"secretName": "breg-runtime-v1"}, "migrationSecrets": {"secretName": "breg-migration-v1"},
+        }}))
+        self.write("runtime.yaml", "synthetic runtime\n")
+        self.write("breg-runtime/runtime-database-url",
+                   f"postgresql://registry_runtime:breg-runtime-fixture@{SESSION_HOST}/registry_breg")
+        self.write("breg-migration/migration-database-url",
+                   f"postgresql://registry_migration:breg-migration-fixture@{SESSION_HOST}/registry_breg")
+        self.write("pg-server.crt", "synthetic certificate\n")
+        self.write("pg-server.key", "synthetic key\n")
+        self.write("pg-bootstrap", "synthetic bootstrap")
+        self.write("package/SHA256SUMS", "synthetic package\n")
+        self.session_urls("session-migration-fixture", "session-runtime-fixture")
+        (self.sessions / "sealing-key").write_bytes(bytes(32))
+        (self.sessions / "sealing-key").chmod(0o600)
+        self.rows = {}
+
+    def write(self, relative, text, root=None):
+        path = (root or self.root) / relative
+        path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        path.write_text(text)
+        path.chmod(0o600)
+
+    def session_urls(self, migration, runtime):
+        for role, password in (("migration", migration), ("runtime", runtime)):
+            self.write(f"{role}-database-url",
+                       f"postgresql://session_{role}:{password}@{SESSION_HOST}/session", self.sessions)
+
+    def run_prepare(self, session_secrets=None, for_restore=False):
+        """Run prepare against a recording kubectl. Return every psql call as (arguments, stdin).
+
+        What prepare prints is kept in self.printed.
+        """
+        psql = []
+
+        def command_output(command, label, data=None, timeout=60):
+            if "psql" not in command:
+                return ""
+            arguments = tuple(command[command.index("ON_ERROR_STOP=1") + 1:])
+            psql.append((arguments, data))
+            query = arguments[-1] if arguments else ""
+            return next((row for role, row in self.rows.items() if f"rolname = '{role}'" in query), "t|")
+
+        args = SimpleNamespace(
+            inputs=self.root, postgres_tls_secret="registry-postgres-tls", namespace="directory", release="directory",
+            node="node-1", kubectl_bin="kubectl", kube_context="default", postgres_size="20Gi", audit_size="2Gi",
+            package_size="1Gi", for_restore=for_restore, session_secrets=session_secrets,
+        )
+        with patch("prepare_local.command_output", side_effect=command_output) as kube, \
+                patch("prepare_local.prepare_directory") as storage, patch("prepare_local.stage_package"):
+            self.kube, self.storage = kube, storage
+            printed = io.StringIO()
+            with redirect_stdout(printed):
+                prepare(args)
+        self.printed = printed.getvalue()
+        return psql
+
+    @staticmethod
+    def sets_password(arguments):
+        return bool(arguments) and arguments[-1].startswith("\\password")
+
+    def password_writes(self, psql):
+        return [(arguments[-1], data) for arguments, data in psql if self.sets_password(arguments)]
+
+    def test_without_session_secrets_only_breg_is_prepared(self):
+        for for_restore in (False, True):
+            with self.subTest(for_restore=for_restore):
+                psql = self.run_prepare(for_restore=for_restore)
+                self.assertFalse([call for call in psql if "session" in " ".join(call[0]) + (call[1] or "")])
+                self.assertEqual([command for command, _ in self.password_writes(psql)],
+                                 ["\\password registry_runtime", "\\password registry_migration"])
+                self.assertEqual(self.printed, "Prepared the retained local PostgreSQL and BReg inputs.\n")
+
+    def test_session_secrets_add_the_session_database_and_both_roles(self):
+        for for_restore in (False, True):
+            with self.subTest(for_restore=for_restore):
+                psql = self.run_prepare(self.sessions, for_restore)
+                scripts = [data for arguments, data in psql if data and not self.sets_password(arguments)]
+                self.assertEqual(scripts, [
+                    (Path(__file__).resolve().parents[1] / "postgres" / name).read_text()
+                    for name in ("provision-breg.sql", "provision-session.sql")
+                ])
+                self.assertEqual(self.password_writes(psql), [
+                    ("\\password registry_runtime", "breg-runtime-fixture\nbreg-runtime-fixture\n"),
+                    ("\\password registry_migration", "breg-migration-fixture\nbreg-migration-fixture\n"),
+                    ("\\password session_migration", "session-migration-fixture\nsession-migration-fixture\n"),
+                    ("\\password session_runtime", "session-runtime-fixture\nsession-runtime-fixture\n"),
+                ])
+                self.assertEqual(self.printed,
+                                 "Prepared the retained local PostgreSQL, BReg inputs and Session's database.\n")
+
+    def test_the_session_url_pair_is_checked_before_any_change(self):
+        url = f"postgresql://session_runtime:session-runtime-fixture@{SESSION_HOST}/session"
+        for name, change, message in (
+            ("missing runtime URL", lambda: (self.sessions / "runtime-database-url").unlink(), "nonempty regular file"),
+            ("migration URL names the runtime role", lambda: self.write("migration-database-url", url, self.sessions),
+             "role session_migration"),
+            ("runtime URL names the BReg database",
+             lambda: self.write("runtime-database-url", url.replace("/session", "/registry_breg"), self.sessions),
+             "role session_runtime"),
+            ("runtime URL on another server",
+             lambda: self.write("runtime-database-url", url.replace(SESSION_HOST, "db.example.org"), self.sessions),
+             "role session_runtime"),
+            ("runtime URL readable by others", lambda: (self.sessions / "runtime-database-url").chmod(0o640),
+             "readable only by its owner"),
+            ("no directory", lambda: None, "private input directory"),
+        ):
+            with self.subTest(name=name):
+                self.setUp()
+                change()
+                target = self.sessions if name != "no directory" else self.sessions.parent / "absent"
+                with self.assertRaisesRegex(PrepareError, message) as raised:
+                    self.run_prepare(target)
+                self.assertNotIn("fixture", str(raised.exception))
+                self.kube.assert_not_called()
+                self.storage.assert_not_called()
+
+    def test_a_repeat_run_sets_no_password_the_session_roles_already_have(self):
+        password, verifier = SCRAM_VECTORS["ascii"]
+        encoded = password.replace("+", "%2B")
+        self.session_urls(encoded, encoded)
+        self.rows = {"session_migration": f"f|{verifier}", "session_runtime": f"f|{verifier}"}
+        psql = self.run_prepare(self.sessions)
+        self.assertEqual([command for command, _ in self.password_writes(psql)],
+                         ["\\password registry_runtime", "\\password registry_migration"])
+
+    def test_a_session_role_with_another_password_is_refused_before_any_password_is_set(self):
+        self.rows = {"session_runtime": f"f|{SCRAM_VECTORS['ascii'][1]}"}
+        with self.assertRaisesRegex(PrepareError, "session_runtime already has a different password") as raised:
+            self.run_prepare(self.sessions)
+        self.assertNotIn("fixture", str(raised.exception))
+        self.assertEqual(self.password_writes([
+            (tuple(call.args[0][call.args[0].index("ON_ERROR_STOP=1") + 1:]), call.args[2])
+            for call in self.kube.call_args_list if "psql" in call.args[0]
+        ]), [])
 
 
 class RolePasswordTest(unittest.TestCase):
