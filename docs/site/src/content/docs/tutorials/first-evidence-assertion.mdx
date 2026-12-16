@@ -24,41 +24,20 @@ Use the test records included in the example.
 
 ## Install Registry Stack
 
-This example requires Registry Stack 0.60 or later.
+Check that the [latest release](https://github.com/registrystack/registry-stack/releases/latest) is 0.60 or later and supports your platform.
+If it is older, choose its documentation in the version picker.
 
-### Already have `rstack`?
+To [verify the publisher](../../configure/run-a-project-with-rstack-dev/#install-or-update-rstack), follow the signature checks before installing.
+For a first install with file checksums alone, run this in an empty directory.
 
-Run `rstack components list` to check your selected release and components.
-For releases before 0.60, switch to matching docs in the version picker if available, or update first.
-
-To [update all installed components](https://github.com/registrystack/registry-stack/blob/main/crates/registry-rstack/README.md), choose a [published release](https://github.com/registrystack/registry-stack/releases) of 0.60 or later that supports your platform.
-Replace `<tag>` with its exact tag and preview the changes with `rstack update --release <tag> --preview`.
-Run `rstack update --release <tag>` only if you want those changes.
-
-On 0.60 or later, run `rstack install evidence` only if `evidence` shows as `available` instead of `installed`.
-Skip to [Check the version](#check-the-version).
-
-### First install
-
-Check that the [latest release](https://github.com/registrystack/registry-stack/releases/latest) offers 0.60 or later for your platform before downloading.
-
-The installer checks file hashes. That alone cannot authenticate the publisher.
-To verify the publisher, follow the [release verification guide](https://github.com/registrystack/registry-stack/blob/main/release/VERIFY.md) and run `bash rstack-install.sh --asset-dir "$PWD" evidence` in the verified directory.
-Skip the download below.
-
-If you only need the hash check, run this in an empty directory.
-
-```sh wrap test-skip="downloads and installs the latest public release"
+```sh wrap test-skip="downloads the latest release installer"
 curl -fsSLO https://github.com/registrystack/registry-stack/releases/latest/download/rstack-install.sh &&
   bash rstack-install.sh evidence
 ```
 
-After installation, run `export PATH="$HOME/.local/bin:$PATH"`.
-
-### Check the version
-
-Run `rstack evidence --version`.
-Stop if the version is earlier than 0.60.
+Already have `rstack`? [Update it if needed](../../configure/run-a-project-with-rstack-dev/#add-a-component-or-upgrade), then run `rstack install evidence` to add the component.
+If your shell cannot find `rstack`, run `export PATH="$HOME/.local/bin:$PATH"`.
+Check the installed version with `rstack evidence --version`.
 
 {/* Evidence: crates/registry-rstack/README.md; crates/registry-rstack/install.sh; release/VERIFY.md;
     crates/registry-rstack/src/cli.rs; crates/registry-rstack/src/install.rs, install() and update(); release/scripts/release_candidate.py;
@@ -74,7 +53,7 @@ cd age-check
 rstack dev start
 ```
 
-This starts Evidence and a test register on your computer using the records in `mocks/`.
+This starts Evidence and a test register on your computer using the records in `mocks/` and the test caller `caller` in `dev.yaml`.
 Look for these three lines. The port number varies.
 
 ```text wrap test-excerpt
@@ -85,14 +64,14 @@ Repeat it with rstack evidence ask adult-status --subject adult --as caller
 
 The verified **yes** means the applicant called `adult` is at least 18.
 `rstack` checks the signature and confirms the answer belongs to your request.
-If startup fails, [check the run report](../../configure/run-a-project-with-rstack-dev/#when-a-run-fails).
+If startup fails or you started the project twice, [check the run report](../../configure/run-a-project-with-rstack-dev/#when-a-run-fails).
 
 {/* Evidence: crates/registry-evidencectl/src/scaffold.rs; crates/registry-evidencectl/tests/scaffold.rs;
     products/evidence/examples/standalone/dev.yaml; crates/registry-rstack-dev/src/plan.rs. */}
 
 ## Try a different applicant
 
-Keep the benefits office's test account (`caller`) and change only the applicant.
+Keep the benefits office's test identity (`caller`) and change only the applicant.
 
 ```sh
 rstack evidence ask adult-status --subject minor --as caller
@@ -123,20 +102,18 @@ It defines the question, its purpose (`age-check`) and the one value the office 
     crates/registry-evidencectl/src/request.rs; crates/registry-evidencectl/src/verify.rs;
     crates/registry-rstack-dev/src/lib.rs. */}
 
-## Stop or keep going
+## Next
 
-Leave the example running to [choose which questions each application can ask](../control-who-can-request-evidence/).
+Leave the example running to [control which questions each application can ask](../control-who-can-request-evidence/).
 
-If you're finished, run `rstack dev stop`.
+When you finish, run `rstack dev stop`.
 
-### Return to an existing project
+Before connecting [your own register](https://github.com/registrystack/registry-stack/blob/main/products/evidence/examples/standalone/README.md#use-your-own-register), review `askOnStart` and the startup journeys.
+They send the sample requests automatically.
 
-In `age-check`, run `rstack dev status .` if you're unsure what's running.
-If you started twice, [check the run reports](../../configure/run-a-project-with-rstack-dev/#when-a-run-fails) and stop each unwanted run with `rstack dev stop RUN_ID`.
-Ask again using the remaining run. Run `rstack dev start` only if none is running.
-
-If an older project uses [your own register](https://github.com/registrystack/registry-stack/blob/main/products/evidence/examples/standalone/README.md#use-your-own-register), keep running it separately.
-Updating the tools leaves that project's `dev.yaml` unchanged.
+- [Connect an existing API](../connect-an-institution-source/) or [use a SQLite extract](../connect-a-sqlite-extract/).
+- [Test, build and deploy](../build-and-deploy-evidence-project/) when you are ready to package an Evidence project.
+- [How Evidence works](../../explanation/how-evidence-works/) to review disclosure limits and trust boundaries.
 
 {/* Evidence: crates/registry-rstack/tests/dev_run.rs, a_second_start_in_one_project_ends_with_the_stop_and_ask_again_line;
     products/evidence/examples/standalone/README.md. */}

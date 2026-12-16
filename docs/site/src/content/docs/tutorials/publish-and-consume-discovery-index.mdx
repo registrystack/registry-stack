@@ -21,40 +21,40 @@ tutorial_test:
 
 import QuickstartMeta from '../../../components/QuickstartMeta.astro';
 
-You will package an index from one provider's public description, serve it, and then, as an
-application, ask it which Registry Evidence service can answer a question.
+Package an index from one provider's public description and serve it locally.
+Then ask it as an application which Registry Evidence service can answer a question.
 
 <QuickstartMeta
   outcome="One local Discovery index, one resolved requirement, and one provider to select."
   time="About 15 minutes after the release assets are available"
   level="Local development with synthetic data"
-  prerequisites={['Git', 'Python 3', 'curl', 'Local ports 38080 and 38090', 'The tools required by the release verification procedure']}
+  prerequisites={['Git', 'Python 3', 'curl', 'Local ports 38080 and 38090']}
 />
 
 ## Install Registry Stack
 
-Download one exact `rstack-vX.Y.Z-install.sh` and the verification material from the same Registry
-Stack release. Follow the
-[release verification procedure](https://github.com/registrystack/registry-stack/blob/main/release/VERIFY.md)
-before running the installer. From the verified release directory, install the `discovery`
-component:
+Check that the [latest release](https://github.com/registrystack/registry-stack/releases/latest) is 0.53 or later and supports your platform.
+If it is older, choose its documentation in the version picker.
 
-```sh test-skip="uses a downloaded, independently verified release installer"
-tag="vX.Y.Z"
-bash "rstack-${tag}-install.sh" discovery
-rstack discovery --version
+To [verify the publisher](../../configure/run-a-project-with-rstack-dev/#install-or-update-rstack), follow the signature checks before installing.
+For a first install with file checksums alone, run this in an empty directory.
+
+```sh wrap test-skip="downloads the latest release installer"
+curl -fsSLO https://github.com/registrystack/registry-stack/releases/latest/download/rstack-install.sh &&
+  bash rstack-install.sh discovery
 ```
 
-The managed installation exposes `rstack` on your `PATH`. The `discovery` component supplies the
-Discovery runtime and its command-line tools from the same release.
+Already have `rstack`? [Update it if needed](../../configure/run-a-project-with-rstack-dev/#add-a-component-or-upgrade), then run `rstack install discovery` to add the component.
+If your shell cannot find `rstack`, run `export PATH="$HOME/.local/bin:$PATH"`.
+Check the installed version with `rstack discovery --version`.
 
 {/* Evidence: crates/registry-rstack/README.md; crates/registry-rstack/install.sh;
     release/VERIFY.md. */}
 
-Clone the same release for the example project and synthetic provider description:
+Clone the matching release tag (with a leading `v`, replacing `<tag>`) for the example project and synthetic provider description:
 
 ```sh test-skip="the runner starts in a copy of this checkout"
-git clone --branch "$tag" --depth 1 --quiet https://github.com/registrystack/registry-stack.git
+git clone --branch "<tag>" --depth 1 --quiet https://github.com/registrystack/registry-stack.git
 cd registry-stack
 ```
 
@@ -94,7 +94,7 @@ alternatives:
       - urn:example:evidence-type:adult-status
 ```
 
-Check the project in development to accept its loopback catalog URL. Production catalogs use HTTPS URLs on non-loopback hosts.
+Check the project in development to accept its loopback catalogue URL. Production catalogues use HTTPS URLs on non-loopback hosts.
 
 ```sh
 rstack discovery check --project discovery-project --posture development
@@ -108,8 +108,9 @@ warning[discovery.posture.loopback-catalog-url] discovery-project/origins.yaml:5
 0 errors, 1 warning in 3 files
 ```
 
-The third file is `runtime.yaml`, which you use to serve the index. The check never contacts the
-provider URL; a refused file gets one finding per problem, with its line, column, and fix.
+The third file is `runtime.yaml`, which you use to serve the index.
+The check never contacts the provider URL.
+A refused file reports one finding per problem, with its line, column and fix.
 
 {/* Evidence: crates/registry-discoveryctl/src/project.rs,
     check_is_offline_and_accepts_an_unreachable_https_origin. */}
@@ -143,9 +144,9 @@ warning[discovery.posture.loopback-catalog-url] discovery-project/package/discov
   next: Publish HTTPS URLs on non-loopback hosts.
 ```
 
-Packaging fetched the description once. The catalogue revision digests what the descriptions mean
-and the mapping revision digests your mappings, so they match on any machine; the package digest
-also covers when this run fetched, so yours differs.
+Packaging fetched the description once.
+The catalogue revision digests what the descriptions mean and the mapping revision digests your mappings, so both match on any machine.
+The package digest also covers when this run fetched, so yours differs.
 
 Stop the publication server with `Ctrl+C`. Discovery never contacts a provider while it serves.
 
@@ -204,8 +205,8 @@ JSON
 }
 ```
 
-Each alternative lists types that are required together; here there is one alternative with one
-type.
+Each alternative lists types required together.
+In this example, one alternative lists one type.
 
 ## Find the provider
 
@@ -245,7 +246,7 @@ passes through Discovery. You can [save a selection](../../reference/client-api/
 | Symptom | Cause | Fix |
 | --- | --- | --- |
 | A service stops at startup | Port `38090` or `38080` is in use | Stop the process using the port, then start the service again |
-| `rstack discovery package` cannot fetch an origin | The publication server is not running | Start it, then package again; a failed run writes no package |
+| `rstack discovery package` cannot fetch an origin | The publication server is not running | Start it, then package again (a failed run writes no package) |
 | `rstack discovery package` refuses the output directory | `discovery-project/package` exists from an earlier run | Remove it, then package again |
 
 ## Next

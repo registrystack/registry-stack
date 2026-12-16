@@ -9,35 +9,76 @@ source_repos:
 last_reviewed: "2026-08-11"
 doc_type: reference
 locale: en
-standards_referenced: []
+standards_referenced:
+  - openapi
 ---
 
-Use these references when you need an exact field, command, interface,
-contract, version, or term. Start with the task pages when you want
-to build or change something. Some of these pages are also navigated
-from the task section that uses them.
+For a request or response, use the API of the product you call.
+For a method in Python, Node.js or Rust, use the [native client reference](client-api/).
+
+## Product APIs
+
+- [Registry Evidence](apis/registry-evidence/), [wallet delivery](apis/evidence-oid4vci/) and [wallet presentation](apis/evidence-oid4vp/)
+- [Base Registry Engine](breg-api/)
+- [Registry Discovery](apis/discovery/)
+
+<DocsetProduct product="registry-casework">
+
+- [Registry Casework](apis/registry-casework/)
+
+</DocsetProduct>
+
+<DocsetProduct product="registry-scheduling">
+
+- [Registry Scheduling](apis/registry-scheduling/)
+
+</DocsetProduct>
+
+<DocsetProduct product="registry-render">
+
+- [Registry Render](apis/render/)
+
+</DocsetProduct>
+
+<DocsetProduct product="registry-messaging">
+
+- [Registry Messaging](apis/registry-messaging/)
+
+</DocsetProduct>
+
+<DocsetProduct product="registry-coordinator">
+
+- [Registry Coordinator](apis/registry-coordinator/)
+
+</DocsetProduct>
+
+<DocsetProduct product="registry-documents">
+
+- [Registry Document Store](apis/registry-documents/)
+
+</DocsetProduct>
+
+<DocsetProduct product="registry-adapter">
+
+- [Registry Adapter effective contract](adapter-effective-contract/)
+
+</DocsetProduct>
 
 ## Configuration and commands
 
 - [Configuration files](configuration-files/)
+- [Command-line reference](cli/)
 - [Posture diagnostic codes](posture-diagnostics/)
-
-The generated command-line reference is published only after its exact source version receives a
-recorded human review.
 
 ## Interfaces and contracts
 
-- [Instance API references](apis/)
-- [Client API reference](client-api/)
+- [Errors and status codes](errors/)
+- [Signed deliveries](delivery-signing/)
 - [Contracts](contracts/)
 - [API stability and versioning](api-stability/)
 
 ## Standards and terms
 
 - [Standards](standards/)
-- [ITB and SEMIC evidence](itb-semic-evidence/)
 - [Glossary](glossary/)
-
-## Changes
-
 - [Changelog](../changelog/)

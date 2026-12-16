@@ -14,29 +14,25 @@ tutorial_test:
   after: configure/breg
 ---
 
-If your Base Registry Engine (BReg) registry needs changes beyond field-by-field edits, declare
-them as Actions. Here you see what an Action declares, when it applies at once and when it becomes
-a reviewed Proposal, and how a Plan computes its effects.
-[Change a registry with an Action](../../tutorials/change-a-registry-with-an-action/) runs both.
+Declare Base Registry Engine (BReg) Actions for governed multi-step or reviewed writes beyond
+field-by-field patches. [Change a registry with an Action](../../tutorials/change-a-registry-with-an-action/)
+runs both immediate Actions and Proposals.
 
 ## Start from the facility template
 
-Inspect the Actions in the [checked facility project](../breg/#start-from-the-facility-template).
-Run the command from the directory containing `facility`.
+From the directory containing the [checked facility project](../breg/#start-from-the-facility-template),
+inspect its Actions (`register-facility`, `correct-address`, `deactivate-facility`):
 
 ```sh
 rstack breg explain actions facility
 ```
 
-Look for `register-facility`, `correct-address` and `deactivate-facility`.
-The `operator-editor` access profile grants permission to create the operator. The tools add no grants.
-
-{/* Evidence: crates/registry-breg/tests/postgres_facility_proposal.rs (exact authored grants, no seeding permission) */}
+{/* Evidence: crates/registry-breg/tests/postgres_facility_proposal.rs. */}
 
 ## What an Action declares
 
-An [Action](../../reference/glossary/#action) has typed `inputs`, an `execution` mode, a `plan`
-of effects, and optional `commitGuards`. `deactivate-facility` holds all four:
+An [Action](../../reference/glossary/#action) declares `inputs`, `execution` mode (never chosen by
+the caller), `plan`, and optional `commitGuards` checked at commit:
 
 ```yaml title="registry.yaml" test-excerpt="facility/registry.yaml"
   deactivate-facility:
@@ -77,11 +73,8 @@ of effects, and optional `commitGuards`. `deactivate-facility` holds all four:
               value: inactive
 ```
 
-Commit guards are checked when the change commits: here, the facility must be unchanged since
-the Proposal froze it, and still active. The caller never chooses the execution mode.
-
-Who may run an Action is an access-profile grant, `invoke` for an immediate Action and `start`
-for a Proposal:
+Access profiles grant Action entry (`invoke` for immediate, `start` for Proposal) and separate
+Proposal lifecycle operations (`submit`, `cancel`, `apply`) under `permissions.proposals`:
 
 ```yaml title="registry.yaml" test-excerpt="facility/registry.yaml"
       actions:
@@ -89,110 +82,50 @@ for a Proposal:
           operations: [start]
 ```
 
-Other Proposal operations, such as `submit`, `cancel`, or `apply`, are granted separately under
-`permissions.proposals`, so whoever drafts a change need not apply it.
+Action grants grant no ordinary CRUD (`bregctl explain access` shows compiled target roles). Every
+referenced existing Record, including link-only references and targets chosen by a script, requires
+current target authority evaluated independently per reference (so an `in` boundary must cover
+every referenced Record, see `products/breg/fixtures/multi-reference-array-claim`).
 
-The Action grant also declares `targets`. Every input that references an existing Record needs
-current target authority, including a reference used only as a link in a newly created Record.
-When two inputs reference the same Record type, BReg checks the target row boundaries against each
-referenced Record independently. An `in` boundary therefore succeeds only when the array claim
-covers both Records; authority over one does not authorise the other.
-From a matching source checkout, run
-`rstack dev start products/breg/fixtures/multi-reference-array-claim`
-to exercise the permitted and refused cases with the fixture's test callers.
-
-{/* evidence: crates/registry-breg/src/contract.rs (ActionSource);
-    crates/registry-breg/src/immediate_actions.rs; products/breg/examples/facility/registry.yaml;
-    products/breg/fixtures/multi-reference-array-claim/registry.yaml;
+{/* Evidence: crates/registry-breg/src/contract.rs; crates/registry-breg/src/immediate_actions.rs;
+    products/breg/examples/facility/registry.yaml;
     crates/registry-breg/tests/postgres_multi_reference_action_authority.rs. */}
 
-## Immediate Actions return an ActionReceipt
+## Immediate Actions
 
-`register-facility` declares `execution: {mode: immediate}`. One request checks the guards,
-writes every effect, and commits the new revisions, the receipt, the audit entry, and any outbox
-events together, or none of them. The answer is an
-[ActionReceipt](../../reference/glossary/#action-receipt) naming each changed Record and its new revision.
+An `execution: {mode: immediate}` Action commits all effects, revisions, history, audit, receipt,
+and outbox events atomically and returns an
+[ActionReceipt](../../reference/glossary/#action-receipt) containing only granted result effects.
+When the Action descriptor's `requiredConditionKeys` is non-empty, fetch condition tokens from
+`routes.targetConditions` and pass `preconditions` unchanged (see
+[immediate Action API](../../reference/breg-api/#immediate-actions)).
 
-Before invocation, use the caller-filtered Action descriptor to identify concurrency conditions.
-`requiredConditionKeys` contains the API names of existing write targets and inputs with an
-`unchanged` revision guard. When that list is nonempty, `routes.targetConditions` advertises the
-endpoint that reads their current condition tokens. Send its returned `preconditions` unchanged
-with the invocation. A reference used only as a link still needs target authority, but it is not a
-condition input. When `requiredConditionKeys` is empty, omit `preconditions`.
-The [immediate Action API contract](../../reference/breg-api/#immediate-actions) gives the request
-rules.
+To invoke a guarded patch in one call without `preconditions`, set `concurrency: current-revision`
+on an immediate Action (refused on Proposals and scripted patches, enabling it on an existing
+Action is a reviewed migration):
 
-### Write in one call with `concurrency: current-revision`
+- Every patched Record must have an `equals` or `isNull` guard that the patch itself falsifies (a
+  repeat call returns `412`).
+- Patches may only write constant `value`s or `clear` fields (never `fromInput`/`fromEffect`,
+  preventing blind overwrites, creates may still read inputs), and `revision: unchanged` is refused.
 
-An Action that declares `concurrency: current-revision` sends no condition. The caller invokes it
-in one request with no `preconditions`, and the descriptor's `requiredConditionKeys` is empty.
-BReg evaluates the commit guards against the Record it locks for the write, and patches that same
-row, so a concurrent update is never overwritten.
-
-```yaml
-approve-application:
-  execution:
-    mode: immediate
-    concurrency: current-revision
-  inputs:
-    - id: application
-      apiName: applicationId
-      type: reference
-      target: application
-      required: true
-      classification: internal
-  commitGuards:
-    targets:
-      - input: application
-        field: status
-        equals: submitted
-        reason: not-submitted
-  plan:
-    type: fixed
-    effects:
-      - id: approve
-        target:
-          fromInput: application
-        operation: patch
-        set:
-          status:
-            value: approved
-```
-
-The guard is the only protection against a stale write, so `bregctl check` holds the Action to
-these rules:
-
-- Every Record the Action patches needs an `equals` or `isNull` guard that the Action's own write
-  makes false. Here the guard wants `submitted` and the write sets `approved`, so a second call
-  finds the guard false and answers `412`.
-- A patch sets constants with `value` or clears a field. It cannot write a value from `fromInput`
-  or `fromEffect` into an existing Record, because a value the caller chose from a stale view would
-  overwrite a concurrent update. A create effect can still take caller values.
-- A `revision: unchanged` guard is refused, because it needs the condition this mode removes.
-- A scripted Action Plan that writes an existing Record is refused.
-- A Proposal cannot declare `concurrency`.
-
-Omit `concurrency` for the default, which asks the caller for a condition. Turning `current-revision`
-on for an existing Action is a reviewed change, because it alters what protects the Record.
-
-A Record type can require a Proposal for an operation:
+A Record type can forbid direct patches and immediate Action patches alike:
 
 ```yaml title="registry.yaml" test-excerpt="facility/registry.yaml"
     mutationPolicy:
       patch: proposal-required
 ```
 
-With this on `facility`, neither a direct patch nor an immediate Action may patch a facility; only
-a Proposal can. `register-facility` still creates facilities at once.
-
-{/* evidence: crates/registry-breg/src/mutation/action.rs (apply_action_effect_group);
-    crates/registry-breg/src/immediate_actions.rs; crates/registry-breg/src/plan.rs,
-    condition_inputs(); crates/registry-breg/src/artifacts.rs, public_action_metadata_entry(). */}
+{/* Evidence: crates/registry-breg/src/mutation/action.rs;
+    crates/registry-breg/src/immediate_actions.rs; crates/registry-breg/src/plan.rs;
+    crates/registry-breg/src/artifacts.rs. */}
 
 ## Proposals
 
-An Action in `proposal` mode creates a [Proposal](../../reference/glossary/#proposal) instead.
-`correct-address` requires review:
+A `mode: proposal` Action opens an editable `draft` [Proposal](../../reference/glossary/#proposal).
+Submitting freezes inputs, effects, digest, target revisions, and Action revision so review and
+application run on that exact submission (Revise or Rebase opens a new draft requiring fresh
+submission and review, see [Configure Proposals](../breg-proposals/)).
 
 ```yaml title="registry.yaml" test-excerpt="facility/registry.yaml"
     execution:
@@ -204,36 +137,19 @@ An Action in `proposal` mode creates a [Proposal](../../reference/glossary/#prop
           source: facility-registry
 ```
 
-A Proposal starts as a `draft` its author can edit. Submitting it freezes the inputs, the
-computed effects and their digest, the target revisions, and the Action revision; review and
-application work on that frozen submission, so a later change to the Plan or policy cannot
-reinterpret it. Revise or Rebase returns it to a new draft, which must be submitted, and
-reviewed, again.
-[Configure Proposals](../breg-proposals/) covers review declaration, grants, turns, and recovery in full.
+Terminal states are `applied` (automatic under a restricted system grant by default, or `manual`
+under an `apply` grant, `applicationStatus` tracks `awaiting-review`, `pending`, `applying`,
+`applied`, or `blocked`), `rejected` (final, reviewers use changes-requested to keep the Proposal
+`submitted` for Revise), and `cancelled`.
 
-A Proposal ends in one of three states:
-
-- `applied`: the registry wrote the frozen effects, under the commit guards as they stand at that
-  moment. With no review it follows submission; with required review it needs current approval of
-  that exact submission.
-- `rejected`: the review authority rejected the submission. This is final. A reviewer who wants
-  another attempt returns it with changes requested instead, which keeps it `submitted` and offers
-  Revise.
-- `cancelled`: a caller with the `cancel` grant withdrew it before it applied.
-
-Application is automatic, under a restricted system grant for that one submission, unless the
-Action declares `application: {mode: manual}`, as `deactivate-facility` does; then a caller with
-the `apply` grant applies it. The Proposal's `applicationStatus` reports progress: `awaiting-review`, `pending`,
-`applying` while a worker is writing it, then `applied`, or `blocked` with a reason and a
-recovery hint.
-
-{/* evidence: crates/registry-breg/src/proposal_workflow.rs (ProposalState, revise, rebase,
-    cancel, reject, apply); crates/registry-breg/src/mutation/proposal.rs (application status);
-    crates/registry-breg/src/artifacts.rs (proposal_application_status_schema). */}
+{/* Evidence: crates/registry-breg/src/proposal_workflow.rs;
+    crates/registry-breg/src/mutation/proposal.rs; crates/registry-breg/src/artifacts.rs. */}
 
 ## Review authorities, declared twice
 
-The project names each review authority it relies on:
+The project declares logical authorities in `registry.yaml`, and the deployment binds each ID in
+`runtime.yaml` (`tokenRef` or `privateKeyJwt` with exact issuer `assertionAudience` per RFC 10070,
+missing bindings disable only dependent operations, and unreachable authorities never approve):
 
 ```yaml title="registry.yaml" test-excerpt="facility/registry.yaml"
 reviewAuthorities:
@@ -242,9 +158,6 @@ reviewAuthorities:
     label: Casework review authority
     description: Logical authenticated review authority resolved by deployment configuration.
 ```
-
-The deployment binds that `id` to a running service. The template's README shows the binding to
-write in the runtime configuration:
 
 ```yaml title="README.md" test-excerpt="facility/README.md"
 reviewAuthorities:
@@ -256,56 +169,22 @@ reviewAuthorities:
     client: requester
 ```
 
-In production the same map sits in the runtime configuration (`runtime.yaml`), with a `tokenRef`
-or `privateKeyJwt` credential instead of `client`. A `privateKeyJwt` credential's required
-`assertionAudience` is the authorization server's issuer identifier, exactly as its metadata
-publishes it, which the client assertion carries as its only audience (RFC 10070 section 4). A
-missing binding disables only the operations that need it. An unreachable authority never counts as approval.
+{/* Evidence: crates/registry-breg/src/runtime_config.rs; products/breg/examples/facility/README.md. */}
 
-Registry Casework is one such authority. The registry sends it the frozen submission and applies
-only the correlated result;
-[Review a Proposal in Casework](../../tutorials/review-breg-changes-in-casework/) pairs the two.
+## Plans, Rhai limits, and Evidence
 
-{/* evidence: crates/registry-breg/src/runtime_config.rs (RawReviewAuthorityConfig,
-    activate_review_authorities); products/breg/examples/facility/README.md. */}
+A [Plan](../../reference/glossary/#action-plan) is either `fixed` or `scripted` (Rhai, or
+[WASM handlers](../breg-wasm-action-handlers/) for immediate Actions only). Effects apply in
+authored order (`fromEffect` references earlier creates only, duplicate writes to one target fold
+into one revision, conflicting writes to one field fail `check`).
 
-## Plans and Evidence
-
-A [Plan](../../reference/glossary/#action-plan) is fixed, like `deactivate-facility`'s, or computed
-by a Rhai script. For fixed Plans, `bregctl check` applies these two checks to both immediate Actions and Proposals.
-
-- If you see `breg.action.effect-target-required`, add `required: true` to the reference input named by the patch's `target.fromInput`.
-  It identifies the Record to patch. A `set` assignment can still read an optional input into an optional field.
-- If you see `breg.action.input-structured-nullable`, change the `schema` of the `structured` input to reject top-level JSON `null`.
-  For example, replace `type: [object, "null"]` with `type: object`.
-  If `set` copies the input to a field, keep their schemas identical.
-  Leave the input optional if callers can omit it. To empty an optional field, list it under `clear` in the patch.
-
-In a fixed Plan, Invoke and Submit skip a `set` that maps an omitted optional input to an optional field through `fromInput`.
-A create leaves the field unset. A patch keeps its current value.
-An explicit JSON `null` is invalid. For scripted Plans, the script decides which fields to set.
-
-For example, a patch sets two optional contact fields from optional inputs, `email` and `phone`.
-If you supply only the phone number, the email address stays unchanged.
-If you omit both, the patch has nothing to write.
-A `clear` on a patch or a generated identifier on a create counts as a write.
-
-Invoke and Submit return `400 request.invalid` for the first effect in Plan order with nothing to write.
-The `fieldPath` names the first optional input that effect reads, using the Action's `inputs` declaration order (`/input/<apiName>`).
-If `email` comes first, the path is `/input/email` even though either input would suffice.
-
-{/* Evidence: crates/registry-breg/src/plan.rs (omitted_optional_input_index, input_for_empty_effect);
-    crates/registry-breg/src/api/tests/immediate_action_tests.rs (invoke_patch_with_all_optional_sources_omitted_names_the_first_declared_input,
-    fixed_optional_from_input_is_typed_and_rejects_null_at_http_admission);
-    crates/registry-breg/tests/postgres_immediate_actions.rs (omitted_optional_reference_keeps_a_populated_link_on_patch,
-    create_with_a_generated_identifier_and_every_optional_source_omitted_still_creates) */}
-
-{/* Evidence: crates/registry-breg/src/immediate_actions.rs (compile_target, validate_field_type_bounds, compatible_field_types);
-    crates/registry-breg/tests/immediate_action_compiler.rs (fixed_patch_target_from_an_optional_input_is_refused_at_compile,
-    proposal_patch_target_from_an_optional_input_is_refused_at_compile,
-    structured_input_schema_accepting_null_is_refused_at_compile, structured_input_schema_without_null_still_compiles) */}
-
-The `correct-address` Action names its scripted Plan and bounds what it may write:
+- Fixed Plans: patch `target.fromInput` must be `required: true` (`breg.action.effect-target-required`).
+  `structured` inputs must reject top-level `null` (`breg.action.input-structured-nullable`).
+  Omitted optional inputs skip their `set` (keeps existing value on patch, explicit JSON `null` is
+  invalid, use `clear` to empty a field), and an effect with nothing to write returns
+  `400 request.invalid` naming the first optional input in declaration order.
+- Scripted Rhai Plans (`registry.action-plan/v1`): bounded by declared `inputs`, `writes` (write
+  ceiling only, never CRUD), and `refusals`:
 
 ```yaml title="registry.yaml" test-excerpt="facility/registry.yaml"
     plan:
@@ -323,8 +202,6 @@ The `correct-address` Action names its scripted Plan and bounds what it may writ
           label: Postal code is invalid
 ```
 
-The project's `actionPlans` entry names its script:
-
 ```rhai title="plans/correct-address.rhai" test-excerpt="facility/plans/correct-address.rhai"
 fn plan(ctx) {
     let postal_code = ctx.inputs["postal-code"];
@@ -339,381 +216,70 @@ fn plan(ctx) {
     }
 ```
 
-The planner receives `ctx.inputs`, holding only the inputs the Plan lists. It returns either a
-`refusal`, whose `code` the Action declares, or `effects`: a list of maps, each with the `id` of a
-declared write and its `set` or `clear` fields. The declaration fixes each write's target and
-operation, so the script cannot redirect one. Omitting a write skips it; the caller still needs
-authority over its target.
+Scripted ABI bounds:
 
-Effects apply in authored order. A value `fromEffect` must name an earlier `create`, as
-`register-facility`'s assignment names its new facility. Two effects that land on the same Record
-are written together as one revision; two effects that write the same field fail `bregctl check`.
+- Scalar inputs only (`crs84-point`, `crs84-polygon`, and `structured` fail with
+  `breg.action.handler-input-type-unsupported`, `decimal` arrives as canonical string, `string`/`text`
+  require `maximumLength <= 4,096` chars and 16,384 UTF-8 bytes).
+- Omitted optional inputs are absent from `ctx.inputs`, while explicit JSON `null` arrives as `()`:
+  check `"key" in ctx.inputs && ctx.inputs["key"] != ()` before string methods, and omit absent
+  fields from `set`.
+- Sandboxed with no DB, filesystem, network, or clock access except `today()` (requires
+  `project.timezone`, evaluates once at Proposal Submit), `add_days(date, -365000..365000)`,
+  `add_months(date, -12000..12000)` (clamps to month end), and `evidence::resolve` on immediate
+  Actions.
+- Plans run only on Action invocation: withhold ordinary Create/Patch profiles if rules must not
+  be bypassed. Timer-only immediate Actions omit public routes (see
+  [Record timers](../breg-record-timers/)).
+- Evidence: immediate scripted Actions may declare up to two `evidence` capabilities for
+  `evidence::resolve`. Proposals forbid plan-time `evidence` and WASM
+  (`breg.action.proposal-capability-unsupported`). Both immediate and Proposal Actions support
+  `commitGuards.evidence` (on Proposals, Submit freezes target selector fields without calling the
+  provider, and Apply verifies Evidence and rechecks locked live rows).
 
-An immediate Action with a Rhai Plan may also declare `evidence`.
-It allows up to two capabilities.
-Each capability names a declared Evidence provider, a requirement, its subjects, and the scalar outputs the script may read.
-The script calls `evidence::resolve("<capability id>", subjects)` once per capability and receives only those outputs.
-A failed call refuses the operation.
+Test scripted Plans offline (passing `--evaluation-date` if using `today()`, and `--expect` for
+effects, refusals, or `{"failure":{"code":"action.handler.result"}}`, see
+[Test a scripted Action Plan](../breg-journeys/#test-a-scripted-action-plan)):
 
-Proposal Actions do not support plan-time `evidence` or WASM Action Plans.
-Proposal planning is input-only: it uses fixed effects or an input-only Rhai script.
-`bregctl check` refuses a scripted Proposal Action that declares `evidence` or a non-Rhai runtime (`breg.action.proposal-capability-unsupported`).
-It also refuses `evidence` on any fixed Plan (`breg.action.evidence-ceiling-invalid`).
-
-Use `commitGuards.evidence` when an immediate Action or a Proposal Action must check an Evidence requirement without changing its effects.
-On an immediate Action, BReg checks `commitGuards.evidence` at commit.
-On a Proposal Action, Submit freezes the guard and its referenced target fields without calling the Evidence provider.
-Apply, whether manual or automatic, resolves and verifies the Evidence before writing the frozen effects.
-During that Apply transaction, BReg also rechecks that locked live target rows still match those frozen selector fields.
-The provider's endpoint and credentials belong to the runtime configuration.
-BReg inherits no Evidence authorisation.
-
-{/* Evidence: crates/registry-breg/src/action_handler.rs (execute_compiled_handler, evaluate_plan_detailed, admit_handler);
-    crates/registry-breg/src/action_outcome.rs (decode_document, validate_proposed_effects);
-    crates/registry-breg/src/plan.rs (order_plan_effects, order_effect_groups);
-    crates/registry-breg/src/mutation/action.rs (ordered_action_effect_groups);
-    crates/registry-breg/src/immediate_actions.rs (remember_write, breg.action.proposal-capability-unsupported);
-    crates/registry-breg/src/immediate_actions/commit_evidence.rs (compile);
-    crates/registry-breg/src/action_evidence_contracts.rs (compile_evidence, compile_commit_evidence, breg.action.evidence-ceiling-invalid);
-    crates/registry-breg/src/proposal_prepare.rs (FrozenApplicationPreconditions);
-    crates/registry-breg/src/postgres/proposal.rs (proposal_mutation_with_deadline);
-    crates/registry-breg/src/mutation/proposal.rs (preflight_proposal_apply, verify_proposal_evidence, verify_frozen_guards);
-    crates/registry-breg/src/commit_evidence.rs (requests, verify);
-    crates/registry-breg/tests/action_evidence_compiler.rs (proposal_apply_declares_commit_evidence_failure_but_submit_does_not);
-    crates/registry-breg/src/contract.rs (CommitEvidenceSource). */}
-
-## Plan syntax and Rhai limits
-
-A plan fragment looks like this; use the complete facility project for required fields, references, guards, datasets, and grants:
-
-```yaml
-actions:
-  register-facility:
-    execution:
-      mode: immediate
-    inputs:
-      - id: name
-        type: string
-        required: true
-        minimumLength: 1
-        maximumLength: 200
-        classification: internal
-    plan:
-      type: fixed
-      effects:
-        - id: facility
-          target:
-            recordType: facility
-          operation: create
-          set:
-            name:
-              fromInput: name
+```sh test-skip="requires input JSON and optional expectation file"
+rstack breg project action-test facility --action correct-address --input input.json
 ```
 
-HTTP input names come from `apiName`, and plans address the authored input IDs.
-A literal uses `value`; a reference to an earlier created Record uses `fromEffect`.
-Effect order is authored order, with explicit dependencies.
-A forward reference refuses compilation.
-Aliased writes to one target fold into one revision; conflicting writes or cycles refuse atomically.
+{/* Evidence: crates/registry-breg/src/plan.rs; crates/registry-breg/src/action_handler.rs;
+    crates/registry-breg/src/rhai_planner.rs; crates/registry-breg/src/immediate_actions/commit_evidence.rs;
+    crates/registry-breg/src/action_evidence_contracts.rs;
+    crates/registry-breg/tests/immediate_action_handler.rs;
+    crates/registry-breg/tests/action_evidence_compiler.rs;
+    crates/registry-bregctl/src/lib.rs, action-test. */}
 
-For computed effects, declare a named Action Plan and select `plan.type: scripted` with its `actionPlan`, `inputs`, `writes`, and declared `refusals`.
-The write ceiling remains governed configuration.
-A scripted Action Plan's `writes` are a ceiling, not CRUD permission: a profile allowed to invoke the Action gains no ordinary create or patch on the Record types those writes name.
-Rhai uses `registry.action-plan/v1` and `ctx.inputs`, and returns exactly one of two map shapes: `#{effects: [...]}` or `#{refusal: #{code: "...", field: "..."}}`, where `field` is optional.
-[WASM handlers](../breg-wasm-action-handlers/) have their own admitted backend contract for immediate Actions.
+## Commit guards and advisory availability
 
-A Rhai plan has no database, filesystem, network, clock or stored-Record API.
-The host owns the target, operation, IDs, authority, validation and transaction.
-The only exceptions are `today()`, the registry-local date captured once for the evaluation, and `evidence::resolve` where an immediate Action declares `evidence`.
-The [person registration example project](https://github.com/registrystack/registry-stack/blob/main/products/breg/acceptance/person-registration-rhai/README.md) shows normalisation, coordinated creates and omitted effect slots.
+- Date guards: compare against registry-local `currentDate` shifted by `currentDateOffsetDays` or
+  `currentDateOffsetMonths` (`-12000..12000`, mutually exclusive, years outside `1..9999` fail
+  closed). Proposal guards evaluate at Submit and again at Apply.
+- Input comparison guards: `equalsFromInput`, `atLeastFromInput`, and `atMostFromInput` (inclusive,
+  ordered keys require matching `required` `int64`, `date`, or `timestamp` inputs, unset stored
+  fields fail). `equals` takes one scalar only (array literals are refused, declare one Action per
+  allowed state).
+- Advisory availability (`routes.availability`): evaluates field `commitGuards` for one
+  `targetInput` under ordinary Get disclosure without running Plans, reserving revisions, or
+  calling Evidence. A guard with a `reason` (LocalId up to 64 characters) and optional `label` (up to 256 bytes of
+  display text, which can change without a reviewed migration) exposes `guardReason` and `guardLabel` (and
+  `412 action.guard-failed` at commit) **only** when every guard and row-boundary fact is readable.
+  Otherwise availability returns `available: null, reason: not-disclosed` and commit returns
+  generic `412 precondition.failed`. Missing required guard inputs return `input-required` with
+  `missingInputs`. Early create-row boundary failures return `403 write.outside-boundary` before
+  reading targets or Evidence.
 
-{/* Evidence: crates/registry-breg/src/tests/rhai_planner_sandbox_tests.rs (a_plan_cannot_read_the_clock);
-    crates/registry-breg/src/action_handler.rs today evidence::resolve;
-    crates/registry-breg/src/immediate_actions.rs breg.action.proposal-capability-unsupported;
-    products/breg/acceptance/person-registration-rhai/README.md */}
+Always pick the Action and `accessProfile` from caller-filtered metadata (omitted, unknown, or
+unusable profiles return concealed `404`), send an `Idempotency-Key`, and retry lost answers with
+the exact prepared request and key.
 
-A scripted Action Plan accepts only declared scalar inputs, including Record reference IDs.
-A `decimal` input arrives as its canonical JSON string.
-Compilation refuses a `crs84-point`, `crs84-polygon`, or `structured` input with `breg.action.handler-input-type-unsupported`; use fixed effects for those values.
-A `string` or `text` input must declare a `maximumLength` of at most 4,096 Unicode scalar values, so every value fits the 16,384-byte UTF-8 string budget; a larger bound fails with `breg.action.handler-input-string-bound`.
-Every scripted Action Plan input string, timestamps included, also has a 16,384-byte admission limit.
-An HTTP request exceeding a declared bound or that byte limit returns `400 request.invalid` before the script runs.
-
-An omitted optional input has no key in `ctx.inputs`; an explicit JSON `null` has a key whose value is the unit value `()`.
-Test membership with `in` when absence matters, and guard both cases before calling a string method:
-
-```rhai
-let family = if "family-name" in ctx.inputs && ctx.inputs["family-name"] != () {
-    ctx.inputs["family-name"]
-} else { "" };
-family.trim();
-```
-
-Calling a string method on an unguarded missing or null value fails the handler.
-Required inputs refuse omission and null before the script runs, and fixed-effect Actions refuse an explicit null input.
-When an optional input is absent or null, omit the corresponding field from an effect's `set` map.
-Copying `()` or `null` into a required, non-null field is a handler result failure; it does not clear the field.
-
-The Rhai Action ABI provides three bounded date-string helpers:
-
-- `today()` returns the registry-local `YYYY-MM-DD` date captured once for the evaluation.
-- `add_days(date, days)` adds from -365,000 through 365,000 whole days.
-- `add_months(date, months)` adds from -12,000 through 12,000 months, clamping to the target month's last day.
-
-Invalid dates, an out-of-range result, or an offset outside those bounds fails the handler without exposing the supplied value.
-A scripted Action Plan that calls `today()` requires `project.timezone`.
-A caller-selected business date remains a typed input such as `asOfDate` and is caller data.
-Plan logic runs only when that Action is invoked and is not a Record field-validation boundary.
-If a rule must not be bypassed, withhold the ordinary Create profile that could write the same state without the Action.
-
-`bregctl check` performs one narrow source check for literal catalogue mistakes.
-It validates the string literal in a returned root map whose only key has the shape `#{refusal: #{code: "..."}}`.
-It also validates each string-literal `id` in a returned root map whose only key has the shape `#{effects: [#{id: "...", ...}]}` with a literal effects array.
-The walker checks explicit `return` statements anywhere inside the one-argument entrypoint and its final root-level map expression.
-It does not inspect an implicit map result inside a nested `if` branch.
-Helper-returned, computed, or dynamically assembled outcomes remain runtime behaviour and need executable branch tests.
-
-A Record timer may invoke a deliberately non-public immediate Action from governed Record fields.
-That timer-only Action remains in compiled inspection but has no caller route, access-profile selection, public metadata entry, portable Action contract, or generated client method.
-See [Schedule Actions with Record timers](../breg-record-timers/).
-
-{/* Evidence: crates/registry-breg/src/rhai_planner.rs add_months;
-    crates/registry-breg/tests/immediate_action_handler.rs add_months;
-    crates/registry-breg/src/action_handler.rs action.handler.result;
-    crates/registry-breg/tests/registry_timezone.rs a_plan_that_calls_today_requires_a_timezone;
-    crates/registry-breg/src/plan.rs order_plan_effects;
-    crates/registry-breg/src/action_outcome.rs exact_members;
-    crates/registry-breg/src/immediate_actions.rs breg.action.handler-input-string-bound;
-    crates/registry-breg/src/action_handler.rs validate_input_value;
-    crates/registry-breg/src/api/actions.rs invalid_action_request;
-    crates/registry-breg/tests/immediate_action_handler.rs handler_compiler_rejects_inputs_outside_the_scalar_abi;
-    crates/registry-breg/tests/immediate_action_handler.rs handler_optional_inputs_preserve_absence_and_explicit_null;
-    products/breg/acceptance/person-registration-rhai/registry.yaml person-registrar. */}
-
-## Authorise and guard an immediate Action
-
-An Action grant uses `permissions.actions`, the Action ID, `operations: [invoke]`, explicit target row boundaries, and permitted result effects.
-It grants no ordinary CRUD.
-Its target row boundaries are runtime-enforced Action authority in addition to any ordinary Record grant held by the same profile.
-Every existing reference target needs current target authority, including link-only references and targets chosen by a scripted Action Plan.
-`commitGuards` checks required current facts inside the mutation transaction.
-A Record type's `mutationPolicy` still prevents immediate writes to Proposal-required targets.
-
-`bregctl explain access` reports this authority, whether any direct Record grant also exists, and the compiled write or existing-target role of each Action target use.
-The direct-grant flag does not compare that grant's operations or row boundaries, and Action target authority does not grant ordinary CRUD.
-For a Proposal Action, a `write` use under the Start grant describes an effect the Proposal may apply after approval; it does not grant the Start caller a direct Record write.
-
-An invocation commits Record effects, revisions, history, audit, the idempotency receipt, and outbox together.
-A refused effect leaves no partial Record or event.
-The response discloses only granted result effects.
-Events describe committed work; an external webhook failure cannot roll back the registry transaction.
-The webhook receiver example shows durable acceptance and deduplication for an adopting service.
-
-{/* Evidence: crates/registry-breg/src/immediate_actions.rs permissions.actions;
-    crates/registry-breg/src/mutation/action.rs apply_action_effect_group;
-    crates/registry-breg/src/package/tests/immediate_actions.rs proposal-required. */}
-
-### Shift a date guard by an offset
-
-A date guard may shift the registry-local date by a signed whole-day offset, or by a signed whole number of calendar months:
-
-```yaml
-commitGuards:
-  targets:
-    - input: licence
-      field: valid-through
-      currentDate: on-or-after
-      currentDateOffsetDays: 30
-```
-
-An absent or zero `currentDateOffsetDays` compares with today.
-Use `currentDateOffsetMonths` instead when the window is a calendar span, such as a licence that must be valid for three more months:
-
-```yaml
-commitGuards:
-  targets:
-    - input: licence
-      field: valid-through
-      currentDate: on-or-after
-      currentDateOffsetMonths: 3
-```
-
-A month offset keeps the day of the month and clamps to the last day of a shorter month, so January 31 plus one month is February 28, or February 29 in a leap year.
-`currentDateOffsetMonths` requires `currentDate`, accepts -12000 through 12000, and cannot be combined with `currentDateOffsetDays` on the same guard.
-A shift that leaves the years 1 through 9999 fails the guard closed.
-The bounded offset applies to the same local date for advisory availability and for commit or Proposal Apply re-evaluation.
-
-A Proposal Plan evaluates `today()` once, when the Proposal is submitted.
-Starting or editing a draft never runs the planner.
-Its commit guards check `currentDate` at Submit and again when the Proposal is applied.
-If approval crosses midnight or takes days, the date the Plan used and the date the guard compares against are different days.
-Write the guard offset with that gap in mind.
-
-{/* Evidence: crates/registry-breg/src/model.rs current_date_offset_days and current_date_offset_months;
-    crates/registry-breg/src/immediate_actions.rs current_date_offset_days and current_date_offset_months;
-    crates/registry-breg/src/commit_guard.rs shift_date;
-    crates/registry-breg/src/mutation/proposal.rs trusted_evaluation_date, load_submission_bases;
-    crates/registry-breg/tests/immediate_action_requirements.rs current_date_offset_days and current_date_offset_months. */}
-
-### Compare a stored field with an input
-
-A field guard on a reference input compares the target's stored field with a literal (`equals`, or an integer `atLeast` or `atMost`) or with a declared Action input, so the caller never echoes the stored value back:
-
-```yaml
-commitGuards:
-  targets:
-    - input: case
-      field: opened-at
-      atMostFromInput: assigned-at
-    - input: case
-      field: expires-on
-      atLeastFromInput: assigned-on
-inputs:
-  - id: assigned-at
-    type: timestamp
-    required: true
-    classification: internal
-  - id: assigned-on
-    type: date
-    required: true
-    classification: internal
-```
-
-`equalsFromInput`, `atLeastFromInput`, and `atMostFromInput` each name one declared input; a guard carries exactly one comparison.
-The stored field is the subject, and both bounds are inclusive: `atMostFromInput` passes when the stored value is less than or equal to the input, and `atLeastFromInput` when it is greater than or equal to it.
-The two ordered keys accept `int64`, `date`, and `timestamp` fields only, and the input must be a `required` input of the same type.
-
-`bregctl check` refuses a pairing of different types, a field with no order (such as `string` or `decimal`), an undeclared input, and an optional input (`breg.action.commit-guards.targets-value-invalid`).
-A missing input therefore never reaches a guard at commit, and an availability check that lacks it answers `input-required` with `missingInputs`, as for `equalsFromInput`.
-The comparisons use no new operators or expressions.
-A guard cannot express "one of several values". For a rule such as "revoke a licence that is active or suspended", `equals` takes one scalar and `bregctl check` refuses an array literal.
-Declare one Action per allowed state, each guarded on one value and producing the same effect.
-
-Dates compare as calendar dates and timestamps compare as instants, not as text, so `2026-10-30T10:00:00Z`, `2026-10-30T10:00:00+00:00`, and `2026-10-30T12:00:00+02:00` are the same instant.
-A stored `timestamp` is an instant that the registry reads back in UTC with a `+00:00` offset (see [Model event records](../breg-event-records/)); a client never needs to match that text.
-A stored value that is absent fails the guard, so an unset optional field is never at least or at most any input.
-A failed guard answers like any other field guard: `412 action.guard-failed` when the guard facts are readable, else `412 precondition.failed`, with no Record changed.
-
-{/* Evidence: crates/registry-breg/src/contract.rs at_least_from_input;
-    crates/registry-breg/src/immediate_actions.rs targets-value-invalid (the `choices != 1` check and
-    the array and object refusal in `literal_invalid`);
-    crates/registry-breg/tests/immediate_action_requirements.rs targets-value-invalid;
-    crates/registry-breg/tests/postgres_proposal_guard_failure.rs submit_names_a_failed_input_comparison_guard. */}
-
-### Check one target's advisory availability
-
-An immediate Action with at least one reference input advertises one `routes.availability` endpoint.
-`targetInput` selects one reference input for that request.
-Send that reference and any other declared input values already available to the application:
-
-```json
-{
-  "targetInput": "itemId",
-  "input": {
-    "itemId": "00000000-0000-0000-0000-000000000001"
-  }
-}
-```
-
-The check evaluates field-based `commitGuards` for that one target under the selected Action profile and its ordinary Get disclosure.
-It returns the observed target revision with `available: true`, or with `available: false` and the reason `guard-not-satisfied`.
-A guard may declare an optional, stable LocalId `reason` of at most 64 characters.
-The response exposes it as `guardReason` only when every guard fact and every row-boundary fact for the selected target is readable.
-The generic `reason` remains `guard-not-satisfied`.
-A guard with a `reason` may also declare a `label`, the sentence a person sees when that guard refuses.
-`label` is constant display text of at most 256 bytes and is refused without a `reason`:
-
-```yaml
-commitGuards:
-  targets:
-    - input: application
-      field: status
-      equals: submitted
-      reason: not-submitted
-      label: Only a submitted application can be approved.
-```
-
-The label travels exactly where `guardReason` travels, and nowhere else.
-An immediate Action refusal and a Proposal Submit or Apply refusal answer `412 action.guard-failed` with the label as `detail`, and the availability response carries it as `guardLabel`.
-The answer for a guard whose facts the caller cannot read stays the fixed `precondition.failed` body, so a label never discloses a hidden guard.
-A label is presentation copy: rewording one needs no reviewed migration and does not change the Action revision a frozen Proposal binds.
-
-If a declared input needed by a guard is absent, `available` is `null`, the reason is `input-required`, and `missingInputs` names only declared API input names.
-If a guard or row boundary depends on a fact the caller cannot read, or the profile lacks Get authority for the target Record type, the answer is `available: null` with `observedRevision: null`, `not-disclosed`, and no `guardReason`, `guardLabel`, or `missingInputs`:
-
-```json
-{
-  "availability": {
-    "available": null,
-    "observedRevision": null,
-    "reason": "not-disclosed",
-    "recovery": "none"
-  }
-}
-```
-
-A target denied by the ordinary Get boundary and a missing target both use the concealed 404.
-Query reference inputs separately when an Action has several targets.
-A known failed guard takes precedence over missing guard input; correcting that guard may expose an `input-required` result on the next check.
-No availability response names a guard ID or a Record value.
-
-Availability is an observation.
-It does not run an Action Plan script, test SQL uniqueness or Evidence, mint a condition token, grant mutation authority, or reserve the observed revision.
-Invoke remains responsible for current authority, concurrency, form completeness, every guard, scripted plans, and Evidence; all required checks must succeed before effects commit.
-`available: true` means only that this target's field guards are currently satisfied, including the case where it has no field guards.
-
-A safely disclosed field guard that fails at commit answers `412 action.guard-failed` after current-target admission checks pass.
-The code confirms that blocker; effect application, proposed-value authorisation, and database constraints run only after guards pass.
-An earlier refusal retains its normal response.
-Stale conditions and guard failures that cannot be disclosed remain `412 precondition.failed`.
-BReg checks the caller's target row boundaries early when the Plan produces a valid Create from the request alone.
-BReg can build that Create before any other effect runs, using the request, Plan values, and the reserved Record ID.
-If a target row predicate that BReg can evaluate at that point fails, Invoke returns `403 write.outside-boundary` before reading target Records, evaluating guards, or acquiring Evidence.
-Invoke rechecks the guard during commit.
-If it fails, BReg rolls back and re-observes disclosure before returning `guardReason`; advisory `guardReason` is neither authority nor a reservation.
-
-{/* Evidence: crates/registry-breg/src/api/actions/availability.rs guard-not-satisfied;
-    crates/registry-breg/src/api/actions/availability.rs not-disclosed;
-    crates/registry-breg/tests/postgres_immediate_action_requirements.rs input-required;
-    crates/registry-breg/tests/postgres_immediate_action_requirements.rs guardReason;
-    crates/registry-breg/tests/postgres_immediate_actions.rs an_action_create_outside_the_boundary_is_refused_before_targets_and_guards. */}
-
-## Test a scripted Action Plan offline
-
-[Test the address correction](../breg-journeys/#test-a-scripted-action-plan) with `rstack breg project action-test`.
-Supply synthetic JSON with the Action's input IDs, without the API envelope.
-If the script calls `today()`, pass a fixed date such as `--evaluation-date 2026-01-31`.
-The command never reads the workstation clock.
-Add `--expect /path/to/expected.json` to check exact effects, a declared refusal, or a handler failure.
-The public `action-plan-branches` fixture carries all three examples.
-A handler result error is asserted as `{"failure":{"code":"action.handler.result"}}`; malformed supplied input remains an input error.
-Runtime handler failures return the bounded value-free 500 problem and log the Action, Plan, phase, slot, field, and failure identity, never an input value.
-This offline check reads no live targets and does not prove runtime authority or commit guards.
-
-{/* Evidence: products/breg/fixtures/action-plan-branches/registry.yaml action-plan-branches;
-    crates/registry-bregctl/src/lib.rs action-test;
-    crates/registry-breg/src/action_handler.rs action.handler.result. */}
-
-## Invoke and recover
-
-Select the Action from caller-filtered metadata.
-Its fixed execution mode and advertised routes distinguish immediate Invoke from Proposal Start.
-Obtain any required target conditions through the selected binding, and use advisory availability to guide the form when the Action advertises it.
-Retain the user's input and conditions, and prepare one invocation with a caller-owned idempotency key.
-The server rechecks package identity, current authority, guards, and concurrency.
-
-An omitted `accessProfile` when the Action route has no default, an unknown profile, and a profile the caller cannot use all return the same concealed 404.
-The response does not list usable profiles.
-Select the profile and Action from caller-filtered metadata, then prepare the invocation from that client binding instead of probing Action URLs.
-
-Recover a lost response using the same prepared request and key.
-A replay returns the retained receipt without replanning or reacquiring Evidence.
-A changed input or binding conflicts; an expired or erased receipt refuses without executing again.
-Refresh stale conditions only after reviewing current input and targets.
-
-[Configure Proposals](../breg-proposals/) covers durable work.
-
-{/* TODO[evidence]: concealed 404 for omitted, unknown and unusable accessProfile on an Action route has no single named test located. */}
+{/* Evidence: crates/registry-breg/src/commit_guard.rs;
+    crates/registry-breg/src/api/actions/availability.rs;
+    crates/registry-breg/tests/postgres_immediate_action_requirements.rs;
+    crates/registry-breg/tests/postgres_immediate_actions.rs;
+    crates/registry-breg/tests/postgres_proposal_guard_failure.rs. */}
 
 ## Next
 

@@ -11,618 +11,118 @@ locale: en
 standards_referenced: []
 ---
 
-This page states what Registry Messaging's security boundaries hold, what you must do for them to
-hold, and which residual risks a deployment accepts.
-The row-per-invariant baseline is rows `MESSAGING-SEC-01` to `MESSAGING-SEC-11` in the
-[security invariant matrix](https://github.com/registrystack/registry-stack/blob/v0.46.0/products/messaging/contracts/security-invariant-matrix.yaml);
-each row names its enforcement and tests, and this page does not repeat the rows.
+This page states Registry Messaging's trust boundaries, operator obligations (1 to 15), and accepted residuals (`MESSAGING-RES-01` to `MESSAGING-RES-09`). Baseline invariants (`MESSAGING-SEC-01` to `MESSAGING-SEC-11`) live in the [security invariant matrix](https://github.com/registrystack/registry-stack/blob/main/products/messaging/contracts/security-invariant-matrix.yaml).
 
 ## Scope and trust boundaries
 
-Messaging accepts a message from an authenticated caller, renders it from a reviewed template or
-permitted direct content, and sends it through a provider the operator configured.
-It stores the message, its dispatch state, and provider delivery reports in PostgreSQL.
+- **Callers and authorisation** (`MESSAGING-SEC-01`, `04`): every `/v1` route except provider callbacks requires a bearer token matching `authentication.oidc.issuers` (no unauthenticated mode, `act`/`may_act`/`cnf` refused `401`, exchanged tokens require `assertionIssuers`, unreachable JWKS returns `503 Retry-After: 5`). Each issuer requires explicit `allowedClients` (or single-issuer `from-package`, refusing `unrestricted` and empty lists) and each client maps to at most one access profile. Senders reach only their profile's sender profiles and templates (direct content only with `allowDirectContent`), operators never submit, visibility is scoped to submitter `(issuer, subject)` and operators (concealed `404` otherwise), and replays re-authorise and re-render against the active package. Refusals increment private `messaging_request_refusals_total{check}` across 45 closed checks ([Refused requests](../#refused-requests)). Static JWKS accepts public keys with unique `kid` only.
+- **Provider callbacks** (`MESSAGING-SEC-07`): authenticated without bearer tokens by `hmac-sha1-url-form`, `hmac-sha256-body`, or `path-token` (no unauthenticated type). All verification failures return `403 callback.unverified` (distinguished only in private metrics as `delivery-binding`, `delivery-signature`, or `shared-secret`), and verified callbacks advance reports monotonically only for that provider's stored reference.
+- **Providers and templates** (`MESSAGING-SEC-03`, `09`): HTTP providers follow the fixed-destination substrate (no redirects, no private/loopback/metadata IPs without explicit `allowedPrivateCidrs`, scripts sandboxed with no credentials or base URL). SMTP requires `STARTTLS` or implicit TLS with hostname verification, permitting `loopback-plaintext` only on explicit non-587/465 ports resolving solely to loopback ([Token issuer and key endpoints](../#token-issuer-and-key-endpoints)). Templates load from the digested package into an empty `minijinja` sandbox with fuel/output caps, mandatory HTML escaping (ignoring `{% autoescape false %}`), and strict locale refusal.
+- **Package, DB, dispatch, audit, and posture** (`MESSAGING-SEC-05`, `06`, `08`): requires PostgreSQL 17+, verified TLS by default, split roles in production, digest-verified symlink-free packages, closed YAML with no `${VAR}` in `...Ref` keys, and non-public listener binds (`metricsListener` on a separate private socket). Workers fence updates by lease and generation, hold uncertain sends as `unknown` unless `onUncertain: retry` is paired with `idempotentSubmit` or `acceptDuplicates`, and reject cancellation after dispatch starts (`409 message.dispatch-started`). Audit omits contacts, rendered parts, template data, credentials, and provider references (`MESSAGING_LOG` closed to `error`/`warn`/`info`). `messagingctl` mutating commands preview without `--apply`, and `rstack dev` runs isolated loopback runs without real providers. Run one posture stack-wide (activating a fresh database to change posture).
 
-### Callers
-
-There is no unauthenticated mode.
-Every `/v1` route except the provider callback routes resolves its caller first.
-Messaging verifies a bearer access token against the matching entry in `authentication.oidc.issuers`.
-The client must be in that entry's `allowedClients`. When a profile requires an actor kind, the
-verified kind must match it. Declare the kind with `actorKind` or `clientActorKinds` in the entry.
-Messaging declares no delegation, so it refuses a token that carries `act` or `may_act`.
-It also refuses a token that carries `cnf`, because it checks no proof of possession.
-See [Diagnose a refused call](../../operate/advanced/connect-an-oidc-issuer/#diagnose-a-refused-call).
-
-{/* Evidence: crates/registry-messaging/src/config.rs, IssuerConfig;
+{/* Evidence: products/messaging/contracts/security-invariant-matrix.yaml MESSAGING-SEC-01, MESSAGING-SEC-03,
+    MESSAGING-SEC-04, MESSAGING-SEC-05, MESSAGING-SEC-06, MESSAGING-SEC-07, MESSAGING-SEC-08, MESSAGING-SEC-09;
+    products/messaging/contracts/recorded-decisions.yaml MESSAGING-DEC-26;
+    crates/registry-messaging/src/config.rs, IssuerConfig, check_profile_clients, admitted_clients,
+    a_package_client_listed_beside_from_package_is_refused, each_issuer_admits_its_own_clients_and_together_they_cover_the_package,
+    a_static_key_set_that_holds_a_private_member_is_refused_with_the_rule, runtime_refuses_the_retired_plaintext_key,
+    valid_metrics_listener, the_metrics_listener_must_be_private_and_apart_from_the_listener,
+    the_metrics_listener_may_not_share_a_wildcard_listener_port, an_unknown_key_is_refused_with_its_path,
+    a_removed_key_names_the_key_that_replaced_it, a_retired_api_version_names_its_replacement;
     crates/registry-messaging/src/http/token_characterisation.rs;
-    crates/registry-messaging/src/auth.rs, a_delegated_token_is_refused. */}
-An exchanged token is refused unless `assertionIssuers` declares its authority.
-Each issuer entry requires `allowedClients`, and each client can belong to only one entry.
-If you use explicit lists, they must together cover every client named by an access profile.
-Use `allowedClients: from-package` on one entry to admit the full union of the profiles'
-`requesterClients` on that entry. The runtime refuses `unrestricted` and empty lists in every posture.
-
-{/* Evidence: crates/registry-messaging/src/config.rs, check_profile_clients, admitted_clients,
-    a_package_client_listed_beside_from_package_is_refused and
-    each_issuer_admits_its_own_clients_and_together_they_cover_the_package. */}
-
-A missing, malformed or verifier-refused credential is `401 authentication.refused` with a
-`WWW-Authenticate: Bearer` challenge. This includes an exchanged token whose authority
-`assertionIssuers` does not declare for the client, and a delegated or sender-constrained token.
-A verified token whose claims carry no admitted client or satisfy no usable access profile is
-`403 profile.not-authorized` without a Bearer challenge.
-
-{/* Evidence: crates/registry-messaging/src/auth.rs, FailedCheck::TokenClient;
-    crates/registry-messaging/src/http.rs, RefusalClass;
-    crates/registry-messaging/tests/golden/refusals.json. */}
-A verifier that cannot reach a verdict, because the issuer's discovery document or key set cannot be
-fetched, read or used, is `503 service.unavailable` with `Retry-After: 5`; the credential is not what
-is wrong, so a caller should retry rather than rotate it.
-Messaging counts every refused request by the check that refused it, in
-`messaging_request_refusals_total{check}` on the private metrics listener. The `check` label is a
-closed set of 45 names such as `token-signature`, `scope`, `actor-kind`, `access-profile`,
-`delivery-signature` and `visibility`, every one published at zero, and no caller value becomes a
-label. A verifier that cannot reach its key source counts under `key-source-unavailable`. Each
-refusal also writes one `request refused` log line with `failed_check` and the request's trace id
-when it has one, at most five lines per check per minute, with `suppressed` counting what a window
-held back. Where an operator can fix the cause in configuration or the token, the line carries a
-fixed remedy that names the setting or claim, for example `accessProfiles` for `access-profile`,
-the issuer entry's `scopeClaim` for `scope`, the token's `aud` claim and the entry's `audience` for
-`token-audience`, or the token's `exp` claim for an expired token.
-Neither the counter nor the line holds the presented token or the caller's claim values,
-client identifier, subject identifier, or supplied scope. For a scope refusal, the operator
-line can name the configured claim key, required scope and access profile.
-In production you can distinguish the checks that caused
-refusals through the private metrics and logs. In development a JSON refusal body also carries
-`failedCheck`.
-
-{/* Evidence: crates/registry-messaging/src/http.rs, name_failed_check and
-    the_development_body_names_the_failed_check_and_production_does_not;
-    crates/registry-platform-httpsec/src/refusal_detail.rs, failedCheck. */}
-A static key set (`jwksSource: static`) holds public keys only. The runtime refuses to start on a
-set that carries a private member (`d`, `p`, `q`, `dp`, `dq`, `qi`, `oth` or `k`), a symmetric key,
-a repeated member name, or a key without a unique `kid`, and the startup error names the rule and
-the key's position, never a key value. Members it does not know, such as `x5c` or `ext`, are
-ignored.
-A client listed in two access profiles is refused when the package loads, and a profile must state
-its scopes or write `unrestricted`.
-(MESSAGING-SEC-01, MESSAGING-SEC-04)
-
-{/* Evidence: products/messaging/contracts/security-invariant-matrix.yaml MESSAGING-SEC-01,
-    MESSAGING-SEC-04;
-    crates/registry-messaging/src/http.rs
+    crates/registry-messaging/src/auth.rs, a_delegated_token_is_refused, FailedCheck::TokenClient;
+    crates/registry-messaging/src/http.rs, RefusalClass, name_failed_check,
+    the_development_body_names_the_failed_check_and_production_does_not,
     only_the_sender_role_submits_and_only_through_what_its_profile_lists,
     each_refusal_is_counted_and_logged_under_the_check_that_failed,
     each_callback_refusal_is_counted_and_logged_under_the_check_that_failed,
-    refusal_answers_match_the_golden_file;
-    crates/registry-messaging/src/config.rs
-    a_static_key_set_that_holds_a_private_member_is_refused_with_the_rule;
-    crates/registry-messaging/tests/postgres_messages.rs
-    a_message_is_visible_to_its_submitter_and_an_operator_only. */}
-
-### Authorisation
-
-Authorisation is decided against the one access profile the verified client resolves to, never
-against raw claims.
-A sender submits only through the sender profiles and templates its profile lists, and direct
-content only where `allowDirectContent` is set.
-Operators never submit.
-A message is visible to the principal that submitted it (same issuer and subject) and to operator
-profiles; a missing message answers exactly like an invisible one, so an identifier cannot be
-probed.
-A replay is authorised and rendered again against the active package before the stored receipt is
-returned, so a key cannot outlive the caller's authority.
-
-{/* Evidence: crates/registry-messaging/src/http.rs
-    only_the_sender_role_submits_and_only_through_what_its_profile_lists;
-    crates/registry-messaging/tests/postgres_messages.rs
-    a_message_is_visible_to_its_submitter_and_an_operator_only;
-    crates/registry-messaging-core/src/access.rs principal_claim. */}
-
-The optional [Session verifier](../../reference/messaging-configuration/#verify-session-calls)
-binds a signed `Txn-Token` to the exact bearer and the audience accepted for it.
-The context identifies who initiated a function call.
-It leaves the bearer identity and access profile unchanged.
-Messaging [refuses acting for a party](../../reference/apis/registry-messaging/#session-call-context)
-even without a verifier.
-
-{/* Evidence: crates/registry-messaging/src/auth.rs MessagingAuthenticator;
-    crates/registry-messaging/src/http.rs authenticate;
-    crates/registry-platform-oidc/src/call_context/verification.rs verify_token_at;
-    crates/registry-platform-oidc/src/call_context.rs refuse_unsupported_acting_for. */}
-
-### Provider callbacks
-
-Provider callbacks carry no bearer token.
-Each is authenticated by the verifier its provider's runtime configuration names
-(`hmac-sha1-url-form`, `hmac-sha256-body`, or `path-token`; there is no `none`).
-Every callback authentication failure answers `403 callback.unverified`, so the route does not reveal which
-providers receive callbacks.
-It is 403 rather than 401 because a provider cannot answer a challenge.
-The runtime tells the causes apart for the operator only: `delivery-binding` (a path that names no
-receiving provider, or a token on the wrong route), `delivery-signature` (a missing, malformed or
-wrong signature) and `shared-secret` (a missing or wrong path token).
-A callback changes a message only forward, and only for the message whose provider reference the
-accepting attempt stored, scoped to that provider.
-(MESSAGING-SEC-07)
-
-{/* Evidence: products/messaging/contracts/security-invariant-matrix.yaml MESSAGING-SEC-07;
-    crates/registry-messaging/tests/postgres_callbacks.rs
-    duplicate_and_out_of_order_receipts_never_regress_the_report. */}
-
-### Providers
-
-HTTP and SMTP providers are trusted to receive what the operator sends them and nothing else.
-HTTP sends only through the platform fixed-destination substrate: no userinfo, query, fragment or
-dot segment in the base URL, no redirects, and loopback, private, shared, link-local and metadata
-addresses refused unless an exact `allowedPrivateCidrs` entry admits them.
-Scripts choose a relative target, declared header values, and a body; they never see a credential,
-the base URL, or a runtime-owned header, and run with an operation budget, the send deadline, and
-no `import`, `eval`, `print` or `debug`.
-SMTP requires `STARTTLS` or implicit TLS, verifies the certificate against the configured host
-name, sends no credential to a relay that does not offer `STARTTLS`, and cannot have a header line
-opened from template data.
-Plain `http` and `loopback-plaintext` SMTP are limited to loopback.
-Loopback means an address in `127.0.0.0/8`, `::1` or an IPv4-mapped form of a `127.0.0.0/8` address, or the name `localhost` in any letter case, which Messaging connects to only through the loopback addresses it resolved. `a.localhost` and `localhost.` are ordinary named hosts.
-SMTP refuses `localhost.` and `gateway.localhost`, and connects only to the loopback address it
-checked.
-SMTP `tls: loopback-plaintext` is accepted in either deployment posture when the host is a loopback
-literal or `localhost`, the port is explicit and neither `587` nor `465`, and every resolved address
-is loopback.
-(MESSAGING-SEC-03)
-
-{/* Evidence: products/messaging/contracts/security-invariant-matrix.yaml MESSAGING-SEC-03;
-    products/messaging/contracts/recorded-decisions.yaml MESSAGING-DEC-26;
-    crates/registry-messaging/src/providers/tests.rs
-    an_activated_provider_resolving_to_loopback_is_refused_before_connecting;
-    crates/registry-messaging/src/http_provider/mod.rs allowed_private_cidrs;
-    crates/registry-messaging/src/smtp/settings.rs
-    plaintext_is_refused_for_a_host_that_is_not_loopback,
-    the_well_known_ports_require_their_tls_mode;
-    crates/registry-messagingctl/src/lib.rs a_plaintext_loopback_relay_is_admitted_behind_a_tls_edge. */}
-
-### Templates
-
-Templates come only from the package digested at startup and render in an empty `minijinja`
-environment (no loader, macros, filters, globals, file, network or clock access), bounded by fuel,
-recursion and per-part output size.
-HTML escapes every value and ignores a template's own `autoescape` block.
-A locale the version does not declare is refused, never answered in another language.
-(MESSAGING-SEC-09)
-
-{/* Evidence: products/messaging/contracts/security-invariant-matrix.yaml MESSAGING-SEC-09;
-    crates/registry-messaging-core/src/render.rs a_runaway_template_runs_out_of_fuel. */}
-
-### The package and database
-
-A package carries a checksum envelope and is pinned by digest; symbolic links, unknown files and
-oversized files are refused.
-`messaging serve` refuses unless the active ledger row matches the configured deployment and
-installed package, and `/ready` stops passing if the database identity, digest, schema, role grants
-or audit writer health change.
-In split-role mode the runtime credential cannot write either ledger or own Messaging objects; the
-migration credential holder is trusted to change them.
-PostgreSQL 17 or newer is required, and the server version is checked before any migration or
-activation write.
-The runtime uses verified TLS by default. Plaintext PostgreSQL requires an explicit transport setting.
-
-{/* Evidence: crates/registry-messaging/src/package.rs
-    a_symbolic_link_anywhere_in_the_package_is_refused;
-    crates/registry-messaging/tests/postgres_package.rs
-    split_role_activation_binds_identity_and_withholds_both_ledgers;
-    crates/registry-messaging/src/store.rs UnsupportedPostgres, driver_config;
-    crates/registry-messaging/src/config.rs runtime_refuses_the_retired_plaintext_key. */}
-
-### Audit and logs
-
-Records carry the operation, caller pseudonym, sender profile, template reference, correlation,
-outcome class and a keyed recipient reference.
-They never carry a contact, rendered part, template data, credential or provider reference.
-Metric labels are closed sets fixed in code, and `MESSAGING_LOG` accepts only `error`, `warn` or
-`info`.
-
-In `registry-messaging-audit/v1`, only [HTTP request records](../../operate/messaging/#watch-the-journal-and-metrics)
-carry `traceId` and, when verified, `callContext`.
-The trace can come from the caller and proves no identity.
-Messaging omits absent context and writes neither field on response or unfinished records.
-A later failure can still have an attributed request.
-
-The context records `callId`, `callerKind`, `via`, `function` and `declarationDigest`.
-Messaging uses its existing audit key for `principalPseudonym` or `clientPseudonym`.
-Where applicable it includes `signIn`, `callerRole` and `serviceRole`.
-Run details use `runId`, `runStep` and `runAttempt`.
-Webhook calls include `webhookEventId`.
-It contains no raw subject, client identifier, party reference or token.
-
-Authentication and access-profile refusals open no journal entry.
-Neither do the status route, `messagingctl messages list` or `show`.
-Messaging journals a matched callback when it stores a receipt or advances the delivery report.
-It skips the audit when neither happens.
-(MESSAGING-SEC-08)
-
-{/* Evidence: products/messaging/contracts/security-invariant-matrix.yaml MESSAGING-SEC-08;
-    crates/registry-messaging/src/audit.rs MessagingAudit::begin;
-    crates/registry-messaging/src/http.rs authenticate and get_message;
-    crates/registry-messaging/src/receipts.rs record_receipt;
-    crates/registry-platform-oidc/src/call_context/verification.rs VerifiedCallContext::to_audit;
-    crates/registry-platform-oidc/src/call_context/verification/tests.rs
-    a_verified_context_converts_to_the_exact_audit_shape_for_each_of_the_seven_cases;
-    crates/registry-platform-audit/src/call_context.rs CallContextAudit;
-    crates/registry-messaging/tests/postgres_callbacks.rs
+    refusal_answers_match_the_golden_file, the_metrics_listener_serves_counters_and_nothing_else, http_edge;
+    crates/registry-messaging/tests/golden/refusals.json;
+    crates/registry-platform-httpsec/src/refusal_detail.rs, failedCheck;
+    crates/registry-messaging/tests/postgres_messages.rs a_message_is_visible_to_its_submitter_and_an_operator_only;
+    crates/registry-messaging-core/src/access.rs principal_claim;
+    crates/registry-messaging/tests/postgres_callbacks.rs duplicate_and_out_of_order_receipts_never_regress_the_report,
     a_full_journey_leaves_no_payload_value_in_the_journal_log_or_metrics;
-    crates/registry-messaging/src/runtime.rs MESSAGING_LOG. */}
-
-### Dispatch
-
-The worker holds a lease and every outcome write names the lease and generation, so a stale worker
-changes nothing.
-A send that may have reached the provider stops the message as `unknown` rather than retrying,
-unless the sender profile sets `onUncertain: retry`, which the package accepts only over a provider
-that declares `idempotentSubmit` or a profile that sets `acceptDuplicates`.
-A cancel and a claim serialise on the job row; a message whose current attempt may have reached the
-provider is refused `409 message.dispatch-started`.
-(MESSAGING-SEC-05, MESSAGING-SEC-06)
-
-{/* Evidence: products/messaging/contracts/security-invariant-matrix.yaml MESSAGING-SEC-05,
-    MESSAGING-SEC-06;
-    crates/registry-messaging/tests/postgres_dispatch.rs a_stale_fence_cannot_finish_a_requeued_message;
-    crates/registry-messaging/src/providers/tests.rs
+    crates/registry-messaging/src/providers/tests.rs an_activated_provider_resolving_to_loopback_is_refused_before_connecting,
     an_activated_provider_cut_off_after_the_message_left_is_maybe_sent;
+    crates/registry-messaging/src/http_provider/mod.rs allowed_private_cidrs;
+    crates/registry-messaging/src/smtp/settings.rs plaintext_is_refused_for_a_host_that_is_not_loopback, the_well_known_ports_require_their_tls_mode;
+    crates/registry-messagingctl/src/lib.rs a_plaintext_loopback_relay_is_admitted_behind_a_tls_edge;
+    crates/registry-messaging-core/src/render.rs a_runaway_template_runs_out_of_fuel;
+    crates/registry-messaging/src/package.rs a_symbolic_link_anywhere_in_the_package_is_refused;
+    crates/registry-messaging/tests/postgres_package.rs split_role_activation_binds_identity_and_withholds_both_ledgers;
+    crates/registry-messaging/src/store.rs UnsupportedPostgres, driver_config;
+    crates/registry-messaging/src/runtime.rs MESSAGING_LOG, open_audit;
+    crates/registry-messaging/src/activation.rs posture_mismatch;
+    crates/registry-messaging/tests/postgres_dispatch.rs a_stale_fence_cannot_finish_a_requeued_message;
     crates/registry-messaging-core/src/package.rs idempotent_submit, accept_duplicates;
-    crates/registry-messaging-core/src/problem.rs MESSAGE_DISPATCH_STARTED_PROBLEM. */}
-
-### Operator tooling
-
-`messagingctl messages retry`, `settle` and `cancel` preview and change nothing without `--apply`,
-recheck status in the changing transaction, and write an `operator-tool` audit record.
-`list` and `show` mask the recipient and never print a part, template data or the submitter's
-subject.
-`messagingctl check` reads no database, network or secret.
-
-`rstack dev` is the supported way to run Messaging on a developer's machine.
-A run listens on loopback only and runs the runtime on a `loopback-plaintext` listener (refused on
-any non-loopback bind).
-It publishes its PostgreSQL and Mailpit containers on 127.0.0.1 and labels them with the run, so
-`stop`, TTL expiry and `stop --recover` remove them.
-Its mock gateway accepts only the run's gateway token and signs its delivery callbacks with a
-per-run key.
-Every generated secret and every test token lives in the run's owner-only directory outside the
-project, so the project is never written to, and no secret is placed on a command line.
-A test token is signed with the run's own throwaway key and expires in minutes, and the runtime
-still authorises every protected route.
-The run never contacts a real provider.
-
-{/* Evidence: crates/registry-rstack-dev/src/messaging.rs;
-    crates/registry-rstack-dev/src/sinks.rs;
-    crates/registry-rstack-dev/src/docker.rs. */}
-
-Managed development runs retain their database and audit journal between starts.
-The run directory keeps any token header files owner-only and is removed when stop completes.
-
-{/* Evidence: crates/registry-rstack-dev/src/lib.rs token and stop. */}
-
-### Listeners
-
-The public listener refuses a public unicast bind in every setting.
-`/metrics` is served only on `metricsListener`, a concrete loopback or private address that cannot
-share the public socket.
-
-{/* Evidence: crates/registry-messaging/src/config.rs valid_metrics_listener,
-    the_metrics_listener_must_be_private_and_apart_from_the_listener,
-    the_metrics_listener_may_not_share_a_wildcard_listener_port;
-    crates/registry-messaging/src/http.rs the_metrics_listener_serves_counters_and_nothing_else. */}
-
-### Configuration and secrets
-
-Every mapping is closed and an unknown, removed or retired key is refused with its path, so an old
-file cannot fall back to a default.
-Credentials are `secret:env/NAME` or `secret:file/name` references in `...Ref` members, resolved
-once at startup before a listener binds.
-`${VAR}` expansion cannot reach a `Ref` member or alter document structure.
-No diagnostic repeats a value read from the file or environment.
-
-{/* Evidence: crates/registry-messaging/src/config.rs an_unknown_key_is_refused_with_its_path,
-    a_removed_key_names_the_key_that_replaced_it,
-    a_retired_api_version_names_its_replacement. */}
-
-## Deployment posture
-
-Production is the default.
-Development responses carry `Registry-Posture: development`, and audit lines carry the process posture.
-Production peers refuse development neighbours.
-Deploy Messaging and its Registry Stack peers under the same posture.
-Activate a fresh database to change the deployment posture.
-
-{/* Evidence: crates/registry-messaging/src/runtime.rs open_audit;
-    crates/registry-messaging/src/http.rs http_edge;
-    crates/registry-messaging/src/activation.rs posture_mismatch. */}
+    crates/registry-messaging-core/src/problem.rs MESSAGE_DISPATCH_STARTED_PROBLEM;
+    crates/registry-rstack-dev/src/messaging.rs; crates/registry-rstack-dev/src/sinks.rs;
+    crates/registry-rstack-dev/src/docker.rs; crates/registry-rstack-dev/src/lib.rs token and stop. */}
 
 ## Operator obligations
 
-The boundaries hold only if your deployment does the following.
-
-1. Require provider idempotency, or accept duplicates deliberately.
-   Set `onUncertain: retry` only over a provider that declares `idempotentSubmit`, or on a profile
-   that sets `acceptDuplicates`.
-   Messaging cannot make a provider deduplicate.
-   The capability is stored with each accepted message, so removing it from a later package does
-   not withdraw the key from a retry already accepted.
-2. Drain senders before narrowing a package or profile.
-   An exact retry refused `403` or `422` after such a change proves nothing about the first attempt,
-   which may have been accepted and may still be sending.
-3. Apply a new package digest explicitly, then restart.
-   A new digest is served only after restart.
-   Copy installed packages into place; symlink mounts (for example ConfigMap volumes) are refused.
-4. Run split database roles in production and migrate with the migration credential only.
-5. Put an edge proxy in front of the public listener that bounds request rates and authenticated
-   floods (see MESSAGING-RES-02).
-6. Ship audit to storage you control.
-   Messaging fsyncs file acceptance but does not chain, sign, aggregate or archive audit segments.
-   Tamper evidence and retention beyond local `retentionDays` are yours, and off-host shipping must
-   precede local expiry.
-   Keep the runtime stream and the `messagingctl` stream; there is no total order across process
-   streams and no audit outbox replay.
-7. Tell callers to choose random idempotency keys.
-   The [Registry Messaging API](../../reference/apis/registry-messaging/) reference says so; the
-   confidentiality of a spent key depends on it (MESSAGING-RES-01).
-8. Set `principalClaim: sub` on any caller profile that must be bound to its issuer and subject when
-   it observes an original receipt.
-   Other profiles keep the configured principal ownership rule.
-9. Name `scopeClaim` explicitly if your issuer puts different scopes in `scope` and another claim.
-   Messaging reads exactly one claim, `scope` by default, and a scope refusal logs
-   `failed_check="scope"` with a fixed remedy that names the issuer entry's `scopeClaim` and
-   `accessProfiles` `requiredScopes`, never a claim, scope or profile value.
-10. Set `allowedPrivateCidrs` only for relays and providers you run, and treat
-    `allowInsecureHttp: true` only in development. Loopback HTTP needs no opt-in.
-    With it, an attacker on the network path to the issuer can substitute keys.
-    Declare only issuer and JWKS addresses you intend Messaging to reach, because a declared private
-    address is trusted on your word (MESSAGING-RES-09).
-11. For AWS SMS, provide the IAM authority, origination registration and secret rotation yourself.
-    Temporary credentials are loaded at activation and need replacing and a restart before they
-    expire.
-    The adapter declares no provider idempotency and no delivery receipts, so an ambiguous failure
-    holds the message as `unknown`; settle or retry it with `messagingctl`.
-12. Rotating `audit.hashKeyRef` changes pseudonyms only.
-    It frees no spent idempotency key, so an exact retry across a rotation replays its receipt or is
-    refused as expired, and never sends again.
-13. Drain or cancel queued and retrying messages before a provider id points at a different account
-    or receiver.
-    The worker looks up the transport by the provider id stored on the message each time it sends,
-    and callbacks match on provider id plus reference.
-    A message accepted for the old receiver is therefore sent, and retried, through whatever the id
-    names when the worker picks it up, and a report from the new account can match an older message
-    under the same id.
-    Messaging stores no receiver digest and has no rebind command.
-    Give an incompatible receiver a new provider id and keep the old one configured until its
-    queued, `unknown` and retained callback work has settled; or drain or cancel those messages
-    first.
-    Same receiver credential rotation needs none of this.
-14. Write `secretProviders.file.mountPolicy: compose-native` only for a container that runs
-    Messaging alone under one runtime identity.
-    The setting accepts root-owned Compose secret mounts at mode `0444`, which every user in the
-    container can read.
-    Startup and `messagingctl check` report it as `platform.posture.compose-native-secret-mount`.
-    Without it, stage the secret directory with the hardened owner and mode instead.
-    A static JWKS or CA bundle is a public document and needs no setting.
-15. Before a deploy job runs `messagingctl apply` with no person, confirm that the migration
-    credential connects as the role that owns the activation ledger.
-    `messagingctl plan` reads only the runtime credential, so its `appliesUnattended` answer
-    assumes this and cannot check it.
+1. **Pair `onUncertain: retry` only with idempotent providers or `acceptDuplicates`** (the accepted policy freezes on each message).
+2. **Drain senders before narrowing packages or profiles** (a post-narrowing `403`/`422` replay does not prove the first send never happened).
+3. **Apply new package digests explicitly and restart** (copy packages in place because symlink mounts are refused).
+4. **Run split database roles** and migrate with the migration credential only.
+5. **Enforce edge rate limits** against authenticated floods (`MESSAGING-RES-02`).
+6. **Ship both runtime and `messagingctl` audit streams** to append-only storage before local `retentionDays` expires.
+7. **Require callers to use random idempotency keys** (`MESSAGING-RES-01`, [Messaging API](../../reference/apis/registry-messaging/)).
+8. **Set `principalClaim: sub`** on profiles requiring `(issuer, subject)` receipt ownership.
+9. **Configure `scopeClaim` explicitly** if your issuer places scopes outside `scope`.
+10. **Scope `allowedPrivateCidrs` narrowly and keep `allowInsecureHttp` off in production** (`MESSAGING-RES-09`).
+11. **Manage AWS SMS IAM, origination, secret rotation (restart before temporary keys expire), and `unknown` settlement** (`messagingctl`).
+12. **Note `audit.hashKeyRef` rotation changes pseudonyms only** and never frees spent idempotency keys.
+13. **Drain or create a new provider ID before pointing a provider at a different account/receiver** (same-receiver key rotation needs no drain).
+14. **Use `secretProviders.file.mountPolicy: compose-native` only in dedicated single-identity containers** ([Secret files](../hardening-checklist/#secret-files)).
+15. **Verify the migration role owns the activation ledger** before unattended `messagingctl apply` (`plan` reads only the runtime role).
 
 {/* Evidence: crates/registry-messaging/src/runtime.rs activation_plan;
     crates/registry-messaging/src/activation.rs unattended_reasons;
-    crates/registry-messaging-core/src/package.rs idempotent_submit, accept_duplicates;
-    crates/registry-messaging/src/package.rs a_symbolic_link_anywhere_in_the_package_is_refused;
-    crates/registry-messaging/tests/postgres_package.rs
-    split_role_activation_binds_identity_and_withholds_both_ledgers;
-    crates/registry-messaging-core/src/access.rs principal_claim;
     crates/registry-platform-config/src/caller_issuers.rs default_scope_claim;
     crates/registry-messaging/src/config.rs runtime_reads_the_explicit_http_issuer_opt_in;
     crates/registry-messaging/src/http_provider/aws_tests.rs aws_settings;
-    crates/registry-messaging/tests/postgres_messages.rs
-    an_exact_retry_across_an_audit_key_rotation_replays_and_never_sends_again;
+    crates/registry-messaging/tests/postgres_messages.rs an_exact_retry_across_an_audit_key_rotation_replays_and_never_sends_again;
     crates/registry-platform-config/src/blocks.rs COMPOSE_NATIVE_SECRET_MOUNT;
     crates/registry-platform-config/src/secrets.rs resolve_public_document. */}
 
 ## Accepted residuals
 
-Each residual states the condition, the consequence, the operator mitigation and the related matrix
-rows.
-
-### MESSAGING-RES-01: spent idempotency keys are confirmable from an unkeyed digest
-
-- Condition: a spent key is found under `key_reference`, an unkeyed SHA-256 over a fixed domain and
-  the length-prefixed issuer, subject, operation and key.
-  The digest is unkeyed on purpose: a keyed digest would let an audit-key rotation free every spent
-  key and so allow duplicate sends.
-- Consequence: anyone who can read the table and can guess a caller's issuer, subject and key can
-  confirm that the caller spent that key.
-  The row also holds the raw issuer, subject and key while its receipt stands, and under some
-  access profiles the subject may identify a person (for example a staff email address).
-  Retention erases all three when the receipt is erased after `receiptRetentionDays` (a schema
-  constraint holds them together); the digest then stays until `recordRetentionDays`, so the key
-  stays spent for that caller alone.
-- Mitigation: callers use random keys.
-  Restrict read access to the database.
-  Keep `receiptRetentionDays` short.
-- Related: MESSAGING-SEC-02, MESSAGING-SEC-08, MESSAGING-SEC-11.
+- **`MESSAGING-RES-01` (unkeyed spent-key digest)**: `key_reference` is unkeyed SHA-256 so audit-key rotation cannot allow duplicate sends. Raw caller/key columns clear after `receiptRetentionDays`, leaving the digest until `recordRetentionDays`. Use random keys, restrict DB reads, and keep `receiptRetentionDays` short. Related: `MESSAGING-SEC-02`, `08`, `11`.
+- **`MESSAGING-RES-02` (authenticated floods grow audit)**: per-caller rate buckets are in-process per replica, and receipt observation sits outside submission rate limits (`maximumMessagesPerDay` spans replicas). Bound request rates at ingress. Related: `MESSAGING-SEC-01`, `02`, `08`.
+- **`MESSAGING-RES-03` (unmatched or ambiguous callbacks)**: callbacks arriving before commit, for `unknown` messages (no stored reference), with duplicate references, or with references over 128 bytes return `204` (`unmatched`/`ambiguous`) without updating state. Use providers that retry and settle `unknown` via `messagingctl`. Related: `MESSAGING-SEC-07`.
+- **`MESSAGING-RES-04` (callback replay window and pre-auth rate budget)**: callback verifiers sign no timestamp (replays are idempotent), and fixed 6,000/min (burst 600) per-provider buckets charge before verification. Rate-limit callbacks at ingress and pin exact external `url` for `hmac-sha1-url-form`. Related: `MESSAGING-SEC-07`.
+- **`MESSAGING-RES-05` (bounded template allocation)**: renders may briefly allocate a fuel-bounded multiple of input size before output caps trigger. Keep package dirs deployer-writable only. Related: `MESSAGING-SEC-09`.
+- **`MESSAGING-RES-06` (HTTP provider scripts and OAuth decoder)**: scripts run on the async thread up to send timeout, unknown OAuth response members fail transiently, and unclassified 2xx becomes `maybe-sent`. Review scripts before promotion and use HTTPS. Related: `MESSAGING-SEC-03`.
+- **`MESSAGING-RES-07` (unzeroised SMTP credentials and fixed EHLO)**: `lettre::Credentials` stays in process memory unzeroised and sends `EHLO [127.0.0.1]`. Restrict core dumps/debuggers and use dedicated relay credentials. Related: `MESSAGING-SEC-03`, `08`.
+- **`MESSAGING-RES-08` (retention batch timeouts and separate audit expiry)**: sweeps erase 1,000 rows/batch (5 s lock / 60 s statement timeout), and audit rotation is independent. Alert on `messaging_retention_runs_total{outcome="failed"}` and ship audit off-host. Related: `MESSAGING-SEC-10`, `11`.
+- **`MESSAGING-RES-09` (trusted declared OIDC)**: declared issuer/JWKS URIs are trusted, and development `allowInsecureHttp: true` permits key substitution ([Token issuer and key endpoints](../#token-issuer-and-key-endpoints)). Related: `MESSAGING-SEC-01`.
 
 {/* Evidence: crates/registry-messaging/src/messages.rs idempotency_key_reference,
     a_key_reference_digests_a_domain_and_the_length_prefixed_caller_operation_and_key;
     crates/registry-messaging/tests/postgres_retention.rs
-    a_spent_key_forgets_its_caller_once_its_receipt_is_erased_and_stays_spent;
-    products/messaging/contracts/security-invariant-matrix.yaml MESSAGING-SEC-02, MESSAGING-SEC-08,
-    MESSAGING-SEC-11. */}
-
-### MESSAGING-RES-02: floods of refused or authenticated requests grow the journal
-
-- Condition: a caller sending past its rate, or repeating original-receipt observation, still makes
-  the runtime authenticate each request and journal the attempt.
-  The body limit bounds each request; nothing bounds journal growth from the flood.
-  The per-caller token bucket is in process: each replica enforces its own, and a restart refills
-  it.
-  `maximumMessagesPerDay` is stored-count based and holds across restarts and replicas.
-- Consequence: disk growth and verification work, not data exposure.
-  Receipt observation is deliberately outside the submission budget so that exhausting that budget
-  never prevents recovering an already accepted command.
-- Mitigation: bound request rates at the edge proxy.
-- Related: MESSAGING-SEC-01, MESSAGING-SEC-02, MESSAGING-SEC-08.
-
-{/* Evidence: products/messaging/contracts/security-invariant-matrix.yaml MESSAGING-SEC-01,
-    MESSAGING-SEC-02, MESSAGING-SEC-08;
-    crates/registry-messaging/tests/postgres_messages.rs
-    a_submission_naming_an_unknown_member_is_refused_and_records_nothing. */}
-
-### MESSAGING-RES-03: a callback can arrive before it can match, and some never match
-
-- Condition: a callback that arrives before the accepting attempt commits finds no reference.
-  A message held as `unknown` after a maybe-sent attempt stores no reference, so no receipt can
-  settle it.
-  A reference shared by two messages is applied to neither.
-  A reference over 128 bytes is not stored and never matches.
-- Consequence: the report stays where it was, or the callback is counted `unmatched` or `ambiguous`
-  and answers 204 so the provider does not retry.
-  A genuine report may be lost unless the provider repeats it.
-- Mitigation: use providers that repeat callbacks; settle `unknown` messages with
-  `messagingctl messages settle`.
-- Related: MESSAGING-SEC-07.
-
-{/* Evidence: crates/registry-messaging/src/receipts.rs MAXIMUM_STORED_REFERENCE_BYTES;
-    crates/registry-messaging/tests/postgres_callbacks.rs
-    duplicate_and_out_of_order_receipts_never_regress_the_report;
-    products/messaging/contracts/security-invariant-matrix.yaml MESSAGING-SEC-07. */}
-
-### MESSAGING-RES-04: callback verification has no replay window and spends a per-process budget
-
-- Condition: none of the three verifier kinds signs a timestamp, so no replay window can be
-  enforced.
-  A replayed genuine callback repeats a report the message already holds or has passed, so it
-  changes nothing and is not stored or audited again.
-  The callback rate (6000 a minute, burst 600) is charged before verification, per provider and per
-  process, and is not configurable.
-  `hmac-sha1-url-form` uses HMAC-SHA1 as a MAC (SHA-1's collision weakness does not apply) because a
-  widely deployed provider signs with it, and verifies over the configured external `url`, so a
-  wrong `url` refuses every callback.
-- Consequence: anyone who knows a provider's id can spend that provider's budget and delay its
-  genuine callbacks, which the provider retries; separate buckets keep the flood from delaying
-  another provider.
-  A provider reporting faster than 100 a second is refused in bursts.
-- Mitigation: rate-limit the callback path at the edge; configure the external `url` exactly as the
-  provider signs it.
-- Related: MESSAGING-SEC-07.
-
-{/* Evidence: crates/registry-messaging/src/limits.rs CALLBACK_REQUESTS_PER_MINUTE, CALLBACK_BURST,
-    each_callback_provider_and_the_unrouted_paths_have_separate_budgets;
-    products/messaging/contracts/security-invariant-matrix.yaml MESSAGING-SEC-07. */}
-
-### MESSAGING-RES-05: template rendering can briefly allocate up to a multiple of the data size
-
-- Condition: the fuel budget charges instructions and also roughly one unit per 64 bytes of output
-  and of strings and lists the template creates, and refuses an operation such as string repetition
-  before it allocates when the remaining fuel cannot pay for it. A render can still allocate a
-  multiple of the data's size, bounded by the fuel budget, before the per-part output ceiling
-  refuses it.
-  `{% autoescape false %}` is accepted by the parser and has no effect.
-  The loader reads each file after listing the directory, so a file swapped between the two reads is
-  caught only by the digest the ledger compares.
-- Consequence: bounded memory pressure per render; no escape change; a swapped package file is
-  refused at activation by digest mismatch.
-- Mitigation: the request body limit bounds the data; keep the package directory writable only by
-  the deployer.
-- Related: MESSAGING-SEC-09.
-
-{/* Evidence: crates/registry-messaging-core/src/render.rs a_runaway_template_runs_out_of_fuel;
-    products/messaging/contracts/security-invariant-matrix.yaml MESSAGING-SEC-09. */}
-
-### MESSAGING-RES-06: HTTP provider address checks and script placement
-
-- Condition: the test suite cannot inject a resolver; it proves refusal with a name that resolves to
-  loopback and with literal private and metadata addresses, and the substrate's own tests cover an
-  answer that changes between resolutions.
-  Provider scripts run on the async runtime thread within the send deadline.
-  The OAuth token decoder is closed (`access_token`, `token_type` `Bearer`, `expires_in` unless
-  `assumedLifetimeSeconds` is set, optional `scope`) and refuses any other member, so the send is
-  transient.
-  Plain `http` to a loopback host is accepted by every build.
-  A 2xx the interpret script cannot classify is `maybe-sent`, never accepted.
-- Consequence: a script can occupy its thread until the send deadline; an unexpected token response
-  fails the send as transient.
-- Mitigation: review provider scripts before promotion; pass package activation and example
-  evaluation.
-  Keep production base URLs on `https`.
-- Related: MESSAGING-SEC-03.
-
-{/* Evidence: crates/registry-messaging/src/providers/tests.rs
-    an_activated_provider_resolving_to_loopback_is_refused_before_connecting;
-    crates/registry-messaging/src/http_provider/mod.rs freeze_oauth, assumed_lifetime_seconds;
-    products/messaging/contracts/security-invariant-matrix.yaml MESSAGING-SEC-03. */}
-
-### MESSAGING-RES-07: SMTP credentials are not zeroised
-
-- Condition: lettre's `Credentials` holds the username and password as plain `String` values that
-  are not zeroised on drop, unlike the runtime's own protected secrets.
-  They live for the life of the process.
-  The EHLO name is lettre's address literal `[127.0.0.1]` and is not configurable.
-- Consequence: a process memory dump can reveal the relay credential.
-  A relay that checks the EHLO name may refuse the session.
-- Mitigation: restrict who can dump runtime memory (no debugger or core dump access); use a relay
-  credential scoped to Messaging alone.
-- Related: MESSAGING-SEC-03, MESSAGING-SEC-08.
-
-{/* Evidence: crates/registry-messaging/src/smtp/settings.rs Credentials;
-    products/messaging/contracts/security-invariant-matrix.yaml MESSAGING-SEC-03,
-    MESSAGING-SEC-08. */}
-
-### MESSAGING-RES-08: retention depends on batch completion and audit expiry is separate
-
-- Condition: an applied retention run erases in batches of at most 1,000 of each kind under a
-  five-second lock timeout and a sixty-second statement timeout.
-  A batch that exceeds either is rolled back whole.
-  Audit segment retention is independent of payload and record erasure.
-- Consequence: a backlog stalls only when one batch of 1,000 cannot complete in sixty seconds;
-  payloads then outlive `payloadRetentionDays` until it can.
-  Audit segments can outlive or predate the data they describe.
-- Mitigation: watch `messaging_retention_runs_total{outcome="failed"}`; ship audit off host before
-  local expiry.
-- Related: MESSAGING-SEC-10, MESSAGING-SEC-11.
-
-{/* Evidence: crates/registry-messaging/src/retention.rs RETENTION_BATCH, LOCK_TIMEOUT,
-    STATEMENT_TIMEOUT;
-    crates/registry-messaging/src/metrics.rs messaging_retention_runs_total;
-    crates/registry-messaging/tests/postgres_retention.rs
+    a_spent_key_forgets_its_caller_once_its_receipt_is_erased_and_stays_spent,
     a_payload_is_erased_payload_days_after_a_terminal_state_and_never_while_sending_or_unknown;
-    products/messaging/contracts/security-invariant-matrix.yaml MESSAGING-SEC-10,
-    MESSAGING-SEC-11. */}
-
-### MESSAGING-RES-09: declared issuer and key endpoints are trusted
-
-- Condition: the runtime file names an issuer or JWKS URI, or an issuer entry sets
-  `allowInsecureHttp: true`.
-- Consequence: Messaging trusts a declared issuer or JWKS URI on the operator's word.
-  Under `allowInsecureHttp: true`, an attacker on the network path to the issuer can substitute
-  keys and mint tokens Messaging accepts.
-  Startup logs a fixed warning when the setting is on.
-  The residual is shared across products and set out in [Token issuer and key endpoints](../#token-issuer-and-key-endpoints).
-- Mitigation: use an HTTPS issuer; leave `allowInsecureHttp` unset; or pin keys with a static
-  `jwksSource`.
-- Related: MESSAGING-SEC-01.
-
-{/* Evidence: crates/registry-messaging/src/config.rs runtime_reads_the_explicit_http_issuer_opt_in;
-    crates/registry-platform-oidc/src/lib.rs
-    a_cross_origin_jwks_must_use_https_even_under_the_http_opt_in,
+    crates/registry-messaging/tests/postgres_messages.rs a_submission_naming_an_unknown_member_is_refused_and_records_nothing;
+    crates/registry-messaging/src/receipts.rs MAXIMUM_STORED_REFERENCE_BYTES;
+    crates/registry-messaging/src/limits.rs CALLBACK_REQUESTS_PER_MINUTE, CALLBACK_BURST,
+    each_callback_provider_and_the_unrouted_paths_have_separate_budgets;
+    crates/registry-messaging/src/http_provider/mod.rs freeze_oauth, assumed_lifetime_seconds;
+    crates/registry-messaging/src/smtp/settings.rs Credentials;
+    crates/registry-messaging/src/retention.rs RETENTION_BATCH, LOCK_TIMEOUT, STATEMENT_TIMEOUT;
+    crates/registry-messaging/src/metrics.rs messaging_retention_runs_total;
+    crates/registry-platform-oidc/src/lib.rs a_cross_origin_jwks_must_use_https_even_under_the_http_opt_in,
     cloud_metadata_is_refused_for_declared_and_discovered_key_endpoints;
-    products/messaging/contracts/security-invariant-matrix.yaml MESSAGING-SEC-01. */}
+    products/messaging/contracts/security-invariant-matrix.yaml MESSAGING-SEC-02, MESSAGING-SEC-10, MESSAGING-SEC-11. */}
 
 ## Report a vulnerability
 
-Report a suspected vulnerability through the process in
-[Report a vulnerability](../report-a-vulnerability/).
+Report suspected vulnerabilities through [Report a vulnerability](../report-a-vulnerability/).
 
 ## Next
 
 - [Security](../)
 - [Deploy Registry Messaging](../../operate/messaging/)
 - [Registry Messaging configuration reference](../../reference/messaging-configuration/)
-- [Registry Messaging](../../start/messaging/)
 - [Author a Messaging package](../../configure/messaging/)

@@ -18,8 +18,8 @@ tutorial_test:
 
 import QuickstartMeta from '../../../components/QuickstartMeta.astro';
 
-If you integrate an institution's existing HTTP API with Registry Evidence, you connect one of its
-operations here and return a verified answer from it. Start in a fresh directory.
+Connect one operation from an institution's HTTP API to Registry Evidence and return a verified answer.
+Start in a fresh directory.
 If the age check is still running, first run `rstack dev stop` in `age-check`.
 
 <QuickstartMeta
@@ -27,14 +27,13 @@ If the age check is still running, first run `rstack dev stop` in `age-check`.
   time="About 20 minutes"
   level="Local development with a synthetic public server"
   prerequisites={[
-    { label: 'Evidence for rstack', href: '/tutorials/first-evidence-assertion/#install-registry-stack' },
-    'Python 3, tar, and jq',
+    { label: 'Evidence for rstack (0.49 or later)', href: '/tutorials/first-evidence-assertion/#install-registry-stack' },
+    'Python 3, tar and jq',
     'Internet access',
   ]}
 />
 
-For the local commands in this tutorial, declare development in your shell.
-`rstack dev` sets this value for the processes it starts.
+Declare development in this shell so local checks accept the starter's local signing key:
 
 ```sh
 export REGISTRY_STACK_POSTURE=development
@@ -42,34 +41,19 @@ export REGISTRY_STACK_POSTURE=development
 
 ## What Evidence needs from your API
 
-Settle three things about the operation you connect:
+Settle three decisions about the operation you connect:
 
-- **A fixed request shape.** One method and one path template. Selector values fill the path
-  parameters; the caller never chooses the operation, query, or headers.
-- **Authentication configuration and, when needed, a secret reference.** The reviewed pack endpoint
-  declares the authentication type and the target names the same type plus any reference;
-  `check --target` refuses the two when they differ. A configured secret provider supplies the
-  credential bytes, and the caller's own token never reaches your API.
-- **The fields the integration may retain.** Review exactly which response fields can be retained;
-  nothing else in the response may reach the assertion logic.
+- A fixed request shape: one method and one path template. Selector values fill path parameters, and the caller never chooses the operation, query or headers.
+- Matching authentication and secret reference: the pack endpoint declares the authentication type, and the target declares the same type plus any secret reference (`check --target` refuses mismatches). A secret provider supplies the credential bytes so the caller's token never reaches your API.
+- Retained response fields: list the exact fields the integration may keep. Nothing else in the response reaches the assertion logic.
 
 Without a real API at hand, you connect a FHIR R4 `Coverage` read on a synthetic public server.
-Each step applies to your own API.
-
-For an existing DHIS2 Tracker or OpenCRVS integration, download the
-[source recipe catalogue](../../examples/evidence-source-recipes.tar.gz).
-It includes reviewed exports and synthetic fixture projects. Follow its README
-to validate the recipe with matching binaries, then import it through the existing source
-lifecycle. Its contract notes identify the provider shapes you need to check against your deployment.
+Every step applies to your own API.
+For DHIS2 Tracker or OpenCRVS, download the [source recipe catalogue](../../examples/evidence-source-recipes.tar.gz) and follow its README to validate and import a recipe.
 
 ## Get the project and prove it offline
 
-Download the [Evidence example projects](../../examples/evidence-examples.tar.gz) into a fresh
-working directory as `evidence-examples.tar.gz`, then unpack the FHIR project into a directory of
-its own, because the next commands write keys and responses into it:
-
-The download uses the Adapter-pack authoring format, which v0.45.0 is the first release to read. Do
-not pair it with binaries from an older release.
+Download the [Evidence example projects](../../examples/evidence-examples.tar.gz) into a fresh working directory as `evidence-examples.tar.gz`, then unpack the FHIR project into its own folder:
 
 ```sh
 mkdir connect-an-institution-api
@@ -78,25 +62,13 @@ mv connect-an-institution-api/fhir connect-an-institution-api/fhir-record-eviden
 cd connect-an-institution-api/fhir-record-evidence
 ```
 
-Check it and run its fixtures, which need no network:
+Run the project's check and offline fixtures (no network required):
 
 ```sh
-rstack evidence check . --target local-target.yaml
 rstack evidence test . --target local-target.yaml --deny-warnings
 ```
 
 ```text test-expect
-Evidence project check: complete
-Project: .
-Target: local-target.yaml
-Deployment inputs missing: signer.publicJwkFile; the compiled-target bundle check was skipped. Supply them and rerun check to prove the target.
-Explicit production setting platform.posture.issuer-loopback-plaintext at /authentication/oidc/issuers/primary/issuer. An issuer endpoint uses plain HTTP on loopback.
-Explicit production setting platform.posture.issuer-loopback-plaintext at /authentication/oidc/issuers/primary/jwksSource/uri. An issuer endpoint uses plain HTTP on loopback.
-Explicit production setting platform.posture.unrestricted-clients at /authentication/oidc/issuers/primary/allowedClients. This issuer entry admits a token from every client this issuer signs for.
-warning[evidence.posture.local-assurance] local-target.yaml /assuranceProfile
-  Local assurance permits locally held signing keys; production refuses it
-  next: Build a production or evidence-grade package with a Transit signer.
-0 errors, 1 warning in 1 file
 PASS: check
 PASS: fixtures/coverage-status.yaml (8 cases)
 PASS: fixtures/healthcare-establishment.yaml (11 cases)
@@ -104,12 +76,8 @@ PASS: fixtures/healthcare-establishment.yaml (11 cases)
 Proof: offline synthetic fixture evaluation; no live dependency readiness was checked
 ```
 
-You request `fhir-coverage-status`, one of its two assertion definitions. `check` runs before any
-signing key exists, so it reports the missing public key and skips the compiled-target check. `test`
-then wrote disposable, owner-only keys under `.generated/secrets`; keep that directory out of
-version control.
-
-Inspect the acquisition and derivation that the checked project will use:
+`test` writes disposable, owner-only keys under `.generated/secrets` (keep that directory out of version control), checks the project and runs all 19 fixture cases.
+Inspect the acquisition and derivation for `fhir-coverage-status`:
 
 ```sh
 rstack evidence explain . --target local-target.yaml
@@ -238,7 +206,7 @@ connections:
 ```
 
 The local read-through helper needs no credential, and the pack endpoint declares the same
-authentication type, `none`. For an API that expects a fixed Authorization value, change both files
+authentication type, `none`. For an API that expects a fixed `Authorization` header, change both files
 to the same type:
 
 - In `adapter-packs/fhir-read-through/pack.yaml`, set the endpoint's `authentication` to
@@ -262,17 +230,16 @@ provider supplies the credential bytes. For your own description,
 
 ## Serve the API locally
 
-FHIR servers answer with `application/fhir+json`; the pack route accepts `application/json` from
-the local read-through helper. That helper is project code and not part of Evidence. It re-serves
-each allowed resource from the synthetic server. In a second terminal, start it and leave it
-running:
+FHIR servers return `application/fhir+json`, while this pack route expects `application/json` from a local read-through helper (project code, not part of Evidence).
+In a second terminal, start the helper and leave it running:
 
 ```sh test-cwd="connect-an-institution-api/fhir-record-evidence" test-background="http://127.0.0.1:8000/healthz"
 python3 serve-source.py
 ```
 
-Send it no real identifiers. Back in the first terminal, pick one synthetic coverage record and
-its patient; the script writes owner-only subject files in the parent directory:
+Send no real identifiers.
+Back in the first terminal, discover one synthetic coverage record and its patient.
+The script writes owner-only subject handoff files (`../fhir-coverage-subjects.json` and `../fhir-organization-subjects.json`) in the parent directory:
 
 ```sh
 cd ..
@@ -289,39 +256,37 @@ Organization selector file: ready
 
 ## Start a run and request one assertion
 
-The project's `dev.yaml` names one caller, `caller`, and a run to test it. A run starts Registry
-Evidence with its own signing keys and its own token issuer, so there is nothing to register and
-nothing to install beyond `rstack`. Start it and keep its address:
+`dev.yaml` defines the local test identity `caller` and starts Evidence with its own signing keys and local token issuer:
 
 ```sh
-rstack dev check .
-rstack --format json dev start . --ttl 2h > run.json
-run_id="$(jq -r .run_id run.json)"
-evidence_url="$(jq -r .products.evidence run.json)"
-runtime_config="$(jq -r .runtimeConfigs.evidence run.json)"
-headers_for() {
-  rstack dev token "$run_id" --as "$1" | awk '$1 == "evidence" && $2 == "headers" {sub(/^[[:blank:]]*[^[:blank:]]+ headers /, ""); print}'
-}
+rstack dev start . --ttl 2h
 ```
+
+```text test-excerpt test-capture
+Run <run-id> ready
+  evidence <evidence-url>
+  Runtime config evidence <runtime-file>
+```
+
+Request a short-lived token for `caller` (valid for one hour or until the run stops):
 
 ```sh
-jq -c .people run.json
+rstack dev token "<run-id>" --as caller
 ```
 
-```text test-expect
-["caller","stranger"]
+```text test-excerpt test-capture
+  evidence headers <caller-headers>
 ```
 
-`headers_for caller` prints the path of a header file that carries a token for `caller`. Tokens last
-up to one hour and expire with the run.
-
-Prepare the request from the subject file:
+Use `--header "@<caller-headers>"` to read the token from the private file.
+Preparing the request copies that token to `.evidence/requests/fhir-coverage/authorization.curl`.
+Keep this directory private and out of version control.
 
 ```sh
 rstack evidence request prepare --definition fhir-coverage-status \
-  --evidence-url "$evidence_url" \
-  --header @"$(headers_for caller)" \
-  --runtime-config "$runtime_config" \
+  --evidence-url "<evidence-url>" \
+  --header "@<caller-headers>" \
+  --runtime-config "<runtime-file>" \
   --purpose coverage-record-verification \
   --subjects-file ../fhir-coverage-subjects.json \
   --name fhir-coverage
@@ -333,12 +298,14 @@ Prepared verification context: .evidence/requests/fhir-coverage/verification.jso
 Prepared authorization: .evidence/requests/fhir-coverage/authorization.curl
 ```
 
-Send it and verify the signed response offline:
+Send the prepared request and verify the signed response offline.
+If the token expires, get a fresh header file and prepare another request under a new `--name`.
+Use that directory for both the request and its verification context.
 
 ```sh
 rstack evidence api /v1/evidence \
-  --url "$evidence_url" \
-  --header @"$(headers_for caller)" \
+  --url "<evidence-url>" \
+  --header "@<caller-headers>" \
   --input .evidence/requests/fhir-coverage/request.json \
   --accept application/jose+json \
   --output fhir-coverage.jws.json
@@ -364,18 +331,17 @@ jq '.supportedValues' fhir-coverage.verified.json
 ]
 ```
 
-The [assertion](../../reference/glossary/#assertion) carries one Boolean, whether the coverage is
-active, and none of the coverage record.
+The [assertion](../../reference/glossary/#assertion) returns one Boolean for whether the coverage is active, and none of the coverage record.
 
 {/* Evidence: products/evidence/examples/fhir/dev.yaml;
     crates/registry-evidencectl/src/{request,verify}.rs, prepare_local. */}
 
 ## Stop the run and clean up
 
-Stop the run, which removes its generated keys and state. The project and the prepared request stay:
+Stop the run to remove its generated keys and state (your project and prepared request stay):
 
 ```sh
-rstack dev stop "$run_id"
+rstack dev stop "<run-id>"
 ```
 
 ```text test-expect
@@ -393,4 +359,4 @@ rm -f fhir-coverage-subjects.json fhir-organization-subjects.json
 
 ## Next
 
-[Connect a published SQLite extract](../connect-a-sqlite-extract/)
+[Connect a published SQLite extract](../connect-a-sqlite-extract/) if your institution publishes file extracts, or [test, build and deploy an Evidence project](../build-and-deploy-evidence-project/) to package this API integration.

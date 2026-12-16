@@ -11,16 +11,12 @@ locale: en
 standards_referenced: []
 ---
 
-You can answer a question about a record without giving the application direct access to the registry.
-Base Registry Engine (BReg) decides what the source client can read.
-Evidence decides who can ask the question and what the answer discloses.
+Answer questions about Base Registry Engine (BReg) records through Registry Evidence without exposing the registry directly to applications.
+BReg controls what the source client can read, and Evidence controls who can ask and what the signed answer discloses.
 
 ## Try the example
 
-Install the BReg and Evidence components of the same release.
-You'll need `tar`, [yq](https://github.com/mikefarah/yq) version 4 and an empty directory.
-The [example files](../../examples/breg-evidence-starter.tar.gz) include a registry with a lookup profile and a separate Evidence project.
-Download the archive into that directory and run these commands there.
+Install matching BReg and Evidence components, `tar`, and [yq](https://github.com/mikefarah/yq) v4, then download [example files](../../examples/breg-evidence-starter.tar.gz) into an empty directory:
 
 ```sh
 export REGISTRY_STACK_POSTURE=development
@@ -30,9 +26,8 @@ cp -R teaching-inputs/registry ./registry
 rstack breg check ./registry
 ```
 
-The check should pass. Both profiles require a scope and a purpose, but they allow access across all rows.
-The source client can look up a record by code or registration number and read its status.
-It cannot read the private label.
+Both starter profiles require a scope and purpose with unrestricted rows, allowing the source client to look up `status` by code or registration number without reading the private label.
+Initialise the offline Evidence starter, export the BReg lookup, import it, and add the two example definitions (`record-active` and `record-status-pair`):
 
 ```sh
 rstack evidence init ./evidence --template-dir ./teaching-inputs/offline-starter --profile local
@@ -42,8 +37,6 @@ rstack evidence test ./evidence --target ./evidence/local-target.yaml --posture 
 ```text test-excerpt
 PASS: fixtures/extract-record-active.yaml (13 cases)
 ```
-
-Those 13 cases check the SQLite extract. Now export the registry lookup and import it into the same project.
 
 ```sh
 rstack breg generate evidence-source ./registry \
@@ -57,9 +50,6 @@ rstack breg generate evidence-source ./registry \
 ```sh
 rstack evidence source import --export ./registry-status-export ./evidence
 ```
-
-The import adds the source without granting access or deciding what the answer means.
-Add the two questions from the example and check that all three definitions are present.
 
 ```sh
 cp teaching-inputs/starter/functions/*.rhai evidence/functions/
@@ -77,23 +67,11 @@ yq '.assertionDefinitions | keys' evidence/evidence.yaml
 - record-status-pair
 ```
 
-Both questions use the imported lookup.
-`record-active` returns a single yes or no. `record-status-pair` reports both active and retired status.
-Use the Evidence project to set who can ask each question.
-
-{/* Evidence: products/breg/evidence/starter/definitions.yaml.fragment;
-    products/breg/evidence/starter/functions/record-active.rhai;
-    products/breg/evidence/starter/functions/record-status-pair.rhai. */}
-
-### Bind the lookup and test it
+Create a local target, add the dedicated `registry` source credential (separate from application credentials), test, and package:
 
 ```sh
 rstack evidence target new ./configured-target ./evidence --local
 ```
-
-In `configured-target/target.yaml`, keep the existing extract connection.
-Add the `registry` connection alongside it. The source client uses its own credential.
-Keep it separate from the application's credential.
 
 ```diff lang="yaml" title="configured-target/target.yaml" test-edit
  connections:
@@ -113,9 +91,6 @@ Keep it separate from the application's credential.
 +          maximumCacheSeconds: 60
 ```
 
-Run the tests and build the package. The tests use recorded responses.
-Before live use, set the origin, issuer, audience, scope and secrets for your deployment.
-
 ```sh
 rstack evidence test ./evidence --target ./configured-target --posture development
 rstack evidence package ./evidence --target ./configured-target --posture development --output ./candidate
@@ -125,198 +100,65 @@ rstack evidence package ./evidence --target ./configured-target --posture develo
 4 passed, 0 failed (37 cases evaluated)
 ```
 
-Check that the package report lists both registry client secrets.
+Before opening traffic, [check the live permissions](#check-the-live-permissions).
 
-{/* Evidence: crates/registry-evidencectl/src/target.rs, create_local_target;
-    crates/registry-evidencectl/src/build.rs, run_inner;
+{/* Evidence: products/breg/evidence/{registry/registry.yaml,offline-starter/evidence.yaml,starter/definitions.yaml.fragment};
+    crates/registry-evidencectl/src/{target,build,source_import/mod}.rs;
     products/breg/evidence/tests/verify-composition.py, verify. */}
 
-Before opening the service to callers, [check the live permissions](#check-the-live-permissions).
+## Export options and source boundaries
 
-{/* Evidence: products/breg/evidence/registry/registry.yaml;
-    products/breg/evidence/offline-starter/evidence.yaml;
-    crates/registry-breg/src/access.rs, access_findings;
-    docs/site/scripts/generate-breg-evidence-starter.mjs;
-    crates/registry-evidencectl/src/source_import/mod.rs. */}
+Exporting never grants new access, and `verified-claim` lookups are refused (use a `request` lookup so caller selectors identify the Record).
+Key flags for `rstack breg generate evidence-source`:
 
-## Choose what your registry exposes
+- `--fields`: logical facts to project (selector identity fields are checked on return but enter derivations only if listed).
+- `--require-value`: mandatory value such as an active status (non-matching records collapse to no match).
+- `--optional-fields`: allows legitimate `null` facts (missing keys still fail as projection changes).
+- `--authentication`: `static-authorization` (default) or `oauth2-private-key-jwt` (set `clientAssertionAudience` to the exact issuer identifier).
+- `--public-check`: required for an Evidence [public check](../../operate/evidence-audit/#expose-the-public-check-route) using [check codes](../../operate/evidence-audit/#generate-check-codes).
+  Use a separate `--source-id`, omit `--optional-fields` and `--require-value`, and stay within 65,536-byte response/string limits: because Evidence compares the check code only after acquisition, `--public-check` exports scalar types only (`public-check-facts-content` refuses ordinary exports), omits mistyped members, and maps identity mismatches to no match so content rules run only after check-code comparison.
+- When the exported Record type declares `accessLog`, the export enables requester forwarding, requiring the Evidence client ID in `accessLog.trustedIntermediaries` ([subject access log](../../operate/breg-access-log/)).
 
-Start with a profile that already permits the lookup. Exporting a lookup cannot grant access.
-Choose only the facts your calculation needs. Use `rstack breg generate evidence-source --help` for the full set of options.
+An ordinary lookup treats returned identity mismatches as source errors and missing required facts as no match (neither proves a negative assertion).
 
-- Name logical fields in `--fields`. The request also reads the identity fields of the chosen selector to check the match.
-  They enter the calculation only if you explicitly include them.
-- Use `--require-value` when a value such as an active status is mandatory.
-  A refused value gives the caller the same answer as no match.
-- Use `--optional-fields` when a null value is legitimate. A missing key still means the projection or read grant changed.
-- Set `--authentication` to match the target. The default is `static-authorization`.
-  With `oauth2-private-key-jwt`, set `clientAssertionAudience` to the exact issuer identifier in the authorisation server's metadata.
-
-An ordinary lookup checks the type and value of the returned identity before using a fact.
-A mismatch is a source error. A missing required fact gives no match.
-Neither result proves a negative answer.
-If the exporter refuses an unsupported selector or a pattern the two products interpret differently, change the lookup or use a reviewed custom adapter.
-
-{/* Evidence: crates/registry-breg/src/evidence_source.rs export_evidence_source, oauth2-private-key-jwt, static-authorization;
-    crates/registry-breg/src/evidence_source/tests.rs
-    alternatives_keep_one_route_and_selected_identity_with_stable_inventories,
-    generated_pack_authentication_is_explicitly_selected,
-    a_record_outside_the_allowed_values_answers_no_match_not_unresolved,
-    crates/registry-evidence/src/runtime_tests.rs
-    a_refused_record_and_an_unknown_record_give_a_caller_the_same_answer,
-    declared_existence_disclosure_mode_governs_the_public_collapse,
-    a_declared_unresolved_problem_logs_a_cause_only_when_a_404_does_not_match_it;
-    crates/registry-breg/src/evidence_source/tests.rs
-    a_required_value_with_a_control_character_is_refused,
-    a_required_uuid_or_reference_value_must_be_canonical_lowercase,
-    a_required_date_value_must_be_a_real_calendar_date,
-    refuses_an_export_whose_lookup_script_evidence_would_not_read,
-    the_lookup_script_bound_is_the_one_evidence_loads_pack_scripts_within,
-    the_behavior_revision_binds_the_value_the_lookup_compares_not_its_spelling,
-    an_optional_fact_that_is_null_still_matches_and_is_omitted;
-    crates/registry-bregctl/tests/evidence_source.rs an_explicit_lookup_project_exports_an_evidence_source_without_edits. */}
-
-{/* Evidence: crates/registry-breg/src/evidence_source/tests.rs
-    emitted_extract_checks_the_returned_identity_by_exact_value_and_scalar_type,
-    uuid_selectors_and_facts_preserve_the_uuid_format,
-    vocabulary_selector_requires_a_codelist_instead_of_length_only_validation,
-    scalar_documents_preserve_int64_and_nullable_vocabulary_bounds,
-    refuses_a_string_selector_field_that_accepts_the_empty_value,
-    refuses_a_composite_selector_beyond_the_aggregate_selector_bound,
-    a_declared_field_pattern_reaches_the_fact_and_response_schemas,
-    a_decimal_fact_states_the_declared_precision_and_scale,
-    a_selector_field_pattern_stays_out_of_the_pack,
-    every_fact_pattern_is_bound_into_the_behavior_revision,
-    refuses_a_pattern_that_only_postgresql_reads_the_same_way,
-    the_export_accepts_exactly_the_patterns_both_engines_read_the_same_way,
-    refuses_an_export_whose_schema_evidence_would_not_read;
-    crates/registry-breg/tests/postgres_evidence_source_patterns.rs;
-    crates/registry-bregctl/tests/evidence_source.rs lookup.unresolved. */}
+{/* Evidence: crates/registry-breg/src/evidence_source.rs export_evidence_source, verified-claim, public_check_fact_types;
+    crates/registry-breg/src/evidence_source/tests.rs;
+    crates/registry-evidence/src/runtime_tests.rs;
+    crates/registry-evidence-authoring/tests/public_check.rs;
+    products/breg/evidence/tests/verify-composition.py, verify_public_check. */}
 
 ## Add Evidence after local registry use
 
-You can use an existing authored registry before it has an Evidence lookup or client.
-To add a dedicated lookup client, open a ready BReg run from
-[`rstack dev`](../run-a-project-with-rstack-dev/) and run `rstack breg prepare-source PROJECT --run-id RUN_ID`.
-Select one unique identifier, the fields the Source may see, and an explicit row boundary or
-`--all-records`. Use `--lookup` to set the ID of the new lookup.
-Inspection and preview report `applied: false` and take no write lock.
-Review the preview, then add `--apply`. A successful apply reports `applied: true`.
+To add a lookup client to an existing registry running in [`rstack dev`](../run-a-project-with-rstack-dev/):
 
-If an apply stops partway through, inspection and preview refuse to continue.
-Repeat `bregctl prepare-source` on the same run with `--apply` and the same
-Record type, identifier field, readable fields, lookup, client, access profile and row scope.
-For a row boundary, reuse the same field and claim. The recovery message omits the row value.
-If you lost the original value, recover it privately from the recorded plan edit (`plan.after`, stored as bytes) in `source-preparation.json` under the run's state directory.
-Point `--row-value-file` at an owner-only file containing the original JSON string.
-The file path can change.
+1. Run `rstack breg prepare-source PROJECT --run-id RUN_ID` choosing one unique identifier, readable fields, `--lookup`, and either a row boundary or `--all-records`.
+   Preview (`applied: false`, no write lock), then rerun with `--apply` (`applied: true`).
+   If an apply stops partway, repeat `--apply` with the exact same arguments (recover a lost row-boundary value privately from `plan.after` in the run's `source-preparation.json` via an owner-only `--row-value-file`).
+2. Stop the run, export with `--authentication oauth2-private-key-jwt`, import into Evidence, and bind `registry` in `local-target.yaml`.
+3. In `service.yaml` and `dev.yaml`, declare both projects, assign a dedicated lookup service role and client (`issuer: run`), and bind:
 
-After a successful apply, stop the run and generate the export with
-`--authentication oauth2-private-key-jwt`. Import it and configure the named
-connection in Evidence's `local-target.yaml` with that authentication type.
+   ```yaml
+   bindings:
+     evidenceSource:
+       connection: registry
+       identity: evidence-source
+   ```
 
-Declare both projects in the same `service.yaml`. Give the source a dedicated
-service role with the BReg lookup-only profile, then assign that role and a
-unique client to an identity in `dev.yaml`. Set `issuer: run` and add the binding:
-
-```yaml
-bindings:
-  evidenceSource:
-    connection: registry
-    identity: evidence-source
-```
-
-Run `rstack dev check PROJECT`, then `rstack dev start PROJECT`. The start
-activates the BReg policy successor and points Evidence's generated target
-at the run's BReg and token endpoint. Evidence obtains and renews its own
-lookup token. Use the Evidence URL and runtime config from the start report
-to prepare, send and verify a signed request. Give the request its own
-Evidence caller identity. The same run works with a multi-actor preview
-or without a preview.
-
-[Request and verify an answer](../../tutorials/request-evidence-from-an-application/)
-
-Maintain an already imported Source through `source diff` and `source update`.
+4. Run `rstack dev check PROJECT` and `rstack dev start PROJECT`, then follow [Request and verify an answer](../../tutorials/request-evidence-from-an-application/) with a separate Evidence caller identity.
 
 {/* Evidence: crates/registry-evidencectl/src/source_cli.rs;
     crates/registry-bregctl/src/prepare_source.rs;
     crates/registry-bregctl/tests/evidence_source.rs. */}
 
-## Configure the connection in Evidence
-
-The export records a logical connection name, `registry` in this example.
-The Evidence operator supplies its fixed base URL, authentication, and optional TLS trust profile in the normalised target's `connections` map.
-Credentials remain logical secret references resolved by that deployment.
-A BReg package or metadata response never supplies Evidence caller authority.
-
-When the exported Record type declares `accessLog`, the source opts into forwarding the Evidence requester's verified identity and purpose.
-The Evidence connection's verified OAuth client ID must also appear in that Record type's `accessLog.trustedIntermediaries`; otherwise BReg refuses the forwarded request.
-Forwarded attribution does not grant Record authority.
-[Give subjects a log of reads of their Record](../../operate/breg-access-log/) describes the log.
-
-The exporter intentionally refuses a `verified-claim` lookup.
-Such a lookup uses claims of the source workload's token, which do not identify the Evidence caller.
-Select a reviewed `request` lookup when the caller's authorised selector values must identify the Record.
-
-{/* Evidence: crates/registry-breg/src/evidence_source.rs verified-claim;
-    crates/registry-breg/src/evidence_source/tests.rs. */}
-
-### Export a Source for a public check
-
-Add `--public-check` when you export the Source for an Evidence [public check](../../operate/evidence-audit/#expose-the-public-check-route).
-Evidence compares the [check code](../../operate/evidence-audit/#generate-check-codes) only after the Source returns a record.
-A pack that fails on one record's content before that comparison shows a caller without the code that the record exists.
-This export therefore states each fact's scalar type and nothing else.
-
-Give the export its own `--source-id` and pin the generated pack version in the Source.
-Omit `--optional-fields` and `--require-value`. Every selected fact is optional.
-A string field still needs a declared maximum length within Evidence's limit of 65,536 characters.
-
-A valid record can return missing, null, or mistyped members. The adapter omits those facts.
-A mistyped member is omitted, not reported, so a wrong field type in the registry shows only as a missing fact in your derivation.
-A missing, mistyped, or unequal returned selector identity answers no match.
-The ordinary export treats that as a Source error.
-A no-match count on this Source can therefore also mean the registry returned the wrong record.
-Transport failures and malformed response envelopes still fail as Source errors.
-A response over the pack's limit of 65,536 bytes also fails as a Source error before the comparison.
-`bregctl` checks the declared bounds of the selected fields against that limit.
-If the export is refused, select fewer fields or reduce their declared maximum lengths.
-The request keeps the same lookup, access profile, projected fields, selector validation and response byte limit.
-
-If your public check requires field bounds, formats, patterns, or vocabulary membership, enforce them in the Evidence derivation or output contract. Both run after the check code comparison.
-`evidencectl check` refuses a public check definition whose Source facts schema states more than types (`public-check-facts-content`). That refuses an ordinary export that states bounds, a vocabulary or required facts.
-Review the definition and target activation separately. Keep the existing Source for relying and wallet definitions that use the ordinary export.
-
-{/* Evidence: crates/registry-breg/src/evidence_source.rs, public_check_fact_types;
-    crates/registry-breg/src/evidence_source/tests.rs,
-    public_check_projects_only_typed_members_and_treats_identity_disagreement_as_no_match,
-    public_check_schemas_state_each_scalar_type_and_nothing_else,
-    public_check_keeps_an_integer_and_a_string_spelled_fact_only_in_its_own_type,
-    public_check_refuses_fact_rules_and_facts_it_cannot_bound,
-    public_check_is_one_member_of_the_behavior_revision;
-    crates/registry-bregctl/tests/evidence_source.rs,
-    public_check_export_is_explicit_type_only_and_another_pack_version;
-    crates/registry-evidence-authoring/tests/public_check.rs,
-    refusal_5_the_source_facts_schema_of_a_public_check_states_types_only;
-    products/breg/evidence/tests/verify-composition.py, verify_public_check. */}
-
 ## Check the live permissions
 
-Before Evidence accepts requests, test the source client's permissions against your
-[deployed test registry](../../operate/breg/). The offline fixtures left no records there.
-
-Ask the registry operator to confirm that `SYNTHETIC-ACTIVE` exists under the `operator` profile.
-If it's missing, they can create it using the `active` step of `seed-records` in `registry/dev-journeys.yaml`.
-
-Ask the identity operator for the source client's token in a file only you can read.
-Keep `source-authorization.header` outside the package. It should contain one `Authorization: Bearer <token>` line.
-Save this lookup as `source-lookup.json`.
+Before serving callers, verify the source client against your [deployed test registry](../../operate/breg/).
+Confirm `SYNTHETIC-ACTIVE` exists under `operator` (create it via the `active` step of `seed-records` in `registry/dev-journeys.yaml` if absent).
+Put the source client's `Authorization: Bearer <token>` header in an owner-only `source-authorization.header` outside the package, save `source-lookup.json`, and run both calls:
 
 ```json
 {"selector":"by-code","values":{"code":"SYNTHETIC-ACTIVE"}}
 ```
-
-Look the record up through the route the export names:
 
 ```sh
 rstack breg api '/v1/records/records:lookup?accessProfile=evidence-source&$select=code,status' \
@@ -326,12 +168,7 @@ rstack breg api '/v1/records/records:lookup?accessProfile=evidence-source&$selec
   --output source-lookup-response.json
 ```
 
-A match exits 0 with one record, limited to `code` and `status`; read its UUID from
-`data.recordId`. A non-success status leaves the problem body in the output file and makes the
-command exit non-zero.
-
-Then ask for the same record through the `operator` profile, which the source client does not
-hold. Replace `<recordId>` with the UUID:
+Read `data.recordId` from the `200` response, then confirm the source client cannot read that UUID under `operator` (expect HTTP `404` `resource.not-found`, the [same refusal as a missing record](../../reference/breg-api/#read-refusals), if it succeeds, stop traffic and fix permissions):
 
 ```sh test-exit="1"
 rstack breg api '/v1/records/records/<recordId>?accessProfile=operator' \
@@ -340,52 +177,21 @@ rstack breg api '/v1/records/records/<recordId>?accessProfile=operator' \
   --output source-refusal.json
 ```
 
-Expect HTTP 404 with `resource.not-found`. BReg gives [the same response for a missing record](../../reference/breg-api/#read-refusals).
-That's why you checked that the record exists first.
-If the request succeeds, keep traffic off and correct the source client or the profile before you retry.
-
-{/* Evidence: crates/registry-breg/src/compiler.rs, route_shape;
-    crates/registry-breg/src/api/mod.rs, parse_lookup_body, lookup_dispatch, lookup_unresolved,
-    authorize_direct_route_mode, authorize_profile_claims, audited_read_concealment and concealed;
-    crates/registry-breg/src/problem.rs, ResourceNotFound and LookupUnresolved;
-    crates/registry-breg/tests/http_read_only.rs,
-    lookup_route_conceals_a_substituted_access_profile_selection;
-    crates/registry-record/src/lib.rs, decode_record;
-    crates/registry-cli-api/src/api.rs, ApiArgs, append_cli_headers, write_response;
-    products/breg/evidence/registry/registry.yaml;
-    products/breg/evidence/registry/dev-journeys.yaml, seed-records. */}
+{/* Evidence: crates/registry-breg/src/api/mod.rs; crates/registry-breg/tests/http_read_only.rs;
+    products/breg/evidence/registry/{registry.yaml,dev-journeys.yaml}. */}
 
 ## Update a lookup
 
-Export the revised lookup to a fresh directory. Review the differences before you apply the change.
+When consumed lookup semantics (`behaviorRevision`: selected fields, selectors, authority, or reached derived SQL) change, re-export to a fresh directory, review, update, and perform a coordinated Evidence and BReg cutover (value changes alone need no re-export):
 
 ```sh
 rstack evidence source diff --export ./exports/registry-status-next ./evidence
 rstack evidence source update --export ./exports/registry-status-next ./evidence
 ```
 
-The optional source export contract in the Evidence authoring projects reference (in the repository at your release tag) defines checksums, explicit customisation resolutions, shared artifact ownership, and interrupted-update recovery.
-Imported files remain ordinary authored files.
-Use `rstack evidence source detach registry-status ./evidence` to retain them under your own maintenance.
-
-When copying an imported project, keep the baseline in `.evidence/source-imports`.
-The account running `rstack` must own that directory, and its mode must be `0700`.
-If the copy widened the mode, restore it with `chmod 0700 ./evidence/.evidence/source-imports`.
-The project directory and `.evidence` must also be owned by that account and restrict write access to the owner.
-
-The consumed `behaviorRevision` covers selected fields, selectors, authority, and reached derived behaviour.
-A reached derived SQL file is fingerprinted as one implementation, together with its referenced source schemas and row visibility.
-An unused derived computation or unrelated field on a simple stored-field lookup does not change that consumed identity.
-The complete `registryRevision` is separate export provenance.
-
-Changing a Record's values does not require another export, but changing consumed lookup behaviour does.
-Build and test the Evidence candidate against the exact provider candidate before a coordinated deployment.
-The export is an offline contract, not a request-time attestation of the currently running provider.
-Independently evolving providers require a paused, coordinated cutover when their consumed meaning changes.
+Use `rstack evidence source detach registry-status ./evidence` to maintain imported files manually.
+When copying an imported project, keep `.evidence/source-imports` owned by the `rstack` account with mode `0700` (and owner-only write permissions on the project and `.evidence`).
 
 {/* Evidence: crates/registry-evidencectl/src/source_cli.rs;
-    crates/registry-evidencectl/src/source_import/files.rs ensure_state_directory and validate_state_directories;
-    crates/registry-evidencectl/src/source_import/tests.rs source_update_names_the_private_import_state_directory_and_preserves_its_baseline;
-    crates/registry-breg/src/evidence_source.rs behavior_revision;
-    crates/registry-breg/src/evidence_source/tests.rs
-    consumed_behavior_ignores_unselected_fields_but_reaches_sql_and_authority. */}
+    crates/registry-evidencectl/src/source_import/files.rs ensure_state_directory, validate_state_directories;
+    crates/registry-breg/src/evidence_source.rs behavior_revision. */}

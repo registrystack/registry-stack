@@ -10,15 +10,7 @@ locale: en
 standards_referenced: [govstack-digital-registries, universal-dpi-safeguards]
 ---
 
-If you run a population registry on Base Registry Engine (BReg) and an
-[eSignet](https://docs.esignet.io/) deployment, the
-[eSignet BReg provider](https://github.com/registrystack/esignet-relay-authenticator) lets citizens
-sign in to public services against your registry.
-eSignet keeps the login, the consent screen, and the signed
-[OpenID Connect](https://openid.net/specs/openid-connect-core-1_0.html) (OIDC) tokens.
-Your registry answers one governed lookup and releases only the fields each citizen approves.
-On the registry side that takes one lookup, one access profile, one runtime entry, and
-one client at your issuer, for the provider version your deployment runs.
+If you run a population registry on Base Registry Engine (BReg) beside [eSignet](https://docs.esignet.io/), the [eSignet BReg provider](https://github.com/registrystack/esignet-relay-authenticator) lets citizens sign in against your registry. eSignet owns login, consent, and signed OpenID Connect (OIDC) tokens, while BReg answers one governed lookup and releases only citizen-approved fields.
 
 {/* TODO[evidence]: provider statements on this page (challenge before any call, token request and
 cache, account check, consent intersection, the pairwise subject, error mapping, configuration keys
@@ -28,12 +20,7 @@ checked on 2026-10-17 against esignet-relay-authenticator v0.6.1: its README,
 docs/esignet-configuration.md, docs/breg-lookup-contract.md, provider/config.go, provider/http.go,
 and provider/types.go. Re-verify at each provider release. */}
 
-## How a sign-in reaches your registry
-
-Relying parties talk only to eSignet, which runs the OIDC endpoints and the consent screen and
-signs the ID Token and UserInfo response.
-The provider, a Go module compiled into the eSignet host, verifies the citizen's challenge, looks
-the citizen up in your registry, and hands eSignet the claims to sign.
+## How sign-in reaches BReg
 
 ```mermaid
 sequenceDiagram
@@ -57,162 +44,51 @@ sequenceDiagram
     E-->>C: Signed ID Token and UserInfo
 ```
 
-The citizen's tokens never reach your registry.
-Register the provider's `private_key_jwt` client with an OAuth issuer your registry trusts.
-It asks for a fixed resource and scope set and caches each access token, for five minutes by default.
-In that issuer's `authentication.oidc.issuers.<id>` entry, list the provider's client in `allowedClients`
-and include its lookup profile in `accessProfiles`.
-An ID Token is addressed to the relying party, not to your registry, and BReg refuses it.
+Citizen tokens never reach BReg. The provider authenticates to your OAuth issuer with `private_key_jwt` (caching short-lived tokens for 5 minutes by default) and calls BReg with an access token addressed to BReg's audience (ID Tokens are refused). On every call BReg verifies signature, issuer, type, lifetime, audience, `allowedClients`, and the selected `accessProfile` claims (`principalClaim`, `requiredScopes`, and row-boundary claim, see [What a token must carry](../../operate/breg/#what-a-token-must-carry)).
 
-On every call BReg verifies the token's signature, issuer, type, lifetime, and audience, and that
-its `azp` or `client_id` is in `allowedClients`.
-[What a token must carry](../../operate/breg/#what-a-token-must-carry) lists each requirement.
-The token must then satisfy the profile the provider names in `accessProfile`, because naming a
-profile grants nothing.
-Three claims decide that:
-
-- The principal claim, here `registry_principal`, recorded in the audit journal as the caller.
-- The required scope, here `registry:esignet:lookup`, which you grant to the provider's client alone.
-- The row claim, here `registry_eligible_status`, which lists the statuses the provider may resolve.
+The provider verifies the citizen's challenge before calling BReg, requests only `account_check_fields` first, requests only citizen-approved claims after consent (skipping the second lookup if none are approved), and derives a pairwise keyed-hash `sub` (`$psut`) per relying party.
 
 {/* Evidence: crates/registry-breg/src/auth.rs, authenticate_request, accepted_audience,
 matched_client_id, required_direct_string; crates/registry-breg/src/runtime_config.rs,
 access_profiles, access_token_profile; crates/registry-platform-oidc/src/lib.rs, access_token_profile;
 crates/registry-breg/src/api/mod.rs, authorize_profile_claims, verified_row_boundaries. */}
 
-A token that misses any of these gets a refusal, never a narrower answer.
-The provider adds its own safeguards:
-
-1. It verifies the challenge before it calls the issuer or your registry.
-2. Its first lookup asks only for `account_check_fields`, usually the identifier and a status.
-3. eSignet asks for consent on every sign-in.
-   The second lookup asks only for approved claims the provider maps and provisions, and an empty
-   set makes no call.
-4. The OIDC `sub` claim is a keyed hash of the relying party, the client, and the identifier.
-   Each relying party sees a different subject, which does not reveal the identifier.
-
 ## Grant the provider one lookup
 
-The examples use a `person` Record type on the `population` route with a `uin` identifier field.
+1. **Declare a lookup-only profile in `registry.yaml`** (no `get`, `list`, or write operations):
 
-### Declare the lookup in the project
+   ```yaml title="population/registry.yaml"
+   recordTypes:
+     person:
+       route: population
+       # fields: uin, status, given-name, family-name, birthdate
+       lookups:
+         - id: by-uin
+           fields: [uin]
 
-Add a lookup to the Record type and an access profile that grants only that lookup:
+   accessProfiles:
+     esignet-source:
+       principalClaim: registry_principal
+       requiredScopes: ["registry:esignet:lookup"]
+       permissions:
+         records:
+           - recordType: person
+             operations: [lookup]
+             readableFields: [uin, status, given-name, family-name, birthdate]
+             lookups:
+               - selector: by-uin
+                 valueOrigin: request
+             rowBoundaries:
+               - field: status
+                 claim: registry_eligible_status
+                 operator: in
+   ```
 
-```yaml title="population/registry.yaml"
-recordTypes:
-  person:
-    route: population
-    # fields: uin, status, given-name, family-name, birthdate
-    lookups:
-      - id: by-uin
-        fields: [uin]
+   `bregctl check` refuses unknown selectors (`breg.access-profile.lookup-selector-unknown`) or `lookup` grants without `lookups` (`breg.access-profile.lookup-grants-required`), warns if row boundaries are omitted (`breg.access.profile-unrestricted-rows`), and lets `bregctl explain access` verify the compiled grant (reporting intentionally omitted selector fields as informational `unreadableLookupSelectorFields` notes).
 
-accessProfiles:
-  esignet-source:
-    principalClaim: registry_principal
-    requiredScopes: ["registry:esignet:lookup"]
-    permissions:
-      records:
-        - recordType: person
-          operations: [lookup]
-          readableFields: [uin, status, given-name, family-name, birthdate]
-          lookups:
-            - selector: by-uin
-              valueOrigin: request
-          rowBoundaries:
-            - field: status
-              claim: registry_eligible_status
-              operator: in
-```
-
-`lookups` ties the grant to `by-uin`, and `valueOrigin: request` lets the provider send the
-identifier it verified.
-The profile grants no `get`, `list`, or write operation, because the provider never needs one.
-The row boundary resolves only Records whose `status` the row claim lists, so an inactive Record
-answers like a missing one.
-
-{/* Evidence: crates/registry-breg/src/contract.rs, SelectorProfileSource, LookupPermissionSource,
-LookupValueOrigin; crates/registry-breg/src/compiler.rs, validate_selector_profiles,
-validate_lookup_permissions; crates/registry-breg/src/api/mod.rs, resolve_lookup_selector. */}
-
-Read the compiled grant:
-
-```sh
-bregctl explain access population
-```
-
-The `esignet-source` block reads as follows; the rest of the output is omitted:
-
-```text
-    profile esignet-source
-      actor kind              not declared
-      requester clients       any
-      principal claim         registry_principal
-      task grant              none
-      operations              ["lookup"]
-      required scopes (all)   ["registry:esignet:lookup"]
-      allowed purposes (any)  unrestricted
-      readable fields         ["birthdate","family-name","given-name","status","uin"]
-      writable fields         none
-      filterable fields       none
-      sortable fields         none
-      row restrictions (all)  [{"claim":"registry_eligible_status","field":"status","operator":"in"}]
-      lookups                 [{"claimMapping":{},"selector":"by-uin","valueOrigin":"request"}]
-```
-
-If `lookups` names a selector the Record type does not declare, `bregctl` refuses the project with
-`breg.access-profile.lookup-selector-unknown`.
-Without the row boundary it warns `breg.access.profile-unrestricted-rows`, because every Record on
-the route could then resolve.
-
-### Admit the provider's client
-
-In the runtime file, list the provider's client in `allowedClients`.
-Its `audience` and principal claim must match what the issuer will put in the token:
-
-```yaml title="population/runtime.yaml"
-authentication:
-  oidc:
-    issuers:
-      main:
-        issuer: https://issuer.example.com
-        audience: urn:breg:population
-        allowedClients: [esignet-source, registry-admin]
-  authorityClaims:
-    principal: registry_principal
-```
-
-Other keys stay as your deployment sets them.
-Check the project and the runtime file together:
-
-```sh
-bregctl check population --runtime-config population/runtime.yaml
-```
-
-It prints `Authoring check passed; registry revision sha256:<digest>.` first and exits `0`.
-Then deploy the changed project as
-[Check, test, package](../../operate/breg/#check-test-package) describes.
-
-### Issue the provider's token
-
-At your OAuth issuer, register the `esignet-source` client to authenticate with `private_key_jwt`.
-Give it an ES256 or RS256 key whose private half the provider reads from a file.
-Grant it the `registry:esignet:lookup` scope and nothing that writes.
-Configure its access tokens to carry:
-
-- `aud` equal to `urn:breg:population`, the value the provider requests as its `resource`.
-- `registry_principal`, naming the provider as the caller.
-- `registry_eligible_status`, an array of the statuses that may sign in, such as `["active"]`.
-
-Decode one token issued to this client and confirm each claim before you go on.
-A token without the row claim fails every lookup as if no citizen existed.
-
-### Point the provider at the registry
-
-Select the provider with `MOSIP_ESIGNET_AUTHN_PROVIDER=breg` and name its one YAML file in
-`REGISTRY_ESIGNET_CONFIG_FILE`.
-These keys connect it to the grant:
+2. **Admit the client in `runtime.yaml`** under `authentication.oidc.issuers.<id>` (`allowedClients: [esignet-source, ...]`, `audience: urn:breg:population`, `accessProfiles` including `esignet-source`, and matching `authorityClaims.principal: registry_principal`), check with `bregctl check population --runtime-config population/runtime.yaml`, and deploy ([Check, test, package](../../operate/breg/#check-test-package)).
+3. **Register the `private_key_jwt` client at your OAuth issuer** (ES256 or RS256, scope `registry:esignet:lookup`, `aud: urn:breg:population`, `registry_principal`, and `registry_eligible_status: ["active"]`). Decode one token to verify claims before testing (missing row claims make every lookup look missing).
+4. **Configure the provider** with `MOSIP_ESIGNET_AUTHN_PROVIDER=breg` and `REGISTRY_ESIGNET_CONFIG_FILE` pointing to `provider.yaml`:
 
 ```yaml title="provider.yaml"
 subject_id_type: uin
@@ -240,138 +116,56 @@ claim_map:
   birthdate: birthdate
 ```
 
-`route`, `selector`, and `access_profile` name what the project declares; `client_id`,
-`resource`, and `scopes` match the issuer and the runtime file.
-`assertion_audience` is the issuer's identifier, exactly as its metadata publishes it.
-The provider sends the signed assertion to `token_endpoint`.
-[RFC 10070, section 4](https://www.rfc-editor.org/rfc/rfc10070.html#section-4)
-specifies the issuer identifier as the assertion audience.
-`selector_field`, `provisioned_fields`, and `account_check_fields` take API names, which default to
-the camelCase form of each field ID, so `given-name` becomes `givenName`.
-`account_check_fields` must include `selector_field`.
-Every claim a citizen may release needs a `claim_map` entry, and `sub` must be `$psut`.
-Protect and rotate the two secret files on your own schedule.
-
-{/* Evidence: crates/registry-breg/src/logical_names.rs, default_api_name;
-crates/registry-breg/src/api/mod.rs, parse_lookup_body, resolve_select. */}
-
-Sign in with a synthetic identifier your registry holds.
-The consent screen follows the challenge, or eSignet reports one of the codes below.
+`assertion_audience` must equal the issuer identifier published in metadata (RFC 10070 section 4). Field names use camelCase API names (`given-name` -> `givenName`), `account_check_fields` must include `selector_field`, and `sub` must be `$psut`.
 
 :::caution[The demo verifier is for fixtures only]
-The provider's `demo` block accepts one-time codes from a static file instead of proving that the
-citizen holds the identifier.
-Leave it disabled in production, where the eSignet host must have a real challenge verifier and
-refuses to start without one.
+The provider's `demo` block accepts static one-time codes instead of proving identifier possession. Keep it disabled in production, where eSignet requires a real challenge verifier.
 :::
+
+{/* Evidence: crates/registry-breg/src/contract.rs, SelectorProfileSource, LookupPermissionSource, LookupValueOrigin;
+    crates/registry-breg/src/compiler.rs, validate_selector_profiles, validate_lookup_permissions, access_profile_path;
+    crates/registry-breg/src/api/mod.rs, resolve_lookup_selector, parse_lookup_body, resolve_select;
+    crates/registry-breg/src/logical_names.rs, default_api_name;
+    crates/registry-breg/src/access.rs, inspect_record_profile, UnreadableLookupSelectorFieldNote;
+    crates/registry-bregctl/src/check.rs, action_for, attach_access_lookup_sources;
+    crates/registry-bregctl/src/lib.rs, format_unreadable_lookup_selector_note;
+    crates/registry-breg/tests/access_configuration.rs, lookup_operation_without_lookups_is_refused_for_omitted_and_empty_grants,
+    valid_lookup_grants_compile_including_verified_claim_and_unreadable_selector_fields;
+    crates/registry-bregctl/tests/cli.rs, check_places_lookup_permission_errors_at_exact_authored_pointers_lines_and_columns,
+    check_places_module_lookup_errors_in_module_even_when_project_shares_profile_id,
+    explain_access_reports_unreadable_lookup_selector_fields_for_projects_modules_and_packages. */}
 
 ### Use the provider with a lookup-only run
 
-Get the JSON start report for your
-[lookup-only directory preview](../../configure/run-a-project-with-rstack-dev/#preview-a-lookup-only-directory).
-You can also get it with `rstack --format json dev status RUN_ID`.
-Use values from the same run for all three settings.
+Read the JSON report from your [lookup-only directory preview](../../configure/run-a-project-with-rstack-dev/#preview-a-lookup-only-directory) (`rstack --format json dev status RUN_ID`) and copy all values from the same run (reload after each restart):
 
-- Set `token_client.token_endpoint` to `token_endpoint`. The provider sends its token request there.
-- Set `token_client.assertion_audience` to `issuer`. The provider signs this value as the client
-  assertion's `aud` claim.
-- Set `token_client.resource` to the BReg audience in `clients["directory-provider"].resources`.
-  The run issuer puts that resource in the access token's `aud` claim.
+- `token_client.token_endpoint` = `token_endpoint`, `assertion_audience` = `issuer` verbatim (separate loopback ports are common, mismatch causes `invalid_client`), `resource` = `clients["directory-provider"].resources` BReg audience, `client_id` = `directory-provider`, `private_key_file` = reported `key_file`, `key_id` = JWK `kid`, `scopes` = `["registry:directory:lookup"]`.
+- `breg.base_url` = `products.breg`, `route: population`, `selector: by-uin`, `selector_field: uin`, `access_profile: directory-lookup`, `provisioned_fields` and `account_check_fields: [uin, status]`, `subject_id_type: uin`, `claim_map: { sub: $psut, directory_status: status }`, and `http.allow_insecure_http: true`.
+- Test with `SYNTHETIC-001`. For remaining provider keys, see the [v0.6.1 provider configuration](https://github.com/registrystack/esignet-relay-authenticator/blob/v0.6.1/docs/esignet-configuration.md).
 
-Copy the issuer and token endpoint separately. They can use different loopback ports.
-Set `token_client.client_id` to `directory-provider` and `token_client.private_key_file` to that
-client's reported `key_file`. Read only the JWK's `kid` for `token_client.key_id`.
-Reload the provider with the current run's settings after each start.
-Use scope `registry:directory:lookup` and set `breg.base_url` from `products.breg`.
-Use route `population`, selector `by-uin`, selector field `uin`, and profile `directory-lookup`.
-Set `provisioned_fields` and `account_check_fields` to `[uin, status]` for this fixture.
-Set `subject_id_type` to `uin` and use this claim map:
-
-```yaml
-claim_map:
-  sub: $psut
-  directory_status: status
-```
-
-Enable `http.allow_insecure_http` for the synthetic run's loopback HTTP URLs.
-
-Use `SYNTHETIC-001` with your test challenge verifier. The provider's account lookup resolves
-the fixture's active record.
-An `invalid_client` response from the run's token endpoint can mean the assertion has the wrong
-audience. Check that the provider uses the report's `issuer` verbatim.
-For the remaining provider settings, follow the configuration guide for the version you run,
-such as the [provider configuration for v0.6.1](https://github.com/registrystack/esignet-relay-authenticator/blob/v0.6.1/docs/esignet-configuration.md).
-
-{/* Evidence: crates/registry-rstack-dev/src/bindings.rs, report_client_credentials,
-    verify_client_assertion, issue_token;
+{/* Evidence: crates/registry-rstack-dev/src/bindings.rs, report_client_credentials, verify_client_assertion, issue_token;
     products/platform/scripts/test-rstack-dev.py, verify_client_credentials. */}
 
 ## What each refusal means
 
-BReg answers each refusal with a [problem document](../../reference/breg-api/#problem-documents),
-and the provider reads its `code`.
-The provider collapses those codes, so a relying party never learns whether an identifier exists:
+The provider collapses BReg [problem documents](../../reference/breg-api/#problem-documents) so relying parties cannot probe identifier existence:
 
-| BReg answers | When | Provider reports |
+| BReg answers | Cause | Provider reports |
 |---|---|---|
-| `401` `authentication.refused` | The token's signature, issuer, type, lifetime, or audience fails, its client is not in `allowedClients`, or it lacks the principal claim. | `registry_auth_unavailable`, after dropping its cached token |
-| `404` `resource.not-found` | The token lacks the profile's scope, principal claim, or row claim; the profile does not exist or grant `lookup`; or `$select` names a field it cannot read. | `registry_auth_subject_denied` |
-| `404` `lookup.unresolved` | No single Record matches inside the row boundary, or the profile has no `lookups` entry for the selector. | `registry_auth_subject_denied` |
-| `400` `request.invalid` | The `values` keys in the request body are not the selector's API names. | `registry_auth_unavailable` |
+| `401 authentication.refused` | Invalid signature, issuer, type, lifetime, audience, client, or missing principal claim | `registry_auth_unavailable` (drops cached token) |
+| `404 resource.not-found` | Missing scope, principal/row claim, profile/lookup grant, or unreadable `$select` field | `registry_auth_subject_denied` |
+| `404 lookup.unresolved` | No unique in-boundary Record, or selector omitted from profile `lookups` | `registry_auth_subject_denied` |
+| `400 request.invalid` | Request `values` keys do not match selector API names | `registry_auth_unavailable` |
+| Timeout, redirect, oversized | Transport failure | `registry_auth_unavailable` |
 
-{/* Evidence: crates/registry-breg/src/problem.rs, ProblemCode, AuthenticationRefused,
-ResourceNotFound, LookupUnresolved, RequestInvalid; crates/registry-breg/src/auth.rs,
-authenticate_request, accepted_audience, matched_client_id; crates/registry-breg/src/api/mod.rs,
-lookup_dispatch, authorize_profile_claims, resolve_select, parse_lookup_body,
-resolve_lookup_selector, lookup_unresolved, concealed, audited_read_concealment;
-crates/registry-breg/src/api/service.rs, RecordReadRefusal. */}
+Because both `404` codes collapse to `registry_auth_subject_denied` (and BReg audit omits which check failed), compare a decoded token and provider settings against `bregctl explain access` before suspecting data. `registry_auth_challenge_failed`, `registry_auth_context_invalid`, and `registry_auth_context_expired` occur before BReg is called.
 
-`bregctl check` refuses a Record permission that grants `lookup` when `lookups` is omitted or empty
-(`[]`), with `breg.access-profile.lookup-grants-required`.
-The diagnostic points to the exact authored permission in `registry.yaml` or
-`modules/<id>/module.yaml`, either the empty `lookups` key or its enclosing Record permission.
-To fix that refusal, list only the intended selector or selectors under `lookups`, or remove
-`lookup` from `operations` when unused.
-A profile still answers `lookup.unresolved` if the provider requests a selector not listed in
-`lookups`.
-Because both `404` codes look alike, a grant mismatch still reads as an unknown citizen.
-
-Leaving a selector field out of `readableFields` can be intentional, such as a Record-ID-only
-lookup that withholds the selector field from `domainData`.
-`bregctl check` emits no warning for unreadable selector fields and requires no suppression or
-acceptance entry.
-Instead, `bregctl explain access` reports them as informational notes only, under
-`unreadableLookupSelectorFields` in JSON and `unreadable lookup fields` in plain text.
-See [bregctl explain output](../../configure/breg-access/#unreadable-lookup-selector-fields) for the exact v2 note fields
-and project versus package source behaviour.
-When every sign-in is denied, compare a decoded token and your provider settings with the
-`bregctl explain access` output before you suspect the data.
-The audit journal records each refused lookup with its principal and selected profile, but not
-which check failed.
-
-{/* Evidence: crates/registry-breg/src/compiler.rs, validate_lookup_permissions,
-access_profile_path; crates/registry-breg/src/access.rs, inspect_record_profile,
-UnreadableLookupSelectorFieldNote; crates/registry-bregctl/src/check.rs, action_for,
-attach_access_lookup_sources; crates/registry-bregctl/src/lib.rs,
-format_unreadable_lookup_selector_note;
-crates/registry-breg/tests/access_configuration.rs,
-lookup_operation_without_lookups_is_refused_for_omitted_and_empty_grants,
-valid_lookup_grants_compile_including_verified_claim_and_unreadable_selector_fields;
-crates/registry-bregctl/tests/cli.rs,
-check_places_lookup_permission_errors_at_exact_authored_pointers_lines_and_columns,
-check_places_module_lookup_errors_in_module_even_when_project_shares_profile_id,
-explain_access_reports_unreadable_lookup_selector_fields_for_projects_modules_and_packages. */}
-
-Timeouts, redirects, and oversized responses also report `registry_auth_unavailable`.
-The provider's other codes never involve your registry.
-`registry_auth_challenge_failed` reports a failed challenge.
-`registry_auth_context_invalid` and `registry_auth_context_expired` report a five-minute sign-in
-context that does not match or has lapsed.
+{/* Evidence: crates/registry-breg/src/problem.rs, ProblemCode, AuthenticationRefused, ResourceNotFound, LookupUnresolved, RequestInvalid;
+    crates/registry-breg/src/api/mod.rs, lookup_dispatch, lookup_unresolved, concealed, audited_read_concealment;
+    crates/registry-breg/src/api/service.rs, RecordReadRefusal. */}
 
 ## Next
 
-- [Query a registry from Python, Node.js or Rust](../../tutorials/query-breg-client/) to read the same
-  registry from your own application.
-- [Control access and reads](../../configure/breg-access/) for every profile key used here.
+- [Query a registry from Python, Node.js or Rust](../../tutorials/query-breg-client/)
+- [Control access and reads](../../configure/breg-access/)
 - [Data minimisation and purpose limitation by design](../data-minimization-and-purpose-limitation/)
-  for the principles this integration applies.

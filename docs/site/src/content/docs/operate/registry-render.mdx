@@ -13,47 +13,34 @@ standards_referenced: [pades, rfc-3161]
 
 import ConfigurationFormatChecks from '../../../components/ConfigurationFormatChecks.astro';
 
-You have a package built with `registry-render package` and callers that need PDFs. When you are
-done, one `registry-render serve` process serves that package on a private address behind your
-TLS proxy, under OIDC authentication, with an audit file you ship to append-only storage.
-[Render your first document](../../tutorials/first-render-document/) builds a package.
-
-Registry Render is pre-1.0 and an
-[experimental surface](../../reference/api-stability/#experimental-surfaces), outside the
-compatibility promise.
+Serve a packaged Registry Render bundle behind your TLS proxy under OIDC authentication, with an
+audit journal shipped to append-only storage. Registry Render is pre-1.0 and
+[experimental](../../reference/api-stability/#experimental-surfaces). Build a package first in
+[Render your first document](../../tutorials/first-render-document/).
 
 {/* Evidence: release/scripts/release_roster.py, RENDER_FIRST_RELEASE and render_in_release. */}
 
 ## What you provide
 
-- **One package directory, mounted read-only.** Serve verifies it at startup and in the worker on
-  every request, and refuses a package that changes while it runs.
-- **OIDC issuer settings and an allowed client list.** Each production caller needs an access token
-  for the Render resource.
-- **A writable audit directory, or a log collector on standard output.** Serve refuses a directory
-  that group or others can write.
-- **A TLS proxy in front.** The listener serves plain HTTP, reads no forwarded header, and accepts
-  only a loopback, private, or link-local address.
-- **A host for one process and its render workers.** Each render runs in a worker that is killed at
-  the timeout and, on Linux, capped in address space. The worker verifies the package again, and the
-  parent requires the worker's digest to equal the startup digest, so a file changed after startup is
-  refused by name.
+- A read-only package directory. `serve` verifies it at startup and inside each render worker,
+  refusing any file modified after startup.
+- An OIDC issuer and explicit `allowedClients` list (production requires OIDC).
+- A writable audit directory (not group- or world-writable) or a collector on `stdout`.
+- A TLS-terminating proxy in front of the plain-HTTP listener (binds loopback, private, or
+  link-local only, ignores forwarded headers).
+- A host for `serve` and its supervised render workers (killed on timeout and address-space capped
+  on Linux).
 
-{/* Evidence: crates/registry-render/src/runtime.rs, RenderRuntime and validate_bind;
-    crates/registry-render/src/server.rs, normalize_api_key;
-    crates/registry-render/src/worker.rs, render_in_worker, supervise and cap_address_space;
-    crates/registry-render/tests/serve.rs, bundle_drift_after_serve_starts_is_refused_per_render;
-    crates/registry-render/src/audit.rs, RenderAudit. */}
+{/* Evidence: crates/registry-render/src/runtime.rs; crates/registry-render/src/server.rs;
+    crates/registry-render/src/worker.rs; crates/registry-render/tests/serve.rs;
+    crates/registry-render/src/audit.rs. */}
 
 ## Install the binary
 
-Releases from v0.44.0 attach `registry-render` for Linux amd64, Linux arm64, and macOS arm64.
-Linux assets are named `registry-render-<tag>-linux-<arch>`. macOS assets are `.tar.gz` bundles.
-Releases from v0.38.0 to v0.43.0 attach the Linux amd64 binary only. This section installs the
-Linux amd64 binary. Choose `<tag>` from the
-[latest release](https://github.com/registrystack/registry-stack/releases/latest),
-verify the asset with that release's `release/VERIFY.md`, then install it. This replaces any
-existing `~/.local/bin/registry-render`, so keep a copy first when you need a rollback:
+Releases from v0.44.0 publish `registry-render` for Linux amd64, Linux arm64, and macOS arm64
+(v0.38.0 to v0.43.0 published Linux amd64 only). Choose a
+[numbered release](https://github.com/registrystack/registry-stack/releases/latest), verify its tag with `release/VERIFY.md`,
+keep a backup binary for rollback, and install:
 
 ```sh
 tag="${TAG:?set TAG to a published tag that includes Registry Render}"
@@ -63,31 +50,22 @@ export PATH="$HOME/.local/bin:$PATH"
 registry-render --version
 ```
 
-```text
-registry-render <version> (typst 0.15.1)
-```
+Record the `--version` output (`registry-render <version> (typst 0.15.1)`): every audit entry
+carries it, and a PDF's byte provenance is this binary plus the package digest. When building from
+source, always pass `--locked` to preserve the byte contract.
 
-Record that line: every audit entry carries the same version, and a stored PDF's provenance is
-this binary plus the package digest. On another platform, build from a checkout as the tutorial
-does; the workspace lockfile is part of Render's byte contract, so always build with `--locked`.
+Releases also publish `ghcr.io/registrystack/registry-render:<tag>` (Distroless UID 65532, runs
+`registry-render serve --runtime-config /etc/registry-render/runtime.yaml`). Deploy by verified
+digest, mount the runtime file and package read-only, own the audit directory as UID 65532 mode
+`0700`, and bind `listener.bind` to the container's private address (`0.0.0.0` is refused).
 
-The same release publishes the image `ghcr.io/registrystack/registry-render:<tag>`. It runs
-`registry-render serve` with `/etc/registry-render/runtime.yaml` from Distroless `cc-debian13` as
-the `nonroot` user (UID 65532), with `/var/lib/registry-render` as its working directory, and holds
-no package. Mount the runtime file and the package read-only. Keep the audit directory owned by
-UID 65532 with mode `0700`. Deploy by
-the digest `release/VERIFY.md` authenticates. A proxy in another container reaches Render on its
-private container address, so set `listener.bind` to that address; `0.0.0.0` is refused.
+{/* Evidence: release/scripts/build-release-binaries.sh;
+    release/docker/Dockerfile.registry-render; crates/registry-render/src/lib.rs. */}
 
-{/* Evidence: release/scripts/build-release-binaries.sh, registry-render asset staging;
-    release/docker/Dockerfile.registry-render;
-    crates/registry-render/src/lib.rs, display_version and TYPST_PIN. */}
+## Write and check the runtime configuration
 
-## Write the runtime configuration
-
-Serve reads one YAML file. Unknown keys are refused, and the
-[configuration reference](../../reference/render-configuration/) lists every key with its range
-and default:
+Write one strict YAML file (unknown keys are refused, see the
+[configuration reference](../../reference/render-configuration/) for every key):
 
 ```yaml
 apiVersion: id.registrystack.org/formats/render/runtime/v1alpha1
@@ -112,288 +90,94 @@ audit:
   path: /var/lib/registry-render/audit/render.jsonl
 ```
 
-These rules are not in the tables:
+Key rules beyond the schema tables:
 
-- `package.root` is an absolute path with no `.` or `..` segment; `audit.path` and
-  `secretProviders.file.root` are absolute paths.
-- In `render.yaml`, each document's `entryFile` and `schemaFile` is relative to the bundle root
-  and contains no `..`.
-- `package.expectedDigest` is optional; when set, serve refuses any other package.
-- `secret:file/<name>` resolves under `secretProviders.file.root`. `secret:env/<NAME>` works only
-  when `secretProviders.environment: {}` is declared. A reference to an undeclared provider is
-  refused.
-- A file a `secret:file/` reference names (the API key, an OIDC key set, a seal key, a CA bundle)
-  meets the [secret file rule](../../security/hardening-checklist/#secret-files), for example a
-  regular file owned by the user serve runs as, with mode `0400` or `0600` and a single link.
-  Serve refuses any other file at startup with
-  `runtime-invalid` and the message `the referenced secret file is unsafe`.
-- A string value may come from the environment as `${VAR}`, `${VAR:-default}`, or
-  `${VAR:?message}`, except in `apiKeyRef` and under `secretProviders`.
-- `audit.destination: stdout` hands entries to your collector and takes no `path`.
-- `shutdownGraceMilliseconds` is how long in-flight renders and seals get to finish on SIGTERM;
-  open connections then get the same again. Align it with your supervisor's stop timeout, and
-  with a seal's `attemptTimeoutMilliseconds`, which a seal waiting on its authority may need.
-- The server installs its `SIGTERM` and `Ctrl-C` handlers before it accepts requests. If either
-  cannot be installed, startup fails with "cannot install the stop signal handlers" instead of
-  serving with no way to stop cleanly.
+- `package.root` (no `.` or `..`), `audit.path`, and `secretProviders.file.root` must be absolute.
+  `secret:file/` files must satisfy the
+  [secret file rule](../../security/hardening-checklist/#secret-files) (`0400`/`0600`, single link,
+  owned by the serving user). `secret:env/` requires declaring `secretProviders.environment: {}`.
+- `${VAR}`, `${VAR:-default}`, and `${VAR:?message}` work in string fields except `apiKeyRef` and
+  `secretProviders`.
+- `audit.destination: stdout` takes no `path`.
+- Align your supervisor stop timeout with `shutdownGraceMilliseconds` (and seal
+  `attemptTimeoutMilliseconds`). Startup fails if `SIGTERM`/`Ctrl-C` handlers cannot be installed.
 
-{/* Evidence: crates/registry-render/src/runtime.rs, LimitsRuntime, AuditRuntime, validate_bind and
-    default_shutdown_grace;
-    crates/registry-render/src/server.rs, serve. */}
-
-## Check the configuration
-
-Check the file before you deploy it. The check runs offline and reads no secret, so the package,
-key, and audit directory need not exist yet. Pass the absolute path serve will use, because serve
-refuses a relative one that check accepts:
+Check offline before deploying (add `--environment` to evaluate `${VAR}`, `--bundle` to test
+another package, and `--require-audit-under <dir>` in container preflights):
 
 ```sh
 registry-render check --runtime-config /etc/registry-render/runtime.yaml
 ```
 
-```text
-0 errors, 0 warnings in 1 file
-```
-
-A refused file lists every finding with its position and fix, and exits 1:
-
-```text
-registry-render check refused the input.
-error[render.runtime.public-bind] /etc/registry-render/runtime.yaml:4:9 /listener/bind
-  listener.bind is not a loopback, private, or link-local address; Render never listens publicly or on all interfaces
-  next: Bind the private address your proxy forwards to; the proxy terminates TLS.
-1 error, 0 warnings in 1 file
-```
-
-When the package path is resolved and the runtime file passes its structural checks, check verifies the configured package and reports its seal posture findings alongside the runtime findings.
-If the package is absent, check can still assess the runtime file. An invalid package or digest mismatch makes check exit 1, and an unreadable package makes it exit 3.
-Pass `--bundle` to check a different bundle with the same runtime.
-
-A runtime that admits every OIDC client is accepted in production. Check lists it as an explicit
-production setting under `explicitProductionSettings` in the JSON report and in a note after the
-human report.
-
-{/* Evidence: crates/registry-render/src/runtime.rs, check_package and record_seal_binding_posture;
-    crates/registry-render/src/check.rs, run. */}
-
-A `${VAR}` value is left for the deployment unless you add `--environment`, which substitutes it
-from the current environment first. In a container preflight, add `--require-audit-under
-<directory>` to prove the audit file lands on persistent storage:
-
-```text
-audit file resolves under /var/lib/registry-render/audit
-0 errors, 0 warnings in 1 file
-```
-
-It refuses a `stdout` destination, and a path outside the directory with
-`error[render.runtime.audit-outside-root]`.
-
-{/* Evidence: crates/registry-render/src/check.rs, run and check_runtime_file;
-    crates/registry-render/src/runtime.rs, prove_audit_under. */}
-
-## Start and verify
+Start serving (`runtime-invalid` exits 20), then verify `/health`, `/ready` (checks audit writer
+and OIDC key source), or `registry-render healthcheck`:
 
 ```sh
 registry-render serve --runtime-config /etc/registry-render/runtime.yaml
-```
-
-Serve logs JSON lines to standard error, starting with `registry-render serve starting` and the
-package and configuration digests. If it refuses the file, it prints the same findings as check,
-prefixed `registry-render: runtime-invalid: the runtime configuration was refused`, and exits 20.
-
-Probe both endpoints before you route traffic:
-
-```sh
 curl -s http://127.0.0.1:8080/health
 curl -s http://127.0.0.1:8080/ready
-```
-
-```text
-{"bundleHash":"<package-digest>","projectVersion":"1","rendererVersion":"<version> (typst 0.15.1)","status":"ok","typstPin":"0.15.1"}
-{"developmentSettings":[],"posture":"production","status":"ready"}
-```
-
-`bundleHash` is the package digest without `sha256:`; compare it with what you deployed.
-Readiness includes the audit writer, so it fails when the writer stopped or a `stdout` collector
-stalled. A stalled collector recovers when it reads again; a stopped writer needs a restart, as
-[audit retention](../retention-and-persistent-state/#audit-retention) describes. A supervisor can
-run the same probe:
-
-```sh
 registry-render healthcheck --runtime-config /etc/registry-render/runtime.yaml
 ```
 
-```text
-healthy at 127.0.0.1:8080
-```
+Give each replica its own audit file path: a second process on the same path fails startup on the
+single-writer lock (`*.lock`).
 
-One process writes one audit file. A second process pointed at the same path does not start:
+{/* Evidence: crates/registry-render/src/runtime.rs; crates/registry-render/src/check.rs;
+    crates/registry-render/src/server.rs; crates/registry-platform-audit/src/writer.rs. */}
 
-```text
-registry-render: audit-failed: cannot open audit destination: audit sink single-writer lock is already held by another writer: /var/lib/registry-render/audit/render.jsonl.lock
-```
+## Answer callers and authenticate with OIDC
 
-Give each replica its own audit path.
-
-{/* Evidence: crates/registry-render/src/server.rs, serve, health, ready and healthcheck;
-    crates/registry-platform-audit/src/writer.rs, AuditWriter::ready. */}
-
-## Answer callers
-
-Callers POST one JSON body to `/v1/render/<document-type>` with their bearer credential. Keep it
-off the command line: write the header to a file only the caller reads, as
-[the tutorial](../../tutorials/first-render-document/) does, and pass the file.
+Callers `POST` JSON with a `Content-Length` header (chunked bodies are refused with
+`invalid-argument`) and a bearer token carrying `render:render` (or `render:seal` for sealing,
+unrelated task-grant claims confer no Render authority):
 
 ```sh
 curl -s -X POST http://127.0.0.1:8080/v1/render/<document-type> \
-  -H @auth.header \
-  -H "Content-Type: application/json" \
+  -H @auth.header -H "Content-Type: application/json" \
   -d '{"issuedAt":"<issuance-time>","data":<document-data>}' \
   -o document.pdf -D headers.txt
 ```
 
-The answer is the PDF with `x-registry-pdf-digest`, `x-registry-data-digest`,
-`x-registry-warning-count`, and `x-registry-document-version` headers; each digest is labelled
-`sha256:<hex>`. With `Accept: application/json` it is a JSON object with `pdfDigest`,
-`dataDigest`, `documentVersion`, `warnings`, and the PDF as `pdfBase64`.
+PDF answers include `x-registry-pdf-digest`, `x-registry-data-digest`, `x-registry-warning-count`,
+and `x-registry-document-version`. `Accept: application/json` returns `pdfDigest`, `dataDigest`,
+`documentVersion`, `warnings`, and `pdfBase64`. `Idempotency-Key` is echoed for correlation only
+(rendering is deterministic, clients do not auto-retry on transport uncertainty). Validate payloads
+offline with `registry-render validate --bundle <package> --type <document-type> --data <file>`.
+Problems follow RFC 9457 with `Cache-Control: no-store`: `data-invalid`/`unknown-document` (400),
+`unauthorized` (401), forbidden scope (403), `body-too-large` (413), `render-timeout` (504), and
+`audit-failed` or missing OIDC keys (503). Audit `caller` stores a per-token fingerprint with no
+raw tokens or claims.
 
-Requests must carry `Content-Length`; a chunked body is refused with `invalid-argument`, because
-one that passes the limit mid-stream could not be answered. `Idempotency-Key` is echoed and
-recorded as an opaque correlation id; rendering is deterministic, so nothing is deduplicated.
-`registry-render validate --bundle <package> --type <document-type> --data <file>` checks data
-against the document's schema without rendering.
+To migrate from `authentication.apiKeyRef` (development loopback only with `--posture development`)
+to production OIDC: register a Render audience with `render:render`, replace `apiKeyRef` with
+`authentication.oidc` and explicit `allowedClients`, switch callers to bearer access tokens,
+restart, and retire the shared key.
 
-Failures are RFC 9457 problem documents from a closed vocabulary, such as `data-invalid` (400),
-`unknown-document` (400), `unauthorized` (401), `body-too-large` (413), `render-timeout` (504),
-and `audit-failed` (503).
-
-{/* Evidence: crates/registry-render/src/server.rs, render_route, respond_rendered and
-    refuse_oversized_bodies;
-    crates/registry-render/src/problem.rs, ProblemKind, exit_code and status;
-    crates/registry-render/src/openapi.rs, OPENAPI_JSON. */}
-
-### Authenticate callers with OIDC tokens
-
-Production requires `authentication.oidc`. Choose an issuer, a Render resource audience and the
-clients allowed to call it:
-
-```yaml
-authentication:
-  oidc:
-    issuers:
-      main:
-        issuer: https://issuer.example.invalid
-        audience: urn:example:render
-        allowedClients: [portal]
-```
-
-The shared verifier checks signature, expiry, issuer, resource audience membership, and the
-configured client binding. A token needs `render:render`, and `render:seal` for the seal route. An
-audience array may carry the configured resource alongside other audiences. Unrelated signed
-task-grant claims confer no Render authority. OIDC discovery and key set fetches belong to the
-serving process; you may instead configure a URI or static key set through the shared issuer block.
-You may omit unused secret providers, and any provider the runtime declares is validated.
-
-An invalid credential returns `401` with a Bearer challenge. A verified token without the scope
-returns `403`. An issuer-key outage with no usable cached keys returns `503`. `/ready` checks the
-same key source, including the shared bounded cache and outage tolerance, plus audit readiness. Every
-HTTP problem carries the shared six members, optional bounded pointers, fixed guidance, response
-trace context, and `Cache-Control: no-store`. Detailed package, request, and compiler diagnostics
-stay with the local operator commands.
-
-The audit `caller` is the canonical fingerprint of the exact verified credential, not a durable
-person identifier. The same token correlates across calls, and a newly issued token for the same
-principal has a different fingerprint. Raw tokens and the issuer, subject, and client claims are
-absent from audit events.
-
-A lost response does not establish that a render failed. The Render clients expose transport
-uncertainty and never retry on their own; a caller that repeats the identical inputs gets identical
-bytes.
-
-{/* Evidence: crates/registry-render/src/auth.rs, authenticate() and the test that no canary
-    principal reaches the fingerprint; crates/registry-render/src/server.rs, require_bearer() and
-    the CACHE_CONTROL no-store header;
-    crates/registry-render/tests/serve.rs, maintained_sdk_uses_the_real_oidc_adapter_for_render_and_typed_refusals
-    and unauthorized_requests_are_refused_and_audited. */}
-
-### Diagnose a Session call
-
-The [optional verifier](../../reference/render-configuration/#verify-session-call-context)
-checks Session's signed `Txn-Token` after Render admits the bearer.
-For `400 call-context.invalid`, look up the reason in the `request refused` log by response trace ID.
-Check for duplicate `Txn-Token` headers, then check the mounted keys and `trustDomain`.
-The context must match the exact bearer and the audience configured on the issuer entry that verified it.
-Check both clocks and the signed lifetime of 1 to 60 seconds.
-The fixed tolerance of 30 seconds applies only to expiry, a future issue time, and an optional not-before time.
-
-Render cannot act for a party.
-Either [party header](../../security/render/#how-refusals-are-recorded) can trigger `403 acting-for.unsupported`.
-A verified context naming a party without either header gives `400 call-context.invalid`.
-For both refusals, the audit entry carries the shared code in `record.reason` and the Render title in `record.problem`.
-
-{/* Evidence: crates/registry-render/src/server.rs, require_bearer, record_refusals, problem_answer;
-    products/render/generated/registry-render.openapi.json, crates/registry-render/src/audit.rs, RenderAuditEvent::refused;
-    crates/registry-platform-oidc/src/call_context.rs, MAX_CALL_CONTEXT_LIFETIME_SECS, CALL_CONTEXT_CLOCK_LEEWAY_SECS;
-    crates/registry-platform-oidc/src/call_context/verification.rs, verify_optional_header, verify_token_at;
-    crates/registry-platform-oidc/src/call_context/validation.rs, validate_lifetime, validate_at. */}
-
-### Migrate a shared API key deployment to OIDC
-
-1. Register a Render resource audience with your issuer. Authorize each calling client to obtain an
-   access token for that audience with `render:render`.
-2. Replace `authentication.apiKeyRef` with `authentication.oidc` as shown above. List the intended
-   client IDs in `allowedClients`.
-3. Configure each caller to acquire and refresh its Render access token. Keep the existing
-   `Authorization: Bearer` header and supply the token as its value.
-4. Check the deployment file, restart `serve`, and confirm readiness and an authenticated render.
-   Retire the shared key from deployment and caller configuration after cutover.
-
-For local exercises, declare `--posture development` on both `check` and `serve` and use a
-loopback `listener.bind`. The tutorial shows this mode with an owner-only key file.
+{/* Evidence: crates/registry-render/src/server.rs; crates/registry-render/src/problem.rs;
+    crates/registry-render/src/openapi.rs; crates/registry-render/src/auth.rs;
+    crates/registry-render/tests/serve.rs. */}
 
 ## Seal documents
 
-Sealing is optional. Without a `signing` block, Render loads no key, makes no timestamp call, and
-serves no [seal](../../reference/glossary/#seal) route. With one, `POST /v1/seal/<document-type>` renders the document and returns
-it with a PAdES signature made with your institution's key. Render seals only what it has
-rendered from the verified package, never bytes a caller sends. A production seal's private key
-stays in Transit, which signs for Render; a test seal's key file is loaded in the serving process.
-Neither is ever sent to a render worker. The seal is PAdES baseline B-B or B-T. Render makes no
-claim that it is a qualified [electronic seal](../../reference/glossary/#electronic-seal) under eIDAS or any other scheme: that depends on your
-certificate, its issuer, and how you hold the key.
+With a `signing` block configured, `POST /v1/seal/<document-type>` renders and applies an
+invisible PAdES B-B or B-T signature to bytes Render generated in the same request (never caller-supplied bytes).
+Qualified [electronic seal](../../reference/glossary/#electronic-seal) status depends on your
+certificate, issuer, and key custody.
 
 ### Enable a seal
 
-You need an OIDC deployment (a seal never works with the shared API key), a seal certificate chain
-in a PEM file with the seal certificate first, and the seal key in Vault or OpenBao Transit: an
-`ecdsa-p256` key created non-exportable, reached through a Transit signing proxy on a Unix socket
-on the Render host. The proxy holds the Transit token; Render sends none. Create the key and its
-least-privilege policy as
-[Configure Transit signing for Registry Evidence](../../tutorials/move-evidence-to-production-signing/#create-the-transit-key-and-its-policy)
-does, and run the proxy
-[with a forced token](../../tutorials/move-evidence-to-production-signing/#run-the-proxy-with-a-forced-token),
-its socket group admitting the Render service. Render makes the same calls, a read of the key and a
-prehashed `sha2-256` sign with the pinned `key_version`, so that policy works with your key name and
-version in place of Evidence's.
+Production sealing requires OIDC, a PEM certificate chain (leaf first), and a non-exportable,
+non-derived `ecdsa-p256` key (plaintext backups disabled) in Vault or OpenBao Transit reached over
+a local Unix socket proxy configured as in
+[Configure Transit signing](../../tutorials/move-evidence-to-production-signing/#create-the-transit-key-and-its-policy)
+with `use_auto_auth_token = "force"`, `socket_mode = "0660"`, `socket_group` set to Render's
+group, `require_request_header = true`, and `num_retries = -1` (verify `srw-rw----` with `ls -l`
+before starting `serve`).
 
-With `use_auto_auth_token = "force"`, the proxy puts its own token on every request that reaches
-its socket, so the socket's owner, group, and mode are the only check on who can sign with the seal
-key. Keep the tutorial's proxy settings, with Render's values. `socket_mode = "0660"`, with
-`socket_group` set to Render's service group, lets only the proxy's user and that group connect.
-`require_request_header = true` makes the proxy refuse a request without the
-`X-Vault-Request: true` header, which Render sends on every call. `num_retries = -1` makes the
-proxy fail fast instead of retrying a stalled Vault or OpenBao, so one Render call is one provider
-request and `attemptTimeoutMilliseconds` stays the bound on it. After the proxy starts, check the
-socket with `ls -l`: its mode must read `srw-rw----` and its group must be Render's. If they do
-not, correct them before you start `serve`.
-
-With the proxy running,
-`registry-render keygen --csr <file> --common-name <seal name> --transit-unix-socket-path
-<socket> --transit-mount <mount> --transit-key-name <key> --transit-key-version <version>` reads
-the key version's public key and has Transit sign the certificate request your certificate
-authority issues the seal certificate from. The key never leaves Transit, and keygen writes only
-the request. Name the seal in the document type's `render.yaml` entry with `seal: ministry`,
-then bind it in the runtime file:
+Generate a CSR without the key leaving Transit (`registry-render keygen --csr <file> --common-name
+<name> --transit-unix-socket-path <sock> --transit-mount <mount> --transit-key-name <key>
+--transit-key-version <ver>`), add `seal: ministry` to the document type in `render.yaml`, and
+bind it in `runtime.yaml`:
 
 {/* Evidence: crates/registry-render/src/runtime.rs,
     the_documented_production_seal_loads, loads this block as written. */}
@@ -424,94 +208,29 @@ signing:
       allowedClients: [records-service]
 ```
 
-Render reads the issuer's signing keys from its OpenID Connect discovery document, or from
-the issuer entry's `jwksSource`: a key set URL (`type: uri`) or a key set held as a secret
-(`type: static` with `documentRef`, such as `secret:file/jwks.json`).
-[Bring your own issuer](../advanced/connect-an-oidc-issuer/) covers each choice.
+Key seal rules:
 
-- `assuranceProfile` is required at the top of the runtime file once it declares a seal, with the
-  same member and values Evidence uses. `production` means every seal signs through `transit`:
-  Render refuses a production runtime with a key file
-  (`render.runtime.signer-assurance-mismatch`). `local` means every seal is a test seal signed
-  with a key file; see [Use a test seal in development](#use-a-test-seal-in-development).
-- `signer.unixSocketPath` is the proxy's socket, an absolute path. `mount`, `keyName`, and
-  `keyVersion` name one Transit key version: pinning the version means a rotation in Transit never
-  changes the key behind your certificate unnoticed. `attemptTimeoutMilliseconds` (1 to 30000)
-  bounds each call to the proxy.
-- `allowedClients` is required and names each client allowed to seal. Each seal client must also
-  be in the `allowedClients` of an issuer entry, unless the runtime declares one issuer and its
-  entry is `unrestricted`, or Render refuses the file. Keep these
-  separate from any citizen-facing client. `unrestricted` and wildcards are refused.
-- Callers need the `render:seal` scope. `render:render` does not imply it.
-- `timestampAuthority` timestamps each seal (B-T), so it keeps validating after the certificate
-  expires. Declare `withoutTimestamp: seal-stops-validating-when-certificate-expires` instead to
-  seal without a timestamp (B-B), and accept that the seal stops validating at expiry. Declare
-  exactly one.
-- Seal one test document through your timestamp authority before you rely on it for B-T. Render
-  accepts only a DER answer whose token is signed with RSA PKCS#1 v1.5 or ECDSA and names the
-  authority's certificate in an ESS signing-certificate attribute; the
-  [configuration reference](../../reference/render-configuration/#seal-documents) lists the limits.
-- Render reaches the timestamp authority over TLS with the serving host's root certificates. If
-  the authority's TLS certificate chains to a national or other private root, set
-  `timestampAuthority.caBundleRef` to a secret reference to that root as PEM, such as
-  `secret:file/tsa-ca.pem`. The bundle then replaces the host's roots for that authority alone.
-- A failing timestamp authority fails the request with `timestamp-failed` (502). Render does not
-  retry and never returns an untimestamped file in its place. The audit's response entry and one
-  `seal refused` log warning name the failing check as `reason`, such as `timed-out` or
-  `nonce-mismatch`; the
-  [configuration reference](../../reference/render-configuration/#seal-documents) lists them.
-- A seal releases its render slot before it signs and waits on the timestamp authority. Seals in
-  flight are bounded by `limits.maximumConcurrentRenders` on their own: one more is refused with
-  `rate-limited` (429) rather than queued behind a slow authority.
+- `assuranceProfile` is required when `signing` is declared: `production` requires `transit`
+  (refuses key files with `render.runtime.signer-assurance-mismatch`). `local` requires
+  `local-jwk` in development.
+- `allowedClients` on each seal is required, never accepts `unrestricted` or wildcards, must match
+  admitted issuer clients, and callers must carry `render:seal` (`render:render` does not imply it).
+- Declare either `timestampAuthority` (PAdES B-T, set `caBundleRef` for a private TSA root, TSA
+  failures return `502 timestamp-failed` without falling back) or
+  `withoutTimestamp: seal-stops-validating-when-certificate-expires` (PAdES B-B).
+- Concurrent seals are capped by `limits.maximumConcurrentRenders` separately from render slots
+  (overflow returns `429 rate-limited`).
+- `check --bundle <pkg> --runtime-config runtime.yaml --environment` validates the chain and warns
+  within 30 days of expiry or missing document-signing EKU (`render.runtime.seal-certificate-purpose`).
+  `serve` tests Transit key metadata and performs one startup signature check (exits 20 on
+  failure). Production refuses a package naming seals when `signing` is omitted.
+- Sealed responses return `X-Registry-Document-Digest`, `X-Registry-Signed-File-Digest`,
+  `X-Registry-Seal-Id`, `X-Registry-Seal-Level`, `X-Registry-Certificate-Digest`,
+  `X-Registry-Package-Digest`, and `X-Registry-Timestamped-At` (B-T). See the
+  [seal configuration reference](../../reference/render-configuration/#seal-documents).
 
-Run `registry-render check --bundle <package> --runtime-config runtime.yaml --environment`. It
-reads each chain file, never the key, and it fails on an unreadable or malformed chain, a seal
-certificate without a signing key usage, or a chain too large for the signature space. It warns
-about a certificate that is expired, not yet valid, or expires within 30 days, and about one whose
-extended key usage names no document-signing purpose (`render.runtime.seal-certificate-purpose`):
-validators such as Acrobat flag its seals, so `serve` also logs a `seal certificate purpose
-excludes document signing` warning for it at startup. When `serve`
-starts, it also checks that the key matches the certificate, and it refuses to start if it does
-not. For a Transit seal, `serve` reads the key version's public key from Transit and signs once to
-test it. It refuses to start if the proxy does not answer or refuses the key read, if the key is
-not a non-exportable, non-derived `ecdsa-p256` key without plaintext backup, or if `keyVersion` is
-outside the key's live versions (`render.runtime.seal-transit-unavailable`). A seal that cannot load, for any of these reasons or
-an unreadable key or CA bundle, stops
-`serve` with exit code 20 (`runtime-invalid`) and an error at the member's line in the runtime
-file. If the runtime names a seal the package does not use, or the package names a seal the
-runtime does not bind, `check` reports it, and `serve` refuses the second case. If the package
-names seals and the runtime has no `signing` block, production refuses it. Under development,
-`check` and `serve` warn with `render.posture.seals-not-served`. The render route serves those
-document types unsealed, and the seal route is absent.
-
-Then call the route with a token that carries `render:seal`. The request body is the render
-route's. The PDF answer carries `X-Registry-Document-Digest`, `X-Registry-Signed-File-Digest`,
-`X-Registry-Seal-Id`, `X-Registry-Seal-Level` (`B-T` or `B-B`), and
-`X-Registry-Certificate-Digest`, plus `X-Registry-Timestamped-At` for B-T. It also carries
-`X-Registry-Package-Digest` (`packageDigest` in JSON), the form `package.expectedDigest` takes,
-so a client that holds only `render:seal` can compare the package with what you deployed without
-reading `/v1/document-types`. A document type that
-names no seal is refused with `document-not-sealable` (400); `/v1/document-types` lists the seal of each
-document type the route takes as `seal`, so a client can tell them apart first. The
-[configuration reference](../../reference/render-configuration/#seal-documents) lists the keys,
-problems, and response shapes.
-
-### Verify a delivered PDF
-
-Save the exact PDF bytes. For a JSON response, base64-decode `pdfBase64` to get those bytes.
-Keep the delivery record for the same response. Use `X-Registry-Signed-File-Digest` or
-`signedFileDigest` to identify the complete file. Use `X-Registry-Document-Digest` or
-`documentDigest` to identify its first revision.
-
-Obtain the trust roots and expected seal identity from your institution's trusted configuration.
-For a shared issuing CA, confirm the signature's leaf certificate against the expected
-fingerprint. Render's `certificateDigest` is the SHA-256 of that certificate in DER form.
-A digest supplied with the PDF can confirm the file matches the delivery record.
-The signature and independently established trust establish who sealed it.
-
-Set `SIGNED_FILE_DIGEST` and `DOCUMENT_DIGEST` to the labelled digests from the delivery record.
-Run these commands from a Registry Stack source checkout with the received `signed.pdf` and
-your institution's `seal-root.pem`:
+To verify a delivered PDF offline against its delivery record and your institution's `seal-root.pem`
+(confirming leaf `certificateDigest` for shared CAs, and requiring `B-T` when timestamped):
 
 ```bash
 printf '%s  %s\n' "${SIGNED_FILE_DIGEST#sha256:}" signed.pdf | sha256sum --check --strict
@@ -519,103 +238,45 @@ uv run --script products/render/scripts/validate-seal.py \
   --pdf signed.pdf --trust-root seal-root.pem --document-digest "$DOCUMENT_DIGEST"
 ```
 
-Accept the file only if both commands succeed and the verified seal matches your policy.
-The validator reports `"ok": true` and the verified level. For B-T, include the approved timestamp
-trust root with another `--trust-root` if needed and require the reported level `B-T`.
-The validator checks full-file signature coverage and works offline with soft-fail revocation.
-Use your institution's revocation policy when it calls for fresh revocation evidence.
-If a digest or signature check fails, obtain the original signed file and its delivery record again.
-If trust or identity fails, confirm the expected signer and trust roots with the issuing institution.
+If signing externally instead, save incrementally so the signed file begins with Render's exact
+bytes (`head -c "$(wc -c < render.pdf)" signed.pdf | cmp - render.pdf`).
 
 {/* Evidence: crates/registry-render/src/server.rs, respond_sealed;
-    crates/registry-render/src/seal.rs, Seal::certificate_digest;
-    products/render/scripts/validate-seal.py, validate;
-    products/render/scripts/test_signed_delivery.py, verify_delivery. */}
+    crates/registry-render/src/seal.rs; crates/registry-render/src/pdf_signature.rs;
+    products/render/scripts/validate-seal.py; products/render/scripts/test_signed_delivery.py. */}
 
 ### Use a test seal in development
 
-Issue a test certificate from your own test authority and set `assuranceProfile: local` in the runtime file.
-Set `REGISTRY_STACK_POSTURE=development` or pass `--posture development` to `check` and `serve`.
-A deployment that seals with a key file runs as development across the stack.
-Production peers refuse responses marked as development.
-Production sealing uses Transit.
-Under that profile every seal keeps its key in a file instead of Transit: `signer.type: local-jwk` with
-`privateKeyRef` naming one ES256, ES384, RS256, or RS384 private JWK under the file secret
-provider, such as `secret:file/seal.jwk`; an environment reference is refused
-(`render.runtime.seal-key-requires-file-provider`). `registry-render keygen --key <file> --csr
-<file> --common-name <seal name>` writes a new key owner-only with its certificate request; add
-`--from-pem <file>` to convert a key you hold as unencrypted PKCS #8 instead. The
-template then receives `signing.testOnly: true` in its payload on the seal route, and can print a
-visible test marking (the [payload contract](../../reference/render-payload/#the-signing-member)); the
-`registry-render init` scaffold prints it. Render also says so where a template cannot hide it:
-`testOnly: true` in the JSON answer's `seal`, in `/ready` and in the audit, an
-`X-Registry-Seal-Test-Only: true` header on the PDF answer, and a signed `/Reason (Registry Stack test seal: not an official document)` in the PDF signature dictionary.
-Startup logs and `/ready` list `render.posture.local-assurance`.
-Development responses carry `Registry-Posture: development`, and audit lines record `posture`. Use a loopback timestamp authority (`http://127.0.0.1:<port>/...`
-is accepted on loopback only) or `withoutTimestamp` while you develop. Never copy a test seal's
+For development sealing, set `assuranceProfile: local`, run `check` and `serve` with
+`--posture development` (production peers refuse development responses), and use
+`signer.type: local-jwk` with `privateKeyRef` under `secret:file/` (env refs refused with
+`render.runtime.seal-key-requires-file-provider`). Test seals mark outputs everywhere:
+`signing.testOnly: true` in the template payload, `X-Registry-Seal-Test-Only: true`,
+`Registry-Posture: development`, `/ready` (`render.posture.local-assurance`), audit entries, and
+signed PDF `/Reason (Registry Stack test seal: not an official document)`. Never copy a test seal
 runtime into production.
 
-### Create a test-signed PDF
-
-Use `registry-render test-seal` to give a pack reviewer a signed specimen and the public
-certificate needed to verify it. The command takes fictional record data and an authored
-bundle or a verified package. For a scaffold created with
-`registry-render init ./letter`, add `seal: registry-office` to the `letter` document entry in
-`letter/render.yaml`. The scaffolded template already prints a test notice when
-`signing.testOnly` is true.
+To generate a standalone signed specimen and paired temporary `test-root.pem` (90-day PAdES B-B)
+for reviewers, run:
 
 ```bash
 registry-render test-seal --posture development --bundle ./letter --type letter \
   --data ./letter/fixtures/data.json --output ./letter-specimen
-```
-
-Open `letter-specimen/document.pdf` and check the test notice. Scope trust in
-`letter-specimen/test-root.pem` to this specimen by passing it directly to the offline validator
-from a Registry Stack source checkout.
-
-```bash
 uv run --script products/render/scripts/validate-seal.py \
   --pdf ./letter-specimen/document.pdf --trust-root ./letter-specimen/test-root.pem
 ```
 
-Each run creates a fresh test authority and makes one request to the local seal route in-process.
-Its private material is temporary. Choose a fresh output directory for each run so the PDF stays
-paired with its public root. The test seal uses PAdES B-B without a trusted timestamp. Verify it
-within the certificate's 90-day lifetime, or generate a fresh specimen later. Use `--issued-at`
-to set the date shown by the template. The signature uses the signing clock.
-For a layout-only preview, use `compile --preview-seal test-only`.
+See the [fictional Population extract](../../examples/population-extract/issued/TEST-DBCF-00BC-A93D-ABB7-3A99/document.pdf),
+its [verification page](../../examples/population-extract/verify/), and
+`products/render/examples/specimen-verification/` for a scannable QR specimen.
 
-To try a published sample, open the [fictional Population extract](../../examples/population-extract/issued/TEST-DBCF-00BC-A93D-ABB7-3A99/document.pdf).
-Scan its QR code or enter the printed reference on the [verification page](../../examples/population-extract/verify/).
-Select your copy of the PDF there to compare its SHA-256 on your device.
-To check its digital signature, use the offline validator above with the [public test certificate](../../examples/population-extract/issued/TEST-DBCF-00BC-A93D-ABB7-3A99/test-root.pem).
-
-To issue your own scannable PDF, run the Population extract example from a source checkout.
-It assigns a fresh reference, prints it beside the QR code, and records the signed file's SHA-256 for lookup.
-
-```bash
-cd products/render/examples/specimen-verification
-node issue.mjs --registry ./specimens --origin http://127.0.0.1:4371
-node serve.mjs --registry ./specimens --host 127.0.0.1 --port 4371
-```
-
-To scan with a phone on the same Wi-Fi, use the computer's private IPv4 address for both commands.
-The lookup reports fictional issuance. The offline validator checks the signature on the PDF itself.
-
-{/* Evidence: crates/registry-render/src/test_seal.rs, test-only local runtime and paired publication;
-    crates/registry-render/tests/test_seal.rs, command output and refusals;
-    products/render/examples/specimen-verification/issue.mjs, reference assignment and issuance receipt;
-    products/render/examples/specimen-verification/serve.mjs, manual entry and reference lookup;
-    products/render/examples/specimen-verification/test_scan.py, lookup from the QR on the signed page;
-    docs/site/src/pages/examples/population-extract/verify.astro, public verifier;
-    products/render/scripts/validate-seal.py, offline verification against an explicit trust root. */}
+{/* Evidence: crates/registry-render/src/test_seal.rs; crates/registry-render/tests/test_seal.rs;
+    products/render/examples/specimen-verification/. */}
 
 ### Make a test seal in ten minutes
 
-Render refuses a CA certificate as the seal certificate, so a self-signed root alone cannot seal.
-This makes a test root and a seal key, and has the root issue the seal certificate: a leaf with
-`basicConstraints` `CA:FALSE`. It needs OpenSSL and `registry-render`. Run it in an empty
-directory:
+Render refuses a CA certificate as a seal certificate, so create a test root and issue a leaf with
+`basicConstraints` `CA:FALSE` in an empty directory (requires OpenSSL and `registry-render`):
 
 {/* Evidence: crates/registry-render/tests/serve_seal.rs,
     the_documented_test_seal_seals_with_a_keygen_key_and_a_test_root_leaf, runs this block and the
@@ -651,9 +312,8 @@ openssl x509 -req -in seal.csr -CA test-root.pem -CAkey test-root.key -CAcreates
 cat seal.pem test-root.pem > chain.pem
 ```
 
-`1.3.6.1.5.5.7.3.36` is the document-signing extended key usage (RFC 9336). Set
-`secretProviders.file.root` to the absolute path of `secrets`, and bind the seal as a test seal
-without a timestamp:
+Set `secretProviders.file.root` to the absolute path of `secrets`, and bind the test seal
+alongside the `authentication` block from [Enable a seal](#enable-a-seal):
 
 ```yaml
 assuranceProfile: local
@@ -668,273 +328,92 @@ signing:
       allowedClients: [records-service]
 ```
 
-Put `assuranceProfile` and this `signing` block in a runtime file that has the `authentication` block from
-[Enable a seal](#enable-a-seal). Name the seal in the document type's `render.yaml` entry with
-`seal: ministry`, and run `registry-render package` again. Then run `check --environment --posture development` and
-`serve --posture development` with the runtime file. Callers need a token from your issuer that carries `render:seal`, issued to a
-client the seal's `allowedClients` names. `test-root.key` can issue certificates: keep it out of
-every deployment, and never trust the test root outside development.
+Keep `test-root.key` out of every deployment and never trust `test-root.pem` outside development.
 
 ### Renew the certificate
 
-Run `check --environment` on a schedule. Thirty days before expiry it warns with
-`render.runtime.seal-certificate-expiring`. `serve` logs the same window when it starts, as a
-`seal certificate expiring` warning with the `seal_id`, and a seal that cannot sign then as a
-`seal unavailable` warning with the `seal_id` and the `/ready` `reason`. It does not log again
-while running, so restart or `/ready` is how a later expiry shows. To renew, write the new chain file with the seal
-certificate first, point `certificateChainFile` at it (or replace the file), and restart `serve`:
-Render reads the chain at startup. To move a Transit seal to a new key version, rotate the key in
-Transit, run `keygen` with the new `--transit-key-version`, have the new certificate issued, then
-change `keyVersion` and the chain file together and restart `serve`. After the old certificate
-expires the seal is unavailable and
-plain rendering is unaffected. A file sealed earlier with a timestamp is built to keep validating after the certificate expires,
-subject to the validator's trust decisions; a file sealed without one stops validating at expiry.
+Schedule `registry-render check --environment` (warns 30 days before expiry with
+`render.runtime.seal-certificate-expiring`). To renew, write the new leaf-first chain file (for a
+new Transit key version, rotate in Transit, run `keygen --transit-key-version`, get the new cert,
+and update `keyVersion` and `certificateChainFile` together) and restart `serve`. An expired seal
+stops only that seal while plain rendering continues.
 
 ### Read readiness
 
-When seals are configured, `/ready` adds a `signing` member with one entry per seal id. Each is
-`{"status": "ready"}` or `{"status": "not-ready", "reason": ...}`, where the reason is
-`certificate-expired`, `certificate-not-yet-valid`, or `signer-not-ready`. A seal never changes
-the status code: Render stays ready for plain rendering while a seal cannot sign, and a seal
-request answers `signing-unavailable` or `seal-certificate-invalid` (503) until it can. Readiness
-reads the certificate validity and the signer's last known state; it never calls the timestamp
-authority, so a ready seal can still fail with `timestamp-failed`. A Transit seal turns
-`signer-not-ready` only after a sign call fails, so after its proxy stops, `/ready` reports it
-ready until a seal request fails.
+When seals are configured, `/ready` adds a `signing` map per seal ID (`ready` or `not-ready` with
+`certificate-expired`, `certificate-not-yet-valid`, or `signer-not-ready`) without failing HTTP
+readiness for plain rendering (seal calls return `503 signing-unavailable` or
+`seal-certificate-invalid`). Readiness does not call the TSA. After a Transit proxy outage fails a
+seal call, `/ready` and seal calls trigger bounded background probes (at most one in flight, >=1s
+apart) that restore the seal automatically without restarting `serve`.
 
-A Transit seal whose proxy stops answering fails the seal request in progress with
-`signing-unavailable` and turns `signer-not-ready`. `/ready` calls and seal requests then start
-probes, each of which has Transit sign one probe message, and the seal can sign again once a probe
-succeeds. `/ready` starts the probe and never waits for it: it answers at once with the state the
-last finished probe left, so the seal shows `ready` on a later call. A seal request waits for the
-probe it starts. Each seal has at most one probe in flight, and after a probe fails the
-next starts no sooner than one second after it ended, however many calls arrive. You do not
-restart `serve` after a Transit or proxy outage.
+### Seal security limits
 
-### Reconcile audit hashes with your records
+- Render workers are not sandboxes: a compromised worker could render arbitrary content to be
+  sealed or modify a `file` audit destination. When sealing, run on Linux (on macOS a worker can
+  read the parent's `${VAR}` and `secret:env` environment) and use `audit.destination: stdout`
+  shipped to storage the serving user cannot write.
+- Render embeds no revocation data (no B-LT/B-LTA), does not pin TSA identity, and does not
+  validate your own template for PDF/A conformance (verify a sealed sample with veraPDF before
+  issuing).
+- Audit entries link `request` and `response` by `correlation`, recording `sealId`,
+  `documentDigest`, `signedFileDigest`, `certificateDigest`, and `timestampTokenDigest` (B-T),
+  never keys, tokens, or signer subjects.
 
-A seal call writes a `request` entry and a `response` entry that share `correlation`, like any
-render. Both carry `sealId`. The `response` entry adds `documentDigest` (the first revision, the
-document Render rendered), `signedFileDigest` (the whole signed file), `certificateDigest`,
-and, for B-T, `timestampTokenDigest`, each labelled `sha256:<hex>`. Store the two document
-digests with the record. To check a stored file against the audit:
-
-```sh
-sha256sum signed.pdf
-```
-
-The digest, prefixed with `sha256:`, must equal `signedFileDigest` in the response entry. A
-sealed file has no `pdfDigest`;
-two seals of the same request differ in their signed bytes, because each carries its signing
-time, but their first revision is the same. The audit never holds a certificate subject, a signer
-name, a key, or a token.
-
-### Sign with a tool of your own
-
-You may sign elsewhere instead, with a tool of your own, as long as the tool saves incrementally, so
-the signed file starts with the exact bytes Render produced. With `render.pdf` the Render output and
-`signed.pdf` the result, this check passes when it does:
-
-```sh
-head -c "$(wc -c < render.pdf)" signed.pdf | cmp - render.pdf && echo "signed file starts with the Render bytes"
-```
-
-{/* Evidence: crates/registry-render/src/pdf_signature.rs, module comment (a seal is one incremental
-    update) and the assertion `prepared.bytes().starts_with(&original)`;
-    crates/registry-render/tests/serve_seal.rs, the assertion `pdf.starts_with(&expected.pdf)`. */}
-
-### What a citizen's PDF viewer shows
-
-A PDF viewer decides trust from its own trust list. When your seal's issuing root is not in a
-viewer's list, the viewer may show the signature as "validity unknown". That is the viewer's
-verdict on the issuer, not a failure of the file's integrity.
-
-### Know the limits
-
-- The signature field is invisible. A template prints any visible seal block from the payload's
-  `signing` member. `registry-render compile --preview-seal test-only` (or `production`) renders
-  that block offline, with `--signer-name` as the certificate's display name, and signs nothing.
-- Render embeds no revocation data (no B-LT or B-LTA) and does not pin the timestamp authority's
-  identity; validators decide trust in both.
-- Vault or OpenBao Transit holds the production seal key outside the Render process and signs
-  through the proxy. At startup, Render checks Transit metadata for a non-exportable, non-derived
-  `ecdsa-p256` key with plaintext backups disabled. Verify the underlying storage and any hardware
-  custody requirements in your Transit deployment. A local test seal uses a JWK file that a worker
-  running as the serving user can read. Use local test seals only for development.
-- A render worker starts from an empty environment but is not a sandbox. A worker that gained code
-  execution could get arbitrary content sealed, because it renders the content, and could rewrite
-  a `file` audit destination. For a deployment that seals, use `audit.destination: stdout` and
-  ship it to storage the serving user cannot write.
-- On macOS, such a worker can also read the serving process's environment, including every
-  `${VAR}` and `secret:env` value. Seal on Linux, where `serve` closes that.
-- veraPDF has passed a test template at every PDF/A level Render accepts, and at PDF/UA-1, both
-  as rendered and once sealed. Your own template is not checked against its level: validate a
-  sealed sample of each document type with a PDF/A validator before you issue it.
-
-{/* Evidence: crates/registry-render/src/runtime.rs, SigningRuntime, SealRuntime and signing_findings;
-    crates/registry-render/src/seal.rs, Seal::load, check_chain and EXPIRY_WARNING_DAYS;
-    crates/registry-platform-crypto/src/lib.rs, transit_public_key_pem;
-    crates/registry-render/src/server.rs, seal_route, respond_sealed and ready;
-    crates/registry-render/src/audit.rs, RenderAuditEvent::for_seal;
-    crates/registry-render/tests/serve_seal.rs, a_b_t_seal_verifies_over_its_byte_ranges_and_carries_its_timestamp,
-    a_failing_timestamp_authority_fails_the_seal_naming_the_piece,
-    a_timestamp_authority_under_a_private_root_is_trusted_through_its_ca_bundle,
-    an_unusable_timestamp_ca_bundle_refuses_startup_by_position
-    and an_unreadable_or_invalid_chain_refuses_startup_by_position;
-    crates/registry-render/tests/check_seals.rs, check_with_the_environment_reads_each_seal_certificate_chain. */}
+{/* Evidence: crates/registry-render/src/runtime.rs; crates/registry-render/src/seal.rs;
+    crates/registry-platform-crypto/src/lib.rs; crates/registry-render/src/server.rs;
+    crates/registry-render/src/audit.rs; crates/registry-render/tests/serve_seal.rs;
+    crates/registry-render/tests/check_seals.rs. */}
 
 ## Watch the metrics
 
-Add a `metricsListener` block to `runtime.yaml` to serve Prometheus text:
-
-```yaml
-metricsListener:
-  bind: 127.0.0.1:9108
-```
-
-Without the block, Render serves no metrics. The address must be loopback or private, never link-local, and
-must not be the `listener` socket. In a container whose private address is not known when you write the file, set `metricsListener.networkExposure: container-private` to bind `0.0.0.0`: see [Scrape metrics from a container](../stuck-work/#scrape-metrics-from-a-container). A refused address stops `serve` and fails `check` with
-`render.runtime.invalid-metrics-listener`. `GET /metrics` on that socket answers the series below
-and nothing else. The document listener answers `/metrics` with not found.
-
-The metrics listener has no authentication, so keep it on a private network that only your monitoring can reach.
+Add `metricsListener: { bind: 127.0.0.1:9108 }` (loopback or private, never link-local or equal to
+`listener.bind`, in containers use `networkExposure: container-private` as in
+[Scrape metrics from a container](../stuck-work/#scrape-metrics-from-a-container)) to serve
+unauthenticated Prometheus text at `GET /metrics` on that socket only:
 
 | Series | Labels | Meaning |
 | --- | --- | --- |
-| `render_documents_total` | `operation`: `render`, `seal`. `result`: `ok`, `refused`, `failed` | Calls to the render and seal routes. `ok` is a 2xx answer, `refused` a 4xx answer, and `failed` a 5xx answer |
-| `render_request_refusals_total` | `check`: one fixed check name per refusal reason, for example `credential-missing`, `token-audience`, `scope`, `requester-client` | Requests refused to a caller, by the check that failed. Every check starts at zero. Each refusal also writes one `request refused` log line with `failed_check`, at most five per check per minute |
-| `render_audit_write_failures_total` | none | Audit entries that could not be written |
-| `render_seal_certificate_expiry_seconds` | `seal`: each seal id from your `signing.seals` | Gauge of seconds until the seal's certificate stops being valid. Negative once it has |
+| `render_documents_total` | `operation` (`render`, `seal`), `result` (`ok`, `refused`, `failed`) | Answered render and seal requests |
+| `render_request_refusals_total` | `check` (fixed check names, initialised at zero) | Refused requests (also logged up to 5/min per check) |
+| `render_audit_write_failures_total` | none | In-flight audit write failures (alert on any rise, `stdout` dropped-call failures surface on `/ready`) |
+| `render_seal_certificate_expiry_seconds` | `seal` | Seconds until seal certificate expiry (negative once expired, alert under 30 days) |
 
-Every operation and result starts at zero. A call that fails closed on an audit write answers 503
-with `audit-failed`, so it also counts under `result="failed"`. Alert on any increase in
-`render_audit_write_failures_total`, because renders are refused until the writer recovers.
-Authentication and validation refusals count under `refused`, so a rising `refused` rate with no
-change in your callers usually means a wrong key or a bad payload.
-
-The expiry gauge is worked out from each loaded certificate chain at the moment of the scrape. It
-reads no database and calls no timestamp authority or signer. Alert before it reaches zero, for
-example when it is under 30 days, which matches the `check --environment` warning. With no `signing`
-block the gauge has a header and no samples. The `seal` label is the id you wrote in the runtime
-file, so the set of values is bounded by that file.
-
-The audit counter counts writes that failed while the call was in flight. With
-`audit.destination: stdout`, a dropped call hands its entry to the stream to finish later. A failure
-at that point is not counted. The `/ready` route still reports a stopped writer.
-
-Counters restart at zero when the process restarts.
-
-{/* Evidence: crates/registry-render/src/metrics.rs, Metrics and render;
-    crates/registry-render/src/audit.rs, RenderAudit write_failures;
-    crates/registry-render/src/server.rs, count_documents and metrics_router;
-    crates/registry-render/tests/serve.rs, the_metrics_listener_serves_the_series_and_the_api_listener_does_not. */}
+{/* Evidence: crates/registry-render/src/metrics.rs; crates/registry-render/src/audit.rs;
+    crates/registry-render/src/server.rs; crates/registry-render/tests/serve.rs. */}
 
 ## Keep the audit file
 
-Each line is one entry with `schema` (`render.registrystack.org/audit/v1`), `eventId`, `time`,
-`phase`, `posture`, `correlation`, and a value-free `record` with versions, hashes, and caller details.
-To list outcomes:
-
-```sh
-jq -c '{correlation, phase, outcome: .record.outcome, problem: .record.problem}' \
-  /var/lib/registry-render/audit/render.jsonl
-```
-
-Match the trace ID in the response's `traceparent` to `record.traceId`.
-Render continues one valid inbound trace and generates one for a missing, invalid, or repeated header.
-The trace appears on request and response entries, including refusals and `unfinished` outcomes, even without signed context.
-
-Pair entries by the server's `correlation`.
-The caller's optional `Idempotency-Key` supplies `record.correlationId` and can repeat.
-A render or seal writes a `request` before work starts and a `response` before sending the answer.
-Schema rejection during rendering still produces both entries.
-A call dropped after it starts has an `unfinished` outcome.
-
-Only the `request` entry carries verified `record.callContext`, even if the operation later fails.
-Render omits the field when there is no verified context.
-Match the signed `record.callContext.callId` to `record.callId` in Session's journal.
-The context names the `function`, its `declarationDigest`, the `callerKind`, and the route into Session (`via`).
-Depending on the call, it can also name `signIn`, `serviceRole`, or `callerRole`.
-Run details use `runId`, `runStep`, and `runAttempt`.
-Webhook calls include `webhookEventId`.
-`record.caller` remains the credential fingerprint.
-A successful `GET /v1/document-types` checks the same headers but writes no audit entry.
-
-An access refusal, including a wrong key, invalid context, or unsupported party, writes only a `response`.
-So does an unknown document type.
-If a request or response write fails, Render withholds the document and returns `503 render.audit-failed`.
-Restore the audit destination before retrying.
-The early body checks also write only a `response`, but handle write failures differently.
-If the refusal write fails, Render logs the failure and preserves `413` for excessive `Content-Length`
-or `400` for any `Transfer-Encoding`.
-
-{/* Evidence: crates/registry-render/src/server.rs, lifecycle_log, correlation_id, document_types,
-    require_bearer, refuse_access, refuse_oversized_bodies, render_route, seal_route;
-    crates/registry-render/src/problem.rs, ProblemKind::AuditFailed, http_code;
-    crates/registry-render/src/audit.rs, RenderAuditEvent, unfinished();
-    crates/registry-platform-httpsec/src/server.rs, TraceContext::from_headers;
-    crates/registry-platform-oidc/src/call_context/verification.rs, VerifiedCallContext::to_audit;
-    crates/registry-platform-audit/src/call_context.rs, CallContextAudit;
-    crates/registry-session/src/journal.rs, callId. */}
-
-When the active file would pass `rotateBytes`, it is renamed to `<path>.<sequence>` and a new file
-opens. At startup and at each rotation, sealed files older than `retentionDays` are deleted. The
-file is not chained or signed, so ship sealed files, or the `stdout` stream, to append-only storage
-before retention deletes them. A render worker runs as the serving user, so one that gained code
-execution could rewrite the file; a deployment that seals should use `stdout`.
+Entries follow `render.registrystack.org/audit/v1` with `eventId`, `time`, `phase`, `posture`,
+`correlation`, and value-free `record` (hashes, versions, caller key fingerprint, outcome).
+Renders write `request` and `response` entries fail-closed (`503 audit-failed` on failure,
+disconnected callers record `unfinished`). Sealed files rotate at `rotateBytes` to
+`<path>.<sequence>` and delete after `retentionDays`: ship them (or `stdout`) to append-only
+storage first.
 
 :::danger
 Never rename, edit, or truncate the active file while the process runs. The writer then stops, and
 every render fails closed with `audit-failed` until a restart.
 :::
 
-{/* Evidence: crates/registry-render/src/audit.rs, AUDIT_SCHEMA, RenderAuditEvent and correlation;
-    crates/registry-render/src/server.rs, render_route and refuse;
-    crates/registry-platform-audit/src/writer.rs, DEFAULT_AUDIT_ROTATE_BYTES and
-    DEFAULT_AUDIT_RETAIN_DAYS. */}
+{/* Evidence: crates/registry-render/src/audit.rs; crates/registry-render/src/server.rs;
+    crates/registry-platform-audit/src/writer.rs. */}
 
 ## Upgrade
 
-Before switching binaries, update strict `render.registrystack.org/audit/v1` readers to accept
-optional `record.callContext` on requests and `record.traceId` on both phases.
-The [audit schema name](#keep-the-audit-file) stays the same.
-Keep accepting earlier entries without these fields.
+Typst, compression-library, or template changes can change output bytes. Build every change into a
+new package directory (`package` refuses existing directories) and compare `pdfDigest` on a stored
+request before cutting over. Compare package digests, not unpackaged source directories (whose
+`check` hash covers `render.yaml` only).
 
-A Typst, compression-library, or template change can change output bytes. Build every template
-change into a new package directory and point `package.root` at it; `registry-render package`
-refuses an existing directory, so a published digest never gains different bytes. Before you
-switch to a new binary, render a stored request with it and compare `pdfDigest` with the stored
-value. A changed hash means documents rendered after the switch differ from earlier ones.
+When calling Render from a web application, keep Render credentials server-side, enforce session,
+CSRF, and Origin checks on your calling route, serve only packaged bundles, and treat scanned QR
+URLs or hashes as granting no registry access.
 
-`registry-render check` prints a hash for a source directory too, but for unpackaged source it covers
-`render.yaml` only. Compare package digests, not source directories.
-
-{/* Evidence: .github/workflows/render-golden.yml;
-    crates/registry-render/tests/golden.rs, golden_hashes_match;
-    crates/registry-render/src/bundle.rs, bundle_hash (authored bundle: sha256 of the render.yaml
-    bytes). */}
-
-## Call Render from a web application
-
-When a web application asks Render for a document, you carry these obligations; Render does not
-enforce them for you.
-
-- Keep the Render destination and credential in the application's server-side configuration, never
-  in browser code.
-- Keep the host's session, CSRF, and Origin checks on the route that calls Render.
-- The application supplies the QR URL. Render prints it and does no work when the code is scanned.
-- A scanned URL or a Render hash grants no registry access.
-- Serve only the packaged output that `package.root` points at, never the authored bundle.
-
-{/* Evidence: crates/registry-render/tests/golden.rs, golden_hashes_match;
-    crates/registry-render/src/bundle.rs, SHA256SUMS. */}
+{/* Evidence: .github/workflows/render-golden.yml; crates/registry-render/tests/golden.rs;
+    crates/registry-render/src/bundle.rs. */}
 
 ## Check commands
-
-Every file Render reads has a command that checks it offline. Each prints the diagnostics, JSON
-output, and exit codes that
-[Check a file before you deploy it](../../reference/configuration-files/#check-a-file-before-you-deploy-it)
-describes.
 
 <ConfigurationFormatChecks product="render" />
 

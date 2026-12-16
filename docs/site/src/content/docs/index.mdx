@@ -1,6 +1,6 @@
 ---
 title: Registry Stack documentation
-description: Pick the Registry Stack product that answers your need, from a signed answer about a record to a registry you do not have yet, and start with its first tutorial.
+description: Choose the Registry Stack product that fits your task and start with its overview or first exercise.
 status: current
 owner: registry-docs
 source_repos:
@@ -11,64 +11,48 @@ locale: en
 standards_referenced: []
 ---
 
-Registry Stack is a set of products for institutions that hold authoritative records, or need to.
-Each product does one job, runs on its own, and is optional. Pick the one that matches what you
-need today; [how the products fit together](start/concepts/) describes the model they all share.
+Registry Stack is a set of independent products for institutions that hold official records or need to build a register.
+You can start with one product.
 
 ## Pick a product
 
-| You need | Product | Start here |
-|---|---|---|
-| Proof that someone is 18 or older without sharing their birth date | [Registry Evidence](start/evidence-quickstart/) | [Try the age check](tutorials/first-evidence-assertion/) |
-| A register where each district can see and update its own records | [Base Registry Engine (BReg)](start/breg-quickstart/) | [Try a local register](tutorials/first-breg/) |
-| Authorised people to review a request before its sender continues | Registry Casework | [Overview](start/casework/), then [decide your first ReviewRequest](tutorials/first-casework/) |
-| Bookable appointments over capacity you anchor, with holds that expire on their own | Registry Scheduling | [Overview](start/scheduling/), then [prove your first booking policy](tutorials/first-scheduling/) |
-| A PDF from registry data that renders to the same bytes from the same inputs | Registry Render | [Overview](start/registry-render/), then [render your first document](tutorials/first-render-document/) |
-| A curated index of providers that relying applications can search | Registry Discovery | [Overview](start/discovery/), then [publish and consume an index](tutorials/publish-and-consume-discovery-index/) |
-| Portable, standards-shaped metadata about what a registry exposes | Registry Manifest | [Overview](products/registry-manifest/), then [the manifest reference](products/registry-manifest/reference/) |
+- [Check whether someone is 18 or older](tutorials/first-evidence-assertion/) with [Registry Evidence](start/evidence-quickstart/) without sharing their birth date.
+- [Run a register](tutorials/first-breg/) where each district sees and updates its own records with [Base Registry Engine (BReg)](start/breg-quickstart/).
+- Let staff approve or refuse a request before your system acts with [Registry Casework](start/casework/).
+- Show available times and hold a slot while someone confirms with [Registry Scheduling](start/scheduling/).
+- Generate a printable PDF from registry data with [Registry Render](start/registry-render/).
 
 <DocsetProduct product="registry-messaging">
 
-Registry Messaging sends one reviewed email or SMS through a provider you connect. Start with the
-[Registry Messaging overview](start/messaging/).
+- Send reviewed emails and text messages through your own provider with [Registry Messaging](start/messaging/).
 
 </DocsetProduct>
 
 <DocsetProduct product="registry-coordinator">
 
-Registry Coordinator runs a reviewed flow of calls to the other products' APIs and to external
-services you configure. It keeps its place across waits and outages. Start with the [Registry Coordinator overview](start/coordinator/).
-Coordinator is optional; direct BReg and Casework composition does not require it.
+- Run a multi-step process that waits days for a review and keeps going after restarts with [Registry Coordinator](start/coordinator/).
 
 </DocsetProduct>
 
 <DocsetProduct product="registry-documents">
 
-The Registry Document Store holds document bytes in custody for the system that owns them and
-releases one verified version to the one recipient each document grant names. Start with the
-[Registry Document Store overview](start/documents/).
+- Share a verified copy of a document with its intended recipient using the [Registry Document Store](start/documents/).
 
 </DocsetProduct>
 
-Registry Relay was retired in Registry Stack 0.39.0. Its
-[retirement decision](decisions/registry-relay-retirement-2026-10-03/) names where the last
-release and its documentation remain, and which products to use instead.
+<DocsetProduct product="registry-adapter">
 
-Choose and combine [four adoption paths](start/adopt/): configure a starter, add a small
-extension, build an application, or run a module beside selected products.
+- Use [Registry Adapter](configure/adapter/) to give an existing system a standard API or [copy records from it](configure/adapter-jobs/).
 
-## Who does what
+</DocsetProduct>
 
-Every tutorial names the role it is written for. One institution often holds several.
-
-- The assertion provider is the institution that answers questions about its records with signed facts through Registry Evidence.
-- The data publisher is the institution that maintains records through BReg or publishes metadata through Manifest.
-- The consumer or verifier is the service that calls a product API and verifies what it receives.
-- The operator is whoever installs, configures, and runs a deployment.
+- Help applications find public services and Evidence providers with [Registry Discovery](start/discovery/).
+- Describe your registers and datasets in a standard format from YAML with [Registry Manifest](products/registry-manifest/).
 
 ## Beyond the first run
 
 - [How the products fit together](start/concepts/)
+- [Choose how to integrate Registry Stack](start/adopt/)
 - [Prepare an operator handoff](operate/)
 - [Review the architecture](explanation/architecture/)
 - [Review security boundaries](security/)

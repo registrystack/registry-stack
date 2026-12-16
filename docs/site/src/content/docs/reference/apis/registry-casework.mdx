@@ -14,86 +14,44 @@ standards_referenced:
 
 import ApiReferenceTable from '../../../../components/ApiReferenceTable.astro';
 
-Look up here which route a caller uses, which headers it sends, and how a refusal recovers. Every
-parameter, schema, and status is in the [generated Casework API operations](../casework/), rendered
-from
-[`registry-casework.openapi.json`](https://github.com/registrystack/registry-stack/blob/main/products/casework/generated/registry-casework.openapi.json);
-the service does not serve that document. [API stability](../../api-stability/) states the versioning contract.
+Look up here the caller roles, required headers, policy pinning, and problem codes for Registry Casework.
+For every route, parameter, schema, and status code, open the [generated Casework API operations](../casework/) (the service does not serve `openapi.json` at runtime).
+[API stability](../../api-stability/) states the versioning contract.
 
 {/* Evidence: docs/site/astro.config.mjs, caseworkOpenApiSchema;
     products/casework/scripts/generate_openapi.py; products/casework/scripts/check-schemas.sh. */}
 
-## Routes
+## Caller roles and route families
 
-For ordinary profile-scoped routes, the caller is the role of the selected profile: `requester`
-for a producer, `staff` and `supervisor` for reviewers, `administrator` for the directory owner.
-A role that a row does not name is refused with `operation.not-authorized`.
+Profile-scoped routes enforce the selected profile's role. Unauthorised roles receive `403 operation.not-authorized`.
 
-| Method | Path | Caller | Returns |
-| --- | --- | --- | --- |
-| GET | `/health`, `/ready` | Anyone, no token | `200`; `/ready` answers `503` while storage or the audit journal is unavailable |
-| GET | `/.well-known/jwks.json` | Anyone, no token | Keys that verify task assertions |
-| GET | `/v1/casework` | Any profile | The deployed project, without providers, calendars, or clocks for a requester |
-| GET | `/v1/review-policies`, `/v1/review-policies/{policyId}` | Any profile | The compiled ReviewPolicy closures the caller may use |
-| POST | `/v1/review-requests` | Requester | `201` with the accepted [ReviewRequest](../../glossary/#review-request), `200` on recovery |
-| GET | `/v1/review-requests/{requestId}` | Requester | The request's state |
-| POST | `/v1/review-requests/{requestId}/cancel` | Requester | The cancellation |
-| GET | `/v1/review-requests/{requestId}/result` | Requester | `200` with the ReviewResult; bodiless `202` pending, `410` erased |
-| GET | `/v1/review-results` | Requester | A resumable page of settled results |
-| GET | `/v1/review-asks` | Requester | A resumable page of ask announcements, `410` past retention |
-| GET | `/v1/review-requests/{requestId}/asks/{askId}` | Requester that created the request | The ask; an empty `404` for any other ask |
-| POST | `/v1/review-requests/{requestId}/asks/{askId}/answer` | Requester that created the request | The answered ask; `409` `review.ask-not-open` when it is not open |
-| GET | `/v1/review-requests/{requestId}/history`, `/clocks` | Reviewer or requester | History; clocks |
-| POST | `/v1/review-requests/{requestId}/notes` | Reviewer; requester for requester-audience notes | The entry |
-| GET | `/v1/review-tasks`, `/next`, `/holdings`, `/own-decisions` | Staff, supervisor | ReviewTasks |
-| GET | `/v1/review-tasks/supervision` | Supervisor | Tasks in served queues |
-| GET | `/v1/review-tasks/{taskId}`, `/context` | Staff, supervisor | The task; its review context |
-| GET | `/v1/delegated-staff/review-tasks` | Configured delegated reader representing staff | A page of tasks assigned to the represented staff member, in due order |
-| GET | `/v1/delegated-staff/review-tasks/{taskId}/context` | Configured delegated reader representing the holder | The held task's review context |
-| POST | `/v1/review-tasks/{taskId}/claim`, `/release` | Staff, supervisor | The task |
-| POST | `/v1/review-tasks/{taskId}/assign` | Supervisor serving the queue | The task |
-| POST | `/v1/review-tasks/{taskId}/delegate` | A reviewer whose profile decides the stage | The task |
-| GET, PUT, DELETE | `/v1/review-tasks/{taskId}/draft` | The holder | The private draft; `204` on delete |
-| POST | `/v1/review-tasks/{taskId}/decisions` | The holder | `204` |
-| POST | `/v1/review-tasks/{taskId}/asks` | The holder, at a stage that declares `asks` | The task with its `waiting` marker, and the ask |
-| GET | `/v1/review-tasks/{taskId}/task-templates` | Staff, supervisor | Task grant previews |
-| GET, POST | `/v1/review-tasks/{taskId}/task-grants` | Staff, supervisor | Grants on the task; the approved grant |
-| POST | `/v1/review-tasks/{taskId}/task-grants/{grantId}/revoke` | Staff, supervisor | The revocation |
-| POST | `/v1/task-grants/{grantId}/assertion` | The grant's agent, scope `casework:grants:assert` | A signed task assertion |
-| GET | `/v1/task-grants/{grantId}/status` | A service, scope `casework:grants:status` | Current status |
-| GET | `/v1/review-accountability/{eventId}` | Supervisor | The accountability record |
-| GET, PUT | `/v1/directory`, `/v1/directory/teams/{teamId}`; POST `/v1/directory/bootstrap` | Administrator | The directory |
-| GET | `/v1/directory/targets` | By purpose | Nameable people and queues |
-| GET, POST, PUT, DELETE | `/v1/directory/absences`, `/{absenceId}` | Staff for self, supervisor for team, administrator | Absences |
-| POST, GET | `/v1/directory/holidays`, `/{holidayId}/revisions/{holidayRevision}` | Administrator | Holiday set revisions |
-| POST | `/v1/directory/clocks/recompute/preview`, `/apply` | Administrator | Preview, then result |
-| POST | `/v1/directory/caseload/preview`, `/apply` | Supervisor | Preview, then result |
+| Role or caller | Route families |
+| --- | --- |
+| Unauthenticated | `/health`, `/ready` (`503` if storage or audit is unavailable), `/.well-known/jwks.json` |
+| `requester` (producer) | `/v1/casework`, `/v1/review-policies*`, `/v1/review-requests*` (create, cancel, state, and `result` for a [ReviewRequest](../../glossary/#review-request): bodyless `202` pending / `404` concealed / `410` expired), `/v1/review-results`, `/v1/review-asks`, asks read/answer, requester-audience notes, history, clocks |
+| `staff`, `supervisor` | `/v1/review-tasks*` (list, `/next`, `/holdings`, `/own-decisions`, `/context`, `/claim`, `/release`, `/delegate`, `/draft`, `/decisions` for recording a [Decision](../../glossary/#decision), `/asks`, `/task-templates`, `/task-grants*`), history, clocks, notes, own absences |
+| `supervisor` | `/v1/review-tasks/supervision`, `/v1/review-tasks/{taskId}/assign`, `/v1/review-accountability/{eventId}`, team absences, `/v1/directory/caseload/{preview,apply}` |
+| `administrator` | `/v1/directory*`, teams, bootstrap, absences, holidays, `/v1/directory/clocks/recompute/{preview,apply}` |
+| Delegated reader / task-grant callers | `/v1/delegated-staff/review-tasks*` (configured delegated reader representing staff), plus `/v1/task-grants/{grantId}/assertion` (`casework:grants:assert`) and `/status` (`casework:grants:status`) |
 
-Activation has no HTTP route: [`caseworkctl apply`](../../cli/caseworkctl/apply/) activates a
-package ([Deploy Registry Casework](../../../operate/casework/)).
+Package activation has no HTTP route: use [`caseworkctl apply`](../../cli/caseworkctl/apply/) ([Deploy Registry Casework](../../../operate/casework/)).
 
 {/* Evidence: crates/registry-casework/src/http.rs, router(), description(), task_client();
     crates/registry-casework/src/auth/delegated.rs, delegated_review_tasks, delegated_review_task_context;
     crates/registry-casework/src/review.rs, review_history, review_clocks, add_review_note,
     review_accountability, supervisory_review_tasks, assign_review_task;
-    crates/registry-casework/src/review/staffing.rs; crates/registry-casework/src/clocks.rs;
-    crates/registry-casework/src/assignment.rs; crates/registry-casework/src/store.rs, directory;
     crates/registry-casework/src/task_grants.rs, membership_kind;
     crates/registry-casework-core/src/model.rs, CaseworkActsAs;
     products/casework/generated/registry-casework.openapi.json. */}
 
 ## Filter supervisory tasks
 
-On `GET /v1/review-tasks/supervision`, set the optional `state` query parameter to exactly one of `open`, `held`, or `decided`.
-Omit it for all states.
-Casework applies `state` together with any `queue` and `requestId` filters before pagination.
-It rechecks current supervision and source access and returns only tasks that still match.
+On `GET /v1/review-tasks/supervision`, pass optional `state` (`open`, `held`, or `decided`, omitted for all states) combined with `queue` and `requestId`.
+Casework filters before pagination and rechecks current supervision and source access on every page.
 
-A page with `status` of `budget-exhausted` can be short or empty.
-Even a `complete` page can have a continuation.
-While `nextCursor` has a value, pass it unchanged as `cursor` with the same filters.
-Casework refuses a cursor if you change or remove the state filter.
-Start again without a cursor whenever you change filters.
+A page with `status: budget-exhausted` can be short or empty, and a `complete` page can still return `nextCursor`.
+Pass `nextCursor` unchanged as `cursor` with the exact same filters.
+Changing or removing `state` with an existing cursor is refused: restart without a cursor whenever filters change.
 
 {/* Evidence: crates/registry-casework/src/http.rs, SupervisoryReviewTaskQuery;
     crates/registry-casework/src/review.rs, supervisory_review_tasks_with_state, review_task_page, supervisory_review_task_rows;
@@ -103,35 +61,22 @@ Start again without a cursor whenever you change filters.
     supervisory_state_filter_preserves_partial_page_continuations_and_refuses_state_changes_over_http,
     supervisory_state_filter_enforces_current_access_removal_between_pages_over_http. */}
 
-## Headers
+## Headers and profile selection
 
-| Header | Sent on | Rule |
+| Header | Required on | Rule |
 | --- | --- | --- |
-| `Authorization: Bearer <token>` | Every route except `/health`, `/ready`, and the key set | A missing, invalid, or expired token is `authentication.refused` (401) |
-| [`Registry-Source-Authorization`](../../casework-configuration/#separate-source-credential) | Human reads of current-source work: tasks, context, drafts, task templates and grants, decisions, asks, history, clocks, notes, and collections | Separate source-audience bearer token for the same human; required for current-source reads (`source-authorization.required`, 401) and the only bearer forwarded to the source |
-| [`Registry-Source-Profile`](../../glossary/#registry-source-profile) | Current-source task operations other than release, reviewer history, clocks and notes, task grant previews, listings and approvals, caseload and clock recompute, and delegated task listings and context reads | Selects the source profile for the caller or the configured delegated reader policy |
-| [`Registry-Casework-Delegated-Reader`](../../casework-configuration/#delegated-staff-readers) | Both delegated staff reads | Required to select the configured delegated reader |
-| `If-Match: "<revision>"` | Task mutations and directory mutations | The revision you read, quoted; `"0"` creates a directory entry. Missing is `precondition.required` (428), stale is `precondition.failed` (412) |
-| `Idempotency-Key` | Every mutation except previews, the two `/apply` routes, and grant revocation | 1 to 128 printable ASCII bytes, kept with the request body for recovery |
-| `traceparent` | Any route, optional | W3C trace context; every response carries one |
+| `Authorization: Bearer <token>` | All routes except probes and JWKS | Missing or invalid token returns `401 authentication.refused` |
+| [`Registry-Source-Authorization`](../../casework-configuration/#separate-source-credential) | Human current-source operations (not release or delegated reads) | Separate source-audience bearer for the same human (`401 source-authorization.required` if missing, `400 request.invalid` on non-source routes) |
+| [`Registry-Source-Profile`](../../glossary/#registry-source-profile) | Current-source reads and delegated staff reads (not release) | Selects the source profile (`source-profile.required` if missing, `400 source-profile.not-applicable` on requester/policy/release/accountability routes) |
+| [`Registry-Casework-Delegated-Reader`](../../casework-configuration/#delegated-staff-readers) | Both `/v1/delegated-staff/*` routes | Selects the configured delegated reader |
+| `If-Match: "<revision>"` | Task and directory mutations | Quoted revision you read (`"0"` to create a directory entry). Missing: `428 precondition.required`. Stale: `412 precondition.failed` |
+| `Idempotency-Key` | All mutations except previews, `/apply` routes, and grant revocation | 1 to 128 printable ASCII bytes kept with the request body for recovery |
+| `traceparent` | Optional on any route | W3C trace context (returned on every response alongside `Cache-Control: no-store`) |
 
-Every profile-scoped route accepts an optional `accessProfile` query parameter (at most 128 bytes of
-letters, digits, and `.`, `_`, `:`, `-`). Omit it to let Casework choose the sole admitting profile
-for the route (or the `default: true` profile when several admit); if several admit with no default,
-Casework answers `access-profile.ambiguous` (400) with their sorted ids. A profile selects authority
-the token already holds and adds no scope; one that does not cover the route is
-`profile.not-authorized` (403). The `/v1/task-grants/*` routes take a bare service or agent token
-and accept no `accessProfile` selector.
-Both delegated staff routes refuse the `accessProfile` query parameter.
-Human current-source calls that read a provider require `Registry-Source-Profile`
-(`source-profile.required`).
-A lone `Registry-Source-Profile` returns `source-profile.not-applicable` (400) on the eight
-dedicated requester routes, the policy routes, `/v1/directory/targets`, task release, and
-accountability. Requesters receive the same refusal on history, clocks, and notes. A requester
-who sends a well-formed source pair on those shared routes receives `profile.not-authorized` (403).
-Routes outside human source-credential admission, including task release and delegated-reader
-routes, refuse `Registry-Source-Authorization` with `request.invalid` (400). Every response
-carries `Cache-Control: no-store`.
+Profile-scoped routes accept optional `accessProfile` (up to 128 bytes of letters, digits, `.`, `_`, `:`, `-`).
+When omitted, Casework selects the sole admitting profile or `default: true`, or returns `400 access-profile.ambiguous` with sorted IDs.
+An ungranted profile returns `403 profile.not-authorized`.
+`/v1/task-grants/*` and `/v1/delegated-staff/*` do not accept `accessProfile`.
 
 {/* Evidence: crates/registry-casework-core/src/http.rs,
     SOURCE_PROFILE_HEADER, IF_MATCH_HEADER, IDEMPOTENCY_KEY_HEADER,
@@ -141,26 +86,17 @@ carries `Cache-Control: no-store`.
     reject_source_profile, source_profile_optional, if_match_with_minimum, idempotency_key,
     task_client, http_boundary, authenticate_delegated_staff_read, DELEGATED_READER_HEADER;
     crates/registry-casework/src/http/source_credentials.rs, target, admit;
-    crates/registry-casework/src/review.rs, review_history, review_clocks, add_review_note;
     products/casework/scripts/generate_openapi.py, ENDPOINTS. */}
 
 ## Policy pins and retries
 
-`POST /v1/review-requests` names a policy `id`. Omit `version` and `digest` to take the
-ReviewPolicy active at admission, or send both to require the `identity` that
-`GET /v1/review-policies/{policyId}` returned; a differing pin is `review.policy-mismatch`. The
-ReviewResult repeats the accepted binding with the subject and `submissionDigest`; the consumer
-checks that correlation and authorises any business change itself.
+`POST /v1/review-requests` names a policy `id`.
+Omit `version` and `digest` to pin the active ReviewPolicy at admission, or send both from `GET /v1/review-policies/{policyId}` to require an exact pin (`409 review.policy-mismatch` on drift).
+The request binds the subject by `source`, `type`, `id`, `version`, and producer-supplied content `digest`.
+`submissionDigest` covers the producer, source namespace, and complete request, and Casework repeats the accepted binding in the `ReviewResult` so the producer can correlate and authorise its own write.
 
-The request binds its subject by `source`, `type`, `id`, `version`, and a content `digest`. The
-digest is the producer's own fingerprint of the version it asks about. Casework does not recompute
-it, and carries it into the task and the result so the producer can tell which version was
-reviewed. `submissionDigest` covers the producer, its source namespace, and the whole request.
-
-After a lost response, resend the same `Idempotency-Key` and the same body: the first submission
-answered `201`, the resend `200` with the same `requestId`. A changed body under that key is
-`idempotency.key-reused`, and a fresh key is a fresh operation. A `503` on a mutation does not say
-whether the change committed, so recover it the same way before you choose another operation.
+After a lost response or `503`, resend the exact `Idempotency-Key` and body (`201` on first commit, `200` with the same `requestId` on replay).
+A changed body under the same key returns `409 idempotency.key-reused`.
 
 {/* Evidence: crates/registry-review-protocol/src/lib.rs, SubjectBinding, submission_digest;
     crates/registry-casework/src/http.rs, create_review_request, get_review_result;
@@ -170,15 +106,10 @@ whether the change committed, so recover it the same way before you choose anoth
 
 ## Problems
 
-A refusal is `application/problem+json` with `type`, `title`, `status`, a fixed `detail`, a closed
-`code`, and a `traceId`, and echoes nothing you sent. A validation refusal names the field and
-the reason in `registry-casework-validation-path` and `registry-casework-validation-reason`, plus
-the accepted values in `registry-casework-validation-allowed` when the field takes a closed set;
-requester routes spell the first two `registry-review-validation-path` and
-`registry-review-validation-reason`. Give your operator the `traceId`, never a token or a body.
-
-The table lists every code the Rust, Node.js, and Python clients recognise. A code outside it comes
-from a newer service; treat it by its status.
+Refusals use the [shared RFC 9457 problem envelope](../../errors/#problem-envelope) and never echo submitted values.
+Validation refusals add `registry-casework-validation-path`, `registry-casework-validation-reason`, and optional `registry-casework-validation-allowed` headers (`registry-review-validation-path` and `registry-review-validation-reason` on requester routes).
+Quote `traceId` to operators, never tokens or request bodies.
+Codes outside this table come from a newer service: handle them by HTTP status.
 
 <ApiReferenceTable id="problem-codes" source="casework-api" />
 

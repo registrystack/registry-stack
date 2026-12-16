@@ -24,41 +24,20 @@ Allow five minutes, plus download time. Use test data only.
 
 ## Install Registry Stack
 
-This example requires Registry Stack 0.60 or later.
+Check that the [latest release](https://github.com/registrystack/registry-stack/releases/latest) is 0.60 or later and supports your platform.
+If it is older, choose its documentation in the version picker.
 
-### Already have `rstack`?
+To [verify the publisher](../../configure/run-a-project-with-rstack-dev/#install-or-update-rstack), follow the signature checks before installing.
+For a first install with file checksums alone, run this in an empty directory.
 
-Run `rstack components list` to check your selected release and components.
-For releases before 0.60, switch to matching docs in the version picker if available, or update first.
-
-To [update all installed components](https://github.com/registrystack/registry-stack/blob/main/crates/registry-rstack/README.md), choose a [published release](https://github.com/registrystack/registry-stack/releases) of 0.60 or later that supports your platform.
-Replace `<tag>` with its exact tag and preview the changes with `rstack update --release <tag> --preview`.
-Run `rstack update --release <tag>` only if you want those changes.
-
-On 0.60 or later, run `rstack install breg` only if `breg` shows as `available` instead of `installed`.
-Skip to [Check the version](#check-the-version).
-
-### First install
-
-Check that the [latest release](https://github.com/registrystack/registry-stack/releases/latest) offers 0.60 or later for your platform before downloading.
-
-The installer checks file hashes. That alone cannot authenticate the publisher.
-To verify the publisher, follow the [release verification guide](https://github.com/registrystack/registry-stack/blob/main/release/VERIFY.md) and run `bash rstack-install.sh --asset-dir "$PWD" breg` in the verified directory.
-Skip the download below.
-
-If you only need the hash check, run this in an empty directory.
-
-```sh wrap test-skip="downloads and installs the latest public release"
+```sh wrap test-skip="downloads the latest release installer"
 curl -fsSLO https://github.com/registrystack/registry-stack/releases/latest/download/rstack-install.sh &&
   bash rstack-install.sh breg
 ```
 
-After installation, run `export PATH="$HOME/.local/bin:$PATH"`.
-
-### Check the version
-
-Run `rstack breg --version`.
-Stop if the version is earlier than 0.60.
+Already have `rstack`? [Update it if needed](../../configure/run-a-project-with-rstack-dev/#add-a-component-or-upgrade), then run `rstack install breg` to add the component.
+If your shell cannot find `rstack`, run `export PATH="$HOME/.local/bin:$PATH"`.
+Check the installed version with `rstack breg --version`.
 
 {/* Evidence: crates/registry-rstack/README.md; crates/registry-rstack/install.sh; release/VERIFY.md;
     crates/registry-rstack/src/cli.rs; crates/registry-rstack/src/install.rs, install() and update(); release/scripts/release_candidate.py;
@@ -72,7 +51,7 @@ cd contacts
 rstack dev start
 ```
 
-The example creates one contact in district `zone-a`.
+The example creates one contact in district `zone-a` and starts two local test identities from `dev.yaml`: `editor` (`zone-a`) and `foreign-editor` (`zone-b`).
 Docker may download PostgreSQL on the first run.
 If the register fails to start, check that Docker is running and [open the run report](../../configure/run-a-project-with-rstack-dev/#when-a-run-fails).
 
@@ -84,7 +63,7 @@ First, search as the officer in `zone-a`.
 rstack breg list contacts --as editor
 ```
 
-You should see **Example contact**.
+Look for **Example contact**.
 Now change only the officer.
 
 ```sh
@@ -92,7 +71,7 @@ rstack breg list contacts --as foreign-editor
 ```
 
 The second officer sees **no contacts**.
-Both officers have the same role, but `foreign-editor` works in `zone-b`.
+Both officers hold the same role, but `foreign-editor` works in `zone-b`.
 
 Open `registry.yaml` and find `rowBoundaries`.
 The rule matches each contact's `jurisdiction` to the officer's district.
@@ -103,10 +82,14 @@ An empty list tells the officer nothing about contacts in other districts.
     products/breg/examples/minimal/dev-journeys.yaml, directory-contact;
     crates/registry-bregctl/src/lib.rs; crates/registry-rstack-dev/src/lib.rs. */}
 
-## Stop or keep going
+## Next
 
-Leave the register running to [change a contact's email](../change-a-registry-with-an-action/).
+Leave the register running to [change a contact's email with an Action](../change-a-registry-with-an-action/).
 
-If you're finished, run `rstack dev stop`.
-Your local data and keys stay on this machine.
-Run `rstack dev start` in `contacts` to pick up where you left off.
+If you are finished, run `rstack dev stop`.
+Your local data and keys stay on this machine for the next `rstack dev start` in `contacts`.
+When you are ready to build your own register:
+
+- [Start a facility register](../../configure/breg/) or [derive a register from PublicSchema](../derive-a-registry-from-publicschema/).
+- [How a registry works](../../explanation/configuration-defined-registry/) to review Records, Actions and access profiles.
+- [Deploy and serve](../../operate/breg/) for PostgreSQL, TLS and production operation.

@@ -15,8 +15,8 @@ standards_referenced: []
 
 import QuickstartMeta from '../../../components/QuickstartMeta.astro';
 
-You will scaffold a Registry Document Store project, check it with no database or network, watch
-the check refuse an unsafe setting, and package the project for a deployment to pin.
+Scaffold a Registry Document Store project and check it offline without a database or network.
+Then watch `check` refuse an unsafe setting and package the project for a deployment to pin.
 
 <QuickstartMeta
   outcome="A checked Document Store project and its package digest."
@@ -27,20 +27,21 @@ the check refuse an unsafe setting, and package the project for a deployment to 
 
 ## Install documentsctl
 
-`documentsctl` is the authoring and operator tool for the Document Store. Registry Stack releases
-ship it from v0.57.0. Replace `<tag>` with the release tag, including the leading `v`. Use the
-version shown in the docs version selector, or take the tag from the
-[latest numbered release](https://github.com/registrystack/registry-stack/releases/latest)
-when following the development docs. The installer checks `documents` and `documentsctl` against
-the selected release's `SHA256SUMS` and puts them in `~/.local/bin`. Keep that directory on your
-`PATH`.
+Check that the [latest release](https://github.com/registrystack/registry-stack/releases/latest) is 0.57 or later and supports your platform.
+If it is older, choose its documentation in the version picker.
 
-```sh test-skip="downloads a release; the gate uses binaries built from this checkout"
-tag='<tag>'
-curl -fsSL "https://github.com/registrystack/registry-stack/releases/download/${tag}/documents-install.sh" | bash
+To verify the publisher first, follow [Verify a release](https://github.com/registrystack/registry-stack/blob/main/release/VERIFY.md).
+In the verified directory, run `DOCUMENTS_ASSET_DIR="$PWD" bash documents-install.sh`.
+
+For a first install with file checksums alone, run this in an empty directory.
+
+```sh test-skip="downloads the latest release installer"
+curl -fsSLO https://github.com/registrystack/registry-stack/releases/latest/download/documents-install.sh &&
+  bash documents-install.sh
 ```
 
-Change to an empty directory, then:
+If your shell cannot find `documentsctl`, run `export PATH="$HOME/.local/bin:$PATH"`.
+Check the installed version before continuing.
 
 ```sh
 documentsctl --version
@@ -50,11 +51,10 @@ documentsctl --version
 documentsctl <version>
 ```
 
-Check that `<version>` matches the tag you chose without the leading `v`. If the command is
-missing or shows another version, put `~/.local/bin` first on your `PATH` and try again.
+For an upgrade, [install a specific release](../../operate/documents/#install-the-binaries).
 
-{/* Evidence: crates/registry-documents/install.sh, default_version, DOCUMENTS_INSTALL_DIR and
-    binaries; release/glibc-floor.env, REGISTRY_GLIBC_FLOOR;
+{/* Evidence: crates/registry-documents/install.sh, default_version, DOCUMENTS_INSTALL_DIR,
+    DOCUMENTS_ASSET_DIR and binaries; release/glibc-floor.env, REGISTRY_GLIBC_FLOOR;
     release/scripts/release_roster.py, DOCUMENTS_FIRST_RELEASE and additional_platform_builds(). */}
 
 ## Scaffold a project
@@ -96,9 +96,9 @@ including in continuous integration.
 
 ## Read a refusal
 
-Every policy waits a grace period of at least one hour between a removal request and erasing the
-bytes; [Removal and erasure](../../operate/documents/#removal-and-erasure) says why. Set the first
-policy's grace period to zero in `my-documents/documents.yaml`:
+Every policy waits at least one hour between a removal request and erasing the bytes.
+[Removal and erasure](../../operate/documents/#removal-and-erasure) explains why.
+Set the first policy's grace period to zero in `my-documents/documents.yaml`:
 
 ```diff lang="yaml" title="my-documents/documents.yaml" test-edit
        # erasure of the bytes; at least one hour. Grant expiry and
@@ -167,8 +167,8 @@ print the package digest with no output path and no writes.
 
 ## Clean up
 
-Nothing ran in the background, and nothing was written outside the directory you are in. Keep the
-project if you will deploy it; otherwise remove the two directories:
+Nothing ran in the background, and nothing was written outside this directory.
+Keep the project if you will deploy it, or remove the two directories:
 
 ```sh
 rm -r my-documents my-documents-package

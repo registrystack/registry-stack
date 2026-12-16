@@ -11,190 +11,50 @@ locale: en
 standards_referenced: []
 ---
 
-This page states what Registry Scheduling's security controls guarantee, what they do not, and what
-you must do for the guarantees to hold.
-The invariants themselves, each with its threat, enforcement point, refusal and test, are rows
-`SCHEDULING-SEC-01` to `SCHEDULING-SEC-43` in the
-[security invariant matrix](https://github.com/registrystack/registry-stack/blob/v0.46.0/products/scheduling/contracts/security-invariant-matrix.yaml),
-which a contract validator checks; this page does not copy them.
-Configuration members are described in
-[Registry Scheduling configuration reference](../../reference/scheduling-configuration/), and
-task-grant handling in [Registry Scheduling task grants](../../reference/scheduling-task-grants/).
+This page states Registry Scheduling's trust boundaries, deployment posture rules, operator obligations (1 to 14), and accepted residuals (`SCHEDULING-RES-01` to `SCHEDULING-RES-10`, plus deferred controls `SCHEDULING-DEF-04` to `06`). Enforced invariants (`SCHEDULING-SEC-01` to `43`) live in the [security invariant matrix](https://github.com/registrystack/registry-stack/blob/main/products/scheduling/contracts/security-invariant-matrix.yaml). See [configuration reference](../../reference/scheduling-configuration/) and [task grants](../../reference/scheduling-task-grants/).
 
 ## Scope and trust boundaries
 
-Scheduling commits capacity (holds, appointments, windows) inside PostgreSQL transactions, for
-callers holding bearer tokens from a configured issuer.
+- **Authentication and task grants** (`SCHEDULING-SEC-03` to `05`): every issuer entry requires a nonempty `allowedClients` list in every posture. `act`, `may_act`, and `cnf` return `401`. Commitments require a complete task grant matching service, location, and action (plus fresh status check before commitments and receipt replays when `taskGrantStatus` lists authorities, and matching source manager for assisted replays). `availabilityScope` must be disjoint from other scopes, covers `GET /v1/availability` only (62-day max span), and writes a value-free audit entry before answering.
+- **Database, clock, and audit** (`SCHEDULING-SEC-14`, `23`, `29` to `32`): `schedulingctl apply` (migration role) owns schema/activation (unsigned ledger). Split roles revoke ledger writes from the runtime role. Database superusers, table readers, and host audit-file writers are outside the model. Commitments write fail-closed `request` audit before opening the transaction and `response` audit after commit/rollback (`service.unavailable` if refused, `/ready` follows audit health). The store clock governs capacity and hook delivery (`transaction_timestamp()`), while the system clock governs door-level OIDC/grant expiry.
+- **Refusal metrics**: private `scheduling_request_refusals_total{check}` tracks fresh authority refusals across 45 closed checks (stored receipt replays leave counters unchanged, `task grant refused` logs development status peers, see [Refused requests](../#refused-requests)).
 
-- Scheduling selects the matching entry under `authentication.oidc.issuers`. List admitted
-  clients with a non-empty `allowedClients` list in every posture. An operational read profile
-  can require the actor kind verified from the token and the entry's `actorKind` or `clientActorKinds`.
-  Scheduling declares no delegation, so it refuses a token that carries `act` or `may_act` with 401
-  before it reads a scope or task grant. It also refuses a token that carries `cnf` with 401,
-  because it checks no proof of possession.
-  See [Diagnose a refused call](../../operate/advanced/connect-an-oidc-issuer/#diagnose-a-refused-call).
-  Production refuses a task assertion issued in development with
-  `401 platform.task-grant.development-assertion` and a Bearer challenge.
-  {/* Evidence: products/scheduling/generated/runtime/runtime.schema.json;
-      crates/registry-scheduling/src/config.rs, every_deployment_must_name_the_clients_it_admits;
-      crates/registry-scheduling/src/auth.rs, production_refuses_a_development_task_assertion,
-      a_delegated_token_is_refused;
-      crates/registry-scheduling/src/http.rs,
-      a_development_assertion_answers_with_one_bearer_challenge_and_claims_check;
-      crates/registry-scheduling/tests/postgres_commitments/operational_reads.rs. */}
-- Scheduling verifies each access token against the configured key source. A capacity change also
-  requires a complete task grant covering the service, location and action. Scheduling refuses
-  partial grant claims (SCHEDULING-SEC-04, SCHEDULING-SEC-05).
-- Scheduling does not yet support self-booking for a represented party.
-  After authentication, every protected route refuses `Registry-Acting-For` or
-  `Registry-Acting-For-Actor` with `403 acting-for.unsupported`, even with a signed context.
-  {/* Evidence: crates/registry-scheduling/src/http.rs, finish_authentication;
-      crates/registry-scheduling/tests/postgres_commitments.rs, scheduling_refuses_a_party_header_on_every_route,
-      unsupported_product_refuses_party_header_with_and_without_context_key. */}
-- With `authentication.callContext` configured, Scheduling verifies any `Txn-Token` against
-  Registry Session's public keys and trust domain.
-  It checks the exact bearer and the audience accepted by the verifying issuer entry.
-  An invalid context or a signed party without its header returns `400 call-context.invalid`.
-  Without the verifier, Scheduling ignores `Txn-Token`.
-  A context supplies no booking authority and cannot replace a task grant.
-  {/* Evidence: crates/registry-scheduling/src/runtime.rs, call_context_verifier;
-      crates/registry-scheduling/src/http.rs, authenticate_request, invalid_context;
-      crates/registry-scheduling/src/auth.rs, call_context_uses_the_verifying_issuers_audience_and_never_admits_a_party;
-      crates/registry-scheduling/tests/postgres_commitments.rs,
-      invalid_call_context_follows_bearer_verification_and_is_ignored_without_a_key,
-      signed_call_context_binds_the_service_bearer_and_accepted_audience. */}
-- Configure `authentication.oidc.availabilityScope` for access to `GET /v1/availability` only.
-  A verified caller holding this scope can query availability for every published offering in the deployment.
-  Use a scope distinct from every other Scheduling route scope.
-  The issuer entry controls any actor kind restriction separately from the scope check.
-  Use `clientActorKinds` to bind the dedicated client to `service`, or `actorKind: service` for the whole entry.
-  The route applies the offering and location bounds, a 62-day maximum search span,
-  and the existing cursor and page limits (SCHEDULING-SEC-04).
-  {/* Evidence: crates/registry-scheduling/src/config.rs availability_scope_must_stay_disjoint_from_other_oidc_authority;
-      crates/registry-scheduling/src/auth.rs authenticate_availability, verified_caller, a_token_kind_that_contradicts_the_declared_kind_is_refused;
-      crates/registry-scheduling/src/service.rs availability_with_selection, published_offering;
-      crates/registry-scheduling/tests/postgres_commitments/public_availability.rs
-      the_availability_scope_reads_only_the_bounded_availability_route. */}
-- The issuer and task-grant authorities are trusted to say who a caller is and whether a grant is
-  still live.
-  Declared issuer and key addresses are trusted on the operator's word (SCHEDULING-RES-10).
-  Scheduling checks a grant's status with its authority before every capacity commitment and every
-  receipt replay when `taskGrantStatus` lists authorities (SCHEDULING-SEC-03).
-  An assisted replay also requires the source-bound manager the claim was written under, so a
-  receipt never passes to another manager's grant.
-- The migration credential holder is trusted to activate a package.
-  The activation ledger records that an apply happened, which package, and under which role mode.
-  It is not a signed approval (SCHEDULING-SEC-29 to SCHEDULING-SEC-32).
-- The runtime database credential is trusted to serve, not to change activation state.
-  In split role mode `apply` revokes ledger writes from it; in single role mode that separation does
-  not hold, and `plan`, `apply` and `status` say so (SCHEDULING-SEC-30).
-- The database superuser and anyone who can read Scheduling tables are outside the model.
-  A table reader sees what the tables hold (see SCHEDULING-RES-04 and SCHEDULING-RES-05).
-- Host users who can write the audit destination can alter audit history.
-  Entries are not chained; tamper evidence belongs to the destination and the collection pipeline
-  (SCHEDULING-SEC-14).
-- The clock: the edge, the store and the workers read one store clock.
-  The OIDC verifier and the grant expiry check at the door read the system clock.
-  Hook delivery uses PostgreSQL `transaction_timestamp()`.
-  The clock pin used in tests exists only in `postgres-test` builds (SCHEDULING-SEC-23).
-- Scheduling counts responses that carry a fresh authority refusal in
-  `scheduling_request_refusals_total{check}` on the private metrics listener
-  ([metrics](../../operate/scheduling/#watch-the-metrics)).
-  The `check` label is a closed set of 45 names, every one published at zero, and no caller value
-  becomes a label.
-  Replaying a stored receipt leaves the counter unchanged.
-  The refusal log includes `failed_check` and the request's trace ID when available.
-  It uses `request refused`, with `task grant refused` for a development task grant status peer.
-  The recorder allows five lines per check per minute. Its `suppressed` field counts what the window held back.
-  Scope refusal logs can include the configured claim name, required scope and access profile.
-  The metric label uses the fixed check vocabulary. Refusal diagnostics exclude raw tokens and caller claims.
-  See [deployment posture](../../operate/deployment-posture/#the-development-mark) for the `failedCheck`
-  field in development responses.
-  Loopback means an address in `127.0.0.0/8`, `::1` or an IPv4-mapped form of a `127.0.0.0/8` address, or the name `localhost` in any letter case, which Scheduling connects to only through the loopback addresses it resolved. `a.localhost` and `localhost.` are ordinary named hosts.
-
-{/* Evidence: products/scheduling/contracts/security-invariant-matrix.yaml SCHEDULING-SEC-03,
-    SCHEDULING-SEC-04, SCHEDULING-SEC-05, SCHEDULING-SEC-14, SCHEDULING-SEC-23, SCHEDULING-SEC-29,
-    SCHEDULING-SEC-30, SCHEDULING-SEC-31, SCHEDULING-SEC-32;
-    crates/registry-platform-httpsec/src/refusal_detail.rs name_failed_check;
-    crates/registry-scheduling/src/http.rs record_refusals, a_replayed_authority_refusal_projects_only_a_stored_check;
-    crates/registry-scheduling/src/auth.rs a_partial_grant_is_refused_as_invalid_claims,
-    a_grant_naming_another_resource_is_a_profile_refusal,
+{/* Evidence: products/scheduling/contracts/security-invariant-matrix.yaml SCHEDULING-SEC-03, SCHEDULING-SEC-04,
+    SCHEDULING-SEC-05, SCHEDULING-SEC-14, SCHEDULING-SEC-23, SCHEDULING-SEC-29, SCHEDULING-SEC-30, SCHEDULING-SEC-31, SCHEDULING-SEC-32;
+    products/scheduling/generated/runtime/runtime.schema.json;
+    crates/registry-scheduling/src/config.rs, every_deployment_must_name_the_clients_it_admits,
+    availability_scope_must_stay_disjoint_from_other_oidc_authority;
+    crates/registry-scheduling/src/auth.rs, production_refuses_a_development_task_assertion, a_delegated_token_is_refused,
+    authenticate_availability, verified_caller, a_token_kind_that_contradicts_the_declared_kind_is_refused,
+    a_partial_grant_is_refused_as_invalid_claims, a_grant_naming_another_resource_is_a_profile_refusal,
     an_unreadable_clock_refuses_to_judge_an_expiry_rather_than_passing_it;
+    crates/registry-scheduling/src/http.rs, a_development_assertion_answers_with_one_bearer_challenge_and_claims_check,
+    record_refusals, a_replayed_authority_refusal_projects_only_a_stored_check, ready;
+    crates/registry-scheduling/src/service.rs, availability_with_selection, published_offering, audit_ready;
+    crates/registry-scheduling/tests/postgres_commitments/operational_reads.rs;
+    crates/registry-scheduling/tests/postgres_commitments/public_availability.rs
+    the_availability_scope_reads_only_the_bounded_availability_route,
+    a_public_availability_answer_requires_a_value_free_audit_receipt;
+    crates/registry-platform-httpsec/src/refusal_detail.rs name_failed_check;
     crates/registry-scheduling/tests/postgres_commitments.rs
-    configured_task_status_is_fresh_for_a_capacity_commit_and_its_replay;
-    crates/registry-scheduling/src/store.rs replay_stored_attempt;
-    crates/registry-scheduling/tests/postgres_commitments/booking_party.rs
-    an_assisted_replay_under_another_managers_grant_is_refused;
-    crates/registry-schedulingctl/tests/activation_postgres.rs
-    split_roles_deny_the_runtime_a_ledger_write_and_the_service_still_serves. */}
-
-### Accountability
-
-A commitment writes its audit `request` entry before its transaction opens and its `response` entry
-after the transaction ends.
-If either entry is refused, the caller gets `service.unavailable` instead of an unaudited answer.
-A refused `request` entry opens no transaction; a refused `response` entry after the commit answers
-`service.unavailable` with the commitment in place.
-`/ready` follows the audit writer.
-
-On audited function calls with a verified context, only the `request` entry in
-`registry-scheduling-audit/v1` carries `callContext`.
-It identifies the call and function and uses the audit key to pseudonymise the person or service
-that initiated the call.
-Responses, including unfinished outcomes, omit the context.
-
-{/* Evidence: crates/registry-scheduling/src/audit.rs, SchedulingAudit::begin, call_context_on_request_phase_only,
-    absent_context_record_unchanged;
-    crates/registry-scheduling/tests/postgres_commitments.rs, audit_records_call_context_with_pseudonyms_only. */}
-
-A read admitted by `availabilityScope` requires an audit entry before Scheduling returns the page.
-Scheduling writes only a response entry for this read, so it carries no `callContext`.
-It records the caller's pseudonym, a fixed operation and outcome, and an audit correlation
-generated independently of the request. Scheduling records no visitor data with it.
-The caller receives `service.unavailable` when the destination refuses the entry.
-
-{/* Evidence: crates/registry-scheduling/tests/postgres_commitments.rs
+    configured_task_status_is_fresh_for_a_capacity_commit_and_its_replay,
     a_refused_request_entry_opens_no_capacity_transaction,
     a_failed_capacity_transaction_pairs_its_request_entry,
     a_replayed_receipt_is_released_only_after_its_response_entry_is_accepted;
-    crates/registry-scheduling/tests/postgres_commitments/public_availability.rs
-    a_public_availability_answer_requires_a_value_free_audit_receipt;
-    crates/registry-scheduling/src/http.rs ready;
-    crates/registry-scheduling/src/service.rs audit_ready, audit_availability_read. */}
+    crates/registry-scheduling/src/store.rs replay_stored_attempt;
+    crates/registry-scheduling/tests/postgres_commitments/booking_party.rs an_assisted_replay_under_another_managers_grant_is_refused;
+    crates/registry-schedulingctl/tests/activation_postgres.rs split_roles_deny_the_runtime_a_ledger_write_and_the_service_still_serves. */}
 
 ## Deployment posture
 
-Production is the default.
-Development responses carry `Registry-Posture: development`, and audit lines carry the process posture.
-Production peers refuse development neighbours.
-Scheduling refuses development task-grant status answers, appointment observer hook
-responses, and reminder or delivery-intent responses in production.
-A verified bearer token marked as development gets a 401 with
-`platform.task-grant.development-assertion` and a `Bearer` challenge.
-Activate a fresh database to change the deployment posture.
+Production is the default (activate a fresh database to change posture). Development adds `Registry-Posture: development` and `posture` audit entries. Production refuses development task assertions (`401 platform.task-grant.development-assertion`), development task-grant status replies, and development observer/reminder responses.
+
+Signed appointment observer events may use private-network HTTP only with explicit `transport: private-network-plaintext` and canonical `allowedPrivateCidrs` (without caller or custom auth headers). Because HTTP lacks confidentiality and accepts unsigned empty 2xx acknowledgements (which can erase retained payloads once sibling deliveries drain), prefer verified HTTPS and use private HTTP only on fully trusted two-way private paths.
 
 {/* Evidence: crates/registry-scheduling/src/runtime.rs open_audit;
-    crates/registry-scheduling/src/http.rs http_edge,
-    a_development_assertion_answers_with_one_bearer_challenge_and_claims_check;
-    crates/registry-scheduling/src/store/activation.rs posture_mismatch. */}
-
-Production and development can send signed appointment observer events over private HTTP with
-explicit transport and range settings.
-The Standard Webhooks signature authenticates the request to the receiver. Scheduling accepts an
-unsigned successful HTTP response with an empty body as an acknowledgement. The final successful
-delivery can erase the retained event payload once sibling deliveries have drained.
-The CIDR allowlist constrains where Scheduling connects. Appointment and commitment IDs
-and timestamps can be linked to a person. HTTP exposes the event to anyone who can observe
-the connection and provides no receiver authentication.
-Use private HTTP only if you trust the receiver, intermediaries and network path in both directions
-for confidentiality and response integrity.
-For confidentiality and receiver authentication, use verified HTTPS to the receiver or to a trusted TLS
-termination point with a protected downstream path.
-Scheduling sends the observer envelope and protocol headers without caller credentials or
-operator-supplied authentication headers.
-
-{/* Evidence: crates/registry-scheduling/src/config.rs
-    signed_observer_private_transport_is_admitted_with_an_explicit_range,
+    crates/registry-scheduling/src/http.rs http_edge;
+    crates/registry-scheduling/src/store/activation.rs posture_mismatch;
+    crates/registry-scheduling/src/config.rs signed_observer_private_transport_is_admitted_with_an_explicit_range,
     signed_observer_admission_reports_shared_refusals_before_key_lookup;
     crates/registry-platform-hooks/src/delivery/url_binding.rs activate_url_hook_destination;
     crates/registry-platform-hooks/src/delivery/destination.rs send_delivery;
@@ -203,319 +63,85 @@ operator-supplied authentication headers.
 
 ## Operator obligations
 
-The guarantees hold only when you meet these obligations.
+Secret files follow [Secret files](../hardening-checklist/#secret-files) (use `mountPolicy: compose-native` only in dedicated single-identity containers).
 
-1. Run PostgreSQL 17 or newer.
-   Activation and startup refuse older servers.
-2. Use verified TLS for PostgreSQL across the network in production.
-   `database.transport: loopback-plaintext` is available for a Unix socket or loopback.
-3. Bind the listener to a loopback or private address, or declare
-   `networkExposure: container-private`.
-   Anything else refuses to start.
-4. Terminate TLS in front of the runtime.
-   Scheduling sets `Cache-Control: no-store`, security headers (without HSTS) and a 1 MiB body
-   ceiling, and leaves TLS and HSTS to you.
-5. Use two database roles in production (migration and runtime) so the runtime cannot rewrite the
-   activation ledger.
-   Revoke any `TRIGGER` privilege the runtime role holds; `apply` refuses it and names the statement
-   to run.
-6. Put any second approver for a package in front of `schedulingctl apply`, in the pipeline that
-   holds the migration credential.
-   Nothing in Scheduling signs an activation.
-7. Write `taskGrantStatus` explicitly.
-   Omitting it is refused at startup.
-   If you accept deferred grants, list at least one status authority (SCHEDULING-RES-02).
-8. Grant `appointment.read` only to services whose workflow already selects the appointment
-   (SCHEDULING-RES-01), and configure `authentication.oidc.appointmentReadProfiles` only for the
-   cross-owner work lists you intend to expose (SCHEDULING-RES-03).
-9. Send audit to storage that is append-only or otherwise tamper evident, and monitor it.
-   Scheduling does not chain entries.
-   Collect the `schedulingctl` sibling stream of `audit.path` too: `apply` and `records apply` write
-   there, not into the runtime file.
-   When a response entry is refused after an activation commits, `schedulingctl` exits 3 with
-   `schedulingctl.activation.applied-unaudited`; the package is active, so restore the destination
-   and confirm with `schedulingctl status`.
-10. Set retention deliberately.
-    The defaults (`retention.claimOwnerRetentionDays` of 7, `audit.retentionDays` of 90,
-    `retention.receiptRetentionDays`) are placeholders, not a jurisdictional recommendation.
-    See SCHEDULING-DEF-06.
-11. Bound request rates at your ingress.
-    Scheduling keeps no request budget of its own (SCHEDULING-RES-06).
-12. Deduplicate hook and reminder deliveries using `webhook-id`. Delivery is at-least-once
-    (SCHEDULING-RES-07).
-13. Apply a new package to a new database when a refusal reports a pre-1.0 schema.
-    No release upgrades that state in place.
-14. Use an HTTPS issuer and leave `allowInsecureHttp` unset in every issuer entry.
-    Declare only issuer and JWKS addresses you intend Scheduling to reach (SCHEDULING-RES-10).
+1. **Run PostgreSQL 17+**.
+2. **Use verified TLS to PostgreSQL** across the network (`loopback-plaintext` for sockets/loopback only).
+3. **Bind listeners to loopback/private addresses** (or explicit `networkExposure: container-private`).
+4. **Terminate TLS and set HSTS at ingress** (Scheduling sends `Cache-Control: no-store` and a 1 MiB body cap without HSTS).
+5. **Use split migration and runtime database roles** and revoke any `TRIGGER` privilege from the runtime role.
+6. **Gate `schedulingctl apply` externally** because activations are unsigned.
+7. **Set `taskGrantStatus` explicitly**, listing at least one authority whenever deferred grants are accepted (`SCHEDULING-RES-02`).
+8. **Scope `appointment.read` and `appointmentReadProfiles` narrowly** (`SCHEDULING-RES-01`, `03`).
+9. **Ship both runtime and `schedulingctl` audit streams** to append-only storage. If `apply` exits `3` (`schedulingctl.activation.applied-unaudited`), the package is active: restore audit and confirm via `schedulingctl status`.
+10. **Set retention windows from policy** (7-day owner/receipt and 90-day audit defaults are placeholders, `SCHEDULING-DEF-06`).
+11. **Enforce ingress request rate limits** (`SCHEDULING-RES-06`).
+12. **Deduplicate hooks and reminders by `webhook-id`** (`SCHEDULING-RES-07`).
+13. **Deploy pre-1.0 schema upgrades onto a fresh database**.
+14. **Use HTTPS issuers without `allowInsecureHttp`** and declare only intended issuer/JWKS addresses (`SCHEDULING-RES-10`).
 
 {/* Evidence: crates/registry-scheduling/src/store.rs refuse_pre_1_0_schema, UnsupportedPostgres;
     crates/registry-scheduling/src/config.rs runtime_refuses_the_retired_plaintext_key,
     listener_requires_a_private_address_or_explicit_container_network, task_grant_status_refused,
     retention_days, default_claim_owner_retention_days, DEFAULT_RECEIPT_RETENTION_DAYS,
     runtime_reads_the_explicit_http_issuer_opt_in;
-    crates/registry-scheduling/tests/plaintext_config.rs
-    runtime_refuses_the_retired_plaintext_key;
+    crates/registry-scheduling/tests/plaintext_config.rs runtime_refuses_the_retired_plaintext_key;
     crates/registry-scheduling/src/http.rs request_body_limit_default, without_hsts, no-store;
     crates/registry-scheduling/src/store/activation.rs TriggerPrivilege;
     crates/registry-schedulingctl/src/lib.rs schedulingctl.activation.applied-unaudited;
     crates/registry-schedulingctl/tests/activation_postgres.rs
-    an_apply_whose_response_audit_entry_is_refused_reports_it_applied_unaudited. */}
-
-Secret files follow the [hardening checklist](../hardening-checklist/#secret-files). The
-explicit `secretProviders.file.mountPolicy: compose-native` setting lets every user in the
-container read root-owned `0444` secret mounts. Write it only for a container that runs this
-service alone under one runtime identity.
-
-{/* Evidence: crates/registry-platform-config/src/blocks.rs, COMPOSE_NATIVE_SECRET_MOUNT. */}
+    an_apply_whose_response_audit_entry_is_refused_reports_it_applied_unaudited;
+    crates/registry-platform-config/src/blocks.rs, COMPOSE_NATIVE_SECRET_MOUNT. */}
 
 ## Accepted residuals
 
-Each residual names the condition under which it applies, its consequence, the operator
-mitigation, and the related matrix rows.
-`SCHEDULING-DEF-04` and `SCHEDULING-DEF-06` are deferred controls: no control closes them yet, so a
-deployment carries them today, and they are listed here as residuals.
-`SCHEDULING-DEF-05` is a deferred control with a compensating control, the offering's supply lock;
-it is listed with them.
+### SCHEDULING-RES-01: A self-booked appointment is readable by ID within the granted service and location
 
-### SCHEDULING-RES-01: a self-booked appointment is readable by id within the granted service and location
+An online `appointment.read` grant reads any self-booked appointment by ID in its `(service, location)` (source-managed bookings still check manager). Grant only to workflows that select the ID. Related: `SCHEDULING-SEC-05`, `08`, `36`.
 
-- Condition: the caller holds a current online `appointment.read` task grant for the appointment's
-  service and location, and the appointment is self-booked (not source-managed).
-  A caller that holds the reads scope also reads what it owns; a caller admitted only through its
-  grant is held to the grant even for an appointment it owns.
-- Consequence: the caller can read any appointment it names by id at that service and location.
-  The grant does not bind an appointment id.
-  For source-managed appointments the exact retained manager and source issuer are also required.
-  The grant opens no list, history, catalogue or operational route.
-- Operator mitigation: issue the action only to services whose workflow already selects the
-  appointment.
-- Related: SCHEDULING-SEC-05, SCHEDULING-SEC-08, SCHEDULING-SEC-36.
+- **`SCHEDULING-RES-02` (offline final 15 minutes)**: `unchecked-final-fifteen-minutes` skips revocation checks in the last 900 s of even originally deferred grants (`grant.lifetime-too-long` reveals no authority is listed on creates, concealed as `operation.not-authorized` on existing-ID routes). List status authorities to disable offline acceptance. Related: `SCHEDULING-SEC-03`.
+- **`SCHEDULING-RES-03` (cross-owner operational reads)**: `appointmentReadProfiles` exposes other owners' bookings (and attendance if enabled) within configured bounds. Keep profiles narrow. Related: `SCHEDULING-SEC-37`, `42`.
+- **`SCHEDULING-RES-04` (unkeyed spent-key digest)**: kept indefinitely so audit-key rotation cannot allow double booking (raw caller/key clear after receipt expiry). Use unguessable keys and restrict DB reads. Related: `SCHEDULING-SEC-09`, `33`.
+- **`SCHEDULING-RES-05` (pseudonymous erased owner digest)**: clearing raw issuer/subject after `claimOwnerRetentionDays` leaves a guessable digest and returns `receipt.unresolved` on later lookups (history/audit retention is separate). Related: `SCHEDULING-SEC-34`, `SCHEDULING-DEF-06`.
+- **`SCHEDULING-RES-06` (no request throttling)**: apply rate limits at ingress (obligation 11). Related: `SCHEDULING-SEC-14`.
+- **`SCHEDULING-RES-07` (at-least-once hooks and reminders)**: lost replies retry, stale reminders can race cancel/reschedule, and unsigned 2xx/terminal statuses settle delivery. Deduplicate on `webhook-id`, use HTTPS, and configure distinct signing keys per destination and reminder purpose ([Receive signed deliveries](../../reference/delivery-signing/)). Related: `SCHEDULING-SEC-24`, `38`.
+- **`SCHEDULING-RES-08` (open activation binding race)**: an old worker appending a delivery before activation locks can block startup on a rebound destination until drained. Drain deliveries before rebinding. Related: `SCHEDULING-SEC-29`, `32`.
+- **`SCHEDULING-RES-09` (pre-1.0 schema refusals)**: schemas below v200 require a fresh database. Related: `SCHEDULING-SEC-29`.
+- **`SCHEDULING-RES-10` (trusted declared OIDC)**: declared issuer/JWKS URIs are trusted, and development `allowInsecureHttp: true` allows key substitution ([Token issuer and key endpoints](../#token-issuer-and-key-endpoints)). Related: `SCHEDULING-SEC-04`, `16`.
 
-{/* Evidence: products/scheduling/contracts/security-invariant-matrix.yaml SCHEDULING-SEC-05,
-    SCHEDULING-SEC-08, SCHEDULING-SEC-36;
-    crates/registry-scheduling/tests/postgres_commitments/booking_party.rs
-    an_assisted_manager_is_selected_only_from_fresh_exact_source_authority. */}
+### SCHEDULING-DEF-04: The channel is not bound to the verified caller
 
-### SCHEDULING-RES-02: the final fifteen minutes of a deferred grant are not revocation-checked
+Callers pick from closed policy channels without client binding (subquotas still fit inside the published total).
 
-- Condition: the deployment writes `taskGrantStatus: unchecked-final-fifteen-minutes`.
-  The signed token does not say whether the grant was issued in immediate or deferred mode.
-- Consequence: a grant with 900 seconds or less remaining qualifies for the bounded offline path
-  with no revocation check. An unexpired grant with more than 900 seconds remaining answers
-  `grant.lifetime-too-long` when it creates a hold or an appointment, only after its bounds have
-  matched, so the answer reveals nothing about which services and locations a grant reaches. On a
-  route that names an existing hold or appointment, the same grant answers
-  `operation.not-authorized`, as an unknown identifier does, so the answer reveals nothing about
-  which identifiers exist. The code does reveal to the holder that the deployment has no status
-  authority listed. The holder already controls its own grant, so this is accepted.
-  Even with status checks, a withdrawal that follows a positive status answer can race the
-  in-flight local commit; the interval is bounded by the short execution credential and by deadline
-  re-checks after every lock wait and before commit.
-- Operator mitigation: list at least one status authority.
-  That disables the offline path for every grant, including sources not listed.
-- Related: SCHEDULING-SEC-03.
+### SCHEDULING-DEF-05: No database backstop under the duplicate-key guard
 
-{/* Evidence: crates/registry-scheduling/src/config.rs UncheckedFinalFifteenMinutes,
-    task_grant_status_refused;
-    products/scheduling/contracts/security-invariant-matrix.yaml SCHEDULING-SEC-03. */}
+The duplicate guard relies on the capacity transaction's offering supply lock over a non-unique partial index.
 
-### SCHEDULING-RES-03: operational profiles disclose cross-owner bookings by design
+### SCHEDULING-DEF-06: Retention of committed scheduling data
 
-- Condition: the operator configures an `appointmentReadProfiles` entry.
-- Consequence: holders of that profile see other owners' bookings within the profile's service,
-  location, resource set and time bounds.
-  An explicit `unrestricted` resource scope covers every resource at that one service and location.
-  Detail readers also receive the current attendance observation; operational readers receive it
-  only if the profile selects attendance.
-- Operator mitigation: keep profiles narrow, and do not select attendance unless needed.
-- Related: SCHEDULING-SEC-37, SCHEDULING-SEC-42.
+No automatic retention deletes committed claims, history, or active/uncertain outbox rows (receipts, owner identity, terminal hooks/reminders in 256-row batches, and audit rotate separately).
 
-{/* Evidence: products/scheduling/contracts/security-invariant-matrix.yaml SCHEDULING-SEC-37,
-    SCHEDULING-SEC-42;
+{/* Evidence: products/scheduling/contracts/security-invariant-matrix.yaml SCHEDULING-SEC-08, SCHEDULING-SEC-09,
+    SCHEDULING-SEC-16, SCHEDULING-SEC-24, SCHEDULING-SEC-33, SCHEDULING-SEC-34, SCHEDULING-SEC-36, SCHEDULING-SEC-37,
+    SCHEDULING-SEC-38, SCHEDULING-SEC-42, SCHEDULING-DEF-04, SCHEDULING-DEF-05, SCHEDULING-DEF-06;
+    crates/registry-scheduling/src/config.rs UncheckedFinalFifteenMinutes, static_jwks_requires_unique_named_asymmetric_keys,
+    signed_reminder_transport_applies_to_fallback_and_purposes_in_both_postures;
     crates/registry-scheduling/tests/postgres_commitments/operational_reads.rs
-    operational_pages_require_one_profile_and_bind_every_authority_dimension. */}
-
-### SCHEDULING-RES-04: the spent-key reference is an unkeyed digest kept indefinitely
-
-- Condition: an idempotency attempt exists.
-  Its reference is a digest of the caller scope and key.
-- Consequence: anyone who can read the table and already knows a caller's issuer, subject and exact
-  key can confirm the attempt was made; guessable keys make that cheap.
-  The row also keeps the command scope, request hash, outcome status and timestamps.
-  The digest is not keyed with the audit key because rotating that key would free every spent key
-  and allow double booking.
-- Operator mitigation: restrict database read access; have callers use unguessable keys.
-  Receipt expiry clears the raw caller and key.
-- Related: SCHEDULING-SEC-09, SCHEDULING-SEC-33.
-
-{/* Evidence: products/scheduling/contracts/security-invariant-matrix.yaml SCHEDULING-SEC-09,
-    SCHEDULING-SEC-33;
+    operational_pages_require_one_profile_and_bind_every_authority_dimension;
     crates/registry-scheduling/tests/postgres_commitments.rs
-    a_spent_key_forgets_its_raw_caller_after_the_receipt_horizon_and_stays_spent. */}
-
-### SCHEDULING-RES-05: the erased claim owner digest is pseudonymous, not anonymous
-
-- Condition: the retention worker has cleared a claim's raw issuer and subject after
-  `claimOwnerRetentionDays` (1 to 365, default 7).
-- Consequence: a holder of candidate issuer and subject values and the claim UUID can test guesses
-  against the stored digest.
-  The keyed actor pseudonym remains in claim history and audit, whose retention is separate.
-  Erasure needs a running runtime; the pass is idempotent.
-  Once erased, the owner can no longer read, list or replay that claim's receipts, and receipt
-  lookups answer `receipt.unresolved`, which does not prove no effect occurred.
-- Operator mitigation: choose the window with your records policy; keep the runtime running; treat
-  history and audit retention as a separate decision.
-- Related: SCHEDULING-SEC-34, SCHEDULING-DEF-06.
-
-{/* Evidence: products/scheduling/contracts/security-invariant-matrix.yaml SCHEDULING-SEC-34;
-    crates/registry-scheduling/src/config.rs default_claim_owner_retention_days;
-    crates/registry-scheduling/tests/postgres_commitments.rs
-    rotating_the_audit_key_keeps_existing_claims_with_their_owner. */}
-
-### SCHEDULING-RES-06: no request throttling
-
-- Condition: an authenticated caller repeats a route, including receipt observation.
-- Consequence: each request costs one bounded indexed lookup and its audit records.
-  Scheduling applies no read budget.
-- Operator mitigation: bound authenticated floods at the deployment ingress.
-- Related: SCHEDULING-SEC-14.
-
-{/* Evidence: products/scheduling/contracts/security-invariant-matrix.yaml SCHEDULING-SEC-14. */}
-
-### SCHEDULING-RES-07: hook delivery is at-least-once
-
-- Condition: a send's response is lost, or a reminder's appointment is cancelled or moved while a
-  dispatcher holds the reminder.
-- Consequence: a destination that ignores `webhook-id` may see an event twice.
-  A cancel or reschedule committed between the liveness check and the send can still send a stale
-  reminder, and receivers get no ordering across processes.
-  One worker serves each runtime process.
-- Operator mitigation: deduplicate by `webhook-id`, which is the outbox id for reminders, and
-  treat reminders as advisory. Every reminder purpose and the fallback share the same
-  origin and transport. Use verified HTTPS beyond loopback. Scheduling treats an unsigned
-  `2xx` status as acceptance and stops retrying. A forged status can mark a reminder
-  delivered even if the intended receiver never accepted it. A forged terminal refusal can
-  stop retries as well.
-  Configure a distinct signing key for each reminder and hook
-  destination, including each configured reminder purpose. See the
-  [delivery signing guide](../../reference/delivery-signing/) for destination key isolation,
-  key generation without trailing newlines, and rotation.
-- Related: SCHEDULING-SEC-24, SCHEDULING-SEC-38.
-
-{/* Evidence: products/scheduling/contracts/security-invariant-matrix.yaml SCHEDULING-SEC-24,
-    SCHEDULING-SEC-38;
+    a_spent_key_forgets_its_raw_caller_after_the_receipt_horizon_and_stays_spent,
+    rotating_the_audit_key_keeps_existing_claims_with_their_owner,
+    a_signed_reminder_uses_the_standard_webhooks_delivery_contract,
+    the_duplicate_guard_is_indexed_on_the_whole_predicate_it_filters;
     crates/registry-scheduling/src/runtime/intents.rs IntentTransport;
-    crates/registry-scheduling/tests/postgres_commitments.rs
-    a_signed_reminder_uses_the_standard_webhooks_delivery_contract;
-    crates/registry-scheduling/src/config.rs signed_reminder_transport_applies_to_fallback_and_purposes_in_both_postures. */}
-
-### SCHEDULING-RES-08: an open activation race fails closed with an availability cost
-
-- Condition: an earlier runtime appends a delivery between the retained binding check and the
-  activation locks, bound to a destination the new package rebinds.
-  The check runs on its own connection before the locks, not inside the activation transaction.
-- Consequence: `apply` does not see that delivery.
-  No payload reaches the rebound destination: delivery re-checks each binding, and startup verifies
-  retained bindings again and refuses to serve until the delivery drains or its binding is kept.
-- Operator mitigation: drain hook deliveries before applying a package that rebinds a destination;
-  if startup refuses, wait for the delivery to drain or keep the binding.
-- Related: SCHEDULING-SEC-29, SCHEDULING-SEC-32.
-
-{/* Evidence: products/scheduling/contracts/security-invariant-matrix.yaml SCHEDULING-SEC-29,
-    SCHEDULING-SEC-32;
-    crates/registry-schedulingctl/tests/activation_postgres.rs
-    startup_refuses_a_database_the_ledger_does_not_name_for_this_package. */}
-
-### SCHEDULING-RES-09: older input meets a less specific refusal
-
-- Condition: configuration or state from before the current baseline.
-- Consequence: the usage error does not name `schedulingctl plan` and `apply`, and a
-  corrupt-database refusal does not say to start from a new database.
-  Schema versions below the version 200 baseline are refused as pre-1.0 and are not upgraded in
-  place.
-- Operator mitigation: apply to a new database, as the release notes for the releases that made
-  each break instruct.
-- Related: SCHEDULING-SEC-29.
-
-{/* Evidence: crates/registry-scheduling/src/store.rs refuse_pre_1_0_schema;
-    products/scheduling/contracts/security-invariant-matrix.yaml SCHEDULING-SEC-29. */}
-
-### SCHEDULING-RES-10: declared issuer and key endpoints are trusted
-
-- Condition: the runtime file names an issuer or JWKS URI, or an issuer entry sets
-  `allowInsecureHttp: true`.
-- Consequence: Scheduling trusts a declared issuer or JWKS URI on the operator's word.
-  Under `allowInsecureHttp: true`, an attacker on the network path to the issuer can substitute
-  keys and mint tokens Scheduling accepts.
-  Startup logs a fixed warning when the setting is on.
-  The residual is shared across products and set out in [Token issuer and key endpoints](../#token-issuer-and-key-endpoints).
-- Operator mitigation: use an HTTPS issuer; leave `allowInsecureHttp` unset; or pin keys with a
-  static `jwksSource`.
-- Related: SCHEDULING-SEC-04, SCHEDULING-SEC-16.
-
-{/* Evidence: crates/registry-scheduling/src/config.rs runtime_reads_the_explicit_http_issuer_opt_in,
-    static_jwks_requires_unique_named_asymmetric_keys;
-    crates/registry-platform-oidc/src/lib.rs
-    a_cross_origin_jwks_must_use_https_even_under_the_http_opt_in,
+    crates/registry-schedulingctl/tests/activation_postgres.rs startup_refuses_a_database_the_ledger_does_not_name_for_this_package;
+    crates/registry-platform-oidc/src/lib.rs a_cross_origin_jwks_must_use_https_even_under_the_http_opt_in,
     cloud_metadata_is_refused_for_declared_and_discovered_key_endpoints;
-    products/scheduling/contracts/security-invariant-matrix.yaml SCHEDULING-SEC-04,
-    SCHEDULING-SEC-16. */}
-
-### SCHEDULING-DEF-04: the channel is not bound to the verified caller
-
-This control is deferred, so a deployment carries the risk today.
-
-The channel that selects a window subquota is asserted by the caller and persisted verbatim.
-It is not derived from the verified client or the grant, so a caller entitled to book may choose
-which subquota it draws from.
-The policy declares a closed channel set, an undeclared channel is refused with a typed code, and
-every subquota is a ceiling inside the one published total, so a mis-chosen channel cannot oversell
-the window.
-Scheduling does not bind the channel to the verified client.
-
-{/* Evidence: products/scheduling/contracts/security-invariant-matrix.yaml SCHEDULING-DEF-04. */}
-
-### SCHEDULING-DEF-05: no database backstop under the duplicate-key guard
-
-This control is deferred.
-
-The duplicate guard reads active bookings across the offering inside the same capacity transaction
-as the claim it protects.
-The supporting index is partial and not unique, so the guard rests on the transaction and not on a
-database constraint.
-The offering's supply lock serialises the guard and the claim, so a concurrent pair cannot straddle
-it, even when their intervals lie under different published opening revisions.
-
-{/* Evidence: products/scheduling/contracts/security-invariant-matrix.yaml SCHEDULING-DEF-05;
-    crates/registry-scheduling/src/store.rs include_active_duplicate;
-    crates/registry-scheduling/tests/postgres_commitments.rs
-    the_duplicate_guard_is_indexed_on_the_whole_predicate_it_filters. */}
-
-### SCHEDULING-DEF-06: retention of committed scheduling data
-
-This control is deferred, so a deployment carries the risk today.
-
-Scheduling sets no retention windows for committed claims, history and actionable or uncertain
-outbox rows.
-Idempotency receipts expire and tombstone, clearing the raw caller and key (SCHEDULING-SEC-33).
-The claim owner's raw issuer and subject expire under `claimOwnerRetentionDays`
-(SCHEDULING-SEC-34).
-Delivered outbox intents of every purpose, reminders cancelled before any attempt or set aside as
-superseded, and terminal hook metadata are removed on `receiptRetentionDays` in bounded
-transactions (256 rows per table family), preserving replay through payload expiry.
-Pending, leased, retryable and uncertain work remains.
-Rotated audit files are removed after `audit.retentionDays`.
-[Registry Scheduling configuration reference](../../reference/scheduling-configuration/) states
-what each sweep covers.
-
-{/* Evidence: products/scheduling/contracts/security-invariant-matrix.yaml SCHEDULING-DEF-06,
-    SCHEDULING-SEC-33, SCHEDULING-SEC-34;
-    crates/registry-scheduling/src/config.rs receipt_retention_days, claim_owner_retention_days. */}
+    crates/registry-scheduling/src/store.rs include_active_duplicate. */}
 
 ## Report a vulnerability
 
-Report a suspected vulnerability through the process in
-[Report a vulnerability](../report-a-vulnerability/).
+Report suspected vulnerabilities through [Report a vulnerability](../report-a-vulnerability/).
 
 ## Next
 
@@ -523,4 +149,3 @@ Report a suspected vulnerability through the process in
 - [Deploy and operate Registry Scheduling](../../operate/scheduling/)
 - [Registry Scheduling configuration reference](../../reference/scheduling-configuration/)
 - [Registry Scheduling task grants](../../reference/scheduling-task-grants/)
-- [Registry Scheduling](../../start/scheduling/)

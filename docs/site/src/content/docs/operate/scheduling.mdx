@@ -13,35 +13,34 @@ locale: en
 standards_referenced: []
 ---
 
-Take the project you authored to a running deployment, then change, retain, and upgrade it. Every
-step runs `schedulingctl` or `scheduling` against one runtime file.
+Take an authored Scheduling project to a running deployment, then change, retain, and upgrade it.
+Every step runs `schedulingctl` or `scheduling` against one runtime file.
 
 ## What you provide
 
-- PostgreSQL 17 or newer, reachable over verified TLS. By default Registry Scheduling requires
-  TLS on every database connection and verifies the server certificate and host name. The one
-  plaintext exception accepted in production is `database.transport: loopback-plaintext`. Write it
-  explicitly, and only for a PostgreSQL server on the same host. It accepts a Unix socket, a
-  numeric loopback address, or `localhost` resolving only to loopback addresses.
+- PostgreSQL 17 or newer, reachable over verified TLS.
+  By default Scheduling verifies the server certificate chain and host name and refuses `sslmode=verify-ca`.
+  The only production plaintext exception is `database.transport: loopback-plaintext` for PostgreSQL on the same host (Unix socket, numeric loopback, or `localhost` resolving only to loopback).
+  `private-network-plaintext` requires development posture.
 - An OpenID Connect issuer whose access tokens carry the read scope and, for bookings, the
   [task grant](../../reference/glossary/#task-grant) another system issues.
-- A directory of secret files that meet the
-  [secret file rule](../../security/hardening-checklist/#secret-files), each written without a
-  trailing newline.
-- A TLS edge in front of the listener. Scheduling serves plain HTTP on a private address and
-  refuses a public one.
+- A secret directory meeting the
+  [secret file rule](../../security/hardening-checklist/#secret-files), each file written with `printf '%s'` and no trailing newline.
+- A TLS edge in front of the listener.
+  Scheduling serves plain HTTP on a private address and refuses a public one.
+
+{/* Evidence: crates/registry-platform-postgres/src/lib.rs parse_runtime_url, postgres_connection;
+    crates/registry-platform-config/src/blocks.rs, DatabaseTransport, check_database_hosts(), DatabaseUrlError;
+    crates/registry-scheduling/src/store.rs, driver_config, a_loopback_name_reaches_the_pool_as_numeric_loopback_addresses. */}
 
 ## Install the runtime
 
 From v0.44.0, releases publish both `scheduling` and `schedulingctl` for Linux amd64, Linux arm64,
 and macOS arm64. Published Linux binaries require GNU libc 2.34 or later.
-To download and run the installer, you need curl 7.76 or later and Bash.
-The installer also needs `shasum` or `sha256sum`, and on macOS it uses `tar` to unpack the bundles.
+To download and run the installer, you need curl 7.76 or later, Bash, and `shasum` or `sha256sum` (`tar` on macOS).
 
-Replace `<tag>` with the release tag, including the leading `v`.
-Use the tag in the docs version selector, or choose a
-[numbered release](https://github.com/registrystack/registry-stack/releases/latest)
-if you are reading the development docs.
+Replace `<tag>` with the release tag including the leading `v` (from the docs version selector or a
+[numbered release](https://github.com/registrystack/registry-stack/releases/latest)):
 
 ```sh
 tag='<tag>'
@@ -50,29 +49,17 @@ scheduling --version
 schedulingctl --version
 ```
 
-The installer defaults to `~/.local/bin` and refuses a `SCHEDULING_VERSION` that differs from its
-embedded tag. Check that both commands report the tag without the leading `v`.
-If either command is missing or shows another version, put your install directory first on
-`PATH` and check again.
-
-The installer checks the binaries or bundles against the release's `SHA256SUMS`.
-To authenticate the release, follow `release/VERIFY.md` at the tag you install.
-Then run the verified installer from that release with `SCHEDULING_ASSET_DIR` pointing to the
-directory that holds the verified assets and `SHA256SUMS`.
-If you need a source build of a numbered release, build both commands from the commit named by
-`source_sha` in the release manifest.
+The installer defaults to `~/.local/bin`, checks `SHA256SUMS`, and refuses a `SCHEDULING_VERSION` that differs from its embedded tag.
+To authenticate the release, follow `release/VERIFY.md` at the tag you install and run the verified installer with `SCHEDULING_ASSET_DIR` pointing to the verified assets.
+For a source build, build both binaries from `source_sha` in the release manifest.
 
 {/* Evidence: crates/registry-scheduling/install.sh, default_version, sha256_file(), asset_name(),
     and verify_asset(); release/glibc-floor.env, REGISTRY_GLIBC_FLOOR;
     release/scripts/release_roster.py, additional_platform_builds();
     release/VERIFY.md, source_sha. */}
 
-The runtime is also published as the image `ghcr.io/registrystack/scheduling:<tag>`. Deploy it by
-the digest the release manifest names, not by the tag. The image runs `/usr/local/bin/scheduling`
-as UID 65532, reads `/etc/registry-scheduling/runtime.yaml`, and carries the matching
-`schedulingctl`. To run an operator command with the image's exact bytes, override the entrypoint
-and mount the runtime file, the package, and the secrets read-only and the audit directory
-writable, each at the location your `runtime.yaml` names:
+The container image `ghcr.io/registrystack/scheduling:<tag>` (deploy by release-manifest digest, not tag) runs `/usr/local/bin/scheduling` as UID 65532 against `/etc/registry-scheduling/runtime.yaml` and includes `schedulingctl`.
+For operator commands, override the entrypoint and mount the runtime file, package, and secrets read-only, with the audit directory writable:
 
 ```sh
 docker run --rm \
@@ -85,9 +72,8 @@ docker run --rm \
   apply --runtime-config /etc/registry-scheduling/runtime.yaml --operator-reference CHG-1234
 ```
 
-`apply` needs the migration credential and writes its own audit file beside `audit.path`, and
-`records apply` connects with the same credential. Mount the migration credential only for those
-two commands, and keep it out of the serving container.
+Only `apply` and `records apply` use the migration credential.
+Mount it for those commands only, never in the serving container.
 
 {/* Evidence: release/docker/Dockerfile.scheduling; crates/registry-schedulingctl/src/activation.rs,
     module comment and apply_audited(); crates/registry-schedulingctl/src/records.rs,
@@ -95,18 +81,13 @@ two commands, and keep it out of the serving container.
 
 ## Declare the deployment posture
 
-The runtime and ctl read `REGISTRY_STACK_POSTURE` or `--posture`.
-The default is `production`.
-For a laptop deployment that uses development settings, run with `rstack dev` or declare `development` explicitly.
-Use the same posture for the entire deployment. Production peers refuse development responses.
-
-`plan`, `apply`, `records apply`, and startup refuse a database activated under a different posture.
-`status` reports the mismatch alongside the ledger and schema information.
+Both binaries read `REGISTRY_STACK_POSTURE` or `--posture` (default `production`).
+Keep one posture across the whole deployment, as production peers refuse development responses.
+`plan`, `apply`, `records apply`, and startup refuse a database activated under another posture.
+`status` reports the mismatch.
 To change posture, apply to a fresh database.
-
-A successful `/ready` returns `status`, `posture`, and `developmentSettings`.
-Each development setting lists its code and configuration pointer.
-In development, the public and metrics listeners add `Registry-Posture: development`.
+`/ready` returns `status`, `posture`, and `developmentSettings`.
+In development, public and metrics listeners add `Registry-Posture: development`.
 
 {/* Evidence: crates/registry-scheduling/src/config.rs finish_load;
     crates/registry-scheduling/src/http.rs ready, http_edge;
@@ -114,69 +95,31 @@ In development, the public and metrics listeners add `Registry-Posture: developm
 
 ## Write the runtime file
 
-`schedulingctl init` wrote `runtime.example.yaml` beside your policy. Copy it to the host as
-`runtime.yaml` and edit it:
+Copy `runtime.example.yaml` from `schedulingctl init` to `/etc/registry-scheduling/runtime.yaml` and set:
 
-- `package.root`: `/etc/registry-scheduling/package`, the directory you pass to
-  `schedulingctl package --output`. Every path in the file must be absolute and must not pass
-  through a symbolic link. So must the `--runtime-config` path; a relative one is refused with
-  `platform.runtime-config.path`.
-- `identity.databaseId`: a name for the one database this deployment owns. The first `apply`
-  records it, and every later command refuses a database that names another.
-- `listener`: `bind`, plus `tlsTermination: operator-controlled-upstream` behind your TLS edge.
-  `loopback-plaintext` is refused on any address but loopback.
-- `secretProviders.file.root` and the `*Ref` keys: secret references such as
-  `secret:file/runtime-database-url`, resolved under that root. Write each file with
-  `printf '%s'`: a trailing newline is part of the value, and a URL file that ends in one makes
-  `serve` exit 3 with `FATAL: database "scheduling\n" does not exist`.
-- `database.runtimeUrlRef` and `database.migrationUrlRef`: two PostgreSQL URLs. Give them
-  different roles. With one role for both, the serving credential could rewrite the activation
-  record, and `apply`, `status`, and `serve` say so.
-- `authentication.oidc.issuers`: an entry with your `issuer`, `audience`, and the exact
-  `allowedClients` that may call.
-- `taskGrantStatus`: either a list of the task authorities Scheduling asks about every grant
-  before it books, or `unchecked-final-fifteen-minutes`, which asks nothing and accepts only a
-  grant with 15 minutes or less left.
-- `audit`: `hashKeyRef`, a key you generate with `openssl rand -hex 32`, plus either a file
-  `path` or `destination: stdout`.
-- `destinations` names the receivers for reminders and hook events. Use verified HTTPS for
-  reminders beyond loopback.
+- `package.root`: absolute path to the packaged policy directory.
+  Every path in the file and `--runtime-config` itself must be absolute without symbolic links (relative paths fail with `platform.runtime-config.path`).
+- `identity.databaseId`: permanent name recorded on first `apply` and verified on every later command.
+- `listener`: `bind` plus `tlsTermination: operator-controlled-upstream` behind your TLS edge (`loopback-plaintext` is refused outside loopback).
+- `secretProviders.file.root` and `*Ref` keys: resolved without trailing newlines (a trailing newline in a database URL makes `serve` exit 3 with a database-name error).
+- `database.runtimeUrlRef` and `database.migrationUrlRef`: distinct PostgreSQL roles so serving cannot rewrite the activation ledger, following `database.transport` (`verified-tls` accepts omitted/`require`/`verify-full` and optional `database.caBundleRef`, `loopback-plaintext` accepts omitted/`disable` only and refuses `require`/`verify-full` with `platform.database.sslmode-transport-mismatch` and non-loopback hosts with `platform.database.transport-host-mismatch`).
+- `authentication.oidc.issuers`: `issuer`, `audience`, and explicit `allowedClients`.
+- `taskGrantStatus`: task authorities to query before booking, or `unchecked-final-fifteen-minutes` (accepts grants with at most 15 minutes left without a status call).
+- `audit`: `hashKeyRef` (`openssl rand -hex 32`) plus `path` or `destination: stdout`.
+- `destinations`: verified HTTPS receivers for reminders and hook events beyond loopback.
 
-[Scheduling configuration](../../reference/scheduling-configuration/) lists every key and default.
-
-Check the file offline against your project. Nothing is read from the database or the network:
+See [Scheduling configuration](../../reference/scheduling-configuration/) for every key and default.
+Check offline (no database or network access):
 
 ```sh
 schedulingctl check ./scheduling --runtime-config /etc/registry-scheduling/runtime.yaml
 ```
 
-```text
-Authoring check passed.
-databaseAccess: false
-networkAccess: false
-```
-
 ### Use Keycloak for catalogue reads
 
-Follow the [Keycloak issuer recipe](../advanced/connect-an-oidc-issuer/#keycloak)
-for the entry under `authentication.oidc.issuers`. Set `audience` to your
-Scheduling API client ID in Keycloak. Give the calling client's service account
-a role on that API client so Keycloak includes it in the access token's
-audience. Attach `scheduling:read` as a default client scope to the calling
-client, or use the scope you configured in `readsScope`.
-
-After Scheduling is ready, obtain a client-credentials access token and call
-`GET /v1/locations`. Expect HTTP `200`. If you receive
-`authentication.refused`, check the issuer URL, token type, audience and
-`allowedClients`. If you receive `profile.not-authorized`, check that the
-token contains the read scope in the configured `scopeClaim`.
-
-A hold or appointment requires a token carrying a [Scheduling task
-grant](../../reference/scheduling-task-grants/). A catalogue token without the
-grant receives HTTP `403` with `operation.not-authorized` on a hold request.
-To book with Keycloak, provision and verify a grant flow that binds the token
-to the exact Scheduling resource and action. The catalogue setup above issues
-the identity used for the read.
+Follow the [Keycloak issuer recipe](../advanced/connect-an-oidc-issuer/#keycloak), set `audience` to the Scheduling API client ID, give the calling service account a role on that client, and attach `scheduling:read` (or `readsScope`) as a default client scope.
+Verify with a client-credentials token against `GET /v1/locations` (expect HTTP `200`, `authentication.refused` indicates issuer, token type, audience, or `allowedClients` mismatch, and `profile.not-authorized` indicates a missing read scope).
+Holds and appointments also require a [Scheduling task grant](../../reference/scheduling-task-grants/), returning HTTP `403` `operation.not-authorized` without one.
 
 {/* Evidence: products/platform/journeys/own-provider.sh, write_keycloak_recipe,
     keycloak_default_scope, step_token, call_request;
@@ -184,124 +127,25 @@ the identity used for the read.
     crates/registry-scheduling/src/auth.rs; crates/registry-scheduling/src/http.rs,
     create_hold; products/scheduling/generated/registry-scheduling.openapi.json. */}
 
-## Package the policy
+## Package and provision PostgreSQL
+
+Package the policy into a fresh directory (`--output` refuses an existing one) and optionally pin `package.expectedDigest` to the returned `packageDigest`:
 
 ```sh
 schedulingctl package ./scheduling --output /etc/registry-scheduling/package
 ```
 
-```text
-Package written.
-packageDigest: sha256:<digest>
-runtimeConfigurationIncluded: false
-secretsIncluded: false
-```
-
-`--output` refuses a directory that already exists. The package holds `scheduling.yaml` and a
-`SHA256SUMS` file. Set `package.expectedDigest` to the digest if the runtime must refuse any other
-package.
-
-The URLs in `database.runtimeUrlRef` and `database.migrationUrlRef` follow the
-transport in the runtime file.
-With `database.transport: verified-tls` (the default), these URLs can omit `sslmode` or
-set it to `verify-full` or `require`. The runtime verifies the server certificate chain and
-hostname and refuses `verify-ca`. `database.caBundleRef` names the CA bundle when a private CA
-issued the server certificate.
-
-With `database.transport: loopback-plaintext`, the runtime connects without TLS. Every host in
-both URLs must then be a Unix socket, a numeric loopback address such as `127.0.0.1` or `::1`, or
-`localhost` resolving only to loopback addresses. Any other host is refused with
-`platform.database.transport-host-mismatch`. The runtime resolves `localhost` when loading the runtime
-file. The pool dials only the checked addresses. Omit `sslmode` or set it to `disable`. The runtime
-refuses `require` and `verify-full` with `platform.database.sslmode-transport-mismatch`. Set the
-transport to `verified-tls` to use TLS, or remove `sslmode` from the URL to keep the configured
-plaintext transport. Use `loopback-plaintext` only when PostgreSQL shares the runtime's host or
-network namespace. `caBundleRef` has no effect under a plaintext transport.
-`private-network-plaintext` requires development posture. See the
-[configuration reference](../../reference/scheduling-configuration/#database).
-
-{/* Evidence: crates/registry-platform-postgres/src/lib.rs parse_runtime_url, postgres_connection;
-    crates/registry-platform-config/src/blocks.rs, DatabaseTransport, check_database_hosts(), DatabaseUrlError;
-    crates/registry-scheduling/src/store.rs, driver_config, a_loopback_name_reaches_the_pool_as_numeric_loopback_addresses. */}
-
-## Provision PostgreSQL
-
-Your runtime file already names the roles, their passwords, and the database. They are the URLs in
-`database.migrationUrlRef` and `database.runtimeUrlRef`. `provision` reads the runtime file and the
-package it names, so write the file and build the package first. Put both database URLs in their
-secret files, then run `schedulingctl provision` once as a PostgreSQL role that can create roles and
-databases:
+With both database URLs in their secret files, provision PostgreSQL once using an administrator role with `CREATEROLE` and `CREATEDB` (superuser is not required):
 
 ```sh
 schedulingctl provision --runtime-config /etc/registry-scheduling/runtime.yaml --admin-url-file admin-url
 ```
 
-The `admin-url` file holds one PostgreSQL URL for that administrator, for example
-`postgresql://admin:PASSWORD@db.example.org:5432/postgres`. The administrator needs `CREATEROLE` and
-`CREATEDB` and does not need to be a superuser. The URL must name the same host and port as the two
-product URLs, or `provision` refuses it as `platform.provision.target-mismatch`. It must also name a
-database other than the product database, such as `postgres`, or `provision` refuses it as
-`platform.provision.target-invalid`. Where the administrator may connect only to the product
-database, `provision` cannot run: add `--print-sql` and give the script to the person who
-administers the server. To pass the URL in
-an environment variable instead, use `--admin-url-env NAME`. The administrator connection follows
-`database.transport`. By default it requires TLS and verifies the server certificate against
-`database.caBundleRef` or the platform roots.
-For the administrator URL with verified TLS, omit `sslmode` or set it to `verify-full` or
-`require`. Both check the server
-certificate chain and hostname. The URL parser refuses `sslmode=verify-ca`.
-When the runtime file sets `database.transport: loopback-plaintext`, `provision` connects in
-plaintext. The administrator URL must then name one TCP host, either a numeric loopback address
-such as `127.0.0.1` or `::1` or `localhost` resolving only to loopback addresses. Its `sslmode`
-must be omitted or `disable`.
-For `private-network-plaintext`, use `--print-sql`.
-The command never prints the administrator URL or a password.
-
-The command:
-
-- Creates the migration role and the runtime role, each with `LOGIN` and no other privilege.
-- Creates the database and closes it to `PUBLIC`.
-- Grants both roles `CONNECT` on the database.
-- Gives the migration role `USAGE` and `CREATE` on the `public` schema, takes `CREATE` on it
-  from `PUBLIC`, and gives the runtime role `USAGE` on it.
-
-Run it again at any time. It creates only what is missing. It refuses a role that exists with a
-different password than its URL holds, and tells you which role.
-
-If a database administrator must run the SQL, add `--print-sql` and leave out the administrator
-flags. The command connects to nothing and prints the script. Each `CREATE ROLE` is followed by a
-`\password` line that prompts for the password in `psql`, so the script holds no password:
-
-```sql
--- provision script, product scheduling. Nothing was run.
--- For a server where these objects do not exist yet. Review, then run with psql as an
--- administrator that has CREATEROLE and CREATEDB. It stops at the first error.
-\set ON_ERROR_STOP on
-SET createrole_self_grant = 'set,inherit';
-CREATE ROLE "scheduling_migration" LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOBYPASSRLS;
-\password "scheduling_migration"
-CREATE ROLE "scheduling_runtime" LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOBYPASSRLS;
-\password "scheduling_runtime"
-CREATE DATABASE "scheduling" WITH ALLOW_CONNECTIONS false;
-REVOKE ALL ON DATABASE "scheduling" FROM PUBLIC;
-GRANT CONNECT ON DATABASE "scheduling" TO "scheduling_migration", "scheduling_runtime";
-ALTER DATABASE "scheduling" ALLOW_CONNECTIONS true;
-\connect "scheduling"
-REVOKE CREATE ON SCHEMA public FROM PUBLIC; GRANT USAGE, CREATE ON SCHEMA public TO "scheduling_migration"; GRANT USAGE ON SCHEMA public TO "scheduling_runtime";
-```
-
-The names come from your URLs. Add `--format json` for a report of each statement and its outcome.
-
-`provision` grants the runtime role `CONNECT` on the database and `USAGE` on the `public` schema,
-and running `provision` again restores that grant. `apply` grants it the rest of what serving needs:
-read and write on the Scheduling tables, usage and select on the outbox identity sequence, and read
-on the activation ledgers. It reissues those grants on every run, so a table a later migration adds
-is covered, but it does not restore `USAGE` on `public`.
-
-Under the default `verified-tls` transport, the runtime requires TLS on its database connection
-and refuses one it cannot verify. `database.caBundleRef` names the CA bundle when a private CA
-fronts PostgreSQL. With `loopback-plaintext`, the runtime connects to the checked loopback hosts
-without TLS.
+Use `--admin-url-env NAME` to supply the administrator URL by environment variable instead.
+The administrator URL must match the product host and port (`platform.provision.target-mismatch` otherwise), connect to a maintenance database such as `postgres` rather than the product database (`platform.provision.target-invalid` otherwise), and follow `database.transport` (use `--print-sql` for `private-network-plaintext` or when a DBA must run SQL manually).
+`provision` is idempotent, never prints credentials, creates both `LOGIN`-only roles and the database (revoking `PUBLIC` access and `CREATE` on `public`, granting `CONNECT` to both roles, `USAGE`/`CREATE` on `public` to migration, and `USAGE` on `public` to runtime), and refuses an existing role whose password differs.
+`--print-sql` writes the reviewable `psql` script with interactive `\password` prompts instead of passwords.
+`apply` grants table, sequence, and read-only ledger access to the runtime role on every run, while re-running `provision` restores `USAGE` on `public`.
 
 {/* Evidence: crates/registry-schedulingctl/src/provision.rs;
     crates/registry-platform-provision/src/admin.rs, admin_config_with_resolver(), AdminConfigError;
@@ -309,75 +153,37 @@ without TLS.
     crates/registry-schedulingctl/src/activation.rs, RoleMode;
     products/scheduling/examples/standalone-exact-time/runtime.example.yaml, database. */}
 
-## Plan and apply
+## Plan, apply, and load environment records
 
-`plan` connects with the runtime credential and writes nothing:
+`plan` reads with the runtime credential and writes nothing.
+`apply` uses the migration credential to migrate the schema, publish the policy, grant runtime access, and record the activation in one transaction (`--operator-reference` is stored as a keyed hash, `--backup REF` records your pre-apply backup):
 
 ```sh
 schedulingctl plan --runtime-config /etc/registry-scheduling/runtime.yaml
-```
-
-```text
-Activation planned; nothing was written.
-changesPending: true
-databaseIdCheck: initial
-pendingSchemaVersions: [100]
-policy: {"activeDigest":null,"candidateDigest":"sha256:<digest>","revision":2,"revisionAdvances":true}
-refusals: []
-```
-
-`apply` connects with the migration credential and, in one transaction, creates the schema,
-publishes the policy, grants the runtime role its access, and records the activation. The operator
-reference is kept only as a keyed hash; `--backup REF` records the backup you took first.
-
-```sh
 schedulingctl apply --runtime-config /etc/registry-scheduling/runtime.yaml \
   --operator-reference CHG-1234
 ```
 
-```text
-Package activated.
-applyOrder: 1
-effects: {"policyDigest":"sha256:<digest>","policyRevision":2,"policyRevisionAdvanced":true,"schedulingIdAdopted":true}
-schemaVersionsApplied: [100]
-```
+Callers pass the published `policyRevision` on each booking.
+Reapplying the active package fails with `schedulingctl.activation.package-already-active`.
+Resolve any `duplicateKey` diagnostic in the offering and identity configuration before retrying commitments under the [task-grant contract](../../reference/scheduling-task-grants/).
 
-Callers send the published `policyRevision` with each booking. Applying the active package again is
-refused with `schedulingctl.activation.package-already-active`.
-
-For commitment authorisation, use the existing
-[task-grant contract](../../reference/scheduling-task-grants/). Resolve any `duplicateKey`
-diagnostic in the owning offering and identity configuration before retrying a commitment.
-
-## Apply the environment records
-
-The supply lives in the database, not in the package. Apply `records.yaml`:
+Supply lives in PostgreSQL, not in the package. Apply `records.yaml`:
 
 ```sh
 schedulingctl records apply --runtime-config /etc/registry-scheduling/runtime.yaml \
   /etc/registry-scheduling/records.yaml
 ```
 
-```text
-Environment records applied.
-applied: {"exceptions":1,"locations":2,"members":3,"pools":2,"windows":0}
-```
-
 :::danger
-`records apply` replaces every record the database holds with the document you pass. A location,
-pool, member, window, or closure the document leaves out is gone. It refuses only to move, remove,
-or shrink a window below its live holds and appointments, and names the window and the deficit.
+`records apply` replaces every record the database holds with the document you pass.
+Any omitted location, pool, member, window, or closure is deleted.
+It refuses only to move, remove, or shrink a window below its live holds and appointments, naming the window and deficit.
 :::
 
-On a reapply that mixes previously activated windows with new or revised ones, every unchanged
-window at its recorded `revision` keeps its existing physical resource allocations ahead of new
-and revised windows, regardless of its position in `windows`. Removed and revised windows release
-their prior allocations first, and new and revised windows then reserve `resources` in authored
-`windows` list order from the remaining supply. Reordering `windows` without advancing a window's
-`revision` does not move its existing allocation. To change or recompute an existing window's
-allocation, advance that window's `revision` above its recorded revision head in `records.yaml`
-and place overlapping windows in the intended authored order. Run `schedulingctl explain PROJECT`
-to inspect the authored `windows` order offline before applying.
+On a reapply, unchanged windows at their recorded `revision` keep their physical resource allocations ahead of new or revised windows regardless of list order.
+Removed and revised windows release prior allocations first, then new and revised windows reserve `resources` in authored `windows` order.
+To recompute a window's allocation, advance its `revision` and order overlapping windows as intended, inspecting order offline with `schedulingctl explain PROJECT`.
 
 {/* Evidence: crates/registry-schedulingctl/src/project.rs, explain();
     crates/registry-scheduling/src/store.rs, replace_facts_in_transaction, replace_window_resource_claims, StoreError::WindowRevision;
@@ -385,38 +191,12 @@ to inspect the authored `windows` order offline before applying.
 
 ### Publish resource availability and absences
 
-Individual pool members may add `availability` with dated `openings` and `closures`, each a
-bounded list of `{start, end}` instants.
-Omitted openings add no opening constraint, and `openings: []` publishes no supply.
-The union of the openings intersects the member's static `available` flag and the offering's
-location calendar.
-Overlapping or adjacent openings form continuous supply, closures win, and every interval is
-half-open.
-Supply must cover the complete occupied interval, including setup and cleanup.
-Resolve local calendars and ambiguous or nonexistent local times at the source before sending
-RFC 3339 instants.
-Each list contains at most 256 intervals, each positive and at most 3,650 days.
+Pool members may carry dated `availability` with `openings` and `closures` (up to 256 half-open RFC 3339 `{start, end}` intervals per list, each positive and at most 3,650 days, with local calendars resolved at source).
+Omitted `openings` add no constraint, `openings: []` publishes no supply, closures win, and supply must cover the full occupied interval including setup and cleanup.
 
-Recording an absence blocks new admissions, rescheduling into that absence, and confirmation of an
-affected hold.
-Existing bookings and holds are not cancelled or reassigned.
-`records apply --format json` includes `resourceImpacts`: the first 256 affected live resource
-allocations, their claim identifiers and occupied intervals, and the exact total from a current
-database snapshot after the apply.
-A reservation can appear once for each affected resource, and a window appears through its own
-resource reservation without counting each booking in it again.
-Removed resources and stock reductions below simultaneous commitments are included alongside
-absences.
-The report contains no owner identity or absence reason.
-It is a current impact read, not a promise that supply stayed unchanged after publication.
-Use scoped appointment reads to inspect further bookings and arrange an authorised reschedule or
-cancellation; affected holds can be released or expire normally.
-Resource catalogue and ordinary availability responses do not disclose these dated facts or
-personnel information.
-
-Availability cursors last at most 15 minutes.
-Callers deduplicate entries by their start when a policy, records, or runtime change overlaps an
-in-flight listing.
+Absences, removed resources, and stock reductions block new admissions, reschedules into the gap, and confirmation of affected holds, without cancelling or reassigning existing bookings.
+Run `records apply --format json` to read `resourceImpacts` (up to 256 affected live allocations plus exact total, without owner identity or absence reason), then use scoped appointment reads to arrange authorised reschedules or cancellations.
+Availability cursors last at most 15 minutes, and callers deduplicate overlapping entries by start time.
 
 {/* Evidence: crates/registry-schedulingctl/src/records.rs resource_impacts;
     crates/registry-scheduling-core/src/resource_availability.rs ResourceAvailability. */}
@@ -425,126 +205,64 @@ in-flight listing.
 
 ```sh
 scheduling --runtime-config /etc/registry-scheduling/runtime.yaml serve
-```
-
-Startup verifies the package against the activation record. It refuses a schema with pending
-versions, a package that was not applied, and a database that names another `databaseId`. It logs
-`verified Scheduling package` with the digest but not the address it listens on. Ask the readiness
-route instead:
-
-```sh
 curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8105/ready
 ```
 
-```text
-200
-```
-
-`/ready` answers unavailable while PostgreSQL is unreachable, while the schema is not the one
-this release expects, and while the audit destination refuses writes, because no booking proceeds
-without its audit entry.
+Startup verifies the package against the activation record and refuses pending schema migrations, an unapplied package, or a mismatched `databaseId`.
+`/ready` returns `200` when PostgreSQL, schema version, and the audit destination are healthy, and unavailable otherwise because no booking proceeds without audit.
 
 ## Read the deployment
 
-`status` names the active package and every activation:
+Inspect activations and undelivered reminder intents:
 
 ```sh
 schedulingctl status --runtime-config /etc/registry-scheduling/runtime.yaml
-```
-
-```text
-Activation status read.
-pendingSchemaVersions: []
-schemaVersion: 100
-verifiedPackageDigest: sha256:<digest>
-```
-
-`intents` lists the intents nobody is delivering: each one that fell due while no reminder
-destination is configured, and any intent the destination refused, that failed every attempt, or
-that could not be read or rendered. A reminder dropped because its appointment was cancelled or
-moved is not listed.
-
-```sh
 schedulingctl intents --runtime-config /etc/registry-scheduling/runtime.yaml
 ```
 
-```text
-Undelivered delivery intents listed.
-intents: [{"appointmentRevision":1,"attempts":1,"deliveryState":"local","purpose":"confirmation",...}]
-```
+`intents` lists due intents with no configured reminder destination plus refused, exhausted, or unrenderable intents (dropped reminders for cancelled or moved appointments are omitted).
 
 ## Recover outbound deliveries
 
-Configure the receiver to acknowledge only after the acceptance you rely on, such as a durable
-enqueue. Scheduling can treat a successful response with an empty body as final delivery.
-Use an `https://` observer URL with `transport: verified-tls` for authenticated delivery status.
-Omit `allowedPrivateCidrs` with this transport.
-Before choosing private HTTP, review the [observer trust requirements](../../security/scheduling/#deployment-posture).
-Check the private HTTP observer's transport and ranges before activation.
-In production, look for `platform.posture.destination-private-plaintext` at the binding's
-`transport` member. See the [observer destination settings](../../reference/scheduling-configuration/#hook-destinations).
+Acknowledge observer hooks and reminders only after durable acceptance, as Scheduling can treat a `2xx` empty body as final delivery.
+Use `https://` with `transport: verified-tls` (omitting `allowedPrivateCidrs`) for authenticated delivery status.
+Before using private HTTP, review [observer trust requirements](../../security/scheduling/#deployment-posture) and [hook destination settings](../../reference/scheduling-configuration/#hook-destinations) (`platform.posture.destination-private-plaintext` flags private HTTP in production).
+
+Production enforces the [shared peer policy](../deployment-posture/) on observer hooks, reminders, and delivery intents: development receivers cause `destination-policy-refused` in observer audit and `delivery_failed` retries for reminders and intents.
+Fix the receiver before retry attempts exhaust, deduplicating by event ID.
+Observer hooks and reminder intents have no operator replay.
 
 {/* Evidence: crates/registry-scheduling/src/config.rs
     signed_observer_private_transport_is_admitted_with_an_explicit_range,
     signed_observer_admission_reports_shared_refusals_before_key_lookup;
     crates/registry-platform-hooks/src/delivery/destination.rs send_delivery;
-    crates/registry-platform-hooks/src/delivery/service.rs accept_handler_answer. */}
-
-Production applies the [shared peer policy](../deployment-posture/) to appointment observer hooks,
-reminders, and delivery intents. An observer attempt refused because the receiver declares
-development records `destination-policy-refused` in the delivery audit. Reminder and intent
-attempts record `delivery_failed` and use the existing backoff. Restore the correctly configured
-receiver before the remaining attempts run. Deduplicate retries by event ID, since the receiver
-may already have accepted the request. Observer hooks and reminder intents have no operator replay.
-
-{/* Evidence: crates/registry-scheduling/tests/postgres_commitments.rs,
+    crates/registry-platform-hooks/src/delivery/service.rs accept_handler_answer;
+    crates/registry-scheduling/tests/postgres_commitments.rs,
     observer_hook_response_posture_is_enforced_by_the_activated_worker,
     configured_reminder_worker_retries_a_development_response,
     a_signed_reminder_uses_the_standard_webhooks_delivery_contract. */}
 
 ## Watch the metrics
 
-Add a `metricsListener` block to `runtime.yaml` to serve Prometheus text. The example files carry
-one on `127.0.0.1:9105`. Without the block, Scheduling serves no metrics. The socket must be
-loopback or private, and must not be the `listener` socket. In a container whose private address is not known when you write the file, set `metricsListener.networkExposure: container-private` to bind `0.0.0.0`: see [Scrape metrics from a container](../stuck-work/#scrape-metrics-from-a-container). `GET /metrics` on that socket answers
-the series below and nothing else. The public listener does not route `/metrics`.
+Configure `metricsListener` on a loopback or private socket distinct from `listener` (or `metricsListener.networkExposure: container-private` for `0.0.0.0`, see [Scrape metrics from a container](../stuck-work/#scrape-metrics-from-a-container)) to expose Prometheus text at `GET /metrics`.
+The public listener never serves `/metrics`.
 
 | Series | Labels | Meaning |
 | --- | --- | --- |
-| `scheduling_http_requests_total` | `route`, `method`, `status`: `1xx`, `2xx`, `3xx`, `4xx`, `5xx`, `other` | Answered HTTP requests, by route template and status class |
-| `scheduling_outbox_items` | `state`: `pending`, `leased`, `delivered`, `dead-lettered`, `expired`, `unknown`, `cancelled` | Gauge of reminder and notice intents by stored state, read from the database at each scrape |
-| `scheduling_outbox_oldest_pending_age_seconds` | none | Gauge of how many seconds the oldest pending intent has been eligible for pickup, which is its due time, or the end of its last retry back-off. An intent that is still waiting out a back-off is not counted. Zero when none is overdue |
-| `scheduling_hook_deliveries` | `state`: `pending`, `leased`, `delivered`, `dead-lettered`, `expired` | Gauge of observer-hook deliveries by stored state, read at each scrape |
-| `scheduling_hook_oldest_pending_age_seconds` | none | Gauge of how many seconds ago the oldest pending hook delivery's event was captured. Zero when none is pending |
-| `scheduling_worker_last_success_age_seconds` | `worker`: `hold-expiry`, `retention` | Gauge of seconds since the worker last finished a pass |
-| `scheduling_metrics_sample_failures_total` | `queue`: `outbox`, `hook-deliveries` | Scrapes in which that queue could not be read |
-| `scheduling_request_refusals_total` | `check`: the closed set of 45 failed checks, every value published at zero | Requests refused, by the check that failed. Each refusal also writes one `request refused` log line with `failed_check`, at most five per check per minute, with `suppressed` counting what a window held back. Neither carries a token, claim, client, subject or identifier |
+| `scheduling_http_requests_total` | `route`, `method`, `status`: `1xx`, `2xx`, `3xx`, `4xx`, `5xx`, `other` | Answered HTTP requests by route template and status class |
+| `scheduling_outbox_items` | `state`: `pending`, `leased`, `delivered`, `dead-lettered`, `expired`, `unknown`, `cancelled` | Reminder and notice intents by stored state, read at each scrape |
+| `scheduling_outbox_oldest_pending_age_seconds` | none | Seconds the oldest overdue pending intent has been eligible (excludes retry back-off), or `0` |
+| `scheduling_hook_deliveries` | `state`: `pending`, `leased`, `delivered`, `dead-lettered`, `expired` | Observer-hook deliveries by stored state, read at each scrape |
+| `scheduling_hook_oldest_pending_age_seconds` | none | Seconds since the oldest pending hook event was captured, or `0` |
+| `scheduling_worker_last_success_age_seconds` | `worker`: `hold-expiry`, `retention` | Seconds since the worker last completed a pass (from process start until first success) |
+| `scheduling_metrics_sample_failures_total` | `queue`: `outbox`, `hook-deliveries` | Scrapes where reading that queue failed |
+| `scheduling_request_refusals_total` | `check`: closed set of 45 failed checks, all published at zero | Refused requests by failed check (also logs up to 5 `request refused` lines per check per minute with `failed_check` and `suppressed`, never tokens or identifiers) |
 
-Every state is listed, with a zero when no row is in it. Watch
-`scheduling_outbox_items{state="dead-lettered"}` and
-`scheduling_hook_deliveries{state="dead-lettered"}`, the work that gave up and needs a person.
-A growing `scheduling_outbox_oldest_pending_age_seconds` or
-`scheduling_hook_oldest_pending_age_seconds` means work is waiting and nothing is delivering it.
-The outbox age leaves out intents that are waiting for a retry back-off to end, so it measures
-overdue work only.
-
-The queue gauges are read from PostgreSQL in read-only transactions. Both reads of one scrape share
-one 5 second deadline, and each read's statement timeout is the time left, so the server cancels a
-slow query. A read that starts after a slower one has used the deadline fails with `no-time-left` and never starts.
-When a read fails, the runtime logs a warning with the error class (`sqlstate-<code>`, `connection-closed`, `query`, `timeout`, `no-time-left` or `pool`), adds one to
-`scheduling_metrics_sample_failures_total` for that queue, and leaves that queue's series out of
-the scrape. A missing series is therefore a failed read, never a zero. Alert on
-`absent(scheduling_outbox_items)` as well as on the values.
-
-`scheduling_worker_last_success_age_seconds` covers the two loops that Scheduling owns: hold
-expiry, which wakes every 2 seconds, and retention, which runs about every 60 seconds. Retention
-counts as a success only when all of its erase passes finish. Until a worker's first success the
-gauge counts from process start, so a worker that never succeeds shows an age that keeps growing.
-The reminder dispatcher and the hook delivery worker belong to shared platform crates and are not
-in this series. Watch their backlog through the outbox and hook gauges above.
-
-Counters and worker ages are per process and restart at zero. The queue gauges read the shared
-database, so every replica reports the same values.
+Alert on `dead-lettered` counts, growing oldest-pending ages, and `absent(scheduling_outbox_items)`.
+Both database queue reads run in read-only transactions sharing one 5-second scrape deadline (each with remaining statement timeout, a late read fails with `no-time-left`).
+A failed read logs its error class (`sqlstate-<code>`, `connection-closed`, `query`, `timeout`, `no-time-left`, or `pool`), increments `scheduling_metrics_sample_failures_total`, and omits that queue's series rather than reporting zero.
+Hold expiry runs every 2 seconds and retention about every 60 seconds (succeeding only when all erase passes finish).
+Counters and worker ages are per process, while queue gauges reflect the shared database.
 
 {/* Evidence: crates/registry-scheduling/src/metrics.rs, Metrics, Worker and render;
     crates/registry-scheduling/src/store.rs, outbox_depth and hook_delivery_depth;
@@ -553,59 +271,45 @@ database, so every replica reports the same values.
 
 ## Change the policy
 
-Edit the project and run `schedulingctl test`. Package into a new directory, set `package.root`
-to it, then plan and apply. The apply publishes the next policy revision, and a caller still
-holding the old one is refused with `policy.changed` and reads the service again.
-
-An offering with live holds or appointments must keep its service, location, mode, and pool or
-window. A change to any of them is refused with `schedulingctl.activation.policy-in-use`; let the
-bookings end or move them first. Any earlier package can be applied again as a new activation.
+Run `schedulingctl test`, package into a new directory, update `package.root`, then `plan` and `apply`.
+The new activation advances `policyRevision` (callers on the old revision receive `policy.changed` and re-read).
+An offering with live holds or appointments must keep its service, location, mode, and pool or window (`schedulingctl.activation.policy-in-use` otherwise).
+Earlier packages can be reapplied as a new activation.
 
 ## Retention
 
-The runtime runs its own retention sweep. Three keys under `retention` each default to seven
-days, a placeholder rather than a recommendation. Each is the longest the data is kept; the sweep
-erases it once the period has passed:
+The built-in retention sweep enforces three keys under `retention` (each defaults to 7 days, a placeholder rather than a recommendation):
 
-- `receiptRetentionDays`: how long an idempotency receipt lasts. A retry after that is refused
-  with `idempotency.expired`.
-- `claimOwnerRetentionDays`: how long after an appointment ends, or a hold lapses, the caller's
-  issuer and subject stay on it.
-- `hookPayloadRetentionDays`: how long a hook event's payload is kept, for retries while it is
-  undelivered and for inspection, through the database, once it is dead-lettered.
+- `receiptRetentionDays`: idempotency receipt lifetime (retries after expiry fail with `idempotency.expired`).
+- `claimOwnerRetentionDays`: how long the caller's issuer and subject remain on an ended appointment or lapsed hold.
+- `hookPayloadRetentionDays`: how long hook event payloads stay stored for retries and dead-letter inspection.
 
 `audit.retentionDays` (default 90) removes rotated audit files.
 
 :::danger
-Once `claimOwnerRetentionDays` passes, the appointment no longer belongs to anyone: its former
-owner can no longer read, list, or recover it, and no receipt for it can be replayed. Set the key
-to the period your callers need to look a booking up again.
+Once `claimOwnerRetentionDays` passes, the appointment no longer belongs to anyone: its former owner can no longer read, list, or recover it, and no receipt for it can be replayed.
+Set the key to the period callers need to look up a booking again.
 :::
 
 ## Upgrade
 
-Before 1.0, a release reads only the state its immediate predecessor wrote, so upgrade one release
-at a time: install the next release, run `plan`, which lists the pending schema versions, take a
-backup, `apply` with `--backup`, then restart `serve`. A runtime started against a schema older
-than its own refuses to start until you apply.
+Before 1.0, upgrade one release at a time: install the next release, run `plan` to check pending schema versions, take a backup, run `apply --backup`, and restart `serve`.
+A runtime refuses to start against an older schema.
 
 :::danger
-A schema migration cannot be undone by applying an earlier package. Restore the backup you named in
-`--backup` instead. A release that starts a fresh baseline says so in its notes and must be applied
-to a new, empty database; the old ledger is not carried over.
+A schema migration cannot be undone by applying an earlier package.
+Restore the backup named in `--backup` instead.
+A release starting a fresh baseline states so in its notes and requires a new, empty database without carrying over the old ledger.
 :::
 
 ## Next
 
-- The [Registry Scheduling overview](../../start/scheduling/) explains holds, task grants, and
-  recovery from the caller's side.
-- [Registry Scheduling API](../../reference/apis/registry-scheduling/) lists the routes and
-  problem codes.
+- [Registry Scheduling overview](../../start/scheduling/)
+- [Registry Scheduling API](../../reference/apis/registry-scheduling/)
 
 {/* Evidence: crates/registry-schedulingctl/src/{activation,records,intents}.rs;
     crates/registry-scheduling/src/store/activation.rs, publication and PolicyInUse;
     crates/registry-scheduling/src/runtime.rs, startup ready() and check_active_package(), workers
     and retention; crates/registry-scheduling/src/http.rs, ready();
     crates/registry-schedulingctl/src/project.rs, package(); crates/registry-platform-config/src/loader.rs,
-    validate_absolute_lexical_path(); crates/registry-scheduling/src/config.rs. Success lines observed with scheduling 0.42.0-dev against
-    PostgreSQL 17, the standalone-exact-time project, and single-role credentials. */}
+    validate_absolute_lexical_path(); crates/registry-scheduling/src/config.rs. */}

@@ -15,30 +15,33 @@ standards_referenced: []
 
 import QuickstartMeta from '../../../components/QuickstartMeta.astro';
 
-You will render one letter with Registry Render twice, once at a terminal and once over HTTP, and
-prove the two PDFs are the same bytes.
+Render one letter twice with Registry Render: once in a terminal and once over HTTP.
+Then confirm both PDFs have identical bytes.
 
 <QuickstartMeta
   outcome="One letter rendered offline and by a local service, with identical PDF bytes."
-  time="About 15 minutes, plus the build"
+  time="About 15 minutes"
   level="Local evaluation only"
-  prerequisites={['A Registry Stack checkout and the Rust toolchain', 'curl, jq, and openssl', 'A free loopback port 64123']}
+  prerequisites={['Linux amd64 or arm64 with GNU libc 2.34 or later, or macOS arm64', 'curl 7.76 or later, jq and openssl', 'A free loopback port 64123']}
 />
 
-## Build registry-render
+## Install registry-render
 
-Releases publish binaries for Linux amd64, Linux arm64, and macOS arm64, which
-[Deploy Registry Render](../../operate/registry-render/#install-the-binary) installs. This
-tutorial builds from the checkout so it needs no release tag. From the checkout's root:
+Check that the [latest release](https://github.com/registrystack/registry-stack/releases/latest) is 0.52 or later and supports your platform.
+If it is older, choose its documentation in the version picker.
 
-```sh test-skip="builds from source; the gate puts the binary under test on PATH"
-. scripts/cargo-runtime-library-path.sh
-registry_cargo_build "$PWD" --release --locked -p registry-render
-export PATH="$PWD/target/release:$PATH"
+To verify the publisher first, follow [Verify a release](https://github.com/registrystack/registry-stack/blob/main/release/VERIFY.md).
+In the verified directory, run `REGISTRY_RENDER_ASSET_DIR="$PWD" bash registry-render-install.sh`.
+
+For a first install with file checksums alone, run this in an empty directory.
+
+```sh test-skip="downloads the latest release installer"
+curl -fsSLO https://github.com/registrystack/registry-stack/releases/latest/download/registry-render-install.sh &&
+  bash registry-render-install.sh
 ```
 
-The helper also sets the library path the binary needs on macOS, so run every `registry-render`
-command in this terminal. Change to an empty directory in it, then:
+If your shell cannot find `registry-render`, run `export PATH="$HOME/.local/bin:$PATH"`.
+Check the installed version before continuing.
 
 ```sh
 registry-render --version
@@ -48,8 +51,10 @@ registry-render --version
 registry-render <version> (typst 0.15.1)
 ```
 
-{/* Evidence: scripts/cargo-runtime-library-path.sh, registry_cargo_build;
-    crates/registry-render/src/lib.rs, display_version and TYPST_PIN. */}
+For an upgrade, [install a specific release](../../operate/registry-render/#install-the-binary).
+
+{/* Evidence: crates/registry-render/install.sh, default_version, REGISTRY_RENDER_INSTALL_DIR and
+    REGISTRY_RENDER_ASSET_DIR; crates/registry-render/src/lib.rs, display_version and TYPST_PIN. */}
 
 ## Render offline
 
@@ -59,10 +64,8 @@ Scaffold a bundle:
 registry-render init render-work/bundle
 ```
 
-The bundle holds `render.yaml`, which declares one document type, `letter`; its Typst template;
-a JSON Schema for its data; an English label table; fonts; and a fixture. `init` also prints a
-first-render command; this one gives paths relative to this directory and the issuance time the
-rest of the tutorial uses:
+The bundle holds `render.yaml` (declaring one document type, `letter`), a Typst template, a JSON Schema for its data, an English label table, fonts and a fixture.
+Render the fixture offline with a fixed issuance time:
 
 ```sh
 registry-render compile \
@@ -77,9 +80,8 @@ registry-render compile \
 wrote render-work/letter.pdf (13292 bytes, pdf sha256 1e2dc9c981d19ef62549c3100395a106bc8fb30e01bef21c26844e45a0c29f9f, data sha256 685d9fbcaac74fea3e7ea7839e79da9f0ceb56e9cf218f9ae1fe9d0d0d09e9fa)
 ```
 
-`--issued-at` is the document's issuance time and the only clock the template sees, so your hashes
-match these. The `pdf sha256` identifies the file; the `data sha256` identifies the exact input it
-was rendered from.
+`--issued-at` sets the document's issuance time and is the only clock the template sees, so your hashes match these.
+`pdf sha256` identifies the output file, and `data sha256` identifies the input rendered into it.
 
 {/* Evidence: crates/registry-render/src/init.rs, scaffold;
     crates/registry-render/src/cli.rs, Compile and parse_issued_at. */}

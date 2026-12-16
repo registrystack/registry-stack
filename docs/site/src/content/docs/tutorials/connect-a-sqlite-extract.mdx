@@ -18,23 +18,20 @@ tutorial_test:
 
 import QuickstartMeta from '../../../components/QuickstartMeta.astro';
 
-If your institution publishes a read-only SQLite extract rather than an API, Registry Evidence can
-answer from that file without connecting to your database. You create a new project here, not the
-standalone one from your first assertion, prove it over synthetic extracts, and bind a file.
+If your institution publishes a read-only SQLite extract rather than an API, Registry Evidence can answer from that file without connecting to your database.
+Create a new SQLite-extract project, prove it against synthetic extracts and bind an extract path in the target.
 
 <QuickstartMeta
   outcome="A SQLite-extract Evidence project passing 13 fixture cases."
   time="About 15 minutes"
   level="Offline authoring with synthetic data"
-  prerequisites={['The Evidence component for rstack, v0.45.0 or later', 'A shell and an editor']}
+  prerequisites={[
+    { label: 'Evidence for rstack (0.49 or later)', href: '/tutorials/first-evidence-assertion/#install-registry-stack' },
+    'A shell and an editor',
+  ]}
 />
 
-Use v0.45.0 or later of the Evidence component, installed as in [your first Evidence
-assertion](../first-evidence-assertion/). It is the first release that reads Adapter packs, and the
-0.44.0 tools cannot read this project form.
-
-For the local commands in this tutorial, declare development in your shell.
-`rstack dev` sets this value for the processes it starts.
+Declare development in this shell so the local commands accept the starter's local signing key (`rstack dev` sets this automatically when it launches processes):
 
 ```sh
 export REGISTRY_STACK_POSTURE=development
@@ -105,7 +102,9 @@ WHERE reference = :record_reference
 ORDER BY record_id;
 ```
 
-The route binds `recordReference` to the named SQL parameter `record_reference`. A caller's value never becomes statement text. The pack pins its statement, schemas and extraction script by digest. When you review an asset change, `evidencectl check` refuses the stale pin and prints the file's new digest; copy it into the pack document.
+The route binds `recordReference` to the named SQL parameter `record_reference`, so caller input never becomes SQL text.
+The pack pins its statement, schemas and extraction script by digest.
+After editing a pack asset, run `rstack evidence check` to print the new digest and copy it into the pack document.
 
 {/* Evidence: crates/registry-evidencectl/templates/sqlite-extract/queries/record-status.sql;
     crates/registry-platform-sqlite/src/statement.rs, bind_values;
@@ -138,32 +137,22 @@ works](../../explanation/how-evidence-works/#what-do-i-define) explains each par
 
 ## Prove the starter
 
+`rstack evidence test` runs `check` first and then evaluates every fixture case:
+
 ```sh
-rstack evidence check . --target local-target.yaml --deny-warnings
 rstack evidence test . --target local-target.yaml --deny-warnings
 ```
 
 ```text test-expect
-Evidence project check: complete
-Project: .
-Target: local-target.yaml
-Explicit production setting platform.posture.issuer-loopback-plaintext at /authentication/oidc/issuers/primary/issuer. An issuer endpoint uses plain HTTP on loopback.
-Explicit production setting platform.posture.issuer-loopback-plaintext at /authentication/oidc/issuers/primary/jwksSource/uri. An issuer endpoint uses plain HTTP on loopback.
-Explicit production setting platform.posture.unrestricted-clients at /authentication/oidc/issuers/primary/allowedClients. This issuer entry admits a token from every client this issuer signs for.
-warning[evidence.posture.local-assurance] local-target.yaml:1:1 /assuranceProfile
-  Local assurance permits locally held signing keys; production refuses it
-  next: Build a production or evidence-grade package with a Transit signer.
-0 errors, 1 warning in 1 file
 PASS: check
 PASS: fixtures/record-status.yaml (13 cases)
 2 passed, 0 failed (13 cases evaluated)
 Proof: offline synthetic fixture evaluation; no live dependency readiness was checked
 ```
 
-Each case writes a read-only synthetic extract, and the `evidence` binary runs the fixed statement
-against it and evaluates the answer. Fixtures are how you run this project locally, because
-a development run has no way to bind an extract file.
-A warning or error names the file and key to correct.
+Each case creates a read-only synthetic extract and runs the fixed SQL statement through `evidence`.
+Fixtures are how you test this project locally, because `rstack dev` does not bind an extract file.
+Any error or warning names the file and key to fix.
 
 {/* Evidence: crates/registry-evidencectl/src/fixtures.rs, run_fixtures;
     crates/registry-platform-sqlite/src/statement.rs, materialize_fixture;
@@ -171,14 +160,13 @@ A warning or error names the file and key to correct.
 
 ## Adapt it to your extract
 
-Change these together, then rerun both commands:
+Update these files together, then rerun `rstack evidence test . --target local-target.yaml --deny-warnings`:
 
-1. In `adapter-packs/starter-source/queries/record-status.sql`, select only the facts the assertion needs from your table, keeping every caller value in a named parameter.
-2. In the pack, update the endpoint columns and parameters, route bindings, schemas and extraction script together. Preserve finite limits, including `maximumExtractAgeSeconds`, and refresh each changed asset's digest. In `evidence.yaml`, keep the Source inputs consistent with its lookup.
+1. In `adapter-packs/starter-source/queries/record-status.sql`, select only the facts the assertion needs and keep every caller value in a named parameter.
+2. In the pack, update columns, parameters, route bindings, schemas and the extraction script together. Keep finite limits including `maximumExtractAgeSeconds`, refresh changed asset digests, and keep `evidence.yaml` Source inputs aligned.
 3. In `functions/derive-record-status.rhai`, update the derivation for the private facts the pack returns.
-4. In `dev-authority.yaml`, update the grant for any identifier you renamed.
-5. In `fixtures/record-status.yaml`, replace the rows with invented ones and keep the refusal
-   cases that still apply.
+4. In `dev-authority.yaml`, update the grant for any renamed identifier.
+5. In `fixtures/record-status.yaml`, replace rows with synthetic data and keep applicable refusal cases.
 
 ## Bind an extract file
 
@@ -245,4 +233,5 @@ proves the file reachable on the target host with `rstack evidence doctor`.
 
 ## Next
 
-[Serve a lookup from a registry](../../configure/breg-evidence/#try-the-example)
+[Serve a lookup from a registry](../../configure/breg-evidence/#try-the-example) to expose a Base Registry Engine (BReg) register to Evidence.
+When you are ready to package this extract project, see [Test and deploy an Evidence project](../build-and-deploy-evidence-project/).

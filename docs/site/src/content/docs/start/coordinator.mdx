@@ -1,6 +1,6 @@
 ---
-title: Registry Coordinator overview
-description: What Registry Coordinator runs for an authorised caller, the five step types a workflow is built from, and what stays with each product a workflow calls.
+title: Registry Coordinator
+description: Keep a permit application moving across reviews, outages and restarts.
 status: draft
 owner: registry-docs
 source_repos:
@@ -11,147 +11,49 @@ locale: en
 standards_referenced: []
 ---
 
-[Registry Coordinator](../../reference/glossary/#registry-coordinator) runs a reviewed sequence of calls to other Registry Stack products and to
-external HTTP services an operator configured. It keeps the sequence going across waits of days or weeks, service outages, and restarts. Use it when a sequence such
-as "ask a reviewer, wait for the decision, then send the applicant a notice" has to continue
-without a person or a script holding it open.
+A permit application must go to a human reviewer, wait days for a decision, check the record again, and send the applicant a notice.
+Your process must survive restarts and outages without a script holding it open.
 
-{/* Evidence: products/coordinator/README.md;
-    crates/registry-coordinator/src/definition.rs, seal_revisions. */}
+[Registry Coordinator](../../reference/glossary/#registry-coordinator) follows the steps in a reviewed YAML [workflow](../../reference/glossary/#workflow).
+It saves each [run](../../reference/glossary/#run) in PostgreSQL and resumes it under the same rules it started with.
 
-Coordinator is optional. An application can prepare a Base Registry Engine (BReg) Proposal, obtain an exact Casework
-review, and apply it through BReg without running Coordinator. Use the
-[application adoption path](../adopt/#build-your-own-application) for that composition.
-
-## What you write, and what runs
-
-You write a **[workflow](../../reference/glossary/#workflow)**: a finite graph of steps in YAML, checked offline and packaged into an
-immutable artifact that an operator pins by digest. `workflow.yaml` names the operations the workflow may
-call, the typed input it accepts, and the steps from `start` to every finish. Each operation alias
-binds one exact versioned host operation, such as `casework.submit-review-request/v1`, to a
-logical connection name.
-
-Each start of that workflow is a **[run](../../reference/glossary/#run)**, which
-Coordinator keeps in its own PostgreSQL 17 or newer database. A run keeps the definition it was
-admitted under, so a later upgrade never changes a run in flight. A later Coordinator version that
-cannot restore that definition holds the run.
-
-A workflow is built from five step types:
-
-- `call` runs one product operation.
-- `choose` routes on one typed value, on a pure [Transform](../../reference/glossary/#transform)
-  written in bounded [Rhai](../../reference/glossary/#rhai), or on a `compare` of typed values that
-  needs no Transform. In a `compare`, a value that is missing or of the wrong type fails the run
-  instead of routing to `unmatched`. The `present` test is the exception, because it reads absence.
-- `wait-until` waits for an instant.
-- `wait-for` waits for a named result, such as a Casework review decision.
-- `finish` ends the run with a declared outcome and the output the workflow chooses to publish.
-
-`coordinatorctl check` compiles the project offline. It proves that each step a mapping reads has
-run on every route that reaches it, and it checks each path against the declared schemas. Values a
-schema leaves open, and values a Transform computes, are left to scenarios and the runtime.
-`coordinatorctl package` freezes the project into an immutable
-[package](../../reference/glossary/#package) whose digest the deployment pins.
-
-{/* Evidence: crates/registry-coordinator/src/authoring.rs, AuthoredStep, CoordinatorProject;
-    crates/registry-coordinator/src/store.rs, runs insert and the server_version_num < 170000
-    check (PostgreSQL 17 or later);
-    crates/registry-coordinator/src/definition.rs, seal_revisions;
-    crates/registry-coordinator/src/compare.rs, WRONG_TYPE. */}
-
-## How a run starts and waits
-
-An authorised caller starts a run with `POST /v1/runs`, giving the expected workflow revision, its
-input, and an idempotency key. An authored event trigger can also start one from a signed product
-event at `POST /v1/events/{workflowId}/{triggerId}`, and an authored calendar trigger starts one on a
-schedule with no caller. The same key with the same revision and input
-returns the same run, and the
-[API reference](../../reference/apis/registry-coordinator/) states what a conflicting reuse gets.
-
-A wait is durable state, not a sleeping process. A `wait-for` has a required `timeoutSeconds` and an
-optional `onTimeout` and `onCancel` route. Coordinator reads the awaited result on a schedule, and a
-Casework completion event only brings the next read forward. It carries no result and starts no
-run. [Author a Coordinator workflow](../../configure/coordinator/) gives the read timings.
-
-A timeout means the workflow stopped waiting, not that the review stopped.
-
-{/* Evidence: crates/registry-coordinator/src/http.rs, /v1/runs;
-    crates/registry-coordinator/src/event_trigger.rs, event_triggers;
-    crates/registry-coordinator/src/runtime.rs, DEFAULT_RESULT_CHECK_SECONDS and
-    minimum_observation_interval_seconds;
-    crates/registry-coordinator/src/review.rs, already-terminal. */}
+[Review an application and send a notice →](../../tutorials/review-an-application-and-send-a-notice/)
 
 ## What stays with each product
 
-Every product a run calls keeps its own authority. Coordinator calls each one over its public HTTP
-API with a service identity the operator configured, and that product decides, under its current
-policy, whether to allow the call. Being allowed to start a workflow grants nothing downstream. A
-wait, retry, or restart never renews an approval or widens its scope.
+For a single change that needs review, [your application](../adopt/#build-your-own-application) can submit a Proposal to Base Registry Engine (BReg) directly.
+Use Coordinator when work must continue across several calls or a long wait.
 
-Coordinator keeps the progress, the prepared commands, the waits, and its own
-[audit journal](../../reference/glossary/#audit-journal). It never writes another product's
-database, and it never reverses an effect a product accepted by itself. A workflow can call an
-operation that cancels one, such as `scheduling.cancel-appointment/v1`. It is not a review provider: when a
-workflow needs a human decision, it submits its own request to Casework.
+Each service checks the caller's permissions. Coordinator cannot approve or apply a BReg Proposal.
+Waiting never extends an approval. A review or payment can continue after the workflow stops waiting.
 
-Coordinator never approves, rejects, or applies a BReg
-[Proposal](../../reference/glossary/#proposal). BReg and its reviewers decide. A workflow can
-start or submit a Proposal with the `breg.start-proposal/v1` and `breg.submit-proposal/v1`
-operations. It can cancel one that its own run started or submitted, with
-`breg.cancel-proposal/v1`, and it follows the Proposal by reading it. `check`
-refuses a Proposal [Action](../../reference/glossary/#action) bound to `breg.invoke-action/v1`
-with `coordinator.operation.proposal-action`.
-
-A product refusal is a fact about the product's policy. A call whose product declares a no-effect
-refusal may route it through `onDeclaredRefusal`. Any other refusal fails the run with a code that
-names it, such as `product-forbidden`, `product-not-found`, or `product-refused`. The exception is
-two records in force on one date, which holds the run for a person to correct the register.
-[Author a Coordinator workflow](../../configure/coordinator/) lists which operations declare a
-no-effect refusal.
-
-{/* Evidence: crates/registry-coordinator/src/contracts.rs, coordinator.operation.proposal-action;
-    crates/registry-coordinator/src/breg_action.rs; crates/registry-coordinator/src/adapters.rs;
-    crates/registry-coordinator/src/operations.rs, declared_refusal;
-    crates/registry-coordinator/src/worker.rs, call_result_with_failure;
-    products/coordinator/README.md. */}
+{/* Evidence: products/coordinator/README.md;
+    crates/registry-coordinator/src/authoring.rs, AuthoredStep, CoordinatorProject;
+    crates/registry-coordinator/src/store.rs, server_version_num;
+    crates/registry-coordinator/src/definition.rs, seal_revisions;
+    crates/registry-coordinator/src/contracts.rs, coordinator.operation.proposal-action;
+    crates/registry-coordinator/src/review.rs, already-terminal. */}
 
 ## Uncertain calls and recovery
 
-When a call that changes something might have reached the product but no answer came back, the
-effect is uncertain. Coordinator puts the run in `attention` for an operator rather than guessing.
-It reads again by itself when the uncertain call was only a read. When the product
-answers with a definite, retryable failure instead, Coordinator resends the same saved command
-within the original deadline. Three operations have a receipt for the original idempotency key:
-`messaging.submit-message/v1`, `scheduling.create-appointment/v1`, and `scheduling.confirm-hold/v1`.
-`coordinatorctl reconcile` can settle an uncertain call to one of them against it. Other calls
-have none, so a record read or an operator's word does not settle them. A decision-evaluation call
-(`evaluation.evaluate/v1`) that may have been sent is never repeated.
+If a service may have acted but the reply never arrived, the run can stop for [operator attention](../../operate/coordinator/#recover-a-run).
+For example, the operator can use the original Messaging receipt to check whether a notice was accepted.
+Starting the workflow again could send a second notice.
 
-Do not start an ordinary worker on a restored database, because a backup can predate effects that
-products already accepted. Nothing detects a restore, so the operator starts
-`coordinator --recovery-only`, which admits and dispatches nothing. [Deploy Registry Coordinator](../../operate/coordinator/) covers
-`retry-same`, `cancel`, and the restore hold, and the
-[API reference](../../reference/apis/registry-coordinator/) lists the run states.
+:::danger
+Never start an ordinary worker on a restored database.
+A backup can predate effects that downstream products already accepted, and Coordinator cannot detect a restore automatically.
+Start `coordinator --recovery-only` first so nothing is admitted or dispatched, then follow [Back up and restore](../../operate/coordinator/#back-up-and-restore).
+:::
 
 {/* Evidence: crates/registry-coordinator/src/store/recovery.rs, uncertain;
-    crates/registry-coordinator/src/operations.rs, the operation table (read_receipt);
+    crates/registry-coordinator/src/operations.rs, read_receipt, EvaluateDecision;
     crates/registry-coordinator/src/service.rs, recovery_only;
     crates/registry-coordinator/src/cli.rs, RestoreHold, ReleaseRestoreHold;
     products/coordinator/generated/openapi/coordinator.openapi.json, RunStatus. */}
 
-## When to look elsewhere
+## Go further
 
-Coordinator has no SQL steps, no loops, no number of calls decided at run time, no arbitrary HTTP
-methods or destinations, no automatic compensation, and no distributed rollback. It is pre-1.0: use
-the binaries and documentation of one source version together.
-
-{/* Evidence: crates/registry-coordinator/src/definition.rs, seal_revisions;
-    crates/registry-coordinator/src/authoring.rs, CoordinatorProject. */}
-
-## Next
-
-- [Review an application and send an approval notice](../../tutorials/review-an-application-and-send-a-notice/)
-  runs one workflow through a human review to a delivered notice, on your machine.
-- [Author a Coordinator workflow](../../configure/coordinator/)
-- [Deploy Registry Coordinator](../../operate/coordinator/)
-- [Registry Coordinator configuration reference](../../reference/coordinator-configuration/)
+- [Author a Coordinator workflow](../../configure/coordinator/) for triggers, mappings, declared refusals, and payment operations.
+- [Deploy Registry Coordinator](../../operate/coordinator/) for activation, recovery actions, and restore holds.
+- [Registry Coordinator API](../../reference/apis/registry-coordinator/), [configuration reference](../../reference/coordinator-configuration/), and [security model](../../security/coordinator/).

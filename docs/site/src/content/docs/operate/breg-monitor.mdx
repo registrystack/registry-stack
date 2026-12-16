@@ -14,447 +14,200 @@ tutorial_test:
   skip: The reader must provide a production PostgreSQL server with a registry activated under split roles, which the gate cannot start.
 ---
 
-You run an activated registry. This page lets you size its PostgreSQL server, rotate issuer keys,
-watch the process, and recover from the codes the tools print.
+Size PostgreSQL, rotate issuer keys, scrape metrics, watch background workers, and recover from
+diagnostic codes on an active Base Registry Engine (BReg) deployment.
 
 ## Set a PostgreSQL baseline
 
-PostgreSQL's defaults are not sized for serving. `doctor` compares the server's settings with what
-the registry needs and prints advisories, which never change its exit status:
+Run `doctor` before taking traffic (`breg` logs the same advisories at startup without changing exit status):
 
 ```sh test-skip="needs a production PostgreSQL server and an activated registry"
 bregctl doctor --runtime-config /etc/breg/runtime.yaml
 ```
 
-On an untuned server, the report ends with two advisories:
+Fix every warning (such as `authentication.insecure-http`, `postgres.connections.pool-over-half`, `postgres.autovacuum.off`, or `postgres.track-counts.off`) until only the connection budget remains.
 
-```text
-10 dependency checks passed.
-...
-
-Advisories:
-  information  postgres.connections.budget
-    one replica's runtime pool takes at most half of the connections PostgreSQL leaves
-    for ordinary roles
-    poolMaxSize                   4
-    maxConnections                100
-    superuserReservedConnections  3
-    reservedConnections           0
-    usableConnections             97
-  information  postgres.pg-stat-statements.unavailable
-    pg_stat_statements is not installed in this database, so per-statement timings are
-    unavailable when diagnosing load
-```
-
-`breg` logs the same advisories at startup. When an issuer entry in the runtime file sets
-`allowInsecureHttp: true`, the list also carries an
-`authentication.insecure-http` warning; it stays until the issuer is served over HTTPS. Set the baseline once, before the registry takes
-traffic, then run `doctor` until only the connection budget remains. On a dedicated host, start
-from these values and adjust them against your own measurements:
+Starting settings for a dedicated host (adjust from measured load):
 
 | Setting | Starting point | Why |
 | --- | --- | --- |
-| `shared_buffers` | 25% of memory | PostgreSQL's page cache; past 40% it rarely helps. |
-| `effective_cache_size` | `shared_buffers` plus the operating system's file cache | A planner estimate; allocates nothing. |
-| `work_mem` | The 4 MB default | Applies to every sort in every session. |
-| `maintenance_work_mem` | Above the 64 MB default | Speeds `VACUUM` and `CREATE INDEX`. |
-| `random_page_cost` | Toward 1.1 when the database fits in memory | Favours index scans. |
-| `shared_preload_libraries` | `pg_stat_statements` | Records per-statement timings. |
+| `shared_buffers` | 25% of memory | PostgreSQL page cache (past 40% rarely helps) |
+| `effective_cache_size` | `shared_buffers` plus OS page cache | Planner estimate only |
+| `work_mem` | 4 MB default | Applies per sort per session |
+| `maintenance_work_mem` | Above 64 MB | Speeds `VACUUM` and `CREATE INDEX` |
+| `random_page_cost` | Toward 1.1 when memory-resident | Favours index scans |
+| `shared_preload_libraries` | `pg_stat_statements` | Required before `CREATE EXTENSION IF NOT EXISTS pg_stat_statements;` |
 
-Restart PostgreSQL, then create the extension as an administrator in the registry database:
+Operational PostgreSQL rules:
 
-```sql
-CREATE EXTENSION IF NOT EXISTS pg_stat_statements;
-```
-
-Without the preload and restart, `doctor` keeps advising:
-
-```text
-  information  postgres.pg-stat-statements.unavailable
-    pg_stat_statements is installed but not loaded through shared_preload_libraries, so
-    per-statement timings are unavailable when diagnosing load
-```
-
-**Budget connections.** Each `breg` replica opens up to `database.pool.maximumConnections`
-connections, and operator commands and monitoring open their own. All must fit in what PostgreSQL
-leaves for ordinary roles. `doctor` sees one replica, so add the others yourself. When one pool may
-take more than half, the advisory becomes a warning:
-
-```text
-  warning  postgres.connections.pool-over-half
-    one replica's runtime pool may take more than half of the connections PostgreSQL
-    leaves for ordinary roles, leaving too few for other replicas, operator tooling, and
-    maintenance
-    poolMaxSize                   60
-```
-
-**Find sessions by name.** In `pg_stat_activity`, runtime sessions report `breg` as their
-`application_name` and operator commands `bregctl`. An `application_name` in the connection URL
-wins, which tells replicas apart.
-
-Runtime sessions start with `jit=off`, because compiling a plan for a short page of records costs
-more than running it, and with `idle_in_transaction_session_timeout` of 120 seconds, so a session
-left idle in an open transaction is ended and replaced. To turn JIT on, add `-c jit=on` to the URL
-`options`.
-
-**Pool in session mode only.** The registry holds session-level advisory locks, so transaction
-pooling is not supported. A pooler that drops startup options drops both settings, so set them on
-the runtime role:
+- Budget connections across all replicas, operator commands, and monitoring (`doctor` sees only
+  one replica's `database.pool.maximumConnections` and warns if it exceeds half of usable
+  connections).
+- Runtime sessions report `application_name` as `breg` (`bregctl` for CLI commands, a URL
+  `application_name` overrides this to tell replicas apart) and start with `jit=off` (override with
+  URL `-c jit=on`) and `idle_in_transaction_session_timeout=120s`.
+- Use session pooling only: BReg holds session-level advisory locks, so transaction pooling is
+  unsupported. If a pooler strips startup options, pin them on the role:
 
 ```sql
 ALTER ROLE registry_runtime SET idle_in_transaction_session_timeout = '120s';
 ALTER ROLE registry_runtime SET jit = off;
 ```
 
-**Keep maintenance running.** Leave `autovacuum` and `track_counts` on; with either off, `doctor`
-warns. After a large `bregctl data import`, run `ANALYZE` in the registry database.
+- Keep `autovacuum` and `track_counts` enabled, and run `ANALYZE` after a large
+  `bregctl data import`.
 
-On a managed service, set the same parameters through the provider's parameter settings; `doctor`
-reads the values the server runs with.
-
-{/* Evidence: crates/registry-breg/src/postgres/baseline.rs, advise() and connection_budget();
-    crates/registry-breg/src/postgres/config.rs, name_session(), with_idle_in_transaction_session_timeout(),
-    with_jit_disabled();
-    crates/registry-breg/src/startup.rs, SERVER_IDLE_IN_TRANSACTION_TIMEOUT and prepare_database_startup();
-    crates/registry-bregctl/src/doctor.rs;
-    crates/registry-breg/tests/postgres_startup.rs,
-    prepared_server_sessions_are_named_bounded_and_pg_stat_statements_stays_unavailable_until_preloaded. */}
+{/* Evidence: crates/registry-breg/src/postgres/baseline.rs;
+    crates/registry-breg/src/postgres/config.rs; crates/registry-breg/src/startup.rs;
+    crates/registry-bregctl/src/doctor.rs; crates/registry-breg/tests/postgres_startup.rs. */}
 
 ## Rotate keys and change the issuer
 
-The registry caches the issuer's key set for `jwksCache.cacheTtlSeconds` (600 seconds by default)
-and refetches early when a token names an unknown key. Publish a new key before signing with it,
-and keep the old one published while its tokens are valid. If the issuer is unreachable, a cached
-key stays usable for the cache lifetime plus `outageToleranceSeconds` (900 seconds), counted from
-the last successful fetch. A static JWKS document rotates only by editing it and restarting.
+BReg caches issuer JWKS for `jwksCache.cacheTtlSeconds` (default 600s), refetches early on an
+unknown `kid`, and tolerates issuer outages for cache TTL plus `outageToleranceSeconds` (default
+900s) from the last fetch. Publish the new key before signing with it and keep the old key
+published while its tokens stay valid. Static JWKS requires editing the secret file and restarting.
 
-For a compromised key, list its identifier under the issuer entry's `revokedKeyIds` and restart every
-replica; every token it signed is refused. The trap: once the last revoked key leaves the issuer,
-delete `revokedKeyIds` entirely. An empty list refuses the runtime file:
+For a compromised key, add its ID to the issuer's `revokedKeyIds` and restart every replica. Once
+the last revoked key leaves the issuer, delete `revokedKeyIds` completely (an empty list refuses
+startup with `config.invalid-value`).
 
-```text
-error config.invalid-value /authentication/oidc/issuers/main/revokedKeyIds
-expected at least one key identifier; next: List at least one key identifier to refuse, or delete revokedKeyIds to refuse no key.
-```
+Changes under `authentication.oidc.issuers.<id>` take effect on restart. Before moving callers to a
+new issuer, resolve every write whose response was lost: idempotency keys bind to issuer and
+principal, so retrying under a new issuer creates a duplicate write
+([idempotency](../../reference/breg-api/#idempotency)). Restart paginated queries from page one.
 
-The runtime reads the issuer set under `authentication.oidc.issuers.<id>` at startup.
-Restart the instances to apply changes to the set. Before switching a caller to a new issuer,
-resolve every write whose response was lost. Idempotency keys are bound to issuer and
-principal, so a retry under the new issuer is a fresh request and can write twice, as
-[idempotency](../../reference/breg-api/#idempotency) explains. Restart paginated queries from the
-first page.
-
-{/* Evidence: crates/registry-platform-oidc/src/lib.rs, JwksFetcher and tolerated_age();
-    crates/registry-breg/src/runtime_config.rs, JwksCacheConfig and revokedKeyIds validation;
-    crates/registry-breg/src/idempotency.rs, canonical_claim_context();
-    crates/registry-breg/src/cursor.rs, CursorBinding. */}
+{/* Evidence: crates/registry-platform-oidc/src/lib.rs, JwksFetcher, tolerated_age();
+    crates/registry-breg/src/runtime_config.rs, JwksCacheConfig, revokedKeyIds;
+    crates/registry-breg/src/idempotency.rs; crates/registry-breg/src/cursor.rs. */}
 
 ## Scrape metrics
 
-The API listener never serves metrics. Set `metricsListener.bind` in the runtime file to a loopback
-or private address with a port, different from `listener.bind`. In a container, declare
-`metricsListener.networkExposure: container-private` to bind `0.0.0.0`; see
-[Scrape metrics from a container](../stuck-work/#scrape-metrics-from-a-container). It answers `GET /metrics` in the
-Prometheus text format without authentication, so keep it inside the scraper's network.
+Set `metricsListener.bind` to a loopback or private address distinct from `listener.bind` (in
+containers use `metricsListener.networkExposure: container-private`, see
+[Scrape metrics from a container](../stuck-work/#scrape-metrics-from-a-container)) to serve
+unauthenticated Prometheus text at `GET /metrics`. Keep it inside the scraper network. No label
+carries record IDs, principals, or tokens.
 
-```sh test-skip="needs a serving registry with metricsListener set"
-curl -s http://127.0.0.1:9464/metrics
-```
+Key series:
 
-After one readiness probe and two requests without a token, the scrape held these samples (help
-text and histogram lines omitted, and the other 45 `breg_request_refusals_total` checks showing 0):
+- `breg_http_requests_total{route,method,status}`: answered requests (unauthenticated refusals
+  count under `client-error` without journaling, so alert on spikes and place BReg behind an
+  upstream rate limit).
+- `breg_request_refusals_total{check}`: every refused request by fixed check name (all checks
+  initialised at zero, covering bad credentials, unreachable JWKS as `key-source-unavailable`,
+  concealed `404` reads, concealed items inside `200` review-context batches, boundary write
+  refusals, and failed `action-guard` checks, excluding stale `412` versions and unknown routes).
+  Each refusal also logs `request refused` at `INFO` up to 5/min per check with a `suppressed`
+  count (no lines at `BREG_LOG=warn`), so alert on the counter.
+- `breg_pool_connections{state}`: `maximum-size`, `size`, `available`, `waiting`.
+- `breg_active_package_info{package_digest}`: digest verified at startup (spot replicas that have
+  not restarted after `apply`).
+- `breg_worker_last_success_age_seconds{worker}`, `breg_queue_oldest_pending_age_seconds{queue}`,
+  `breg_proposal_application_blocked_jobs`, `breg_hook_deliveries{state}`,
+  `breg_ingestion_runs{state}`, and `breg_metrics_sample_failures_total{sample}` (covered below).
 
-```text
-breg_http_requests_total{route="/ready",method="GET",status="success"} 1
-breg_http_requests_total{route="/v1/records/facilities",method="GET",status="client-error"} 2
-breg_request_refusals_total{check="credential-missing"} 2
-breg_pool_connections{state="maximum-size"} 4
-breg_pool_connections{state="size"} 3
-breg_pool_connections{state="available"} 3
-breg_pool_connections{state="waiting"} 0
-breg_worker_last_success_age_seconds{worker="hook"} 0.026604833
-breg_worker_last_success_age_seconds{worker="review"} 0.420682917
-breg_worker_last_success_age_seconds{worker="subject-access-log-retention"} 7.509861375
-breg_queue_oldest_pending_age_seconds{queue="hook-delivery"} 0
-breg_queue_oldest_pending_age_seconds{queue="review-submission"} 0
-breg_queue_oldest_pending_age_seconds{queue="review-application"} 0
-breg_active_package_info{package_digest="sha256:ae245974f8da79cd441669fbe0e2461ceb26e216cd1f7f25a7240fd131d20fee"} 1
-```
-
-No label carries a record identifier, a principal, or a token. `breg_active_package_info` names the
-package this process verified at startup; a replica still showing the old digest after an apply has
-not restarted. Requests without a valid token are counted here but not journaled, so alert on a
-rise in `client-error`, and put the registry behind an upstream rate limit: it has none.
-
-{/* Evidence: crates/registry-breg/src/metrics.rs; crates/registry-breg/src/runtime_config.rs,
-    MetricsListenerConfig; crates/registry-breg/src/auth.rs, authentication_refused();
-    crates/registry-breg/tests/postgres_unauthenticated_refusals.rs. */}
+{/* Evidence: crates/registry-breg/src/metrics.rs; crates/registry-breg/src/runtime_config.rs;
+    crates/registry-breg/src/auth.rs; crates/registry-breg/src/correlation.rs;
+    crates/registry-breg/tests/postgres_unauthenticated_refusals.rs;
+    crates/registry-breg/tests/authentication_refusals.rs;
+    crates/registry-breg/tests/concealment_refusals.rs;
+    crates/registry-platform-authcommon/src/refusal.rs. */}
 
 ## Watch the background workers
 
-`breg` runs these workers beside its listener. `GET /ready` reflects none of them.
+`GET /ready` does not check background workers. If a worker or the metrics listener panics or
+exits, `breg` logs the stop code (such as `review.worker.panicked`), drains requests, and exits
+with status 1 for your supervisor to restart. Transient failed iterations log warnings (such as
+`hook.worker.iteration_failed` or `record_timer.worker.iteration_failed` with its closed `error`
+class) and keep serving.
 
-| `worker` | What it does |
+| `worker` | Role |
 | --- | --- |
-| `hook` | Delivers events from the [outbox](../../reference/glossary/#outbox) to webhook destinations and local hook handlers. |
-| `record-timer` | Runs due [Record timers](../../configure/breg-record-timers/), when the active package declares a timer or the database still holds timer state. |
-| `review` | Submits Proposals for review and reads results. |
-| `attachment-verification` | Sends uploaded files to an external verifier, when enabled. |
-| `subject-access-log-retention` | Drops expired subject access log entries, once a minute. |
-| `external-projection-retention` | Deletes expired external projection snapshots and refresh receipts, everything under a purged or replaced epoch, and stale refresh queue rows every five seconds, when the active package declares an indexed external projection. |
-| `external-refresh` | Runs each configured [refresh plan](../../configure/breg-external-views/#refresh-plans-and-the-in-process-worker) in process, as the plan's worker identity, when the active package declares an indexed external projection. |
+| `hook` | Delivers outbox events to webhook destinations and local hook handlers (loops at least once per second) |
+| `record-timer` | Executes due [Record timers](../../configure/breg-record-timers/) when declared or retained |
+| `review` | Submits Proposals for review and polls results (loops at least once per second) |
+| `attachment-verification` | Calls external attachment verifier when enabled (loops at least once per second) |
+| `subject-access-log-retention` | Drops expired subject access log rows every minute |
+| `external-projection-retention` | Deletes expired, replaced, or purged projection snapshots, receipts, and stale refresh queue rows every 5 seconds (up to 8 batches of 1,000 per pass, absent until first pass) |
+| `external-refresh` | Runs configured [refresh plans](../../configure/breg-external-views/#refresh-plans-and-the-in-process-worker) in process |
 
-`breg_worker_last_success_age_seconds` counts from the last iteration that did not fail, work or no
-work. The `hook`, `review`, and `attachment-verification` workers loop at least once a second, so an
-age of minutes means a worker fails every time or is stuck. The `external-projection-retention` series is absent until its first pass
-completes; alert when it grows well past five seconds. `breg_queue_oldest_pending_age_seconds` is
-how long the oldest due item has waited; when it grows while the worker age stays small, the worker
-cannot keep up or keeps failing one item.
+Alert signals:
 
-`breg_proposal_application_blocked_jobs` counts application jobs held or closed for the current
-submitted version while its Proposal has `package-changed`. A zero queue age does not mean these
-jobs can run. The count falls when the requester cancels or replaces that submission, or when a
-restoring package clears the block; that lower count does not reopen closed work. Withdrawn
-Reviews without an application job are not counted. A failed database sample omits the series.
-Use [blocked Proposal recovery](../breg-changes/#recover-a-blocked-proposal) for affected work.
+- Growing `breg_worker_last_success_age_seconds` (minutes for 1-second workers, well past 5s for
+  `external-projection-retention`) means a worker is stuck or failing every tick.
+- Growing `breg_queue_oldest_pending_age_seconds` (`hook-delivery`, `review-submission`,
+  `review-application`) with fresh worker age means backlog or a repeatedly failing item.
+- `breg_proposal_application_blocked_jobs > 0` counts application jobs blocked or closed by
+  `package-changed` even when queue age is zero (see
+  [Recover a blocked Proposal](../breg-changes/#recover-a-blocked-proposal)).
+- `breg_hook_deliveries{state="dead-lettered"} > 0` (clear via `bregctl hook list|replay|discard`,
+  see [Webhook operations](../breg-webhooks/)) and `breg_ingestion_runs{state="blocked"} > 0` (open
+  runs stranded by a package change).
+- Queue, timer, hook, and ingestion samples run in independent read-only transactions and omit
+  their series on read failure rather than reporting zero, so alert on `absent(...)` and
+  `breg_metrics_sample_failures_total{sample}` (`queue`, `record-timer`, `hook-delivery`,
+  `ingestion-run`).
+- For indexed external projections, check `bregctl doctor` for `external-projection.status`,
+  `external-projection.unavailable`, `external-refresh.status`, `external-refresh.grant-expired`,
+  and `external-refresh.ttl-headroom`, and watch refresh logs for queue-full, continuation-reset
+  (after cursor key rotation), and `external_refresh.capture_failed` (the Record write still
+  commits and the next sweep picks it up).
 
-{/* Evidence: crates/registry-breg/src/metrics.rs, read_queues();
-    crates/registry-breg/tests/support/review_go_live.rs,
-    activation_blocked_application_remains_counted_without_queue_age. */}
-
-## Watch for stuck work
-
-These gauges count work that waits for an operator. Each is sampled on the scrape, in its own
-read-only transaction, and carries one `state` label from a fixed list. None carries an identifier,
-a principal, or a destination.
-
-| Series | `state` values | What it counts |
-| --- | --- | --- |
-| `breg_hook_deliveries` | `pending`, `leased`, `delivered`, `dead-lettered`, `expired` | Retained outbound hook deliveries by state. A `dead-lettered` delivery has used its attempts and stays until an operator replays or discards it. |
-| `breg_ingestion_runs` | `open`, `complete`, `cancelled`, `blocked` | Import runs of every creator. The run endpoints show a caller only the runs it created, but this count spans all of them and names no creator. An open run bound to a package that is no longer active counts as `blocked`, as its run document shows. |
-| `breg_metrics_sample_failures_total` | `sample` is `queue`, `record-timer`, `hook-delivery`, or `ingestion-run` | Scrapes where that sample could not be read, since the process started. |
-
-Alert when `breg_hook_deliveries{state="dead-lettered"}` is above zero, and when
-`breg_ingestion_runs{state="blocked"}` stays above zero. List dead letters with `bregctl hook list`. [Webhook operations](../breg-webhooks/) covers replaying or discarding them.
-
-The queue, timer, hook delivery, and import samples fail independently, so one failing sample omits only its own series. A failed sample omits its series for that scrape instead of reporting zero, so use
-`absent(breg_hook_deliveries)` or a rising `breg_metrics_sample_failures_total` to catch it. The
-process also logs a warning with the code `metrics.hook_delivery_sample.failed` or
-`metrics.ingestion_run_sample.failed`.
-
-{/* Evidence: crates/registry-breg/src/metrics.rs, read_hook_deliveries() and
-    read_ingestion_runs(); crates/registry-platform-hooks/src/delivery_schema.rs;
-    crates/registry-breg/src/ingestion_store.rs; crates/registry-breg/tests/postgres_startup.rs,
-    assert_metrics_publish_the_verified_package_and_every_queue. */}
-
-The process writes JSON lines on standard output. A failed iteration is a warning with a `code` such
-as `hook.worker.iteration_failed`, `review.result_lookups.unavailable`, or
-`metrics.queue_sample.failed`, and serving continues. A `record_timer.worker.iteration_failed`
-warning also names the failure class in a closed `error` field, such as PostgreSQL being
-unavailable or a concurrent change conflicting with the timer step. A lone conflict while
-replicas share a database is a retried race; a run of them is worth investigating. When a worker
-or the metrics listener panics or returns, the process logs a code naming it, such as
-`review.worker.panicked`, drains requests, and exits with status 1. The same code on every restart
-names the worker to investigate.
-
-An external projection retention pass deletes at most eight batches of a thousand rows of each kind.
-None of its signals carries a source key, a value, or a secret:
-
-- A pass that deletes rows logs one `info` line per projection and reason, with `snapshots` and
-  `receipts` counts. The reason is `expired`, `replaced` for an epoch that a changed contract,
-  operation, allowed field list, or cache lifetime replaced, or `withdrawn` for a scope that
-  `bregctl external-projection purge --apply` made inactive.
-- A pass that deletes refresh queue rows logs `external refresh retention removed queue state` at
-  `info`, with `work` and `plans` counts. It deletes queued work that expired or belongs to an
-  inactive plan, an older plan generation, or a purged or replaced epoch, and an inactive plan 24
-  hours after its last change once no work is left.
-- A pass that fails logs `external projection retention tick failed` at `error`, with a `reason` of
-  `registry-not-ready`, `lock-timeout`, `query-cancelled`, `database`, or `deadline`. It names no
-  projection, because one pass covers them all.
-- A pass that reaches its batch bound logs a `warn` line; the rest of the backlog waits for the next
-  pass.
-
-The refresh worker's signals name a plan, never a source key or value:
-
-- Each step logs `external refresh step completed` at `info`, with its `outcome` and the
-  `processed`, `published`, `reused`, `retried`, `settled`, and `sweep_acquisition_failures` counts.
-- At start, a plan the runtime file names but cannot resolve logs `external refresh plan is
-  unavailable` at `warn`, with the `path` and `code` of the refusal. That plan does not run; the
-  other plans do. A plan whose projection has no usable source binding logs `external refresh plan
-  has no active source binding` instead.
-- A sweep that finds the plan's queue full logs `external refresh queue is full; failed sweep keys
-  wait for the next sweep` at `warn`, with the `refused` count.
-- A saved sweep position that no longer opens, as after a cursor key rotation, logs `external
-  refresh continuation reset` at `warn`, and the plan's next sweep starts over.
-- A Record write whose refresh capture failed logs `external refresh capture failed; the next sweep
-  covers the Record` at `warn`, with the category `external_refresh.capture_failed`. The write
-  itself commits.
-
-`bregctl doctor` adds an `external-projection.status` information advisory for each projection a
-server would serve. It gives the time the source grant expires, as `grantValidUntilUnixSeconds`, and
-for an indexed projection when the newest snapshot it holds was observed, as
-`newestPublicationUnixSeconds`. A live projection holds no snapshots, and an indexed projection that
-was never refreshed has no newest snapshot. Renew the grant before it expires. An old or missing
-newest snapshot means no refresh plan is publishing for it. A projection without a usable binding is
-reported as an `external-projection.unavailable` warning instead; see
-[Troubleshooting](#troubleshooting).
-
-`doctor` also adds an `external-refresh.status` information advisory for each refresh plan. It
-reports `registered`, `due`, `leased`, `pending`, and `ready`, and when known
-`oldestReadyAgeSeconds`, `lastAttemptAtUnixSeconds`, and `lastCompletedAtUnixSeconds`, with the
-last outcome in the message. A `ready` count that keeps growing, or a last completion that falls
-behind the plan's interval, means the worker cannot keep up or keeps failing. Two warnings judge
-each plan against its source grant and cache lifetime:
-
-- `external-refresh.grant-expired`: the plan's source grant has expired, with
-  `grantRemainingSeconds`. Renew the grant.
-- `external-refresh.ttl-headroom`: the plan's `intervalSeconds` reaches the shorter of the
-  effective cache lifetime and the remaining grant, so cached values can expire before the next
-  sweep. The advisory reports `intervalSeconds`, `effectiveCacheTtlSeconds`, and
-  `grantRemainingSeconds`. Shorten the interval or renew the grant.
-
-`doctor` refuses a runtime file whose refresh plan does not resolve against the active package,
-with one of the `breg.external-refresh.*` codes in [Troubleshooting](#troubleshooting).
-
-{/* Evidence: crates/registry-breg/src/postgres/external_runtime.rs, run_retention(), retention_tick(),
-    purge_tick(), projection_status();
-    crates/registry-breg/src/postgres/external_projection.rs, enabled();
-    crates/registry-breg/src/postgres/external_refresh_queue.rs, purge_expired() and
-    purge_external_refresh_state;
-    crates/registry-breg/src/postgres/external_runtime/managed.rs, configure_managed_refresh() and
-    the step, queue-full, and continuation logs;
-    crates/registry-breg/src/mutation.rs, external_refresh.capture_failed;
-    crates/registry-breg/src/postgres/mod.rs, RetentionFailureReason;
-    crates/registry-breg/src/startup.rs, external_projection_retention and background_task_stop_code();
-    crates/registry-breg/src/runtime_config.rs, external_refresh_diagnostics();
-    crates/registry-bregctl/src/doctor.rs, plan_diagnostics;
-    crates/registry-bregctl/src/lib.rs, write_doctor_success(), external_projection_status_report(),
-    and external_refresh_status_report(). */}
-
-{/* Evidence: crates/registry-breg/src/metrics.rs, ProgressWorker, PendingQueue, read_queues();
-    crates/registry-breg/src/startup.rs, OperationalEvent, RecordTimerIterationCause,
-    background_task_stop_code(), SupervisedTask;
-    crates/registry-breg/src/postgres/timer.rs, timer_iteration_cause(), commit_timer_refresh();
-    crates/registry-breg/src/review_store.rs, ReviewWorker;
-    crates/registry-breg/src/attachment_verification_worker.rs;
-    crates/registry-breg/src/subject_access_log.rs, run_retention();
-    crates/registry-platform-hooks/src/delivery/service.rs, WORKER_POLL_INTERVAL. */}
-
-## Watch refused requests
-
-`breg_request_refusals_total{check}` counts the requests Base Registry Engine (BReg) refused, by the check that refused
-it, since the process started. Every `check` value is published from the first scrape at zero, so a
-rate needs no `absent()` guard. A missing or refused credential, a refused token, an unreachable
-key source and a refused review completion callback all count. So does a request answered
-`404 resource.not-found` because the caller may not see the target (a missing scope or purpose, a
-row outside the caller's boundary, a refused task grant, a field beyond the profile), and a write
-refused as outside the caller's boundary. A batch of Proposal review contexts answers `200`, and
-each concealed item counts once under its own check. A `412` for a stale version and a request for an unknown route are not counted. A failed field guard counts under `action-guard`, also when it answers the generic `412`.
-
-Each refusal also writes one `request refused` line at `INFO` level with `failed_check` and the
-request's trace id, at most five lines per check per minute across the process. At `BREG_LOG=warn`
-no line is written, and the counter still counts. The next line for that check carries
-`suppressed`, the number of refusals the minute counted but did not log, so alert on the counter,
-not the log. The counter and the line carry only a fixed check name, never a token, claim, client
-or subject value. Counting changes nothing the caller receives.
-
-A rising `credential-missing` or `credential-malformed` count usually means a caller sends no
-token or a broken one. A rising `key-source-unavailable` count means BReg cannot read or use the
-issuer's keys; check the issuer before the callers.
-
-{/* Evidence: crates/registry-breg/src/correlation.rs, finish_response();
-    crates/registry-breg/src/metrics.rs,
-    the_refusal_counter_declares_every_check_and_publishes_it_at_zero;
-    crates/registry-breg/tests/authentication_refusals.rs,
-    every_authentication_refusal_is_counted_logged_and_unchanged_on_the_wire;
-    crates/registry-breg/tests/concealment_refusals.rs,
-    every_concealed_read_refusal_is_counted_logged_and_unchanged_on_the_wire;
-    crates/registry-platform-authcommon/src/refusal.rs, the recorder's per-check window. */}
+{/* Evidence: crates/registry-breg/src/metrics.rs; crates/registry-breg/src/startup.rs;
+    crates/registry-breg/src/postgres/external_runtime.rs;
+    crates/registry-breg/src/postgres/external_refresh_queue.rs;
+    crates/registry-breg/src/postgres/external_runtime/managed.rs;
+    crates/registry-breg/src/mutation.rs; crates/registry-bregctl/src/doctor.rs;
+    crates/registry-breg/tests/postgres_startup.rs;
+    crates/registry-breg/tests/support/review_go_live.rs. */}
 
 ## Read audit records
 
-Each audit record names its schema.
-Branch on the schema, because a historical schema version keeps its historical meaning.
-These event classes use these schemas:
+Branch audit consumers on each entry's schema string, because earlier versions keep their original
+meaning:
 
-- Requests, terminal responses, refusals, unfinished responses, and Review recovery: `breg-audit/v3`.
-- History erasure: `breg-history-erasure-audit/v4`.
-- History rebaseline: `breg-history-rebaseline-audit/v3`.
-- Field encryption maintenance: `breg-field-encryption-audit/v3`.
-- Attachment verification: `breg-attachment-verification-audit/v3`.
-- Evidence retention: `breg-evidence-retention-audit/v2`.
-- Hook delivery attempts and transitions: `breg-hook-audit/v1`.
-- Receipt retention: `breg-idempotency-retention-audit/v2`.
-- Attachment cleanup: `breg-attachment-cleanup-audit/v2`.
-- Access-log exemption: `breg-access-log/v2`.
-- Import authority transitions: `breg-import-authority-audit/v2`.
+| Event class | Schema |
+| --- | --- |
+| Requests, terminal responses, refusals, unfinished responses, Review recovery | `breg-audit/v3` |
+| History erasure / History rebaseline | `breg-history-erasure-audit/v4`, `breg-history-rebaseline-audit/v3` |
+| Field encryption / Attachment verification | `breg-field-encryption-audit/v3`, `breg-attachment-verification-audit/v3` |
+| Evidence retention / Receipt retention / Attachment cleanup | `breg-evidence-retention-audit/v2`, `breg-idempotency-retention-audit/v2`, `breg-attachment-cleanup-audit/v2` |
+| Hook deliveries | `breg-hook-audit/v1` |
+| Access-log exemption / Import authority transitions | `breg-access-log/v2`, `breg-import-authority-audit/v2` |
 
-{/* Evidence: crates/registry-breg/tests/fixtures/audit-identity-goldens.json;
-    crates/registry-breg/tests/support/postgres_harness.rs;
-    crates/registry-breg/src/audit.rs, breg-audit/v3 and breg-hook-audit/v1;
-    crates/registry-breg/src/history_erasure.rs, breg-history-erasure-audit/v4;
-    crates/registry-breg/src/history_rebaseline.rs, breg-history-rebaseline-audit/v3;
-    crates/registry-breg/src/field_encryption_backfill.rs, breg-field-encryption-audit/v3;
-    crates/registry-breg/src/attachment_verification_worker.rs, breg-attachment-verification-audit/v3;
-    crates/registry-breg/src/action_evidence_retention.rs, breg-evidence-retention-audit/v2;
-    crates/registry-breg/src/idempotency_retention.rs, breg-idempotency-retention-audit/v2;
-    crates/registry-breg/src/proposal_retention.rs, breg-attachment-cleanup-audit/v2;
-    crates/registry-breg/src/subject_access_log.rs, breg-access-log/v2;
-    crates/registry-breg/src/import_authority.rs, breg-import-authority-audit/v2. */}
+Key identity rules:
 
-`activationId` is the UUID of the activation under which an operation is observed.
-`packageRevision` is a `sha256:` package digest.
-Neither name is an alias for the other, and a record may omit a field it does not carry.
-An unfinished response keeps the identity of the attempt.
-A hook delivery record names the activation captured with the delivery, including retained work from an earlier activation.
-Import authority transitions also carry `authorityActivationId`, the activation that originally opened the authority.
-After a supersession it differs from the current `activationId`, and both stay observable.
-
-Hook delivery entries changed their reference domains with the schema.
-`breg-hook-audit/v1` replaces `breg-webhook-audit/v3`, every entry carries `"event": "breg.hook-delivery"`, and the keyed event and delivery references are derived under the `breg-hook-event-v1` and `breg-hook-delivery-v1` domains.
-A reference written under an earlier `breg-webhook-*` domain does not match one written under a hook domain for the same delivery, so a reader joining hook delivery entries across that change must branch on the schema.
-Attachment verification entries changed the same way: `breg-attachment-verification-audit/v3` replaces `v2` with the same record fields, and its keyed verification reference is derived under the `breg-attachment-verification-v2` domain from the verification ID and the lease token of the attempt.
-
-Caller pseudonyms also depend on whether one or more entries are configured under `authentication.oidc.issuers`, while `auditSchema` stays `breg-audit/v3`.
-With one issuer entry, `principalReference`, `authorization.principalPseudonym`, `authorization.actorPseudonym`, and ingestion `principalReference` are derived over the subject alone under `breg-principal-v1`, `breg-actor-v1`, and `breg-ingestion-principal-v1`.
-With more than one issuer entry, every authenticated caller is derived over its verified issuer and subject under `breg-issuer-principal-v1`, `breg-issuer-actor-v1`, and `breg-issuer-ingestion-principal-v1`, so the same subject from two issuers produces distinct pseudonyms.
-Moving from one issuer entry to more changes callers' audit pseudonyms, like rotating `audit.hashKeyRef`, and returning to one entry restores the single-entry form.
-Engine-initiated writes that no bearer token verified (record timers, review-authority completions, and hook-declared proposals) are recorded under the issuer of the first entry in issuer-ID order.
+- `activationId` is the activation UUID and `packageRevision` is the `sha256:` package digest
+  (never aliases). Hook records name the activation captured with the delivery, and import
+  authority transitions carry both `activationId` and original `authorityActivationId`.
+- `breg-hook-audit/v1` (event `breg.hook-delivery`, domains `breg-hook-event-v1` /
+  `breg-hook-delivery-v1`) does not hash-match historical `breg-webhook-*` references. Likewise,
+  `breg-attachment-verification-audit/v3` uses domain `breg-attachment-verification-v2`.
+- Caller pseudonyms change when switching between one and multiple entries under
+  `authentication.oidc.issuers`: a single entry hashes subject alone (`breg-principal-v1`,
+  `breg-actor-v1`, `breg-ingestion-principal-v1`), whereas multiple entries hash issuer and subject
+  together (`breg-issuer-*-v1`). Engine-initiated writes without a bearer token use the first
+  issuer in issuer-ID order.
 
 ### Interpret refusal reasons
 
-The optional `refusalReason` on a refusal audit record is for operators only.
-BReg omits it from caller responses.
-For read authorisation refusals you may see one of three values.
+Operator-only `refusalReason` values appear in audit records (omitted from caller responses and
+never carrying secrets or Record values):
 
-- `surface_unavailable`: the authorised surface is unavailable.
-- `profile_admission`: the access profile did not admit the request.
-- `select_overreach`: the request named a projection field that is withheld or unknown.
+- Read authorisation: `surface_unavailable` (surface not enabled), `profile_admission` (profile
+  did not admit caller), `select_overreach` (requested withheld or unknown field).
+- Action or Proposal Evidence: `evidence_outage` (transient provider failure),
+  `evidence_not_accepted` (credential, binding, or verification fault), `evidence_not_satisfied`
+  (invalid selector, missing Evidence, or failed predicate). A changed frozen selector field leaves
+  `refusalReason` absent.
 
-For automatic or manual Proposal Apply and immediate Actions, an Evidence refusal can carry one of these values.
-
-- `evidence_outage` indicates a temporary failure such as an unreachable provider or a valid service unavailable response.
-- `evidence_not_accepted` indicates a fault such as a refused credential, a missing binding, or an unverifiable answer.
-- `evidence_not_satisfied` indicates invalid selector arguments, no Evidence for the input, or an unmet predicate on verified Evidence.
-
-These fixed values contain no claim, purpose, field, credential, Record value, or provider response.
-A change to a frozen Evidence selector field alone leaves `refusalReason` absent.
-
-{/* Evidence: crates/registry-breg/src/mutation.rs, evidence_refusal_reason();
-    crates/registry-breg/src/action_evidence_validation.rs, recovery_class();
-    crates/registry-breg/tests/support/action_evidence_provider.rs, assert_refusal_audit();
-    crates/registry-breg/tests/postgres_proposal_guard_failure.rs,
-    evidence_refusals_record_a_fixed_reason_and_no_provider_or_selector_values(),
-    manual_apply_evidence_failures_keep_the_static_503_and_leave_the_proposal_submitted_and_unblocked(),
-    manual_proposal_changed_target_selector_returns_the_generic_412_and_blocks_for_rebase(),
-    automatic_proposal_changed_target_selector_blocks_for_rebase();
-    crates/registry-breg/tests/postgres_action_evidence.rs,
-    immediate_action_evidence_failures_keep_the_static_503_for_every_class_and_are_not_retried(). */}
-
-{/* Evidence: crates/registry-breg/src/audit.rs surface_unavailable, profile_admission,
-    select_overreach, breg-hook-event-v1, breg-hook-delivery-v1;
-    crates/registry-breg/src/attachment_verification_worker.rs breg-attachment-verification-v2;
-    crates/registry-breg/src/import_authority.rs authorityActivationId. */}
+{/* Evidence: crates/registry-breg/tests/fixtures/audit-identity-goldens.json;
+    crates/registry-breg/src/audit.rs; crates/registry-breg/src/mutation.rs;
+    crates/registry-breg/src/action_evidence_validation.rs;
+    crates/registry-breg/tests/postgres_proposal_guard_failure.rs;
+    crates/registry-breg/tests/postgres_action_evidence.rs;
+    crates/registry-breg/src/import_authority.rs. */}
 
 ### Party and stated-actor entries
 
@@ -552,147 +305,54 @@ Use these fields when investigating stated traffic within one activation:
 
 ## Troubleshooting
 
-Find the code the command, log, or HTTP problem printed. A `*` stands for any part of the code.
+Find the code printed by a command, log, or HTTP problem (`*` matches any prefix or segment).
 
 | Code | Meaning | Recovery |
 | --- | --- | --- |
-| `startup.database.unreachable` | The database could not be reached. | Check its address, the network path, and that the server is up. |
-| `startup.database.capacity-exhausted` | PostgreSQL was reached but refused the connection because its connection capacity is exhausted. | Free unused connections or increase PostgreSQL connection capacity. |
-| `startup.database.tls-refused` | The TLS connection was refused. | Check the server certificate and name; for a private authority, set `database.caBundleRef`. |
-| `startup.database.authentication-refused` | PostgreSQL refused the runtime role or its credential. | Check the role and the secret `database.runtimeUrlRef` names. |
-| `startup.database.missing` | The named database does not exist. | Create it, or correct the database name in the URL. |
-| `startup.database.timeout` | The connection timed out. | Check database availability and the pool timeout settings. |
-| `startup.database.configuration-refused` | The runtime file's `database` settings were refused. | Correct them. |
-| `startup.database.secret-refused` | A connection secret could not be resolved. | Check `database.runtimeUrlRef`, `database.migrationUrlRef`, and `database.caBundleRef`, and enable the secret provider that owns them. |
-| `apply.database.unavailable` | The migration database could not be reached before an apply changed anything. | Check the migration URL secret, the role, and `database.caBundleRef`, then retry. |
-| `apply.database.migration-role-refused` | Before an apply changed anything, the migration connection was not `database.roles.migration`, or that role holds superuser, `CREATEDB`, `CREATEROLE`, or `BYPASSRLS`, or does not own every registry schema; the message names which. | Correct the role, then rerun. |
-| `apply.database.prerequisite-missing` | Before an apply changed anything, an administrator-installed prerequisite the package requires (`btree_gist`, PostGIS, or the spatial bbox role) was missing or did not match; the message names it. | Install it as an administrator, then rerun. |
-| `apply.database.catalog-refused` | Before an apply changed anything, the registry catalog or state did not admit the activation; the message names why. | Fix what the message names, then rerun. |
-| `apply.database-configuration.refused` | The migration database settings or timeouts were refused before an apply changed anything. | Correct them in the runtime file, then rerun. |
-| `startup.database.uninitialized` | No package was ever activated. | Run `plan`, then `apply --initial`. |
-| `startup.database.unrecognized` | The database holds state this release does not recognise. | Apply the package to a fresh database. |
-| `startup.database.pre-1-0-schema` | The database holds the attachment verification tables of a pre-1.0 release, which this release cannot upgrade in place; a backup carries the same tables. | Keep the registry stopped, rebuild the package with this release's `bregctl test` and `bregctl package`, and run `apply --initial` against a fresh database. |
-| `apply.database.pre-1-0-schema` | The same, from `plan` or `apply`, before anything changed. | As above. |
-| `startup.database.catalog-drift` | Managed schemas, tables, views, sequences, functions, or indexes differ from the active package, or a unique constraint, a required column, or its `NOT NULL` marker was removed; the message names up to 64 affected identifiers. | Keep the registry stopped. Restore the database from a backup taken under the active package by following [Back up, restore, and drill recovery](../advanced/back-up-and-restore/#restore-base-registry-engine). The identifiers locate drift but do not establish that deleting or reconstructing an object preserves its data. Applying the active package again is refused with `apply.package.already-active` and does not repair the catalog. After the restore, rerun `doctor`. If `doctor` reports more catalog drift, recover from a suitable backup and rerun the command until clean. Other shape changes report `startup.database.unready`. |
-| `startup.database.identity-mismatch` | The database id differs from `identity.databaseId`. | Fix the database URLs or the id. |
-| `apply.database.identity-mismatch` | The same, from `plan` or `apply`. | As above. |
-| `startup.package.not-active` | Another package is active than the one at `package.root`. | Run `bregctl status`; point `package.root` at the active package. |
-| `apply.package.active-mismatch` | The same, from `apply`. | As above, or `apply --initial` on a new database. |
-| `startup.package.refused` | The package failed verification; the message names why. | Restore the package directory you activated. |
-| `startup.instance-claim.mismatch` | The database is a copy, as after a restore. | Adopt it as [back up and restore](../advanced/back-up-and-restore/#after-a-logical-restore) describes. |
-| `startup.runtime-role.can-write` | The runtime role can write registry state. | Run `plan`; it names the object and the fix. |
-| `startup.runtime-role.grants-missing` | The runtime role lost a grant. | Apply the active package again. |
-| `startup.role-mode.changed` | The ledger records split roles; the file names one. | Restore the runtime role. |
-| `apply.successor.roles-differ` | The file names other roles than the active activation. | Apply the active package under the new roles, then the successor. |
-| `startup.audit.refused` | The audit destination or hash key was refused. | Secret files meet the [secret file rule](../../security/hardening-checklist/#secret-files), for example regular, owned by the running user, mode `0400` or `0600`, with one link. The audit directory and its files are owned by the running user, the directory `0700`. |
-| `startup.cursor.refused` | The cursor secret was refused. | As above. |
-| `startup.oidc.refused` | The issuer's key set could not be loaded, or a pinned static key set was refused. | Check that this host reaches and trusts the issuer. For a pinned key set refused by the shared key rules, the message names the rule and, for a rule about one key, its position: correct that key. A key set refused by BReg's own rules (`use`, `key_ops`, a denied `kid`, the algorithm, or the number of keys) gets the general OIDC message: check those members. |
-| `authentication.refused` | A token was refused. | Check [what a token must carry](../breg/#what-a-token-must-carry); `aud` may be a list of up to 16 that includes the audience. |
-| `breg.runtime.invalid-metrics-listener` | `metricsListener.bind` is invalid. | See [Scrape metrics](#scrape-metrics). |
-| `postgres.connections.pool-over-half` | One pool may take over half the connections. | Lower the pool or raise `max_connections`. |
-| `postgres.autovacuum.off` | Dead rows accumulate. | Turn it on and run `ANALYZE`. |
-| `postgres.track-counts.off` | Planner statistics go stale. | Turn it on and run `ANALYZE`. |
-| `runtime.not-ready` | `/ready` answers 503: the database is unreachable, below PostgreSQL 17, or misconfigured for the runtime role; an apply holds the lock or left maintenance unfinished; a successor's apply replaced this process's package; the issuer's key set cannot be loaded; or the audit writer refused a write. | After a successor's apply, point `package.root` at the successor and restart; after an audit refusal, repair the destination and restart; after a failed apply, retry it or run `migration reconcile`; otherwise fix the database or issuer, or wait for the apply. |
-| `*.in-progress` | Another session holds the migration lock. Nothing changed, except that a Proposal detail erasure which committed before the wait stays erased. | Wait, then rerun. |
-| `*.package.refused` | `package.expectedDigest` pins another package; both digests are named. | Deploy the pinned package or update the pin. |
-| `apply.package.refused` | The package does not follow the active one. | Rebuild with `--baseline-package` naming the active package. |
-| `apply.package.digest-mismatch` | The package is not the one `--expected-digest` names. | Pass the digest `plan` reports. |
-| `apply.package.already-active` | This package already serves. | Nothing to do. |
-| `apply.package.empty-plan` | The successor changes nothing. | Keep the active package. |
-| `apply.package.lock-key-refused` | The package's Registry id derives no migration lock key. Nothing changed. | Correct the project id and rebuild the package. |
-| `apply.package.fingerprint-mismatch` | Before an initial apply changed anything, the schema fingerprint the package declares differed from the one its DDL installs on this database, as when the package was built by another release; the message names both. | Rebuild the package with this release: run `bregctl test`, then `bregctl package`, then rerun. |
-| `apply.package.ddl-refused` | Before an initial apply changed anything, PostgreSQL refused a statement of the package's DDL when apply rehearsed it; the SQLSTATE and the objects the server named are reported. | Fix the database setup the SQLSTATE points at, or correct and rebuild the package, then rerun. |
-| `apply.package.deployment-identity-refused` | The package's `canonicalBaseIri` is in the reserved `.invalid` namespace, which only a database initialised for `local` accepts. | Point `canonicalBaseIri` at a hostname you control, rerun `schema-test`, and rebuild the package. |
-| `apply.backup-evidence.refused` | The backup binding is missing, stale, or for another database. | Take a fresh backup; pass it with `--backup`. |
-| `apply.history.coverage-incomplete` | An erasure left history uncovered. | Run [`history rebaseline`](../breg-retention/#restore-snapshot-coverage-after-an-erasure). |
-| `apply.hooks.local-retained` | Local hook work needs the active package. It stays ready; no target is pinned. | [Settle local hooks](../breg-webhooks/#settle-local-hooks-before-go-live), then run `plan` again. No migration reconciliation is needed. |
-| `apply.audit.unavailable` | The audit destination refused the activation request entry. Activation never started and nothing changed. | Repair the audit path and directory permissions, then retry the same `apply`. |
-| `apply.audit.refusal-incomplete` | The request entry was accepted, but the retained-hook refusal response was not recorded. No package was activated; the registry stays ready with no pinned target. | Repair the audit destination and inspect the incomplete trail. [Settle local hooks](../breg-webhooks/#settle-local-hooks-before-go-live), then run `plan` before retrying apply. |
-| `apply.audit.incomplete` | Activation committed, but the audit trail is incomplete. | Repair the audit path and directory permissions; run `bregctl status` to see the active package. Do not apply again. |
-| `apply.migration.statement-failed` | PostgreSQL refused a statement; the SQLSTATE is named. | Fix the cause and retry, or run `migration reconcile`. |
-| `apply.migration.failed` | The apply failed mid-maintenance. | Retry the same target, or run `migration reconcile`. |
-| `apply.hook-destinations.refused` | Destinations and bindings do not match. | Compare `destinations.hooks` with `bregctl explain events`. |
-| `startup.hook-destinations.refused` | A destination binding was refused. For key failures, the message names the key path. | Follow the action in the message or check the origin and `allowedPrivateCidrs`. |
-| `breg.runtime.invalid-delivery-key` | A review authority completion key could not be resolved or failed the key policy. | Correct the key reference or supply the exact bytes as the message directs. |
-| `breg.runtime.duplicate-completion-recipient` | Two review authority completion blocks select the same recipient. | Give each authority a distinct `completion.recipientBinding`. |
-| `startup.hook.retained-bindings` | Pending deliveries need a removed binding. | Restore it until `hook list` shows them drained. |
-| `startup.instance-id.pending-deliveries` | Pending deliveries carry the previous `identity.instanceId`. | Restore it until they drain. |
-| `migration.review.*` | The reviewed migration directory was refused. | See [write a reviewed migration descriptor](../breg-changes/#write-a-reviewed-migration-descriptor). |
-| `migration.rehearsal.*` | PostgreSQL refused the rehearsal, so `apply` would too. | Correct the SQL or the project. |
-| `source.unavailable` | A read could not complete: the database is unreachable or has no free connection, an audit record could not be written, or history no longer covers the snapshot. | Check the database and the audit destination; for a snapshot read, take a fresh reference. |
-| `external-projection.unavailable` | From `doctor`, a warning: an external projection the package declares or the runtime file binds has no usable binding, and the message names why. Its views answer `source.unavailable`; other views serve. | Add or correct its entry under `externalSources` in the runtime file, then restart. |
-| `external-projection.status` | From `doctor`, information: when a projection's source grant expires and when its newest snapshot was observed. | Renew the grant before it expires; if the newest snapshot is old or missing, check its plan's `external-refresh.status` advisory and the refresh worker's logs. |
-| `external-refresh.status` | From `doctor`, information: a refresh plan's queue counts and its last attempt, completion, and outcome. | If `ready` keeps growing or the last completion falls behind the interval, read the refresh worker's logs for the plan. |
-| `external-refresh.grant-expired` | From `doctor`, a warning: a refresh plan's source grant has expired. | Renew the grant and update `grantValidUntil` under `externalSources`, then restart. Renewing the cutoff keeps the stored epoch and its cache. |
-| `external-refresh.ttl-headroom` | From `doctor`, a warning: a refresh plan's interval reaches the shorter of its effective cache lifetime and its remaining grant. | Shorten `intervalSeconds`, lengthen the authored cache lifetime, or renew the grant. |
-| `breg.external-refresh.*` | From `check --runtime-config` or `doctor`, an entry under `externalRefresh.plans` does not resolve against the active package: its view, link, root, worker profile, worker client, principal or row claims, notifier, projection, or source binding is missing or does not match; the code and path name which. At start, the registry logs the same plan as unavailable and runs the others. | Correct the plan entry at the path named, or the profile or binding it points at. |
-| `breg.runtime.external-refresh-id-collision` | Two `externalRefresh.plans` ids differ only by `-` and `_`. | Rename one of them. |
-| `external-source-facts.arguments` | `bregctl generate external-source-facts` was given a relative `--runtime-config` path or an argument other than `--runtime-config` and `--output`. | Pass the runtime file by absolute path, with only those two arguments. |
-| `external-source-facts.binding` | A binding under `externalSources` could not produce its facts; the message names the refusal reason. | Review the runtime binding, the source grant, and the pinned Adapter pack. |
-| `external-source-facts.output` | The facts file could not be written. | Provide a new output file in a writable directory. |
-| `external_source.secrets`, `external_source.load`, `external_store.install`, `external_refresh.register`, `external_store.status`, `external_refresh.status` | The registry could not set up its external views at start or during a check, so it does not serve. The category names the stage: resolving the runtime file's secret references, loading the `externalSources` bindings, binding the projection store, registering the refresh plans, or reading their status for the check. | For the first two, correct `externalSources` or the secrets it names. For the others, check the database and its migration and runtime roles. Then restart. |
-| `external_refresh.worker.panicked`, `external_refresh.worker.returned` | The refresh worker stopped, so the process drains requests and exits with status 1. | Read the lines before it, fix the cause, and restart. The same code on every restart names the worker to investigate. |
-| `external_projection.retention.panicked`, `external_projection.retention.returned` | The retention worker stopped, so the process drains requests and exits with status 1. | As above. |
-| `external-projection.in-progress` | From `bregctl external-projection`, another session holds the migration lock. Nothing changed. | Wait, then rerun. |
-| `external-projection.runtime-config.path-invalid` | `bregctl external-projection` was given a relative runtime file path. A runtime file it cannot read or accept reports the same reader codes `bregctl status` does. | Pass the runtime file by absolute path. |
-| `external-projection.package.refused` | From `bregctl external-projection`, the active package was refused: `package.expectedDigest` pins another package (both digests are named), or the package at `package.root` failed verification (the message names why). | Deploy the pinned package or update the pin; for a failed verification, restore the reviewed package directory. |
-| `external-projection.database-configuration.refused` | `bregctl external-projection` could not build its database connections: `database.runtimeUrlRef` or `database.migrationUrlRef` did not resolve to a PostgreSQL URL that names its configured role under `database.roles`. Nothing changed. | Correct the reference or its secret, then rerun. |
-| `external-projection.database.unavailable` | `bregctl external-projection` could not reach the database, or a statement or the commit did not complete. A `purge --apply` whose commit was not acknowledged may have taken effect. | Check the database, then run `bregctl external-projection inspect` before rerunning a change. |
-| `external-projection.migration-authority.refused` | The migration connection does not hold the migration authority: it connects as another role than `database.roles.migration`, holds database-level administrative authority, or does not own the registry schemas. Nothing changed. | Point `database.migrationUrlRef` at the migration role, then rerun. |
-| `external-projection.not-ready` | The database is not ready for the active package, or its activation changed after the command opened it. Nothing changed. | Run `bregctl doctor` to name the cause, fix it, then rerun. |
-| `external-projection.audit.unavailable` | For `inspect` or a `purge` preview, the configured audit profile was refused. For `purge --apply`, the audit destination could not be opened or refused an entry, and when it refused the outcome entry the change committed. | Repair the audit configuration, path, or directory permissions, then run `bregctl external-projection inspect` before retrying. |
-| `external-projection.runtime.unavailable` | `bregctl external-projection` could not start its async runtime. Nothing changed. | Rerun the command. |
-| `external-projection.unknown` | The projection named to `bregctl external-projection` is not an indexed external projection of the active package. | Name one the package declares. |
-| `external-projection.not-bound` | `bregctl external-projection purge --apply` found no bound scope for the projection (a preview without `--apply` succeeds with a `null` epoch and zeroed counts). Nothing changed. | Nothing to purge. |
-| `idempotency.expired` | The write committed; its receipt expired. | Read the record instead. |
-| `history.rebaseline.live-rows.unverified` | A live row disagrees with its journal head. | Compare suspect records' revisions. |
-| `proposal-retention.mode.retain` | From `proposal-retention erase --apply`, the Action retains Proposal detail (a preview without `--apply` succeeds with `eligibleForErasure: false`). | Nothing to erase. |
-| `proposal-retention.detail.pinned` | From `proposal-retention erase --apply`, the submission version is pinned (a preview without `--apply` succeeds with `pinned: true` and `eligibleForErasure: false`). | Run `proposal-retention erase` without `--apply` to preview eligibility, or finish the Proposal first. |
-| `import-authority.already-open` | An authority is already open. | Close it or let it expire. |
-| `import-authority.grant.not-importable` | The profile has no `import` grant. | Grant it in a successor package. |
-| `data.import.ingestion-run.import-authority-required` | No open authority admits the run. | Open one. |
-| `data.import.ingestion-run.import-authority-closed` | The authority closed; committed chunks stay. | Open another; import the rest under a fresh checkpoint. |
-| `data.import.ingestion-run.blocked` | The active package changed. | Start a new run. |
-| `data.import.ingestion-run.cancelled` | The run was cancelled. | Start a new import with a fresh checkpoint. |
-| `data.export.checkpoint.refused` | The output and checkpoint disagree, or committed rows use different keys. | Restore a matching pair from copies. For an older export, finish with the matching `bregctl`, serving runtime, and compiled package, or start a fresh output and checkpoint pair. |
-| `data.*.input.refused` | The input is empty, linked, or too large. | Fix the file. |
-| `data.*.breg-url.refused` | The URL is neither `https` nor loopback `http`. | Use one. |
-| `data.*.access-token.refused` | The token file was refused. | Hold one token in a regular file. |
+| `startup.database.unreachable`, `timeout`, `missing`, `capacity-exhausted` | Database unreachable, timed out, missing, or at connection limit | Fix host/network/DB name, pool timeouts, or connection capacity |
+| `startup.database.tls-refused`, `authentication-refused`, `configuration-refused`, `secret-refused` | TLS, role login, config, or secret resolution failed | Check `caBundleRef`, role URLs, config values, and enabled secret providers |
+| `apply.database.unavailable`, `database-configuration.refused` | Migration DB unreachable or misconfigured before any change | Fix migration URL secret, `caBundleRef`, or timeouts and retry |
+| `apply.database.migration-role-refused` | Migration role is wrong, has admin attributes (`SUPERUSER`, `CREATEDB`, `CREATEROLE`, `BYPASSRLS`), or lacks schema ownership | Fix the role and rerun |
+| `apply.database.prerequisite-missing`, `catalog-refused` | Missing `btree_gist`/PostGIS/bbox role, or catalogue refused activation before change | Install prerequisite or fix what the message names and rerun |
+| `startup.database.uninitialized` | No package activated yet | Run `plan`, then `apply --initial` |
+| `startup.database.unrecognized` | State unrecognised by this release | Apply to a fresh database |
+| `startup.database.pre-1-0-schema`, `apply.database.pre-1-0-schema` | Pre-1.0 attachment verification tables cannot upgrade in place | Rebuild package with this release (`test`, `package`) and run `apply --initial` on a fresh DB |
+| `startup.database.catalog-drift` | Managed objects or constraints differ from active package (lists up to 64 identifiers) | Keep stopped. Restore a backup taken under the active package ([restore BReg](../advanced/back-up-and-restore/#restore-base-registry-engine)) and rerun `doctor` until clean. Re-applying is refused (`already-active`) and does not repair drift |
+| `startup.database.identity-mismatch`, `apply.database.identity-mismatch` | Database ID differs from `identity.databaseId` | Fix database URLs or `identity.databaseId` |
+| `startup.package.not-active`, `apply.package.active-mismatch` | Active package differs from `package.root` | Check `bregctl status` and point `package.root` at the active package |
+| `startup.package.refused`, `*.package.refused` | Package failed verification or `package.expectedDigest` mismatch | Restore the verified package or update `expectedDigest` |
+| `startup.instance-claim.mismatch` | Database is a restored copy | Adopt it ([after a logical restore](../advanced/back-up-and-restore/#after-a-logical-restore)) |
+| `startup.runtime-role.can-write`, `grants-missing`, `startup.role-mode.changed`, `apply.successor.roles-differ` | Runtime role has write authority, lost grants, or role mode changed | Run `plan` to locate stray grants, re-apply active package to restore grants or switch roles, then apply successor |
+| `startup.audit.refused`, `startup.cursor.refused` | Audit destination or secret failed file/ownership checks | Meet [secret file rule](../../security/hardening-checklist/#secret-files) (`0400`/`0600`) and own audit dir (`0700`) as runtime user |
+| `startup.oidc.refused`, `authentication.refused` | Issuer JWKS load/validation failed or caller token refused | Check issuer reachability, static JWKS rule/index reported, and [token requirements](../breg/#what-a-token-must-carry) |
+| `breg.runtime.invalid-metrics-listener` | Invalid `metricsListener.bind` | Use loopback/private address distinct from `listener.bind` (see [Scrape metrics](#scrape-metrics)) |
+| `postgres.connections.pool-over-half`, `autovacuum.off`, `track-counts.off` | PostgreSQL baseline warning | Adjust pool/`max_connections`, enable `autovacuum`/`track_counts`, and run `ANALYZE` |
+| `runtime.not-ready` | `/ready` returned 503 (DB/PG17/grants, active apply or unfinished maintenance, package replaced, JWKS down, or audit writer stopped) | Restart onto successor package, repair audit/DB/issuer, wait for apply, or run `migration reconcile` |
+| `*.in-progress` | Another session holds the migration lock (Proposal detail erasure committed prior to wait stays erased) | Wait and rerun |
+| `apply.package.refused`, `digest-mismatch`, `already-active`, `empty-plan`, `lock-key-refused` | Wrong baseline, `--expected-digest` mismatch, already active, no-op, or invalid project ID | Rebuild with active `--baseline-package`, pass `plan` digest, or fix project ID |
+| `apply.package.fingerprint-mismatch`, `ddl-refused`, `deployment-identity-refused` | Schema fingerprint mismatch (different release), DDL rejected on rehearsal, or `.invalid` `canonicalBaseIri` | Rebuild with this release, fix DB/package DDL, or set a real `canonicalBaseIri` |
+| `apply.backup-evidence.refused` | Destructive migration backup binding missing, stale, or for another DB | Take a fresh backup and pass `--backup` |
+| `apply.history.coverage-incomplete` | Erasure left history uncovered | Run [`history rebaseline`](../breg-retention/#restore-snapshot-coverage-after-an-erasure) |
+| `apply.hooks.local-retained` | Retained local hooks require the active package (registry stays ready, no target pinned) | [Settle local hooks](../breg-webhooks/#settle-local-hooks-before-go-live) and re-plan |
+| `apply.audit.unavailable`, `refusal-incomplete`, `incomplete` | Audit write failed before start (`unavailable`), on refusal (`refusal-incomplete`), or after commit (`incomplete`) | Repair audit path/permissions. On `incomplete`, check `bregctl status` and do not re-apply |
+| `apply.migration.statement-failed`, `apply.migration.failed` | Apply failed mid-maintenance | Fix cause and retry exact target, or run `migration reconcile` |
+| `apply.hook-destinations.refused`, `startup.hook-destinations.refused`, `startup.hook.retained-bindings`, `startup.instance-id.pending-deliveries` | Hook destination mismatch, invalid key/CIDR, or removed binding/`instanceId` still referenced by pending deliveries | Align `destinations.hooks` with `bregctl explain events` and restore removed bindings/`instanceId` until `hook list` drains |
+| `breg.runtime.invalid-delivery-key`, `duplicate-completion-recipient` | Review authority completion key invalid or duplicate `completion.recipientBinding` | Fix key bytes/ref and give each authority a distinct recipient |
+| `migration.review.*`, `migration.rehearsal.*` | Reviewed migration descriptor invalid or rehearsal failed | Fix descriptor/SQL ([reviewed migration descriptor](../breg-changes/#write-a-reviewed-migration-descriptor)) |
+| `source.unavailable` | DB unreachable/pool exhausted, audit write failed, or snapshot invalidated by erasure | Check DB and audit destination, or take a fresh snapshot reference |
+| `external-projection.unavailable`, `status`, `external-refresh.status`, `grant-expired`, `ttl-headroom`, `breg.external-refresh.*`, `breg.runtime.external-refresh-id-collision` | External projection or refresh plan diagnostic from `doctor`, `check`, or startup | Fix `externalSources`/`externalRefresh.plans`, renew `grantValidUntil` (keeps epoch/cache), adjust `intervalSeconds`, or rename colliding plan IDs |
+| `external-source-facts.*`, `external_source.*`, `external_store.*`, `external_refresh.*`, `external_projection.*` | External source setup, worker crash (exits 1), or `bregctl external-projection` CLI failure | Pass absolute `--runtime-config`, fix `externalSources`/secrets/DB/audit, inspect before retrying `purge --apply` after `database.unavailable` or `audit.unavailable` |
+| `idempotency.expired` | Write committed but receipt expired | Read the record directly |
+| `history.rebaseline.live-rows.unverified` | Live row disagrees with journal head | Compare suspect records' revisions |
+| `proposal-retention.mode.retain`, `detail.pinned` | Action retains detail or submission version is pinned | Preview without `--apply` or settle the Proposal first |
+| `import-authority.already-open`, `grant.not-importable`, `data.import.ingestion-run.*` | Import authority already open, missing `import` grant, closed, blocked by package change, or cancelled | Close/open authority, add `import` grant in successor, or start a new run/checkpoint |
+| `data.export.checkpoint.refused`, `data.*.input.refused`, `breg-url.refused`, `access-token.refused` | Export checkpoint mismatch, invalid input file, non-HTTPS/non-loopback URL, or bad token file | Match output/checkpoint/release pair or start fresh, and fix file/URL/token |
 
-{/* Evidence: crates/registry-bregctl/src/doctor.rs, startup_diagnostic() and the catalog-drift diagnostic;
-    crates/registry-breg/src/postgres/catalog.rs, catalog_drift_objects(), MAX_DIAGNOSTIC_CATALOG_OBJECTS,
-    ExpectedManagedCatalog, verify_managed_owners_for_catalog(), verify_exact_acl();
-    crates/registry-breg/src/package.rs, PackageFileRole::GeneratedDdl;
-    crates/registry-breg/src/migration.rs, verify_successor_package_binding(), MigrationError::AlreadyActive;
-    crates/registry-bregctl/src/lib.rs, apply.package.already-active;
-    crates/registry-breg/src/postgres/catalog.rs, pre_1_0_attachment_verification_present();
-    crates/registry-bregctl/src/lib.rs, PRE_1_0_SCHEMA_RECOVERY and apply.database.pre-1-0-schema;
-    crates/registry-breg/src/startup.rs, recorded_startup_identity();
-    crates/registry-bregctl/src/lib.rs, apply.package.deployment-identity-refused;
-    crates/registry-breg/src/postgres/config.rs, DatabaseConnectionCause;
-    crates/registry-bregctl/src/lib.rs, data command failures, import_authority_failure(),
-    instance_claim_failure(), apply_lifecycle_failure(); crates/registry-breg/src/migration.rs;
-    crates/registry-breg/src/auth.rs, MAX_AUDIENCES;
-    crates/registry-platform-config/src/secrets.rs, judge_file();
-    crates/registry-breg/src/startup.rs, DynamicRuntimeReadiness;
-    crates/registry-breg/src/postgres/context.rs, begin_registry_transaction();
-    crates/registry-breg/tests/postgres_startup.rs,
-    live_old_server_drains_apply_and_exact_successor_restart_becomes_ready;
-    crates/registry-bregctl/src/lib.rs, external_projection_failure(), proposal_retention_failure(),
-    history_erasure_lifecycle_failure();
-    crates/registry-breg/src/external_projection_maintenance.rs, ExternalProjectionMaintenanceError,
-    CompanionAuditMode, inspect() and purge();
-    crates/registry-breg/tests/postgres_external_projection.rs,
-    external_projection_purge_previews_then_applies_through_configured_bregctl;
-    crates/registry-breg/tests/postgres_native_retention.rs,
-    retain_mode_preview_reports_ineligible_applied_proposal_and_apply_refuses_without_erasure,
-    operator_erase_preview_reports_pinned_unsubmitted_draft_and_apply_refuses_without_erasure;
-    crates/registry-breg/src/external_refresh_config.rs, the breg.external-refresh codes;
-    crates/registry-breg/src/runtime_config.rs, ExternalRefreshIdCollision;
-    crates/registry-breg/src/startup.rs, ExternalViewsStage and external_views_refused();
-    crates/registry-bregctl/src/lib.rs, external-source-facts.arguments, external-source-facts.binding,
-    external-source-facts.output, external-refresh.grant-expired, external-refresh.ttl-headroom;
-    crates/registry-breg/src/problem.rs. */}
+{/* Evidence: crates/registry-bregctl/src/doctor.rs; crates/registry-breg/src/postgres/catalog.rs;
+    crates/registry-breg/src/package.rs; crates/registry-breg/src/migration.rs;
+    crates/registry-bregctl/src/lib.rs; crates/registry-breg/src/startup.rs;
+    crates/registry-breg/src/external_projection_maintenance.rs;
+    crates/registry-breg/src/external_refresh_config.rs; crates/registry-breg/src/problem.rs. */}
 
 ## Next
 

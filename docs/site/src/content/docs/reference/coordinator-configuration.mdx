@@ -14,31 +14,13 @@ wide: true
 ---
 
 import ConfigurationFormatChecks from '../../../components/ConfigurationFormatChecks.astro';
-
 import ConfigurationReference from '../../../components/ConfigurationReference.astro';
 import CoordinatorOperationsTable from '../../../components/CoordinatorOperationsTable.astro';
 import reference from '../../../data/generated/coordinator-configuration.json';
 
-Registry Coordinator reads three configuration formats: the `workflow.yaml` project you author,
-the `fixtures/*.yaml` cases `coordinatorctl test` runs, and the `runtime.yaml` an operator deploys.
+Registry Coordinator reads three formats (all promised at 1.0): `workflow.yaml` (`CoordinatorProject`, [`project.schema.json`](https://github.com/registrystack/registry-stack/blob/main/products/coordinator/generated/project/project.schema.json)), `fixtures/*.yaml` (`CoordinatorFixture`, [`fixture.schema.json`](https://github.com/registrystack/registry-stack/blob/main/products/coordinator/generated/fixture/fixture.schema.json)), and `runtime.yaml` (`CoordinatorRuntimeConfig`, [`runtime.schema.json`](https://github.com/registrystack/registry-stack/blob/main/products/coordinator/generated/runtime/runtime.schema.json)).
 
-## Contract status
-
-| File | Kind | Status | Source |
-| ---- | ---- | ------ | ------ |
-| `workflow.yaml` | `CoordinatorProject` | Promised at 1.0 | [`project.schema.json`](https://github.com/registrystack/registry-stack/blob/main/products/coordinator/generated/project/project.schema.json) |
-| `fixtures/*.yaml` | `CoordinatorFixture` | Promised at 1.0 | [`fixture.schema.json`](https://github.com/registrystack/registry-stack/blob/main/products/coordinator/generated/fixture/fixture.schema.json) |
-| `runtime.yaml` | `CoordinatorRuntimeConfig` | Promised at 1.0 | [`runtime.schema.json`](https://github.com/registrystack/registry-stack/blob/main/products/coordinator/generated/runtime/runtime.schema.json) |
-
-JSON Schema is not the acceptance path: a document these schemas accept still has to pass
-`coordinatorctl check`, which resolves operation aliases, mapping paths, step routes, and
-completion references no schema can express
-([Author a Coordinator workflow](../../configure/coordinator/)).
-
-Two rules in `runtime.yaml` are written as exclusions the tables do not show. On a `type: scheduling`
-connection, `observationAuthorization` is required when `authorization.taskAuthority` is set and
-omitted otherwise. On a `type: external-http` connection, `authorization.taskAuthority` is
-refused. The project and fixture schemas carry no such rule.
+JSON Schema alone is not enough: run `coordinatorctl check` to verify operation aliases, mapping paths, step routes, and completion references ([Author a Coordinator workflow](../../configure/coordinator/)). Two schema exclusions in `runtime.yaml` do not appear in the generated tables: `type: scheduling` requires `observationAuthorization` if and only if `authorization.taskAuthority` is set, and `type: external-http` refuses `authorization.taskAuthority`. See [Configuration files](../configuration-files/) for shared YAML, `${VAR}`, and secret-provider rules.
 
 {/* Evidence: docs/site/scripts/generate-coordinator-configuration.mjs, CONTRACTS;
     products/coordinator/generated/runtime/runtime.schema.json, ConnectionConfig.oneOf for the
@@ -50,8 +32,7 @@ refused. The project and fixture schemas carry no such rule.
 
 ## Key paths
 
-A key path writes a property as `name`, an array item as `name[]`, and a map entry whose name you
-choose as `name.*`, as in `workflow.steps.*.next` or `operations.*.uses`.
+`name` is a property, `name[]` an array item, and `name.*` a named map entry (for example `workflow.steps.*.next`).
 
 {/* Evidence: docs/site/scripts/configuration-reference.mjs, collectFields();
     docs/site/src/components/ConfigurationReference.astro. */}
@@ -64,20 +45,11 @@ choose as `name.*`, as in `workflow.steps.*.next` or `operations.*.uses`.
 
 ## Deployment posture
 
-Declare `development` or `production` with `REGISTRY_STACK_POSTURE` or `--posture`.
-An undeclared posture is production. If you set both, use the same value.
-Run `rstack dev` for development, or declare it on the command you run. The
-`check` command reports development settings as warnings in development and
-errors in production. `check --posture production` declares production.
+The default posture is `production` (`--posture` and `REGISTRY_STACK_POSTURE` must agree when both are set). `coordinatorctl check` reports development settings as warnings in development and errors in production.
 
-Use `listener.tlsTermination: loopback-plaintext` for a loopback bind. Configure
-PostgreSQL separately with `database.transport`. Its default is `verified-tls`.
-Use `loopback-plaintext` for a socket or a loopback host, or
-`private-network-plaintext` in development for a private-network host.
-Under a plaintext transport, a host name such as `localhost` is looked up once when the runtime starts, and each connection goes to the addresses that lookup returned.
-With `load_balance_hosts=random`, the random choice is over each checked TCP address and each Unix socket entry, not over the hosts as written.
-A loopback HTTP issuer needs no exception. `allowInsecureHttp: true` and
-`jwksSource.type: test-issuer` require development.
+- `listener.tlsTermination: loopback-plaintext` binds loopback only.
+- `database.transport` defaults to `verified-tls`. `loopback-plaintext` permits Unix sockets and loopback hosts, and `private-network-plaintext` requires development. Plaintext transports resolve hostnames once at startup and distribute `load_balance_hosts=random` across resolved TCP addresses and sockets.
+- `allowInsecureHttp: true` (for non-loopback issuers) and `jwksSource.type: test-issuer` require development.
 
 {/* Evidence: crates/registry-platform-posture/src/lib.rs declared_from;
     crates/registry-platform-config/src/blocks.rs DatabaseTransport, permitted_transport, OidcIssuerConfig;
@@ -86,13 +58,7 @@ A loopback HTTP issuer needs no exception. `allowInsecureHttp: true` and
 
 ## Host operations
 
-An entry under `operations` in `workflow.yaml` names one of these in `uses` and a connection from
-`runtime.yaml` in `connection`. There is no other call: no arbitrary HTTP method, SQL, or dynamic
-destination. Effect says what the call can change, Recovery what Coordinator does when a response
-is lost, and Key whether the call carries an idempotency key. Completion names what a later
-`wait-for` step can wait on. Every operation runs under the connection's current authority, with
-at most {reference.operations[0].maximum_call_attempts} attempts of
-{reference.operations[0].attempt_timeout_seconds} seconds each.
+Each `operations.*` entry in `workflow.yaml` binds a `uses` operation below to a `connection` from `runtime.yaml`. Workflows cannot invoke arbitrary HTTP, SQL, or dynamic destinations. Every call runs under the connection's current authority with at most {reference.operations[0].maximum_call_attempts} attempts of {reference.operations[0].attempt_timeout_seconds} seconds each.
 
 <CoordinatorOperationsTable />
 
@@ -144,99 +110,28 @@ The check warns if a route can change product state before the first party call
 
 ## Connections
 
-`runtime.yaml` declares every logical connection in one `connections` map, at most sixteen names.
-Each entry selects its complete contract with `type`: `breg`, `casework-review-producer`, `messaging`, `payments`, `scheduling`, `external-http`, `service-function`, or `evaluation`.
-The [deployment runbook](../../operate/coordinator/) covers the rest of the `deployment` block.
+`runtime.yaml` declares at most 16 logical entries under `connections`, each typed as `breg`, `casework-review-producer`, `messaging`, `payments`, `scheduling`, `external-http`, `service-function`, or `evaluation`. Downstream endpoints require HTTPS (or numeric loopback HTTP for local development). `authorization.clientAssertionAudience` is required on OAuth client-assertion connections and must equal the issuer identifier published in metadata (RFC 10070 section 4). See the [deployment runbook](../../operate/coordinator/) for `deployment` settings.
 
 {/* Evidence: crates/registry-coordinator/src/runtime.rs ConnectionConfig. */}
 
 ### Base Registry Engine connections
 
-A `breg` connection to Base Registry Engine (BReg) serves `breg.invoke-action/v1` and the Proposal operations.
-Give it an ordinary service `authorization` and an explicitly permitted `profile`.
-The `authorization` block's `clientAssertionAudience` is required: the issuer identifier, exactly as its metadata publishes it, which the client assertion carries as its only audience (RFC 10070 section 4).
-Do not set `authorization.taskAuthority` on a connection used by `breg.invoke-action/v1`: that operation accepts no Casework grant and has no task-authority fallback.
-Keep a task-bound record-read connection separate when a workflow needs both authority types.
+A `breg` connection serves `breg.invoke-action/v1` and Proposal operations using ordinary service `authorization` and an explicitly permitted `profile`:
 
-The Proposal operations use the same connection type.
-In the BReg project, grant the connection's profile `get` on every Action the workflow follows, under `permissions.proposals`.
-Where the workflow starts or submits requests itself, also grant `start` on the Action under `permissions.actions`, and `cancel`, plus `submit` when the workflow submits, under `permissions.proposals` with `party: owner`.
-Leave `writableInputs` off that Proposal grant, or list every input the workflow sends: with the list, Start refuses a value for any other input.
-Never grant `apply`, because no Coordinator operation applies a Proposal.
-Two optional members serve Proposal waits:
-
-```yaml
-connections:
-  licences:
-    type: breg
-    baseUrl: https://licences.example.org
-    profile: coordinator-follow
-    authorization:
-      tokenEndpoint: https://issuer.example.org/oauth/token
-      clientAssertionAudience: https://issuer.example.org
-      clientId: coordinator-licences
-      signingKeyRef: secret:file/licences-jwk
-    resultCheckSeconds: 300
-    requestLink: https://staff.example.org/proposals/{proposalId}
-```
-
-`resultCheckSeconds` runs from 60 to 86,400 and defaults to 900.
-It spaces the Proposal reads of a waiting run, and each read is one request to BReg per waiting run.
-`requestLink` is an `https` template with exactly one `{proposalId}`, or `http` on a loopback IP address such as `127.0.0.1` for a local staff app.
-Inspection shows it as "Open the request".
-Neither member is part of a live run's binding, so you can change both while runs wait.
-A missing `get` grant shows on the waiting run as the hold `proposal-unreadable`.
-A missing `start` or `submit` grant shows as BReg's refusal of that step.
+- Do not set `authorization.taskAuthority` on a connection used by `breg.invoke-action/v1` (keep task-bound record reads on a separate connection).
+- In Base Registry Engine (BReg), grant `permissions.proposals: [get]` for every followed Action (missing `get` holds the waiting run as `proposal-unreadable`). If the workflow starts or submits requests, also grant `permissions.actions: [start]` and `permissions.proposals: [cancel]` (plus `submit`, with `party: owner`). Omit `writableInputs` or list every input the workflow sends. Never grant `apply`.
+- Optional wait settings (not part of live run binding, safe to change while runs wait): `resultCheckSeconds` (60 to 86,400, default 900) and `requestLink` (`https` template with one `{proposalId}`, or loopback IP `http`, shown in inspection as "Open the request").
 
 {/* Evidence: crates/registry-coordinator/src/runtime.rs request_link, result_check_seconds;
     crates/registry-coordinator/src/breg_proposal.rs proposal-unreadable. */}
 
 ### External provider connections
 
-An `external-http` connection serves `external.get/v1` and `external.command/v1`.
-For reads, set `baseUrl`, exact `paths`, optional `queryParameters`, optional ordinary service `authorization`, and the required `responseSchema` for `{status, body}`.
-Omitted authorisation means a public read.
-The attempt timeout defaults to 2000 milliseconds and the response size to 65,536 bytes, and you can reduce both.
-Use HTTPS for institutional endpoints; HTTP requires numeric loopback.
-`authorization.taskAuthority` is refused on this connection type.
+An `external-http` connection serves `external.get/v1` (`paths`, optional `queryParameters`) and optionally `external.command/v1` (exact relative `commandPath` for POST). Omitting `authorization` makes a public read. `authorization.taskAuthority` is refused.
 
-For `external.command/v1`, add `commandPath`: the one exact relative path, resolved against `baseUrl`, that the command may POST to.
-The command uses the connection's `authorization`, `responseSchema`, attempt timeout, and response size bound, and its request body is limited to 65,536 bytes.
-The attempt timeout also covers DNS resolution and token acquisition, so a slow token endpoint leaves less time for the answer and makes a timeout after the send, which holds the run as uncertain, more likely.
-Omit `commandPath` to keep a connection read-only; `paths` still lists at least one read path.
-Use a separate connection when commands need a different credential or scope than reads.
-
-```yaml
-connections:
-  legacy-provider:
-    type: external-http
-    baseUrl: https://legacy.example.org/api/
-    paths:
-      - requests/status
-    commandPath: requests
-    authorization:
-      tokenEndpoint: https://issuer.example.org/oauth/token
-      clientAssertionAudience: https://issuer.example.org
-      clientId: coordinator-legacy-provider
-      signingKeyRef: secret:file/legacy-provider-jwk
-      resource: https://legacy.example.org
-      scopes:
-        - requests:create
-    responseSchema:
-      type: object
-      required:
-        - status
-        - body
-      properties:
-        status:
-          type: integer
-```
-
-The provider must deduplicate on the `Idempotency-Key` header.
-A repeated key must return the original result and never apply the command twice, for at least as long as a run can be held and retried, which is until its deadline.
-Coordinator sends the same key on every attempt of a step, including after a restart and `retry-same`.
-A provider that cannot deduplicate is not safe for same-command recovery: do not use `retry-same` with it, and resolve a held run from the provider's own records.
-Coordinator trusts a 429 to mean the provider did not process the command, so the provider must never answer 429 after applying it.
+- Defaults: 2,000 ms attempt timeout (including DNS and token acquisition), 65,536-byte response limit, and 65,536-byte command request limit. `responseSchema` validates `{status, body}`.
+- Omit `commandPath` to keep a connection read-only, and use separate connections when commands need different credentials or scopes.
+- Providers behind `external.command/v1` must deduplicate on `Idempotency-Key` through the run deadline (Coordinator resends the same key across restarts and `retry-same`) and must never return HTTP 429 after applying a command. If a provider cannot deduplicate, never use `retry-same`.
 
 {/* Evidence: crates/registry-coordinator/src/external_http.rs command_path;
     crates/registry-coordinator/src/runtime.rs command_path;
@@ -244,53 +139,13 @@ Coordinator trusts a 429 to mean the provider did not process the command, so th
 
 ### Service function connections
 
-A `service-function` connection serves `service.invoke-function/v1` and binds exactly one service function.
-`rstack dev` checks the name against the service's `service.yaml`, and an operator recipe binds a name it has checked.
-Set `baseUrl` to the function host, `function` to the function's identifier, exactly one credential, and the required `responseSchema` for `{status, body}`.
-The credential is either `authorization`, an OAuth client for the function host, or `hostKeyRef`, a secret reference to a key only the function host accepts, sent as the bearer token.
-`rstack dev` supplies `baseUrl` and a per-run `hostKeyRef` for the preview function host.
-Coordinator sends each call as one POST to `functions/<function>` under `baseUrl`.
-The attempt timeout, response size and request body bounds are those of an external command.
-Use HTTPS for institutional endpoints.
-HTTP requires numeric loopback.
-`authorization.taskAuthority` is refused.
+A `service-function` connection binds one function (`function`) on `baseUrl` for `service.invoke-function/v1`, posting to `functions/<function>` with the same timeout and body limits as `external.command/v1` and required `responseSchema`. Authenticate with either `authorization` (OAuth client, `taskAuthority` refused) or `hostKeyRef` (bearer key accepted only by the function host).
 
-Add one connection for each function a workflow calls.
-The credential is for the function host alone.
-The runtime refuses a `resource` equal to a product or external connection's resource, a task authority `bootstrapResource` or `exchangeAudience`, or the Coordinator's own issuer audience, comparing URLs with the scheme and host in lower case, no default port and no trailing `/`, and URNs with the `urn:` scheme and namespace identifier in lower case.
-It also refuses a `clientId` or key reference that a product, external or evaluation connection, a review completion, an event source or the deployment's own keys use.
-At startup it refuses a key whose material one of those holds under another reference.
-Other `service-function` connections are not compared, so two function connections may share a function host credential.
-Each refusal names the colliding connection.
-Bind every function host as `service-function`: an `external-http` connection gets none of these checks.
-A record change stays a separate BReg step in the workflow.
+Credential isolation is enforced at load and startup (use `service-function`, never `external-http`, for function hosts):
 
-```yaml
-connections:
-  notice-drafts:
-    type: service-function
-    baseUrl: https://functions.example.org/
-    function: draft-notice
-    authorization:
-      tokenEndpoint: https://issuer.example.org/oauth/token
-      clientAssertionAudience: https://issuer.example.org
-      clientId: coordinator-notice-functions
-      signingKeyRef: secret:file/notice-functions-jwk
-      resource: https://functions.example.org
-      scopes:
-        - functions:draft-notice
-    responseSchema:
-      type: object
-      required:
-        - status
-        - body
-      properties:
-        status:
-          type: integer
-```
-
-By default, generated product clients derive stable per-operation keys from the incoming `Idempotency-Key`.
-Use deliberate deduplication for effects outside those clients, such as database writes or direct HTTP calls.
+- `resource` cannot equal any product or external connection resource, task-authority `bootstrapResource` or `exchangeAudience`, or Coordinator's own issuer audience (normalised across scheme/host case, default ports, and trailing `/`).
+- `clientId`, key references, and resolved key material cannot collide with any product, external, or evaluation connection, review completion, event source, or Coordinator's own keys. Two `service-function` connections may share a function-host credential.
+- Generated product clients derive per-operation keys from `Idempotency-Key`. Handle deduplication explicitly for direct DB writes or custom HTTP calls. Record changes stay separate BReg steps.
 
 {/* Evidence: crates/registry-coordinator/src/external_http.rs ServiceFunctionConfig;
     clients/typescript/generate-service.ts writeIdempotencyKey;
@@ -299,60 +154,22 @@ Use deliberate deduplication for effects outside those clients, such as database
 
 ### Payment connections
 
-A `payments` connection serves the native payment operations over the Registry Adapter payment host.
-`baseUrl` names the Adapter, and `paymentConnection` selects one Adapter-owned payment connection.
-That selection is part of a live run's binding identity, and the workflow cannot replace either value.
-Use an ordinary service `authorization` without `taskAuthority`; the Adapter authorises the current credential on each call.
-`resultCheckSeconds`, from 60 to 86,400 and 900 by default, spaces the authoritative collection or disbursement reads of a waiting run and is not part of the binding identity.
+A `payments` connection binds `baseUrl` and one Adapter-owned `paymentConnection` (both pinned in live run binding, while `resultCheckSeconds` 60 to 86,400, default 900, is not pinned). Use ordinary service `authorization` without `taskAuthority`.
 
-```yaml
-connections:
-  licence-fees:
-    type: payments
-    baseUrl: https://adapter.example.org
-    paymentConnection: licence-fees
-    authorization:
-      tokenEndpoint: https://issuer.example.org/oauth/token
-      clientAssertionAudience: https://issuer.example.org
-      clientId: coordinator-payments
-      signingKeyRef: secret:file/payments-jwk
-      resource: https://adapter.example.org
-      scopes:
-        - payments:collect
-    resultCheckSeconds: 900
-```
-
-Grant Coordinator only the Adapter payment capability.
-Any BReg grant that binds a bill or records a receipt, and any instruction-registry grant that reads an instruction or reports provider confirmation, belongs to the Adapter's configured reporter identity.
-An unresolved original-request lookup requires inspection; it never licenses a fresh collection or disbursement attempt.
-`payments.request-disbursement/v1` cannot use `retry-same` after uncertainty, and reconciles only through its read-only original-command lookup.
-The separate `payments.record-provider-confirmation/v1` report may use `retry-same`, because the Adapter owns that idempotently keyed reporting command.
+- Grant Coordinator only the Adapter payment capability. BReg bill/receipt and instruction-registry grants belong to the Adapter's own reporter identity.
+- An unresolved original-request lookup requires inspection and never licenses a new attempt.
+- `payments.request-disbursement/v1` forbids `retry-same` after uncertainty (reconcile via its read-only lookup). `payments.record-provider-confirmation/v1` permits `retry-same`.
 
 {/* Evidence: crates/registry-coordinator/src/runtime.rs PaymentConnectionConfig;
     crates/registry-coordinator/tests/payment_adapter.rs. */}
 
 ### Evaluation connections
 
-An `evaluation` connection serves `evaluation.evaluate/v1`.
-Set protocol `system-one` or `openai-decisions`, `baseUrl`, `model`, and either `authorization.bearer` (`tokenRef` and a stable account `principal`) or an explicit `authorization.local: {}` on numeric loopback.
-Request and response limits default to 65,536 bytes and the attempt limit to 8000 milliseconds.
-Rotate credentials under the same provider account and binding.
+An `evaluation` connection serves `evaluation.evaluate/v1` with `protocol` (`system-one` or `openai-decisions`), `baseUrl`, `model`, and either `authorization.bearer` (`tokenRef` + stable account `principal`) or `authorization.local: {}` (numeric loopback only). Limits default to 65,536 bytes and 8,000 ms.
 
-Review the data your mappings disclose before you activate a remote model binding.
-Model calls may incur cost.
-Inputs and results use Coordinator's existing protected state and retention; provider retention stays under your provider account contract.
-A model alias can change upstream even when the local binding is unchanged, so use an immutable release or deployment identifier when your provider offers one.
-No failover or model substitution occurs within an admitted command.
-
-An accepted response must include the returned model and provider usage metadata.
-OpenAI Decisions must supply its documented nonnegative token counts; malformed metadata leaves the result uncertain instead of advancing the workflow.
-
-If evaluation completion becomes unknown, inspection reports `hold-after-dispatch` and refuses `retry-same` and reconciliation.
-Cancellation sets `cancelRequested` while preserving `uncertain` and the attention state; it cannot undo provider processing.
-A separately authorised new start can evaluate again, with possible additional cost and a different answer.
-The same conservative hold applies to HTTP 429, including temporary rate limits with `Retry-After`: these bindings do not automatically resend an evaluation.
-Terminal `needs-review` returns control to the caller and creates no resumable approval task.
-The [decision follow-up example](https://github.com/registrystack/registry-stack/tree/main/products/coordinator/examples/decision-follow-up) includes refusal and unknown-result cases.
+- Prefer immutable model release/deployment identifiers over mutable upstream aliases. No failover or model substitution happens inside an admitted command.
+- Responses must return the model and usage metadata (nonnegative token counts for OpenAI Decisions). Malformed metadata leaves the run uncertain.
+- Unknown outcomes and HTTP 429 (even with `Retry-After`) report `hold-after-dispatch` and forbid `retry-same` and reconciliation. Cancellation sets `cancelRequested` without undoing provider work. Terminal `needs-review` returns control to the caller without creating a review task. See the [decision follow-up example](https://github.com/registrystack/registry-stack/tree/main/products/coordinator/examples/decision-follow-up).
 
 {/* Evidence: crates/registry-coordinator/src/runtime.rs Evaluation;
     crates/registry-coordinator/src/decision.rs DecisionConfig;
@@ -360,151 +177,33 @@ The [decision follow-up example](https://github.com/registrystack/registry-stack
 
 ### Casework review producer connections
 
-`casework.submit-review-request/v1` and `casework.cancel-review-request/v1` use a `casework-review-producer` connection configured as one of Casework's review producers.
-`profile` names the Casework access profile the producer's client is admitted to.
-`producer` names the producer's `id` in the Casework project's `trustedProducers`.
-The ordinary service `authorization` obtains a token whose issuer and subject are the ones that producer declares.
-Do not set `authorization.taskAuthority`: a review producer acts under its own identity, and `check` refuses a task authority on a Casework connection.
-Configure one connection for each producer.
-A `wait-for` step reads the result through the same connection, with the same producer authorisation.
+A `casework-review-producer` connection serves `casework.submit-review-request/v1`, `casework.cancel-review-request/v1`, and `wait-for` reads under the producer's own identity (`profile`, `producer`, ordinary `authorization`, `taskAuthority` refused). Configure one connection per Casework `trustedProducers` entry. Optional `requestLink` exposes the accepted request ID in inspection ([link an active review wait](../../operate/coordinator/#link-an-active-review-wait-to-casework)).
 
-To [link an active review wait to Casework](../../operate/coordinator/#link-an-active-review-wait-to-casework), set `requestLink` on this connection.
-Operators who can inspect the workflow can then see the accepted request ID in the link.
+Add `completion` (`recipientBinding` 1 to 256 visible ASCII bytes, unique across Casework connections, `hmacSha256KeyRef`, and optional `previousHmacSha256KeyRef` for rotation) to receive Standard Webhooks wakes at `POST /v1/review-completions` (wire rules in [Registry Coordinator API](../apis/registry-coordinator/)). Without `completion`, waits rely on `resultCheckSeconds` (60 to 86,400, default 900). Neither `completion` nor `resultCheckSeconds` is pinned in live run binding.
 
-{/* Evidence: crates/registry-coordinator/src/runtime.rs CaseworkConnectionConfig, casework_link;
-    crates/registry-coordinator/tests/standalone_review_postgres.rs an_active_review_request_link_is_only_in_inspection_with_the_matching_runtime. */}
+Configure the matching `trustedProducers.<id>.completion` (`destinationId`, same `recipientBinding`) in `casework.yaml` and the matching `destinations.hooks.<destinationId>` URL and shared key in Casework's `runtime.yaml`. Copy policy IDs (and optional version + digest pins) from Casework's compiled `policyBindings` report, never from fixtures. See the [reviewed notice example](https://github.com/registrystack/registry-stack/tree/main/products/coordinator/examples/reviewed-notice).
 
-Add a `completion` block to let Casework wake a waiting run as soon as a review completes:
-
-```yaml
-connections:
-  review:
-    type: casework-review-producer
-    baseUrl: https://casework.example.org
-    profile: coordinator-producer
-    producer: coordinator
-    authorization:
-      tokenEndpoint: https://issuer.example.org/oauth/token
-      clientAssertionAudience: https://issuer.example.org
-      clientId: coordinator-review-producer
-      signingKeyRef: secret:file/review-jwk
-      resource: urn:example:casework
-      scopes:
-        - casework:review
-    completion:
-      recipientBinding: coordinator-v1
-      hmacSha256KeyRef: secret:file/review-completion-key
-    resultCheckSeconds: 900
-```
-
-Coordinator then accepts Casework's completion events at `POST /v1/review-completions` on the service listener.
-The `Registry-Recipient-Binding` header selects the connection. Its configured key verifies the Standard Webhooks signature over the webhook ID, Unix timestamp, and exact body.
-An unknown binding or a refused signature answers HTTP 401 `authentication.refused`. The signed timestamp must be within 300 seconds in either direction.
-`recipientBinding` is 1 to 256 visible ASCII characters and differs between Casework connections.
-A body larger than 2048 bytes answers HTTP 413 `request.body-too-large`. Once its signature verifies, the event must meet these requirements. An invalid body answers HTTP 400 `request.invalid` and an unsupported media type answers HTTP 415 `request.unsupported-media-type`.
-
-- It uses exactly `application/json`.
-- It names non-nil identifiers.
-- Its `eventId` equals `webhook-id`.
-- It carries a `completedAt` no older than 365 days and no more than 5 minutes ahead of the Coordinator's clock.
-
-Every authentic event answers HTTP 204, whether or not a run waits on its request, and an event only brings forward the next result read of a run that does.
-HTTP 503 `service.unavailable` asks Casework to deliver it again.
-Without a `completion` block the route refuses every event, and waits rely on result checks alone.
-
-`resultCheckSeconds` runs from 60 to 86,400 and defaults to 900.
-It spaces the reads of a waiting run when no event arrives.
-Lower it when completion events cannot reach Coordinator; each read is one request to Casework per waiting run.
-A live run's binding includes `producer` but neither `completion` nor `resultCheckSeconds`, so you can change either while runs wait. To rotate the completion key, put new bytes behind the current reference and supply the old bytes through `previousHmacSha256KeyRef`.
-
-Select the review policy by ID from the owning Casework project's compiled `policyBindings` report.
-Casework binds its current concrete policy at first acceptance.
-If the workflow requires an exact policy, also copy both its compiled version and digest; a synthetic fixture digest is not a deployable pin.
-Preserve the original selection and idempotency key when you recover work.
-Submitted context uses `mode: submitted`; current-source context uses the owning policy's `mode: current-source` and configured context provider.
-Review policy and trusted producer configuration stay with Casework.
-
-Configure the same producer on the Casework side.
-In the Casework project, the producer's `completion` block names a destination and the same recipient binding:
-
-```yaml
-trustedProducers:
-  coordinator:
-    profile: coordinator-producer
-    issuer: https://issuer.example.org
-    subject: coordinator-review-producer
-    sourceNamespaces:
-      - applications
-    reviewPolicies:
-      - application-review
-    retention:
-      receiptRetentionDays: 7
-    completion:
-      destinationId: coordinator
-      recipientBinding: coordinator-v1
-```
-
-In the Casework runtime file, bind that destination to the Coordinator route and to Casework's own reference to the same key file.
-`attemptTimeoutMilliseconds` and `maximumAttempts` bound Casework's delivery, as the Casework runtime configuration describes:
-
-```yaml
-destinations:
-  hooks:
-    coordinator:
-      url: https://coordinator.example.org/v1/review-completions
-      hmacSha256KeyRef: secret:file/review-completion-key
-```
-
-The [reviewed notice example](https://github.com/registrystack/registry-stack/tree/main/products/coordinator/examples/reviewed-notice) lists the full set of Casework prerequisites for one review producer.
-
-{/* Evidence: crates/registry-coordinator/src/http/admission_contracts.rs review-completions;
-    crates/registry-coordinator/src/runtime.rs recipient_binding, hmac_sha256_key_ref;
+{/* Evidence: crates/registry-coordinator/src/runtime.rs CaseworkConnectionConfig, casework_link, recipient_binding, hmac_sha256_key_ref;
+    crates/registry-coordinator/src/http/admission_contracts.rs review-completions;
+    crates/registry-coordinator/tests/standalone_review_postgres.rs an_active_review_request_link_is_only_in_inspection_with_the_matching_runtime;
     crates/registry-coordinator/tests/casework_adapter.rs. */}
 
-### Event sources
+### Event sources and observation authorisation
 
-Key each trusted producer by the alias its workflows declare.
-Set its exact producer URI and assign a distinct key to each workflow and trigger in the delivery URL.
-
-```yaml
-eventSources:
-  scheduling:
-    source: urn:registrystack:scheduling:coordinator-lifecycle
-    triggers:
-      scheduling-lifecycle:
-        confirmed:
-          hmacSha256KeyRef: secret:file/scheduling-confirmed-event-key
-        cancelled:
-          hmacSha256KeyRef: secret:file/scheduling-cancelled-event-key
-```
-
-You can declare up to 16 sources, 16 workflow entries per source, and 16 trigger entries per workflow.
-Every deployed trigger needs its own entry and every key entry must match a deployed trigger using that alias.
-The key holds 32 to 64 exact bytes.
-You can omit the optional `previousHmacSha256KeyRef` for each trigger and each completion connection.
-All current and previous keys must be distinct across triggers and completion connections.
-
-### Observation authorisation
-
-Configure `observationAuthorization` only on task-bound Scheduling connections.
-Other adapters do not consume that identity, and offline validation refuses it there instead of presenting an unused credential as part of recovery authority.
-Downstream bindings use HTTPS, or explicit loopback HTTP for supervised local fixtures.
-Token signing-key rotation preserves the registered downstream client identity, endpoint, audience, resource, scopes, and approved task authority.
+- **`eventSources`**: map each workflow event-source alias to its exact `source` URI and one key entry per `(workflow, trigger)` (at most 16 sources, 16 workflows per source, 16 triggers per workflow). Every deployed trigger requires an entry, and every entry must match a deployed trigger. Keys are 32 to 64 bytes (`hmacSha256KeyRef` and optional `previousHmacSha256KeyRef`), and every current and previous key must be distinct across all triggers and completion connections.
+- **`observationAuthorization`**: configure only on task-bound `scheduling` connections (refused elsewhere). Rotating signing keys preserves client identity, endpoint, audience, resource, scopes, and approved task authority.
 
 {/* Evidence: crates/registry-coordinator/src/runtime.rs observation_authorization. */}
 
 ## Check commands
 
-Every file Coordinator reads has a command that checks it offline, with no service running. Each
-prints the diagnostics, JSON output, and exit codes that
-[Check a file before you deploy it](../configuration-files/#check-a-file-before-you-deploy-it)
-describes.
+Offline checks follow [Check a file before you deploy it](../configuration-files/#check-a-file-before-you-deploy-it).
 
 <ConfigurationFormatChecks product="coordinator" />
 
 ## Next
 
-- [registry coordinator api](../apis/registry-coordinator/)
-- [deploy registry coordinator](../../operate/coordinator/)
-- [author a coordinator workflow](../../configure/coordinator/)
-- [registry coordinator overview](../../start/coordinator/)
+- [Registry Coordinator API](../apis/registry-coordinator/)
+- [Deploy Registry Coordinator](../../operate/coordinator/)
+- [Author a Coordinator workflow](../../configure/coordinator/)
+- [Registry Coordinator overview](../../start/coordinator/)

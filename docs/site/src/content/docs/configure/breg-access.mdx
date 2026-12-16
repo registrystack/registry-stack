@@ -1,6 +1,6 @@
 ---
 title: Control access and reads
-description: Decide who may read and change which Records, fields, and rows of a Base Registry Engine registry, using access profiles, row boundaries, read paths, membership and consent checks, and dataset grants.
+description: Decide who may read and change which Records, fields, and rows of a Base Registry Engine registry using access profiles, row boundaries, membership, consent, and disclosure conditions.
 status: current
 owner: registry-docs
 source_repos:
@@ -15,33 +15,18 @@ tutorial_test:
   after: configure/breg
 ---
 
-Use a Base Registry Engine (BReg) [access profile](../../reference/glossary/#access-profile) to limit which rows and fields a caller can read or change.
-Check how those limits apply when the caller reads a related Record.
+Use a Base Registry Engine (BReg) [access profile](../../reference/glossary/#access-profile) to bound which Records, rows, and fields each caller can read or change.
 
 ## Start from the facility template
 
-Use the [checked facility project](../breg/#start-from-the-facility-template).
-Run commands from the directory containing `facility`.
-The starter limits direct reads of operators to the caller's jurisdiction.
-[Add a related read](#disclose-related-records) to see when that limit no longer applies.
+Use the [checked facility project](../breg/#start-from-the-facility-template) and run commands from the directory containing `facility`.
+The starter limits direct operator reads to the caller's jurisdiction.
 
 ## How a token reaches a profile
 
-BReg verifies the bearer token against the issuer entry whose `issuer` matches the token's `iss`.
-Each entry under `authentication.oidc.issuers` has its own audience, keys and `allowedClients`.
-Use `authentication.oidc.issuers.<id>.accessProfiles` to limit which profiles that issuer's tokens can reach.
-For `breg.runtime.clients-unlisted` on a reached profile, list every client named in `requesterClients` in `allowedClients` on an issuer entry that reaches that profile.
-{/* Evidence: crates/registry-bregctl/tests/cli.rs, check_refuses_a_requester_client_listed_only_on_the_wrong_issuer_entry. */}
-BReg refuses a request without a verified token before profile selection.
-[What a token must carry](../../operate/breg/#what-a-token-must-carry) explains the principal and purpose claims.
-
-Each request uses one profile. Name it with the `accessProfile` query option.
-If you omit that option, BReg uses the sole admitting profile or the admitting route default.
-If several profiles admit and none is the default, BReg returns `400 access-profile.ambiguous` with their sorted IDs in `accessProfiles`.
-The profile must grant the operation and match the issuer's profile limits.
-The token must satisfy the profile's `principalClaim`, `requiredScopes`, and `requiredPurposes`.
-The token must also match `actorKind` and `requesterClients` when the profile sets them.
-The facility example grants operator maintenance through `operator-editor`.
+BReg verifies the bearer token against the runtime issuer entry matching `iss` (`allowedClients` and optional `accessProfiles` restrict which profiles that issuer can reach).
+Every request uses one profile, passed via `accessProfile` or selected automatically when a single profile or route default admits the token (`400 access-profile.ambiguous` lists candidate IDs if ambiguous).
+The token must satisfy the profile's `principalClaim`, `requiredScopes`, `requiredPurposes`, and optional `actorKind` and `requesterClients` (see [What a token must carry](../../operate/breg/#what-a-token-must-carry) and [Select an access profile](../../operate/advanced/connect-an-oidc-issuer/#select-an-access-profile)).
 
 ```yaml title="registry.yaml" test-excerpt="facility/registry.yaml"
 accessProfiles:
@@ -59,116 +44,26 @@ accessProfiles:
             rowBoundarySet: same-jurisdiction
 ```
 
-See [Select an access profile](../../operate/advanced/connect-an-oidc-issuer/#select-an-access-profile)
-for the shared selection rules.
+Profile admission failures return `403 profile.not-authorized` and are audited.
+After admission, a missing Record and one outside the caller's read boundary both return `404 resource.not-found`.
+BReg has no built-in jurisdiction concept: `jurisdiction` in the facility example is an ordinary token claim matched against the Record's `jurisdiction` field (in production, your trusted issuer supplies it).
 
-BReg answers `403 profile.not-authorized` if the selected profile fails these checks.
-BReg records the refusal in its audit journal. After admission, BReg returns the same
-`404 resource.not-found` on Get for a missing Record and one outside the caller's read boundary.
-
-BReg has no built-in notion of jurisdiction, region, or office. In the template, `jurisdiction`
-is an ordinary token claim, and the row boundary compares it with the Record's `jurisdiction`
-field. The `reader` and `foreign-reader` people in the development plan use the same profile and
-scope, with a different `jurisdiction` claim for each.
-
-```yaml title="dev.yaml" test-excerpt="facility/dev.yaml"
-  reader:
-    subject: synthetic-reader
-    client: reader
-    roles: [facility-reader]
-    claims:
-      breg:
-        jurisdiction: zone-a
-    purposes:
-      breg: facility-administration
-  foreign-reader:
-    subject: synthetic-foreign-reader
-    client: foreign-reader
-    roles: [facility-reader]
-    claims:
-      breg:
-        jurisdiction: zone-b
-    purposes:
-      breg: facility-administration
-```
-
-The people in `dev.yaml` describe the callers that `rstack dev` can mint local tokens for. BReg
-still decides what each token can read or change. In production, configure an issuer you trust to
-assert the claim.
-
-{/* Evidence: crates/registry-breg/src/api/mod.rs, authorize_direct_route_mode(), authorize_profile_claims(),
-    concealed(), audited_read_concealment(), and select_surface_by_fit();
-    crates/registry-breg/src/runtime_config.rs, authenticator_issuer(), allowed_clients and RawAuthorityClaimsConfig;
-    products/breg/examples/facility/registry.yaml; products/breg/examples/facility/dev.yaml. */}
+{/* Evidence: crates/registry-breg/src/api/mod.rs authorize_direct_route_mode(), authorize_profile_claims(), concealed(), select_surface_by_fit();
+    crates/registry-breg/src/runtime_config.rs authenticator_issuer(), allowed_clients;
+    products/breg/examples/facility/registry.yaml. */}
 
 ## Grant fields and rows
 
-A record permission names a Record type and its operations. `readableFields` limits what a
-response discloses and `writableFields` what a create or patch may set; `filterableFields`,
-`sortableFields`, and `allowCount` each enable one query feature. Field lists use the field `id`,
-not its `apiName`. A write never reveals a field the profile cannot read.
+Each record permission names a Record type, `operations`, `readableFields`, `writableFields` (by field `id`, never `apiName`), optional query capabilities (`filterableFields`, `sortableFields`, `allowCount`), and mandatory `rowBoundaries`.
+For stored fields you may write `readableFields: {upToClassification: internal}` (derived fields, external views, and `requireConsent` grants still list fields explicitly).
+A write never discloses a field the profile cannot read.
 
-For stored fields, you can write `readableFields: {upToClassification: internal}`.
-BReg includes fields whose classification is at or below your ceiling.
-On a read path, the ceiling applies to stored fields of the target Record type.
-Name derived fields and external view fields in explicit lists.
-For a permission with `requireConsent`, list the direct and read-path fields explicitly.
-Review the resulting grants when you [apply a successor package](../../operate/breg-changes/#compare-the-candidate-with-the-active-package).
+Every [row boundary](../../reference/glossary/#row-boundary) on a permission must hold on reads and on both the before and after states of writes:
 
-{/* Evidence: crates/registry-breg/src/contract/readable_fields.rs, ReadableFieldsCeiling;
-    crates/registry-breg/src/compiler.rs, resolve_readable_fields();
-    crates/registry-breg/tests/postgres_client_relationships.rs, sdk_relationship_continuation_keeps_source_path_authority_and_target_projection. */}
-
-A [row boundary](../../reference/glossary/#row-boundary) compares a Record field with a token claim.
-`equals` compares with one scalar claim value. `in` requires a claim whose value is a JSON array;
-in a development plan, write the array as a YAML sequence under `claims.breg`.
-
-```yaml title="dev.yaml"
-people:
-  transfer-clerk:
-    subject: synthetic-transfer-clerk
-    client: transfer-clerk
-    roles: [transfer-clerk]
-    claims:
-      breg:
-        allowed_jurisdictions: [north-district, south-district]
-```
-
-A missing `in` claim or a scalar in its place fails closed. When journeys need another claim
-variant for a refusal, name the test person in the exact step's
-[`actor`](../breg-journeys/) field.
-
-Every boundary on a permission must hold. Reads leave other rows out, and writes check both the
-stored row and the row as it would be after the change. A permission that creates must keep its
-boundary field writable, otherwise every create is refused, and `bregctl check` says so. A patch
-under an `in` boundary can move a row between the caller's allowed values, which `bregctl check`
-points out. Write
-`rowBoundaries: unrestricted` only for deliberately registry-wide authority.
-
-Use `value` to pin a grant to one value from the reviewed project. For a Boolean field named
-`published`, this boundary admits rows where `published` is `true`.
-
-```yaml
-rowBoundaries:
-  - field: published
-    operator: equals
-    value: true
-```
-
-A fixed boundary takes exactly one scalar in the Record field's JSON wire type. Use a Boolean or
-an integer for those types. Use a string for textual fields and for types such as decimal, date or
-UUID that use strings on the wire. The compiler checks the field's type and limits. A string
-boundary value must be nonempty, use at most 512 bytes and contain no control characters. BReg
-supplies the value from the compiled package on every request under the grant.
-
-{/* Evidence: crates/registry-breg/src/contract.rs, RowBoundaryValue and valid_operand_for;
-    crates/registry-breg/src/data.rs, valid_authority_value;
-    crates/registry-breg/tests/postgres_required_filters.rs,
-    a_public_read_profile_keeps_its_filter_projection_and_row_ceiling. */}
-
-When many grants reach rows the same way, declare the boundaries once under `rowBoundarySets` and
-reference the set wherever `rowBoundaries` is written. The facility template declares one set, and
-every grant above refers to it:
+- Claim predicate: `equals` (scalar claim) or `in` (JSON array claim, missing or scalar fails closed).
+- Fixed literal: `operator: equals` with `value` (one scalar in the field's JSON wire type).
+- Shared sets: declare reusable lists under `rowBoundarySets` and reference them via `rowBoundaries: { rowBoundarySet: <name> }`. Sets are local to their file and cannot be empty or `unrestricted`.
+- Registry-wide access: write `rowBoundaries: unrestricted` explicitly.
 
 ```yaml title="registry.yaml" test-excerpt="facility/registry.yaml"
 rowBoundarySets:
@@ -178,106 +73,27 @@ rowBoundarySets:
       operator: equals
 ```
 
-A reference is the whole value of `rowBoundaries`. It works on record permissions, on Action and
-Proposal targets, in a Record type's `accessRequirements`, and on a module's profiles. A mapping of
-that shape anywhere else, such as inside a structured field schema, is ordinary data and stays as
-written. Each grant still writes its own `rowBoundaries`, so the reach of a grant stays visible
-where it is granted. A grant that omits `rowBoundaries` is still refused. References, inline lists,
-and `unrestricted` can sit side by side in one profile.
+Agents and delegated tokens cannot create, patch, or tombstone Records directly: they must go through [Actions and Proposals](../breg-actions/).
+For task-grant tokens, row-boundary claims other than `sub` resolve only from the grant's signed `identity` object (`breg.access-profile.task-grant-rows-unbound` flags unbound rows).
+A profile reading a derived field also needs matching `rowBoundaries` on every Record type its SQL reads (see [Grant the Record types the SQL reads](../breg/#grant-the-record-types-the-sql-reads)).
 
-A set holds at least one boundary. An empty list and `unrestricted` are both refused as a set,
-because an empty list would read as every row. Write `unrestricted` on the grant instead. A set is
-local to the file that declares it, so a module cannot reference a set from its project. A
-reference to a set the file does not declare is refused with
-`breg.row-boundary-set.reference-invalid`. BReg expands every reference when it reads the file, so
-the compiled package is the same as one that writes each list inline.
-
-A derived field is computed under the same boundaries. A profile that reads one needs a read grant
-with the same `rowBoundaries` on every other Record type its SQL reads. See
-[Grant the Record types the SQL reads](../breg/#grant-the-record-types-the-sql-reads).
-
-An agent is held to a narrower rule. A token from an agent, or one acting for another principal,
-cannot create, patch, or delete Records directly, with or without a task grant; it reaches them
-through [Actions and Proposals](../breg-actions/) instead. For where each kind of authority is
-decided across the stack, see [Where authority lives](../../explanation/where-authority-lives/).
-
-For a task-grant token, row-boundary claims other than `sub` resolve only from the grant's signed
-`identity` object, never from other token claims. A claim boundary on the signed subject key or
-a membership boundary for the verified subject binds the rows to that subject. A fixed `value`
-boundary restricts rows by the configured field value independently of the subject. Without a
-claim or membership boundary, `bregctl check` reports `breg.access-profile.task-grant-rows-unbound`.
-
-{/* Evidence: crates/registry-breg/src/auth.rs;
-    crates/registry-breg/tests/http_auth.rs, task_grant_is_exactly_bound_and_cannot_fall_back_to_standing_authority;
-    crates/registry-breg/tests/task_grant_row_findings.rs; crates/registry-breg/src/access.rs, breg.access.profile-row-boundary-not-writable and
-    breg.access.profile-writable-row-boundary; crates/registry-breg/src/api/mod.rs, authorize_direct_route_mode();
-    crates/registry-breg/src/compiler.rs, breg.access-profile.standing-agent-direct-mutation-forbidden and
-    breg.access-profile.task-grant-direct-mutation-forbidden;
-    products/breg/fixtures/multi-reference-array-claim/dev.yaml;
-    crates/registry-breg/tests/postgres_multi_reference_action_authority.rs. */}
+{/* Evidence: crates/registry-breg/src/contract/readable_fields.rs ReadableFieldsCeiling;
+    crates/registry-breg/src/contract.rs RowBoundaryValue;
+    crates/registry-breg/src/compiler.rs resolve_readable_fields(), breg.access-profile.standing-agent-direct-mutation-forbidden;
+    crates/registry-breg/tests/http_auth.rs task_grant_is_exactly_bound_and_cannot_fall_back_to_standing_authority. */}
 
 ### Name referenced records
 
-A direct Create, Patch, Batch item or Import row that sets a reference field must name a record
-the same profile can read. BReg reads the referenced record inside the write transaction, under
-the profile's own grant on that Record type. Actions check their reference targets against their
-own target grants. An out-of-reach, missing, or tombstoned reference returns
-`409 mutation.conflict` on Create, Patch, and Batch. Ingestion returns the value-free
-`412 precondition.failed` for the same cases. Each Batch or ingestion item checks the
-references it sets against the transaction state at that item.
+Every direct Create, Patch, Batch item, or Import row setting a reference field must name an active Record the profile can reach (`409 mutation.conflict` on Create/Patch/Batch, `412 precondition.failed` on Ingestion, Patch rechecks every reference it sends).
+Give the profile either a bounded `get` grant on the target Record type or a `reference` grant (`operations: [reference]`, `readableFields: []`), which authorises naming targets without exposing any read route, derived SQL, or consent check (`breg.access.reference-target-ungranted` flags missing grants).
 
-A Patch checks only the references it sets. A Patch that sends a reference again is checked
-again, even when the value is unchanged. A client that replaces whole records therefore gets
-`409` once the record it names leaves its reach.
-
-The profile's grant on the referenced type may not admit the caller. For example, the token may
-lack a claim its row boundaries name. Every write naming that type then receives the route's
-unavailable-reference response. BReg logs `reference-target-unauthorized` with the Record type and profile, never the record.
-
-Give each profile that writes a reference field a `get` grant on the referenced Record type,
-bounded to the records it may name. Without one, `bregctl check` refuses the grant with
-`breg.access.reference-target-ungranted`. A profile that should name records without reading
-them takes a `reference` grant instead.
-
-```yaml
-    - recordType: person
-      rowBoundaries: unrestricted
-      operations: [reference]
-      readableFields: []
-```
-
-A `reference` grant serves no route. Its row boundaries and membership entries decide which
-records the profile's writes may name. A GET under the profile answers as it does for a Record
-type the profile holds no grant on. An unrestricted `reference` grant lets the profile's writes
-name any active record of the type. Every write could do that before writes checked their
-references. It grants no other operation, field, read path, lookup, filter, count, revision,
-export or spatial access (`breg.access-profile.reference-exclusive`). A derived field cannot read
-its Record type through it either, so derived SQL over that type still needs a grant that reads.
-A grant that no writable reference field of its profile uses is refused with
-`breg.access.reference-grant-unused`. A reference to the written
-Record type itself needs `get`, since a profile holds one grant per Record type. A `reference`
-grant is bounded by row boundaries and membership entries only, not by consent: to let writes
-name only subjects with recorded consent, use a consent-gated `get` with no readable fields.
-
-{/* Evidence: crates/registry-breg/src/access.rs, validate_reference_targets;
-    crates/registry-breg/src/mutation/reference_reach.rs, require_readable_references;
-    crates/registry-breg/tests/reference_authority_authoring.rs,
-    a_writable_reference_without_a_get_grant_on_its_target_is_refused,
-    a_reference_grant_grants_nothing_else,
-    a_reference_grant_no_write_of_the_profile_uses_is_refused,
-    a_reference_grant_serves_no_read_path;
-    crates/registry-breg/src/compiler/disclosure/reach.rs, reading_grant;
-    crates/registry-breg/tests/disclosure_compile.rs,
-    a_reference_grant_does_not_let_a_derived_field_read_its_record_type;
-    crates/registry-breg/src/api/mod.rs, reference_grant_context;
-    crates/registry-breg/tests/support/membership_write_journeys.rs,
-    a_direct_write_names_only_records_the_writer_can_read,
-    a_reference_grant_names_records_in_reach_and_reads_none. */}
+{/* Evidence: crates/registry-breg/src/access.rs validate_reference_targets;
+    crates/registry-breg/src/mutation/reference_reach.rs require_readable_references;
+    crates/registry-breg/tests/reference_authority_authoring.rs a_writable_reference_without_a_get_grant_on_its_target_is_refused. */}
 
 ## Disclose related Records
 
-A Record type can declare a read path to related Records. The facility reaches its operators
-through the assignment that links them:
+A Record type can declare `readPaths` to linked Records:
 
 ```yaml title="registry.yaml" test-excerpt="facility/registry.yaml"
     readPaths:
@@ -287,26 +103,8 @@ through the assignment that links them:
         route: operators
 ```
 
-The starter leaves that path ungranted. Its `facility-reader` profile grants operators directly,
-and the facility grant has no `readPaths` entry:
-
-```yaml title="registry.yaml" test-excerpt="facility/registry.yaml"
-        - recordType: facility
-          operations: [get, list]
-          readableFields:
-            - facility-code
-            - name
-            - address-line
-            - city
-            - postal-code
-            - status
-            - jurisdiction
-          rowBoundaries:
-            rowBoundarySet: same-jurisdiction
-```
-
-Direct operator reads apply the operator permission's jurisdiction boundary. A related read uses
-the facility permission's authority instead. Add the optional path grant to see that distinction:
+Related reads are authorised by the root Record's permission, not the target Record type's own row boundaries.
+Adding a read-path grant triggers a compiler warning to verify you intend that reach:
 
 ```diff lang="yaml" title="facility/registry.yaml" test-edit
              - postal-code
@@ -322,8 +120,6 @@ the facility permission's authority instead. Add the optional path grant to see 
              rowBoundarySet: same-jurisdiction
 ```
 
-Check the edited project:
-
 ```sh
 rstack breg check facility
 ```
@@ -335,47 +131,15 @@ warning[breg.access.profile-related-disclosure] <project-dir>/registry.yaml:436:
 0 errors, 1 warning in 2 files
 ```
 
-Listing a facility's operators is authorised by `facility-reader`'s grant
-on the facility, the root of the path. The row boundaries of `facility-reader`'s own grant on
-`operator` do not apply to the operators that come back. A reader who may see a facility sees
-every operator assigned to it, with the path's readable fields, whatever that operator's
-jurisdiction.
+To forbid any read path from bypassing a Record type's mandatory scopes, purposes, or row boundaries, declare `accessRequirements` on that Record type (`bregctl check` refuses profiles that violate it and refuses read-path grants reaching a Record type with mandatory row boundaries).
 
-The warning remains even though the direct operator grant names the same three fields, because its
-row boundary does not govern the related read. Ask the same two questions of your own paths: can a
-related Record sit outside the reader's rows, and do the path's fields disclose more than a direct
-grant would? If either answer exposes more than you intend, narrow the path's `readableFields`, or
-remove the path grant and use the direct target grant. The shipped starter takes that latter,
-narrower route. When a target, or the Record type a path passes through, must never be disclosed
-without its own row check, give that Record type `accessRequirements` with row boundaries: the
-compiler then refuses any read path grant that reaches it.
-
-### Require access conditions on a Record type
-
-`accessRequirements` on a Record type are mandatory compiler checks, not grants.
-The key gives no profile any access.
-`bregctl check` refuses every access profile that reaches the Record type, including a profile a module contributes, when the profile:
-
-- lacks a required scope (`breg.access.requirements-scope-missing`);
-- widens the allowed purposes, which includes an empty purpose list (`breg.access.requirements-purpose-widened`);
-- omits a required row boundary with the exact field, operand and operator (`breg.access.requirements-row-boundary-missing`).
-
-{/* Evidence: crates/registry-breg/src/access.rs check_profile,
-    breg.access.requirements-scope-missing, breg.access.requirements-purpose-widened,
-    breg.access.requirements-row-boundary-missing. */}
-
-{/* Evidence: crates/registry-breg/src/access.rs, breg.access.profile-related-disclosure and
-    breg.access.requirements-read-path-row-boundary-unsupported; crates/registry-breg/src/api/mod.rs,
-    fit_route() and read_path_for_route(); crates/registry-bregctl/src/lib.rs, --deny-warnings;
-    crates/registry-bregctl/src/starters.rs, facility-registry replacements;
+{/* Evidence: crates/registry-breg/src/access.rs breg.access.profile-related-disclosure, breg.access.requirements-read-path-row-boundary-unsupported, check_profile;
     products/breg/examples/facility/registry.yaml. */}
 
 ## Require search criteria for lists
 
-A grant that lets a profile `list` a Record type lets it browse every row the boundaries admit.
-When the caller should find a Record, not enumerate them, add `requiredFilters` to the grant. Each
-entry is an alternative set of fields, and a list must pin every field of at least one set with an
-`eq` filter:
+Add `requiredFilters` to a `list` grant when callers must search by known criteria instead of browsing all admitted rows.
+Each entry is an alternative set of fields that must all appear as top-level `and`-ed non-null `eq` predicates (optional `minimumLength` 1 to 1,024 sets minimum character count for string, text, or vocabulary-code terms):
 
 ```diff lang="yaml" title="facility/registry.yaml" test-edit
            readPaths:
@@ -398,54 +162,6 @@ entry is an alternative set of fields, and a list must pin every field of at lea
              rowBoundarySet: same-jurisdiction
 ```
 
-With this grant, `GET /v1/records/facilities?$filter=facilityCode eq 'F-001'` runs, and so does
-a filter that pins both `city` and `status`. A list with no filter, or with only `city`, is refused
-with `400 query.filter-required` before any query runs. The response carries `requiredFilters`, the
-acceptable sets as API field names. Its `detail` is the fixed description of the code.
-
-An alternative counts as met only when the filter is a top-level `and` of predicates, brackets
-included, and every field of the alternative has an `eq` predicate with a non-null value. A predicate
-under `or` or `not` does not count, and neither do `ne`, comparisons, `in`, `startswith`, or a test for
-null. Other predicates may sit beside the required ones. `$count` is held to the same rule. A
-`cursor` carries the first page's filter under its signature, so a continuation page
-cannot drop or change it.
-
-Add `minimumLength` to an alternative to require that many characters in each of its equality
-terms. For instance, `fields: [facility-code]` with `minimumLength: 4` accepts `F-001` and treats
-`F-1` as too short. Every equality term for a named field in the top-level conjunction needs
-the required length. A list still needs only one complete alternative. When none qualifies, BReg
-returns `400 query.filter-required` before executing the query. Review the configured lengths in
-`bregctl explain access`.
-
-`bregctl check` refuses a `requiredFilters` that:
-
-- names a field missing from the same grant's `filterableFields`
-  (`breg.access-profile.required-filters-field-not-filterable`);
-- names a field that cannot take an `eq` filter
-  (`breg.access-profile.required-filters-field-not-equality-filterable`);
-- sets `minimumLength` on a field other than string, text or vocabulary-code, or sets a minimum
-  above a field's maximum length (`breg.access-profile.required-filters-minimum-length-invalid`);
-- sits on a grant without `list`
-  (`breg.access-profile.required-filters-list-required`);
-- sits on a grant with `allowDataExport: true`
-  (`breg.access-profile.required-filters-export-unsupported`). A bulk export lists its pages
-  without a filter, so it could never read its first page;
-- sits on the unit Record type's grant of a profile that holds `read-live` on a statistical dataset
-  (`breg.statistical-dataset.read-live-required-filters`). A live value is computed over every
-  record the profile can see, with no filter, so remove `read-live` or `requiredFilters`, or grant
-  `read-releases`, whose values are disclosure-controlled;
-- has an empty alternative, repeats an alternative, has more than eight alternatives, or has an
-  alternative of more than 32 fields, the most predicates one `$filter` may carry
-  (`breg.access-profile.required-filters-empty`, `breg.access-profile.required-filters-duplicate`,
-  `breg.access-profile.required-filters-too-many`).
-
-An empty `requiredFilters` gets
-`config.invalid-value`: omit the key to put no criteria on lists. A field repeated within one
-alternative gets `config.duplicate-item` at the repeat. `minimumLength` accepts 1 through 1,024
-characters, within the query grammar's separate 1,024-byte literal limit.
-
-Check the edited project:
-
 ```sh
 rstack breg check facility
 ```
@@ -454,80 +170,24 @@ rstack breg check facility
 0 errors, 4 warnings in 2 files
 ```
 
-`requiredFilters` governs `list` only. That includes the paged collection reads that share its
-grant, such as a temporal `current` or `as-of` list and a GIS collection with `bbox`. It does not
-change lookups, a get, a read path, or a `snapshot` read. A profile that holds those grants can
-still enumerate through them, so grant them only where the caller may enumerate. The same
-metadata that lists `filterableFields` for a surface also lists its `requiredFilters`, including
-each alternative's `minimumLength` (1 to 1,024) when configured, so a client can ask for the right
-criteria before it searches. The ODRL export omits the grant's `list`
-permission, with the reason `required-filters`, and still exports its `get`.
+Lists that miss every alternative fail before querying with `400 query.filter-required` (reporting the acceptable field sets).
+`requiredFilters` applies to `list`, temporal lists, GIS collections, `$count`, and signed list cursors, not to `get`, `lookup`, read paths, or `snapshot`.
+`bregctl check` refuses `requiredFilters` alongside `allowDataExport: true`, statistical `read-live`, or non-filterable fields.
+For public Session functions reaching a `list` grant without `requiredFilters`, `rstack service check` refuses full-projection browsing unless the owner writes `callers.public.browse: owner-approved` and requires a dedicated scope per public profile (see [Serve a public search](../run-a-project-with-rstack-dev/#serve-a-public-search)).
 
-When a public Registry Session function reaches a BReg `list` grant with no `requiredFilters`,
-`rstack service check` and `rstack dev` refuse it (`rstack.service.function-public-browse`) unless
-the registry owner approves copying the projection in full by writing
-`callers.public.browse: owner-approved` in `service.yaml`. Writing `browse: owner-approved` when
-the function reaches no BReg browse list is also refused
-(`rstack.service.function-public-browse-unused`). Each selected public BReg profile must require at
-least one scope that no non-selected profile in the project requires, enforced by
-`rstack service check` (`rstack.service.function-public-authority`), `rstack dev`
-(`rstack.dev.invalid-role-assignment`), and `rstack identity generate`
-(`identity.deployment.public-function-authority`). Run `rstack service check service.yaml` and
-`rstack service session-functions --service service.yaml --session session.yaml --identity identity-receipt.json --check`
-(adding `--facts` for Scheduling) on the revision the package is built from:
-
-- before activating a BReg package whose access changed, for any project a public role reaches
-- after regenerating the deployment identity or changing the issuer's grants to the public client
-- after changing Scheduling identity facts
-
-{/* Evidence: crates/registry-breg/src/api/mod.rs, required_filters_satisfied() and read_query();
-    crates/registry-breg/src/api/metadata.rs, query_metadata();
-    crates/registry-breg/src/compiler.rs, validate_required_filters() and required_filter_alternatives();
-    crates/registry-breg/src/problem.rs, QueryFilterRequired;
-    crates/registry-breg/tests/http_read_only.rs, a_list_that_pins_no_alternative_is_refused_before_any_query;
-    crates/registry-breg/tests/http_read_only.rs, each_equality_term_in_a_bounded_alternative_needs_enough_characters;
-    crates/registry-breg/tests/required_filters_compile.rs;
-    crates/registry-breg/src/compiler/statistics.rs, validate_live_reader_lists_unfiltered();
-    crates/registry-breg/tests/compiler_statistics.rs, a_live_reader_whose_list_grant_requires_filters_is_refused;
-    crates/registry-breg/src/odrl_export.rs, omission_reasons();
-    crates/registry-breg/tests/odrl_export.rs, a_grant_with_required_filters_omits_its_list_grant_only;
-    crates/registry-platform-config/src/public_function_access.rs, check_breg_profiles() and check_public_browse();
-    crates/registry-rstack/tests/service_plan.rs, public_breg_browse_approval_unused_and_dedicated_scope_are_checked_together. */}
+{/* Evidence: crates/registry-breg/src/api/mod.rs required_filters_satisfied();
+    crates/registry-breg/src/compiler.rs validate_required_filters();
+    crates/registry-breg/src/problem.rs QueryFilterRequired;
+    crates/registry-platform-config/src/public_function_access.rs check_breg_profiles(), check_public_browse(). */}
 
 ## Require a current membership
 
-Use a membership boundary when access follows an affiliation that can change.
-For example, a facility belongs to an organisation, and its current members may read it.
-
-Declare the membership fields once on the Record type that holds the affiliation.
-In the example, both the facility and the membership Record store an `organization`
-reference to the same Record type. Add this declaration under the membership Record type.
+Use a membership boundary when access tracks an affiliation stored as Records (for example organisation membership, guardianship, household headship, or service mandates).
+Declare `membership` on the affiliation Record type, naming its `key` reference, `principal` field, `active` Boolean, optional `validity` (`from` and/or `until` unencrypted `timestamp` fields, requiring PostgreSQL `btree_gist`), and required `profiles` allowlist:
 
 ```yaml
 recordTypes:
   membership:
-    membership:
-      key: organization
-      principal: principal
-      active: active
-      profiles:
-        - member
-```
-
-`key` names the stored reference. `principal` names a stored plaintext string or text field.
-`active` names a stored Boolean field.
-`profiles` is required and lists every access profile this membership source admits.
-The profile decides the rights, the membership decides the party, and the source lists the profiles.
-Omitting `profiles` or leaving it empty fails `bregctl check` with `breg.access.membership-profiles-required`.
-Any Record, Action, or Proposal grant that references a membership source whose `profiles` list omits that grant's profile fails with `breg.access.membership-profile-not-listed`.
-Full project checks also refuse unknown profile IDs with `breg.access-profile.unknown`, while standalone module checks allow forward references.
-A listed profile reads the principal, so with more than one issuer entry BReg refuses to start with `breg.runtime.principal-across-issuers` when more than one entry reaches it.
-Set `accessProfiles` on the issuer entries so at most one entry reaches each listed profile.
-{/* Evidence: crates/registry-breg/tests/http_auth.rs, a_membership_profile_reachable_from_two_issuers_refuses_at_startup. */}
-
-Add an optional `validity` block when a mandate starts or ends on a date:
-
-```yaml
     membership:
       key: organization
       principal: principal
@@ -539,140 +199,20 @@ Add an optional `validity` block when a mandate starts or ends on a date:
         - member
 ```
 
-Declare `from`, `until`, or both, naming unencrypted `timestamp` fields on the membership Record type.
-The compiler refuses missing or duplicate field names (`breg.access.membership-validity-fields`), non-timestamp fields (`breg.access.membership-validity-type`), and encrypted fields (`breg.access.membership-validity-encrypted`).
-A row admits access only while `active` is `true`, `from` is null or at or before `now()`, and `until` is null or after `now()`.
-A row outside `[from, until)` admits nobody on the next request.
-When `validity` is declared, BReg protects the source with a `btree_gist` exclusion constraint instead of a plain unique index, so a person can hold non-overlapping historical or scheduled windows for the same party while overlapping active windows answer `409 membership.validity-overlap`, including when a Proposal Apply writes the overlapping row.
-Databases activating a package that declares `validity` require the PostgreSQL `btree_gist` extension.
+Bind grants by adding `{ field: <ref-or-id>, membership: <source-record-type> }` to `rowBoundaries` (up to 8 distinct membership entries per grant, combinable with claim predicates):
 
-Add an entry to `rowBoundaries` on each grant you
-want to restrict. The entry's `field` names the protected Record's reference, and
-`membership` names the Record type with the declaration.
+- Supported on Record reads, direct writes, Batch, immediate Action targets, and Proposal Start and lifecycle targets (bound both Start and lifecycle grants). Refused on Import, spatial queries, hooks, timers, and read paths into membership-filtered types.
+- `field: id` binds reads and non-written Action/Proposal targets to the party Record itself (`breg.access.membership-key-type` refuses writes bounded by `id`).
+- Separate roles or services (for example read-only vs acting delegate, or tax vs licensing agent) require separate membership sources, because every holder of a source can use every profile listed on it. See the shipped examples (`guardian-for-child`, `household-head`, `service-agent`, `delegated-access`, `single-record-delegation`, `organisation-stewardship` under `products/breg/examples/`).
+- Self-escalation is blocked: a profile bounded by a source cannot create or alter that source's rows (`breg.access.membership-source-write`), and chains deeper than one level over a different leaf source are refused (`breg.access.membership-source-recursive`). For multi-issuer deployments, ensure at most one issuer reaches each listed profile (`breg.runtime.principal-across-issuers`).
+- Uniqueness: BReg allows at most one active row per `(key, principal)` (or non-overlapping `[from, until)` intervals with `validity`, returning `409 membership.validity-overlap` on overlap, renewals must set `from` at or after the prior row's `until`).
+- Enforcement: PostgreSQL forced RLS (`SECURITY INVOKER`) checks current active in-window memberships on every read and cursor page, and writes take shared locks on the matching membership rows (`503 service.unavailable` on lock timeout). Deactivation takes effect immediately for subsequent requests.
 
-```yaml
-accessProfiles:
-  member:
-    principalClaim: principal
-    requiredScopes:
-      - records:read
-      - membership:use
-    permissions:
-      records:
-        - recordType: facility
-          rowBoundaries:
-            - field: organization
-              membership: membership
-          operations:
-            - get
-            - list
-            - lookup
-            - snapshot
-            - revisions
-          readableFields:
-            - label
-          filterableFields:
-            - label
-          sortableFields:
-            - label
-          allowCount: true
-          revisionAccess: true
-          lookups:
-            - selector: label
-              valueOrigin: request
-```
-
-The `label` lookup selector must already be declared on the facility Record type.
-The maintained synthetic organisation membership fixture in the repository contains the full
-declarations and separate grants for the `member` and `steward` profiles.
-To create a membership Record or set its `active` field to `false`, use a profile with a
-write grant on the membership Record type. The grant must cover the operation and fields. The
-fixture's `steward` profile is such an administrator: it writes every membership and is not
-itself bounded by membership. For a steward limited to one organisation, see
-[Steward an organisation](#steward-an-organisation). Use the fixture from the version you are
-running to check the complete project with `bregctl check`.
-
-If you have an older project with `membershipBoundaries`, move the source field names into
-the Record type's `membership` declaration and replace the old entries with `field` and
-`membership` entries in `rowBoundaries`. Claim predicates can share the same list.
-Every entry must hold. You can declare up to eight distinct membership entries per grant,
-including entries expanded from a row boundary set.
-
-An active-lifecycle membership Record must match the key and the verified principal exactly,
-with `active: true`. A missing match or a null key grants no access. Set `principalClaim` to
-a stable identity claim from a trusted issuer. If the profile requires neither scopes nor
-requester clients, it must use `sub` for membership. A profile that admits tokens without
-scopes cannot make direct Record writes to a Record type that declares membership, and can
-write it only through a bounded Action or Proposal plan that cannot grant authority. See
-[Write a membership source without scopes](#write-a-membership-source-without-scopes). An open
-profile reachable over HTTP needs a membership boundary or a claim boundary on its
-`principalClaim` for each write target.
-
-The grant's profile must satisfy the membership Record type's mandatory scopes and purposes.
-Membership inputs remain private unless a separate field grant exposes them.
-The compiler refuses membership entries in mandatory access requirements and refuses a
-membership source with mandatory row predicates or incoming relationship read paths.
-A membership source's own grants, and its Action and Proposal targets, can carry membership
-entries only over a different membership source. That source must have no membership entries
-and no incoming read paths. A source bounded by itself, or a chain of two levels, is refused with
-`breg.access.membership-source-recursive`. So is a membership source that requires consent from
-a consent record that membership bounds.
-
-A profile bounded through a membership source cannot create that source's rows. Nor can it
-set or clear the key, principal, active, or `validity` fields the probe reads, unless that write
-is itself bounded on the key over a different source. BReg refuses it with
-`breg.access.membership-source-write`, whether or not the profile requires scopes. Writes that
-cannot grant authority stay admitted: a fixed `active: false`, a tombstone, or a field the probe
-does not read. Put membership writes in a separate administrator profile, or in bounded Actions.
-
-Some grants are bounded on a membership source's own rows: by claims, or by a membership
-entry on a field other than its key. Such a grant cannot set the key or principal. On an existing
-row it cannot reactivate the row or set or clear a `validity` field, and can only deactivate it,
-tombstone it, or write fields the probe does not read. This covers Create, Batch, Import, Patch, and Action,
-Proposal, and scripted plans. BReg refuses it with `breg.access.membership-source-key-write`,
-whether or not the profile requires scopes. Set the key through an Action whose reference target
-grant you scope, or use an unrestricted grant. An unrestricted grant can still reactivate any row,
-so give it only to administrators.
-
-BReg keeps at most one active row per key and principal in each membership source, or one active row at any instant when `validity` is declared. A second active row without `validity` answers `409 mutation.conflict`. When `validity` is declared, an overlapping active row for the same person and key answers `409 membership.validity-overlap`. A renewal after expiry must state a `from` timestamp at or after the earlier row's `until` timestamp, because omitting `from` creates a left-unbounded window that overlaps the expired row. An open-ended mandate with no `until` must be given an `until` timestamp or deactivated before a successor row is staged. A successor package that meets existing overlapping active rows is refused with `breg.membership.duplicate-live-rows`, and active rows with `from` at or after `until` are refused with `breg.membership.invalid-validity-window` (tombstoned rows are skipped so history does not block migration).
-
-{/* Evidence: crates/registry-breg/src/contract.rs, MembershipDeclarationSource, MembershipValiditySource, MembershipRowBoundarySource;
-    crates/registry-breg/src/membership.rs, validate_declaration, validate_entries, validate_write_admission, source_predicate;
-    crates/registry-breg/tests/membership_authoring.rs, claim_and_membership_entries_share_one_row_boundaries_list,
-    membership_entries_are_limited_and_unique_after_set_expansion, open_profiles_with_membership_must_use_sub,
-    a_scopeless_profile_with_requester_clients_cannot_write_membership_records,
-    a_membership_entry_in_access_requirements_is_refused,
-    membership_validity_compiles_with_from_until_or_both_and_emits_exclusion_ddl,
-    membership_profiles_list_is_required_and_non_empty,
-    a_reader_only_membership_source_does_not_admit_an_unlisted_editor_profile;
-    crates/registry-breg/tests/membership_access.rs, membership_boundaries_is_refused_with_its_replacement_named;
-    crates/registry-breg/tests/support/postgres_membership_validity.rs;
-    products/breg/fixtures/organization-membership-access/registry.yaml. */}
-
-You can use membership with these grants:
-
-- Record get, lookup, list, count, snapshot, and revisions. Count still requires `allowCount`.
-- Record Create, Patch, Tombstone, and Batch.
-- Immediate Action targets and Proposal Start and lifecycle targets. Put the boundary on
-  the target grant. An ordinary Record read grant supplies no Action or Proposal authority.
-
-A Proposal's Start grant and its lifecycle grant each carry their own membership entries.
-Bound both. A lifecycle grant without the entry admits its operations on every Proposal the
-grant otherwise reaches, whatever the current membership for its targets.
-
-The compiler refuses membership on Import, spatial bounding-box queries, Action grants used
-by hooks, and grants used by timers. Use separately authorised grants for those paths.
-A membership boundary can protect the root of a relationship read. The compiler refuses a
-relationship read path through or to a Record type with membership-filtered permissions.
-Use a direct read of that Record type.
-
-{/* Evidence: crates/registry-breg/src/membership.rs, validate_target_entries, refuse_membership_write;
-    crates/registry-breg/tests/membership_access.rs, membership_boundaries_refuse_unenforced_authority_paths;
-    crates/registry-breg/tests/membership_authoring.rs, import_grants_refuse_membership_entries,
-    membership_entries_are_incompatible_with_spatial_queries,
-    production_admits_a_membership_bound_immediate_action_target,
-    production_admits_membership_on_proposal_start_and_lifecycle_targets,
-    a_hook_cannot_use_an_action_grant_with_membership, a_timer_cannot_use_an_action_grant_with_membership. */}
+{/* Evidence: crates/registry-breg/src/membership.rs validate_declaration, validate_entries, validate_write_admission, source_predicate;
+    crates/registry-breg/src/generated_ddl.rs security_invoker;
+    crates/registry-breg/tests/http_auth.rs a_membership_profile_reachable_from_two_issuers_refuses_at_startup;
+    crates/registry-breg/tests/steward_authoring.rs acting_for_worked_examples_validate_for_production_and_enforce_documented_limits;
+    crates/registry-breg/tests/support/postgres_membership_validity.rs. */}
 
 ### Write a membership source without scopes
 
@@ -722,723 +262,32 @@ For a worked example where scope-free `resident` and `delegate` profiles end del
 
 ### Act for a named party
 
-On a signed-in page, [choose a party through Session](#choose-a-party-through-session).
-Session refuses a `Registry-Acting-For` header from the page.
+Callers representing multiple parties send `Registry-Acting-For: <party-uuid>` to narrow every membership predicate in the transaction to that single party (discoverable via `GET /v1/acting-for/parties`, which returns `register`, `parties`, and `pageInfo` for `PUT /session/acting-for` behind Session).
 
-When you call BReg directly, send `Registry-Acting-For: <uuid>` to name one party per request.
-The value is the canonical lowercase UUID of the party Record that the membership source's `key` points at.
-BReg sets `registry.acting_for` inside the PostgreSQL transaction so every membership predicate narrows to that single party.
-
-Refusals are explicit:
-
-- A repeated header or a value that is not a canonical lowercase UUID returns `400 request.acting-for-invalid`.
-- The header requires a membership boundary on every target of the grant.
-  All membership keys must point to the same Record type.
-  If none of your grants for the route meet both conditions, BReg returns `400 request.acting-for-not-applicable`.
-  You get the same response with a delegated actor token or on `GET /v1/acting-for/parties`.
-- On a single-Proposal route, when a grant on another Action lets you send the header, BReg checks the grant of the requested Proposal's own Action after lookup.
-  If that grant cannot accept the header, you get `404 resource.not-found`, as for a missing Proposal.
-- Naming a party for which the caller holds no active, in-window membership under the selected profile returns `403 acting-for.not-held`.
-- Among the tokens BReg admits, a delegated actor token is the only kind the header refuses for its kind. A service or agent principal that holds membership rows in its own right, under a profile written for its kind, names its parties with the header and lists them on `GET /v1/acting-for/parties` exactly as a person does.
-- A request whose reads include a guard observation (Action availability) or Proposal target titles (`include=targets`) through a Get grant that cannot be narrowed to the named party returns `400 request.acting-for-not-applicable` instead of reading that Record unnarrowed.
-- Known limit: sub-reads that run under a grant with no membership boundary, such as Record values in a review context or the reference checks a write makes, are not scoped to the named party, because that grant admits the caller whatever party is named.
-
-When `Registry-Acting-For` is present:
-
-- Every `2xx` response carries `Registry-Acting-For` with the party BReg bound, equal to the value you sent. A route that would succeed without binding the party answers `400 request.acting-for-not-applicable` instead, and a response whose binding BReg cannot confirm answers `503 source.unavailable`. That `503` is a server defect that recurs and carries no `Retry-After`. The route may already have committed a write, so read the Record before retrying. If you send the header, compare the echo before relying on the response. The echo confirms the binding, not that every sub-read was narrowed: see the known limit above on sub-reads.
-
-- Reads, lists, lookups, snapshots, revision reads, direct writes, batches, membership-bounded ingestion runs, external views over membership-bounded roots, immediate Actions, Action availability, and Proposals (including messages, attachments, review status, and review context) are narrowed to that party on their membership-bounded targets. Routes that do not accept `Registry-Acting-For` (discovery metadata, statistics, GIS, Import ingestion runs, and `GET /v1/acting-for/parties`) refuse it with `400 request.acting-for-not-applicable`.
-- An Action or Proposal grant cannot accept the header if even one target is `unrestricted` or uses only claim or fixed `value` boundaries.
-  Without the header, BReg checks each target against its configured boundaries.
-  Every input that references an existing Record is a target, even one used only as a link, so an Action that references a Record type without a membership boundary (a fee schedule or another list held as Records) cannot take the header.
-  To let a member act for a party, split such an Action so the party's changes sit in an Action whose targets are all membership-bounded, or hold the list as a `vocabulary-code` field instead of Records.
-  `bregctl explain access` lists the targets without a membership boundary in `actingFor.unboundedTargets`.
-- Start, Edit and Rebase check references to existing Records in the Proposal input.
-  For example, a membership boundary on the organisation's `id` restricts the organisation you can name.
-  If you name party A but supply a reference to organisation B, Start and Rebase return `412 precondition.failed`.
-  The membership check on the Record to create runs at Submit.
-  If the input checks allow a draft keyed to another party, a membership-bounded Submit refuses it with `412 precondition.failed`.
-  Without the header, you get the same response for a key outside your memberships.
-  Submit checks the submitting grant's boundaries.
-  On a Proposal started for a party, the party scope check also refuses a key outside that party, whatever grant submits it.
-  Revise and Rebase return a submitted Proposal to draft only while it is `awaiting-party` or `in-review`.
-  Submit then checks the key again.
-  In any other status Revise and Rebase answer `412 precondition.failed`.
-  An immediate Action refuses such a create at write time with `412 precondition.failed`.
-- List cursors, `Idempotency-Key` records, ingestion runs, and Proposal `ETag` values are bound to the party, so replaying them under a different party or without the header is refused.
-  For a request that names a party, BReg also binds the idempotency key to how it established the party.
-  Switching between your own token and a verified person context with the same key returns `409 idempotency.key-reused`.
-  BReg neither returns the stored response nor runs the request again.
-  Read the Record to check the outcome before you attempt another write.
-- A Proposal started with the header records that party. Every later request on it through an owner grant or a membership-bounded grant (Get, Edit, Submit, Apply, answers, additions, additional forms, messages, attachments) must name the same party through a membership-bounded grant: a different party, no header, or an owner grant with no membership boundary answers `404 resource.not-found`, as for a Proposal that does not exist, and a list without the header omits it. The rule applies to a membership-bounded entry whatever its `party`, because an entry with no `party` can also govern the caller who drafts the Proposal. A Rebase admits its replacement targets through the profile's Start grant, so when that Start grant is membership-bounded the Rebase must name the recorded party even if the Proposal entry itself is not. A profile whose Proposal entry cannot be narrowed to the party therefore cannot rebase such a Proposal: the Rebase answers `404 resource.not-found` without the header, and `400 request.acting-for-not-applicable`, `403 acting-for.not-held` or `404 resource.not-found` with it. In the reverse case, a membership-bounded Proposal entry beside a Start grant that cannot be narrowed to the party, a Rebase answers `400 request.acting-for-not-applicable` with the header and `404 resource.not-found` without it. Only grants that are neither `party: owner` nor membership-bounded, such as an officer, reviewer or steward grant whose targets are `unrestricted` or bounded only by claim or fixed `value` row boundaries, and system Apply act in their own right and do not need the header.
-- A reviewer, steward, or subject (`party: subject`) with a membership-bounded grant must name the recorded party.
-  The caller must hold membership for that party through the grant's membership source.
-- Known limit: the header at Start is checked against the Action's Start grant, not against the owner's Proposal entry. If the Start grant is membership-bounded and the owner is governed by a `party: owner` Proposal entry for that Action that is not membership-bounded on the same key Record type, the Proposal records the party and the owner can no longer reach it: later requests answer `404 resource.not-found` without the header, and `400 request.acting-for-not-applicable`, `403 acting-for.not-held` (an entry bounded on another key Record type) or `404 resource.not-found` with it. The compiler refuses a second entry for the same `party` and an entry with no `party` beside any other entry for the Action in one profile (`breg.proposal.permission-invalid`), so no entry without `party` can reach the Proposal for the owner. A `party: subject` entry may sit beside the owner entry, but the owner entry governs the caller who filed the Proposal. No check in `bregctl check` catches this. Give the owner's Proposal entry the same membership boundary as the Start grant.
-- A Proposal started with the header keeps that party's scope whoever acts on it later, including a grant that acts in its own right. Start fixes the scope from the Start grant's membership boundaries, and a later package activation does not change it. At Start, Edit, Revise, Rebase, Submit and Apply, and on an immediate Action sent with the header, a change that would reach a Record outside the party answers `409 acting-for.target-outside-party`. Start, Edit, Revise and Rebase check the Records as they are now. Submit and Apply also check them as the change would leave them. A Record type the frozen scope does not name, such as a target a later package activation added, is outside the party. A change that would move one of the party's Records out of the party, by clearing its party or setting another, answers `409 acting-for.transfer-refused`. A move that names the other party's own Record as an input answers `409 acting-for.target-outside-party` first. To move a Record between parties, make the move as its own Proposal or Action, acting for neither party. A Proposal blocked by either refusal can only be cancelled: its `applicationStatus` shows the refusal as `reason` with `recovery: cancel`.
-- On a reviewer, steward, or system Apply, `changeContext.actingFor` records the party named when the Proposal was started. The applying actor's own grant admits the Apply. BReg does not recheck that the submitter still holds that party, and records no `memberships` rows for the Apply.
-- If you start a Proposal without the header, omit it on later requests too.
-  Only Start can record a party.
-  If you name a party later, BReg checks whether you can see the Proposal and all its targets for that party.
-  If you can, BReg returns `400 request.acting-for-not-applicable`.
-  If any are hidden, you get `404 resource.not-found`.
-  Lists with the header omit the Proposal.
-- Immediate Action receipts, Proposal documents, and Proposal submission reads (`GET /v1/proposals/{id}/submissions/{version}`) carry `actingFor` with the party UUID.
-- Committed Record revisions store the party UUID as `changeContext.actingFor`, never the human actor's principal. Disclose it on history reads by listing `actingFor` in `provenanceFields`, except on a commit that spans more than one Record type, which history reads show without a change context. Callers cannot supply `actingFor` in a request body.
-- Audit records carry a keyed `actingForReference` pseudonym on attempts, refusals, and terminals. Committed membership writes, including every membership-admitted Proposal write, also record `memberships` (`recordType`, keyed `recordReference`, and `recordRevision`). Refusals never record `memberships`.
-
-Known limit: a delegate's rights come from the delegate's own access profile and membership row. BReg does not intersect those rights with what the represented party could do on their own. Author each delegate profile with only the operations and fields that role should hold.
-
-To build a party switcher before making requests, call `GET /v1/acting-for/parties` with a verified non-delegated token.
-Use the optional `limit` (1 to 200, default 50) and `cursor` query parameters to page through results.
-BReg returns a paged response with required top-level `register`, `parties`, and `pageInfo` (`hasMore` and `nextCursor`) for the parties where the caller holds an active, in-window membership under at least one profile the token can reach without a missing task grant.
-`register` carries the configured audience of the issuer rule that accepted the bearer token and appears once at the top level on every page, including empty and paginated pages.
-Pass `pageInfo.nextCursor` in the `cursor` query parameter to read the next page without repeating `limit`.
-A caller with no matching sources receives an empty `parties` list alongside `register` and `pageInfo`.
-Each entry lists the `party` UUID, its `recordType`, and each matching membership source with its reachable `profiles` and any set `validFrom` and `validUntil` timestamps.
-`register` is not an access decision, and the list stays display-only with no display label.
-To show a party's name, read that party Record through the normal read route under the caller's own grants, keeping field disclosure in one place.
-On a page behind Registry Session, send `PUT /session/acting-for` with the returned `register` and chosen `party` without a manual audience string in page code.
-See [Choose a party through Session](#choose-a-party-through-session).
+- Refusals: malformed/repeated header returns `400 request.acting-for-invalid`, inapplicable route or delegated token returns `400 request.acting-for-not-applicable`, and unheld party returns `403 acting-for.not-held`. Every target of an Action or Proposal grant must be membership-bounded on the same key Record type (`bregctl explain access` lists blockers in `actingFor.unboundedTargets`).
+- Echo check: every `2xx` echoes `Registry-Acting-For`. If BReg cannot confirm the binding after execution it answers `503 source.unavailable` (the write may have committed, so read the Record before retrying).
+- Proposals: a Proposal started with `Registry-Acting-For` freezes that party scope across every later transition, including system Apply (`409 acting-for.target-outside-party` or `409 acting-for.transfer-refused`). Always give the owner's Proposal grant the same membership boundary as the Start grant (`bregctl check` does not catch a mismatch, which would leave the owner unable to reach their own Proposal).
+- Provenance and audit: Record history stores `changeContext.actingFor` (disclosed via `provenanceFields: [actingFor]`), and audit logs keyed `actingForReference` plus committed `memberships` rows.
+- Known limits: BReg does not intersect a delegate's profile rights with the represented party's own rights, and sub-reads executed under non-membership grants (such as unrestricted reference checks or review-context sub-reads) are not narrowed by the header.
 
 {/* Evidence: crates/registry-breg/src/acting_for.rs;
-    crates/registry-breg/src/auth.rs, VerifiedBearer and authenticate_checked;
-    crates/registry-breg/src/api/context.rs, AuthenticatedBearer;
-    crates/registry-breg/src/api/acting_for.rs, ActingForPartiesResponse and list_parties;
-    crates/registry-breg/src/artifacts.rs, BRegActingForPartiesPageV1 and append_acting_for_parties_openapi;
-    crates/registry-breg/src/api/proposals.rs, authorize_target;
-    crates/registry-breg/src/mutation/proposal.rs, proposal_party_mismatch, authorize_start_inputs;
-    crates/registry-breg/src/audit.rs, acting_for_reference and terminal_record;
-    crates/registry-breg/src/history_context.rs, ChangeContext::attach_acting_for;
-    crates/registry-breg/src/idempotency.rs;
-    crates/registry-breg/tests/http_auth.rs,
-    parties_list_names_the_register_the_bearer_was_accepted_for and
-    parties_list_names_register_on_populated_pages_and_refuses_bare_claims;
-    crates/registry-breg/tests/support/postgres_acting_for.rs;
-    products/breg/examples/household-head/openapi.json. */}
-
-#### Choose a party through Session
-
-With [Session configured to act for a party](../session/#act-for-a-party), send `Registry-Client: page` on every request, including `GET` and `DELETE`.
-Use the list for display only.
-BReg checks access when you act for the chosen party.
-
-1. Before choosing a party, call `GET /v1/acting-for/parties` through your BReg module.
-   On `200`, read the response as `list`.
-   Stop if `list.parties` is empty or `list.register` is missing or empty.
-   Let the person choose an item (`selected`) from `list.parties`.
-2. Send `PUT /session/acting-for` with `Content-Type: application/json`.
-   Set `register` to `list.register` and `party` to `selected.party` in the JSON object.
-   Stop unless Session returns `204`.
-   A refusal can leave an earlier choice in place.
-3. Call `GET /session/me` immediately.
-   Proceed only on `200` if `actingFor.register` and `actingFor.party` match the submitted pair exactly.
-   If `actingFor` is `null` or either value differs, ask the person to choose again.
-
-To switch, repeat steps 2 and 3 with another item from the same list.
-BReg refuses the list request while a party is chosen.
-To fetch a fresh list, send `DELETE /session/acting-for` and wait for `204` first.
-
-{/* Evidence: crates/registry-session/src/check.rs page_sent_party_header_is_refused_not_forwarded;
-    crates/registry-session/src/public.rs me, set_acting_for, clear_acting_for, reaches_breg_register;
-    crates/registry-session/tests/public.rs a_person_can_choose_switch_and_clear_a_party_without_re_signing_in,
-    invalid_acting_for_choice_returns_bad_request_and_preserves_prior_choice;
-    clients/typescript/preview/gateway.mjs readablePageRequest;
-    products/platform/scripts/service-preview-guardian.mjs checkGuardianReads. */}
-
-### Configure a service profile for a stated actor
-
-A service states who is acting for a party by sending `Registry-Acting-For-Actor` beside `Registry-Acting-For` under its own service credential.
-BReg checks the stated actor against active, in-window rows of the grant's membership source for that party.
-The service client stays the request principal for other checks, including claim-based row boundaries.
-When the stated actor holds a current mandate, BReg narrows the request to the named party and echoes `Registry-Acting-For` on `2xx` responses.
-Audit records capture `basis: service-stated` and the stated actor reference.
-When the stated actor holds no current mandate or the party is unknown, BReg answers `403 acting-for.not-held` and audits the refusal as `service-stated`.
-
-The Rust client sends a statement with `BaseRegistryClient::with_actor_statement`.
-Use the service's own credential.
-Other callers send the headers over HTTP.
-
-This excerpt adds a stating service profile to the `guardian-for-child` example below.
-List the stating profile in `membership.profiles` on the membership source it uses, and ensure every listed profile uses `principalClaim: sub`:
-
-```yaml
-recordTypes:
-  guardianship:
-    membership:
-      key: person
-      principal: guardian-principal
-      active: active
-      validity:
-        from: valid-from
-        until: valid-until
-      profiles:
-        - guardian
-        - coordinator-for-guardians
-
-accessProfiles:
-  coordinator-for-guardians:
-    actorKind: service
-    requesterClients:
-      - coordinator-permits
-    principalClaim: sub
-    requiredScopes:
-      - registry:guardianship:service
-    permissions:
-      records:
-        - recordType: enrolment
-          actingFor:
-            sourceLabel: permits-procedure
-          rowBoundaries:
-            - field: person
-              membership: guardianship
-          operations: [get, patch]
-          readableFields: [person, school-name, status]
-          writableFields: [school-name, status]
-      actions:
-        - action: submit-enrolment
-          actingFor:
-            sourceLabel: permits-procedure
-          operations: [invoke]
-          targets:
-            - recordType: person
-              rowBoundaries:
-                - field: id
-                  membership: guardianship
-            - recordType: enrolment
-              rowBoundaries:
-                - field: person
-                  membership: guardianship
-          results: [enrolment]
-```
-
-`sourceLabel` identifies the grant in the audit record and has no effect on access.
-Different grants on one stating profile may name different `sourceLabel` values.
-If BReg refuses a Proposal request before identifying the target, it records a label only when the applicable grants share one.
-In this release, a service can state an actor only against a membership source whose listed profiles all use `principalClaim: sub`.
-
-A profile either accepts a stated actor on every Record, Action, and Proposal grant or on none.
-Give the service a separate profile without `actingFor` for its own work.
-On a profile with `actingFor`, set `party: owner` on every Proposal grant.
-BReg binds a stated Proposal's owner reference to the stated actor as well as the service client and profile.
-One stated actor cannot read or change another actor's Proposal, and a stating profile cannot read a Proposal a person started with their own token.
-
-`bregctl check` refuses a stating profile that breaks these rules:
-
-- Missing or non-service `actorKind` fails with `breg.access-profile.acting-for-not-service`. Set `actorKind: service` on the profile.
-- Missing or empty `requesterClients` fails with `breg.access-profile.acting-for-clients-required`. List the permitted client IDs in `requesterClients`.
-- Any profile listed in the source's `membership.profiles` with a `principalClaim` other than `sub` fails with `breg.access-profile.acting-for-principal-claim`. Change every profile listed on that source to `principalClaim: sub`, or use a source whose listed profiles use `sub`.
-- A membership source whose `membership.profiles` omits the stating profile fails with `breg.access.membership-profile-not-listed`. Add the stating profile ID to the source's `membership.profiles`.
-- Mixing grants with and without `actingFor` (including module Record grants) or omitting `party: owner` on a Proposal grant (or setting `party: subject`) fails with `breg.access-profile.acting-for-unbounded`. Add `actingFor` to every grant, set `party: owner` on every Proposal grant, or move unmarked grants to a separate profile without `actingFor`.
-- Granting `datasets`, `externalViews`, `refreshExternalProjections`, or `mandateChecks`, leaving any Record, Action, or Proposal target without a membership boundary, or keying membership entries to more than one Record type also fails with `breg.access-profile.acting-for-unbounded`. Bound every target with membership entries keyed to one Record type, and move non-membership permissions to a separate profile without `actingFor`.
-- A blank `actingFor.sourceLabel` or one over 256 UTF-8 bytes on a Record, Action, or Proposal grant fails with `breg.acting-for.source-label-invalid`. Set `actingFor.sourceLabel` to nonblank display text of at most 256 UTF-8 bytes. Disallowed display-text characters fail when BReg reads the file, and BReg compares labels exactly as written.
-
-At runtime, a stating profile serves applicable Record reads (`get`, `list`, `lookup`, `snapshot`, `revisions`, batch `get`, relationship reads, access-log reads, and Record attachments), Record writes (`create`, `patch`, `tombstone`, and `batch`), immediate Actions (`invoke` and target-condition reads), and Proposals (Start via `permissions.actions` and `party: owner` operations).
-On any applicable route, selecting a profile with `actingFor` without both headers (neither header, or a party without an actor) returns `400 request.acting-for-statement-required`.
-BReg returns `400 request.acting-for-statement-not-accepted` if you send a statement on an ordinary profile or with a person, agent, or delegated token.
-
-Closed routes never accept a statement, whatever the profile:
-
-- `GET /v1/acting-for/parties` returns `400 request.acting-for-statement-not-accepted` for a complete statement.
-- Lists, snapshots, and relationship read paths rooted at a membership-source Record type return `400 request.acting-for-statement-not-accepted`. Exact `get`, unique `lookup`, batch `get` with supplied IDs, and single-Record history on a membership source bounded by another source still accept a statement.
-- A statement cannot authorise writes to the membership source itself.
-- Ingestion-run routes return `400 request.acting-for-statement-not-accepted`, even when the profile holds a `batch` grant with `actingFor`. That grant covers `batch` itself, not durable ingestion runs.
-- Discovery metadata, GIS, and `POST /v1/mandate-checks` return `400 request.acting-for-statement-not-accepted`. Action availability and statistics never select a stating profile (`403 profile.not-authorized`, or `400 request.acting-for-statement-not-accepted` on an ordinary profile with a statement).
-
-Keep statements separate from verified call contexts.
-If `Txn-Token` is verified and its signed party differs from `Registry-Acting-For`, BReg returns `400 call-context.invalid` first.
-Even when the parties match, BReg returns `400 request.acting-for-statement-not-accepted`.
-Without a call context verification key, BReg ignores `Txn-Token`.
-
-With `Registry-Acting-For-Actor`, send `Registry-Run-Id`, `Registry-Run-Step`, and `Registry-Run-Attempt` together or omit all three.
-A partial set, a repeated or malformed header (including an actor outside 1 to 512 visible ASCII bytes), or an actor without a party returns `400 request.acting-for-invalid` before any lookup, including on closed routes.
-Without the actor header, BReg ignores the run headers.
-The run details are for audit only and affect neither access decisions nor idempotency keys.
-Retrying a keyed write with different run headers still replays the stored answer.
-For keyed writes under a statement, BReg binds `Idempotency-Key` to the party, the `service-stated` basis, and the stated actor.
-Replaying the same key with another actor or another party basis returns `409 idempotency.key-reused`, and replaying after the mandate ends returns `403 acting-for.not-held`.
-
-{/* Evidence: crates/registry-breg-client/README.md, with_actor_statement;
-    crates/registry-breg-client/src/client.rs, with_actor_statement;
-    crates/registry-bregctl/src/check.rs, action_for;
-    crates/registry-bregctl/tests/cli/file_check.rs, acting_for_refusals_name_the_settings_to_correct;
-    crates/registry-breg/src/access.rs, validate_mandate_access, validate_acting_for_profile;
-    crates/registry-breg/src/membership.rs, validate_acting_for_bounds;
-    crates/registry-breg/tests/membership_authoring.rs,
-    acting_for_grant_requires_an_explicit_service_actor, acting_for_grant_requires_named_clients,
-    acting_for_grant_over_a_non_sub_source_is_refused_at_compile,
-    acting_for_grant_whose_profile_the_source_does_not_list_is_refused_at_compile,
-    a_stating_profile_with_a_grant_without_acting_for_is_refused_at_compile,
-    a_proposal_grant_not_bound_to_the_owner_on_a_stating_profile_is_refused_at_compile,
-    grants_of_one_stating_profile_may_name_different_source_labels;
-    crates/registry-breg/src/acting_for.rs, parse_stated_actor, parse_party_binding;
-    crates/registry-breg/src/api/acting_for.rs, enforce_acting_for_header, bind_record_acting_for,
-    bind_action_acting_for, list_parties;
-    crates/registry-breg/src/api/mod.rs, refuse_membership_listing_statement, select_record_route;
-    crates/registry-breg/src/api/ingestion.rs, admit_ingestion;
-    crates/registry-breg/src/api/proposals.rs, into_authority;
-    crates/registry-breg/src/api/tests/immediate_action_tests.rs,
-    a_stating_profile_refuses_a_party_request_without_a_statement_on_every_grant,
-    stated_action_invoke_reaches_payload_validation, stated_proposal_start_reaches_payload_validation;
-    crates/registry-breg/tests/acting_for_route_coverage.rs, statement_reads_require_both_headers,
-    party_list_refuses_a_stated_actor, membership_list_refuses_a_stated_actor_on_a_statement_grant,
-    membership_snapshot_refuses_a_statement_before_profile_selection_or_read,
-    a_path_rooted_at_a_membership_refuses_a_statement_but_keeps_headerless_reads,
-    shape_refusals_precede_every_lookup_on_every_route, invalid_run_headers_are_refused_before_record_lookup,
-    run_headers_without_a_statement_are_not_read;
-    crates/registry-breg/tests/http_auth.rs, a_statement_with_a_verified_context_is_not_accepted,
-    a_statement_whose_party_differs_from_the_signed_party_is_an_invalid_context,
-    a_statement_without_a_context_key_ignores_the_txn_token;
-    crates/registry-breg/tests/support/postgres_acting_for.rs,
-    two_stated_actors_cannot_touch_each_others_proposal,
-    a_refusal_before_lookup_with_two_labels_records_none,
-    a_missing_proposal_with_two_held_labels_records_none,
-    stated_actor_never_changes_the_principal_for_ownership_claims_or_attachments,
-    a_second_attempt_with_other_run_headers_replays_the_stored_answer,
-    replay_with_another_actor_is_refused, replay_after_revocation_is_refused,
-    stated_record_create_and_get_check_the_actor_and_audit_the_service,
-    stated_record_patch_and_tombstone_recheck_the_actor_mandate,
-    statement_record_mutations_require_both_headers,
-    real_postgres_acting_for_ingestion_runs_bind_party_and_refuse_revoked_and_non_membership;
-    crates/registry-breg/src/idempotency.rs, PartyBinding;
-    products/breg/examples/guardian-for-child/registry.yaml, guardianship, submit-enrolment. */}
-
-### Act as guardian for a child
-
-A membership source can key on `person` so a legal guardian acts for a child while a dated guardianship holds.
-
-```yaml
-recordTypes:
-  guardianship:
-    route: guardianships
-    primaryDataset: guardianship
-    mutationMode: mutable
-    classification: restricted
-    membership:
-      key: person
-      principal: guardian-principal
-      active: active
-      validity:
-        from: valid-from
-        until: valid-until
-      profiles:
-        - guardian
-    fields:
-      - id: person
-        type: reference
-        target: person
-        required: true
-        classification: internal
-      - id: guardian-principal
-        type: string
-        required: true
-        minimumLength: 1
-        maximumLength: 120
-        classification: restricted
-      - id: active
-        type: boolean
-        required: true
-        classification: internal
-      - id: valid-from
-        type: timestamp
-        classification: internal
-      - id: valid-until
-        type: timestamp
-        classification: internal
-
-accessProfiles:
-  guardian:
-    principalClaim: sub
-    actorKind: human
-    requiredScopes: [registry:guardianship:act]
-    permissions:
-      records:
-        - recordType: person
-          rowBoundaries:
-            - field: id
-              membership: guardianship
-          operations: [get, list]
-          readableFields: [full-name, birth-date]
-        - recordType: enrolment
-          rowBoundaries:
-            - field: person
-              membership: guardianship
-          operations: [get, list, create, patch, revisions]
-          readableFields: [person, school-name, status]
-          writableFields: [person, school-name, status]
-          revisionAccess: true
-          provenanceFields: [actingFor]
-```
-
-Limits of this pattern:
-
-- A guardian cannot directly patch or tombstone the child's own `person` Record, because an `id` membership entry cannot bound a write (`breg.access.membership-key-type`). Changing the child's own `person` Record needs a separate authority such as a registrar grant or a reviewed Proposal.
-- A guardian cannot extend or reactivate their own `guardianship` row (`breg.access.membership-source-write`).
-- Once `valid-until` passes, the guardian loses access on the next request.
-
-See the [guardian-for-child example](https://github.com/registrystack/registry-stack/tree/main/products/breg/examples/guardian-for-child).
-
-### Act as head of a household
-
-A membership source keyed on `household` lets a household head manage the household's linked Records and Proposals under `Registry-Acting-For`.
-
-```yaml
-recordTypes:
-  household-headship:
-    route: household-headships
-    primaryDataset: households
-    mutationMode: mutable
-    classification: restricted
-    membership:
-      key: household
-      principal: principal
-      active: active
-      validity:
-        from: valid-from
-        until: valid-until
-      profiles:
-        - household-head
-
-accessProfiles:
-  household-head:
-    principalClaim: sub
-    actorKind: human
-    requiredScopes: [registry:households:act]
-    permissions:
-      records:
-        - recordType: household
-          rowBoundaries:
-            - field: id
-              membership: household-headship
-          operations: [get, list]
-          readableFields: [household-code, address]
-        - recordType: benefit-application
-          rowBoundaries:
-            - field: household
-              membership: household-headship
-          operations: [get, list, create, patch, revisions]
-          readableFields: [household, programme, status]
-          writableFields: [household, programme, status]
-          revisionAccess: true
-          provenanceFields: [actingFor]
-```
-
-Limits of this pattern:
-
-- The headship source binds the caller to the `household` Record, not directly to each household member's own `person` Record.
-- The head cannot patch the `household` Record itself through an `id` boundary (`breg.access.membership-key-type`), and cannot edit or transfer `household-headship` (`breg.access.membership-source-write`).
-
-See the [household-head example](https://github.com/registrystack/registry-stack/tree/main/products/breg/examples/household-head).
-
-### Act as a professional agent for one service only
-
-When an accountant or representative acts for many organisations in one service only, declare one membership source per kind of mandate and list only that service's profile on each source.
-
-```yaml
-recordTypes:
-  tax-mandate:
-    route: tax-mandates
-    primaryDataset: mandates
-    mutationMode: mutable
-    classification: restricted
-    membership:
-      key: organization
-      principal: agent-principal
-      active: active
-      validity:
-        from: valid-from
-        until: valid-until
-      profiles:
-        - tax-agent
-
-  licensing-mandate:
-    route: licensing-mandates
-    primaryDataset: mandates
-    mutationMode: mutable
-    classification: restricted
-    membership:
-      key: organization
-      principal: agent-principal
-      active: active
-      validity:
-        from: valid-from
-        until: valid-until
-      profiles:
-        - licensing-agent
-```
-
-Even if the agent's token carries scopes for both `tax-agent` and `licensing-agent`, holding a `tax-mandate` for an organisation never admits them under `licensing-agent`.
-Sending `Registry-Acting-For: <org-id>` restricts every filing to one client organisation at a time.
-
-Limits of this pattern:
-
-- Each kind of mandate needs its own membership source. There is no wildcard mandate across services.
-- Pointing `licensing-agent` at `tax-mandate` fails `bregctl check` with `breg.access.membership-profile-not-listed`.
-- An agent cannot patch the client's `organization` Record itself through an `id` boundary (`breg.access.membership-key-type`).
-
-See the [service-agent example](https://github.com/registrystack/registry-stack/tree/main/products/breg/examples/service-agent).
-
-### Separate a read-only delegate from an acting delegate
-
-To separate a read-only observer from an acting delegate of the same party, declare two membership sources keyed on that party, each listing one profile.
-
-```yaml
-recordTypes:
-  read-only-mandate:
-    route: read-only-mandates
-    primaryDataset: delegations
-    mutationMode: mutable
-    classification: restricted
-    membership:
-      key: organization
-      principal: delegate-principal
-      active: active
-      validity:
-        from: valid-from
-        until: valid-until
-      profiles:
-        - observer-delegate
-
-  acting-mandate:
-    route: acting-mandates
-    primaryDataset: delegations
-    mutationMode: mutable
-    classification: restricted
-    membership:
-      key: organization
-      principal: delegate-principal
-      active: active
-      validity:
-        from: valid-from
-        until: valid-until
-      profiles:
-        - acting-delegate
-```
-
-`observer-delegate` grants only `get` and `list`.
-`acting-delegate` grants `get`, `list`, `create`, `patch`, and `revisions`.
-A holder of `read-only-mandate` cannot write under `acting-delegate` even if their token carries both scopes.
-
-Limits of this pattern:
-
-- Do not list both `observer-delegate` and `acting-delegate` on the same source if you want separate read-only and acting authority per person. Every holder of a source can use every profile that source lists.
-- Neither profile can patch the party's own `organization` Record through an `id` boundary (`breg.access.membership-key-type`).
-
-See the [delegated-access example](https://github.com/registrystack/registry-stack/tree/main/products/breg/examples/delegated-access).
-
-### Delegate one Record instance
-
-A membership source can key directly on a single Record type (such as `case`) to delegate one Record instance for reads and for Actions that reference that Record without writing it.
-
-```yaml
-recordTypes:
-  case-delegation:
-    route: case-delegations
-    primaryDataset: cases
-    mutationMode: mutable
-    classification: restricted
-    membership:
-      key: case
-      principal: delegate-principal
-      active: active
-      validity:
-        from: valid-from
-        until: valid-until
-      profiles:
-        - case-delegate
-
-accessProfiles:
-  case-delegate:
-    principalClaim: sub
-    actorKind: human
-    requiredScopes: [registry:cases:delegate]
-    permissions:
-      records:
-        - recordType: case
-          rowBoundaries:
-            - field: id
-              membership: case-delegation
-          operations: [get, list]
-          readableFields: [case-number, summary]
-      actions:
-        - action: add-case-note
-          operations: [invoke]
-          targets:
-            - recordType: case
-              rowBoundaries:
-                - field: id
-                  membership: case-delegation
-            - recordType: case-note
-              rowBoundaries:
-                - field: case
-                  membership: case-delegation
-          results: [note]
-```
-
-Limits of this pattern:
-
-- The delegate can read the delegated `case` and invoke Actions that reference `case` without modifying it (such as appending a `case-note`).
-- The delegate cannot directly patch or tombstone `case`, and cannot invoke an Action or Proposal whose plan writes `case`, because an `id` membership entry cannot bound a write (`breg.access.membership-key-type`).
-
-See the [single-record-delegation example](https://github.com/registrystack/registry-stack/tree/main/products/breg/examples/single-record-delegation).
-
-To let a person name their own delegate with a one-use code, see [Let a person name a delegate with an invitation code](../breg-delegate-invitation/).
-
-{/* Evidence: products/breg/examples/guardian-for-child/registry.yaml;
-    products/breg/examples/household-head/registry.yaml;
-    products/breg/examples/service-agent/registry.yaml;
-    products/breg/examples/delegated-access/registry.yaml;
-    products/breg/examples/single-record-delegation/registry.yaml;
-    crates/registry-breg/tests/steward_authoring.rs, acting_for_worked_examples_validate_for_production_and_enforce_documented_limits;
-    crates/registry-breg/tests/postgres_acting_for_examples.rs. */}
-
-### Steward an organisation
-
-A steward manages who belongs to an organisation. Keep the job and the organisation apart.
-The job is a role whose profile the issuer grants.
-Which organisation a person stewards is a second membership source, `stewardship`.
-It has the same declaration as `membership`, and only a registrar changes it.
-So a steward cannot appoint a steward, themselves included.
-
-The steward's grants use two entries:
-
-- `{field: id, membership: stewardship}` on `organization` reads the organisation itself.
-  `field: id` names the protected Record's own identifier.
-  The compiler admits it only when the source's key references that Record type.
-  It bounds reads, and Action or Proposal targets the plan does not write.
-  A write bounded by `id` is refused with `breg.access.membership-key-type`.
-- `{field: organization, membership: stewardship}` on `membership` reads the organisation's
-  members and bounds the steward's Actions. This is one level of membership over a different
-  source.
-
-Grant the steward no direct write on `membership` or `stewardship`.
-Change members through two immediate Actions.
-One creates an active membership for an organisation the steward reaches.
-The other sets `active` to `false`, with `concurrency: current-revision` and a commit guard
-that the row is still active.
-Action effects create or patch, so removal deactivates the row.
-BReg keeps one active row per organisation and principal, so appointing the same person again
-creates a new row. A removed member gets the same answer as a caller who never had a membership.
-
-Name stewards the same way. The registrar holds two Actions, and no direct write on
-`stewardship`. Each Action's `organization` reference target is bounded by the registrar's
-own claims.
-
-The [organisation stewardship example](https://github.com/registrystack/registry-stack/tree/main/products/breg/examples/organisation-stewardship)
-has the three roles, the six Actions, and a journey that `rstack dev start` runs.
-
-{/* Evidence: crates/registry-breg/src/membership.rs, validate_declaration, validate_entries, is_leaf_over, CANONICAL_ID;
-    crates/registry-breg/src/mutation/membership.rs, boundary_key;
-    crates/registry-breg/tests/steward_authoring.rs,
-    a_membership_boundary_may_name_the_protected_record_types_own_identifier,
-    the_identifier_field_bounds_reads_and_referenced_targets_only,
-    one_level_of_membership_over_a_different_leaf_compiles, a_chain_of_two_membership_levels_stays_refused,
-    a_chain_through_an_action_target_stays_refused;
-    crates/registry-breg/tests/support/membership_write_journeys.rs,
-    a_steward_appoints_and_removes_members_only_in_their_organisation,
-    a_removed_member_gets_a_strangers_answer_on_every_membership_path,
-    a_steward_cannot_reactivate_or_change_any_stewardship_or_membership_directly,
-    one_live_appointment_per_person_and_reappointment_creates_a_new_row;
-    products/breg/examples/organisation-stewardship/registry.yaml. */}
-
-### Revocation and history
-
-Authorisation checks use current membership Records in PostgreSQL. After a deactivation commits,
-a new request loses access through that membership, including when it continues a list cursor.
-An already running read can finish from its earlier statement snapshot.
-
-Snapshots and revisions compare the retained Record's key with current memberships.
-Erased history remains unavailable. If the caller loses access to a Proposal, the history response
-can still return the Record revision while concealing its Proposal link.
-
-A Proposal's target membership also applies when filtering its list, disclosing review context
-and saved documents, and admitting answers, commands, and attachments. Review context checks
-current Record authority and membership for each frozen subject.
-
-{/* Evidence: crates/registry-breg/tests/postgres_membership_access.rs,
-    real_postgres_membership_reads_recheck_live_membership_and_hide_processing_inputs;
-    crates/registry-breg/tests/postgres_proposal.rs, proposal_list_correlates_membership_filtered_page_with_its_journal;
-    crates/registry-breg/tests/postgres_proposal_security.rs,
-    review_context_checks_each_frozen_membership_and_saved_document,
-    submitted_create_membership_controls_attachments_answers_and_commands,
-    record_history_rechecks_proposal_membership_without_hiding_the_revision. */}
-
-### How PostgreSQL enforces it
-
-PostgreSQL enforces the read predicate through generated `SECURITY INVOKER` functions and
-forced row-level security. Each function temporarily enables only the matching membership probe,
-checks the caller's principal, `active`, optional `validity` window, and optional `registry.acting_for`
-setting, and restores the prior authorisation context. The check grants no direct access to membership
-Records or their private fields. Source views use `security_invoker`. BReg generates a partial
-unique index on key and principal for active membership rows without `validity`, and a `btree_gist`
-exclusion constraint when `validity` is declared. PostgreSQL 17 remains the minimum
-for this surface.
-
-For membership-bounded Record writes, immediate Actions, and caller Apply, BReg takes shared
-locks on the matching membership rows, captures their `record_id` and `record_revision` for the
-committed audit entry, and checks the required keys in the write transaction.
-When a write moves a Record between keys, the caller needs membership for both the stored and
-proposed keys. If deactivation wins the lock first, the write can lose admission. If the write
-locks the membership first, deactivation waits. A lock timeout returns `503 service.unavailable`.
-Membership refusal uses the same concealment or generic precondition response as the equivalent
-claim boundary, except when a caller sends `Registry-Acting-For` for a party they do not hold,
-which returns `403 acting-for.not-held`. System Apply uses the pinned system grant for the frozen
-submission and has no caller membership to lock.
-
-Use `bregctl explain access` to inspect the expanded predicate, `membershipSources` (each source's
-admitted `profiles`, appointing Actions, and optional `validity` fields), and `rowReach[].actingFor`
-(`keyRecordTypes` and whether `Registry-Acting-For` is `usable` on that grant).
-When only some targets have membership boundaries, `actingFor.usable` is `false`.
-`actingFor.unboundedTargets` lists the target Record types that lack a membership boundary.
-The output retains the `membershipBoundaries` property and can show an empty claim-boundary array for a
-membership-only grant.
-
-{/* Evidence: crates/registry-breg/src/generated_ddl.rs, security_invoker;
-    crates/registry-breg/src/membership.rs, source_guard, source_predicate, uniqueness_statements;
-    crates/registry-breg/src/mutation/membership.rs, verify_locked, authorize_proposed;
-    crates/registry-breg/src/postgres/proposal_context.rs, locks_membership, SystemApplyAuthority;
-    crates/registry-breg/tests/support/membership_write_journeys.rs,
-    record_write_first_makes_the_removal_wait, record_removal_first_refuses_the_write,
-    a_lock_wait_past_lock_timeout_answers_service_unavailable,
-    membership_refusals_match_the_claim_boundary_answer_at_each_step,
-    proposal_membership_refusals_match_the_claim_boundary_answer,
-    proposal_apply_refuses_a_key_move_when_only_the_old_key_is_admitted,
-    automatic_worker_keeps_system_authority_and_human_apply_has_a_source_lock;
-    crates/registry-breg/src/access.rs, ActingForExplanation;
-    products/breg/contracts/explain/AccessExplanation.schema.json, membershipBoundaries, unboundedTargets. */}
+    crates/registry-breg/src/api/acting_for.rs ActingForPartiesResponse, list_parties;
+    crates/registry-breg/src/audit.rs acting_for_reference;
+    crates/registry-breg/tests/support/postgres_acting_for.rs. */}
 
 ## Require the subject's consent
 
-A membership boundary asks whom the caller works for. A consent check asks what the Record's
-subject decided: that this recipient may read their Record, for this purpose, under this profile.
+Use `requireConsent` on a read-only record permission (naming a consent `record` type and subject field `on`) when disclosure depends on the subject's active consent for that recipient, purpose, and profile.
+BReg derives the recipient from `requesterClients` (never a token claim), and withdrawals take effect on the next request.
+Never widen a gated profile in place: publish a new profile ID and add the old ID to `retiredConsentScopes`.
+See [Gate reads on consent](../breg-consent/).
 
-`requireConsent` on a record permission lists checks, each naming a consent `record` type and
-`on`, the field that identifies the subject (`id` for the row itself). The project declares
-`recipients`, the organisations that read and the clients each one reads through. BReg derives the
-caller's recipient from the verified client, never from a token claim, so a gated profile must
-list its `requesterClients`. A row is disclosed only while a current consent covers it; a
-withdrawal takes effect for every request that starts after it commits, with no token change or
-restart. Gated permissions
-are read-only, cannot export, and need their own clients, because any profile without
-`requireConsent` reads without the check.
-
-The profile id is the scope the subject agreed to. Removing `requireConsent` or widening a gated
-profile in place would read under a scope the subject never saw, so publish a new profile and list
-the old id under `retiredConsentScopes`.
-
-[Gate reads on consent](../breg-consent/) covers the consent Record type, recipients, and how an
-Action issues a consent.
-
-{/* Evidence: crates/registry-breg/src/contract.rs, ConsentRequirementSource, recipients and
-    retired_consent_scopes; crates/registry-breg/src/consent.rs, breg.consent.require-read-only,
-    breg.consent.require-clients and is_reserved_claim(); crates/registry-breg/src/model.rs,
-    recipient_set(). */}
+{/* Evidence: crates/registry-breg/src/contract.rs ConsentRequirementSource, recipients, retired_consent_scopes;
+    crates/registry-breg/src/consent.rs breg.consent.require-read-only, breg.consent.require-clients. */}
 
 ## Withhold a record while a condition holds
 
-Some records need more protection while a flag is set: a person under witness protection, a case
-that is sealed, a field that is hidden once a status changes. `disclosureConditions` on a Record type
-withholds a record, its history or named fields from every access profile the condition does not
-exempt, for as long as the record's current values match. Each condition is keyed by its id:
+Declare up to 8 `disclosureConditions` on a Record type to withhold rows, history, or named fields from every non-exempt profile while 1 to 4 `when` predicates (`field-equals`, `field-in`, `field-is-null`, `field-is-not-null` on unencrypted stored fields) match the Record's current state:
 
 ```yaml
 recordTypes:
@@ -1461,274 +310,37 @@ recordTypes:
         exemptProfiles: [registrar, auditor]
 ```
 
-`when` is one to four predicates, all of which must match. A predicate is `field-equals`,
-`field-in` (one to 32 values), `field-is-null` or `field-is-not-null`, on a stored, unencrypted
-field of type boolean, string, text, vocabulary code, `int64`, date or `uuid`. A literal is never
-null. An unset member counts as null. A Record type holds at most eight conditions.
-
-`withhold` picks what is hidden:
-
-| `withhold` | A profile the condition binds sees |
+| `withhold` | What a bound profile sees |
 | --- | --- |
-| `record` | No record. A get answers `404 resource.not-found`, identical to an absent record. A list, a count, a snapshot and a lookup leave it out. Its revisions answer as not found. |
-| `history` | The current record, but none of its revisions or snapshots, which answer as not found. |
-| `fields` | The record, with each field named under `fields` returned as `null`, on reads and on revisions. The member is present and null whether or not it holds a value, so the response does not show whether it was set. |
+| `record` | Concealed (`404 resource.not-found` on get/revisions, omitted from list/count/snapshot/lookup, enforced via restrictive PostgreSQL RLS). |
+| `history` | Current record only. Revisions and snapshots answer `404`. |
+| `fields` | Record returned with each withheld field forced to `null` on reads and revisions (never echoed in write responses, JSON Patch `test` refused as nonexistent). |
 
-A write response never carries a field a `fields` condition names for the profile, whatever the
-record's state. A JSON Patch `test` on such a field is refused like a test on a field that does not
-exist, so it cannot be used to guess the value.
+- Lifting marks and writes: only an `exemptProfiles` member can lift a mark, write a withheld field, change a field constrained jointly with a withheld field, or tombstone a matched record (`403 write.outside-boundary`, or `412 precondition.failed` when `withhold: record` hides the row). Automatic Proposal Apply runs under `system-proposal-apply` (which cannot be exempted), so it cannot set or modify a `record`-withheld row: use an immediate Action or manual Apply by an exempt profile.
+- Compiler enforcement: `bregctl check` refuses withheld fields in filters, sorts, lookups, exports, hooks, spatial queries, derived SQL, boundaries, timers, statistics, and `record` conditions on consent Record types or types with change hooks. Warned external-view refresh profiles (`breg.disclosure.external-refresh-withheld-root`) either skip withheld roots intentionally (accept the warning) or join `exemptProfiles`.
+- What a condition does not hide: Proposal inputs stay visible to reviewers. A `409 mutation.conflict` on another record's uniqueness/non-overlap constraint can confirm a withheld value exists (`breg.disclosure.withheld-field-probe` warns under `--deny-warnings`). A `403 write.outside-boundary` reveals that a condition matches the target record. `withhold: history` omits the current revision from history endpoints.
 
-`exemptProfiles` names the profiles the condition never applies to. List at least one, and only
-profiles the project declares. A profile with no record grant on the Record type can be listed when
-an Action or Proposal permission of that profile targets the type, so it can write a marked record
-through the Action or the Proposal apply. The record timer, which runs under the reserved
-`system-record-timer` profile, is never withheld from, so a timer keeps firing on a record that is
-hidden from people. A timer may not read a field that a `fields` condition withholds from some
-profile, because what the timer writes would reveal it. For the same reason, a timer on a Record
-type with a `record` condition may not create a record that a profile the condition binds can read.
-
-### How a condition is evaluated
-
-The condition reads the record's current state at the moment of each request. Marking a record
-withholds it from the next read, and clearing the mark discloses it again, with no migration. On
-history surfaces the state is the latest retained revision, which equals the current row after every
-writer. A snapshot reference taken before a record was marked does not read it. PostgreSQL enforces a
-`record` condition as a restrictive row policy, so a query that forgets to apply it cannot read the
-row.
-
-A Create, Patch, immediate Action or Proposal applied by hand whose resulting record a `record`
-condition would hide from the writing profile is refused with `403 write.outside-boundary`. Give the
-profile that sets the mark an exemption. A Patch of a record the profile can no longer see answers
-`412 precondition.failed`, as for an absent record.
-
-### Who can lift a mark
-
-Only an exempt profile lifts a `fields` or `history` condition, or writes a field a `fields`
-condition withholds. When a condition that binds the writing profile matches a record, a write to
-that record is refused with `403 write.outside-boundary` in three cases:
-
-- The write names a field the condition lists under `fields`. Writing back the `null` a read showed
-  counts, so the answer is the same whether or not the field holds a value.
-- The write changes a field that a constraint checks together with a field the condition lists
-  under `fields`. That is another field of a uniqueness constraint, a field a partial uniqueness
-  constraint's `when` reads, the other side of a comparison, a scope field of a temporal
-  non-overlap, or a valid-time field. The conflict or failed check would otherwise answer whether
-  the withheld value matches a guess. Writing back the stored value is allowed.
-- The record would no longer match the condition afterwards, which would lift the mark.
-
-A bound profile can still set a mark and write any field a condition does not name. In the example
-above, a caseworker bound by `hide-notes` can close a case but cannot reopen it. The rule covers a
-Patch, each batch or import item, an immediate Action and a Proposal. It checks the profile that
-applies the change. An import item it refuses answers the generic `412 precondition.failed` instead
-of the 403, as import does for a row boundary. A Create has no earlier state, so this rule never
-refuses it.
-
-A bound profile also cannot tombstone a record that a condition binding it matches. A `fields` or
-`history` condition refuses the tombstone with `403 write.outside-boundary`. A `record` condition
-already hides the row, so the tombstone answers `412 precondition.failed`, as for an absent record.
-
-A Proposal review shows a withheld field as `null`, and applying a change set to a record that
-became withheld after submission is refused. A Proposal applied by hand is checked as a write by the
-profile that applies it. A Proposal applied automatically is checked against the profile that
-submitted the version being applied, which each submit records. An exempt submitter's automatic
-Proposal can make a change this rule refuses to a bound profile. A bound submitter's is refused
-wherever a write by that profile would be, and so is one whose submitting profile was removed or lost
-its exemption after submission. A version that records no submitting profile is checked against the
-reserved `system-proposal-apply` profile, which no condition exempts. A refused automatic Proposal
-leaves the record unchanged and ends `blocked` at that attempt, with the recovery `correct-input`.
-The reason is `attempts-exhausted` when that was its last attempt, and `application-refused`
-otherwise.
-
-The check against the submitter does not change who writes. An automatic application still reads and
-writes its targets under `system-proposal-apply`, which no condition can exempt. So an automatic
-Proposal cannot change a record that a `record` condition matches, even when its submitter is exempt:
-the target is absent to `system-proposal-apply`. Nor can it set a `record` mark: the condition's row
-policy refuses the marked record under that profile. Either way the attempt is refused as above. The
-Proposal ends `blocked` at that attempt with no retry scheduled, and the record is unchanged. Use an
-immediate Action instead, or have an exempt profile that holds the Proposal's `apply` operation apply
-it by hand.
-
-### What `bregctl check` refuses
-
-A condition that leaves a withheld value reachable through another surface fails the check, so the
-guarantee does not rest on remembering every route. For a profile a condition binds, the check
-refuses:
-
-- a `fields` condition that names a required field or `id`, or a condition with `fields` and a mode
-  other than `fields` (`breg.disclosure.fields-invalid`). A field named twice is refused with
-  `config.duplicate-item` when the file is read.
-- a withheld field in the profile's `filterableFields`, `sortableFields`, lookups, data export, hook
-  projections or statistical dataset (`breg.disclosure.withheld-field-exposed`);
-- a `when` field of an unsupported type, or a literal that does not fit it
-  (`breg.disclosure.when-field-invalid`, `breg.disclosure.when-value-invalid`);
-- more than eight conditions, or an empty or unknown `exemptProfiles` (`breg.disclosure.too-many`,
-  `breg.disclosure.exempt-profiles-invalid`);
-- spatial queries over a withheld geometry (`breg.disclosure.spatial-query-withheld-geometry`);
-- a derived field, row boundary, membership boundary, consent requirement, read path, Evidence fact
-  or external view link that reads a withheld field
-  (`breg.disclosure.derived-reads-withheld-field`, `breg.disclosure.row-boundary-withheld-field`,
-  `breg.disclosure.membership-boundary-withheld-field`,
-  `breg.disclosure.consent-boundary-withheld-field`, `breg.disclosure.read-path-withheld-field`,
-  `breg.disclosure.evidence-fact-withheld-field`,
-  `breg.disclosure.external-view-withheld-field`);
-- a read path grant whose `filterableFields` or `sortableFields` names a field withheld on the path's
-  `to` Record type (`breg.disclosure.read-path-withheld-field`). The filter and sort run before the
-  field is withheld, so the rows they return would reveal the value;
-- a read path grant that reads, filters or sorts a derived field of the path's `to` Record type when
-  the derived SQL reads a withheld field (`breg.disclosure.derived-reads-withheld-field`);
-- a Record timer whose `at`, `notAfter`, `rearmOn`, `when` or `fromField` input reads a withheld
-  field (`breg.disclosure.timer-reads-withheld-field`). The timer runs without the condition, so
-  its Action, or the moment it fires, would reveal the value;
-- a Record timer on a Record type with a `record` condition whose Action creates a record the profile
-  reads (`breg.disclosure.timer-creates-readable-record`). The created record would carry the id of
-  a hidden record, and any value the timer maps from it;
-- a statistical dataset that would count or read a withheld record or field
-  (`breg.disclosure.statistics-withheld-field`, `breg.disclosure.statistics-live-bound`,
-  `breg.disclosure.statistics-publisher-bound`). See
-  [Disclosure conditions](../breg-statistics/#disclosure-conditions) for datasets;
-- the reserved profile id `system-record-timer`.
-
-These refusals hold whatever the profiles:
-
-- A `record` condition on a consent Record type that a `requireConsent` names
-  (`breg.disclosure.consent-record-condition`). The consent check reads that type under the gated
-  profile, so a hidden revocation would let an earlier consent stand. A `fields` or `history`
-  condition there stays allowed.
-- A change hook (`created`, `patched` or `tombstoned`) on a Record type with a `record` or `history`
-  condition (`breg.disclosure.withheld-field-exposed`). A change hook must project at least one
-  field and its destinations hold no access profile, so such a Record type declares no change hook
-  at all.
-- A `trigger: read` hook on a Record type without `accessLog`
-  (`breg.disclosure.read-hook-access-log-required`). The read alert is written with the subject
-  access log entry, so it would never fire.
-
-A `record` condition also binds the profile that refreshes an external view of its Record type. The
-refresh lists the view's root records under that profile, so a bound profile skips the records the
-condition matches and the sweep still succeeds: their external projections and labels are not
-fetched or kept current. That can be what you want, because it keeps protected subjects' keys away
-from the external source. `bregctl check` reads the project, not the runtime refresh plans, so it
-warns about each profile that holds `refreshExternalProjections` for one of the view's projections,
-may List its root, and is bound by a `record` condition on that root
-(`breg.disclosure.external-refresh-withheld-root`). It can therefore warn about a profile that no
-plan uses as its worker. The check fails under `--deny-warnings` until
-you add the profile to `exemptProfiles`, so the refresh covers those records, or
-[accept the finding](../../reference/configuration-files/#accept-an-intentional-project-warning) to
-leave them out.
-
-`bregctl explain access` lists each condition in full, `when` literals included, for the author. The
-runtime metadata a caller reads flags `mayBeWithheld` on a field and names the bound conditions by
-`id` and mode, and never carries the literals. The ODRL export omits a grant a condition binds, with
-the reason `disclosure-condition`.
-
-### What a condition does not hide
-
-Three limits are inherent to what a write has to check, and a fourth follows from how history works.
-Design around them.
-
-- A Proposal's inputs stay visible to its reviewers. A reviewer sees what the author typed, even for
-  a field the reviewer's own profile would not read on the record.
-- A Create or Patch can confirm a hidden value. A Create, or a Patch of another record, that repeats
-  a unique value of a record a `record` condition withholds answers `409 mutation.conflict`, which
-  shows that the hidden record exists. For a field a `fields` condition withholds, a Create or a
-  Patch of another record that repeats its value answers the same `409` when the field belongs to a
-  uniqueness constraint, has a unique encrypted lookup, or is in a temporal non-overlap. That
-  confirms the value exists on a hidden record. A field a partial uniqueness constraint's `when`
-  reads answers in the same way: a repeated unique value conflicts only when the hidden record's
-  field meets the predicate. `bregctl check` warns about the `fields` case with
-  `breg.disclosure.withheld-field-probe`, ranked as widening access,
-  so the check fails under `--deny-warnings` until you
-  [accept the finding](../../reference/configuration-files/#accept-an-intentional-project-warning).
-  Keep the field out of the constraint, or accept the finding if the profiles that can create or
-  patch these records are trusted.
-  A Patch of the marked record itself cannot probe its withheld value this way, because the rule in
-  [Who can lift a mark](#who-can-lift-a-mark) refuses it.
-- A refused write can reveal that a condition matches. The `403 write.outside-boundary` a bound
-  profile meets tells it that a condition holds for this record. A `null` it read is then known to
-  be withheld rather than unset.
-- `withhold: history` on a record the caller can read answers its revisions as not found. A client
-  that expects the current revision to appear in the history sees it missing.
-
-To set a reference in a direct write, your access profile needs a `get` or `reference` grant on the
-target Record type.
-This applies to Create, Patch, Batch items and Import rows.
-You can name an active Record within the target grant's row boundaries, including any membership
-boundaries.
-BReg also applies any `withhold: record` condition that binds the profile.
-A `reference` grant authorises only naming targets in direct writes.
-See [Name referenced records](#name-referenced-records).
-
-{/* Evidence: crates/registry-breg/src/disclosure.rs, record_guard_sql;
-    crates/registry-breg/src/generated_ddl.rs, disclosure_record_policies;
-    crates/registry-breg/src/access.rs, validate_reference_targets;
-    crates/registry-breg/src/mutation/reference_reach.rs, require_readable_references;
-    crates/registry-breg/src/compiler/disclosure.rs and compiler/disclosure/reach.rs;
+{/* Evidence: crates/registry-breg/src/disclosure.rs record_guard_sql;
+    crates/registry-breg/src/generated_ddl.rs disclosure_record_policies;
+    crates/registry-breg/src/compiler/disclosure.rs;
     crates/registry-breg/tests/disclosure_compile.rs;
-    crates/registry-breg/tests/disclosure/fields.rs, history.rs, proposals.rs, records.rs and
-    writes.rs;
-    crates/registry-breg/tests/disclosure_exposure.rs;
-    crates/registry-breg/tests/http_read_only.rs,
-    metadata_flags_a_field_that_may_be_withheld_without_the_condition_literals. */}
+    crates/registry-breg/tests/disclosure_exposure.rs. */}
 
 ## Require a reason for each read
 
-Add `requireAccessReason: true` to an access profile when each use of it must state why. Every
-request under the profile must then carry a `Registry-Access-Reason` header, the reason as UTF-8 text
-encoded as unpadded base64url. The text is at most 512 bytes, not blank, and has no control
-character. A request without a valid header is refused with `400 request.access-reason-required`
-before any record is read. The reason is stored on the subject access log entry and carried by a
-read alert, so a reviewer can ask why. See
-[Record why a record was read or written](../../operate/breg-access-log/#record-why-a-record-was-read-or-written).
+Set `requireAccessReason: true` on a profile to require a `Registry-Access-Reason` header (unpadded base64url UTF-8, 1 to 512 bytes, no control characters, missing/invalid answers `400 request.access-reason-required`) on Record reads, direct writes, and Batch ingestion.
+On Record types with `accessLog`, BReg stores the reason in the [subject access log](../../operate/breg-access-log/#record-why-a-record-was-read-or-written) and read alerts.
+`bregctl check` refuses `requireAccessReason` on profiles holding import, export, Action, Proposal, dataset, external-view, or projection-refresh grants (`breg.access-profile.access-reason-operation-unsupported`).
 
-The reason is checked on Record reads, direct writes and Batch-backed ingestion requests.
-A direct Create, Patch, Batch or Tombstone under the profile must carry the header.
-On a Record type with `accessLog`, each record it
-changes gets a subject access log entry with `accessKind: write` and the reason, written in the same
-transaction. On a Record type without `accessLog` the header is still required, but nothing stores
-the reason. BReg discards the reason text after validating it for ingestion.
-`bregctl check` refuses the key on a profile that grants import, invoke or start
-operations, bulk data export, or an action, proposal, dataset, external view or projection-refresh
-permission, because those paths do not check it
-(`breg.access-profile.access-reason-operation-unsupported`). Bulk export is refused even though it
-would only fail at run time: its list calls send no reason, so every page would be refused. The ODRL
-export omits every grant of such a profile, with the reason `access-reason`, because ODRL has no
-term for the header.
+For statistical dataset permissions (`permissions.datasets`: `read-live`, `publish`, `read-releases`, `read-exact`, standing agents cannot hold `publish` or `read-exact`), see [Publish a statistical series](../breg-statistics/).
 
 {/* Evidence: crates/registry-breg/src/api/context.rs bind_access_reason;
-    crates/registry-breg/src/api/ingestion.rs, validate_ingestion_access_reason();
-    crates/registry-breg/src/subject_access_log.rs access_reason;
-    crates/registry-breg/src/compiler/disclosure.rs, validate_access_reason_operations and
-    validate_module_access_reason_operations;
-    crates/registry-breg/src/odrl_export.rs, omission_reasons;
-    crates/registry-breg/tests/disclosure_compile.rs;
-    crates/registry-breg/tests/odrl_export.rs,
-    a_profile_that_requires_an_access_reason_omits_the_complete_read_grant. */}
-
-## What a reader meets when a check fails
-
-Membership and consent refusals look like every other access refusal. A get on a Record the
-caller may not see answers `404`, exactly as for a Record that does not exist; a list or count
-leaves the Record out. The caller learns nothing about why, or whether the Record exists. The
-[problem documents](../../reference/breg-api/#problem-documents) in the API reference list the
-codes, and the [configuration reference](../../reference/breg-configuration/) carries every key
-named on this page.
-
-{/* Evidence: crates/registry-breg/src/api/mod.rs, concealed(). */}
-
-## Grant statistical datasets
-
-A project that publishes counts declares statistical datasets, and a profile reaches them through
-`permissions.datasets`. Each entry names a `dataset` and its operations: `read-live` for current
-counts, `publish` to publish or withdraw a release, `read-releases` to read published releases, `read-exact`
-to read exact values for ended periods as a named consumer.
-A standing agent profile, one with `actorKind: agent` and no `taskGrant`, cannot hold `publish` or `read-exact`:
-a release takes effect at once, with no draft for a person to confirm, so the compiler refuses it.
-[Publish a statistical series](../breg-statistics/) covers the datasets themselves.
-
-{/* Evidence: crates/registry-breg/src/contract.rs, DatasetPermissionSource;
-    crates/registry-breg/src/compiler/statistics.rs, DatasetGrants and
-    breg.access-profile.standing-agent-publish-forbidden. */}
+    crates/registry-breg/src/compiler/disclosure.rs validate_access_reason_operations;
+    crates/registry-breg/src/compiler/statistics.rs breg.access-profile.standing-agent-publish-forbidden. */}
 
 ## Read the compiled access
+
+Inspect effective profile gates, row reach, read paths, membership sources, and system application ceilings offline:
 
 ```sh
 rstack breg explain access facility
@@ -1745,88 +357,35 @@ rstack breg explain access facility
       allowed purposes (any)  ["facility-administration"]
 ```
 
-The human report shows the actor kind, requester clients and task-grant requirements beside
-each profile's fields and row restrictions. Action and Proposal permissions include their target
-rows, inputs, attachments, party and `submitsFor`. Omitted party and writable-input defaults are
-explicit. A party limits which Proposal documents can be managed. It does not bound the
-target Records. A Proposal target in `rowReach` names its `party`. The report also shows the built-in executor's system application ceiling. Each
-read-path grant names its target Record type, through Record type, and route. `rowReach` also lists
-the target under a `read_path` surface with the root profile's row boundaries, so a review that
-starts from the disclosed Record type does not miss incoming paths. Add `--scenario` with a file of
-synthetic claims to preview a decision without a token or a database. To prove the refusals against a running registry, write
-[journeys](../breg-journeys/) that read as both readers.
-
-{/* Evidence: crates/registry-bregctl/src/lib.rs, explain access;
-    crates/registry-bregctl/src/explain_report.rs, actions();
-    crates/registry-bregctl/tests/cli.rs, explain_access_human_reports_profile_gates_permissions_and_target_row_reach();
-    crates/registry-breg/src/access_preview.rs. */}
+Pass `--scenario <file>` to preview claim decisions offline, or write [journeys](../breg-journeys/) to test refusals live.
 
 ### Unreadable lookup selector fields
 
-A lookup can select on a field the profile cannot read, for example in a Record-ID-only lookup.
-The report prints each such field beside `lookups` under `unreadable lookup fields`, and states
-that the listed selector field is not returned in `domainData`.
-This is a note only, with no `bregctl check` warning and no suppression or acceptance entry.
+A lookup may select on a field excluded from `readableFields` (such as a Record-ID-only lookup).
+`explain access` notes those fields under `unreadable lookup fields` (`unreadableLookupSelectorFields` in `--format json`) to confirm they are never returned in `domainData`.
+By contrast, granting `lookup` in `operations` with an empty or omitted `lookups` list fails `bregctl check` (`breg.access-profile.lookup-grants-required`).
 
-With `--format json`, the Record profile entry (`recordTypes[].profiles[]`) carries the same notes in
-an optional `unreadableLookupSelectorFields` array.
-`bregctl` omits the array when every granted lookup selector field is in the profile's resolved
-`readableFields`.
-Each entry carries `recordType`, `profile`, `selector`, the zero-based `lookupIndex` into
-`lookups[]`, `valueOrigin` (`request` or `verified-claim`), and a non-empty `unreadableFields`.
-Project inspection adds `source` with the authored `file` (`registry.yaml` or
-`modules/<id>/module.yaml`) and the JSON `pointer` to `lookups/<index>`.
-Package inspection (`bregctl explain access --package <dir>`) omits `source` instead of inventing
-an authored path.
-
-By contrast, a Record permission with `lookup` in `operations` and omitted or empty `lookups` fails
-`bregctl check` and project-backed `bregctl explain`.
-The refusal uses `breg.access-profile.lookup-grants-required` at the exact authored permission
-location.
-To resolve it, list only the intended selector or selectors under `lookups`, or remove `lookup`
-from `operations` when unused.
-
-{/* Evidence: products/breg/contracts/explain/AccessExplanation.schema.json,
-    unreadableLookupSelectorFields, lookupIndex, unreadableFields;
-    crates/registry-breg/src/access.rs, inspect_record_profile, UnreadableLookupSelectorFieldNote;
-    crates/registry-breg/src/compiler.rs, validate_lookup_permissions, access_profile_path;
-    crates/registry-bregctl/src/check.rs, attach_access_lookup_sources,
-    resolve_record_lookup_source, action_for;
-    crates/registry-bregctl/src/lib.rs, explain_access_package,
-    format_unreadable_lookup_selector_note;
-    crates/registry-breg/tests/access_configuration.rs,
-    lookup_operation_without_lookups_is_refused_for_omitted_and_empty_grants,
-    explain_access_reports_unreadable_lookup_selector_fields_without_inventing_source;
-    crates/registry-bregctl/tests/explain_contract.rs,
-    access_contract_pins_optional_unreadable_lookup_selector_notes_and_v2_compatibility;
-    crates/registry-bregctl/tests/cli.rs,
-    check_places_lookup_permission_errors_at_exact_authored_pointers_lines_and_columns,
-    explain_access_reports_unreadable_lookup_selector_fields_for_projects_modules_and_packages. */}
+{/* Evidence: crates/registry-bregctl/src/lib.rs explain access, explain_access_package;
+    crates/registry-breg/src/access.rs inspect_record_profile, UnreadableLookupSelectorFieldNote;
+    crates/registry-breg/src/compiler.rs validate_lookup_permissions. */}
 
 ## Export read permissions as ODRL
 
-Run the export from the directory containing the [facility project](../breg/#start-from-the-facility-template).
-Choose a new output directory. The files can reveal internal field names, profiles and token requirements. Review them before sharing.
+Export experimental ODRL 2.2 policies from the directory containing `facility` into a new folder (review before sharing because files include internal field names and token requirements):
 
 ```sh
 rstack breg generate odrl facility --output access-policy-review
 ```
 
-Open `generated/odrl/coverage.json` in the output directory first.
-The report explains why each permission appears or was omitted.
-Only supported `get` and `list` grants on current records with unrestricted row access can appear in `policies.jsonld`.
-The facility example omits every grant. Check the reasons in the report, including row restrictions.
-An empty export can succeed even when callers have access.
+Read `generated/odrl/coverage.json` first: only unrestricted current-record `get` and `list` grants without `requiredFilters`, `disclosureConditions`, or `requireAccessReason` appear in `policies.jsonld` (the facility example omits every grant because of its row boundaries).
+BReg remains the runtime enforcer.
 
-The experimental ODRL 2.2 profile in `profile.jsonld` describes the projected fields and caller conditions.
-BReg still authorises every request.
-Do not wrap this export in an Eclipse EDC `PolicyDefinition` and import it directly.
-EDC drops the target of each rule, including the limits on which fields a caller may read.
+:::caution[Do not import this export directly into an Eclipse EDC PolicyDefinition]
+Eclipse EDC drops the target of each rule, including the limits on which fields a caller may read.
+:::
 
-{/* Evidence: products/breg/contracts/odrl-profile.jsonld, skos:note;
-    crates/registry-breg/src/odrl_export.rs;
-    crates/registry-bregctl/tests/odrl_cli.rs, odrl_cli_exports_supported_reads_and_reports_omissions;
-    crates/registry-breg/tests/odrl_export.rs. */}
+{/* Evidence: crates/registry-breg/src/odrl_export.rs;
+    crates/registry-bregctl/tests/odrl_cli.rs odrl_cli_exports_supported_reads_and_reports_omissions. */}
 
 ## Next
 

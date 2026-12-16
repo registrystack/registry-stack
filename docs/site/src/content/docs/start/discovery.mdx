@@ -1,6 +1,6 @@
 ---
-title: Registry Discovery overview
-description: Browse public service descriptions in Registry Discovery or find a Registry Evidence provider that meets your application's requirement.
+title: Registry Discovery
+description: Serve a curated, immutable index of public service descriptions and Registry Evidence providers without brokering trust or proxying calls.
 status: draft
 owner: registry-docs
 source_repos:
@@ -15,171 +15,50 @@ standards_referenced:
   - json-ld
 ---
 
-Use [Registry Discovery](../../reference/glossary/#registry-discovery) when your application needs
-to find a provider. You can browse public service descriptions over HTTP.
-If you need to establish something about a person, Discovery tells you which Evidence types meet your requirement.
-You can then find [Registry Evidence](../../reference/glossary/#evidence-gateway) services that assert those types.
+Your application needs to check an applicant's age. Which Registry Evidence providers offer that check?
 
-## Choose a search
+[Registry Discovery](../../reference/glossary/#registry-discovery) indexes public service descriptions from sources your operator selects.
+Applications search a read-only copy. The server needs no database and makes no outbound calls while running.
 
-To find a data service or connector, [browse the catalogue](../../configure/discovery/#add-a-dcat-or-dsp-catalogue).
-It lists standard W3C DCAT 3 data services (from [Registry Manifest](../../products/registry-manifest/)
-or independent publishers) and public Eclipse Dataspace Protocol `2025-1` connectors alongside
-Evidence services. You can [inspect a published operation](../../configure/discovery/#inspect-a-published-operation)
-from an operator-approved OpenAPI contract without submitting a record. Only the provider can
-authorise a call. You can share service descriptions with a partner as a DCAT 3 JSON-LD 1.1
-dataset. Named graphs isolate origins, with zero ODRL offers or policies.
+[Publish and consume a Registry Discovery index →](../../tutorials/publish-and-consume-discovery-index/)
 
-To match a requirement to an Evidence provider, use the
-[Registry Stack client](../../reference/client-api/#registry-discovery).
-Only Evidence services take part in this search.
+## Who decides which providers to include?
 
-{/* Evidence: crates/registry-discoveryctl/tests/dcat_and_dsp.rs;
-    crates/registry-discovery/tests/catalog.rs;
-    crates/registry-discovery/openapi.json. */}
+Your operator approves each source and builds a new index when a description changes.
+The service checks the files before serving them. If a search matches too many entries, narrow the search to get a complete list.
 
-## What an operator maintains
+{/* Evidence: crates/registry-discoveryctl/src/project.rs;
+    crates/registry-discoveryctl/src/build.rs, write_index_package();
+    crates/registry-discovery/src/startup.rs, load_runtime(),
+    startup_refuses_changed_missing_and_extra_package_files_by_name;
+    crates/registry-discovery/src/query.rs, search_services(), resolve_evidence_types();
+    crates/registry-discovery/src/model.rs, records_from_distinct_origins_never_merge;
+    crates/registry-discoveryctl/tests/dcat_and_dsp.rs;
+    products/discovery/README.md. */}
 
-An operator keeps one project directory. `origins.yaml` lists the approved public HTTPS origins,
-each once, using `registry-discovery-v1` (Evidence), `dcat-jsonld` (standard W3C DCAT 3 JSON-LD,
-with optional approved OpenAPI contracts), or `dsp-2025-1` (public DSP `2025-1` connectors).
-Mapping files say which Evidence types meet which requirement. A runtime file for the `discovery`
-server usually sits beside them. `discoveryctl` checks the project offline, then fetches each
-enabled origin and writes an immutable, digest-sealed package. `discovery` serves that one
-package read-only, needs no database, and never contacts a provider while it runs.
+## What can the application trust?
 
-{/* Evidence: crates/registry-discoveryctl/src/project.rs (origins.yaml);
-    crates/registry-discovery/src/startup.rs, load_runtime(). */}
+A [client search](../../reference/client-api/#registry-discovery) identifies services that advertise the age check.
+A saved selection records exactly which description and requirement matched.
+It cannot grant permission to see an applicant's data.
 
-## Why the index is curated
-
-A Registry Evidence deployment can publish a public description of itself: its service identifier,
-title, endpoint, the Evidence types it asserts, its jurisdictions, the profiles it follows, and its
-issuer and provider identifiers. Publisher and operator identifiers are optional. Private configuration never enters that description. Anyone can publish such
-a file, so Discovery lists only the descriptions an operator approved, by URL.
-
-Approval is the whole meaning of a listing: the operator chose that origin, and the provider
-published those bytes. Discovery does not authenticate the provider, rank one provider above
-another, or attach trust to the publisher and issuer identifiers. They describe a service and do not
-vouch for it. Discovery is a curated index, not a trust broker. It holds no credentials and proxies
-no call.
-
-{/* Evidence: crates/registry-evidence/src/discovery.rs, render();
-    products/discovery/contracts/security-invariant-matrix.yaml, sec-provider-public-projection;
-    products/discovery/README.md and products/discovery/profile/README.md;
-    crates/registry-discovery-profile/src/lib.rs accepts only the Evidence service kind;
-    crates/registry-discovery/src/server.rs, public routes. */}
-
-## What a requirement resolves to
-
-The operator writes the answer to "which Evidence types prove adult status" as a mapping: a
-requirement, an optional jurisdiction, and one or more alternatives. Each alternative is a list of
-Evidence types that are all required together. The application satisfies the requirement by meeting
-any one alternative.
-
-A resolve request matches a mapping by its exact requirement and jurisdiction. Identifiers are
-compared exactly, with no normalisation, so a request for another jurisdiction finds nothing rather
-than a near match. Every alternative carries the `mappingId` and the `mappingAuthorityId`, the body
-that stated the mapping. The response also carries `mappingRevision`, a SHA-256 digest of every
-mapping in the index. It changes only when what the mappings say changes.
-
-{/* Evidence: crates/registry-discovery/src/query.rs, resolve_evidence_types() and
-    resolver_preserves_and_within_lists_or_across_alternatives_and_refuses_over_bound;
-    crates/registry-discovery/src/model.rs, mapping_revision(). */}
-
-## Which provider serves it
-
-For each Evidence type in the chosen alternative, the application searches for services that assert
-it, optionally narrowed by jurisdiction, service identifier, or conformance profile (an identifier a
-service lists in its `conformsTo` member for a profile it claims to follow). Every filter is an exact
-match and the results are not ranked. When more services match than the configured limit allows,
-Discovery refuses the search instead of returning a partial list. Each result carries the provider's
-public endpoint and its `originContentDigest`, described below.
-
-Each Evidence result describes one exact capability of one service as one approved origin published it.
-Its `bindingId` is a digest of the service identifier, endpoint, profiles, and Evidence types, and
-its `recordId` is a digest of the origin and the binding. Two origins that describe the same service
-produce two records that never merge, so an application always knows which publication it read.
-
-The response carries `catalogRevision`, a SHA-256 digest of what every service record says. Fetch
-times and the raw bytes are left out, so packaging the same descriptions again gives the same
-revision.
-
-{/* Evidence: crates/registry-discovery/src/query.rs, search_services() and
-    service_matches_filters(); crates/registry-discovery-profile/src/lib.rs, derive_binding_id();
-    crates/registry-discoveryctl/src/build.rs, record_id(); crates/registry-discovery/src/model.rs,
-    catalog_revision() and records_from_distinct_origins_never_merge. */}
-
-## What a selection holds, and what it does not do
-
-The application saves a selection for each type it needs: the chosen record and binding, the
-Evidence type it matched, the catalogue revision, and the origin's provenance. A selection made
-from a resolve result also keeps the whole alternative it came from and the mapping revision. The
-Registry Stack client refuses a selection whose binding no longer matches its
-fields, whose service does not assert the matched type, or whose service does not cover the resolved
-jurisdiction. Keeping the whole alternative stops a set of types required together from shrinking to
-one.
-
-A selection is inert public metadata, never a credential or a trust decision. Before calling the
-provider, the application applies its own policy to the selection. The client's accept step runs
-that policy and returns a handoff with the provider's base URL. The handoff exists in memory only
-and cannot be saved, so the policy runs again each time. The saved selection also stores the
-endpoint as plain data, and nothing stops an application from reading it, so use the accept step.
-The application then calls Registry Evidence
-directly, with its own credentials and its own Evidence trust configuration. Discovery is never on
-that path.
+Check the provider against your own trust policy each time you use the selection.
+Your application calls [Registry Evidence](../evidence-quickstart/) directly with its own credentials.
+If the provider changes its endpoint or the evidence it offers, review the change before renewing the selection.
 
 {/* Evidence: crates/registry-discovery-client/src/selection.rs, select_evidence(),
-    validate_service_selection_structure(), accept_service_selection(),
-    AcceptedServiceSelection, and discovery_metadata_has_no_trust_or_native_io_capability;
-    products/discovery/README.md. */}
-
-## When a provider republishes
-
-Nothing changes until the operator packages again. Each record keeps `originContentDigest`, the SHA-256 of the exact bytes that fetch
-received, and the time of the fetch. The digest lets anyone compare what the index was built from
-with what the provider publishes now. It is not a signature: it records which bytes were fetched,
-not who wrote them.
-
-Reformatting a DCAT 3 JSON-LD catalogue into an equivalent RDF serialisation changes
-`originContentDigest` but leaves `catalogRevision` unchanged. Changing an approved OpenAPI
-contract changes `openapiDigest` and `catalogRevision` when you rebuild.
-For data services, [review changes to either pinned file](../../configure/discovery/#inspect-a-published-operation) before you use the connection.
-A change to an Evidence endpoint or type changes its binding.
-A saved Evidence selection can be renewed from a fresh
-search only when everything that bears on trust is unchanged. The
-[operator guide](../../configure/discovery/#maintain-the-index) lists what counts.
-
-{/* Evidence: crates/registry-discoveryctl/src/build.rs, fetch loop and sha256_digest();
+    accept_service_selection(), AcceptedServiceSelection, renew_unchanged_service_selection(),
+    discovery_metadata_has_no_trust_or_native_io_capability;
     crates/registry-discoveryctl/tests/dcat_and_dsp.rs,
-    dcat_equivalent_serializations_produce_identical_catalog_revision;
-    crates/registry-discovery/src/model.rs, build_time_provenance_does_not_change_semantic_revisions;
-    products/discovery/README.md; crates/registry-discovery-client/src/selection.rs,
-    renew_unchanged_service_selection(), same_acceptance_subject(). */}
-
-## Why a new revision needs a new package
-
-An index that changed in place would be one nobody reviewed, so a revision always means a new
-package and a restart, and a new pin when the deployment pins its package. `discovery` recomputes the package before it listens and refuses
-a changed, missing, or extra file. [Package and run a Registry Discovery index](../../configure/discovery/#restart-on-the-new-package)
-shows the commands.
-
-{/* Evidence: crates/registry-discoveryctl/src/build.rs, write_index_package();
-    crates/registry-discovery/src/startup.rs, load_runtime(),
-    startup_verifies_package_and_refuses_expected_digest_mismatch_with_common_shape,
-    startup_refuses_changed_missing_and_extra_package_files_by_name;
-    products/discovery/README.md. */}
+    dcat_equivalent_serializations_produce_identical_catalog_revision. */}
 
 ## When it is not the right product
 
-If you already know your provider, you can call it directly.
-To publish a description of your own datasets and services, use
-[Registry Manifest](../../products/registry-manifest/).
+If you already know your provider, call it directly.
+Discovery is a curated read-only index, not a trust broker, authorisation service, or proxy.
+To publish descriptions of your own datasets and services, use [Registry Manifest](../../products/registry-manifest/).
 
-## Where to start
+## Go further
 
-- [Publish and consume a Registry Discovery index](../../tutorials/publish-and-consume-discovery-index/)
-  packages and serves an index on your machine and finds one provider in about 15 minutes.
-- [Package and run a Registry Discovery index](../../configure/discovery/) takes it to HTTPS origins
-  and a pinned package.
-- [Registry Stack client API reference](../../reference/client-api/)
+- [Package and run a Registry Discovery index](../../configure/discovery/) for HTTPS origins, DCAT and DSP catalogues, withdrawals, and rollback pins.
+- [Registry Stack client API reference](../../reference/client-api/#registry-discovery).

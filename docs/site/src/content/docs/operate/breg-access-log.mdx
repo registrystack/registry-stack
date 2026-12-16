@@ -11,37 +11,14 @@ locale: en
 standards_referenced: []
 ---
 
-A Record type can opt in to a subject-facing log of reads of its Records.
-The log answers who accessed one subject's Record, when, and for which declared purpose.
-It also keeps each direct write made under a profile that must state its reason, with that reason.
-Base Registry Engine (BReg) stores it apart from its operational audit, which keeps its existing
-redaction and retention rules.
-Exemptions add the bounded policy events described later on this page.
+Base Registry Engine (BReg) Record types can opt in to a registry-local, subject-facing access log recording who read a Record, when, and for what purpose (plus direct writes under profiles requiring an access reason).
+Storage is installed by every `apply` and verified at startup, kept separate from operational audit, with no backfill for earlier reads.
 
-The log is registry-local and keyed to the Record that was read.
-BReg does not create a global subject pseudonym, share a subject key with another registry, or make
-the log searchable across registries.
-There is no backfill for reads that happened before a package enabling the log became active.
-
-The log's storage is installed by every apply, whether or not the package declares `accessLog`, and
-it is part of the catalog BReg verifies before it serves.
-BReg refuses to start against a database without the storage.
-
-{/* Evidence: crates/registry-breg/src/postgres/catalog.rs SUBJECT_ACCESS_LOG_TABLE, SUBJECT_ACCESS_LOG_EXPIRY;
-    crates/registry-breg/tests/postgres_access_log.rs
-    subject_access_log_requires_current_record_ownership_and_records_each_read_hit. */}
-
-## Declare the policy
-
-Add `accessLog` to each Record type whose reads must be visible to its subjects:
+## Declare `accessLog` and read as subject
 
 ```yaml
 recordTypes:
   person:
-    primaryDataset: people
-    route: people
-    mutationMode: mutable
-    classification: restricted
     fields:
       - id: citizen-id
         type: string
@@ -57,301 +34,56 @@ recordTypes:
     accessLog:
       subjectField: citizen-id
       retentionDays: 90
-      trustedIntermediaries:
-        - evidence-service
+      trustedIntermediaries: [evidence-service]
       exemptions:
         investigator:
           reason: active-investigation
           delayDays: 30
 ```
 
-`subjectField` names the field BReg compares with the subject's verified principal when the subject
-retrieves the log.
-It must be a plaintext, stored `string` or `text` field with a `maximumLength` of at most 512, and
-it may be required or optional.
-Reads of a Record with no bound `subjectField` value (null, empty, or whitespace-only) are still
-logged by Record identifier under the declared retention policy.
-That Record's log is never disclosed on `/access-log` to any caller until `subjectField` holds the
-subject's verified principal.
-Empty, whitespace-only, and missing principals are refused.
-Once a subject is bound on `subjectField`, that person sees every retained log entry for the Record,
-including reads recorded before the binding.
-A mistaken binding therefore exposes that retained history to the wrong person until the binding is
-corrected or cleared.
-
-{/* Evidence: crates/registry-breg/src/contract.rs AccessLogSource, MAX_ACCESS_LOG_SUBJECT_CHARACTERS;
-    crates/registry-breg/tests/access_log.rs access_log_compiles_governed_defaults_and_policy,
-    subject_field_must_be_bounded_plaintext_text, optional_subject_field_compiles_with_plaintext_bounds;
-    crates/registry-breg/tests/postgres_access_log.rs
-    optional_subject_field_conceals_unlinked_record_until_bound. */}
-
-### How a subject reads the log
-
-A subject uses an authenticated access profile that currently grants `get` for the Record.
-BReg returns the log only when the verified principal selected by that profile's `principalClaim`
-exactly equals the stored `subjectField` value.
-The access-log route is not a separate grant and does not bypass current Record visibility.
-
-The HTTP route serves only the Record subject, under that current `get` grant and ownership check.
-BReg exposes no separate officer or operator HTTP listing of subject logs.
-Database administrators can inspect the underlying rows, which hold the actual requester and
-purpose, so scope that database access as sensitive operational access.
-Govern backup retention separately from the live subject-log retention.
-
-The subject reads:
+- `subjectField`: stored plaintext `string` or `text` field (`maximumLength` at most 512, required or optional).
+  Reads on records with an empty `subjectField` are still logged by Record ID, stayed concealed until bound, and become visible once `subjectField` matches a subject's verified `principalClaim` (so a mistaken binding exposes retained history until corrected).
+- Subject route (`limit` 1 to 100, default 50, opaque `cursor` scoped to Record and subject):
 
 ```http
 GET /v1/records/people/00000000-0000-4000-8000-000000000001/access-log?accessProfile=subject&limit=50
 ```
 
-The response is a bounded page:
+Requires a profile granting `get` on the Record with `principalClaim` equal to `subjectField`.
+No officer or operator HTTP route exists (database tables hold real requester and purpose values, so scope DBA access and backup retention accordingly).
+Entries contain `id`, `accessedAt`, `requester`, `serviceClient`, `purpose`, `operationId`, `visibleAfter`, `exemptionReason`, `accessReason`, and `accessKind` (`read` or `write`), never Record fields, query values, or tokens.
 
-```json
-{
-  "events": [
-    {
-      "id": "00000000-0000-4000-8000-000000000002",
-      "accessedAt": "2026-09-29T10:00:00Z",
-      "requester": "benefits-agency",
-      "serviceClient": "evidence-service",
-      "purpose": "eligibility-check",
-      "operationId": "lookup",
-      "visibleAfter": "2026-09-29T10:00:00Z",
-      "exemptionReason": null,
-      "accessReason": null,
-      "accessKind": "read"
-    }
-  ],
-  "nextCursor": null
-}
-```
-
-`limit` accepts 1 through 100 and defaults to 50.
-`cursor` is the opaque event identifier returned as `nextCursor`; it is always scoped to this Record
-and the currently verified subject, and it conveys no authority.
-Once retention has removed the referenced history, the cursor yields an empty page and the caller
-restarts without it.
-
-Every access profile names a verified caller, so every log entry has one.
-
-{/* Evidence: crates/registry-breg/src/api/access_log.rs parse_options;
-    crates/registry-breg/tests/access_log.rs generated_openapi_publishes_the_subject_owned_bounded_route;
-    crates/registry-breg/tests/postgres_access_log.rs
-    subject_access_log_requires_current_record_ownership_and_records_each_read_hit. */}
-
-### What an entry contains
-
-An entry holds the accessing client attribution, access time, operation, and verified purpose,
-plus delayed-disclosure metadata when an exemption applies.
-`accessKind` is `read` for a read and `write` for a direct write.
-`purpose` is null when the verified token carries no purpose; BReg does not invent one.
-On a direct read, `requester` identifies the verified OAuth client when one is available and
-otherwise the verified principal, and `serviceClient` is null.
-On a trusted forwarded read, `requester` is the original verified requester and `serviceClient`
-identifies the verified intermediary.
-The log does not copy Record fields, query values, tokens, or a global subject identifier.
-Access-log persistence and the read response are governed product state; they are not reconstructed
-from the operational audit.
-
-{/* Evidence: crates/registry-breg/src/subject_access_log.rs forwarded_attribution;
-    crates/registry-breg/tests/postgres_access_log.rs
-    direct_client_is_distinguished_in_allowed_and_refused_request_audit,
-    forwarded_access_attribution_requires_a_verified_trusted_client_and_never_grants_subject_access. */}
+{/* Evidence: crates/registry-breg/src/postgres/catalog.rs SUBJECT_ACCESS_LOG_TABLE;
+    crates/registry-breg/src/contract.rs AccessLogSource, MAX_ACCESS_LOG_SUBJECT_CHARACTERS;
+    crates/registry-breg/src/api/access_log.rs; crates/registry-breg/tests/{access_log,postgres_access_log}.rs. */}
 
 ### Record why a record was read or written
 
-An access profile with `requireAccessReason: true` refuses every request that does not carry a
-`Registry-Access-Reason` header, with `400 request.access-reason-required`.
-The header is the reason as UTF-8 text, base64url-encoded without padding.
-It must be sent once, decode to at most 512 bytes, and be neither blank nor contain a control
-character.
-BReg stores the decoded text as `accessReason` on each subject access log entry the request
-writes, and returns it with the entry.
-It is null when the profile does not require a reason.
-The text is caller-asserted, so treat it as a claim and not as verified authority.
+Setting `requireAccessReason: true` on a profile rejects requests missing `Registry-Access-Reason` (one unpadded base64url UTF-8 header, 1 to 512 decoded bytes, no control characters) with `400 request.access-reason-required`.
+The caller-asserted text is stored as `accessReason` on logged reads and on direct writes (`create`, `patch`, `tombstone`, and `batch` items, recording `accessKind: write` in the write transaction without raising read hooks, Actions, Proposals, and profiles without `requireAccessReason` write no write entry).
+`bregctl check` refuses `requireAccessReason` on profiles holding unsupported operations (`import`, `invoke`, `start`, `allowDataExport`, Actions, Proposals, datasets, external views, or projection refresh) with `breg.access-profile.access-reason-operation-unsupported`.
 
-A direct write under the profile writes one entry with `accessKind: write` for each record it
-changes: a create, a Patch, a tombstone, and each item of a Batch.
-The entry is written in the write's transaction, so a write that rolls back leaves none.
-It names the requester and purpose as a direct read does, has a null `serviceClient`, and takes the
-retention and any exemption delay of the profile.
-A write entry raises no read alert.
-A write under a profile that does not require a reason writes no entry, and neither does an Action
-or a Proposal.
-
-A Record type with `accessLog` gives each reason a durable home.
-A Record type without `accessLog` still refuses a request that omits the reason, but keeps no entry
-of it.
-`bregctl check` refuses `requireAccessReason` on a profile that holds an operation that does not check
-the reason: import, invoke, start, bulk data export (`allowDataExport`), and the action, proposal, dataset,
-external view and projection-refresh permissions
-(`breg.access-profile.access-reason-operation-unsupported`).
-
-### Alert on reads
-
-A Record type that declares `accessLog` can raise an event for each logged read by a named profile.
-The event is written with the entry, so `bregctl check` refuses a read hook on a Record type without
-`accessLog` (`breg.disclosure.read-hook-access-log-required`).
-Declare a hook with `trigger: read` and the profiles it covers:
-
-```yaml
-hooks:
-  - id: case-read-v1
-    phase: after
-    trigger: read
-    profiles:
-      - caseworker
-    projection: []
-    handler:
-      type: url
-      destinationId: security-desk
-```
-
-The event is stored in the same transaction as the access log entry, so a read that is logged
-raises its alert, and a failure to store either refuses the read.
-Its `values` is empty and its `access` member names the profile, operation, requester, purpose,
-access reason and the access log event id.
-It names the record's latest retained revision.
-See [Webhooks](../breg-webhooks/#alert-on-reads).
+To raise real-time alerts on logged reads, add a `trigger: read` hook (`projection: []`, named `profiles`, requires `accessLog` else `breg.disclosure.read-hook-access-log-required`, written atomically with the log entry, see [Webhooks](../breg-webhooks/#alert-on-reads)).
 
 {/* Evidence: crates/registry-breg/src/outbox.rs insert_read_events;
     crates/registry-breg/src/subject_access_log.rs access_reason, record_writes;
-    crates/registry-breg/src/compiler/disclosure.rs validate_module_access_reason_operations;
-    crates/registry-breg/tests/postgres_access_log.rs. */}
+    crates/registry-breg/src/compiler/disclosure.rs validate_module_access_reason_operations. */}
 
-## Set the retention
+## Trusted intermediaries, exemptions, retention, and coverage
 
-`retentionDays` defaults to 90 and accepts 1 through 3650.
-Each row records its own expiry when the read occurs.
-A later package can change the policy for new rows, but it does not extend already-recorded expiry,
-remove retained history, or turn disabling `accessLog` into erasure.
+- Trusted intermediaries (`trustedIntermediaries`, up to 64 OAuth client IDs of at most 512 UTF-8 bytes): listed verified clients may forward original `Registry-Access-Requester` and `Registry-Access-Purpose` headers (paired unpadded base64url UTF-8 up to 512 bytes, grants no Record authority, used automatically by [BReg Evidence exports](../../configure/breg-evidence/) and the [source attribution contract](../../reference/evidence-request-adapter-api/)).
+- Exemptions delay disclosure to the subject for up to 64 profiles. Set a `reason` of at most 256 bytes and `delayDays` from 1 to one less than `retentionDays`. Include `sourceRecordType` for relationship paths.
+  BReg still logs each exempt read with `visibleAfter`. The operational audit entry (`breg-access-log/v2`) omits the reason and subject. A package upgrade leaves existing rows on their original schedule.
+- Retention: `retentionDays` (1 to 3,650, default 90) fixes each row's expiry at write time (package upgrades never shorten or extend existing rows).
+  Expired rows hide immediately and the `subject-access-log-retention` worker deletes up to 100,000 rows per minute in 1,000-row batches, continuing even after `accessLog` is turned off.
+- Coverage: logs every materialised Record across get, list (including GIS), lookup (including candidate reads behind ambiguous lookups), relationship traversal, snapshot, revision, and external-view root reads.
+  Proposal attachment downloads and Proposal review reads are NOT written to the subject access log (only to operational [audit records](../breg-monitor/#read-audit-records)).
+  Inserts commit before response release, so insert failures block reads while post-commit transport failures leave the entry recorded.
 
-Every minute, the background retention worker erases expired rows in batches of 1000, each committed
-on its own, until a batch comes back short, including after a later package disables logging.
-One tick stops after 100 batches (100,000 rows) and logs a warning with the remaining expired
-backlog; the next tick continues from there.
-Expired rows are hidden immediately even when their physical deletion awaits a later tick.
-Operator backup retention is separate from the live subject-log retention.
-[Monitor and recover](../breg-monitor/) lists the `subject-access-log-retention` worker and its
-metrics.
-
-{/* Evidence: crates/registry-breg/src/subject_access_log.rs EXPIRY_BATCH_ROWS,
-    MAX_EXPIRY_BATCHES_PER_TICK, run_retention;
-    crates/registry-breg/src/contract.rs MAX_ACCESS_LOG_RETENTION_DAYS, default_access_log_retention_days;
-    crates/registry-breg/tests/postgres_access_log.rs
-    one_retention_tick_erases_every_expired_batch_and_reports_a_bounded_backlog. */}
-
-## Preserve requester attribution through an intermediary
-
-By default, an entry identifies the verified client that called BReg.
-A service such as Registry Evidence may need the entry to identify the original requester and
-purpose rather than the intermediary alone.
-`trustedIntermediaries` is the closed set of verified OAuth client IDs allowed to supply that
-forwarded attribution.
-Each value is a nonempty, non-whitespace client identifier of at most 512 UTF-8 bytes, and a Record
-type can list at most 64.
-
-BReg accepts forwarded attribution only after authentication, when the selected profile and verified
-token identify a client in that set.
-The forwarded values travel together in `Registry-Access-Requester` and `Registry-Access-Purpose`.
-Each header is the canonical base64url encoding without padding of a nonblank UTF-8 value of at
-most 512 bytes, with no control characters.
-BReg refuses duplicate or incomplete pairs.
-This is the same
-[source attribution contract](../../reference/evidence-request-adapter-api/) Evidence uses, and it
-grants no Record authority.
-An unlisted caller cannot make another client appear in the subject log.
-BReg never derives this trust from a request header, issuer name, or Registry Manifest projection.
-
-The BReg Evidence exporter enables forwarding for a Record type with `accessLog`.
-Configure the exported Evidence source connection to authenticate as a client listed in that Record
-type's `trustedIntermediaries`; BReg refuses the forwarded request when the verified connection
-client is absent.
-[Export a lookup for Evidence](../../configure/breg-evidence/) covers the connection.
-
-Evidence forwards attribution only for a verified requester and a declared purpose.
-Other read paths record the direct verified client and the request's verified purpose.
-Operational audit continues to record only its existing bounded metadata and does not gain raw
-purpose or subject values from this feature.
-
-{/* Evidence: crates/registry-breg/src/subject_access_log.rs forwarded_attribution, decode_header,
-    valid_value;
-    crates/registry-breg/src/contract.rs MAX_ACCESS_LOG_TRUSTED_INTERMEDIARIES;
-    crates/registry-breg/tests/access_log.rs trusted_intermediaries_are_explicit_and_bounded;
-    crates/registry-breg/tests/postgres_access_log.rs
-    forwarded_access_attribution_requires_a_verified_trusted_client_and_never_grants_subject_access;
-    crates/registry-breg/src/evidence_source/tests.rs. */}
-
-## Delay a documented entry
-
-Some authorised reads cannot be disclosed immediately.
-`exemptions` maps an existing read-capable access profile to a governed policy reason and delay.
-A Record type can declare at most 64 exemptions.
-`reason` must be trimmed printable text of at most 256 UTF-8 bytes.
-`delayDays` must be at least 1 and less than `retentionDays`.
-
-An exemption without `sourceRecordType` applies to direct reads authorised by the named profile on
-the logged Record type.
-A relationship read uses the profile and Record type at the start of its read path, so a delayed
-relationship entry names that authority Record type explicitly:
-
-```yaml
-exemptions:
-  relationship-investigator:
-    sourceRecordType: case
-    reason: active-investigation
-    delayDays: 30
-```
-
-The compiler accepts this form only when the named profile belongs to `sourceRecordType` and grants
-a declared read path from that Record type to the logged Record type.
-BReg matches both the source Record type and the profile when applying the delay, so an unrelated
-profile with the same ID cannot inherit the exemption.
-
-An exempt read is still written.
-Its row retains the policy reason and an exact `visibleAfter` time.
-The operational audit records that the governed exemption was applied without copying the subject,
-purpose, or other access-log values.
-That audit entry uses the `breg-access-log/v2` schema and includes only a policy-keyed reference,
-delay, profile, Record type, and activation binding (`activationId`).
-It does not copy the policy reason.
-The subject route withholds the row until `visibleAfter`; an exemption never silently omits a read.
-A package upgrade does not retroactively hide a visible entry, reveal a delayed entry early, or
-rewrite its reason.
-
-{/* Evidence: crates/registry-breg/src/contract.rs AccessLogExemptionSource,
-    MAX_ACCESS_LOG_EXEMPTIONS, MAX_ACCESS_LOG_EXEMPTION_REASON_BYTES;
-    crates/registry-breg/src/subject_access_log.rs "breg-access-log/v2";
-    crates/registry-breg/tests/access_log.rs retention_and_exemption_delays_are_bounded,
-    exemptions_name_read_profiles_and_bounded_policy_text;
-    crates/registry-breg/tests/postgres_access_log.rs
-    access_log_exemptions_are_delayed_audited_and_expire_without_runtime_delete_authority. */}
-
-## Reads covered
-
-BReg logs each authorised Record materialised from storage through direct get, list (including GIS
-collection items), lookup, relationship traversal, snapshot and revision routes, and the root Records
-returned by an external view read.
-BReg writes no subject-log entry for a Proposal attachment download or a Proposal review read, even
-when the review shows fields of a Record type with `accessLog`.
-Those reads are recorded only in BReg's [audit records](../breg-monitor/#read-audit-records).
-If data subjects must see them, cover them in your own audit.
-Paging lookahead rows are removed first, so they do not become events.
-A refusal before Record access and a query that matches no Record create no subject-log entry.
-An unresolved ambiguous lookup can materialise candidate Records before it refuses the response;
-those accesses are recorded.
-Each materialised Record gets its own entry, so a list or historical query cannot be represented as
-one ambiguous subject event.
-
-The access-log insert occurs before response release, and its failure refuses the read.
-Once the entry commits, a later serialisation, terminal-audit, or network failure does not erase it.
-An entry therefore records that BReg accessed and prepared the Record under the caller's authority,
-even when the caller did not receive the response bytes.
-
-{/* Evidence: crates/registry-breg/tests/postgres_access_log.rs
-    subject_access_log_requires_current_record_ownership_and_records_each_read_hit,
-    snapshot_and_revision_reads_write_subject_access_log_entries,
-    a_failed_subject_access_log_insert_prevents_record_release. */}
+{/* Evidence: crates/registry-breg/src/subject_access_log.rs forwarded_attribution, EXPIRY_BATCH_ROWS,
+    MAX_EXPIRY_BATCHES_PER_TICK, run_retention, "breg-access-log/v2";
+    crates/registry-breg/src/contract.rs MAX_ACCESS_LOG_TRUSTED_INTERMEDIARIES, MAX_ACCESS_LOG_EXEMPTIONS;
+    crates/registry-breg/tests/{access_log,postgres_access_log}.rs. */}
 
 ## Next
 

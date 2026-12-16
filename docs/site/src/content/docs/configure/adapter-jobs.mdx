@@ -11,594 +11,225 @@ locale: en
 standards_referenced: []
 ---
 
-The Adapter reads in place by default.
-An ingestion job copies a record only when the receiver must own it, such as registration into a registry through Base Registry Engine (BReg).
-Evidence checks and data-space reads stay read paths, served by a live facade or by Evidence's own acquisition, never by an ingestion job.
-Delivery is not approval, and approval is not application: a job reports what its destination accepted and nothing more.
+The Registry Adapter reads in place by default. Use an ingestion job (`adapter-job`) only when the
+receiver must own a copy of each record, such as registering submissions into Base Registry Engine
+(BReg) or starting a Coordinator workflow. Evidence checks and live consultations stay read paths.
+Delivery is neither approval nor application: the job tracks only what its destination accepted.
 
-## Ownership
+## Ownership and rules
 
-{/* Evidence: crates/registry-adapter-core/src/job.rs AdapterJob */}
-{/* Evidence: crates/registry-adapter-core/src/job.rs JobDestination */}
+Six rules govern ingestion jobs:
 
-- The source (KoboToolbox, files, a database, a queue) owns its data and its edits.
-  It is also the buffer a retry reads again.
-  Source data is not registry authority.
-- The Adapter ingestion job reads the source, compares items, maps for the direct destination, hands off, keeps the source position and reports status.
-  It holds a source credential and either a BReg credential or signing keys for the Coordinator triggers.
-  It holds no other product's client or credential, and it has no steps, branches, waits or business timers.
-- Coordinator, when used, owns admission, one Run per item, lookup, choice, waits, recovery of its own commands and reaching a person.
-  No product depends on it.
-- BReg owns Record type and Action contracts, authorisation, Proposals, application, receipts and bulk runs.
-  It rechecks every operation under its own policy, and an ingestion grant is never an approval grant.
-- A review provider, such as Casework, owns review policy, assessment and decisions.
-  It does not bypass BReg's application checks.
-- The institution owns the meaning of the form, the matching rules, the review policy and the operating responsibility.
-  These are authored in the deployment, not compiled into the Adapter.
+1. Read in place by default. Copy only when the receiver must own the record.
+2. One owner per concern: the source owns its data and acts as the retry buffer. The job reads,
+   projects, maps for direct BReg, hands off, and tracks position. BReg and review providers own
+   authority, review, and application. Coordinator owns lookups, waits, and human escalation.
+3. Products stand alone: the job may hold a BReg client behind off-by-default `direct-breg` or
+   Coordinator trigger signing keys, never another product's client.
+4. Identity and progress only, never payloads at rest. The cursor advances only after the page
+   settles, and a stopped pass leaves it unchanged.
+5. The bounded pass is the only unit of work. Triggers decide only when a pass starts, hook bodies
+   are untrusted, and a queue is a source.
+6. Direct only for one BReg operation with no lookup. Everything needing lookup, branching, or
+   waits goes to Coordinator, and refusals never fall back between destinations.
 
-Status keeps each observation separate: the job reports an item read, accepted by the destination, refused with a code, or held for an operator.
-Review and application are seen in BReg and the review provider, or in the Coordinator Run that follows them.
-A timeout proves neither failure nor the absence of an effect.
+{/* Evidence: crates/registry-adapter-core/src/job.rs, AdapterJob, JobDestination. */}
 
-Six rules govern the mode:
+## Sources and item contract
 
-1. Read in place by default. Copy a record only when the receiver must own it.
-2. One owner per concern. The job reads, maps for the direct destination and hands off. BReg and the review provider own authority, review and application. Coordinator owns lookups, choices, waits and reaching a person.
-3. Products stand alone. The Adapter may hold BReg's client and a BReg credential, and no other product's. The Coordinator destination is Coordinator's published signed-event contract. Bulk loads end in a file.
-4. Identity and progress, not payloads. The source is the buffer. The position moves only after the page settles under the declared acceptance and refusal policy, and a stopped pass leaves it unchanged.
-5. The pass is the only unit of work. Triggers decide only when a pass starts, hook bodies are untrusted, and a queue is a source.
-6. Direct only for one operation. An item goes direct only when it maps to exactly one BReg operation with no lookup. Everything else goes to Coordinator, and a refusal never falls back to another path.
+Every source (HTTP packs such as KoboToolbox/ODK Central, read-only PostgreSQL, local CSV/JSONL
+files, SFTP, or RabbitMQ) implements one job route called with a cursor and returning
+`{items: [{key, revision?, value}], next}`. `http` and `postgres` run as sends, while `file`,
+`sftp`, and `rabbitmq` run through the job-only `pollEnrich` read step (refused in facade routes).
+See [Ingestion job sources](../adapter-ingestion-jobs/) and
+[Operate the Adapter](../../operate/adapter/) for per-source configuration and operational limits:
 
-## Sources
+- PostgreSQL: read-only identity, contiguous `$1`-onward `parameterOrder`, checked type narrowing
+  (`int2`/`int4`/`int8`, `float8`, `bool`, text), and one read-committed transaction per page (use
+  immutable snapshots, monotonic cursors, or rescans for mutable tables, timestamp watermarks alone
+  miss edits).
+- Files and SFTP: UTF-8 text preserving leading zeros, row identity from required RFC 6901
+  `keyPointer` (max 512 bytes, non-empty opaque string, no duplicate keys in a file), and a
+  store-side identity fence covering route, endpoint, component, namespace, decoder options, and
+  `keyPointer` (SFTP uses off-by-default `job-sftp`, pinned host keys, and server-side chroot
+  confinement, mixed RustCrypto/AWS-LC means no whole-session FIPS claim).
+- RabbitMQ: off-by-default `job-rabbitmq` over AMQPS with manual post-commit settlement, DLQ on
+  item refusal, and unsettled head-of-line holds on changed `message-id` payloads (never rekey
+  uncertain work).
 
-{/* Evidence: crates/registry-adapter-core/src/pack.rs SourceRouteDecl */}
-{/* Evidence: crates/registry-adapter-core/src/pack.rs SourceScan */}
-{/* Evidence: crates/registry-adapter-core/src/pack.rs SourceRecovery */}
-{/* TODO[evidence]: check refusing the job-only components in every facade route has no test located by symbol */}
+Each source route declares scan mode (`finite` or `ongoing`), cursor recovery (`exact-replay` or
+`key-deduplicated`), and edit discovery (`ordered` or `rescan`, 60s to 1 day, KoboToolbox uses
+`rescan`). A source route cannot be bound to a facade operation or called via `direct:`.
 
-Source protocol, transport and data format are separate.
-CSV is a format, SFTP is a transport, PostgreSQL is a database connector, and KoboToolbox is an application API.
-A CSV file received by SFTP uses the same decoder and the same mapping as an identical local CSV file.
+{/* Evidence: crates/registry-adapter-core/src/pack.rs, SourceRouteDecl, SourceScan, SourceRecovery;
+    crates/registry-adapter-core/src/job.rs, ItemPage, SourceItem;
+    crates/registry-adapter-job/tests/postgres_source_host.rs;
+    crates/registry-adapter-job/tests/job_file_host.rs;
+    crates/registry-adapter-job/tests/rabbitmq_pass.rs. */}
 
-Every source takes one shape: a job route, called with a cursor, that returns the item contract.
-`http` and `postgres` fit as sends, and `file` and `sftp` fit through the job-only read step.
-`adapterctl check` refuses all three job components in every facade route, so the facade gains no file or SQL path.
+## Job profile, projection, and pass
 
-Source kinds:
-
-- The KoboToolbox JSON API, through a reviewed pack over HTTP. Its stable key, edit order and record cap require deployment-specific verification, and the provider pack README records the known limits.
-- ODK Central reuses the KoboToolbox pattern.
-- Read-only SQL (PostgreSQL), local CSV and JSONL files, and SFTP.
-- Hooks, as a trigger.
-- A queue, as a source.
-- DHIS2 stays a live-facade source.
-
-### PostgreSQL
-
-{/* Evidence: crates/registry-adapter-job/tests/postgres_source_host.rs */}
-{/* TODO[evidence]: the parameterOrder binding rules and the offset-paging caveat have no test located by symbol; postgres_source_host.rs is the nearest file */}
-
-A PostgreSQL source uses a read-only identity, reviewed parameterised queries, statement timeouts and bounded fetches.
-`keyColumn` supplies stable item identity, and the whole row supplies its revision.
-An endpoint's `parameterOrder` maps reviewed names exactly to the query's contiguous native `$1`-onward positions, and you omit it only for a query with no positions.
-Text binds to PostgreSQL text-like types.
-Integers bind to `int2`, `int4` or `int8` with checked narrowing.
-Numbers bind to `float8`, and booleans bind to `bool`.
-A missing, extra or incompatible value refuses the read.
-
-Each page runs one statement in its own read-only, read-committed transaction.
-A root `ORDER BY` makes that statement deterministic but cannot make separate offset pages a snapshot, because a concurrent insert, a delete or a change to the ordering key can skip or repeat rows.
-A source that can change during a scan therefore needs a source-defined immutable snapshot, a monotonic cursor, or a bounded rescan with stable-key reconciliation.
-A timestamp watermark alone is no change feed.
-
-### Files and SFTP
-
-{/* Evidence: crates/registry-adapter-job/tests/job_file_host.rs */}
-{/* TODO[evidence]: the file source identity fence and legacy-state reconciliation have no test located by symbol; job_file_host.rs is the nearest file */}
-
-Files are UTF-8 text with declared quoting and null rules, and leading zeros are kept.
-A file is identified by its content digest and a row by a declared business key, never by position.
-CSV and JSONL `pollEnrich` steps require `keyPointer`, an RFC 6901 JSON Pointer of at most 512 bytes that selects a non-empty opaque string.
-CSV selectors name one flat field, and without headers they are canonical array indices.
-JSONL selectors may select the root or a nested field.
-Numeric values are not coerced.
-A file-wide duplicate key refuses the read before any page is returned.
-A cursor still binds the file digest and position, and neither contributes to row identity.
-
-The job store fences the file and SFTP source identity contract before a source read, and it requires operator reconciliation rather than silently registering existing effects again.
-Nonempty legacy file or SFTP state, including raw-file state, cannot attest its previous contract and also requires reconciliation.
-HTTP and PostgreSQL jobs are unaffected by this fence.
-The fence covers the source-route name, endpoint identifier, component kind, namespace, decoder options and key selector.
-Renaming or rebinding those source identities can require reconciliation even when the current file bytes would yield identical keys.
-Changing only the poll timeout or the page size does not.
-There is no automatic reset or rewrite of prior effects.
-
-SFTP verifies the host key and follows a completed-file convention.
-The `job-sftp` host feature is off by default.
-It reads over in-process `russh` and `russh-sftp`, and the host key is pinned before any credential is resolved or sent.
-AWS-LC backs the selected cipher paths, and key exchange and signatures also use RustCrypto, so the host makes no whole-session FIPS validation claim.
-Supported deployments use a dedicated read-only account confined to the source tree by the server, because SFTP v3 client pathname checks do not provide an atomic filesystem jail.
-
-### Queues
-
-{/* Evidence: crates/registry-adapter-job/tests/rabbitmq_pass.rs refusal_is_durable_before_source_rejection_and_held_never_settles */}
-{/* Evidence: crates/registry-adapter-job/tests/rabbitmq_pass.rs changed_raw_body_under_one_message_identity_is_held_without_another_effect */}
-
-A queue is a source that holds data until acknowledged.
-A message is acknowledged, or an offset committed, only after the destination accepts the item.
-A refused message goes to the broker's dead-letter path, so the broker remains the buffer.
-
-The `job-rabbitmq` host feature is off by default and uses `lapin` over verified TLS.
-The process installs its reviewed FIPS TLS provider before clients are constructed and refuses a conflicting provider.
-The source settles each message manually after the durable item outcome.
-A held item is not an acceptance, and pending settlement is bounded and leaves the position unchanged.
-
-A changed RabbitMQ delivery stays unsettled and can block later messages at the queue head.
-To clear it:
-
-1. Establish any possible destination outcome under that destination's own authority.
-2. Have the broker operator resolve the old delivery by dead-lettering or removing it under approved broker policy.
-3. Have the publisher or source operator correct its immutable-identity and version-handling logic before publishing legitimate future work under a new immutable message ID.
-
-The publisher never rekeys uncertain or already accepted work to force a fresh registration.
-Publishing a new message ID alone does not clear the old delivery, and the Adapter does not implicitly acknowledge or release it.
-
-## Job runtime
-
-{/* Evidence: crates/registry-adapter-core/src/job.rs JobProfile */}
-{/* Evidence: crates/registry-adapter-core/src/job.rs ReadBounds */}
-{/* Evidence: crates/registry-adapter-core/tests/corpus_job_members.rs profile-read-required */}
-
-A job compiler loads a pack, an `AdapterJob` definition and an `AdapterJobRuntimeConfig`.
-Pass an absolute runtime path to `adapter-job`. The runtime user or root must own each runtime file and its ancestors. Deny other write access
-in every posture and group write access in production.
-
-The runtime config is the job's own file, distinct from the facade's `AdapterRuntimeConfig`.
-Job commands default to production and accept `--posture development` or
-`REGISTRY_STACK_POSTURE=development` for development runs.
-The job store defaults to verified TLS. Set `store.transport: loopback-plaintext`
-for a Unix socket, numeric loopback address or `localhost`.
-In development the job store also accepts `private-network-plaintext`.
-Under a plaintext transport, a host name such as `localhost` is looked up once when the job host starts, and each connection goes to the addresses that lookup returned.
-With `load_balance_hosts=random`, the random choice is over each checked TCP address and each Unix socket entry, not over the hosts as written.
-A job pass records its posture when it takes the store lease.
-A pass, preview, rescan or identity rebind fails with `adapter.job.posture-mismatch` if the store records a different posture.
-Use the recorded posture or use a fresh store when you change posture.
-Run `adapter-job status` to see both the recorded and declared posture.
-
-{/* Evidence: crates/registry-adapter-job/tests/postgres_job.rs expired_development_lease_retains_the_store_posture, status_reports_a_pass_recorded_in_a_different_posture;
-    crates/registry-adapter-job/tests/job_file_host.rs rebind_identity_clears_the_fence_the_dry_run_reports. */}
-A PostgreSQL source on a Unix socket, numeric loopback or `localhost` can use
-`tls: {type: loopback-plaintext}` in either posture.
-
-{/* Evidence: crates/registry-adapter-job/src/main.rs load_runtime;
-    crates/registry-adapter-job/src/store.rs build_pool_in_posture;
-    crates/registry-adapter-job/src/postgres_source.rs PostgresSourceTls::LoopbackPlaintext. */}
-The compiler exposes the job's source route as a runnable program with no listener, no database requirement for the route, no OIDC issuer and no inbound Record shape.
-The exchange starts with a null body and the job cursor under a closed property name, bounded by the job profile's page deadline.
-The engine is the listener-free `registry-adapter-engine` crate, shared by the job host, the facade and the Evidence host.
+`AdapterJobRuntimeConfig` is separate from facade `AdapterRuntimeConfig`, must be passed by
+absolute path owned by root or the runtime user (no other-write, no group-write in production),
+defaults to production posture (`--posture development` or `REGISTRY_STACK_POSTURE=development`
+for dev), and uses verified TLS by default for the job store (`store.transport: loopback-plaintext`
+for loopback, `private-network-plaintext` in development only). Taking the store lease pins the
+posture (`adapter.job.posture-mismatch` on mismatch, switch posture only on a fresh store).
 
 ### Job profile
 
-The job profile is explicit and bounded, and it is separate from the facade ceilings, which are unchanged.
-A job send's per-attempt timeout stays at or below the platform-frozen 10 seconds.
-A pack endpoint that a job reaches may declare `maximumResponseBytes` up to the platform's 16 MiB response-body cap.
-The runtime binding may lower that bound and never raise it.
+The job profile bounds every pass independently of facade ceilings: per-attempt send timeout
+`<= 10s`, pack endpoint `maximumResponseBytes <= 16 MiB` (runtime bindings can only lower it), page
+deadline, and for any reachable `pollEnrich` or `postgres:` route a required `read` block
+(`maximumFileBytes`, `maximumRowBytes`, `maximumFieldBytes`, `maximumRowsPerPage`, omitted `read`
+fails `adapterctl check` with `adapter.job.profile-read-required`).
 
-The profile also bounds what the facade never sees: the page deadline of one route run, the read size and page size of the read step, and the row and field limits of the decoders.
-Every read has a count, byte and deadline bound.
-The `read` block (`maximumFileBytes`, `maximumRowBytes`, `maximumFieldBytes`, `maximumRowsPerPage`) bounds the file and PostgreSQL readers.
-A job whose source route reaches neither, such as an HTTP-only route, may omit it.
-`adapterctl check` refuses an omitted `read` with `adapter.job.profile-read-required` where a `pollEnrich` or a `postgres:` send or enrich is reachable.
+### Projection and item table
 
-### Item contract
+`projection` lists the exact dotted nested field paths handed to the destination (missing fields
+become `null`, nothing outside the list leaves the job). Flat columns named with a literal dot
+(such as CSV `household.size`) stop the pass with `adapter.job.projection-flat-dotted-name` before
+staging: group them into a nested object in `setBody`. Item digests hash the projected fields by
+default (`digestOf: projection`), or the whole `value` plus sorted field list (`digestOf: value`).
 
-{/* Evidence: crates/registry-adapter-core/src/job.rs ItemPage */}
-{/* Evidence: crates/registry-adapter-core/src/job.rs SourceItem */}
+The PostgreSQL item table stores only `(key, last_digest, sequence, status/code, reference)` plus
+job cursor, lease, and last-pass schedule, never payloads.
 
-A source route returns `{items: [{key, revision?, value}], next}`.
+### Pass and triggers
 
-- `key` is the source's stable identifier for the item inside the job's namespace. Choose a non-personal key where the source has one, such as KoboToolbox's `_id`.
-- `revision` is the observed source version, when the source reports one reliably.
-- `value` is a projection of the fields the destination needs, shaped by the reviewed source route. It is not the captured source item, and a whole form never travels because a destination needed two of its fields.
-- `next` is the resumption cursor, absent at the end of a finite scan. An ongoing scan holds its place at the tail with a cursor on every page, so a rescan of it ends at its first empty page.
+Triggers decide only when a pass runs: interval triggers port Camel's scheduled-poll options
+(`delay`, `initialDelay`, `greedy`, idle/error backoff), and any hook trigger also requires an
+interval trigger for reconciliation.
 
-A source route declares its contract:
+Each pass:
 
-- Whether the scan is `finite` or `ongoing`.
-- The recovery semantics of `next`, from a closed set. `exact-replay` means a replayed cursor re-reads the same bytes, such as a file digest and position. `key-deduplicated` means upstream pages may shift between reads and the consumer deduplicates by key.
-- How edits are found. The position only moves forward, so a source declares whether an edit moves an item past the position (`ordered`) or needs a periodic read from the first page (`rescan`, with a declared delay between 60 seconds and one day). KoboToolbox declares `rescan`.
+1. Acquires the job lease (one active pass per job).
+2. Reads one page from the saved cursor.
+3. Compares item digests: new or changed rows become `pending` and hand off. Unchanged `pending`
+   rows retry with the same identity `(job, key, sequence)`. Unchanged settled rows skip.
+4. Records destination answers: `acknowledged` (with Proposal/Action/Run reference), `refused`
+   (`adapter.job.breg.<word>` or `adapter.job.coordinator.<word>`), or stops the whole pass without
+   moving the cursor on deployment-scoped failures or `--refusal-limit` consecutive identical
+   refusals (default 20 per pass).
+5. Acknowledges queue pages if applicable and advances the cursor.
 
-`adapterctl check` enforces the declaration, and the job entry validates every produced page against the contract shape and bounds before it is returned.
-A source route is bound by no facade operation and is not callable through `direct:`.
+An item edited after a first hand-off (including after a lost answer and refused retry) never
+creates a second registration: it is held as `adapter.job.revised-item` (no Adapter release
+command, resolve in the owning product) or sent to Coordinator's optional
+`destination.revisedReceiver`. Source deletions are reported by `rescan` only and never trigger
+cancels or tombstones.
 
-### Projection
-
-{/* Evidence: crates/registry-adapter-core/src/job.rs ProjectionDecl */}
-{/* Evidence: crates/registry-adapter-core/src/job.rs ProjectionDigestOf */}
-{/* Evidence: crates/registry-adapter-job/tests/job_file_host.rs projection-flat-dotted-name */}
-
-The job declares its projection: the dotted field list the destination needs.
-The pass picks exactly those fields from each `value` at hand-off, a missing field as `null`, so nothing outside the declared list reaches a destination.
-A path walks nested objects of `value`, and the projected item carries one member per path, named by the path as written.
-For example, `household.household_size` reads `{"household": {"household_size": 3}}` and hands off `{"household.household_size": 3}`.
-
-A source with flat rows, such as the PostgreSQL source or a CSV file, projects its column names.
-It can also group columns in its route when a workflow expects a grouped path.
-A flat member whose name is the dotted path (a CSV column headed `household.household_size`) is not that path.
-The pass stops as `adapter.job.projection-flat-dotted-name` before staging the page, rather than hand off a `null`.
-Group the columns into a nested object in the route to fix it.
-
-The item digest covers the projected fields by default (`digestOf: projection`).
-A job may declare `digestOf: value` to digest the route's whole `value` together with the sorted declared field list, so a field-list edit still changes every digest.
-The store records the projection declaration's own digest beside the items, so a changed field list is visible.
-
-### Item table
-
-The job keeps one row per item, and nothing else about it:
-
-| Column | Meaning |
-| --- | --- |
-| Key | The source's stable identifier, under the job's namespace |
-| Last digest | A plain `sha256:` digest of the digest basis, with no secret |
-| Sequence | Counts changes to the item from 1, so a revert from B back to A is a change |
-| Status and code | `pending` (handed off, answer not yet recorded), `acknowledged` (accepted by the destination), `refused` with the destination's item-scoped code, or `held` for an operator |
-| Reference | What the destination returned: a Proposal ID, an Action receipt, or a Coordinator Run ID |
-
-Beside the rows, the job's state holds its source position, its lease, and the schedule and outcome of its last pass.
-The table holds no payload, so a dump of it identifies items but exposes no answers.
-It is protected like any operational database, with no digest secret and no per-row encryption.
-
-### Triggers
-
-{/* Evidence: crates/registry-adapter-core/src/job.rs JobTrigger */}
-{/* Evidence: crates/registry-adapter-core/src/job.rs hook_binding_and_revised_receiver_read_as_closed_authored_contracts */}
-
-A trigger decides only when a pass starts and carries no data into it.
-The interval trigger ports Camel's scheduled-poll options (delay, initial delay, greedy, and idle and error backoff) with their declared defaults.
-Scheduling options belong to the interval trigger.
-
-A hook trigger names a unique absolute `path` and a runtime `binding`, and it requires an interval trigger for reconciliation.
-Hook paths are bounded to 256 bytes and use slash-separated segments of ASCII letters, digits, and `-`, `.`, `_` or `~`.
-A path therefore has no query, fragment, percent escapes, empty segments, or `.` and `..` segments.
-See [Webhook ingress](#webhook-ingress).
-
-### The read step
-
-The read step is a bounded port of Camel's `pollEnrich`.
-It is a job-only step over a static URI (`file:<endpointId>`, `sftp:<endpointId>` or `rabbitmq:<endpointId>`) with a mandatory timeout, and it reads one bounded page per read.
-Every source stays one route shape: a job route whose steps poll or send and whose final body is the item page.
-`adapterctl check` refuses the step in every facade route.
-
-## The pass
-
-{/* Evidence: crates/registry-adapter-job/src/main.rs refusal-limit */}
-{/* Evidence: crates/registry-adapter-job/tests/postgres_job.rs a_rescan_retries_the_refused_item_and_skips_the_unchanged_ones */}
-{/* Evidence: crates/registry-adapter-job/tests/postgres_job.rs a_pass_whose_lease_is_held_refuses_whole */}
-{/* Evidence: crates/registry-adapter-job/tests/postgres_job.rs a_held_item_settles_and_stays_held_until_the_source_changes */}
-{/* Evidence: crates/registry-adapter-job/tests/postgres_job.rs a_source_revert_advances_the_sequence_and_stays_held */}
-
-A pass is the only unit of work: one bounded read from the saved position, a comparison, the hand-offs and a saved position.
-It works in this order:
-
-1. Take the job's lease, so one job runs one pass at a time.
-2. Read one page from the saved position.
-3. For each item, compare the digest with its row. A new item, or a changed digest, writes the row as `pending` and hands off. A `pending` row with the same digest hands off again with the same identity. An unchanged settled row is skipped.
-4. Record the destination's answer: accepted with its reference, or refused with its code for an item-scoped refusal.
-5. Stop the pass, with the position unchanged, on any answer that describes the deployment rather than the item (authentication, a held deployment, an unavailable service).
-6. When every item on the page is settled, acknowledge the page to the source if it is a queue, then save the position.
-
-A schema or policy change can refuse every item alike, which would run the position to the end of the source.
-The `--refusal-limit` flag of `adapter-job pass` and `adapter-job rescan` bounds how many consecutive refusals with one code stop the pass with the position unchanged (20 by default).
-The count starts again in every pass, so a slow tail that brings fewer new items per pass than the limit is not stopped by it: each item is refused and the position advances.
-Status names the refused codes and counts, and `rescan` retries refused items on request.
-
-An item that changes after a first hand-off is revised, and a `pending` row counts as possibly accepted, because a lost response may hide a real effect.
-A refusal that answers the retry of such a hand-off says nothing about the first attempt, so that refused row also counts as possibly accepted, and a later edit of it or a `rescan` retry of it is revised too.
-A revised item never becomes a second registration.
-The job either holds it for an operator as `adapter.job.revised-item` or, when the job names a Coordinator receiver for revisions, sends it there as a `revised` event so that a workflow can reach a person.
-A held item has no release command.
-Automatic correction of submitted, approved or applied work is out of scope.
-
-The pass hands each item to its destination through one seam.
-The destination answers in one of three ways: accepted, with its reference; refused, with an item-scoped code; or stop, with a deployment-scoped code.
-Every hand-off of the same item carries the same identity, derived from the job, the item key and the item's sequence.
+{/* Evidence: crates/registry-adapter-core/src/job.rs, JobProfile, ReadBounds, ProjectionDecl,
+    ProjectionDigestOf, JobTrigger; crates/registry-adapter-core/tests/corpus_job_members.rs;
+    crates/registry-adapter-job/src/main.rs; crates/registry-adapter-job/src/store.rs;
+    crates/registry-adapter-job/tests/postgres_job.rs;
+    crates/registry-adapter-job/tests/job_file_host.rs. */}
 
 ## Destinations
 
-{/* Evidence: crates/registry-adapter-core/src/job.rs DirectBregMode */}
-{/* Evidence: crates/registry-adapter-job/tests/seam.rs stop_held_and_acknowledged_answers_map_onto_the_seam */}
-{/* Evidence: crates/registry-adapter-job/tests/direct_breg_native.rs postgres_source_reaches_native_breg_and_holds_a_revised_row */}
-{/* Evidence: crates/registry-adapter-job/tests/signed_coordinator_event_native.rs postgres_source_reaches_native_coordinator_and_reviews_a_revised_row */}
-
-There are exactly two destinations, chosen per job by what its items need.
-
-| | Direct to BReg | Signed event to Coordinator |
+| Aspect | Direct to BReg (`direct-breg`) | Signed event to Coordinator (`signed-coordinator-event`) |
 | --- | --- | --- |
-| Use when | The item maps to one BReg operation with no lookup: an immediate Action, or a Proposal start and submit | The item needs a lookup, a choice between operations, a wait, a person, or a write outside BReg |
-| Adapter holds | The BReg client behind the `direct-breg` feature, and a BReg credential | One signing key per trigger, no product client and no Coordinator crate |
-| Mapping runs | In the job, as a Rhai script | In the workflow, as a Rhai Transform |
-| Retry identity | Command keys derived from the job, the item key and its sequence | An event ID derived from the same three |
-| Accepted means | BReg committed the Action, or the Proposal is submitted | Coordinator admitted the event and opened a Run |
-| Follow-up | None in the job; review and application are seen in BReg and the review provider | The workflow follows the outcome with `wait-for` and reaches a person when needed |
-| Parts to run | The job, BReg, and a review provider if the Action needs one | The job, Coordinator, BReg, and a review provider |
+| Use when | One BReg immediate Action or Proposal start+submit with no lookup | Needs lookup, branching, waits, human escalation, or non-BReg writes |
+| Adapter holds | `registry-breg-client` + BReg credential | One 32 to 64 byte HMAC key per trigger, no product client |
+| Mapping | Pure Rhai `AdapterMapping` in the job ([Field mapping](../adapter/#field-mapping)) | Rhai Transform inside the Coordinator workflow |
+| Retry identity | Command keys from `(job, key, sequence)` | Stable event ID from `(job, key, sequence)` |
+| Accepted means | BReg committed Action or submitted Proposal | Coordinator admitted event and opened a Run |
 
-A refusal from one destination never falls back to the other, and a denied Proposal never falls back to a direct write.
-The item is refused or held, and a person decides.
+A bulk-file hand-off for `bregctl data import` is not implemented, and jobs never launch other
+product CLIs.
 
 ### Direct to BReg
 
-{/* Evidence: crates/registry-adapter-job/src/pass.rs breg-receiver-changed */}
-{/* Evidence: crates/registry-adapter-job/src/pass.rs breg-body-changed */}
-{/* Evidence: crates/registry-adapter-job/src/pass.rs breg-identity-unrecorded */}
-{/* Evidence: crates/registry-adapter-job/src/runtime_destination.rs breg-action-guarded */}
-{/* Evidence: crates/registry-adapter-core/src/job.rs receipt_retention_days */}
+Direct BReg freezes two public digests before sending: the receiver binding (base URL, token
+endpoint, caller, client assertion audience, TLS trust, access profile, Action, mode) and the
+mapped operation. Drift on a `pending` row stops the pass (`adapter.job.breg-receiver-changed`,
+`breg-body-changed`, or `breg-identity-unrecorded` for pre-schema-103 rows). Proposals derive
+separate start and submit keys from `(job, key, sequence)`. Pending rows older than the job's
+declared `receiptRetentionDays` (BReg default 7 days, after which retries return
+`410 idempotency.expired`) are held for manual reconciliation. Actions declaring target-condition
+keys are refused at bind time (`adapter.job.breg-action-guarded`): route updates and lookups to
+Coordinator instead (BReg's `lookup.unresolved` does not distinguish missing from duplicate or
+hidden records).
 
-The job maps the item, prepares the BReg request and sends it under keys derived from the item.
-A lost response is recovered by sending the same request again, and BReg replays its receipt.
-The job stores no prepared attempt: a retry re-reads the source, re-maps and resends.
+Mappings (`map(item, context) -> input | refusal(diagnostics)`) are pure Rhai with no I/O, clock,
+or secrets, validate against the operation's input schema, never clear fields on missing answers,
+and emit value-free diagnostics.
 
-The job durably freezes two public digests before the first send: the receiver (BReg binding, base URL, token endpoint, caller, client assertion audience, TLS trust profile, access profile, Action and mode) and the mapped operation.
-A possibly accepted `pending` sequence whose receiver or mapped operation differs on retry stops the pass before any BReg call, with the position unchanged, as `adapter.job.breg-receiver-changed` or `adapter.job.breg-body-changed`.
-Restoring the original configuration lets it settle.
-A row left pending by a previous binary whose stored receiver identity did not include the client assertion audience is the exception: no configuration clears it, and it settles only with that binary on the pre-upgrade store.
-A pending row staged before the digests were recorded stops as `adapter.job.breg-identity-unrecorded`.
-If the item itself changed, BReg answers `idempotency.key-reused` and the item is held for an operator, which is the safe direction.
-
-A Proposal uses two command identities, start and submit, derived from the same item key and sequence.
-The start receipt returns the Proposal ID that submit needs.
-
-The receipt horizon falls on the job.
-BReg keeps a receipt for `retention.receiptRetentionDays` (7 days by default), after which an exact repeat answers `410 idempotency.expired` and is never executed.
-A `pending` row whose current sequence was staged longer ago than that is held for manual reconciliation.
-BReg does not serve the setting, so the job declares the expected horizon, and status warns as pending rows age toward it.
-
-The direct path is only for new work that needs no target resolution.
-An Action that declares target-condition keys is refused when the destination binds (`adapter.job.breg-action-guarded`), and the destination for it is Coordinator.
-BReg has no external-key upsert, and its lookup answers `lookup.unresolved` alike for no match, two matches and a hidden record, so "no match, so create" is unsafe.
-A form that corrects existing households needs a lookup, and therefore Coordinator.
-
-The direct BReg connector is the only Adapter crate that links a product client, behind the off-by-default `direct-breg` job-host feature.
-Engine and facade binaries cannot reach it.
-Its bounded operation set follows the reviewed Action mode and caller-filtered metadata, and it never acquires approval or Apply authority.
-A direct job selects one Action: it invokes that Action immediately or starts and submits its Proposal, according to the metadata and the declared mode.
-A metadata mismatch or operation refusal never selects another operation or destination.
+{/* Evidence: crates/registry-adapter-core/src/job.rs, DirectBregMode, receipt_retention_days;
+    crates/registry-adapter-core/src/mapping.rs; crates/registry-adapter-job/src/pass.rs;
+    crates/registry-adapter-job/src/runtime_destination.rs;
+    crates/registry-adapter-job/tests/seam.rs;
+    crates/registry-adapter-job/tests/direct_breg_native.rs. */}
 
 ### Signed event to Coordinator
 
-{/* Evidence: crates/registry-adapter-core/src/job.rs RevisedEventReceiver */}
-{/* Evidence: crates/registry-adapter-core/src/job.rs revised_receiver_refuses_the_registration_trigger */}
+Each item sends one canonical JSON `HookEnvelope` (`job: {id, version}`, `key`, `sequence`,
+`digest`, `item`, and optional `priorRunId`) as a Standard Webhooks `POST` to
+`/v1/events/{workflowId}/{triggerId}` with `webhook-id`, `webhook-timestamp` (within 300s of
+Coordinator's clock), and `webhook-signature`. Coordinator admits the Run atomically and
+deduplicates repeats by event ID. In production, a development-marked Coordinator response stops
+the pass with `adapter.job.coordinator.event.outcome-uncertain`, leaving the item `pending` and the
+cursor unchanged until the production receiver is restored.
 
-{/* Evidence: crates/registry-adapter-connectors/src/coordinator_event.rs a_signed_event_signs_id_timestamp_and_the_exact_body */}
-{/* Evidence: crates/registry-adapter-connectors/src/coordinator_event.rs a_rotating_trigger_sends_the_current_signature_first */}
-{/* Evidence: crates/registry-adapter-job/src/runtime_destination.rs resolve_destination_keys */}
+The receiver and body freeze before sending (`adapter.job.coordinator-receiver-changed`,
+`coordinator-body-changed`). Optionally set `destination.revisedReceiver` (`trigger`, `eventType`,
+`dataSchema` distinct from the registration trigger) plus `revisedReceiver.hmacSha256KeyRef` in
+the runtime file so revised items trigger a revision workflow (note that `priorRunId` may be absent
+after uncertain admission, so the workflow must avoid duplicate registrations).
 
-The job sends one event per item as a canonical JSON `HookEnvelope` in a Standard Webhooks POST to `/v1/events/{workflowId}/{triggerId}`.
-The request carries `accept: application/json`, `content-type: application/json`, `webhook-id`, `webhook-timestamp`, and `webhook-signature`.
-The signature covers the envelope ID, the send time in Unix seconds, and the exact body bytes.
-The receiver accepts a `webhook-timestamp` up to 300 seconds before or after its own clock.
-It admits one Run of a reviewed workflow through `workflow.eventTriggers`.
-Admission and Run commit together, and a repeat of the same event recovers the same Run.
-The workflow maps, resolves the target, calls one typed operation such as `breg.submit-proposal/v1`, and follows the outcome with `wait-for`.
-Coordinator recovers its own commands, and the job tracks only the admission.
+Generate distinct 32 to 64 byte keys per trigger (`(umask 077; openssl rand -hex 32 | tr -d '\n' > key)`)
+and share each with its Coordinator trigger. Rotate by setting `hmacSha256KeyRef` to the new key
+and `previousHmacSha256KeyRef` to the old key (sends both `v1,<base64>` signatures, current first),
+then remove `previousHmacSha256KeyRef` after Coordinator switches.
 
-The event data has one fixed wrapper: `job: {id, version}`, `key`, `sequence`, `digest`, `item` (the declared projection), and `priorRunId` only when known.
-Event identity and event time are stable for one item sequence.
-Each retry keeps the envelope ID as `webhook-id` and signs with the time of that send as `webhook-timestamp`. The job tracks the delivery attempt in its item table.
-Production applies the [shared peer policy](../../operate/deployment-posture/) before interpreting
-the Coordinator response. A development-marked response may come from an admission that already
-committed. The job stops the pass with `adapter.job.coordinator.event.outcome-uncertain`, keeps the
-item pending, and leaves the cursor unchanged. Restore the same correctly configured receiver and
-run an ordinary pass to recover the Run using the same event ID and body.
+{/* Evidence: crates/registry-adapter-core/src/job.rs, RevisedEventReceiver;
+    crates/registry-adapter-connectors/src/coordinator_event.rs;
+    crates/registry-adapter-job/src/runtime_destination.rs;
+    crates/registry-adapter-job/tests/signed_coordinator_event_postgres.rs;
+    crates/registry-adapter-job/tests/signed_coordinator_event_native.rs. */}
 
-{/* Evidence: crates/registry-adapter-job/tests/signed_coordinator_event_postgres.rs,
-    runtime_binding_activates_the_signed_destination_without_fallback. */}
+## Custody and operator commands
 
-The selected public receiver identity is frozen durably before sending.
-A pending sequence with a frozen receiver cannot be retargeted by configuration changes: when the selected receiver differs, the pass stops as `adapter.job.coordinator-receiver-changed` without advancing position, and restoring the original receiver permits recovery.
-A rescan of an item whose refusal answered its last attempt clears its frozen receiver, and the receiver selected when the item is next sent is frozen in its place.
-A refused item whose revised event may have been admitted (that event's answer was lost and its retry was refused) keeps the sequence's frozen receiver and body.
-A rescan sends it only to that receiver with that body, and a changed receiver or body stops the pass as `adapter.job.coordinator-receiver-changed` or `adapter.job.coordinator-body-changed` before any request.
-A possibly accepted item on a job with no revised trigger has no receiver to select: it is held as `adapter.job.revised-item` and sent nowhere, even when its revised event was sent and that answer was lost, and restoring the revised trigger does not resend a held item.
-
-`destination.revisedReceiver` optionally selects a revised-item `trigger`, `eventType` and `dataSchema` inside the same workflow and runtime binding.
-Its trigger must be distinct from the registration trigger. Without a revised receiver, revised items remain held.
-Set `hmacSha256KeyRef` on the runtime destination for the registration trigger.
-When the job declares a revised receiver, set `revisedReceiver.hmacSha256KeyRef` on the runtime destination for that trigger. Omit the runtime block when the job has no revised receiver.
-
-Generate a separate key file for each trigger with `(umask 077; openssl rand -hex 32 | tr -d '\n' > key)`.
-Use distinct current and previous key bytes across all destinations and triggers in the runtime file.
-Each key must contain 32 to 64 exact bytes. Supply the same key file to the Coordinator trigger that receives the event.
-To rotate a trigger's key, set its `hmacSha256KeyRef` to the new key and set `previousHmacSha256KeyRef` in the same block to the old key.
-The job sends two `v1,<base64>` signature entries, separated by a space, with the current key first.
-Remove the previous reference after the receiving trigger has switched to the current key.
-
-A revised event may have no prior Run ID after an uncertain admission.
-The workflow must handle that case without creating a second registration or acquiring a person's authority.
-
-### Bulk
-
-A bulk load is a third hand-off, not a destination: the job would write a bounded file with its digest and item count, and an operator would run `bregctl data import`.
-This hand-off is not implemented, and no job writes such a file.
-The job never launches another product's CLI.
-
-## Mapping
-
-{/* Evidence: crates/registry-adapter-core/src/mapping.rs AdapterMapping */}
-
-A mapping has one interface, run where the destination is:
-
-```text
-map(item, context) -> input | refusal(diagnostics)
-```
-
-The interface is pure.
-Its context (business date, locale, code-system versions) is explicit, and it has no network, file, clock or credential access.
-It runs in Rhai under the published script limits, and its output is validated against the operation's input schema before a request is prepared.
-A missing answer never clears a registry field.
-A mapping never selects a person, approves a change, or emits SQL.
-Diagnostics name the rule and the field, never the value.
-Author the mapping as an `AdapterMapping` file; see [Field mapping](../adapter/#field-mapping).
-
-## Corrections and held items
-
-A source edit after a first hand-off never overwrites reviewed or applied work.
-In BReg, changes requested leave the Proposal `submitted` with the turn on the party, and an officer corrects and resubmits there.
-Terminal Proposals are never reopened, and a correction starts new work against current state.
-In the direct destination, a person sees held items in job status and works in BReg.
-In the Coordinator destination, a workflow reaches staff through a review request, or stops a Run so that it needs attention.
-Source deletion is reported by `rescan` as items not seen, and never selects a cancel or a tombstone.
-
-A held row has no Adapter-side release, acceptance, acknowledgement or `mark-accepted` operation.
-An unchanged held item skips in ordinary passes and rescans.
-The operator resolves any destination outcome under that destination's own authority, while the Adapter row stays held.
-
-## Custody and controls
-
-The job keeps no payload at rest, so there is nothing to seal and no vault to run.
-
-| Control | Threat | Cost |
+| Control | Protects against | Cost |
 | --- | --- | --- |
-| No payload in the item table | A dump or backup exposes personal data | A retry needs the source; a source that deletes early loses the item |
-| Field projection | A whole form reaches BReg, Coordinator, or their operators | One declared field list |
-| Narrow grants | An ingestion credential approves or applies | BReg Start, Submit and Get, or one Action; no Apply, no List |
-| Signed events, Coordinator destination only | A forged event starts a Run | One rotatable signing key per trigger and a synchronized clock |
-| Value-free logs and status | Personal data reaches log aggregation | None |
+| No payloads in item table | DB dump exposing personal data | Retries require source retention |
+| Declared field projection | Whole forms reaching downstream systems | Explicit field list |
+| Narrow destination grants | Ingestion token approving or applying changes | Start/Submit/Get or single Action only |
+| Per-trigger HMAC keys (Coordinator) | Forged events starting Runs | Rotatable keys and synced clocks |
+| Value-free logs and status | Personal data in logs | None (`--show-values` preview opt-in only) |
 
-Four properties are never cut:
-
-- The position moves only after the page settles under the declared acceptance and refusal policy, and a stopped pass leaves it unchanged.
-- The same item sends the same identity.
-- No payload is at rest.
-- Diagnostics are value-free.
-
-Attachments, automated Revise and Rebase, write-back to the source, automatic deletions, fuzzy matching, multi-source merges and a graphical operations application are out of scope.
-
-## Operator commands
-
-{/* Evidence: crates/registry-adapter-job/tests/postgres_job.rs init_store_bootstraps_only_the_store_from_the_runtime_reference */}
-{/* Evidence: crates/registry-adapter-job/tests/postgres_job.rs init_store_repeats_unchanged_and_advances_a_supported_schema */}
-{/* Evidence: crates/registry-adapter-job/tests/postgres_job.rs init_store_refuses_a_future_schema_without_mutation */}
-{/* Evidence: crates/registry-adapter-job/tests/postgres_job.rs status_and_inspect_name_init_store_without_bootstrapping */}
-{/* Evidence: crates/registry-adapter-job/tests/postgres_job.rs a_rescan_refuses_while_a_pass_holds_the_lease */}
-{/* Evidence: crates/registry-adapter-job/tests/postgres_job.rs an_explicit_rescan_dry_run_restarts_without_moving_the_active_state */}
-
-`adapterctl job provision` creates the job database and its login roles from the runtime file.
-
-The companion executable `adapter-job` has these commands:
-
-- `init-store` applies the embedded job-store schema without compiling or running a job.
-- `check` compiles a job the way a pass would.
-- `pass` runs one bounded pass, the shape a CronJob drives, or loops on the job's interval trigger.
-- `status` counts the item table's statuses and refusal codes, says whether a pass is overdue, and says why the last pass stopped.
-- `inspect` goes from an item to its destination reference.
-- `rescan` runs one pass from the first page, in which unchanged items skip by digest and refused items retry.
-
-A refusal the receiver answers is stored under the destination's own prefix, with the receiver's word kept as the last segment.
-It is `adapter.job.breg.<word>` for a direct BReg answer and `adapter.job.coordinator.<word>` for a Coordinator answer, so a status count never mixes two destinations that use the same word.
-Codes the Adapter itself owns carry no destination segment.
-
-A preview pass reads the actual source, delivers nothing, writes nothing, and records what a destination would have received.
-Every output is value-free by default, and only an explicit preview `--show-values` prints projected values.
-
-`init-store` parses the runtime document and resolves the store credentials and the optional store trust reference.
-It applies compatible migrations under the store's advisory lock, is idempotent, and creates no job-state or item row.
-`status`, `inspect` and preview passes check the schema without migrating it.
-See [Initialise the store](../../operate/adapter/#initialise-the-store) for the split-role setup and grants.
-A schema newer than the binary refuses.
-
-Aggregate `status` names only a count and a code, so it points you to `inspect` rather than claiming a destination reference.
-`inspect` names the stored reference when one exists and otherwise says that none is established.
-
-The mode packages as one native companion executable on PostgreSQL.
-For a small IT team, a direct job adds one binary, one database, one source credential and one BReg credential.
-A Coordinator job needs a signing key per trigger and a clock synchronized with Coordinator's.
+Use `adapterctl job provision` to create the DB and roles, then `adapter-job` subcommands
+`init-store` (migrations only, see [Initialise the store](../../operate/adapter/#initialise-the-store)),
+`check`, `pass` (`--dry-run`, `--loop`, `--refusal-limit`), `rescan`, `status`, and `inspect`.
 
 ## Webhook ingress
 
-{/* Evidence: crates/registry-adapter-engine/src/job_sources.rs HookIngressConfig */}
-{/* Evidence: crates/registry-adapter-job/src/hook_ingress.rs HookIngressServer */}
-{/* Evidence: crates/registry-adapter-job/src/main.rs hook-listening */}
-{/* Evidence: crates/registry-adapter-job/src/hook_ingress.rs hook-shutdown-timeout */}
-{/* Evidence: crates/registry-adapter-job/tests/hook_ingress_postgres.rs partial_request_head_is_force_closed_on_real_cli_shutdown */}
-{/* Evidence: crates/registry-adapter-job/tests/hook_ingress_postgres.rs a_hook_during_a_running_cli_pass_starts_one_follow_up_pass */}
-{/* Evidence: crates/registry-adapter-job/tests/hook_ingress_postgres.rs lost_hook_is_reconciled_by_the_real_cli_interval */}
+Build `adapter-job` with `--features job-hook,<destination>` to open hook ingress under
+`pass --loop` (one-shot passes, checks, and previews never open ingress). Hooks are triggers only:
+an authenticated `POST` wakes an idle loop early or queues at most one follow-up pass while a pass
+runs, discarding the request body through a 1 MiB / 10-second cap without parsing or storing it.
+The interval trigger remains mandatory for reconciliation.
 
-A hook is a trigger: it starts a pass early or joins one already running, and the pass re-reads the source.
-Hook ingress is a default-off job-host feature, separate from the facade.
-Build the job host with the explicit `job-hook` feature, because without it a hook declaration refuses rather than silently polling.
-Hooks arrive on a separate ingress with their own authentication per source and never weaken the facade's OIDC.
-Only `pass --loop` opens ingress, and checks, previews and one-shot passes do not.
+Configure per-source Basic credentials via secret files (mode `0400`/`0600`, no trailing newline,
+validated at `check` and startup) and rate/burst limits. Hook paths are `<= 256` bytes of ASCII
+segments (`A-Za-z0-9-._~`, no `.`, `..`, queries, or percent-escapes).
 
-The KoboToolbox example adds a webhook trigger with `job.hook.yaml` and `job-runtime.hook.example.yaml`.
-Configure the KoboToolbox webhook to send `POST` requests to the public HTTPS URL whose path is `/hooks/kobo-submissions`, using HTTP Basic authentication.
+The listener binds loopback only (`127.0.0.1:<port>` or `[::1]:<port>`, `tlsTermination:
+loopback-plaintext` allows port `0`, printing `adapter.job.hook-listening address=...` to stderr).
+In production, place a reverse proxy in front to terminate TLS, expose only the reviewed webhook
+path (and forward `POST` only if the path collides with `/health` or `/ready`), preserve
+`Authorization`, cap connections, body size, and header/idle timeouts (the host does not time out
+partial headers or rate-limit unauthenticated attempts), and rate-limit failed auth. On `SIGTERM`
+or `Ctrl+C`, open ingress connections drain for at most 10 seconds before closing with
+`adapter.job.hook-shutdown-timeout`.
 
-Each source binding has its own Basic credentials through secret references, and finite request-rate and burst bounds.
-Put the exact username and password in the two files referenced by `hookIngress.sources.kobo-submissions`, with the file permissions the platform secret provider requires, in the [secret file rule](../../security/hardening-checklist/#secret-files) (for example mode `0400` or `0600` for a file the service user owns).
-Write them without a trailing newline, for example `printf '%s' "$PASSWORD" > hook-password`, because the host refuses a value that ends with a newline.
-The Adapter resolves and captures them at host startup, and `adapter-job check` resolves them too.
-A missing, unsafe or malformed credential is therefore refused with the runtime member and the secret reference named, instead of failing later as a `401`.
-
-### Listener
-
-The job listener is loopback-only.
-In production, an operator-controlled reverse proxy must:
-
-- terminate TLS;
-- expose only the one reviewed webhook path;
-- preserve the `Authorization` header;
-- bound request sizes, header-read and idle timeouts, and connections;
-- rate-limit failed authentication;
-- forward to `127.0.0.1:8091`.
-
-If your public webhook path is `/health` or `/ready`, configure the proxy to forward only `POST` on that path to keep `GET` and `HEAD` probes on loopback.
-See [Probe health and readiness](../../operate/adapter/#probe-health-and-readiness) for how the listener dispatches those methods.
-
-The host limits only authenticated requests per source.
-It does not time out a partly sent request head, cap open connections, or count unauthenticated attempts, so a slow client can hold connections until the proxy closes them.
-Do not expose the loopback plaintext listener directly or change it to a non-loopback bind.
-The host does not expose non-loopback plaintext ingress.
-
-Use `tlsTermination: loopback-plaintext` to let the hook listener bind port `0`.
-When port `0` is selected, the host writes one startup line to standard error as `adapter.job.hook-listening address=<loopback-address>:<assigned-port>`.
-Standard output remains reserved for command reports.
-
-The generated authoring schema accepts canonical loopback socket text: any canonical `127.0.0.0/8` IPv4 address or `[::1]`, followed by an unpadded decimal port from `0` through `65535`.
-The shared typed reader can normalise equivalent noncanonical IPv6 loopback or padded port text, but the Adapter schema does not duplicate that broader grammar.
-Use `[::1]` and an unpadded port when you author a listener.
-
-Hook paths are slash-separated, nonempty ASCII segments.
-Each segment uses only letters, digits, `-`, `.`, `_` or `~`, and `.` and `..` segments are refused.
-This keeps the authored path identical through ordinary HTTP clients and reverse proxies, without percent-decoding or Unicode normalisation.
-
-### Run the loop
-
-Start the same controlled loop used by the interval-only example:
-
-```sh
-adapter-job pass <example-dir>/job.hook.yaml \
-  --pack <source-checkout>/products/adapter/packs/kobotoolbox/pack.yaml \
-  --runtime <example-dir>/job-runtime.hook.example.yaml \
-  --profile <example-dir>/profile.yaml \
-  --project <example-dir>/project.yaml \
-  --loop
-```
-
-### Behaviour
-
-- An authenticated request starts one pass early when the host is idle.
-- Further requests join the pending pass.
-- Requests that arrive while a pass runs queue at most one follow-up pass, which starts when the running pass ends. However many arrive, there is only one follow-up, so a change the running pass read too early does not wait a full interval.
-- After a stopped pass or a held lease, a request waits out the error backoff or the lease instead of starting a pass at once. The PostgreSQL lease remains the cross-process authority.
-- The request body is read only through a 1 MiB bounded discard that must finish within 10 seconds. It is never parsed, stored, logged, forwarded, or used to choose a job, cursor, rescan, source or destination. The compiled job and saved store position make every one of those choices.
-- On shutdown (`SIGTERM` or `Ctrl+C`), accepted ingress connections have 10 seconds to drain. A client that leaves a request head or body incomplete cannot hold the process open after that bound. The host closes the ingress and reports the value-free `adapter.job.hook-shutdown-timeout` diagnostic.
-
-The interval trigger remains mandatory and continues reconciling the source.
-A forged request fails authentication, duplicate requests coalesce, and a lost request waits for the next interval.
-These cases can change timing, but not the set or meaning of source items processed.
+{/* Evidence: crates/registry-adapter-engine/src/job_sources.rs, HookIngressConfig;
+    crates/registry-adapter-job/src/hook_ingress.rs; crates/registry-adapter-job/src/main.rs;
+    crates/registry-adapter-job/tests/hook_ingress_postgres.rs. */}
 
 ## Next
 
-- [configure an adapter project](../adapter/)
-- [adapter route language](../adapter-routes/)
-- [ingestion job sources](../adapter-ingestion-jobs/)
+- [Configure an Adapter project](../adapter/)
+- [Adapter route language](../adapter-routes/)
+- [Ingestion job sources](../adapter-ingestion-jobs/)
+- [Operate the Adapter](../../operate/adapter/)

@@ -16,132 +16,45 @@ tutorial_test:
   checkout: true
 ---
 
-Use a sample to see what Base Registry Engine (BReg) will send your receiver.
-When you deploy, bind the project's destination ID to the receiver URL and signing key in `runtime.yaml`.
+Inspect synthetic Base Registry Engine (BReg) webhook payloads offline, bind each destination ID in `runtime.yaml`, drain local hooks before upgrades, and recover failed deliveries.
 
 ## Build the receiver against a sample
 
-From a Registry Stack checkout, run the [future activation example](https://github.com/registrystack/registry-stack/tree/c8d81624248168d0beb1758cbf89cac76bba3887/products/breg/examples/future-activation) offline.
+Sample a Record hook offline from a Registry Stack checkout ([future activation example](https://github.com/registrystack/registry-stack/tree/c8d81624248168d0beb1758cbf89cac76bba3887/products/breg/examples/future-activation), list declared events with `rstack breg explain events <project>`):
 
 ```sh
 rstack breg hook sample products/breg/examples/future-activation --event service-activated-v1
 ```
 
-Look for `status` and `activates-at` under `data.values`.
-The command prints a synthetic request without sending it.
-The signature is a placeholder, so use the sample to test parsing only.
+The sample prints synthetic `data.values` (`status`, `activates-at`) with a placeholder signature for parser tests only:
 
 ```text test-excerpt
 webhook-signature: v1,<computed-at-delivery>
 ```
 
-For your own project, substitute its directory and event ID.
-Use `rstack breg explain events <project>` to find the declared events.
+Test live deliveries in a [development run](../../configure/run-a-project-with-rstack-dev/#read-the-run-report) using synthetic data (the local sink keeps unredacted payloads), or [run your own receiver](../../configure/run-a-project-with-rstack-dev/#use-a-breg-hook-receiver-you-run) using the [Python receiver example](https://github.com/registrystack/registry-stack/tree/c8d81624248168d0beb1758cbf89cac76bba3887/products/breg/examples/webhook-receiver) (`created` events only).
+Verify [signature and freshness](../../reference/delivery-signing/) against raw request bytes and deduplicate by verified source and `webhook-id` before answering `204`.
 
-To test a delivery, use a project that has both a hook and a development plan.
-Make an authorised change that triggers the hook in a [development run](../../configure/run-a-project-with-rstack-dev/#read-the-run-report).
-Open the URL after `BReg hook deliveries at` to check the event.
-Use synthetic data because the local receiver keeps unredacted payloads and signatures.
-
-For a `created` event, [run your own receiver](../../configure/run-a-project-with-rstack-dev/#use-a-breg-hook-receiver-you-run) using the
-[Python receiver example](https://github.com/registrystack/registry-stack/tree/c8d81624248168d0beb1758cbf89cac76bba3887/products/breg/examples/webhook-receiver).
-Its command line accepts only `created` events, so it will refuse the example's `patched` event.
-It checks [signature and freshness](../../reference/delivery-signing/) against the original request bytes.
-It records the verified source and `webhook-id` in SQLite before answering `204`.
-Retries and replays keep that identity, so acknowledge duplicates without acting again.
-
-{/* Evidence: crates/registry-bregctl/src/hook_lifecycle.rs, sample and SAMPLE_SIGNATURE;
-    crates/registry-rstack-dev/src/products.rs, prepare_breg_hooks;
-    crates/registry-rstack-dev/src/lib.rs, bregHookSink;
-    products/breg/examples/webhook-receiver/receiver.py. */}
-
-### Sample a Proposal lifecycle hook
-
-Use the same command for a Proposal lifecycle hook declared under
-`actions.<action-id>.execution.proposal.hooks`.
-Pass the hook's declared `id` to `--event`, not the wire `type` (`proposal.<transition>`).
-Passing an undeclared name or a wire event type such as `proposal.cancelled` fails with
-`hook.sample.event-refused` and lists the declared event IDs in your project.
-This example uses a hook with declared `id` `local` on the `correct-name` Action.
-Substitute your own project directory and hook ID.
-If two Actions share a hook ID, pass the compiled delivery ID instead, such as
-`events.proposals.correct-name.local.webhook`:
+To sample a Proposal lifecycle hook (`actions.<id>.execution.proposal.hooks`), pass its declared `id` (or compiled delivery ID if shared across Actions, never the wire `proposal.<transition>` type, which fails with `hook.sample.event-refused`):
 
 ```sh test-skip="needs your own registry project with a Proposal hook"
 bregctl --format json hook sample ./my-registry --event local
 ```
 
-`bregctl` selects the first transition matched by the hook's `transitions` list in canonical order
-(`started` when `transitions` is omitted).
-This excerpt of `request.body` shows the Proposal-specific fields when `local` filters to
-`cancelled`.
-The omitted outer fields (`id`, `source`, `time`, and `causation`) and the Standard Webhooks
-headers keep the same structure as the Record sample:
+Receivers handling both kinds must inspect `dataschema` and `subject` before reading `data`:
 
-```json
-{
-  "type": "proposal.cancelled",
-  "dataschema": "https://id.registrystack.org/contracts/breg/proposal-event/v1",
-  "subject": {
-    "proposalReference": "/v1/proposals/00000000-0000-4000-8000-000000000002",
-    "proposalRevision": 1
-  },
-  "data": {
-    "actionId": "correct-name",
-    "actionRevision": "sha256:d4ffd1ea922d7c4fa74bc344b458f518656b89af8826e69f6fd45c88baff52fc",
-    "authorityKind": "caller",
-    "effectDigest": null,
-    "fromState": "draft",
-    "proposalId": "00000000-0000-4000-8000-000000000002",
-    "revision": 1,
-    "state": "cancelled",
-    "submissionVersion": 1,
-    "systemApplyGrantRevision": null,
-    "transition": "cancelled",
-    "turn": "nobody"
-  }
-}
-```
+- Record event: per-event `urn:breg:event-schema:...` `dataschema`, `subject.recordReference`/`recordRevision`, and `data.recordType`/`recordId`/`values`/`revision`.
+- Proposal event: `dataschema` `https://id.registrystack.org/contracts/breg/proposal-event/v1`, `type: proposal.<transition>`, `subject.proposalReference`/`proposalRevision`, and value-free `data` (`actionId`, `proposalId`, `transition`, `state`, `revision`, plus `messageFrom` on `proposal.messaged`).
 
-In this excerpt, `actionId` and `actionRevision` come from the compiled Action.
-`proposalId` and `proposalReference` use the fixed sample UUID.
-A Proposal event differs from a Record event in four places:
+{/* Evidence: crates/registry-bregctl/src/{hook_lifecycle,lib}.rs;
+    crates/registry-rstack-dev/src/{products,lib}.rs;
+    products/breg/examples/webhook-receiver/receiver.py;
+    crates/registry-breg/src/{proposal_hooks,proposal_events}.rs;
+    crates/registry-platform-hooks/src/envelope.rs. */}
 
-- `type` is `proposal.<transition>`, not the hook's declared `id`.
-- `dataschema` is the shared Proposal schema
-  `https://id.registrystack.org/contracts/breg/proposal-event/v1`, not a per-event
-  `urn:breg:event-schema:...` URN.
-- `subject` carries `proposalReference` (`/v1/proposals/<proposal-id>`) and `proposalRevision`,
-  not `recordReference` and `recordRevision`.
-- `data` carries closed, value-free Proposal metadata instead of `recordType`, `recordId`, or
-  `values`.
-  A `proposal.messaged` event also adds `messageFrom` (`party` or `official`).
+## Declare an event and authorise proposing hooks
 
-A receiver that takes both kinds must check `dataschema` and `subject` before reading `data`:
-
-- For a Record event, match the per-event `urn:breg:event-schema:...` schema and read
-  `subject.recordReference`, `subject.recordRevision`, `data.recordType`, and `data.recordId`.
-  Use `data.revision` to order events for one Record.
-- For a Proposal event, match `https://id.registrystack.org/contracts/breg/proposal-event/v1`,
-  `type` (`proposal.<transition>`), `subject.proposalReference`, and `subject.proposalRevision`.
-  Read `data.actionId`, `data.proposalId`, `data.transition`, and `data.state`, and use
-  `data.revision` to order events for one Proposal.
-  Do not read `data.recordType`, `data.recordId`, or `data.values` from a Proposal event.
-
-{/* Evidence: crates/registry-bregctl/src/lib.rs, HookSampleArgs, hook_sample(), and
-    unavailable_hook_event();
-    crates/registry-bregctl/src/hook_lifecycle.rs, sample() and synthetic_field_value();
-    crates/registry-bregctl/tests/proposal_hooks.rs,
-    native_observers_load_owned_assets_generate_schema_and_sample_the_real_transition;
-    crates/registry-breg/tests/support/proposal_hooks_model.rs, local_hook() and url_hook();
-    crates/registry-breg/src/proposal_hooks.rs, PROPOSAL_EVENT_SCHEMA, proposal_event_schema(),
-    and matching_transitions();
-    crates/registry-breg/src/proposal_events.rs, insert_proposal_lifecycle_event();
-    crates/registry-platform-hooks/src/envelope.rs, EventSubject and HookEnvelope. */}
-
-## Declare an event and when it fires
-
-The example declares this hook on the `service` [Record type](../../reference/glossary/#record-type) in `registry.yaml`.
+Record hook declaration from `registry.yaml`:
 
 ```yaml title="registry.yaml" test-excerpt="products/breg/examples/future-activation/registry.yaml"
     hooks:
@@ -157,85 +70,28 @@ The example declares this hook on the `service` [Record type](../../reference/gl
           destinationId: service-events
 ```
 
-Despite the event name, any patch that changes `status` triggers delivery after commit.
-To match only activation, add `afterEquals` with `status: active` under `when`.
-Use `changed` when every listed field must change or `changedAny` when one of two or more suffices.
-Check the [trigger rules](../../reference/breg-api/#events-and-webhooks) before combining conditions.
-
-`projection` limits which Record values leave the registry.
-BReg also counts fields in `when` towards the event classification because the event itself can reveal their values.
-A condition cannot name an encrypted field.
-Give a breaking payload change a new event ID.
-Production requires one handler per event.
-To reach several receivers, use a gateway behind that destination.
-
-For Proposal events, set `execution.proposal.hooks` on the Action.
-Omitting `transitions` subscribes to every transition, including messages.
-Specify a list if the receiver accepts only certain events.
-
-{/* Evidence: products/breg/examples/future-activation/registry.yaml;
-    crates/registry-breg/tests/compiler_webhook.rs;
-    crates/registry-breg/tests/field_encryption_contract.rs;
-    crates/registry-breg/src/proposal_hooks.rs, matching_transitions. */}
+Fields in `when` (`changed`, `changedAny`, `afterEquals`) count towards event classification and cannot name encrypted fields.
+See [trigger rules](../../reference/breg-api/#events-and-webhooks).
+Use one handler per event in production (fan out behind your own gateway) and assign a new event ID for breaking payload changes.
+Omitting `transitions` on Proposal hooks subscribes to all transitions.
 
 ### Alert on reads
 
-For `trigger: read`, enable the [subject access log](../breg-access-log/) on the Record type.
-List the access profiles to monitor in `profiles`, set `projection: []` and omit `when`.
-The alert names who read the Record and why.
-Match `accessLogEventId` to the logged read.
-The alert carries no Record values.
-
-{/* Evidence: crates/registry-breg/src/outbox.rs, insert_read_events;
-    crates/registry-breg/src/contract.rs, HookSource. */}
+For `trigger: read`, enable the [subject access log](../breg-access-log/) on the Record type, list monitored `profiles`, set `projection: []`, and omit `when`.
+The alert carries no Record values and links via `accessLogEventId`.
 
 ### Authorise a proposing hook
 
-A receiver can return a canonical proposal answer only when the Record hook declares `principal`.
-Set `principal` to an existing project access profile. Its Action grant limits what the proposal
-can apply.
+Only a Record hook declaring `principal` (an existing profile with `principalClaim`, `requiredScopes: unrestricted`, no `requiredPurposes`/`actorKind`/`requesterClients`/`taskGrant`, and an Action `invoke` grant with `unrestricted` target row boundaries) may apply a returned canonical proposal answer (omitting `principal` dead-letters any proposal answer).
+BReg reserves that profile for hook execution and refuses issuers that expose it over HTTP (`breg.runtime.hook-profile-http-reachable`).
 
-Declare `principalClaim` as required by the access profile format. For a hook that applies changes,
-use `requiredScopes: unrestricted` and omit `requiredPurposes`, `actorKind`, `requesterClients` and
-`taskGrant`. Give the profile an Action grant for `invoke`, name the permitted results and set each
-target's `rowBoundaries` to `unrestricted`. At application, the worker checks the compiled grant
-and refuses caller-dependent grants and targets with claim or membership boundaries.
-
-The handler can write any Record of a type declared by the Action, including a Record other than
-the one that triggered the hook. The Action's declared fields limit each write. For a URL handler,
-the operator configures the receiver and BReg signs each delivery with HMAC. BReg records the
-triggering event in the causation of the resulting write.
-
-BReg reserves the bound profile for the hook and exempts it from the principal-boundary requirement
-for open writes. When an issuer omits `accessProfiles`, BReg excludes the reserved profile from
-HTTP access. An issuer that lists the profile explicitly is refused with
-`breg.runtime.hook-profile-http-reachable`. Use a separate profile for HTTP writes, where the open
-write rule still applies.
-
-Omit `principal` for a notification-only webhook. It can still deliver and acknowledge events, but
-any proposal answer is dead-lettered rather than applied.
-
-{/* Evidence: crates/registry-breg/tests/compiler_webhook.rs,
-    proposing_hook_profile_binding_preserves_authored_caller_requirements,
-    proposal_hook_accepts_a_bounded_profile_and_keeps_its_authored_binding,
-    an_open_http_action_grant_still_requires_a_principal_boundary,
-    notification_only_hook_does_not_constrain_unrelated_caller_profiles;
-    crates/registry-breg/tests/http_auth.rs,
-    an_omitted_issuer_profile_list_keeps_hook_authority_off_http_routes,
-    an_issuer_entry_cannot_explicitly_reach_a_proposing_hook_profile;
-    crates/registry-breg/tests/postgres_hook_changes.rs,
-    real_postgres_the_same_proposal_applies_identically_across_handler_kinds,
-    real_postgres_hook_proposal_refuses_a_claim_bounded_action_target,
-    real_postgres_a_loaded_hook_grant_requiring_caller_context_is_refused_without_mutation,
-    real_postgres_a_hook_without_a_principal_compiles_and_delivers;
-    crates/registry-breg/tests/membership_authoring.rs,
-    a_hook_cannot_use_an_action_grant_with_membership. */}
+{/* Evidence: products/breg/examples/future-activation/registry.yaml;
+    crates/registry-breg/tests/{compiler_webhook,field_encryption_contract,http_auth,postgres_hook_changes,membership_authoring}.rs;
+    crates/registry-breg/src/outbox.rs, insert_read_events. */}
 
 ## Bind each destination
 
-Give each webhook destination in the package one entry under `destinations.hooks`.
-Use the same ID as the project.
-An extra or missing binding prevents startup.
+Bind every declared destination ID in `runtime.yaml` (extra or missing entries block startup):
 
 ```yaml title="runtime.yaml"
 destinations:
@@ -254,65 +110,31 @@ destinations:
         maximumAttempts: 3
 ```
 
-Set `classificationCeiling` high enough for both projected fields and conditions.
-The binding can reduce the [delivery limits](../../reference/breg-api/#delivery-retry-and-replay) but cannot expand them.
+`classificationCeiling` must cover both projected and `when` fields, and `deliveryCeilings` can only narrow [delivery limits](../../reference/breg-api/#delivery-retry-and-replay).
+For HTTPS, list private CIDRs in `allowedPrivateCidrs` and configure optional `tls.caBundleRef`/`tls.clientIdentityRef` (use `loopback-http` without `tls` for local loopback HTTP).
+Verify offline with `rstack breg check <project> --runtime-config runtime.yaml`, then run [startup checks](../breg/#check-every-dependency).
 
-- For HTTPS, list any private receiver ranges in `allowedPrivateCidrs`.
-  Set `dnsFamily: ipv4-only` only on a network without IPv6.
-  For a private CA or mutual TLS, use `tls.caBundleRef` or `tls.clientIdentityRef`.
-- For local HTTP, use `loopback-http` with a numeric loopback address or `localhost` and omit `tls`.
-
-Check the binding offline with `rstack breg check <project> --runtime-config runtime.yaml`.
-After provisioning the key, [run the startup checks](../breg/#check-every-dependency) to verify BReg can open it.
-
-{/* Evidence: crates/registry-breg/src/event_destination.rs, ActivatedEventDestinationRegistry;
-    crates/registry-breg/tests/runtime_config.rs;
-    crates/registry-bregctl/src/doctor.rs, startup.hook-destinations.refused. */}
-
-## Provision one key per destination
-
-Generate the HMAC-SHA-256 key as an owner-only file in the runtime's secret directory, as the user
-that runs `breg`.
+Generate one unique 32-to-64-byte HMAC-SHA-256 key per destination (startup refuses keys reused across destinations or review completions because signatures omit URLs, see [separate keys](../../reference/delivery-signing/#use-a-separate-key-for-each-destination)):
 
 :::caution[Keep the key private]
-Use a fresh filename. The command overwrites any file at that path.
+Use a fresh filename.
+The command overwrites any file at that path.
 :::
 
 ```sh test-skip="writes into the deployment host's secret directory"
 (umask 077; openssl rand -hex 32 | tr -d '\n' > /var/lib/breg/secrets/service-events-key)
 ```
 
-Give this destination's receiver the same file through its secret store.
-BReg uses the 32 to 64 key bytes exactly as written.
-Load all 64 hexadecimal characters directly as the key.
-Use a regular file owned by the user that runs `breg`, with mode `0400` or `0600`.
-Startup refuses a key reused across destinations or with a review completion and names both configuration paths.
-The signature omits the URL, so sharing a key would allow replay to another destination.
-See [Use a separate key for each destination](../../reference/delivery-signing/#use-a-separate-key-for-each-destination).
+To rotate a `secret:file` key: copy the current key to `previousHmacSha256KeyRef`, write the new key to `hmacSha256KeyRef`, restart BReg (signs with both), update the receiver, then remove `previousHmacSha256KeyRef` and restart.
 
-To rotate a key stored through a `secret:file` reference, copy the current file to a new name and
-reference the copy as `previousHmacSha256KeyRef`. Write new bytes to the file
-`hmacSha256KeyRef` references, then restart BReg so it signs with both keys. Once the receiver
-has the new key, remove the previous reference and restart BReg.
-
-{/* Evidence: crates/registry-breg/src/event_destination.rs, resolve_delivery_keys(), digest_value();
-    crates/registry-breg/tests/runtime_config.rs, a_previous_destination_key_leaves_the_binding_digest_unchanged,
-    a_completion_key_equal_to_a_destination_key_is_refused_naming_both_paths;
-    crates/registry-platform-config/src/secrets.rs, read_secret_file() and judge_file(). */}
+{/* Evidence: crates/registry-breg/src/event_destination.rs;
+    crates/registry-breg/tests/runtime_config.rs;
+    crates/registry-bregctl/src/doctor.rs, startup.hook-destinations.refused. */}
 
 ## Settle local hooks before go-live
 
-If `plan` or `apply` reports `apply.hooks.local-retained`, the active package has unfinished Rhai or Wasm deliveries.
-This includes replayable dead letters with unexpired payloads, even if the handler has not changed.
-The current package stays ready and no target is pinned.
-
-If producers keep refilling the queue, stop every `breg` replica and wait for termination.
-This interrupts service.
-Blocking HTTP alone leaves background producers running.
-
-Run the active package's handlers from an authorised host with its runtime file and database access.
-Provide the same handler assets, Wasm settings, secrets, audit destination and any field encryption keys as the service.
-No migration credential is needed.
+If `plan` or `apply` returns `apply.hooks.local-retained`, unfinished Rhai or WASM deliveries (including unexpired replayable dead letters) remain under the active package.
+Stop all `breg` replicas if background producers keep enqueuing, then drain due deliveries with the active runtime file, assets, secrets, and database (no migration credential needed):
 
 ```sh test-skip="needs the active package runtime file and database"
 bregctl --format json hook drain \
@@ -320,73 +142,34 @@ bregctl --format json hook drain \
   --max-attempts 100 --timeout-seconds 30
 ```
 
-Check `remaining` and `stopReason`.
-Drain tries only due local deliveries until it reaches a limit or runs out of due work.
-An interrupted attempt can leave a lease.
-Use [the delivery list](#inspect-and-recover-deliveries) to find pending retries and dead letters.
-Wait for live leases and scheduled retries.
-Fix failures and replay eligible deliveries before proceeding.
-If a fix requires changing the handler, decide whether you can discard the retained work.
-
-Run `plan` again before [applying the successor](../breg-changes/#activate-the-successor).
-Apply checks for new work again.
-If you stopped replicas, restart them on the successor after activation or on the active package if you defer the change.
+Inspect `remaining` and `stopReason`, check pending leases/retries/dead letters via [hook list](#inspect-and-recover-deliveries), resolve or discard retained work, rerun `plan`, and [activate the successor](../breg-changes/#activate-the-successor).
+For URL proposing hooks whose proposal answer arrives after package replacement, BReg reports `hook.proposal.package-unavailable` (derive a fresh change, `worker-interrupted` deliveries cannot authorise successor writes on resend, though identical answers for already committed writes still recover receipts).
 
 {/* Evidence: crates/registry-breg/src/postgres/interlock.rs, retained_local_hook_deliveries;
-    crates/registry-breg/src/hooks.rs, from_runtime_config_with_execution;
+    crates/registry-breg/src/{hooks,mutation/action}.rs;
     crates/registry-bregctl/src/hook_lifecycle.rs;
     crates/registry-breg/tests/support/hook_activation.rs. */}
 
-## Answers that arrive after go-live
-
-A receiver's `2xx` confirms receipt only.
-If BReg first assesses a proposed change after the source package was replaced, it reports `hook.proposal.package-unavailable`.
-Derive the change from a fresh event.
-An identical answer to an already committed change can recover the receipt without repeating the write.
-
-If a worker stopped before recording the outcome, look for `worker-interrupted` in the delivery list.
-Even if replay remains available, resending the event cannot authorise a change under the successor.
-
-{/* Evidence: crates/registry-breg/src/mutation/action.rs;
-    crates/registry-platform-hooks/src/delivery/store.rs, lapsed_columns;
-    crates/registry-breg/tests/support/hook_activation.rs;
-    crates/registry-breg/tests/postgres_hook_changes.rs. */}
-
 ## Inspect and recover deliveries
 
-Run the following commands from a host with access to the runtime database.
-For a private certificate authority, set `database.caBundleRef` in the runtime file.
+Inspect undelivered hooks using the runtime credential (omits delivered events and Record values):
 
 ```sh test-skip="needs a deployed registry's runtime file and database"
 bregctl --format json hook list --runtime-config /etc/breg/runtime.yaml --limit 50
 ```
 
-The list omits delivered events and Record values.
-Confirm acceptance at the receiver.
-For a dead letter, check `deadLetterReason` and repair the cause before replay.
-For `destination-policy-refused` caused by a development response, restore the production receiver at the captured binding.
-
-Replay only if `replayEligible` is true and the receiver has no record of the event.
-Use the IDs and generation from the list.
-BReg retains payloads for `retention.hookPayloadRetentionDays` (7 by default) or until all deliveries needing them arrive.
+Repair the cause of any dead letter (`deadLetterReason`, such as restoring a production receiver after `destination-policy-refused`), confirm the receiver has no record of the event, and replay while `replayEligible: true` (payloads expire after `retention.hookPayloadRetentionDays`, default 7):
 
 ```sh test-skip="needs a dead letter from a deployed registry"
 bregctl hook replay --runtime-config /etc/breg/runtime.yaml \
   --event-id <eventId> --delivery-id <deliveryId> --expected-generation <generation>
 ```
 
-Replay queues another attempt with the same event ID.
-For `hook.operation.refused`, list again.
-Check the current generation, binding and payload expiry before retrying.
-
-### Discard deliveries pinned to an old binding
-
-If `doctor` reports `startup.hook.retained-bindings`, find entries with `bindingActive: false`.
-Restore the old binding until they drain, or discard each delivery with `discardEligible: true` before starting BReg.
+If `hook.operation.refused` appears, rerun `hook list` to check generation, binding, and expiry.
+If `doctor` reports `startup.hook.retained-bindings`, either restore the old binding for `bindingActive: false` rows until they drain or discard each `discardEligible: true` delivery:
 
 :::danger[Discard prevents every future attempt]
-A discarded delivery cannot be replayed.
-Discard does not undo a request the receiver may already have accepted.
+A discarded delivery cannot be replayed and does not undo a request the receiver may already have accepted.
 :::
 
 ```sh test-skip="needs a delivery from a deployed registry"
@@ -394,15 +177,8 @@ bregctl hook discard --runtime-config /etc/breg/runtime.yaml \
   --event-id <eventId> --delivery-id <deliveryId> --expected-generation <generation>
 ```
 
-A discarded delivery appears as `expired` without its payload.
-If a lease is still live, wait for expiry and list again.
-Look up other diagnostic codes in [monitor and recover](../breg-monitor/).
+See [Monitor and recover](../breg-monitor/) for other diagnostic codes.
 
-{/* Evidence: crates/registry-breg/src/hooks.rs, MAX_HOOK_STATUS_RESULTS and
-    HookOperatorService::from_runtime_config();
-    crates/registry-platform-hooks/src/delivery/service.rs, discard_eligible and binding_active;
-    crates/registry-breg/src/runtime_config.rs, MAX_HOOK_PAYLOAD_RETENTION_DAYS and
-    runtime_database_connection_config();
-    crates/registry-bregctl/src/hook_lifecycle.rs;
-    crates/registry-bregctl/src/lib.rs, HookListArgs, HookReplayArgs, and HookDiscardArgs;
-    crates/registry-bregctl/src/doctor.rs, startup.hook.retained-bindings. */}
+{/* Evidence: crates/registry-breg/src/{hooks,runtime_config}.rs;
+    crates/registry-platform-hooks/src/delivery/service.rs, discard_eligible, binding_active;
+    crates/registry-bregctl/src/{hook_lifecycle,lib,doctor}.rs. */}

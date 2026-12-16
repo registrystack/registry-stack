@@ -14,357 +14,129 @@ locale: en
 standards_referenced: []
 ---
 
-Use this checklist after product configuration is valid and before exposing a deployment to callers.
-It covers Registry Evidence, Base Registry Engine (BReg), and Registry Casework, and the settings
-of the shared audit writer that these products and Registry Render use.
+Use this checklist after configuration validates and before exposing a deployment to callers. It covers Registry Evidence, Base Registry Engine (BReg), Registry Casework, and the shared secret-file and audit controls used across the stack.
 
 ## Before you start
 
-- Record the exact source revision, package digest, runtime configuration, and operator approval.
-- Use the product's production check and keep the report with the deployment record.
-- Identify every secret owner, source owner, audit owner, and recovery owner.
-- Test recovery with non-production data.
-- Have `evidence check --require-runtime-dependencies` runnable on the target host against the exact
-  revision you intend to serve. Registry Evidence has no posture endpoint or admin surface. Startup,
-  readiness, and offline checks expose invalid deployment inputs.
+- Record the source revision, package digest, runtime file, production `check` report, and operator approval.
+- Name owners for secrets, sources, audit, and recovery, and drill restore/rollback on synthetic data.
+- Ensure `evidence check --require-runtime-dependencies` runs on the target host against the exact package you will serve.
+
+## Secret files
+
+Every `secret:file/<name>` resolves under `secretProviders.file.root`. Checks run on the open file descriptor so post-check swaps cannot bypass them. Failure codes are listed in [Secret file codes](../../reference/errors/#secret-file-codes).
+
+A secret file must satisfy all of the following:
+
+- Regular file with one hard link (no directory, device, socket, or pipe).
+- Reached downward from a non-symlink root (at most 8 relative symlinks, no absolute targets or `..`, never escaping the root).
+- Zero `other` access (no read or write), and no execute, setuid, setgid, or sticky bits.
+- Owner and mode: owned by the runtime user at `0400`/`0600` (any group access is refused), or owned by `root` with mode within `0640` (typically `0440`) when the runtime runs non-root and reads via a dedicated single-user group.
+- Evidence and both wallet adapters also require `secretProviders.file.root` to be owned by root or the runtime user with group and other write bits cleared, even on read-only mounts (`evidencectl doctor --runtime-config` verifies this).
+- Development posture downgrades only loose read/mode checks (`world-readable`, `group-access`, `mode-bits`) to warnings. Production refuses all failures.
+
+### Staging secrets by platform
+
+- **Host / systemd**: `install -m 0400` as the service user, or `chown root:<service-group> && chmod 0440` with a group containing only the service user.
+- **Kubernetes**: mount root-owned `0440` Secrets readable by the non-root runtime group (note `fsGroup` applies pod-wide), or stage `0400` files into a runtime-owned `0700` memory-backed volume (as the reference Helm chart does without `fsGroup`).
+- **Docker Compose**: Compose ignores `uid`/`gid`/`mode` for [file-backed secrets](https://docs.docker.com/reference/compose-file/container-spec/#secrets) and often mounts them root-owned `0444`. Either mount a host directory with verified numeric IDs/modes or set `secretProviders.file.mountPolicy: compose-native` (admits root-owned single-link `0444` files only, reported as `platform.posture.compose-native-secret-mount`). Use `compose-native` only in single-service, single-identity containers. Evidence, both wallet adapters, and CLI connection files refuse `compose-native`. See [Messaging Compose setup](../../operate/messaging/#mount-secret-files-with-docker-compose).
+
+### Public configuration files
+
+Static JWKS (`jwksSource.documentRef`) and CA bundles (`caBundleRef`) read under `secretProviders.file.root` enforce the same walk, owner, no-write, no-execute, and single-link rules, allow group/other read without `compose-native`, and refuse PEM private keys or private/symmetric JWK members. Runtime configuration files checked by the trusted-path rule require an absolute, normalised, symlink-free path owned by root or the runtime user with group/other write bits cleared (root-owned sticky ancestors permitted).
+
+{/* Evidence: crates/registry-platform-config/src/secrets.rs, validate_secret_root, SecretResolver, resolve_public_document, open_secret_file;
+    crates/registry-platform-config/src/secrets_tests.rs, compose_native_adds_only_root_owned_single_link_mode_0444,
+    a_public_document_drops_only_the_read_checks, a_public_document_holding_a_private_key_is_refused;
+    crates/registry-platform-config/src/blocks.rs, COMPOSE_NATIVE_SECRET_MOUNT, StrictSecretProvidersConfig, JwksSource, DatabaseConfig, DatabaseMember;
+    crates/registry-platform-config/src/blocks_tests.rs, compose_native_mount_is_an_explicit_production_setting_at_its_member;
+    crates/registry-platform-config/src/loader.rs, require_trusted_runtime_path;
+    crates/registry-evidence/src/config.rs, COMPOSE_NATIVE_REFUSED_ACTION;
+    crates/registry-evidence/tests/cli.rs, unsafe_secret_root_is_refused_by_runtime_checks_serve_and_activation;
+    crates/registry-evidencectl/tests/doctor.rs, doctor_names_every_artifact_whose_mode_the_runtime_refuses,
+    runtime_doctor_reports_unsafe_secret_root_as_a_configuration_refusal;
+    crates/registry-evidence-oid4vci/tests/check_command.rs, writable_secret_root_passes_offline_check_and_is_refused_by_serve_and_inspect;
+    crates/registry-evidence-oid4vp/tests/serve_command.rs, writable_secret_root_is_refused_before_startup_resolves_keys;
+    crates/registry-platform-provision/src/cli.rs, the_runtime_file_explicit_settings_are_printed_on_stderr;
+    crates/registry-breg/src/action_evidence_config.rs, public_jwks_document;
+    deploy/helm/registry-stack/templates/evidence-deployment.yaml, stage-evidence-inputs;
+    deploy/helm/registry-stack/README.md, Images and workload security. */}
 
 ## Keys and custody
 
-- Signed deliveries have the same form in both postures, so use separate deployment keys and never give production trigger keys to development producers.
-- Configure one active ES256 P-256 Registry Evidence public JWK with a derived RFC 7638 thumbprint
-  `kid`, plus only the overlap keys needed to verify current assertions. `evidence check` refuses a
-  revoked or malformed active public JWK, and `evidence check --require-runtime-dependencies` on the
-  target host refuses a configured signer that does not match it.
-- Supply local-assurance private JWKs, HMAC keys, and source credentials through
-  `secret:file/<name>` references below `secretProviders.file.root`. The file provider applies the
-  rule in [Secret files](#secret-files).
-- Prefer the file provider with a secret root dedicated to the deployment. Enable
-  `secretProviders.environment: {}` only for a dedicated, curated process environment. Review each
-  bundle `secret:env/<NAME>` reference because an enabled environment provider can resolve any
-  named variable in that environment. Only `runtime.yaml` can enable a provider.
-- Give the Registry Evidence audit hash key and subject-binding key independently generated raw key
-  material of at least 32 bytes each. The file provider does not base64-decode them.
-- Rotate a Registry Evidence signing key by publishing the next public JWK first, then changing the
-  active JWK and pinned Transit key version. Retain the old public key for at least the maximum
-  assertion validity plus allowed clock skew. Follow
-  [Rotate Registry Evidence signing keys](../../tutorials/rotate-evidence-signing-keys/).
-- Use a workload-local Vault or OpenBao Transit proxy over a Unix socket for Registry Evidence
-  signing. Require P-256, signing enabled, non-exportable key material, plaintext backup
-  disabled, and an exact governed public-key match. Local JWK signing is for local assurance. See
-  [Configure Transit signing](../../tutorials/move-evidence-to-production-signing/).
-- Escrow the BReg Transit key before the first encrypted field goes live. The
-  runtime stores only the wrapped data-encryption key, so losing the Transit key irrecoverably loses
-  every value sealed with it. A health check does not certify escrow.
-- Keep the BReg base64 local-file DEK out of production. Production uses Transit for field
-  encryption: startup permits `fieldEncryption.provider.type: local-file` only in the development
-  posture, and `bregctl doctor` reports the same refusal.
-- Retire or encrypt every backup taken before a BReg field was encrypted. A pre-flip backup holds
-  plaintext for as long as it is retained. See
-  [Field encryption for restricted fields](../../configure/breg-field-encryption/).
+- **Separate keys by posture**: signed deliveries share wire shape across postures, so never give production trigger keys to development producers.
+- **Secret providers**: prefer `secretProviders.file`. Enable `secretProviders.environment: {}` only in a curated process environment and review every `secret:env/` reference.
+- **Evidence signing and keys**: use a workload-local Vault/OpenBao Transit Unix-socket proxy for production ES256 signing (non-exportable, plaintext backup disabled, exact public-key match, see [Configure Transit signing](../../tutorials/move-evidence-to-production-signing/)). Publish only the active public JWK (with RFC 7638 `kid`) plus rotation overlap keys ([Rotate signing keys](../../tutorials/rotate-evidence-signing-keys/)). Give audit hash and subject-binding keys independent raw material of at least 32 bytes (not base64-decoded).
+- **BReg field encryption**: use Transit in production (`local-file` is development-only), escrow the Transit key before encrypting the first live field (losing it destroys encrypted values), and retire or encrypt pre-flip backups ([Field encryption](../../configure/breg-field-encryption/)).
 
 {/* Evidence: crates/registry-evidence/src/bundle.rs, validate_secret_root and signing validation;
-    crates/registry-breg/src/field_encryption.rs, FieldEncryptionService::activate,
-    FieldEncryptionService::open_existing, and insert_first_field_key;
+    crates/registry-breg/src/field_encryption.rs, FieldEncryptionService::activate, FieldEncryptionService::open_existing, and insert_first_field_key;
     crates/registry-platform-crypto/src/transit_datakey.rs, TransitDataKeyClient;
     crates/registry-breg/src/startup.rs, FieldEncryptionService::open_existing;
     crates/registry-bregctl/src/doctor.rs, startup_diagnostic;
     crates/registry-coordinator/src/event_trigger.rs, verify_delivery. */}
 
-## Secret files
+## Authority and package immutability
 
-Every `secret:file/<name>` reference resolves under `secretProviders.file.root`. Every runtime
-applies one rule when it opens the file. The check runs on the open file, so a file replaced after
-the check is not read.
+- **BReg and Casework**:
+  1. Run split migration and runtime database roles over TLS. Verify via `doctor` that the serving role cannot activate packages.
+  2. Test permitted and refused synthetic calls for issuer, audience, clients, scopes, and profiles. Treat any failed negative test as a blocking defect.
+  3. Pin BReg's package digest (packages carry integrity digests, not signatures) and verify row/field disclosure with a least-privilege caller.
+  4. Bootstrap only intended Casework teams/queues, verify initiator exclusion, distinct approvals, revoked directory members, reviewer-owned `Registry-Source-Authorization` reads, and matching BReg/Casework versions.
+- **Evidence package freeze**: mount the installed package, `runtime.yaml`, CA bundles, and SQLite extracts read-only (`chmod -R a-w`, `chmod 444` on `runtime.yaml`), then run on the target host:
 
-The file must meet all of these:
+```sh
+evidence check --runtime-config "<deployment-target>/runtime.yaml" \
+  --require-runtime-dependencies --require-audit-under "<audit-root>"
+evidence evaluate --runtime-config "<deployment-target>/runtime.yaml" \
+  --fixture "fixtures/<cases>.yaml"
+```
 
-- It is a regular file with one hard link. A directory, device, socket, or pipe is refused.
-- It is reached from the root by downward steps only. The name may be a relative link, such as the
-  chain Kubernetes writes for a mounted Secret, through at most 8 links. A link that is absolute or
-  holds `..` is refused, so is a link that leaves the root. The root itself must not be a link.
-- Others have no access: no read and no write.
-- Its owner and mode are one of two shapes. The runtime user owns it with mode `0400` or `0600`.
-  Or root owns it with no bit outside `0640`, usually `0440` or `0640`, and the runtime is not
-  root. The runtime then reads it through the file's group.
-- No execute, setuid, setgid, or sticky bit is set, and a file the runtime user owns can be read
-  by that user.
+- Review the full enabled Evidence bundle as one disclosure surface (`disclosureGuard` is an attestation, not a semantic classifier), verify no two authority paths overlap for the same `(requirement, purpose, subject)` tuple, and keep `responseFormats` signed unless an explicit decision widens it.
+- One Evidence process serves one trust domain with no live reload. Measure bundle replacement time before an incident.
 
-A file the runtime user owns with any group access is refused. Group read is accepted only on a
-file root owns. Give that file's group to the runtime user alone, because every member of the group
-can read the secret. On a plain host that is every member of the group in `/etc/group`.
-
-Two inputs widen only the read checks. The explicit `secretProviders.file.mountPolicy: compose-native`
-setting also accepts a root-owned file at mode exactly `0444`, the Docker Compose secret shape. A
-[public document](#public-configuration-files), such as a static JWKS or a CA bundle, may be read by
-group and others with no setting.
-
-Registry Evidence and both wallet adapters require a real secret root directory owned by root or
-the runtime account. The runtime must be able to open and search it. Clear group and other write
-bits in both postures, even on a read-only mount. `evidencectl doctor --runtime-config` checks
-the same root rule.
-
-{/* Evidence: crates/registry-platform-config/src/secrets.rs, validate_secret_root;
-    crates/registry-evidence/tests/cli.rs, unsafe_secret_root_is_refused_by_runtime_checks_serve_and_activation;
-    crates/registry-evidencectl/tests/doctor.rs, doctor_names_every_artifact_whose_mode_the_runtime_refuses,
-    runtime_doctor_reports_unsafe_secret_root_as_a_configuration_refusal;
-    crates/registry-evidence-oid4vci/tests/check_command.rs, writable_secret_root_passes_offline_check_and_is_refused_by_serve_and_inspect;
-    crates/registry-evidence-oid4vp/tests/serve_command.rs, writable_secret_root_is_refused_before_startup_resolves_keys. */}
-
-Each secret file refusal names the failed check by a `platform.secret-file.*` code and states the fix. The
-[error reference](../../reference/errors/#secret-file-codes) lists the ten codes.
-
-A process that declares the development posture loads a file whose read or mode bits are too loose
-(`world-readable`, `group-access`, `mode-bits`) and logs one warning per check. Every other
-refusal holds in development. Production refuses all of them.
-
-### Make the files meet the rule
-
-- **Host or systemd.** Create each file as the service user with `install -m 0400`, or as root with
-  `chown root:<service-group>` and `chmod 0440`. Keep the service group to the service user.
-- **Kubernetes.** You can mount a Secret directly when the directory meets the root rule and the
-  runtime can read each referenced file under the file rule. A root-owned file at mode `0440`
-  is suitable if the non-root runtime can read it through its group. A root-owned file at mode
-  `0400` is unreadable by a non-root runtime. If you set `securityContext.fsGroup`, it applies to
-  the whole pod. Check the resulting owner, mode and access on the target host. If the projection
-  cannot meet both rules, stage files at mode `0400` in a runtime-owned directory at mode `0700`
-  on a memory-backed volume.
-- **The Helm chart.** The chart stages each secret into a memory volume owned by the runtime user
-  at mode `0400`, which the rule accepts. It does not use `fsGroup`. See the chart's README.
-- **Docker Compose.** Compose ignores `uid`, `gid`, and `mode` for
-  [file-backed service secrets](https://docs.docker.com/reference/compose-file/container-spec/#secrets),
-  and on some hosts presents each file root-owned at mode `0444`, which the default rule refuses.
-  Either set ownership and mode on the host, mount the directory read-only and verify the numeric
-  IDs and permissions inside the container, or write
-  `secretProviders.file.mountPolicy: compose-native`. That setting admits only a root-owned
-  regular file with one link and mode exactly `0444` under the declared root. Every user in the
-  container can read such a file, so use it in a container that runs one service under one
-  runtime identity. Startup and the production check report the setting as
-  `platform.posture.compose-native-secret-mount`, and the `provision` tools print it when they
-  read the runtime file. Writable files, other owners, extra links and paths outside the root
-  stay refused. A runtime that runs as root gains only the `0444` shape: stage its own files at
-  `0400` or `0600`, because a root-owned `0440` file is still refused. Registry Evidence and both
-  wallet adapters refuse the setting, since their key rule never lets other users read a key
-  file. Saved CLI connections and task connection files do not accept it.
-  The
-  [Messaging Compose setup](../../operate/messaging/#mount-secret-files-with-docker-compose)
-  shows both routes.
-
-{/* Evidence: crates/registry-evidence/src/bundle.rs, validate_secret_root;
-    crates/registry-platform-config/src/blocks.rs, COMPOSE_NATIVE_SECRET_MOUNT, StrictSecretProvidersConfig;
-    crates/registry-platform-config/src/secrets_tests.rs, compose_native_adds_only_root_owned_single_link_mode_0444;
-    crates/registry-platform-config/src/blocks_tests.rs, compose_native_mount_is_an_explicit_production_setting_at_its_member;
-    crates/registry-evidence/src/config.rs, COMPOSE_NATIVE_REFUSED_ACTION;
-    crates/registry-platform-provision/src/cli.rs, the_runtime_file_explicit_settings_are_printed_on_stderr;
-    deploy/helm/registry-stack/templates/evidence-deployment.yaml, stage-evidence-inputs;
-    deploy/helm/registry-stack/README.md, Images and workload security. */}
-
-## Public configuration files
-
-Protect who can replace public trust material. Replacing an issuer's static JWKS or a CA bundle
-changes which keys or certificates your deployment trusts.
-
-- A static JWKS or a CA bundle is a public document, not a secret. An input such as
-  `jwksSource.documentRef` or `database.caBundleRef` may reference `secret:file/<name>`. The
-  runtime then reads it under `secretProviders.file.root` with the walk, owner and link rules of a
-  secret, but group and other may read it. A root-owned Compose mount at mode `0444` needs no
-  setting. Group or other write access, an execute bit, another owner or a second link is still
-  refused, with a fix worded for a public document. A file that holds a PEM private key block is
-  refused, and a key set with a private or symmetric member is refused, so key material staged in
-  the wrong file never loads. The runtime still parses the JWKS or PEM before use.
-- If a runtime checks its configuration path with the shared trusted path rule, give it an absolute,
-  normalised path without symbolic links. In production, root or the runtime user must own the file
-  and its ancestors. Clear group and other write access. The rule permits a root-owned sticky
-  ancestor.
-- In a container deployment, check the owner and mode as seen by the runtime user. Run the
-  product's production configuration check, then confirm readiness. To verify a CA or key set,
-  also exercise an operation that connects to the configured peer or verifies its token.
-
-{/* Evidence: crates/registry-platform-config/src/blocks.rs, JwksSource, DatabaseConfig, DatabaseMember;
-    crates/registry-platform-config/src/loader.rs, require_trusted_runtime_path;
-    crates/registry-platform-config/src/secrets.rs, SecretResolver, resolve_public_document, open_secret_file;
-    crates/registry-platform-config/src/secrets_tests.rs, a_public_document_drops_only_the_read_checks, a_public_document_holding_a_private_key_is_refused;
-    crates/registry-breg/src/action_evidence_config.rs, public_jwks_document. */}
-
-## Check BReg and Casework authority
-
-1. Use separate migration and runtime database roles with TLS. Run the product's doctor against
-   the deployed runtime configuration and confirm the serving credential cannot activate packages.
-2. Review scopes, access profiles, source requests, and disclosure rules as governed input.
-   Verify the exact issuer, audience, admitted clients, scopes, and selected access profiles with
-   both permitted and refused synthetic calls.
-3. For BReg, verify the installed package digest and current database activation before serving.
-   A package carries digests, not signatures. Test row and field disclosure with a least-privilege caller as well
-   as the administrator.
-4. For Casework, bootstrap only the intended teams and queues. Test requester, reviewer, and
-   supervisor separation, initiator exclusion, distinct approvals, and a revoked Directory member.
-   Resolve the doctor's distinct-approver warning before relying on a multi-approval stage.
-5. Keep current-source human display on the caller's own token and source profile. Give the
-   service status credential only its declared read purpose. Deploy BReg and Casework at matching
-   versions, and verify that Casework approval alone cannot apply a producer mutation.
-6. Reconcile a mutation whose response was lost. Archive service and operator audit streams, and
-   test the separate database restore and payload retention procedures with synthetic data.
-
-Treat a failed negative test as an authorisation or deployment defect.
-Correct the responsible policy, grants, or credentials and rerun the test before exposing traffic.
-
-{/* Evidence: crates/registry-breg/src/startup.rs; crates/registry-breg/src/auth.rs;
-    crates/registry-breg/tests/http_auth.rs;
+{/* Evidence: crates/registry-breg/src/startup.rs; crates/registry-breg/src/auth.rs; crates/registry-breg/tests/http_auth.rs;
     crates/registry-casework/src/auth.rs; crates/registry-casework/src/review.rs;
-    crates/registry-casework/tests/review_postgres.rs;
-    crates/registry-casework/tests/breg_review_journey.rs;
-    crates/registry-casework/src/config.rs. */}
-
-## Freeze the Registry Evidence package and target
-
-- Mount the installed package and its artifacts, the deployment target's `runtime.yaml`, and each
-  named CA bundle read-only and non-writable to the service process. Apply the
-  [secret root rule](#secret-files) separately. Keep every bound source extract non-writable too.
-  Registry Evidence refuses writable deployment inputs before serving.
-- Freeze the package and target before proving or serving them, then prove the frozen bytes on the
-  target host:
-
-  ```sh
-  chmod -R a-w "<installed-package>" && chmod 444 "<deployment-target>/runtime.yaml"
-  evidence check --runtime-config "<deployment-target>/runtime.yaml" \
-    --require-runtime-dependencies --require-audit-under "<audit-root>"
-  evidence evaluate --runtime-config "<deployment-target>/runtime.yaml" \
-    --fixture "fixtures/<cases>.yaml"
-  ```
-
-- Review the complete simultaneously enabled bundle as one disclosure surface, including threshold
-  ladders, overlapping categories, more precise regions, jurisdiction variants, coexisting
-  revisions, and relationship combinations. A declared `disclosureGuard` family is an operator
-  attestation, not a semantic classifier.
-- Confirm that no two authority paths cover the same requirement, purpose, and subject tuple.
-  Startup does not detect that overlap. Request-time evaluation denies the ambiguous request.
-- Keep `responseFormats` at the signed default unless a reviewed decision widens it. Unsigned output
-  is transport-authenticated convenience and is never later-verifiable evidence.
-
-{/* Evidence: crates/registry-evidence/src/bundle.rs, BundleError::NotImmutable,
-    validate_read_only, validate_secret_root, and map_extract_capture_error. */}
+    crates/registry-casework/tests/review_postgres.rs; crates/registry-casework/tests/breg_review_journey.rs;
+    crates/registry-casework/src/config.rs;
+    crates/registry-evidence/src/bundle.rs, BundleError::NotImmutable, validate_read_only, validate_secret_root, and map_extract_capture_error. */}
 
 ## Audit destination and retention
 
-- Registry Evidence, Render, BReg and Casework configure the shared audit writer through their
-  `audit` block. It selects `file` or `stdout`. A file destination also sets `path`, `rotateBytes`
-  (100 MiB by default), and
-  `retentionDays` (90 by default). Put the path on durable storage in a directory owned by the service
-  user and not writable by group or others.
-- Audit is fail-closed. Registry Evidence durably accepts an access-attempt entry before every source
-  stage and a disclosure-release entry before returning the response. Render accepts its request
-  entry before work and response entry before release. A full or unwritable disk stops those
-  operations instead of degrading to best-effort logging.
-- Run one process per audit path. The writer holds an exclusive `<path>.lock` for its lifetime. Give
-  each replica a separate path, or use `stdout` and collect every stream centrally.
-- After any failed write, the writer refuses later entries until restart. Readiness rechecks the
-  active file, so renaming, truncating, or replacing it under a running process revokes readiness.
-- Rotation renames the active file to `<path>.<sequence>` and removes sealed files older than
-  `retentionDays`. Ship each sealed file before local retention deletes it.
-- The log has no hash chain or signature. Ship sealed files or `stdout` to append-only storage the
-  service account cannot change. The products do not prove remote receipt.
-- Before first use of the shared writer, archive older chained audit segments and start with a fresh
-  path so the new retention policy cannot delete the old format unexpectedly. The writer refuses an
-  active file whose first entry has the older hash-chained shape.
-- Every Registry Evidence pseudonym carries `audit.hashKeyVersion`. Raise that version when rotating
-  the audit master, and retain the old master for as long as older pseudonyms must be recomputable.
+- Evidence, Render, BReg, and Casework share `audit` (`file` with `path`, `rotateBytes` default 100 MiB, `retentionDays` default 90, or `stdout`). Place file paths on durable storage owned by the service user with group/other write cleared.
+- **Fail-closed**: Evidence accepts attempt audit before source calls and release audit before answering. Render audits before work and before release. Disk failures stop requests and fail readiness until restart (renaming or truncating the active file also revokes readiness).
+- **One process per file**: the writer holds `<path>.lock`. Give each replica its own path or collect `stdout` centrally.
+- **Off-host tamper evidence**: journals are unchained and unsigned. Ship sealed rotated files (`<path>.<sequence>`) or `stdout` to append-only storage before `retentionDays` deletes them. Archive legacy hash-chained logs before switching (the writer refuses an active file starting with a chained entry).
+- Raise `audit.hashKeyVersion` when rotating Evidence's audit master key and retain the old master while older pseudonyms must remain recomputable.
 
 {/* Evidence: crates/registry-platform-audit/src/lib.rs;
-    crates/registry-platform-audit/src/writer.rs,
-    open_refuses_a_leftover_hash_chained_journal_file;
+    crates/registry-platform-audit/src/writer.rs, open_refuses_a_leftover_hash_chained_journal_file;
     crates/registry-evidence/src/server.rs; crates/registry-render/src/server.rs. */}
 
-## Transport and edge
+## Transport, edge, and incident response
 
-- Terminate TLS and manage certificates at a reviewed reverse proxy or load balancer.
-- Take runtime updates on a deliberate cadence. Track advisories against pinned base images and edge
-  components as well as the runtime.
-- Keep the refusal surface uninformative end to end. Do not let the edge add distinguishing error
-  pages, redirects, or timing differences in front of the runtime's closed problem shapes.
-- Alert on the runtime's refusal counter. Each runtime counts every refused request by the check that
-  refused it, in `<product>_request_refusals_total{check}`, and writes one `request refused` log line
-  per refusal with no caller value. The line is limited to five per check per minute, so the counter
-  is the signal ([refused requests](../#refused-requests)).
-- Treat loopback as one rule on every outbound destination. A host is loopback when it is an
-  address in `127.0.0.0/8`, `::1` or an IPv4-mapped form of a `127.0.0.0/8` address, or the name
-  `localhost`, which the runtime connects to only through loopback addresses. `a.localhost` and
-  `localhost.` are ordinary named hosts. Allow plain `http` only to loopback.
-  The runtime trusts loopback, so anything that shares its host or Pod network can stand in for a loopback issuer or database.
-- Leave `allowedPrivateCidrs` out unless a destination needs a private address. An omitted or empty
-  list admits no private address. Name the smallest range that holds the service when one does.
-- Do not let an edge cache store an authenticated response. BReg, Casework and Registry Evidence
-  mark such responses `no-store`. Render marks only its error responses, so set the cache policy for
-  Render at the edge.
-- Bind Registry Evidence to loopback, a private IPv4 address, or a unique-local IPv6 address. A
-  wildcard bind needs `networkExposure: container-private` on a container network. Its
-  runtime fixes `tlsTermination` to `operator-controlled-upstream` and
-  `trustProxyIdentityHeaders` to `false`, and it validates tokens itself.
-- Leave `metricsListener` unset unless needed. When present, bind it to a distinct private address.
-  It serves only `GET /metrics`, and the Evidence listener does not serve metrics.
-- Size Registry Evidence `rateLimits` as per-process, in-memory budgets. N replicas multiply each
-  limit by N, and restart restores the full budget. Set the failed-selector budget deliberately and
-  enforce per-client quotas at the gateway.
-- Keep every Evidence source hop on a private network where possible. Give Registry Evidence a
-  dedicated source credential scoped to the exact operation the bundle performs.
-- Use `https` for every Evidence HTTP source. Plain `http` is accepted only to a numeric loopback
-  host, where no certificate is checked. Registry Evidence
-  ignores `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`, and `NO_PROXY`, follows no redirect, and
-  has no application proxy setting.
+- **TLS and caching**: terminate TLS at a reviewed proxy, keep edge errors uninformative (no distinguishing error pages or timing leaks), and disable edge caching for authenticated responses (BReg, Casework, and Evidence send `no-store`, while Render marks errors only).
+- **Network bounds**: keep `metricsListener` unset or bound to a distinct private address. Leave `allowedPrivateCidrs` unset unless needed, naming the smallest range when required. Allow plain HTTP only to loopback (remember anything sharing host/Pod loopback can impersonate a loopback peer). Evidence binds loopback/private addresses (`networkExposure: container-private` for container wildcards), fixes `trustProxyIdentityHeaders: false`, ignores proxy environment variables, follows no redirects, and needs dedicated least-privilege HTTPS source credentials.
+- **Limits and monitoring**: size Evidence `rateLimits` per process (multiplied by replica count) and enforce per-client quotas at the edge. Alert on `<product>_request_refusals_total{check}` ([Refused requests](../#refused-requests)).
+- **Incident response**: know [Report a vulnerability](../report-a-vulnerability/) beforehand. For a compromised Evidence signing key, disable Transit signing, remove its public JWK, add its thumbprint to `signing.revokedKeyIds`, activate a replacement (or stop serving), and restart issuers/consumers (Evidence has no assertion revocation). Rotate compromised source credentials and copy local audit directories before retention prunes them. For unexpected `403 evidence.denied`, inspect local config in order (audience, grant, authority, purpose, subject roles, response format) and check the request log `category`.
 
-## Posture and bundle replacement
+## Pre-handoff verification
 
-- Rehearse replacement of a governed Evidence bundle. The time to withdraw a disclosure is the
-  deployment pipeline's, so measure it before an incident.
+Verify on synthetic data and record results:
 
-Registry Evidence exposes no posture route. Its posture is the exact package and closed runtime file
-it loaded, mounted read-only, with no reload, merge, governed-field override, or fallback. Record
-the package digest and retain the runtime file with the deployment record. One process serves one
-operator-controlled trust domain. Mutually distrustful issuers or customers require separate
-deployments, signers, bundles, and audit boundaries.
+1. Valid, missing, invalid, expired, wrong-issuer, and under-scoped tokens (denials reach no source).
+2. Unknown config keys refused, audit failures block release, and every `/ready` reports `posture: production`.
+3. Evidence readiness checks subject-binding key, signer, audit sink, and source credentials (verify a real assertion offline because `/ready` does not query sources).
+4. Source timeouts, size caps, backup, restore, and rollback triggers with named owners.
 
-## Incident response
-
-- Know the [private vulnerability reporting channel](../report-a-vulnerability/) before an incident.
-- For a compromised Evidence signing key, disable provider signing authority, remove its public
-  JWK, add its thumbprint to `signing.revokedKeyIds`, and activate a checked replacement or leave
-  the service unavailable. Restart affected issuers and consumers. Registry Evidence has no
-  assertion revocation or status feature, so use short validity windows and key denylisting.
-- Rotate a compromised source credential at the source and restart the affected process.
-- Preserve shipped audit copies and copy the entire local audit directory, including sealed files,
-  before retention removes them.
-- A `403 evidence.denied` deliberately does not identify the failed authorisation check, and the
-  audit entry for the refusal is the same whichever check failed. Check trusted local configuration
-  in this order: audience, matching grant, authority, purpose and subject roles, then
-  response-format permission. The request log's `category` field separates an authorisation refusal
-  from a response-format refusal.
-
-## Verify
-
-Before handoff, confirm each of the following with synthetic data and record the result.
-
-1. Exercise valid, missing, invalid, expired, wrongly issued, and insufficiently scoped credentials.
-   Record the authenticated and unauthenticated results.
-2. Confirm that a denial reaches no source.
-3. Confirm that configuration cannot widen access through an unknown or ignored field.
-4. Confirm that an audit failure blocks release.
-5. Test source timeout and size-limit behaviour, backup, restore, and rollback. Record the rollback
-   trigger and the responsible operator.
-
-Check that each serving product reports `posture: production` in its readiness response.
-
-Confirm that Registry Evidence readiness rechecks the subject-binding key, signer, pinned audit sink,
-and every source credential. It does not send an evidence-data request, so readiness does not prove
-that a source returns data. Verify a stored assertion offline with independently retained
-expectations, and confirm an audited request reaches the configured durable sink.
-
-## Troubleshooting
+### Common startup refusals
 
 | Symptom | Cause | Fix |
 | --- | --- | --- |
-| Registry Evidence refuses a non-immutable input | The package, `runtime.yaml`, captured artifact, or CA bundle is writable | Freeze the package and target and restart |
-| Registry Evidence refuses `/secretProviders/file/root` | The directory fails the [secret root rule](#secret-files) | Apply the fix in the diagnostic and rerun the runtime dependency check |
-| Registry Evidence refuses an invalid bound source extract | The named extract is writable | Make the extract non-writable and restart |
-| A second Registry Evidence process reports a locked audit sink | Two processes share one `audit.path` | Use one writer per path or use distinct paths or `stdout` per replica |
-| Registry Evidence returns `403 evidence.denied` unexpectedly | Audience, grant, authority, purpose, subject, or format authorisation failed | Check local configuration in the incident-response order and read the request log's `category` |
+| Evidence refuses non-immutable input or extract | Package, `runtime.yaml`, CA bundle, or SQLite extract is writable | Freeze inputs read-only and restart |
+| Evidence refuses `/secretProviders/file/root` | Directory fails [Secret files](#secret-files) root rule | Fix ownership/mode and rerun `evidence check --require-runtime-dependencies` |
+| Second process reports locked audit sink | Two replicas share one `audit.path` | Assign distinct paths or use `stdout` |
+| Unexpected `403 evidence.denied` | Auth/grant/purpose/subject/format mismatch | Inspect local config in incident-response order and read log `category` |
 
 ## Next
 

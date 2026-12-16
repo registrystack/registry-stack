@@ -106,6 +106,14 @@ test('the application comparison cites the adult mock for the verified region', 
   assert.ok(comparison.includes('`' + record.residence_region + '`'));
 });
 
+test('the application warns about the bearer copy before preparing the local request', () => {
+  const command = steps.find((step) => step.code?.startsWith('rstack evidence request prepare'));
+  const before = application.slice(0, application.indexOf(command.code));
+  assert.match(before, /\.evidence\/requests\/age-checker\//u);
+  assert.match(before, /authorization\.curl/u);
+  assert.match(before, /bearer token/iu);
+});
+
 test('the local application reuses the age checker from the access tutorial', () => {
   assert.deepEqual(errors, []);
   assert.equal(frontmatter(application).tutorial_test.after, `tutorials/${access}`);

@@ -14,47 +14,30 @@ locale: en
 standards_referenced: []
 ---
 
-Start with the product's own check, health, readiness, and audit surfaces. Keep diagnostic output
-bounded and value-free.
+A service can pass its health check and still refuse a request.
+Start with the failed call's time, trace identifier, product version and [problem code](../../../reference/errors/).
+Keep tokens, private keys, subject data and responses out of tickets and logs.
 
-## Prerequisites
+If a write timed out or audit failed after a commit, [check the original operation](../../stuck-work/) before issuing another request.
+Readiness cannot tell you whether the change took effect.
 
-- Use an active `rstack` installation that includes the managed Evidence component for these
-  `rstack evidence` commands.
-- Record the binary version, package or configuration revision, and trace identifier.
-- Use a synthetic subject or non-production registry record.
-- Keep tokens, credentials, source responses, and private keys out of tickets and logs.
+## Check the service
 
-## Inspect the runtime surfaces
-
-| Surface | Use | Boundary |
-| --- | --- | --- |
-| `GET /health` | Process liveness | Does not check dependencies or data freshness; Registry Evidence stays healthy when a source credential is unavailable |
-| `GET /ready` | Traffic admission | Evidence checks signing, audit, subject binding, and source credentials; it does not request evidence data |
-| Product audit records | Security and request evidence | Local entries are not chained or signed; use copies shipped to append-only storage and join request phases by `correlation` |
-| `GET /openapi.json` | Released API shape | Evidence serves the release artifact; it does not describe deployment-specific grants or source behaviour |
-| Evidence `GET /metrics` | Bounded operational counts and latency | Exists only on a configured separate listener and uses closed labels without request content |
-
-Query health and readiness through the same network path used for traffic admission:
+Use the same network path as the caller. Check `/health` for liveness, then `/ready` to see whether the service can take traffic.
+For example, with the Evidence component installed, replace `<evidence-host>` with your service host.
 
 ```sh
 rstack evidence api /health --url 'https://<evidence-host>'
 rstack evidence api /ready --url 'https://<evidence-host>'
 ```
 
-Registry Evidence's closed problem-code catalogue is the
-[Evidence problems reference](../../../reference/evidence-problems/). It needs no separate CLI
-catalogue because the codes are fixed by the public contract.
+Check the package and configuration revisions. Match the request to its audit phases and test the failing dependency separately.
+Use synthetic records to reproduce a fault.
 
-## Diagnose the failure class
+## Diagnose Registry Evidence
 
-1. Confirm the process loaded the expected configuration and package.
-2. Check health, then readiness. A healthy process may still refuse requests when a required source,
-   audit sink, or key is unavailable.
-3. Match the HTTP status and stable problem code to the product reference.
-4. Use the trace identifier to locate the value-free audit or operational record.
-5. Reproduce the request with the smallest supported client call.
-6. Test the external dependency separately using its operator-owned diagnostic path.
+Readiness checks signing, audit, subject binding and source credentials without requesting source data.
+If the service is ready, use the [Evidence problem code](../../../reference/evidence-problems/) to narrow the cause.
 
 ### Source access and authorisation
 
@@ -73,23 +56,15 @@ a production record.
 
 ### Offline fixture reproduction
 
-Ask an offline fixture run to explain which stages it reached:
+From the editable project, substitute the target file and a synthetic fixture that reproduces the failure.
 
 ```sh
-evidence evaluate --runtime-config "<deployment-target>/runtime.yaml" \
-  --fixture "fixtures/<cases>.yaml" --explain
-evidencectl test "<editable-project>" \
-  --target "<deployment-target>" --explain
+rstack evidence test . --target "<target>.yaml" --fixture "fixtures/<cases>.yaml" --explain
 ```
 
-The trace names `prepare`, `acquire`, `extract`, `derive`, `validate`, `construct`, `sign`, and
-`expect` stages and, for multi-call acquisition, each call role. `--explain-format json` emits the
-same trace as one document.
-
-Explanation output contains shapes only: member names, counts, and identifiers, never selector,
-source, fact, derived, or response values. Each fixture declares values that must never appear, and
-the run refuses to print a trace containing one. This facility is offline only; diagnose served
-requests from their public problem and audit phases.
+Look for the last stage reached and the role of each source call.
+The trace includes names, counts and identifiers. It omits selector, source, derived and response values.
+If a value marked private by the fixture appears, the tool refuses to print the trace.
 
 {/* Evidence: crates/registry-evidence/src/runtime.rs, pack_source_failure;
     crates/registry-evidence/src/trace.rs;
@@ -97,25 +72,22 @@ requests from their public problem and audit phases.
 
 ## Diagnose Base Registry Engine (BReg) and Casework
 
-Start with the operator checks against the runtime configuration you intend to serve:
+Run the commands for the service you operate, using its runtime file.
+These examples use the [managed installer](../../../configure/run-a-project-with-rstack-dev/#install-or-update-rstack).
+
+For BReg, check dependencies, then compare the installed package with the database.
 
 ```sh
-bregctl doctor --runtime-config /etc/breg/runtime.yaml
-bregctl verify --runtime-config /etc/breg/runtime.yaml
-caseworkctl doctor --runtime-config /etc/registry-casework/runtime.yaml
-caseworkctl status --runtime-config /etc/registry-casework/runtime.yaml
+rstack breg doctor --runtime-config /etc/breg/runtime.yaml
+rstack breg verify --runtime-config /etc/breg/runtime.yaml
 ```
 
-BReg doctor checks deployment dependencies; verify compares the installed package and database.
-Casework doctor checks configuration, secrets, database, audit readiness, and review staffing.
-Casework status reports the active package and database activation state.
-A warning about insufficient distinct approvers calls for more eligible people on the serving team,
-not another claim by the person who already approved.
+For Casework, check credentials, database, audit and staffing, then confirm which package is active.
 
-Probe each service's `/health` and `/ready`, then match a failed request's stable code to the
-[BReg API reference](../../../reference/breg-api/) or
-[Casework API reference](../../../reference/apis/registry-casework/).
-Preserve its trace identifier and exact version without copying tokens or subject payloads.
+```sh
+rstack casework doctor --runtime-config /etc/registry-casework/runtime.yaml
+rstack casework status --runtime-config /etc/registry-casework/runtime.yaml
+```
 
 For a Casework source refusal, check the human's source profile and the pinned context contract.
 `source.version-mismatch` or `source.version-unavailable` requires a matching BReg/Casework
@@ -125,9 +97,7 @@ For `review.query-too-broad`, narrow the queue or exact subject and check the co
 live-reference filtering and sorting require a complete bounded scan.
 Do not substitute the service status credential for the human display credential.
 
-If a mutation response was lost or audit failed after commit, reconcile the original operation
-before issuing a new key. Readiness alone cannot tell you whether that mutation committed.
-Use `BREG_LOG` or `CASEWORK_LOG` at `info`, `warn`, or `error`; neither accepts a debug filter.
+Use `BREG_LOG` or `CASEWORK_LOG` at `info`, `warn` or `error`. Neither accepts a debug filter.
 
 {/* Evidence: crates/registry-bregctl/src/doctor.rs;
     crates/registry-breg/src/runtime_config.rs;
@@ -150,16 +120,8 @@ Use `BREG_LOG` or `CASEWORK_LOG` at `info`, `warn`, or `error`; neither accepts 
 Do not enable broader source access, disable audit, accept an unknown configuration field, or log a
 protected response to make diagnosis easier.
 
-## Expected evidence
-
-Keep the exact version and revision, timestamped health and readiness status, bounded check output,
-stable problem code, Evidence `traceId` or W3C `traceparent`, shipped value-free audit phases,
-synthetic canary outcome, dependency status, recovery action, and traffic-admission decision. The
-public trace identifier is not the internal audit operation identifier. Do not retain the assertion,
-access token, credential, or source values.
-
-These surfaces prove only the checks they run. They do not prove off-host audit completeness, legal
-approval, source-domain correctness, backup freshness, or an untested client journey.
+Keep the diagnostic results, audit phases and recovery decision with the incident record.
+The public trace identifier and internal audit operation identifier are different.
 
 ## Recover
 

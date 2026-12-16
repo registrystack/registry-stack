@@ -11,56 +11,30 @@ locale: en
 standards_referenced: []
 ---
 
-If you operate pages behind an Envoy gateway, use `registry-session` to hold signed-in people's tokens on the server.
-The gateway attaches the person's own token when a page calls a product.
-The service checks each call.
-For Casework reviews that read live Base Registry Engine (BReg) context, configure a private review door.
-
-{/* Evidence: crates/registry-session/src/lib.rs command;
-    crates/registry-session/src/check.rs Checker, Decision;
-    crates/registry-session/src/check/review_door.rs review_router. */}
+Use `registry-session` behind an Envoy gateway to keep signed-in users' OAuth tokens on the server
+while Envoy attaches each person's bearer token on authorised product calls.
 
 ## Before you start
 
-You need an identity provider and the products your pages call.
-The service is a relying party, not an identity provider or token issuer.
-It uses authorisation-code sign-in with PKCE and obtains one token set per distinct audience.
-When a kind signs in at `issuer`, that provider must return JWT access tokens with a readable audience, a lifetime and refresh tokens.
-Each access token must carry the same `sub` as the ID token.
-A kind with a [separate sign-in provider](#configure-a-separate-sign-in-provider) exchanges its ID token for product access tokens at `issuer`.
-Use one when your provider issues a different subject in its access tokens, for example a subject per application.
+- Identity provider and products: `registry-session` is a relying party using authorisation-code
+  flow with PKCE, obtaining one token set per distinct audience. Native `issuer` sign-ins require
+  JWT access tokens with readable audience, lifetime, refresh tokens, and the same `sub` as the ID
+  token. Otherwise use a [separate sign-in provider](#configure-a-separate-sign-in-provider).
+- Install: published from v0.51.0 for Linux amd64/arm64 and macOS arm64 (`rstack install session`
+  from v0.55.0, or `ghcr.io/registrystack/registry-session` by digest from v0.52.0 with runtime
+  config at `/etc/registry-session/runtime.yaml` and audit dir writable by UID 65532).
+- Topology: run **one replica** (sessions are in-memory only, restarts require re-sign-in). Put TLS
+  in front of the public listener, and keep `checkListener` (and `reviewCheckListener` if enabled)
+  reachable **only** by Envoy because responses carry bearer tokens.
 
-Numbered releases from v0.51.0 publish `registry-session` for Linux amd64, Linux arm64 and macOS arm64, beside the release's `SHA256SUMS`.
-On v0.55.0 and later, install it with `rstack install session`.
-You can also download the asset for your platform or build it with `cargo build --locked -p registry-session`.
-For v0.52.0 and later, you can also use
-`ghcr.io/registrystack/registry-session` pinned to the digest in your verified
-release manifest. Mount your runtime configuration at
-`/etc/registry-session/runtime.yaml`, provide the referenced credentials and
-mount the audit directory writable by UID 65532.
-Use `registry-session --help` for its command tree.
-
-{/* Evidence: crates/registry-session/src/signin.rs authorization_location, complete;
-    crates/registry-session/src/issuer.rs access_token_accepted, redeem;
-    crates/registry-session/Cargo.toml;
-    release/scripts/release_roster.py SESSION_IMAGE_FIRST_RELEASE;
-    release/docker/Dockerfile.registry-session. */}
-
-Run one replica.
-Sessions live only in memory, so a restart requires people to sign in again.
-Put TLS in front of the public listener.
-Make the check listener reachable only by the gateway: its answers can carry bearer tokens.
-If you enable [Casework source reads](#configure-casework-source-reads), keep the review check listener private to the gateway too.
-
-{/* Evidence: crates/registry-session/src/store.rs Store;
-    crates/registry-session/src/check.rs Decision;
-    crates/registry-session/README.md. */}
+{/* Evidence: crates/registry-session/src/signin.rs; crates/registry-session/src/issuer.rs;
+    crates/registry-session/src/store.rs; crates/registry-session/src/check.rs;
+    release/scripts/release_roster.py; release/docker/Dockerfile.registry-session. */}
 
 ## 1. Write the runtime file
 
-Save this synthetic example as an absolute path such as `/etc/registry-session/runtime.yaml`.
-Replace its issuer endpoints, client id, scopes and upstream clusters with your deployment's values.
-The example assumes [Base Registry Engine (BReg)](../../start/breg-quickstart/) uses the person audience.
+Save as an absolute path such as `/etc/registry-session/runtime.yaml` (replace synthetic hosts,
+clients, scopes, and clusters, store secret files readable only by the service account):
 
 ```yaml
 apiVersion: id.registrystack.org/formats/platform/session-runtime/v1alpha1
@@ -116,116 +90,29 @@ audit:
   path: /var/lib/registry-session/audit.jsonl
 ```
 
-{/* Evidence: crates/registry-session/src/config.rs RuntimeConfig, IssuerConfig,
-    SessionConfig, SignInConfig, ModuleConfig, PageConfig, GatewayConfig, WhoAmIConfig;
-    products/platform/generated/session-runtime/session-runtime.schema.json. */}
+Key configuration rules:
 
-`listener.bind` serves the public session routes behind your gateway.
-`checkListener` serves the gateway check and must use a different address.
-Both inherit the listener's TLS-termination and network-exposure settings.
-Use addresses that your gateway can reach.
-The loopback listener addresses in this example require `session.example.org` to resolve to that same host from the gateway.
+- `publicOrigin` is lowercase scheme + host (no path, slash, or default port). All `issuer`
+  endpoints are explicit (no discovery), and `issuer.attemptTimeoutMilliseconds` must be lower than
+  `gateway.checkTimeoutMilliseconds`.
+- Posture defaults to `production`. For local HTTP loopback gateways, pass `--posture development`
+  (or `REGISTRY_STACK_POSTURE=development`) and set `listener.tlsTermination: development-loopback`
+  (optional `cookieNamespace` supports HTTPS previews behind a dev TLS proxy with `__Host-`
+  cookies).
+- Modules declare `product: breg`, `documents`, `casework`, or `evidence-oid4vp` (only `breg` and
+  `documents` may share `audience: person` in the hosted generator, and `rstack dev` supports Base Registry Engine (BReg)
+  only, other products need a dedicated audience URI, moving a module to its own audience adds one
+  browser hop for native sign-in or one exchange for external sign-in). Set `signIns: []` on a
+  service-only module reached only via `asService`. Pages choose one mode (`signIn: <kind>` or
+  `public: true` for unsigned `GET`/`HEAD`).
+- Prefixes with a trailing `/` match descendants only, without a trailing `/` they match the exact
+  path and segment-boundary descendants (`path_separated_prefix`). `/a/b` and `/a/b/` collide, and
+  prefixes at or under `/session` are refused. To serve a signed-in page at `/`, set `match: exact`
+  on `prefix: /`.
 
-`publicOrigin` is the browser's origin: lower-case scheme and host, without a path, trailing slash or default port.
-`issuer.id` is the issuer identifier compared exactly.
-Every endpoint is explicit, without discovery.
-Keep `issuer.attemptTimeoutMilliseconds` below `gateway.checkTimeoutMilliseconds`.
-
-{/* Evidence: crates/registry-session/src/config.rs RuntimeConfig, IssuerConfig,
-    gateway_findings;
-    crates/registry-session/src/runtime.rs Service. */}
-
-The session service defaults to production.
-For a local HTTP gateway, pass `--posture development` or set `REGISTRY_STACK_POSTURE=development` for each session command.
-Set `listener.tlsTermination` to `development-loopback`.
-The service refuses this setting in production and reports it as a warning in development.
-Set `publicOrigin` to the exact origin you open.
-The default cookies require a browser that accepts `Secure` cookies on loopback HTTP, such as Chrome.
-The local browser preview that `rstack dev` starts uses separate HTTP cookies for each run.
-For a manual configuration with the default cookies, use the HTTPS example above if your browser requires TLS.
-
-For a development preview behind a TLS proxy, you can configure an HTTPS `publicOrigin` with `cookieNamespace` under `development-loopback`.
-On HTTP loopback, the namespaced Session and sign-in cookies use per-run names without the `__Host-` prefix.
-On HTTPS, they carry the `__Host-` prefix and are host-only, `Secure`, `HttpOnly` and `SameSite=Lax`.
-Use a dedicated development host for the preview.
-
-{/* Evidence: crates/registry-session/src/config.rs loopback_origin, DEVELOPMENT_LOOPBACK;
-    crates/registry-session/src/main.rs declared;
-    crates/registry-session/tests/binary.rs the_runtime_file_requires_development_posture_for_loopback_http;
-    crates/registry-session/src/cookies.rs BrowserCookie;
-    crates/registry-rstack-dev/src/products.rs prepare_application;
-    crates/registry-session/tests/public.rs session_cookies_are_secure_and_host_only_in_both_postures. */}
-
-Each module names a path prefix and its token audience.
-`audience: person` selects `personAudience`.
-Declare `product: breg` or `product: documents` on each member route.
-The `id` remains the route's own identifier.
-To migrate an existing runtime, add `product` to each person-audience route and give each host-specific route its own absolute audience URI.
-A host-specific route can omit `product`.
-Choose one mode for each page. For example, `signIn: staff` requires a staff session and
-`public: true` admits unsigned `GET` and `HEAD`.
-A module's optional `signIns` restricts which kinds reach its browser route.
-Use `signIns: []` for a service-only module that a public function reaches through `asService`.
-An empty list excludes all browser sessions.
-Products still decide what the person may read or change.
-
-{/* Evidence: crates/registry-session/src/config.rs ModuleConfig, PageConfig, admits;
-    crates/registry-session/src/config.rs kind_findings, public_mode_pages_require_exactly_one_mode;
-    crates/registry-session/src/check.rs unsigned_public_page_and_function_do_not_inherit_the_cookie;
-    crates/registry-session/src/offline.rs receipt_findings;
-    crates/registry-session/README.md. */}
-
-Module and page prefixes support two forms:
-
-- A prefix ending in `/` covers paths starting with that prefix.
-  For example, `/api/functions/` covers `/api/functions/renew` but does not cover `/api/functions`.
-- Without a trailing slash, the prefix covers its exact path and descendants at a segment boundary.
-  For example, `/api/functions/renew` covers that path and `/api/functions/renew/x`, but not `/api/functions/renewal`.
-  Envoy matches this form with `path_separated_prefix`.
-
-You cannot declare both `/a/b` and `/a/b/`: the runtime treats them as one prefix.
-Module and page prefixes at `/session` or beneath it are refused.
-A sibling such as `/sessions` is allowed.
-
-{/* Evidence: crates/registry-platform-config/src/session_functions.rs clean_prefix, prefix_holds;
-    crates/registry-session/src/config.rs route_findings,
-    a_prefix_and_the_same_path_with_a_slash_are_refused_as_one_prefix,
-    a_prefix_under_the_session_routes_is_refused,
-    a_prefix_without_a_slash_holds_its_path_and_the_paths_below_it;
-    crates/registry-session/src/gateway.rs a_prefix_without_a_slash_is_matched_at_a_segment_boundary;
-    crates/registry-session/src/schema.rs route_prefix_schema. */}
-
-To serve a signed-in page at your origin root, declare the exact page match.
-
-```yaml
-pages:
-  - prefix: /
-    match: exact
-    signIn: citizen
-    upstream:
-      cluster: pages
-```
-
-The page's sign-in kind applies to `/` and requests such as `/?view=home`.
-Assets, Session endpoints, product modules and function paths follow their own routes.
-Live `rstack dev` previews with more than one sign-in kind also require `match: exact` on `/` so development server files outside every page prefix can be shared across the file's signed-in kinds.
-`rstack service session-functions --check` refuses an overlapping root prefix and names `match: exact` as the fix.
-
-{/* Evidence: crates/registry-platform-config/src/session_functions.rs PageMatch;
-    crates/registry-rstack/tests/session_functions.rs hosted_functions_accept_an_exact_root_page_and_refuse_conflicts;
-    crates/registry-rstack-dev/src/preview.rs check_session_ui_pages;
-    crates/registry-session/tests/binary.rs pinned_envoy_serves_an_exact_root_page_and_functions_on_one_origin. */}
-
-Store the client secret and audit hash key in the files their references name.
-Declare the file provider root and keep the files accessible only to the service account.
-Startup resolves the references and opens the audit destination before listening.
-`me.claims` selects the verified identity claims returned by `GET /session/me`.
-That route returns no token and does not renew one.
-
-{/* Evidence: crates/registry-session/src/runtime.rs build_with_clock;
-    crates/registry-session/src/public.rs me;
-    crates/registry-session/src/signin.rs allowed_claims;
-    crates/registry-platform-config/src/secrets.rs. */}
+{/* Evidence: crates/registry-session/src/config.rs; crates/registry-session/src/runtime.rs;
+    crates/registry-session/src/cookies.rs; crates/registry-platform-config/src/session_functions.rs;
+    crates/registry-session/tests/public.rs; crates/registry-session/tests/binary.rs. */}
 
 ### Configure call context signing
 
@@ -323,8 +210,13 @@ If a verifier answers `400 call-context.invalid` after the switch, restore the c
 
 ## 2. Declare the identity application
 
-In your identity deployment file, declare the same `personAudience` and a session application for each sign-in kind.
-For the runtime example, the relevant excerpt is:
+In your ThunderID `identity-deployment.yaml`, declare the matching `personAudience` and a
+`sessionApps` entry for each native sign-in kind (plus matching human roles in `service.yaml`),
+generate configuration via
+[Generate ThunderID configuration](../../operate/advanced/generate-identity-configuration/)
+(passing `--documents-runtime-config` when including Document Store), place `front-gateway/envoy.yaml`
+in front of ThunderID, and verify the session file against the receipt (add `--environment` for env
+expressions):
 
 ```yaml
 personAudience: https://api.example.org/person
@@ -339,64 +231,21 @@ sessionApps:
     roles: [citizen-reader]
 ```
 
-In the sibling `service.yaml`, declare `citizen-reader` as a human role and select BReg's
-`case-read` profile under `accessProfiles.breg`. Use the profile names and claim names in
-your products' identity facts.
-The product must admit the session application's client id.
-Provision the same client secret for the identity application and the service's secret reference.
-The generator configures authorisation-code and refresh-token grants for session applications.
-
-{/* Evidence: crates/registry-thunderid-tooling/src/identity_deployment.rs SessionApp;
-    crates/registry-thunderid-tooling/src/identity_generate.rs session_apps;
-    crates/registry-thunderid-tooling/src/render.rs;
-    crates/registry-thunderid-tooling/README.md. */}
-
-Only `breg` and `documents` can share the hosted generator's person audience.
-Each member's runtime must already declare that audience.
-The generator refuses overlapping member scope names and requires reachable interactive profiles to have a scope of their own.
-Other products keep separate audiences.
-The `personAudience` member in an `rstack dev` plan supports BReg membership only.
-
-{/* Evidence: crates/registry-thunderid-tooling/src/identity_facts.rs PERSON_AUDIENCE_PRODUCTS,
-    check_person_member;
-    crates/registry-thunderid-tooling/src/identity_generate.rs profile-without-own-scope;
-    crates/registry-rstack-dev/src/plan.rs person_audience, breg_may_be_a_person_audience_member. */}
-
-Generate the identity configuration through [Generate ThunderID configuration](../../operate/advanced/generate-identity-configuration/).
-Place the front gateway from `front-gateway/envoy.yaml` in front of the identity provider.
-Route nothing to the provider directly.
-
-When including the Document Store, `rstack identity generate thunderid` accepts `--documents-runtime-config FILE`.
-It drives `documentsctl generate identity-facts` against that runtime and its package.
-`RSTACK_DOCUMENTSCTL_BIN` selects an explicit tool binary.
-
-Then check the session file against the generated receipt:
-
 ```bash
 registry-session --runtime-config /etc/registry-session/runtime.yaml check \
   --identity-receipt /etc/registry-session/identity-out/identity-receipt.json
 ```
 
-The command exits 0 when accepted.
-It reads no secret and opens no socket.
-On a finding, correct the named member and rerun it.
-If a value uses an environment expression, add `--environment` with that variable set before comparing the receipt.
+{/* Evidence: crates/registry-thunderid-tooling/src/identity_deployment.rs;
+    crates/registry-thunderid-tooling/src/identity_generate.rs;
+    crates/registry-session/src/offline.rs; crates/registry-rstack/src/identity.rs. */}
 
-{/* Evidence: crates/registry-rstack/src/identity.rs;
-    crates/registry-documentsctl/src/identity_facts.rs generate;
-    crates/registry-thunderid-tooling/src/front_gateway.rs render;
-    crates/registry-session/src/offline.rs run, receipt_diagnostics, receipt_findings;
-    crates/registry-session/src/lib.rs command. */}
+## 3. Generate and verify Envoy configuration
 
-## 3. Generate the Envoy configuration
-
-### Standalone gateway on one host
-
-Use the standalone generator when Envoy, Session, and the module and page services share one
-host. Set `gateway.service.host` to a numeric loopback address in the Session runtime file.
-For a public HTTPS origin, terminate TLS in a reverse proxy on the same host and preserve the
-public authority when forwarding to Envoy. Supply the socket for each distinct cluster named
-by the configured modules and pages.
+For a single host (Envoy, Session, and upstreams on loopback), generate and validate a standalone
+Envoy file (tested with Envoy 1.39.6, add `--tls-certificate`, `--tls-key`, and
+`--route-inventory-out ... --checked-route breg` on `https://127.0.0.1:8443` when exporting a
+digest-pinned browser route inventory):
 
 ```bash
 registry-session --runtime-config /etc/registry-session/runtime.yaml gateway envoy \
@@ -407,250 +256,52 @@ registry-session --runtime-config /etc/registry-session/runtime.yaml gateway env
 envoy --mode validate --config-path /etc/envoy/envoy.json
 ```
 
-The generator verifies the complete configuration before replacing the output file.
-The Envoy command validates the file against the installed Envoy binary. Registry Stack tests
-it with Envoy 1.39.6. Use the fragment workflow when you need custom HTTP filters or upstreams
-on other hosts.
+To splice into an existing static Envoy config instead, generate fragments with `--out <dir>`,
+then:
 
-{/* Evidence: crates/registry-session/src/gateway/verify.rs, write_standalone;
-    crates/registry-session/tests/binary.rs, envoy_validates_the_generated_standalone_configuration. */}
+1. Place `http-filters.yaml` first in the public HTTP connection manager (ahead of host filters,
+   list every non-router host filter in `gateway.hostFilters` and opt in selectively with
+   `upstream.keepHostFilters` only for filters preserving path, route cache, and `Authorization`,
+   all host filters are disabled on `/session/`).
+2. Place `routes.yaml` first in the virtual host for `publicOrigin`, add `clusters.yaml`, and place
+   `local-reply.yaml` first in `local_reply_config.mappers`.
+3. Set `normalize_path: false`, `merge_slashes: false`, and
+   `path_with_escaped_slashes_action: KEEP_UNCHANGED` (or `REJECT_REQUEST`) with no
+   `path_normalization_options`, plus `strip_trailing_host_dot: true` (and
+   `strip_matching_host_port: true` when `publicOrigin` omits a port). Strip
+   `registry-session-answer` on all non-generated routes.
+4. Run `--check <fragments-dir>` and `--verify-assembled /etc/envoy/envoy.yaml`.
 
-### Export the checked BReg browser route
+The assembled verifier enforces inline static configuration and refuses redirects (run
+HTTP-to-HTTPS redirect outside this Envoy), deferred env listener addresses, dynamic routes,
+`upstream_http_filters`, credential-copying headers or local replies, other managers or host
+filters reaching private Session clusters, `%CEL(...)%`/`%TYPED_CEL(...)%`/`%COALESCE(...)%`/
+`%SECRET(...)%`/`%FILE_CONTENT(...)%` log formatters, and (when a functions or review door is
+enabled) any Lua, Wasm, Go, dynamic-module, or tap extension anywhere in the file.
 
-Use the dedicated loopback HTTPS assembly for checked route export. Set `publicOrigin` to
-`https://127.0.0.1:8443` and give each configured upstream a distinct numeric IPv4 loopback
-socket. Session's public and check binds must match the two sockets declared in `gateway.service`.
-Keep the issuer endpoints on HTTPS. Configure the BReg route to rewrite its disjoint prefix to `/`.
+{/* Evidence: crates/registry-session/src/gateway.rs;
+    crates/registry-session/src/gateway/verify.rs; crates/registry-session/tests/binary.rs. */}
 
-Provide absolute certificate and key filenames as Envoy will see them. The generator records
-the paths. The browser verifies the live TLS certificate for the numeric origin.
+## 4. Runtime calls, errors, and sign-out
 
-```bash
-registry-session --runtime-config /etc/registry-session/runtime.yaml gateway envoy \
-  --standalone-out /etc/envoy/envoy.json --listen 127.0.0.1:8443 \
-  --upstream registry=127.0.0.1:8100 --upstream pages=127.0.0.1:8200 \
-  --tls-certificate /run/tls/app.crt --tls-key /run/tls/app.key
-registry-session --runtime-config /etc/registry-session/runtime.yaml gateway envoy \
-  --verify-assembled /etc/envoy/envoy.json --route-inventory-out /tmp/session-routes.json \
-  --checked-route breg
-```
+Start with `registry-session --runtime-config /etc/registry-session/runtime.yaml`. The browser
+holds only the opaque `__Host-registry-session` cookie (stripped before module calls, pages receive
+neither cookies nor tokens). Every browser write must come from `publicOrigin` (not a sibling
+subdomain) with `Registry-Client: page` (sent automatically by `createRegistryClient` in
+[page mode](../../reference/typescript-clients/#page-mode), add manually on `fetch` or SDK calls),
+matching `Origin`, and `Sec-Fetch-Site: same-origin`.
 
-The export records every configured module and page with its sign-in bindings. It names the
-selected BReg module for browser client generation. Routes use the longest matching prefix
-at a path segment boundary. An exact root page carries `match: exact` in the export.
-Write sign-in names literally and keep the route paths to
-letters, digits and `/._:~-`. The selected BReg prefix omits `~` and ends with a slash.
+Identify Session problems by BOTH `registry-session-answer: 1` and `type` prefix
+`https://id.registrystack.org/problems/registry-platform/session/` (`401 session.expired`, `403
+session.refused`, `503 session.unavailable`, `400 session.return-refused`, `429
+session.rate-limited`, `503 session.busy` with `Retry-After: 1`, `404/405/500`). A plain `403`
+without `registry-session-answer` is the CSRF filter rejecting a bad or missing `Origin`, not an
+expired session.
 
-The `gatewayDigest` covers the exact Envoy JSON file bytes, including whitespace. The
-`signInDigest` covers the compact JSON object containing `modules` and `pages`, with
-object keys in lexicographic order and array order preserved. Both use SHA-256. After
-a runtime change, re-export against the assembly and use the fresh inventory.
-Deploy the checked assembly with its matching runtime file.
-Envoy and Session check live requests, and the product authorizes the operation.
+Sign out only via a top-level form `POST` to `/session/sign-out` (not `fetch`).
 
-{/* Evidence: crates/registry-session/src/gateway/verify.rs, validate_checked_transport,
-    verify_checked_transport, write_verified_route_inventory;
-    crates/registry-session/tests/binary.rs, gateway_inventory_requires_the_exact_verified_assembly,
-    gateway_inventory_lists_the_function_routes_apart. */}
-
-### Integrate with an existing gateway
-
-Generate into a directory you reserve for these files.
-The command writes or replaces the generated fragments in that directory.
-
-```bash
-registry-session --runtime-config /etc/registry-session/runtime.yaml gateway envoy \
-  --out /etc/registry-session/envoy-fragments
-```
-
-Splice the fragments into your static Envoy configuration:
-
-1. Put `http-filters.yaml` at the head of each public HTTP connection manager's filter chain.
-   Keep the generated order, ahead of your host filters, with the router last.
-2. Put `routes.yaml` first in a virtual host whose only domain is `app.example.org`.
-   Define the `registry` and `pages` upstream clusters that the runtime names.
-3. Add `clusters.yaml` to the host's cluster list.
-4. Put the mappers from `local-reply.yaml` first in the connection manager's `local_reply_config.mappers`.
-   Keep their generated order: failed check first, unreachable `/session/` route second.
-5. On every connection manager whose routes reach the session service, set `normalize_path: false`, `merge_slashes: false` and `path_with_escaped_slashes_action: KEEP_UNCHANGED` (or `REJECT_REQUEST`).
-   Write all three out, and set no `path_normalization_options`.
-   The generated routes match the path as the browser sent it, so a path the gateway rewrote could reach the wrong route.
-
-Remove `registry-session-answer` from responses on every host route outside the generated routes.
-Set `strip_trailing_host_dot: true`.
-For this example's authority without a port, also set `strip_matching_host_port: true`.
-
-{/* Evidence: crates/registry-session/src/gateway.rs generate, http_filters, routes, clusters, local_reply;
-    crates/registry-session/src/gateway/verify.rs verify_assembled, verify_manager, verify_routes;
-    crates/registry-session/README.md. */}
-
-`gateway.hostFilters` must name every host HTTP filter except the router.
-Each module or page can retain named filters through `upstream.keepHostFilters`.
-Every other host filter is switched off on generated routes.
-A kept filter runs after the session check and sees the person's bearer token on a module call.
-Keep only filters that preserve the path, route cache and authorisation header.
-All host filters are switched off on every `/session/` route, including its reserved catch-all.
-
-Use an explicit file log format limited to literals and stream statistics on all public listeners.
-Apply the [access-log example](#configure-access-logs) at every scope where you enable logging.
-This keeps callback query values and credential headers out of the logs.
-
-{/* Evidence: crates/registry-session/src/gateway.rs routes;
-    crates/registry-session/src/gateway/verify.rs verify_chain, credential_logs;
-    crates/registry-session/README.md. */}
-
-Verify the result before deploying:
-
-```bash
-registry-session --runtime-config /etc/registry-session/runtime.yaml gateway envoy \
-  --check /etc/registry-session/envoy-fragments
-registry-session --runtime-config /etc/registry-session/runtime.yaml gateway envoy \
-  --verify-assembled /etc/envoy/envoy.yaml
-```
-
-Both commands exit 0 when accepted.
-A refusal names the differing file or rejected gateway member.
-Regenerate and splice again when the runtime changes, then repeat both checks.
-The assembled verifier supports inline static listeners, routes and filters.
-It refuses dynamic route delivery, hidden filter configuration and redirects.
-An HTTP-to-HTTPS redirect must run outside this Envoy.
-
-With a functions or review door, the verifier requires its generated listener exactly as written.
-It refuses code-running extensions and tap anywhere in the assembled file.
-Keep host scripts in a separate Envoy process.
-
-{/* Evidence: crates/registry-session/src/gateway/verify.rs private_door_rules, refused_extensions,
-    with_a_review_door_no_extension_anywhere_in_the_file_runs_code,
-    with_a_review_door_no_tap_anywhere_in_the_file. */}
-
-The verifier also refuses the following configurations.
-
-- missing path settings from step 5
-- a response header added at the route configuration or virtual host level that copies `authorization`, `registry-source-authorization`, `cookie` or `set-cookie`, or holds a `raw_value`
-- a later local reply mapper or a local reply body format that does the same
-- a request header added at the route configuration or virtual host level that copies a credential header or holds a `raw_value`
-- any other connection manager that names a private Session cluster, picks its cluster at request time, or has a virtual host `matcher`
-- any other cluster with an endpoint that could be a private Session listener (see [the security page](../../security/session/#operator-obligations))
-- a host filter in the public connection manager, or its per-route configuration at any level, that names a private Session cluster
-- a host filter's per-route configuration, at any level, that names the answer marker or `registry-source-authorization`, or copies a credential
-- a host filter's per-route configuration that names `authorization` or `registry-source-profile` above the generated routes, or on a filter a generated route keeps
-- `upstream_http_filters` on any router
-- with a functions or review door, a Lua, Wasm, Go or dynamic-module extension anywhere in the file, in any category, wrapped or not
-- with a functions or review door, an HTTP tap filter or a tap transport socket anywhere in the file, wrapped or not
-- a `%CEL(...)%`, `%TYPED_CEL(...)%` or `%COALESCE(...)%` command, in any letter case, in a format the verifier inspects.
-  These read a header without naming it where the check can see.
-- a `%SECRET(...)%` or `%FILE_CONTENT(...)%` command in such a format, which writes out a secret or a file
-- a `formatters` entry in such a format other than the metadata or query-less request header formatter, which name what they read
-- a Session listener address still written as an environment expression.
-  The check compares cluster endpoints with those addresses.
-  `--standalone-out` and checked route export refuse one too, and fragment generation accepts one.
-
-The verifier inspects `access_log` and `upstream_log` formats anywhere in the file.
-In a connection manager that serves the public authority, it also inspects local reply mappers and the body format, and host HTTP filter configurations.
-It also inspects per-route filter configurations, and request and response headers added above the generated routes.
-It inspects no other format in a listener or manager that does not serve the public authority.
-
-A standalone file written by an earlier `registry-session` lacks the step 5 settings: regenerate it.
-
-{/* Evidence: crates/registry-session/src/gateway.rs run_envoy;
-    crates/registry-session/src/gateway/verify.rs verify_assembled, unseen_members, redirects_in,
-    verify_path_processing, CREDENTIAL_HEADERS,
-    a_manager_that_routes_to_session_keeps_the_path_as_sent,
-    a_response_header_above_the_routes_that_copies_a_credential_is_refused,
-    a_later_local_reply_mapper_that_copies_a_credential_is_refused,
-    an_internal_manager_may_not_reach_a_private_listener,
-    a_host_cluster_that_could_be_a_private_listener_is_refused,
-    a_request_header_above_the_routes_that_copies_a_credential_is_refused,
-    a_virtual_host_matcher_in_an_internal_manager_is_refused,
-    a_host_filter_in_the_public_manager_may_not_reach_a_private_listener,
-    upstream_http_filters_are_refused,
-    a_deferred_listener_address_is_refused_rather_than_judged_by_its_stand_in,
-    a_host_filters_per_route_configuration_is_held_to_the_filters_own_rules;
-    crates/registry-session/src/main.rs. */}
-
-## 4. Check the running service
-
-Start the service with `registry-session --runtime-config /etc/registry-session/runtime.yaml`.
-The operational log reports when both listeners are listening.
-Visit `https://app.example.org/apply/` through the gateway and complete sign-in.
-A request without the page's required session redirects to `/session/sign-in`.
-A successful sign-in returns to the allowed local page.
-`GET /session/me` returns the sign-in kind, selected claims, and `actingFor` (`null` until a party is chosen).
-
-{/* Evidence: crates/registry-session/src/main.rs run_serve;
-    crates/registry-session/src/check.rs decide_route;
-    crates/registry-session/src/signin.rs return_target, open_session;
-    crates/registry-session/tests/public.rs a_citizen_signs_in_in_one_hop. */}
-
-The browser holds the opaque `__Host-registry-session` cookie.
-The gateway strips cookies before forwarding signed-in module calls and attaches the person's token.
-Page upstreams receive neither cookies nor a bearer.
-For a write, your page sends `Registry-Client: page`.
-The TypeScript client's [page mode](../../reference/typescript-clients/#page-mode) sends this header on every call.
-Use `createRegistryClient` to create a client in page mode.
-Add the header to every write you send with a general-purpose HTTP client or platform SDK.
-This includes browser `fetch` and Supabase's `functions.invoke`.
-The request must also carry an `Origin` matching `publicOrigin` and, when present, `Sec-Fetch-Site: same-origin`.
-Serve every page that calls a module or function from `publicOrigin`.
-The check refuses a module or function call that another site started, on every method.
-A page on a sibling subdomain of the same domain counts as another site.
-
-{/* Evidence: crates/registry-session/src/config.rs SESSION_COOKIE;
-    crates/registry-session/src/public.rs cookie;
-    crates/registry-session/src/check.rs same_origin_page_call, Decision, decide_route, a_request_another_site_started_to_a_module_is_refused_for_every_method;
-    crates/registry-session/src/gateway.rs routes;
-    clients/typescript/core.ts registryClientHeader;
-    docs/site/src/content/docs/reference/typescript-clients.mdx createRegistryClient. */}
-
-A module call without a live session answers 401 `session.expired`.
-The session check answers 403 `session.refused` when it rejects a route or origin.
-An unavailable check answers 503 `session.unavailable`, including the gateway's local reply when the check cannot be reached.
-If the gateway cannot reach the service on a `/session/` route, its generated local reply answers the same marked 503 problem.
-The generated mappers leave a host route's 503 untouched.
-A page must recognise a session problem by both `registry-session-answer: 1` and its `type` URI.
-Every `session.*` problem URI starts with `https://id.registrystack.org/problems/registry-platform/session/` and ends with the problem suffix.
-`acting-for.unsupported` (`403`) is the one Session problem outside the `session.` prefix, using `https://id.registrystack.org/problems/registry-platform/acting-for/unsupported` with the same marker.
-A product answer with the same status is still a product answer.
-
-{/* Evidence: crates/registry-session/src/check.rs Decision;
-    crates/registry-session/src/gateway.rs local_reply, problem_mapper, marker_removal_lines,
-    the_local_reply_marks_an_unreachable_session_route_and_no_other;
-    crates/registry-session/src/wire.rs ProblemKind, ANSWER_MARKER_HEADER. */}
-
-The generated CSRF filter answers a plain 403 when a write's `Origin` names another site or is missing.
-That response has neither a `registry-session-answer` marker nor a problem body.
-Treat it as a forged or misrouted request, rather than an expired session to restore.
-
-{/* Evidence: crates/registry-session/src/gateway.rs http_filters, csrf_on;
-    crates/registry-session/README.md. */}
-
-An invalid return path answers 400 `session.return-refused`.
-An invalid party choice answers 400 `session.acting-for-invalid`.
-Rate limiting answers 429 `session.rate-limited`.
-A full store answers 503 `session.busy` with `Retry-After: 1`.
-The public listener also has `session.not-found` (404), `session.method-not-allowed` (405) and `session.internal` (500).
-The gateway's reserved `/session/` catch-all is an unmarked 404.
-Follow the named failure, rather than treating every refusal as expired sign-in.
-
-{/* Evidence: crates/registry-session/src/wire.rs ProblemKind;
-    crates/registry-session/src/public.rs rate_limited, not_found, method_not_allowed;
-    crates/registry-session/src/signin.rs start;
-    crates/registry-session/src/gateway.rs routes. */}
-
-Sign out through a top-level form post:
-
-```html
-<form method="post" action="/session/sign-out">
-  <button type="submit">Sign out</button>
-</form>
-```
-
-The service ends its session and redirects the browser to the declared end-session endpoint.
-The provider ends its own session only if it honours that request.
-A sign-out sent with `fetch` cannot perform the required top-level navigation.
-
-{/* Evidence: crates/registry-session/src/public.rs sign_out, end_session_location;
-    crates/registry-session/README.md. */}
+{/* Evidence: crates/registry-session/src/public.rs; crates/registry-session/src/check.rs;
+    crates/registry-session/src/wire.rs; clients/typescript/core.ts. */}
 
 ## Act for a party
 
@@ -734,13 +385,10 @@ See [Acting for a party and the choice journal](../../security/session/#acting-f
 
 ## Configure a separate sign-in provider
 
-Configure a BReg sign-in kind to use eSignet or another OIDC provider while BReg continues to accept ThunderID tokens.
-Register your Session application at the identity provider with `https://app.example.org/session/callback` as its redirect URI, using your own public origin.
-Use either `clientSecretRef` or `clientSigningKeyRef` for the external provider.
-`clientSigningKeyRef` requires both `identityProvider` and `productTokens`.
-For native sign-in at your configured issuer, use `clientSecretRef`.
-For eSignet, register the public part of an ES256 P-256 key and put the private JWK in the file that `clientSigningKeyRef` names.
-Give Session's exchange client its own signing key and keep both private files accessible only to the Session service account.
+To let citizens sign in via eSignet or another external OIDC provider while products still verify
+ThunderID tokens, declare `identityProvider` and `productTokens` on one sign-in kind (using
+distinct ES256 P-256 JWK secret files for `clientSigningKeyRef` and `productTokens.signingKeyRef`,
+with redirect URI `<publicOrigin>/session/callback`):
 
 ```yaml
 signIns:
@@ -759,59 +407,20 @@ signIns:
       scopes: []
 ```
 
-Use the identity provider's exact issuer identifier and endpoints, with one sign-in kind per provider.
-The provider's callback must include that issuer identifier in `iss`.
-Session verifies the ID token for `citizen-pages` after one browser round trip and exchanges it at `issuer.token` for each product audience.
-Use a list in `productTokens.scopes` to request the same scopes for every admitted audience.
-For different requests, key the map by the exact audience URIs. Include every admitted audience, including any Casework source audience. Write `[]` where the exchange should omit the scope parameter.
-The Session check names any missing or unexpected audience in the map.
-Session refuses the whole sign-in if any exchange is refused, or if the response `scope` parameter or the JWT `scope` or `scp` claim, wherever the issuer supplies one, names a different set of scopes than Session requested for that audience. Order does not matter.
-When Session requested scopes and the exchange supplies none of the three, Session also refuses the sign-in.
-A token without a `scope` or `scp` claim passes when the response `scope` parameter names the requested set.
+Session verifies the external ID token and exchanges it at `issuer.token` per product audience,
+refusing sign-in if any exchange returns unrequested scopes. Add a matching `sessionExchangeClients`
+entry (`id`, `identityProvider`, `products`, `roles`) in `identity-deployment.yaml` and validate
+with `--session-runtime-config`.
+In `products`, use the product name for a single instance.
+For several instances, use their [names from `audiences`](../../operate/advanced/generate-identity-configuration/#several-instances-of-one-product).
 
-In `identity-deployment.yaml`, add a `sessionExchangeClients` entry for every external sign-in kind with `id`, `identityProvider`, `products`, and `roles`:
-
-```yaml
-sessionExchangeClients:
-  - id: citizen-product-exchange
-    identityProvider: https://esignet.example.org
-    products: [breg]
-    roles: []
-```
-
-Each entry pairs one external sign-in kind's `productTokens.clientId` and `identityProvider.id` with the products whose audiences the kind reaches and the human roles in `service.yaml` it grants.
-In `products`, list product names for single instances and
-[names from `audiences`](../../operate/advanced/generate-identity-configuration/#several-instances-of-one-product)
-for products with several instances.
-When you run the [identity generator](../../operate/advanced/generate-identity-configuration/) with `--session-runtime-config FILE`, it checks exact agreement on pairing, provider, audiences, human claim-free roles, and per-audience scopes in one run and records `sessionExchangeClients` in `identity-receipt.json`.
-Register each product audience as a ThunderID resource server.
-See [Scope hold and product paths](#scope-hold-and-product-paths) for owner review, the ThunderID 1.0.3 hold, and per-product paths.
-
-{/* Evidence: crates/registry-session/src/config.rs product_token_scope_findings, audience_set;
-    crates/registry-session/src/issuer.rs exchange_identity, exchange_scope_mismatch, exchange_token_accepted;
-    crates/registry-session/tests/external_identity.rs product_exchange_scopes_follow_the_requested_audience, widened_exchange_response_or_claim_scope_refuses_the_whole_sign_in,
-    exchange_returning_fewer_scopes_than_requested_refuses_the_whole_sign_in, exchange_token_without_any_scope_when_scopes_were_requested_refuses_the_whole_sign_in;
-    crates/registry-thunderid-tooling/src/identity_deployment.rs SessionExchangeClient;
-    crates/registry-thunderid-tooling/src/identity_facts.rs merge_with_audiences;
-    crates/registry-thunderid-tooling/fixtures/identity/registers/deployment.yaml;
-    crates/registry-thunderid-tooling/src/identity_generate/session_exchange.rs project, apply, PINNED_ISSUER_ENFORCES_EXCHANGE_GRANTS. */}
-
-In BReg's issuer entry, include `citizen-product-exchange` in `allowedClients` and declare its kind as `human` in `clientActorKinds`.
-Give it a profile that selects `sub` as the principal and names only this client in `requesterClients`.
-Compare the Record's owner field with `sub` in a row boundary.
-Usually, give the issuer entry one reachable profile with `requiredScopes: unrestricted`, the people profile for this client.
-When a person acts in more than one capacity, give one such profile per capacity, each naming only this client in `requesterClients` and bounded by `sub`.
-Every request then names its profile with `accessProfile`. Without it, BReg answers `400 access-profile.ambiguous` when several profiles admit the route and none is its default.
-`bregctl generate identity-facts` omits each client-bound profile from the facts file and names it in its report.
-Keep this profile out of hosted role grants.
-When using several identity providers, limit each client-bound profile to its provider's own set of Records.
-The ownership predicate compares `sub` with the stored owner. If two providers issue the same `sub`, it can match the same Record wherever both profiles can reach it.
-
-Set the exchange client's product token lifetime to at most 3600 seconds.
-The session ends at the earliest idle, absolute or product token deadline. The person signs in again when it ends.
-Who-am-I exposes only the configured claims present in the provider's ID token.
-The sign-out form ends the session and sends the browser directly to `/session/signed-out` for this kind.
-Keep the provider registration stable, since changing the client registration can change people's subject identifiers and affect access to existing Records.
+On pinned ThunderID 1.0.3, the generator refuses non-empty
+exchange scopes (`identity.session.exchange-grant-unenforced`), so keep `roles: []` and empty
+scopes, keep scope-requiring products (Casework, Document Store, `evidence-oid4vp`) off this
+external kind, and give BReg a dedicated `human` `requesterClients`-bound profile with
+`requiredScopes: unrestricted` and `sub` ownership row boundary (isolate each external provider to
+its own Records so identical `sub` values across providers cannot collide, keep provider client
+registrations stable so `sub` does not change, cap product token lifetime at 3600s).
 
 ### Scope hold and product paths
 
@@ -884,101 +493,32 @@ In each case, the owner accepts the retained limit that per-person separation li
 
 ### Run the external sign-in locally
 
-Run a standalone ThunderID 1.0.3 deployment locally with the generated exchange resources.
-Use HTTPS URLs for `issuer.id`, `identityProvider.id` and `identityProvider.jwks` when generating the resources.
-Give Session and ThunderID access to the provider's JWKS URL from their own networks. If you use development certificates, put the development CA in the trust stores of the clients that connect to those endpoints.
-When the provider accepts a loopback callback, you can serve Session on a numeric loopback HTTP address in development posture. Register that exact callback URI at the provider.
+Run standalone ThunderID 1.0.3 with HTTPS `issuer.id`, `identityProvider.id`, and
+`identityProvider.jwks`, ensure both Session and ThunderID reach and trust the provider JWKS CA,
+and register the exact loopback callback URI in development posture.
 
-{/* Evidence: crates/registry-session/src/config.rs SignInConfig, sign_in_authentication_findings;
-    crates/registry-session/src/issuer.rs redeem, access_token_accepted;
-    crates/registry-session/src/signin.rs authorization_location, complete, open_session;
-    crates/registry-session/src/public.rs sign_out, me;
-    crates/registry-session/src/store.rs Session;
-    crates/registry-thunderid-tooling/src/identity_generate.rs;
-    crates/registry-thunderid-tooling/src/identity_generate/session_exchange.rs project;
-    crates/registry-platform-oidc/src/lib.rs IssuerNetworkPolicy;
-    crates/registry-breg/src/api/mod.rs authorize_profile_claims, verified_row_boundaries_from_sources;
-    crates/registry-bregctl/tests/identity_facts.rs a_scope_free_client_bound_profile_is_left_out_and_named;
-    crates/registry-casework-core/src/config.rs required_scopes;
-    crates/registry-documents-core/src/project.rs AccessProfile;
-    products/platform/conformance/tokens/expected.yaml. */}
+{/* Evidence: crates/registry-session/src/config.rs; crates/registry-session/src/issuer.rs;
+    crates/registry-session/tests/external_identity.rs;
+    crates/registry-thunderid-tooling/src/identity_facts.rs merge_with_audiences;
+    crates/registry-thunderid-tooling/fixtures/identity/registers/deployment.yaml;
+    crates/registry-thunderid-tooling/src/identity_generate/session_exchange.rs project, apply, PINNED_ISSUER_ENFORCES_EXCHANGE_GRANTS;
+    crates/registry-bregctl/tests/identity_facts.rs. */}
 
-## Move a module to its own audience
+## Configure Casework and Evidence OpenID4VP routes
 
-In the session runtime, replace that module's `audience: person` with its own absolute audience URI.
-Keep the product's audience and generated identity configuration in agreement, then rerun the receipt and gateway checks.
-The route and cookie remain the same.
-When that creates another distinct audience, a kind that signs in at `issuer` gains one more top-level hop.
-The hop can be silent while the provider's browser session remains active.
-The service does not force silence with `prompt=none`.
-A kind with its own identity provider keeps one browser hop and makes another exchange at `issuer`.
+- Ordinary Casework route: declare `product: casework` with a dedicated audience and admitted
+  `signIns`.
+- Evidence OpenID4VP verifier route: declare `product: evidence-oid4vp` with a dedicated audience
+  (never `person`), add `applicantTokens.requiredScope` to admitted native sign-in kinds' `scopes`,
+  list their `clientId` under verifier `allowedClients`, include `oid4vp-applicant` in
+  `sessionApps[].products` (generated via `--oid4vp-applicant-runtime-config`), and list the module
+  under a service function's `asCaller` so the resident's own verifier token swaps in matching
+  `registry-call-caller`.
 
-{/* Evidence: crates/registry-session/tests/public.rs
-    moving_one_module_to_its_own_audience_adds_a_hop_and_changes_nothing_else,
-    the_authorization_request_carries_the_flow_the_service_promises;
-    crates/registry-session/src/gateway.rs moving_a_module_to_its_own_audience_changes_no_route;
-    crates/registry-session/src/signin.rs next_hop. */}
+### Configure Casework source reads
 
-## Configure an ordinary Casework route
-
-Give a module declaring `product: casework` a dedicated audience and list the
-sign-in kinds allowed to reach it. Ordinary calls receive the Casework bearer.
-
-{/* Evidence: crates/registry-session/src/check.rs decide_route, module_call. */}
-
-## Configure an Evidence OpenID4VP verifier route
-
-Give a module declaring `product: evidence-oid4vp` its own dedicated audience URI
-(never `person` or `personAudience`) and list the native sign-in kinds allowed to
-open presentation sessions under `signIns`. Add the verifier's
-`applicantTokens.requiredScope` to each admitted native sign-in kind's `scopes` so
-the issuer grants it on the verifier audience, and list each admitted native kind's
-`clientId` under `applicantTokens.issuers.<id>.allowedClients` in the verifier's
-runtime file. In a `PlatformIdentityDeployment`, list `oid4vp-applicant` in
-`sessionApps[].products` (generated from `--oid4vp-applicant-runtime-config` via
-`evidence-oid4vp generate identity-facts --role applicant`), which
-`registry-session check --identity-receipt` matches against `product: evidence-oid4vp`.
-
-An `evidence-oid4vp` module is a page-only module route for admitted native
-sign-in kinds (unadmitted kinds omit its audience at sign-in). Do not list an
-`evidence-oid4vp` module under any function's `asCaller` or
-`asService.products`. The `service.yaml` compiler admits only the nine callable
-product kinds and refuses `evidence-oid4vp` in `service.yaml`.
-`registry-session check` mirrors those nine callable product kinds: it refuses
-`evidence-oid4vp` in non-public `asCaller` or `asService.products`
-(`platform.session-runtime.function-product-not-callable`), refuses it in public
-`asService.products` (`platform.session-runtime.function-public-product`), and
-refuses `asCaller` on public functions
-(`platform.session-runtime.function-public-caller`).
-Standalone portals outside Session open verifier sessions directly with a
-non-delegated per-person token whose `sub` is the resident. Under external
-scope-free sign-in kinds, keep a shared service actor in a standalone portal
-client outside Session functions as described in
-[Scope hold and product paths](#scope-hold-and-product-paths).
-
-{/* Evidence: crates/registry-session/src/config.rs ModuleProduct::EvidenceOid4vp,
-    ModuleProduct::callable_product_kind,
-    receipt_product_name,
-    evidence_oid4vp_product_serializes_with_hyphen_and_requires_dedicated_audience;
-    crates/registry-session/src/config/functions.rs
-    session_refuses_function_reaching_evidence_oid4vp_module,
-    service_compiler_and_session_agree_on_callable_products;
-    crates/registry-session/src/offline.rs receipt_findings,
-    evidence_oid4vp_module_matches_oid4vp_applicant_in_receipt;
-    crates/registry-session/tests/functions.rs
-    evidence_oid4vp_function_target_is_refused_before_starting_a_session;
-    crates/registry-platform-config/src/service_compiler.rs ProductKind;
-    crates/registry-rstack/src/identity.rs;
-    crates/registry-evidence-oid4vp/src/main.rs. */}
-
-## Configure Casework source reads
-
-Use a Casework module with `sourceReads` when staff review live BReg context.
-Give the module a dedicated Casework audience and list the sign-in kinds it admits.
-Set the source audience to the audience of the BReg module.
-Map every admitted sign-in kind to a BReg access profile.
-
-For example, add these members to your runtime file. The example assumes a BReg module whose upstream cluster is `registry`.
+For live BReg context in Casework reviews, add `reviewCheckListener`, `gateway.internalDoors.review`
+(Unix socket or private bind restricted to Casework), and `sourceReads` on the Casework module:
 
 ```yaml
 reviewCheckListener: 127.0.0.1:8125
@@ -1003,94 +543,36 @@ modules:
       upstream: registry
 ```
 
-1. Put the review check on loopback in the network namespace shared by Session and Envoy.
-2. Give only Casework access to the private review listener. Use a Unix socket or a private bind with network rules that restrict its callers.
-3. Add the generated `review-listener.yaml` whole. Verify the assembled gateway.
-4. Set the BReg provider's `humanSourceReads.mode` to `session` in the Casework runtime. Set its `readUrl` to the review door's `/source/` route and its `accessProfile` to the mapped profile.
+Include the generated `review-listener.yaml` whole, verify the assembled gateway, and set
+Casework's BReg provider to `humanSourceReads.mode: session` pointing `readUrl` at the review
+door's `/source/` route with the matching `accessProfile`. When upgrading, remove retired
+`sourcePair`, `senderListener`, `gateway.service.senderPort`, and Helm `session.caseworkSender`.
 
-The browser's call goes to Casework with its ordinary bearer.
-Casework presents that bearer on each live source read.
-Session finds the signed-in person and checks the path and profile.
-Envoy removes the `/source/` prefix and attaches the person's BReg bearer only on the route to the fixed BReg cluster.
+{/* Evidence: crates/registry-session/src/config/source_reads.rs;
+    crates/registry-session/src/check/review_door.rs; crates/registry-session/src/gateway.rs;
+    crates/registry-session/src/config.rs, ModuleProduct::EvidenceOid4vp;
+    crates/registry-session/tests/functions.rs;
+    deploy/helm/registry-stack/tests/test_chart_contract.py. */}
 
-When upgrading, remove `sourcePair`, `senderListener` and `gateway.service.senderPort`.
-Remove `session.caseworkSender` from Helm values.
-Session and the chart reject these keys and direct you to `sourceReads`.
+## Public rate limits and access logs
 
-{/* Evidence: crates/registry-session/src/config.rs retired_sender_keys_point_to_source_reads;
-    crates/registry-session/src/config/source_reads.rs SourceReadsConfig;
-    crates/registry-session/src/check/review_door.rs decide_review;
-    crates/registry-session/src/gateway.rs review_listener;
-    crates/registry-session/tests/binary.rs pinned_envoy_routes_review_reads_through_real_session;
-    deploy/examples/business-registration/reviewed-source/{session.yaml,casework-runtime.yaml};
-    deploy/helm/registry-stack/tests/test_chart_contract.py test_chart_refuses_the_sender_slot. */}
+- `rateLimits.globalPublic` (`requestsPerMinute` default 900, `burst` default 300, range 1 to
+  1,000,000) governs `GET`/`HEAD` on `public: true` pages and all public function calls
+  (independent of `globalSignIn` and signed sessions, public functions share one caller concurrency
+  cap `min(perCaller, total)`). Enforce per-client rate limits, bot/DoS controls, body limits
+  `<= limits.bodyBytes`, and timeouts `>= limits.timeoutSeconds` (max 60s) at your ingress.
+- On managers serving public pages or functions, disable tracing and router access logs and use
+  only Session's generated `access-log.yaml` (Session audits minute-level public function counts,
+  public pages leave no Session audit entry).
+- On signed-only managers, any enabled `access_log` or `upstream_log` must use an inline
+  `envoy.access_loggers.file` format restricted to literals and stream statistics (such as
+  `%PROTOCOL%`, `%RESPONSE_CODE%`, `%RESPONSE_FLAGS%`, `%DURATION%`), never credential headers or
+  disallowed `%CEL%`/`%SECRET%`/`%FILE_CONTENT%` formatters (keep secrets out of Envoy's
+  environment because `%ENVIRONMENT(NAME)%` remains permitted).
 
-## Configure public rate limits
-
-Configure the shared unsigned rate limit under `rateLimits.globalPublic` (`requestsPerMinute` and `burst`, each 1 to 1,000,000, default 900 requests per minute and burst 300).
-It is independent of `rateLimits.globalSignIn`, does not take part in the `session.maximumPendingSignIns` store-sizing rule, and is accepted even when no public routes are configured.
-
-- **Pages.** Every `GET` or `HEAD` under a `public: true` page prefix costs one token from `globalPublic`, including requests from signed-in visitors. That covers HTML, scripts, styles, images, and fonts. Other methods are refused before a token is spent.
-- **Functions.** Every call to a public function path costs one token, including a Scheduling availability read made through a function. A request that fails the method or origin rule is refused before a token is spent.
-- **Not counted here.** Sign-in starts (`globalSignIn`), sign-in and `/session/me` checks (`perPerson`), signed pages (not Session-limited), and signed service calls (`functions.serviceCallsPerPerson` and passes).
-- **Concurrency.** A public function runs at most `min(limits.concurrency.perCaller, limits.concurrency.total)` calls at once because all visitors share one caller. A call over that limit is answered as not started.
-
-Apply these controls at your ingress:
-
-- per-client rate limits on each public page prefix and each public function path, especially an availability function a page may poll
-- a request timeout of at least the function's `limits.timeoutSeconds` (at most 60 for public functions) plus a gateway margin
-- a request body limit at or below `limits.bodyBytes`
-- bot, denial-of-service, and geographic controls
-
-{/* Evidence: crates/registry-session/src/config.rs RateLimitsConfig, global_public_does_not_constrain_pending_sign_ins_and_is_accepted_without_public_routes;
-    crates/registry-session/src/check.rs admit_unsigned_public, public_limiter, unsigned_public_admission_uses_a_separate_bucket_and_audit_counts;
-    crates/registry-session/tests/public.rs global_public_and_global_sign_in_rate_limits_are_isolated;
-    crates/registry-platform-config/src/service_compiler.rs resolve_functions. */}
-
-## Configure access logs
-
-For an Envoy connection manager that serves a public page or function, disable request tracing and router access logs.
-Use only Session's generated `access-log.yaml` on that manager.
-Session generates this fragment when the runtime declares at least one function.
-Leave the manager's access logs empty if the runtime has no functions.
-The generated logs omit public requests.
-Session records public function counts per minute in its audit destination: served, refused at admission (`429` responses included), refused by the product, and failed.
-An abrupt stop can lose a pending minute.
-Public page requests and page `429` responses leave no Session audit record.
-Products record each read under the public service identity.
-
-{/* Evidence: crates/registry-session/src/gateway/verify.rs verify_manager;
-    crates/registry-session/src/gateway.rs generate, internal, public_access_log;
-    crates/registry-session/src/public_calls.rs PublicCalls. */}
-
-For connection managers serving only signed routes, you can configure additional access logs.
-If you enable access logs, give each listener `access_log`, connection manager `access_log`, and router `upstream_log` entry an explicit inline format.
-Use an unfiltered `envoy.access_loggers.file` logger with `log_format.json_format` or `log_format.text_format_source.inline_string`.
-Keep the format to literals and stream statistics, as in the example below. The assembly verifier refuses credential headers, external text format sources, `%CEL(...)%`, `%TYPED_CEL(...)%`, `%COALESCE(...)%`, `%SECRET(...)%` and `%FILE_CONTENT(...)%`.
-It refuses any formatter extension except the metadata and query-less request header formatters.
-A CEL access-log filter is allowed.
-`%ENVIRONMENT(NAME)%` stays allowed: it prints the named variable of the Envoy process, so keeping secrets out of Envoy's environment is your duty.
-`%DYNAMIC_METADATA%`, `%FILTER_STATE%`, `%UPSTREAM_FILTER_STATE%` and `%METADATA%` print metadata or filter state.
-That can come from static configuration, such as route metadata, or from filters at runtime.
-The generated configuration and filters put no credential there.
-
-```yaml
-- name: envoy.access_loggers.file
-  typed_config:
-    "@type": type.googleapis.com/envoy.extensions.access_loggers.file.v3.FileAccessLog
-    path: /dev/stdout
-    log_format:
-      json_format:
-        protocol: "%PROTOCOL%"
-        status: "%RESPONSE_CODE%"
-        flags: "%RESPONSE_FLAGS%"
-        duration_ms: "%DURATION%"
-```
-
-Use that entry under the log list at each scope where you want logging.
-Omit the list or leave it empty to disable logging at that scope.
-
-{/* Evidence: crates/registry-session/src/gateway/verify.rs credential_logs, log_can_read_credentials. */}
+{/* Evidence: crates/registry-session/src/config.rs, RateLimitsConfig;
+    crates/registry-session/src/check.rs; crates/registry-session/src/public_calls.rs;
+    crates/registry-session/src/gateway/verify.rs, credential_logs. */}
 
 ## Next
 
