@@ -1219,12 +1219,12 @@ async fn native_current_source_approval_pattern(
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn native_proposal_requires_pinned_casework_approval_before_breg_apply() {
-    native_proposal_journey("facility-registry").await;
+    Box::pin(native_proposal_journey("facility-registry")).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn native_pairing_reports_explicit_producer_identity_mismatch() {
-    native_proposal_journey("configured-breg-producer").await;
+    Box::pin(native_proposal_journey("configured-breg-producer")).await;
 }
 
 async fn native_proposal_journey(producer_id: &'static str) {
