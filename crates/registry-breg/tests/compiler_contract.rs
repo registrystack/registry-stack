@@ -3241,7 +3241,7 @@ fn mandate_probe_follows_package_grant_addition_and_removal() {
     let removed = plan(&granted, &absent);
     assert!(removed.iter().any(|s| s
         .sql
-        .starts_with("DROP FUNCTION registry_context.\"membership_mandate_")
+        .starts_with("DROP FUNCTION IF EXISTS registry_context.\"membership_mandate_")
         && s.sql.ends_with("(text, uuid)")));
     assert!(removed
         .iter()
