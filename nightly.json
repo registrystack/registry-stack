@@ -1,11 +1,11 @@
 {
   "schema_version": "registry-stack.nightly.v2",
-  "tag": "v0.60.0-nightly.20261214.fa8fcf6d33a5020aaae85c7463252223463965d7",
-  "version": "0.60.0-nightly.20261214.fa8fcf6d33a5020aaae85c7463252223463965d7",
+  "tag": "v0.60.0-nightly.20261217.19b3ff378496690ce24125c7041558689a9d92cc",
+  "version": "0.60.0-nightly.20261217.19b3ff378496690ce24125c7041558689a9d92cc",
   "base_version": "0.60.0",
-  "source_sha": "fa8fcf6d33a5020aaae85c7463252223463965d7",
-  "created_at": "2026-12-14T14:04:00.675651+00:00",
-  "channel_head": "e1a3ac1c3d4818052baa55aa600e9eb2f1e4c800",
+  "source_sha": "19b3ff378496690ce24125c7041558689a9d92cc",
+  "created_at": "2026-12-17T05:51:38.520962+00:00",
+  "channel_head": "f69550d9e3c8cce0e74fb65127cb255f53469b0c",
   "roster": {
     "profile": "registry-stack.nightly-roster.v2.8",
     "images": [
@@ -37,80 +37,80 @@
     ],
     "payloads": [
       "THIRD_PARTY_NOTICES",
-      "adapter-v0.60.0-nightly.20261214.fa8fcf6d33a5020aaae85c7463252223463965d7-linux-amd64",
-      "adapter-v0.60.0-nightly.20261214.fa8fcf6d33a5020aaae85c7463252223463965d7-linux-arm64",
-      "adapter-v0.60.0-nightly.20261214.fa8fcf6d33a5020aaae85c7463252223463965d7-macos-arm64.tar.gz",
-      "adapterctl-v0.60.0-nightly.20261214.fa8fcf6d33a5020aaae85c7463252223463965d7-linux-amd64",
-      "adapterctl-v0.60.0-nightly.20261214.fa8fcf6d33a5020aaae85c7463252223463965d7-linux-arm64",
-      "adapterctl-v0.60.0-nightly.20261214.fa8fcf6d33a5020aaae85c7463252223463965d7-macos-arm64.tar.gz",
-      "breg-mcp-v0.60.0-nightly.20261214.fa8fcf6d33a5020aaae85c7463252223463965d7-linux-amd64",
-      "breg-mcp-v0.60.0-nightly.20261214.fa8fcf6d33a5020aaae85c7463252223463965d7-linux-arm64",
-      "breg-mcp-v0.60.0-nightly.20261214.fa8fcf6d33a5020aaae85c7463252223463965d7-macos-arm64.tar.gz",
-      "breg-review-v0.60.0-nightly.20261214.fa8fcf6d33a5020aaae85c7463252223463965d7-linux-amd64",
-      "breg-review-v0.60.0-nightly.20261214.fa8fcf6d33a5020aaae85c7463252223463965d7-linux-arm64",
-      "breg-review-v0.60.0-nightly.20261214.fa8fcf6d33a5020aaae85c7463252223463965d7-macos-arm64.tar.gz",
-      "breg-v0.60.0-nightly.20261214.fa8fcf6d33a5020aaae85c7463252223463965d7-linux-amd64",
-      "breg-v0.60.0-nightly.20261214.fa8fcf6d33a5020aaae85c7463252223463965d7-linux-arm64",
-      "breg-v0.60.0-nightly.20261214.fa8fcf6d33a5020aaae85c7463252223463965d7-macos-arm64.tar.gz",
-      "bregctl-v0.60.0-nightly.20261214.fa8fcf6d33a5020aaae85c7463252223463965d7-linux-amd64",
-      "bregctl-v0.60.0-nightly.20261214.fa8fcf6d33a5020aaae85c7463252223463965d7-linux-arm64",
-      "bregctl-v0.60.0-nightly.20261214.fa8fcf6d33a5020aaae85c7463252223463965d7-macos-arm64.tar.gz",
-      "casework-v0.60.0-nightly.20261214.fa8fcf6d33a5020aaae85c7463252223463965d7-linux-amd64",
-      "casework-v0.60.0-nightly.20261214.fa8fcf6d33a5020aaae85c7463252223463965d7-linux-arm64",
-      "casework-v0.60.0-nightly.20261214.fa8fcf6d33a5020aaae85c7463252223463965d7-macos-arm64.tar.gz",
-      "caseworkctl-v0.60.0-nightly.20261214.fa8fcf6d33a5020aaae85c7463252223463965d7-linux-amd64",
-      "caseworkctl-v0.60.0-nightly.20261214.fa8fcf6d33a5020aaae85c7463252223463965d7-linux-arm64",
-      "caseworkctl-v0.60.0-nightly.20261214.fa8fcf6d33a5020aaae85c7463252223463965d7-macos-arm64.tar.gz",
-      "coordinator-v0.60.0-nightly.20261214.fa8fcf6d33a5020aaae85c7463252223463965d7-linux-amd64",
-      "coordinator-v0.60.0-nightly.20261214.fa8fcf6d33a5020aaae85c7463252223463965d7-linux-arm64",
-      "coordinator-v0.60.0-nightly.20261214.fa8fcf6d33a5020aaae85c7463252223463965d7-macos-arm64.tar.gz",
-      "coordinatorctl-v0.60.0-nightly.20261214.fa8fcf6d33a5020aaae85c7463252223463965d7-linux-amd64",
-      "coordinatorctl-v0.60.0-nightly.20261214.fa8fcf6d33a5020aaae85c7463252223463965d7-linux-arm64",
-      "coordinatorctl-v0.60.0-nightly.20261214.fa8fcf6d33a5020aaae85c7463252223463965d7-macos-arm64.tar.gz",
-      "discovery-v0.60.0-nightly.20261214.fa8fcf6d33a5020aaae85c7463252223463965d7-linux-amd64",
-      "discovery-v0.60.0-nightly.20261214.fa8fcf6d33a5020aaae85c7463252223463965d7-linux-arm64",
-      "discovery-v0.60.0-nightly.20261214.fa8fcf6d33a5020aaae85c7463252223463965d7-macos-arm64.tar.gz",
-      "discoveryctl-v0.60.0-nightly.20261214.fa8fcf6d33a5020aaae85c7463252223463965d7-linux-amd64",
-      "discoveryctl-v0.60.0-nightly.20261214.fa8fcf6d33a5020aaae85c7463252223463965d7-linux-arm64",
-      "discoveryctl-v0.60.0-nightly.20261214.fa8fcf6d33a5020aaae85c7463252223463965d7-macos-arm64.tar.gz",
-      "documents-v0.60.0-nightly.20261214.fa8fcf6d33a5020aaae85c7463252223463965d7-linux-amd64",
-      "documents-v0.60.0-nightly.20261214.fa8fcf6d33a5020aaae85c7463252223463965d7-linux-arm64",
-      "documents-v0.60.0-nightly.20261214.fa8fcf6d33a5020aaae85c7463252223463965d7-macos-arm64.tar.gz",
-      "documentsctl-v0.60.0-nightly.20261214.fa8fcf6d33a5020aaae85c7463252223463965d7-linux-amd64",
-      "documentsctl-v0.60.0-nightly.20261214.fa8fcf6d33a5020aaae85c7463252223463965d7-linux-arm64",
-      "documentsctl-v0.60.0-nightly.20261214.fa8fcf6d33a5020aaae85c7463252223463965d7-macos-arm64.tar.gz",
-      "evidence-oid4vci-v0.60.0-nightly.20261214.fa8fcf6d33a5020aaae85c7463252223463965d7-linux-amd64",
-      "evidence-oid4vci-v0.60.0-nightly.20261214.fa8fcf6d33a5020aaae85c7463252223463965d7-linux-arm64",
-      "evidence-oid4vci-v0.60.0-nightly.20261214.fa8fcf6d33a5020aaae85c7463252223463965d7-macos-arm64.tar.gz",
-      "evidence-v0.60.0-nightly.20261214.fa8fcf6d33a5020aaae85c7463252223463965d7-linux-amd64",
-      "evidence-v0.60.0-nightly.20261214.fa8fcf6d33a5020aaae85c7463252223463965d7-linux-arm64",
-      "evidence-v0.60.0-nightly.20261214.fa8fcf6d33a5020aaae85c7463252223463965d7-macos-arm64.tar.gz",
-      "evidencectl-v0.60.0-nightly.20261214.fa8fcf6d33a5020aaae85c7463252223463965d7-linux-amd64",
-      "evidencectl-v0.60.0-nightly.20261214.fa8fcf6d33a5020aaae85c7463252223463965d7-linux-arm64",
-      "evidencectl-v0.60.0-nightly.20261214.fa8fcf6d33a5020aaae85c7463252223463965d7-macos-arm64.tar.gz",
-      "messaging-v0.60.0-nightly.20261214.fa8fcf6d33a5020aaae85c7463252223463965d7-linux-amd64",
-      "messaging-v0.60.0-nightly.20261214.fa8fcf6d33a5020aaae85c7463252223463965d7-linux-arm64",
-      "messaging-v0.60.0-nightly.20261214.fa8fcf6d33a5020aaae85c7463252223463965d7-macos-arm64.tar.gz",
-      "messagingctl-v0.60.0-nightly.20261214.fa8fcf6d33a5020aaae85c7463252223463965d7-linux-amd64",
-      "messagingctl-v0.60.0-nightly.20261214.fa8fcf6d33a5020aaae85c7463252223463965d7-linux-arm64",
-      "messagingctl-v0.60.0-nightly.20261214.fa8fcf6d33a5020aaae85c7463252223463965d7-macos-arm64.tar.gz",
-      "registry-language-server-v0.60.0-nightly.20261214.fa8fcf6d33a5020aaae85c7463252223463965d7-linux-amd64",
-      "registry-language-server-v0.60.0-nightly.20261214.fa8fcf6d33a5020aaae85c7463252223463965d7-macos-arm64.tar.gz",
-      "registry-manifest-v0.60.0-nightly.20261214.fa8fcf6d33a5020aaae85c7463252223463965d7-linux-amd64",
-      "registry-manifest-v0.60.0-nightly.20261214.fa8fcf6d33a5020aaae85c7463252223463965d7-linux-arm64",
-      "registry-manifest-v0.60.0-nightly.20261214.fa8fcf6d33a5020aaae85c7463252223463965d7-macos-arm64",
-      "registry-render-v0.60.0-nightly.20261214.fa8fcf6d33a5020aaae85c7463252223463965d7-linux-amd64",
-      "registry-render-v0.60.0-nightly.20261214.fa8fcf6d33a5020aaae85c7463252223463965d7-linux-arm64",
-      "registry-render-v0.60.0-nightly.20261214.fa8fcf6d33a5020aaae85c7463252223463965d7-macos-arm64.tar.gz",
-      "rstack-v0.60.0-nightly.20261214.fa8fcf6d33a5020aaae85c7463252223463965d7-linux-amd64",
-      "rstack-v0.60.0-nightly.20261214.fa8fcf6d33a5020aaae85c7463252223463965d7-linux-arm64",
-      "rstack-v0.60.0-nightly.20261214.fa8fcf6d33a5020aaae85c7463252223463965d7-macos-arm64.tar.gz",
-      "scheduling-v0.60.0-nightly.20261214.fa8fcf6d33a5020aaae85c7463252223463965d7-linux-amd64",
-      "scheduling-v0.60.0-nightly.20261214.fa8fcf6d33a5020aaae85c7463252223463965d7-linux-arm64",
-      "scheduling-v0.60.0-nightly.20261214.fa8fcf6d33a5020aaae85c7463252223463965d7-macos-arm64.tar.gz",
-      "schedulingctl-v0.60.0-nightly.20261214.fa8fcf6d33a5020aaae85c7463252223463965d7-linux-amd64",
-      "schedulingctl-v0.60.0-nightly.20261214.fa8fcf6d33a5020aaae85c7463252223463965d7-linux-arm64",
-      "schedulingctl-v0.60.0-nightly.20261214.fa8fcf6d33a5020aaae85c7463252223463965d7-macos-arm64.tar.gz"
+      "adapter-v0.60.0-nightly.20261217.19b3ff378496690ce24125c7041558689a9d92cc-linux-amd64",
+      "adapter-v0.60.0-nightly.20261217.19b3ff378496690ce24125c7041558689a9d92cc-linux-arm64",
+      "adapter-v0.60.0-nightly.20261217.19b3ff378496690ce24125c7041558689a9d92cc-macos-arm64.tar.gz",
+      "adapterctl-v0.60.0-nightly.20261217.19b3ff378496690ce24125c7041558689a9d92cc-linux-amd64",
+      "adapterctl-v0.60.0-nightly.20261217.19b3ff378496690ce24125c7041558689a9d92cc-linux-arm64",
+      "adapterctl-v0.60.0-nightly.20261217.19b3ff378496690ce24125c7041558689a9d92cc-macos-arm64.tar.gz",
+      "breg-mcp-v0.60.0-nightly.20261217.19b3ff378496690ce24125c7041558689a9d92cc-linux-amd64",
+      "breg-mcp-v0.60.0-nightly.20261217.19b3ff378496690ce24125c7041558689a9d92cc-linux-arm64",
+      "breg-mcp-v0.60.0-nightly.20261217.19b3ff378496690ce24125c7041558689a9d92cc-macos-arm64.tar.gz",
+      "breg-review-v0.60.0-nightly.20261217.19b3ff378496690ce24125c7041558689a9d92cc-linux-amd64",
+      "breg-review-v0.60.0-nightly.20261217.19b3ff378496690ce24125c7041558689a9d92cc-linux-arm64",
+      "breg-review-v0.60.0-nightly.20261217.19b3ff378496690ce24125c7041558689a9d92cc-macos-arm64.tar.gz",
+      "breg-v0.60.0-nightly.20261217.19b3ff378496690ce24125c7041558689a9d92cc-linux-amd64",
+      "breg-v0.60.0-nightly.20261217.19b3ff378496690ce24125c7041558689a9d92cc-linux-arm64",
+      "breg-v0.60.0-nightly.20261217.19b3ff378496690ce24125c7041558689a9d92cc-macos-arm64.tar.gz",
+      "bregctl-v0.60.0-nightly.20261217.19b3ff378496690ce24125c7041558689a9d92cc-linux-amd64",
+      "bregctl-v0.60.0-nightly.20261217.19b3ff378496690ce24125c7041558689a9d92cc-linux-arm64",
+      "bregctl-v0.60.0-nightly.20261217.19b3ff378496690ce24125c7041558689a9d92cc-macos-arm64.tar.gz",
+      "casework-v0.60.0-nightly.20261217.19b3ff378496690ce24125c7041558689a9d92cc-linux-amd64",
+      "casework-v0.60.0-nightly.20261217.19b3ff378496690ce24125c7041558689a9d92cc-linux-arm64",
+      "casework-v0.60.0-nightly.20261217.19b3ff378496690ce24125c7041558689a9d92cc-macos-arm64.tar.gz",
+      "caseworkctl-v0.60.0-nightly.20261217.19b3ff378496690ce24125c7041558689a9d92cc-linux-amd64",
+      "caseworkctl-v0.60.0-nightly.20261217.19b3ff378496690ce24125c7041558689a9d92cc-linux-arm64",
+      "caseworkctl-v0.60.0-nightly.20261217.19b3ff378496690ce24125c7041558689a9d92cc-macos-arm64.tar.gz",
+      "coordinator-v0.60.0-nightly.20261217.19b3ff378496690ce24125c7041558689a9d92cc-linux-amd64",
+      "coordinator-v0.60.0-nightly.20261217.19b3ff378496690ce24125c7041558689a9d92cc-linux-arm64",
+      "coordinator-v0.60.0-nightly.20261217.19b3ff378496690ce24125c7041558689a9d92cc-macos-arm64.tar.gz",
+      "coordinatorctl-v0.60.0-nightly.20261217.19b3ff378496690ce24125c7041558689a9d92cc-linux-amd64",
+      "coordinatorctl-v0.60.0-nightly.20261217.19b3ff378496690ce24125c7041558689a9d92cc-linux-arm64",
+      "coordinatorctl-v0.60.0-nightly.20261217.19b3ff378496690ce24125c7041558689a9d92cc-macos-arm64.tar.gz",
+      "discovery-v0.60.0-nightly.20261217.19b3ff378496690ce24125c7041558689a9d92cc-linux-amd64",
+      "discovery-v0.60.0-nightly.20261217.19b3ff378496690ce24125c7041558689a9d92cc-linux-arm64",
+      "discovery-v0.60.0-nightly.20261217.19b3ff378496690ce24125c7041558689a9d92cc-macos-arm64.tar.gz",
+      "discoveryctl-v0.60.0-nightly.20261217.19b3ff378496690ce24125c7041558689a9d92cc-linux-amd64",
+      "discoveryctl-v0.60.0-nightly.20261217.19b3ff378496690ce24125c7041558689a9d92cc-linux-arm64",
+      "discoveryctl-v0.60.0-nightly.20261217.19b3ff378496690ce24125c7041558689a9d92cc-macos-arm64.tar.gz",
+      "documents-v0.60.0-nightly.20261217.19b3ff378496690ce24125c7041558689a9d92cc-linux-amd64",
+      "documents-v0.60.0-nightly.20261217.19b3ff378496690ce24125c7041558689a9d92cc-linux-arm64",
+      "documents-v0.60.0-nightly.20261217.19b3ff378496690ce24125c7041558689a9d92cc-macos-arm64.tar.gz",
+      "documentsctl-v0.60.0-nightly.20261217.19b3ff378496690ce24125c7041558689a9d92cc-linux-amd64",
+      "documentsctl-v0.60.0-nightly.20261217.19b3ff378496690ce24125c7041558689a9d92cc-linux-arm64",
+      "documentsctl-v0.60.0-nightly.20261217.19b3ff378496690ce24125c7041558689a9d92cc-macos-arm64.tar.gz",
+      "evidence-oid4vci-v0.60.0-nightly.20261217.19b3ff378496690ce24125c7041558689a9d92cc-linux-amd64",
+      "evidence-oid4vci-v0.60.0-nightly.20261217.19b3ff378496690ce24125c7041558689a9d92cc-linux-arm64",
+      "evidence-oid4vci-v0.60.0-nightly.20261217.19b3ff378496690ce24125c7041558689a9d92cc-macos-arm64.tar.gz",
+      "evidence-v0.60.0-nightly.20261217.19b3ff378496690ce24125c7041558689a9d92cc-linux-amd64",
+      "evidence-v0.60.0-nightly.20261217.19b3ff378496690ce24125c7041558689a9d92cc-linux-arm64",
+      "evidence-v0.60.0-nightly.20261217.19b3ff378496690ce24125c7041558689a9d92cc-macos-arm64.tar.gz",
+      "evidencectl-v0.60.0-nightly.20261217.19b3ff378496690ce24125c7041558689a9d92cc-linux-amd64",
+      "evidencectl-v0.60.0-nightly.20261217.19b3ff378496690ce24125c7041558689a9d92cc-linux-arm64",
+      "evidencectl-v0.60.0-nightly.20261217.19b3ff378496690ce24125c7041558689a9d92cc-macos-arm64.tar.gz",
+      "messaging-v0.60.0-nightly.20261217.19b3ff378496690ce24125c7041558689a9d92cc-linux-amd64",
+      "messaging-v0.60.0-nightly.20261217.19b3ff378496690ce24125c7041558689a9d92cc-linux-arm64",
+      "messaging-v0.60.0-nightly.20261217.19b3ff378496690ce24125c7041558689a9d92cc-macos-arm64.tar.gz",
+      "messagingctl-v0.60.0-nightly.20261217.19b3ff378496690ce24125c7041558689a9d92cc-linux-amd64",
+      "messagingctl-v0.60.0-nightly.20261217.19b3ff378496690ce24125c7041558689a9d92cc-linux-arm64",
+      "messagingctl-v0.60.0-nightly.20261217.19b3ff378496690ce24125c7041558689a9d92cc-macos-arm64.tar.gz",
+      "registry-language-server-v0.60.0-nightly.20261217.19b3ff378496690ce24125c7041558689a9d92cc-linux-amd64",
+      "registry-language-server-v0.60.0-nightly.20261217.19b3ff378496690ce24125c7041558689a9d92cc-macos-arm64.tar.gz",
+      "registry-manifest-v0.60.0-nightly.20261217.19b3ff378496690ce24125c7041558689a9d92cc-linux-amd64",
+      "registry-manifest-v0.60.0-nightly.20261217.19b3ff378496690ce24125c7041558689a9d92cc-linux-arm64",
+      "registry-manifest-v0.60.0-nightly.20261217.19b3ff378496690ce24125c7041558689a9d92cc-macos-arm64",
+      "registry-render-v0.60.0-nightly.20261217.19b3ff378496690ce24125c7041558689a9d92cc-linux-amd64",
+      "registry-render-v0.60.0-nightly.20261217.19b3ff378496690ce24125c7041558689a9d92cc-linux-arm64",
+      "registry-render-v0.60.0-nightly.20261217.19b3ff378496690ce24125c7041558689a9d92cc-macos-arm64.tar.gz",
+      "rstack-v0.60.0-nightly.20261217.19b3ff378496690ce24125c7041558689a9d92cc-linux-amd64",
+      "rstack-v0.60.0-nightly.20261217.19b3ff378496690ce24125c7041558689a9d92cc-linux-arm64",
+      "rstack-v0.60.0-nightly.20261217.19b3ff378496690ce24125c7041558689a9d92cc-macos-arm64.tar.gz",
+      "scheduling-v0.60.0-nightly.20261217.19b3ff378496690ce24125c7041558689a9d92cc-linux-amd64",
+      "scheduling-v0.60.0-nightly.20261217.19b3ff378496690ce24125c7041558689a9d92cc-linux-arm64",
+      "scheduling-v0.60.0-nightly.20261217.19b3ff378496690ce24125c7041558689a9d92cc-macos-arm64.tar.gz",
+      "schedulingctl-v0.60.0-nightly.20261217.19b3ff378496690ce24125c7041558689a9d92cc-linux-amd64",
+      "schedulingctl-v0.60.0-nightly.20261217.19b3ff378496690ce24125c7041558689a9d92cc-linux-arm64",
+      "schedulingctl-v0.60.0-nightly.20261217.19b3ff378496690ce24125c7041558689a9d92cc-macos-arm64.tar.gz"
     ]
   },
   "assets": [
@@ -120,495 +120,495 @@
     },
     {
       "name": "adapter-install.sh",
-      "sha256": "c13bc5c75499d1ae133ae0a3c505e3fcb6359457092bc623ab31c8da1a777d52"
+      "sha256": "af75b7710cf8a154b9b16e4c6269c3dc2131efc45ab93a3702003bea70f6606e"
     },
     {
-      "name": "adapter-v0.60.0-nightly.20261214.fa8fcf6d33a5020aaae85c7463252223463965d7-install.sh",
-      "sha256": "c13bc5c75499d1ae133ae0a3c505e3fcb6359457092bc623ab31c8da1a777d52"
+      "name": "adapter-v0.60.0-nightly.20261217.19b3ff378496690ce24125c7041558689a9d92cc-install.sh",
+      "sha256": "af75b7710cf8a154b9b16e4c6269c3dc2131efc45ab93a3702003bea70f6606e"
     },
     {
-      "name": "adapter-v0.60.0-nightly.20261214.fa8fcf6d33a5020aaae85c7463252223463965d7-linux-amd64",
-      "sha256": "e05bd25638a6ef5a98b29d542eb5daf6499914022b259698318abf7fd3954357"
+      "name": "adapter-v0.60.0-nightly.20261217.19b3ff378496690ce24125c7041558689a9d92cc-linux-amd64",
+      "sha256": "bfbe64921d47ac774230c713140dc7d1561ea0124661349abbfe4c5ec590f271"
     },
     {
-      "name": "adapter-v0.60.0-nightly.20261214.fa8fcf6d33a5020aaae85c7463252223463965d7-linux-arm64",
-      "sha256": "cc75e9c66ee377836df38e7b9a517d2bba0c5444489a55824b12e1eb0e03f6ab"
+      "name": "adapter-v0.60.0-nightly.20261217.19b3ff378496690ce24125c7041558689a9d92cc-linux-arm64",
+      "sha256": "e83d1984f3b51ac5d414de1edd299c2fd57e5a103f07d4bab5b4c4c55bc01ebf"
     },
     {
-      "name": "adapter-v0.60.0-nightly.20261214.fa8fcf6d33a5020aaae85c7463252223463965d7-macos-arm64.tar.gz",
-      "sha256": "c52aad96b4ea762327afabbbc42ce0c7702a3b9d37a2edbb82a67a209584d699"
+      "name": "adapter-v0.60.0-nightly.20261217.19b3ff378496690ce24125c7041558689a9d92cc-macos-arm64.tar.gz",
+      "sha256": "645f822127a80ac896c9cd6ef0dc70aafab08579eac0cf068315cd45cf713011"
     },
     {
-      "name": "adapterctl-v0.60.0-nightly.20261214.fa8fcf6d33a5020aaae85c7463252223463965d7-linux-amd64",
-      "sha256": "1c5713488f10d028a1335a1d95baa00f6195b02507e19ac8041c93005d65369e"
+      "name": "adapterctl-v0.60.0-nightly.20261217.19b3ff378496690ce24125c7041558689a9d92cc-linux-amd64",
+      "sha256": "fede4aec8fa9cb6a319850173108f44c92ac0f9b9571923cbdeceb8b8983fcc0"
     },
     {
-      "name": "adapterctl-v0.60.0-nightly.20261214.fa8fcf6d33a5020aaae85c7463252223463965d7-linux-arm64",
-      "sha256": "a967403241d4dca62145a6f28aa287a16ed8c5f81e148a4c17ec95a4841eda4d"
+      "name": "adapterctl-v0.60.0-nightly.20261217.19b3ff378496690ce24125c7041558689a9d92cc-linux-arm64",
+      "sha256": "65f12e7e2296284550cf625b4c98333c52359e9824c6b58433df04fee824cde1"
     },
     {
-      "name": "adapterctl-v0.60.0-nightly.20261214.fa8fcf6d33a5020aaae85c7463252223463965d7-macos-arm64.tar.gz",
-      "sha256": "8de81d67ce9d5fb2a8fc1de439f58bcbd62b648bcc3ec2e31c91b37005d7553a"
+      "name": "adapterctl-v0.60.0-nightly.20261217.19b3ff378496690ce24125c7041558689a9d92cc-macos-arm64.tar.gz",
+      "sha256": "beb1b19292f0a103da93d736bbec4794b0b540e284f051343a91441ead9ec415"
     },
     {
       "name": "breg-install.sh",
-      "sha256": "af010e83dab682c011ed3d2afc5103e0df109af6c57629f57013382ef0118f5a"
+      "sha256": "8ad9eb46a3105f9a3e9ad178cfc123e958e6f57451e66bb7e03cbee98a42344a"
     },
     {
       "name": "breg-mcp-install.sh",
-      "sha256": "f264370b310c68e796f69e1f314d042e52358205c70e55dce1ada4c1fbf67bf5"
+      "sha256": "723549b6e521e1b8a2b00c0833c0b0f73ddae3c21ac4e65b3403ed4894fabfc2"
     },
     {
-      "name": "breg-mcp-v0.60.0-nightly.20261214.fa8fcf6d33a5020aaae85c7463252223463965d7-install.sh",
-      "sha256": "f264370b310c68e796f69e1f314d042e52358205c70e55dce1ada4c1fbf67bf5"
+      "name": "breg-mcp-v0.60.0-nightly.20261217.19b3ff378496690ce24125c7041558689a9d92cc-install.sh",
+      "sha256": "723549b6e521e1b8a2b00c0833c0b0f73ddae3c21ac4e65b3403ed4894fabfc2"
     },
     {
-      "name": "breg-mcp-v0.60.0-nightly.20261214.fa8fcf6d33a5020aaae85c7463252223463965d7-linux-amd64",
-      "sha256": "127ac53ffbde6ff8a146fb994dd9ef36fd2e774260b234ab17eb38d10cbc164f"
+      "name": "breg-mcp-v0.60.0-nightly.20261217.19b3ff378496690ce24125c7041558689a9d92cc-linux-amd64",
+      "sha256": "67bc71c20d325b0729df8a2bd165aacd8ee183d5e230107cec8053c04cc82b7e"
     },
     {
-      "name": "breg-mcp-v0.60.0-nightly.20261214.fa8fcf6d33a5020aaae85c7463252223463965d7-linux-arm64",
-      "sha256": "10583fffdcd03062945332f70d7537c216390dc80e4a2c16c206e82de2134e62"
+      "name": "breg-mcp-v0.60.0-nightly.20261217.19b3ff378496690ce24125c7041558689a9d92cc-linux-arm64",
+      "sha256": "842dd9e8d390cb2f79b91c24c58a6774f50b8d100fec49af7567373efb58a6e6"
     },
     {
-      "name": "breg-mcp-v0.60.0-nightly.20261214.fa8fcf6d33a5020aaae85c7463252223463965d7-macos-arm64.tar.gz",
-      "sha256": "395cf69cb36e157360c47586ca10e18677fa3daf73be5ba1121f2a5d19728d32"
+      "name": "breg-mcp-v0.60.0-nightly.20261217.19b3ff378496690ce24125c7041558689a9d92cc-macos-arm64.tar.gz",
+      "sha256": "888b2e2158da1c0449b6f1386c66a0244b219cf13a20ae75fe6516f72ddf39a2"
     },
     {
       "name": "breg-mcp.grype.json",
-      "sha256": "c05947f9e4b08a7a5446e788c8a00a4f64ad6846113be61f0f6619cd31d19ae3"
+      "sha256": "0a317c9c596ac963225599a8ea3aa41473e5b8bf5f6ccd6a0f82003870b65b28"
     },
     {
       "name": "breg-mcp.sbom.spdx.json",
-      "sha256": "5b97fc30830ba22f368c4b9a46947bfb4f6f6d6012894efa6397cc14ce0775e6"
+      "sha256": "d56caa5740ac241d051f54a19969b33cbbcf5b9f9866da9a21f71b49329c4bb7"
     },
     {
       "name": "breg-review-install.sh",
-      "sha256": "9e99ec51e6899a3e2a45c1d66a92dd480396ad271b8bd93951e7c1b1a1c2b503"
+      "sha256": "5f2df65ad48d716c7258cf4079f97b8a76c4885f749de621512faaf6cd098f8b"
     },
     {
-      "name": "breg-review-v0.60.0-nightly.20261214.fa8fcf6d33a5020aaae85c7463252223463965d7-install.sh",
-      "sha256": "9e99ec51e6899a3e2a45c1d66a92dd480396ad271b8bd93951e7c1b1a1c2b503"
+      "name": "breg-review-v0.60.0-nightly.20261217.19b3ff378496690ce24125c7041558689a9d92cc-install.sh",
+      "sha256": "5f2df65ad48d716c7258cf4079f97b8a76c4885f749de621512faaf6cd098f8b"
     },
     {
-      "name": "breg-review-v0.60.0-nightly.20261214.fa8fcf6d33a5020aaae85c7463252223463965d7-linux-amd64",
-      "sha256": "77123209fe343853ba58b7577e4e07cab3263c536b5f5ff114f80e2a119ca69d"
+      "name": "breg-review-v0.60.0-nightly.20261217.19b3ff378496690ce24125c7041558689a9d92cc-linux-amd64",
+      "sha256": "4628209eb06299dbf89353dd58dea7bafecbca2f72ae659268e3d68187491f98"
     },
     {
-      "name": "breg-review-v0.60.0-nightly.20261214.fa8fcf6d33a5020aaae85c7463252223463965d7-linux-arm64",
-      "sha256": "2b271d39eeae0dab805d1ff6d6edab0ae80c543a002f3a5eedc9dd89054587cb"
+      "name": "breg-review-v0.60.0-nightly.20261217.19b3ff378496690ce24125c7041558689a9d92cc-linux-arm64",
+      "sha256": "4ccc0c5f46791638168ef4b30bd7a94da922ca3ef18bd81c0d79e8415595ad1b"
     },
     {
-      "name": "breg-review-v0.60.0-nightly.20261214.fa8fcf6d33a5020aaae85c7463252223463965d7-macos-arm64.tar.gz",
-      "sha256": "bf88e6699f51706f27cd116d123f7d5ad8d979129e9c53c5d93cf8114ad3bcb4"
+      "name": "breg-review-v0.60.0-nightly.20261217.19b3ff378496690ce24125c7041558689a9d92cc-macos-arm64.tar.gz",
+      "sha256": "b95b7c60353cc6dccbbca5a8e0df65159bd9c27156bcb66accf2cf99e269bb90"
     },
     {
       "name": "breg-review.grype.json",
-      "sha256": "fb907e5f899194091e14594500ca74b8bb8cff1bd38ac62861b0ec6abce39f8d"
+      "sha256": "b44f569f71412e33671de38ecd2a57004a5b0c543a2d8202317336cfa715df3b"
     },
     {
       "name": "breg-review.sbom.spdx.json",
-      "sha256": "8c7272cc5e477e890df9da614dfbdc460359257f6b4c1d02759fe60368761af0"
+      "sha256": "adaa872861b86fb84325500495293e6d56530f5872d05ae74b712fc9becd3bf5"
     },
     {
-      "name": "breg-v0.60.0-nightly.20261214.fa8fcf6d33a5020aaae85c7463252223463965d7-install.sh",
-      "sha256": "af010e83dab682c011ed3d2afc5103e0df109af6c57629f57013382ef0118f5a"
+      "name": "breg-v0.60.0-nightly.20261217.19b3ff378496690ce24125c7041558689a9d92cc-install.sh",
+      "sha256": "8ad9eb46a3105f9a3e9ad178cfc123e958e6f57451e66bb7e03cbee98a42344a"
     },
     {
-      "name": "breg-v0.60.0-nightly.20261214.fa8fcf6d33a5020aaae85c7463252223463965d7-linux-amd64",
-      "sha256": "8b7507c40ab103430ece3a9f391d3d33b260fbb1a35d9890deb14a837d5a3bbb"
+      "name": "breg-v0.60.0-nightly.20261217.19b3ff378496690ce24125c7041558689a9d92cc-linux-amd64",
+      "sha256": "7ee2e485150e71b5ae76f9973fc7e0f81a4bd595c3e6ff3d5e7e6b645d7753a0"
     },
     {
-      "name": "breg-v0.60.0-nightly.20261214.fa8fcf6d33a5020aaae85c7463252223463965d7-linux-arm64",
-      "sha256": "806eb3580f2867a510e9bc973670ed3f6c48fcea30e71c84bdb4d321f322bae6"
+      "name": "breg-v0.60.0-nightly.20261217.19b3ff378496690ce24125c7041558689a9d92cc-linux-arm64",
+      "sha256": "bab15def5acddde0c0617b3428e08832d1e3d9c9988e32ede243b3da5f1159ff"
     },
     {
-      "name": "breg-v0.60.0-nightly.20261214.fa8fcf6d33a5020aaae85c7463252223463965d7-macos-arm64.tar.gz",
-      "sha256": "dc50b924216badc230359f561388c99a654f649b318d40ec4734fecd0f4f9448"
+      "name": "breg-v0.60.0-nightly.20261217.19b3ff378496690ce24125c7041558689a9d92cc-macos-arm64.tar.gz",
+      "sha256": "0cf425f08856700d34d514922c7085d2d0117409dcb567f943ef3de6e0ae81ef"
     },
     {
       "name": "breg.grype.json",
-      "sha256": "06a06fecf9c773d3fcdf00b460aa245f8953f79569e718bf11ca987a9c94b5ac"
+      "sha256": "63345ddcaaacad1ad9ed659d299c2db9fcdce71a37510857b33c6158e5af6ace"
     },
     {
       "name": "breg.sbom.spdx.json",
-      "sha256": "150bdcc53c724179f6126d0704c7215bb074b45ce5ab5a38cf5560ad89c67093"
+      "sha256": "df5956c21c4833524f6bed8fbcb0818e18f8fd1de26896a81576d9be15dd477f"
     },
     {
-      "name": "bregctl-v0.60.0-nightly.20261214.fa8fcf6d33a5020aaae85c7463252223463965d7-linux-amd64",
-      "sha256": "993c38dbf042b2294877dd968b6a4e52cf321bcb7c1b696920d6bc2a8a164d27"
+      "name": "bregctl-v0.60.0-nightly.20261217.19b3ff378496690ce24125c7041558689a9d92cc-linux-amd64",
+      "sha256": "c33937b12c86d8ea39cb39ea92c9382ff6923663b04340477ab68ae7e07fdd12"
     },
     {
-      "name": "bregctl-v0.60.0-nightly.20261214.fa8fcf6d33a5020aaae85c7463252223463965d7-linux-arm64",
-      "sha256": "82b196c3229504f72f532d7dcc3e35ac1097986acf95da0b021d649bbf8342f1"
+      "name": "bregctl-v0.60.0-nightly.20261217.19b3ff378496690ce24125c7041558689a9d92cc-linux-arm64",
+      "sha256": "10929c8cc93c7f20606a7e75fb95eb011b032aa6df86b9b94860fb39c365dde1"
     },
     {
-      "name": "bregctl-v0.60.0-nightly.20261214.fa8fcf6d33a5020aaae85c7463252223463965d7-macos-arm64.tar.gz",
-      "sha256": "bb7d88d862697fff8b321df07a6cc323b24bb4afde771db639a58df3cfda73fe"
+      "name": "bregctl-v0.60.0-nightly.20261217.19b3ff378496690ce24125c7041558689a9d92cc-macos-arm64.tar.gz",
+      "sha256": "269e507e600f0e04524731c1c8a39ed994d0b5031bd3ec8b7141722648e27af4"
     },
     {
       "name": "casework-install.sh",
-      "sha256": "2f69f55ad4012cf8dadbe981ef9a0eb3f1e7b669cf4898c4cb515eb28728128f"
+      "sha256": "0ea069d5f5a4f48571352103ad187ebba926f464f49a3281d64c02b96a0ac3bf"
     },
     {
-      "name": "casework-v0.60.0-nightly.20261214.fa8fcf6d33a5020aaae85c7463252223463965d7-install.sh",
-      "sha256": "2f69f55ad4012cf8dadbe981ef9a0eb3f1e7b669cf4898c4cb515eb28728128f"
+      "name": "casework-v0.60.0-nightly.20261217.19b3ff378496690ce24125c7041558689a9d92cc-install.sh",
+      "sha256": "0ea069d5f5a4f48571352103ad187ebba926f464f49a3281d64c02b96a0ac3bf"
     },
     {
-      "name": "casework-v0.60.0-nightly.20261214.fa8fcf6d33a5020aaae85c7463252223463965d7-linux-amd64",
-      "sha256": "6d1193b8aa254e4c2178188f2981236c536a625dc914b0158b63717ac3bbdd0e"
+      "name": "casework-v0.60.0-nightly.20261217.19b3ff378496690ce24125c7041558689a9d92cc-linux-amd64",
+      "sha256": "2ef0c118fca85a16fd6e7e45de81ab49b2018917af7eacbf9ad883a4bb3bfe9a"
     },
     {
-      "name": "casework-v0.60.0-nightly.20261214.fa8fcf6d33a5020aaae85c7463252223463965d7-linux-arm64",
-      "sha256": "b6962c80794819d20d3516ac5bd96e568802d7f39e0e6f133b4acfeb43494707"
+      "name": "casework-v0.60.0-nightly.20261217.19b3ff378496690ce24125c7041558689a9d92cc-linux-arm64",
+      "sha256": "e1e72264fb46221fa26ec035280db50a952cd901053b05e550d11c4f830e9438"
     },
     {
-      "name": "casework-v0.60.0-nightly.20261214.fa8fcf6d33a5020aaae85c7463252223463965d7-macos-arm64.tar.gz",
-      "sha256": "04f46e9f13640c7887c6d52a7def4f70c49d1f827b0aa66135f0a0b8cd72f32e"
+      "name": "casework-v0.60.0-nightly.20261217.19b3ff378496690ce24125c7041558689a9d92cc-macos-arm64.tar.gz",
+      "sha256": "5bddd64c3d4a8e3b3537cdec0d5347cbf0e99b57a55e21bbb9165ebee654119a"
     },
     {
       "name": "casework.grype.json",
-      "sha256": "ed6c05562182cb4c7499125ea32c06e7738763ca6c0d9e5500097d942198ab24"
+      "sha256": "ce94bd2884655f78e59d59190868d787f134b12aaa8a513b4e3bbcb026a21f29"
     },
     {
       "name": "casework.sbom.spdx.json",
-      "sha256": "7b6bc1982d1a37191e96c001a8bcf04e0fab23de38904f9cf53e86468715ea65"
+      "sha256": "840bf5c87791aeb7518fd5e0b77bde4a3a82c1d58e3fcaa26f8d59c1ecca1b66"
     },
     {
-      "name": "caseworkctl-v0.60.0-nightly.20261214.fa8fcf6d33a5020aaae85c7463252223463965d7-linux-amd64",
-      "sha256": "bb814b9dde08d6a007fc2d2e7eec6f7176cfd1c2fa7d31dd50c70fade693a11f"
+      "name": "caseworkctl-v0.60.0-nightly.20261217.19b3ff378496690ce24125c7041558689a9d92cc-linux-amd64",
+      "sha256": "f69159c46dfc59f6b7e4ca00020b3e1c4114a97ea02395a0203d75873bbd6529"
     },
     {
-      "name": "caseworkctl-v0.60.0-nightly.20261214.fa8fcf6d33a5020aaae85c7463252223463965d7-linux-arm64",
-      "sha256": "471fc5a70e24d13fbb69d76d3c5c4d90e29c8fe4196718f97dfa9c40f916b86d"
+      "name": "caseworkctl-v0.60.0-nightly.20261217.19b3ff378496690ce24125c7041558689a9d92cc-linux-arm64",
+      "sha256": "a1b46c305eefa608dc90f218a18416c828a6fab3fb553f49abe3e7ddb1286a27"
     },
     {
-      "name": "caseworkctl-v0.60.0-nightly.20261214.fa8fcf6d33a5020aaae85c7463252223463965d7-macos-arm64.tar.gz",
-      "sha256": "367a23d0d39864d894aed50363f09db7f1ffb8ac63a956b95ea3abf6de223589"
+      "name": "caseworkctl-v0.60.0-nightly.20261217.19b3ff378496690ce24125c7041558689a9d92cc-macos-arm64.tar.gz",
+      "sha256": "2045be6f85c0b752e31017dfd6711eb4fbe9a72da3633efd9c938e14b1e44bb0"
     },
     {
       "name": "coordinator-install.sh",
-      "sha256": "8e8788ab92fc276d0396ed3e4cc155ef403b397ca0e6e76f987f77055c33522d"
+      "sha256": "f9922edfcc2735c1e916e2da8ab0da898e68fc987faa33bd5211a1c9d54c2b92"
     },
     {
-      "name": "coordinator-v0.60.0-nightly.20261214.fa8fcf6d33a5020aaae85c7463252223463965d7-install.sh",
-      "sha256": "8e8788ab92fc276d0396ed3e4cc155ef403b397ca0e6e76f987f77055c33522d"
+      "name": "coordinator-v0.60.0-nightly.20261217.19b3ff378496690ce24125c7041558689a9d92cc-install.sh",
+      "sha256": "f9922edfcc2735c1e916e2da8ab0da898e68fc987faa33bd5211a1c9d54c2b92"
     },
     {
-      "name": "coordinator-v0.60.0-nightly.20261214.fa8fcf6d33a5020aaae85c7463252223463965d7-linux-amd64",
-      "sha256": "8003a74afa1c74ce848009ba1e6882758dafb0e60232ef70463fc8a7a8717d6b"
+      "name": "coordinator-v0.60.0-nightly.20261217.19b3ff378496690ce24125c7041558689a9d92cc-linux-amd64",
+      "sha256": "8821728201747602a6c4035509f02cee0e4b035c4901c46524982faab43abeaf"
     },
     {
-      "name": "coordinator-v0.60.0-nightly.20261214.fa8fcf6d33a5020aaae85c7463252223463965d7-linux-arm64",
-      "sha256": "6370aadd04cefbff243b229680aa8dac89f58593e704f1f687071abe0e1721f7"
+      "name": "coordinator-v0.60.0-nightly.20261217.19b3ff378496690ce24125c7041558689a9d92cc-linux-arm64",
+      "sha256": "6d04bf86c541ea2c16ac5d0811db192557f2ec7321a1de590a7ed1bd9e28c0f5"
     },
     {
-      "name": "coordinator-v0.60.0-nightly.20261214.fa8fcf6d33a5020aaae85c7463252223463965d7-macos-arm64.tar.gz",
-      "sha256": "c83c0674ef63fae42bff2212c5336951e80a6e3e9b91de2690386387f959a9f5"
+      "name": "coordinator-v0.60.0-nightly.20261217.19b3ff378496690ce24125c7041558689a9d92cc-macos-arm64.tar.gz",
+      "sha256": "7b31abaa38d4c51499b948316d27ab382945ac3441fb47cb8cc2aff83da3a7b1"
     },
     {
-      "name": "coordinatorctl-v0.60.0-nightly.20261214.fa8fcf6d33a5020aaae85c7463252223463965d7-linux-amd64",
-      "sha256": "d785943b28c8a9ecb5f5fe2d5fa1f737f596d3350451ca9289e16f6892380811"
+      "name": "coordinatorctl-v0.60.0-nightly.20261217.19b3ff378496690ce24125c7041558689a9d92cc-linux-amd64",
+      "sha256": "44274ebfabf30fc6116eaaf3c98aaa68d49f222d45c9ba86bf2f35c1490367b7"
     },
     {
-      "name": "coordinatorctl-v0.60.0-nightly.20261214.fa8fcf6d33a5020aaae85c7463252223463965d7-linux-arm64",
-      "sha256": "12107a6a036aa1aa310354645c080af997de52ad8eef74f0d37d5afb5c4ae44e"
+      "name": "coordinatorctl-v0.60.0-nightly.20261217.19b3ff378496690ce24125c7041558689a9d92cc-linux-arm64",
+      "sha256": "2d43f21766a879680a07bff62a2373efee6c50eb11d3b38a3b4a43bf875a87a8"
     },
     {
-      "name": "coordinatorctl-v0.60.0-nightly.20261214.fa8fcf6d33a5020aaae85c7463252223463965d7-macos-arm64.tar.gz",
-      "sha256": "071b2050e4d8525f2b56af860816b4c24311621a88fafdca2f0287249aac2113"
+      "name": "coordinatorctl-v0.60.0-nightly.20261217.19b3ff378496690ce24125c7041558689a9d92cc-macos-arm64.tar.gz",
+      "sha256": "2c61cf190043a083a17eed9c05ec276cafa8391ac948abe312bd347e2ad8eddc"
     },
     {
       "name": "discovery-install.sh",
-      "sha256": "1b30a67b86566ec2c7d55e43e7787de32fcc8953ca3cdf594807d8e8e6b81909"
+      "sha256": "d964009934514a72bc336e819796329f4863e96629cc14897db46bcc8379d8e7"
     },
     {
-      "name": "discovery-v0.60.0-nightly.20261214.fa8fcf6d33a5020aaae85c7463252223463965d7-install.sh",
-      "sha256": "1b30a67b86566ec2c7d55e43e7787de32fcc8953ca3cdf594807d8e8e6b81909"
+      "name": "discovery-v0.60.0-nightly.20261217.19b3ff378496690ce24125c7041558689a9d92cc-install.sh",
+      "sha256": "d964009934514a72bc336e819796329f4863e96629cc14897db46bcc8379d8e7"
     },
     {
-      "name": "discovery-v0.60.0-nightly.20261214.fa8fcf6d33a5020aaae85c7463252223463965d7-linux-amd64",
-      "sha256": "3842b0553c3a87c702334bcc2c0dc58241af9885cc6586fcbb9266c91b8f8536"
+      "name": "discovery-v0.60.0-nightly.20261217.19b3ff378496690ce24125c7041558689a9d92cc-linux-amd64",
+      "sha256": "5c2722d1cea8c78eb02253feed4c017df41ee4d9e231ebea3fa3c0b01fcab839"
     },
     {
-      "name": "discovery-v0.60.0-nightly.20261214.fa8fcf6d33a5020aaae85c7463252223463965d7-linux-arm64",
-      "sha256": "519a1bafe1ba1c2acc3c7a682a7cde65f128bad5af4e922ae2c06e254248a179"
+      "name": "discovery-v0.60.0-nightly.20261217.19b3ff378496690ce24125c7041558689a9d92cc-linux-arm64",
+      "sha256": "9c6d2b32366dae2cdfb335876ab97809aef98b437160f3a5a0451864cb90d4a7"
     },
     {
-      "name": "discovery-v0.60.0-nightly.20261214.fa8fcf6d33a5020aaae85c7463252223463965d7-macos-arm64.tar.gz",
-      "sha256": "008a4b6a5e60701d9649018929c3c62655268d763910b7bffe40b95082d3c944"
+      "name": "discovery-v0.60.0-nightly.20261217.19b3ff378496690ce24125c7041558689a9d92cc-macos-arm64.tar.gz",
+      "sha256": "316e264246e774362dad9534afc0cc9e4ca2d39dda33b0ab0a1546e38135fa86"
     },
     {
       "name": "discovery.grype.json",
-      "sha256": "ade9c1db2b036d87fdf9bcd496527a1640588e34a9201b972aa1ba8c9d3425a6"
+      "sha256": "96d6169c90539c5cddc586195e29ae7a1dce8fd0e19fab6d2a085555fa12e300"
     },
     {
       "name": "discovery.sbom.spdx.json",
-      "sha256": "c10824e729a13907e96fa7652a0db4013eeb3dd238639572581f767ea43ad3bb"
+      "sha256": "1cf95ebfc9dc3f85cbdbfbe17f67f37c309a5358e2e1056c17ec7f516991922c"
     },
     {
-      "name": "discoveryctl-v0.60.0-nightly.20261214.fa8fcf6d33a5020aaae85c7463252223463965d7-linux-amd64",
-      "sha256": "8c4eabe59bcbcf1bd0bc5080909be5b0db591d3f86a8ebdd6c945e46af736419"
+      "name": "discoveryctl-v0.60.0-nightly.20261217.19b3ff378496690ce24125c7041558689a9d92cc-linux-amd64",
+      "sha256": "15d3787be2e50f4f6942568763d15820c7385d1d364e31bb98c5d0ead2111cbe"
     },
     {
-      "name": "discoveryctl-v0.60.0-nightly.20261214.fa8fcf6d33a5020aaae85c7463252223463965d7-linux-arm64",
-      "sha256": "b6450ade2f0fbbc4e140bbbd52e9a8a19c0d18fc4273e6fec514d15f339d10cf"
+      "name": "discoveryctl-v0.60.0-nightly.20261217.19b3ff378496690ce24125c7041558689a9d92cc-linux-arm64",
+      "sha256": "dfca509690cf0757f1235d9611c0df88096f758a57b0930db717478b5a2d3a21"
     },
     {
-      "name": "discoveryctl-v0.60.0-nightly.20261214.fa8fcf6d33a5020aaae85c7463252223463965d7-macos-arm64.tar.gz",
-      "sha256": "e2f8186c9661ee9db626ace332a0e95a68a2616112eb38456813871e246478fd"
+      "name": "discoveryctl-v0.60.0-nightly.20261217.19b3ff378496690ce24125c7041558689a9d92cc-macos-arm64.tar.gz",
+      "sha256": "680fa6652eb348833629795cd24396bb0e2a0e478d4ecda936c08117ffdb4ce4"
     },
     {
       "name": "documents-install.sh",
-      "sha256": "f15e4b531eecc70452fcaaf783981e42f3cfa1697b1494be88681c9d8c10f0ed"
+      "sha256": "6cdb83ab7c722151cd44c7c44711bd9dc6037b47f68cc6a7578543fc24e039c6"
     },
     {
-      "name": "documents-v0.60.0-nightly.20261214.fa8fcf6d33a5020aaae85c7463252223463965d7-install.sh",
-      "sha256": "f15e4b531eecc70452fcaaf783981e42f3cfa1697b1494be88681c9d8c10f0ed"
+      "name": "documents-v0.60.0-nightly.20261217.19b3ff378496690ce24125c7041558689a9d92cc-install.sh",
+      "sha256": "6cdb83ab7c722151cd44c7c44711bd9dc6037b47f68cc6a7578543fc24e039c6"
     },
     {
-      "name": "documents-v0.60.0-nightly.20261214.fa8fcf6d33a5020aaae85c7463252223463965d7-linux-amd64",
-      "sha256": "ac2e73e6c542df15b8a1e340e64dd1b5ec69e447b183be04d27d02307f62fa07"
+      "name": "documents-v0.60.0-nightly.20261217.19b3ff378496690ce24125c7041558689a9d92cc-linux-amd64",
+      "sha256": "8cd9975871c58a950bd178eb59480181566886ab4bb7217bf5f2dc73fa7b1017"
     },
     {
-      "name": "documents-v0.60.0-nightly.20261214.fa8fcf6d33a5020aaae85c7463252223463965d7-linux-arm64",
-      "sha256": "873050c02c880e5cdd586a47abe4c33f20d422bfa68a4ddf502e48c4023a1658"
+      "name": "documents-v0.60.0-nightly.20261217.19b3ff378496690ce24125c7041558689a9d92cc-linux-arm64",
+      "sha256": "c9368fe98d31137c9764fc34b61e3cf595948787adaa709d666b59af4ceb7aed"
     },
     {
-      "name": "documents-v0.60.0-nightly.20261214.fa8fcf6d33a5020aaae85c7463252223463965d7-macos-arm64.tar.gz",
-      "sha256": "c5765dedf3f1b9e486d5c6f9873550e9b5eab709a109783c544254855edd1f53"
+      "name": "documents-v0.60.0-nightly.20261217.19b3ff378496690ce24125c7041558689a9d92cc-macos-arm64.tar.gz",
+      "sha256": "7090e4d3be0a0023a9fc9d5a8cee962650f533247b736527065b2cd5eab087ba"
     },
     {
-      "name": "documentsctl-v0.60.0-nightly.20261214.fa8fcf6d33a5020aaae85c7463252223463965d7-linux-amd64",
-      "sha256": "e98099486945cc783196b4e949d325df7b9ca22fd5b8c8bd124d5f12beea98b4"
+      "name": "documentsctl-v0.60.0-nightly.20261217.19b3ff378496690ce24125c7041558689a9d92cc-linux-amd64",
+      "sha256": "b9c589f454b8a7350ba53e72a42ec9a2779bf5b27da72389b55b00842339ddcb"
     },
     {
-      "name": "documentsctl-v0.60.0-nightly.20261214.fa8fcf6d33a5020aaae85c7463252223463965d7-linux-arm64",
-      "sha256": "0a8f75a17fcef774d4294252c7de459416504aa89ee662b0d6beee2d612ba054"
+      "name": "documentsctl-v0.60.0-nightly.20261217.19b3ff378496690ce24125c7041558689a9d92cc-linux-arm64",
+      "sha256": "e4fbb70b5196cac4581a4cb01802e2b0f5e2994e154a9f0fe87b4492796b2a8a"
     },
     {
-      "name": "documentsctl-v0.60.0-nightly.20261214.fa8fcf6d33a5020aaae85c7463252223463965d7-macos-arm64.tar.gz",
-      "sha256": "6ed1b11a9fbee7ded171d7331ff05c4367abbcb6d385768fa882d0cd55a73695"
+      "name": "documentsctl-v0.60.0-nightly.20261217.19b3ff378496690ce24125c7041558689a9d92cc-macos-arm64.tar.gz",
+      "sha256": "7fb4da6b7c3abd39971490c1d7076ca4a5b278a8c8aa1bed471eebc2013986d6"
     },
     {
-      "name": "evidence-oid4vci-v0.60.0-nightly.20261214.fa8fcf6d33a5020aaae85c7463252223463965d7-linux-amd64",
-      "sha256": "09a64b0f1035603e16160076e16d1fb08dad88d009690714ecab1634ceb19cd1"
+      "name": "evidence-oid4vci-v0.60.0-nightly.20261217.19b3ff378496690ce24125c7041558689a9d92cc-linux-amd64",
+      "sha256": "d06d0f8c01801e49ec03cdae8b593eeea4a81eb900547a566013488d48b55fc7"
     },
     {
-      "name": "evidence-oid4vci-v0.60.0-nightly.20261214.fa8fcf6d33a5020aaae85c7463252223463965d7-linux-arm64",
-      "sha256": "84b42e9fde98cc2becca0a0359ee9c0ec7b321d40e0162c011768597de411816"
+      "name": "evidence-oid4vci-v0.60.0-nightly.20261217.19b3ff378496690ce24125c7041558689a9d92cc-linux-arm64",
+      "sha256": "e2e3ab27c9aac8f00c3f70e8b571718e7f6d45d99ec27bc3ba74f8bcb6a3cca6"
     },
     {
-      "name": "evidence-oid4vci-v0.60.0-nightly.20261214.fa8fcf6d33a5020aaae85c7463252223463965d7-macos-arm64.tar.gz",
-      "sha256": "4559f0835d89fc60a2a2af5b2ea0b014cda0ebc895c47a303b5a988aa010b31a"
+      "name": "evidence-oid4vci-v0.60.0-nightly.20261217.19b3ff378496690ce24125c7041558689a9d92cc-macos-arm64.tar.gz",
+      "sha256": "b0b41c5c8c4a88bc84cbc4113c69e1b9a2eeab247b18ca1b0f27d292276b5f2e"
     },
     {
       "name": "evidence-oid4vci.grype.json",
-      "sha256": "95ecdda8dc460caa9ae78d2898b0b7c4663f8e897dbb0059e890e6204fcf83ab"
+      "sha256": "8102b07805fc5be8ce4aa4dc60aff71ba4c59e8b01c07015966106af16adbc46"
     },
     {
       "name": "evidence-oid4vci.sbom.spdx.json",
-      "sha256": "10403194aabb52524c7bdd67b96a369c593fc91bdd219d440867e4f9fa401d6a"
+      "sha256": "8506f02a412e0c8a429f3ef4fe86bc8c5df712f3fb8baeddf5c427187f3eadb5"
     },
     {
-      "name": "evidence-v0.60.0-nightly.20261214.fa8fcf6d33a5020aaae85c7463252223463965d7-linux-amd64",
-      "sha256": "a6459823bfc5ac4b04c705f7753b70c357be8103d3203f5a5b6e20a1cd948098"
+      "name": "evidence-v0.60.0-nightly.20261217.19b3ff378496690ce24125c7041558689a9d92cc-linux-amd64",
+      "sha256": "2d59da966840587d3c328943bc2be0d5fe089e8a3bb17fdb7527b724e062a902"
     },
     {
-      "name": "evidence-v0.60.0-nightly.20261214.fa8fcf6d33a5020aaae85c7463252223463965d7-linux-arm64",
-      "sha256": "05c3c5f56d073e01bc724ec38cf7f0f0479f0fe2a788a137ae9c46b2d5d3237e"
+      "name": "evidence-v0.60.0-nightly.20261217.19b3ff378496690ce24125c7041558689a9d92cc-linux-arm64",
+      "sha256": "522ec413b3b14c58af98440440ecd35dcc25effab7c513b2a409006457d8b385"
     },
     {
-      "name": "evidence-v0.60.0-nightly.20261214.fa8fcf6d33a5020aaae85c7463252223463965d7-macos-arm64.tar.gz",
-      "sha256": "a8ba073959d5b1a97e73664c462e834ac11f4663ec4759f0c5581f83f2aa5cfe"
+      "name": "evidence-v0.60.0-nightly.20261217.19b3ff378496690ce24125c7041558689a9d92cc-macos-arm64.tar.gz",
+      "sha256": "caffe156fd235c62e18f50c9509966769dddf756a7baa479387f8905d5eb4f6b"
     },
     {
       "name": "evidence.grype.json",
-      "sha256": "32105662e1116ea163e81c071ca8a3724bba6141fad135e62e0dc48ddd960d25"
+      "sha256": "4adf6c90a5b43dd53ad224f73c6dcd048b124d48d218552000b397b44565e39a"
     },
     {
       "name": "evidence.sbom.spdx.json",
-      "sha256": "ba59d2a22d674188567141646e68f56d7d2951a5df40198c297f6e34830d42be"
+      "sha256": "88ec67b5f90a352800a3533be9576104e3107ed0b68e8fcba7e51f5ad383f8ee"
     },
     {
       "name": "evidencectl-install.sh",
-      "sha256": "1bf6caaf6a6bd5042de1f5e5f561dd6498329ec5c5279173a33bcc9556a02f57"
+      "sha256": "938f776b0a01fdf0e305f1fc1a608aef149a667477fc1f2e68fb76f9ecfe0a2f"
     },
     {
-      "name": "evidencectl-v0.60.0-nightly.20261214.fa8fcf6d33a5020aaae85c7463252223463965d7-install.sh",
-      "sha256": "1bf6caaf6a6bd5042de1f5e5f561dd6498329ec5c5279173a33bcc9556a02f57"
+      "name": "evidencectl-v0.60.0-nightly.20261217.19b3ff378496690ce24125c7041558689a9d92cc-install.sh",
+      "sha256": "938f776b0a01fdf0e305f1fc1a608aef149a667477fc1f2e68fb76f9ecfe0a2f"
     },
     {
-      "name": "evidencectl-v0.60.0-nightly.20261214.fa8fcf6d33a5020aaae85c7463252223463965d7-linux-amd64",
-      "sha256": "c1a71535d11f0bbb528b9e8314225ad1cc7bae8eeedf5629952b5ccb47016a2f"
+      "name": "evidencectl-v0.60.0-nightly.20261217.19b3ff378496690ce24125c7041558689a9d92cc-linux-amd64",
+      "sha256": "08d03ec50b23c006a7c88d065ac6103c49492551010bf4a5768cde806fdffb57"
     },
     {
-      "name": "evidencectl-v0.60.0-nightly.20261214.fa8fcf6d33a5020aaae85c7463252223463965d7-linux-arm64",
-      "sha256": "5dd8566db48018bffa3ae5011405b2e4e23398f30038ef92c0cec313fa29fd5a"
+      "name": "evidencectl-v0.60.0-nightly.20261217.19b3ff378496690ce24125c7041558689a9d92cc-linux-arm64",
+      "sha256": "3ac6090804acfd22bab36765ae71b5d5e685ffd74a54fba62265e826bb790444"
     },
     {
-      "name": "evidencectl-v0.60.0-nightly.20261214.fa8fcf6d33a5020aaae85c7463252223463965d7-macos-arm64.tar.gz",
-      "sha256": "7d702745833347de1e6afcc6286553dffdeb4f8c64fb03b76be7773f71095767"
+      "name": "evidencectl-v0.60.0-nightly.20261217.19b3ff378496690ce24125c7041558689a9d92cc-macos-arm64.tar.gz",
+      "sha256": "5327bf9098625d326b6e632cc9130adbe394d55503a27c6ae61fb8703292bd9a"
     },
     {
       "name": "messaging-install.sh",
-      "sha256": "c7dd08d77f991f24e03442738c621c23d084d50ca74ddeb5df9cdf1d8dcbce95"
+      "sha256": "4bd4bcba6e5c35470647547cc9c8780d97a851810ce1c660019ce6971016d922"
     },
     {
-      "name": "messaging-v0.60.0-nightly.20261214.fa8fcf6d33a5020aaae85c7463252223463965d7-install.sh",
-      "sha256": "c7dd08d77f991f24e03442738c621c23d084d50ca74ddeb5df9cdf1d8dcbce95"
+      "name": "messaging-v0.60.0-nightly.20261217.19b3ff378496690ce24125c7041558689a9d92cc-install.sh",
+      "sha256": "4bd4bcba6e5c35470647547cc9c8780d97a851810ce1c660019ce6971016d922"
     },
     {
-      "name": "messaging-v0.60.0-nightly.20261214.fa8fcf6d33a5020aaae85c7463252223463965d7-linux-amd64",
-      "sha256": "c6decf192dda52d5a7c2d0f971b2fe041cbc4f142f306d676949ec20333c4ac3"
+      "name": "messaging-v0.60.0-nightly.20261217.19b3ff378496690ce24125c7041558689a9d92cc-linux-amd64",
+      "sha256": "05bd1374ed5163594066f87aa7e8fdc5369bf8574987e3732487bcee3f364886"
     },
     {
-      "name": "messaging-v0.60.0-nightly.20261214.fa8fcf6d33a5020aaae85c7463252223463965d7-linux-arm64",
-      "sha256": "fb3a2ae0745790a29b108ab58f2bd9d66dd15f96a66a2d2a6182e06519822bfb"
+      "name": "messaging-v0.60.0-nightly.20261217.19b3ff378496690ce24125c7041558689a9d92cc-linux-arm64",
+      "sha256": "a744cdb2b13a609e37265e45cefd9a35d793a73239b14df387ea34bfb4e3b0cc"
     },
     {
-      "name": "messaging-v0.60.0-nightly.20261214.fa8fcf6d33a5020aaae85c7463252223463965d7-macos-arm64.tar.gz",
-      "sha256": "dc6643e36cfccd6ccbb0cc8a315b7a6e7a7626d8e94e8f04c1ef6000913dc363"
+      "name": "messaging-v0.60.0-nightly.20261217.19b3ff378496690ce24125c7041558689a9d92cc-macos-arm64.tar.gz",
+      "sha256": "4d185118e9bb6ab6ebef15b9b2573a19240d55ce4db42020bd5e0956a0a9b9d5"
     },
     {
       "name": "messaging.grype.json",
-      "sha256": "b78f23e67352d7c1d02a9b518ebd015a61b21ac7a3e12058583c536491fcfb2c"
+      "sha256": "b20fb89a7590bab1a15032c6ef1c9afef87a9f3cdc016033cd081fe8bb911153"
     },
     {
       "name": "messaging.sbom.spdx.json",
-      "sha256": "30c90a5162c59b48fb7579aacf6a6dbf778467e9d1a4ff72217b781ea65b1a78"
+      "sha256": "f4a3ff1a78e5f5997ed575c5edd49d257f647c73319f6554d1b429e667f1ae51"
     },
     {
-      "name": "messagingctl-v0.60.0-nightly.20261214.fa8fcf6d33a5020aaae85c7463252223463965d7-linux-amd64",
-      "sha256": "88cdc801d53ab7d6813a7317b773665e65fccd235ec4c605e503b8c0c525a3b9"
+      "name": "messagingctl-v0.60.0-nightly.20261217.19b3ff378496690ce24125c7041558689a9d92cc-linux-amd64",
+      "sha256": "8ea1a0a0deffe041b0b51c380145b3dc4a64bbfb9b4e0e2599adba700faf82ad"
     },
     {
-      "name": "messagingctl-v0.60.0-nightly.20261214.fa8fcf6d33a5020aaae85c7463252223463965d7-linux-arm64",
-      "sha256": "c019375416bc8adbb498210cd8ba7287a53dbdd4f089c20a774aae0ee889b85c"
+      "name": "messagingctl-v0.60.0-nightly.20261217.19b3ff378496690ce24125c7041558689a9d92cc-linux-arm64",
+      "sha256": "ecaf3a92b37858fb55e4f5b80f6d4474f39280bcce8ccefd701184b61248d86c"
     },
     {
-      "name": "messagingctl-v0.60.0-nightly.20261214.fa8fcf6d33a5020aaae85c7463252223463965d7-macos-arm64.tar.gz",
-      "sha256": "e254b56562546dc6af8b6d631c11e61882fe7c729a7377be543838f10cf3729c"
+      "name": "messagingctl-v0.60.0-nightly.20261217.19b3ff378496690ce24125c7041558689a9d92cc-macos-arm64.tar.gz",
+      "sha256": "28eaad043dd7c7e8e8082c34ff45652b55378c154171a87fb5cf4d15d757f5a7"
     },
     {
-      "name": "registry-language-server-v0.60.0-nightly.20261214.fa8fcf6d33a5020aaae85c7463252223463965d7-linux-amd64",
-      "sha256": "83dbb3a60bf2626bbd98e8079d2273d823e6e8157df78ab9a18e48aa572481f5"
+      "name": "registry-language-server-v0.60.0-nightly.20261217.19b3ff378496690ce24125c7041558689a9d92cc-linux-amd64",
+      "sha256": "c1406ce3597953be97fd6bf957e110ba197db19c4f42a2895e9d9e0607587253"
     },
     {
-      "name": "registry-language-server-v0.60.0-nightly.20261214.fa8fcf6d33a5020aaae85c7463252223463965d7-macos-arm64.tar.gz",
-      "sha256": "1843a0844cff3401646b66fa1d1831af56ac6b663032b9464267895dafa1f5d2"
+      "name": "registry-language-server-v0.60.0-nightly.20261217.19b3ff378496690ce24125c7041558689a9d92cc-macos-arm64.tar.gz",
+      "sha256": "57453b77ca63db4fedf4b5941c78210497935e1a478be7506e356abbc35d2c19"
     },
     {
       "name": "registry-manifest-install.sh",
-      "sha256": "640314a5457fa7267e5720292e26f2e1032ae8a3a015b038823107670f33efb2"
+      "sha256": "ace134e8e15ca5272f2879e107a9c897b1c346474234fecf8c79400bb5360840"
     },
     {
-      "name": "registry-manifest-v0.60.0-nightly.20261214.fa8fcf6d33a5020aaae85c7463252223463965d7-install.sh",
-      "sha256": "640314a5457fa7267e5720292e26f2e1032ae8a3a015b038823107670f33efb2"
+      "name": "registry-manifest-v0.60.0-nightly.20261217.19b3ff378496690ce24125c7041558689a9d92cc-install.sh",
+      "sha256": "ace134e8e15ca5272f2879e107a9c897b1c346474234fecf8c79400bb5360840"
     },
     {
-      "name": "registry-manifest-v0.60.0-nightly.20261214.fa8fcf6d33a5020aaae85c7463252223463965d7-linux-amd64",
-      "sha256": "87f76bd606b929053656d327da8dc6f44c4ae4630fcc3bb78946e9cdc9a1b0ba"
+      "name": "registry-manifest-v0.60.0-nightly.20261217.19b3ff378496690ce24125c7041558689a9d92cc-linux-amd64",
+      "sha256": "9a579c25a0ffa19b3ca7b8fe3adc6fda45b4a3979e5f5792c57837547e89e5cc"
     },
     {
-      "name": "registry-manifest-v0.60.0-nightly.20261214.fa8fcf6d33a5020aaae85c7463252223463965d7-linux-arm64",
-      "sha256": "137418cfefbf98b4774306d6912a279857745d6d3f67ecb428d55e5fc56575ae"
+      "name": "registry-manifest-v0.60.0-nightly.20261217.19b3ff378496690ce24125c7041558689a9d92cc-linux-arm64",
+      "sha256": "7f29cbb6e6dbccbce28abf6072cf6f4a2e7dfd4736357462827dc8ee691307d1"
     },
     {
-      "name": "registry-manifest-v0.60.0-nightly.20261214.fa8fcf6d33a5020aaae85c7463252223463965d7-macos-arm64",
-      "sha256": "6f451f8bcaf72d09204ce12c4d64d7ccc313c12950500ceb8c4b69c3ab2ea497"
+      "name": "registry-manifest-v0.60.0-nightly.20261217.19b3ff378496690ce24125c7041558689a9d92cc-macos-arm64",
+      "sha256": "37b93338b82b928fd7e4cca4246963abd40effd2a47c23a210bbfaa97239bcc0"
     },
     {
       "name": "registry-render-install.sh",
-      "sha256": "70246711b63b3ed65b08bb6ecfb2c618553dfe3053eb7bdaed9587c7f3b916af"
+      "sha256": "617b1eba78ae4b72febde53581d94eaf3d6ee5d35ad0722130d1cf6a49026495"
     },
     {
-      "name": "registry-render-v0.60.0-nightly.20261214.fa8fcf6d33a5020aaae85c7463252223463965d7-install.sh",
-      "sha256": "70246711b63b3ed65b08bb6ecfb2c618553dfe3053eb7bdaed9587c7f3b916af"
+      "name": "registry-render-v0.60.0-nightly.20261217.19b3ff378496690ce24125c7041558689a9d92cc-install.sh",
+      "sha256": "617b1eba78ae4b72febde53581d94eaf3d6ee5d35ad0722130d1cf6a49026495"
     },
     {
-      "name": "registry-render-v0.60.0-nightly.20261214.fa8fcf6d33a5020aaae85c7463252223463965d7-linux-amd64",
-      "sha256": "24795d404cfcc6aa7cc60cc5d98a1739b8da08ac46302e225e4e2441768b07cd"
+      "name": "registry-render-v0.60.0-nightly.20261217.19b3ff378496690ce24125c7041558689a9d92cc-linux-amd64",
+      "sha256": "3b4b6a1c237b1a392f5753afa6991094701c6b5c6b0c8abae1f4faf906fba5bf"
     },
     {
-      "name": "registry-render-v0.60.0-nightly.20261214.fa8fcf6d33a5020aaae85c7463252223463965d7-linux-arm64",
-      "sha256": "6aa4259fd1e43739df5293185aa72c2d3cad7dc0f224d1499c3aee4ffd761b6f"
+      "name": "registry-render-v0.60.0-nightly.20261217.19b3ff378496690ce24125c7041558689a9d92cc-linux-arm64",
+      "sha256": "377c661504751bc63b68d3733aae91d8cccd62c286b23f909297af43b2943301"
     },
     {
-      "name": "registry-render-v0.60.0-nightly.20261214.fa8fcf6d33a5020aaae85c7463252223463965d7-macos-arm64.tar.gz",
-      "sha256": "b59df78d067c9ed117b2a9a0f4ab00a28239523a8b591a2346b7df47899722c5"
+      "name": "registry-render-v0.60.0-nightly.20261217.19b3ff378496690ce24125c7041558689a9d92cc-macos-arm64.tar.gz",
+      "sha256": "1dda89e84dd576eb0f0f1e12ff289ee6620bc2d221388d8890c9be63669f7df7"
     },
     {
       "name": "registry-render.grype.json",
-      "sha256": "760fff8b72272326609acf1110b033e057b9bf36122a6b089464136360f419cc"
+      "sha256": "7146cb9f24e5feecf1578fcfb840c6ccd6f317ef649ebf26f92af038935a854b"
     },
     {
       "name": "registry-render.sbom.spdx.json",
-      "sha256": "7d0d128e9b07d723aa1c1d740eac14ca0bebcfb9bfbd319188bd32bbff7f2180"
+      "sha256": "78d15d1263d61018dbea48b90d6ddd38576536f9ac311812d6ee164e9b4ffb4c"
     },
     {
-      "name": "rstack-v0.60.0-nightly.20261214.fa8fcf6d33a5020aaae85c7463252223463965d7-linux-amd64",
-      "sha256": "4f00bbf82a21cf5ae70c79dacc4f8f31d6ada074fca47a591f15e8d357b8081b"
+      "name": "rstack-v0.60.0-nightly.20261217.19b3ff378496690ce24125c7041558689a9d92cc-linux-amd64",
+      "sha256": "51adc15aafacd1ff7af0854b20cf6567227665b18c6687feaf02c3d5c459245a"
     },
     {
-      "name": "rstack-v0.60.0-nightly.20261214.fa8fcf6d33a5020aaae85c7463252223463965d7-linux-arm64",
-      "sha256": "50db60e8cf9893a92fabcc0c32fc3bac747904265444d63e690c41a85b3afc4a"
+      "name": "rstack-v0.60.0-nightly.20261217.19b3ff378496690ce24125c7041558689a9d92cc-linux-arm64",
+      "sha256": "df412e71eb7bd73f9cdd25b358fff8a046b50a78ffa099a7d3a770f87cd56ff6"
     },
     {
-      "name": "rstack-v0.60.0-nightly.20261214.fa8fcf6d33a5020aaae85c7463252223463965d7-macos-arm64.tar.gz",
-      "sha256": "b43510495e8ec8d98ca8c2b982eae30a8ad97abb4313208a8fb00d2f0e372198"
+      "name": "rstack-v0.60.0-nightly.20261217.19b3ff378496690ce24125c7041558689a9d92cc-macos-arm64.tar.gz",
+      "sha256": "76bf4cd7dd2b6090f850c11c52aa4f053e376a3e7bd6bd380a9c75d0ef272ec8"
     },
     {
       "name": "scheduling-install.sh",
-      "sha256": "acddf5abd13217fb385d8f41d113f6557baa0be51373e07c6a63610dc099ac4c"
+      "sha256": "311ebcef5a59feba58775a2a1394d1025c14208576ce5fd8886b841ce13e661f"
     },
     {
-      "name": "scheduling-v0.60.0-nightly.20261214.fa8fcf6d33a5020aaae85c7463252223463965d7-install.sh",
-      "sha256": "acddf5abd13217fb385d8f41d113f6557baa0be51373e07c6a63610dc099ac4c"
+      "name": "scheduling-v0.60.0-nightly.20261217.19b3ff378496690ce24125c7041558689a9d92cc-install.sh",
+      "sha256": "311ebcef5a59feba58775a2a1394d1025c14208576ce5fd8886b841ce13e661f"
     },
     {
-      "name": "scheduling-v0.60.0-nightly.20261214.fa8fcf6d33a5020aaae85c7463252223463965d7-linux-amd64",
-      "sha256": "3dce9bf427895b2f5218be0feb4afd24e14730083f4c93727d4815e8174d40fa"
+      "name": "scheduling-v0.60.0-nightly.20261217.19b3ff378496690ce24125c7041558689a9d92cc-linux-amd64",
+      "sha256": "cdb1ba41bf3af7c04065586e144ce477a9885d636817094854f43eb5d9290283"
     },
     {
-      "name": "scheduling-v0.60.0-nightly.20261214.fa8fcf6d33a5020aaae85c7463252223463965d7-linux-arm64",
-      "sha256": "affd552bf30f9d044eecca8d0e42107269267498d0f3003b3681469951a75c60"
+      "name": "scheduling-v0.60.0-nightly.20261217.19b3ff378496690ce24125c7041558689a9d92cc-linux-arm64",
+      "sha256": "67d64357542f59fc74f7139cdbbdebe383a5064bbf4ac0e607d3a72ca3f6e78b"
     },
     {
-      "name": "scheduling-v0.60.0-nightly.20261214.fa8fcf6d33a5020aaae85c7463252223463965d7-macos-arm64.tar.gz",
-      "sha256": "c1658c9354156dc19da56470b2e36df7e91c02415b376a4a796217f30900c36a"
+      "name": "scheduling-v0.60.0-nightly.20261217.19b3ff378496690ce24125c7041558689a9d92cc-macos-arm64.tar.gz",
+      "sha256": "7a7b5deb38fa05493ceea80adb7f107c2f4930dab7c27ad9cdc88652fbe6f254"
     },
     {
       "name": "scheduling.grype.json",
-      "sha256": "acf3343dea7f7b8389def7ffb3e28fbcd13672fd02f5d90b9cb428c91737cd12"
+      "sha256": "ad2e168c020f62d357dd64335380afab7cbe3d1f77f51ca5825012fc93ec9fef"
     },
     {
       "name": "scheduling.sbom.spdx.json",
-      "sha256": "3a70a9b52eade5f67212f795f1b46d8d024cc1bb7f1e08da41f700b7d7c7b166"
+      "sha256": "aac91bba77a79734408737072fb36fd6b5023e5572d384cee26215515bc01c24"
     },
     {
-      "name": "schedulingctl-v0.60.0-nightly.20261214.fa8fcf6d33a5020aaae85c7463252223463965d7-linux-amd64",
-      "sha256": "4c5c6e3822fcff0efd726e5967989c946f913e436321789ebe80551beaaf421f"
+      "name": "schedulingctl-v0.60.0-nightly.20261217.19b3ff378496690ce24125c7041558689a9d92cc-linux-amd64",
+      "sha256": "e5ceeba4fb19a7402def15deb87d3b9fb588cbbd954c8a121c22a31d9c06ea44"
     },
     {
-      "name": "schedulingctl-v0.60.0-nightly.20261214.fa8fcf6d33a5020aaae85c7463252223463965d7-linux-arm64",
-      "sha256": "628d7c4d7f8ecb1916fde7a391b1dfe9efb9f50c4a256ff91b36cae75f52912d"
+      "name": "schedulingctl-v0.60.0-nightly.20261217.19b3ff378496690ce24125c7041558689a9d92cc-linux-arm64",
+      "sha256": "bacc961353ffd2098b110bad22c42323b5b596aee53072e584c527c92d85b299"
     },
     {
-      "name": "schedulingctl-v0.60.0-nightly.20261214.fa8fcf6d33a5020aaae85c7463252223463965d7-macos-arm64.tar.gz",
-      "sha256": "5ec151c6c3a7cda7b90b29099b0307b9f1f5d27c4db0594f158e9ddee4e2e7ba"
+      "name": "schedulingctl-v0.60.0-nightly.20261217.19b3ff378496690ce24125c7041558689a9d92cc-macos-arm64.tar.gz",
+      "sha256": "10a6ee2e66cd17aeb2abbb8b7529c7c03c8e3e1df98acb2c4c951511187c8ec9"
     }
   ],
   "images": {
-    "breg": "ghcr.io/registrystack/breg@sha256:e663dde127aa52f1b4ff7e5d2a35f379590316ecc47e78d41669d72e9e9d23a2",
-    "breg-mcp": "ghcr.io/registrystack/breg-mcp@sha256:82740e3116633cd3ee8a17695cdcf5646ae120999662ce2028ed982fecf3e18f",
-    "breg-review": "ghcr.io/registrystack/breg-review@sha256:1de6e08d5723888e7021d98e346b141d8b3d6bea26a8bf6f42595b4032990758",
-    "casework": "ghcr.io/registrystack/casework@sha256:4ad85866c0500beb84a63f87bb9183d3270376c939fa873c9175759c6d8de8b4",
-    "discovery": "ghcr.io/registrystack/discovery@sha256:b389b5f2c67ee33b2dc1048420be3eed39ed18b0d8c73ecb95a4dca3a8c89637",
-    "evidence": "ghcr.io/registrystack/evidence@sha256:04672576514486279ca2f5cd5b9e09179f20ec8548894c2dec45428d5826197c",
-    "evidence-oid4vci": "ghcr.io/registrystack/evidence-oid4vci@sha256:5df534bbd453de9e9b615262f9ff078ed3b27e354f5eeda7074c27e67e1c0cc0",
-    "messaging": "ghcr.io/registrystack/messaging@sha256:5dbcaf1e0750dd1e3b3126b6b9d69a3681ceaa1b632306d250ac446d46b1df22",
-    "registry-render": "ghcr.io/registrystack/registry-render@sha256:8154d9708bdd35ddc694a0f4559b2573d43fbfd35b60868c19a2467340e2e7c2",
-    "scheduling": "ghcr.io/registrystack/scheduling@sha256:2790648f7b3bb3152bf217e6ec70d3c8fd0c732567d0ebe811d3ace3177d46e5"
+    "breg": "ghcr.io/registrystack/breg@sha256:d39aacf9eb7cfcdc3032a9388fa040685a7b599cd3bcd1323f4a4d232e9ae4fb",
+    "breg-mcp": "ghcr.io/registrystack/breg-mcp@sha256:9e592f60dad07e74c1dc7f84a23163aa43f1aeca57eeb15a86b579d562c96ca2",
+    "breg-review": "ghcr.io/registrystack/breg-review@sha256:c54ecc10d79f48dedb945d9f503709064e27295f6d558e265e8333458d82a2a7",
+    "casework": "ghcr.io/registrystack/casework@sha256:dea1231747842a5e7071e09f03b6d5e9502dc76f911c50460cec96f9803d043a",
+    "discovery": "ghcr.io/registrystack/discovery@sha256:ebf56aacfde4279cb8013c9a38d279dea32fc40c466ef49f6cccea714f830b8a",
+    "evidence": "ghcr.io/registrystack/evidence@sha256:13a82fde689a691c09e46b5c825a794d0d04e7c48fc47b3b742b7d73ab62182b",
+    "evidence-oid4vci": "ghcr.io/registrystack/evidence-oid4vci@sha256:939142d32bac66215ca802f99e0ebff629680eb83f5440771c625581475a989e",
+    "messaging": "ghcr.io/registrystack/messaging@sha256:f19d9a2bb18d618aee6353ece72c647a2fdba2571621bcbb4501a1d5e387352f",
+    "registry-render": "ghcr.io/registrystack/registry-render@sha256:60b22119a17474dd65dca6e4b158c4e78afa7d271d35b6a283af004924cdf9a3",
+    "scheduling": "ghcr.io/registrystack/scheduling@sha256:1e839538b46f3a062d42d06d96a153f27e4caa06c76f0aaeced9b6a4110463e3"
   }
 }
