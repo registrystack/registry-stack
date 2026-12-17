@@ -1209,7 +1209,7 @@ async function journalFixture(t, candidate = true) {
   const journal = join(config, 'session/audit')
   const original = join(scratch, 'stopped/input')
   const owner = `uid=${process.getuid()},gid=${process.getgid()}`
-  const mount = ['-n', 'mount', '-t', 'tmpfs', '-o', 'size=128k,mode=0700,' + owner + ',nosuid,nodev,noexec', project, journal]
+  const mount = ['-n', 'mount', '-t', 'tmpfs', '-o', 'size=512k,mode=0700,' + owner + ',nosuid,nodev,noexec', project, journal]
   const [mounted] = evidence.mounts
   fs.chmodSync(journal, 0o700)
   fs.writeFileSync(join(journal, 'audit.jsonl.seq'), randomUUID(), { mode: 0o600 })
@@ -1655,7 +1655,7 @@ function runExit({ scratch, source, mount, status, busy, overlays, project, evid
   const cleanupEnd = runner.indexOf("\nprintf 'Reference project ")
   assert.ok(cleanupEnd > runner.indexOf('trap cleanup EXIT'))
   const cleanup = runner.slice(runner.indexOf('cleanup() {'), cleanupEnd)
-  const setup = runner.slice(runner.indexOf('  journal_size=128k'), runner.indexOf('\nfi\nca='))
+  const setup = runner.slice(runner.indexOf('  journal_size='), runner.indexOf('\nfi\nca='))
   const compose = runner.slice(runner.indexOf('compose=(docker compose'), runner.indexOf('\ndone\nif [[ "$profile" == breg ]]')) + '\ndone'
   const arm = runner.indexOf('# No Compose resources exist')
   assert.ok(arm >= 0)
@@ -1675,7 +1675,7 @@ function runExit({ scratch, source, mount, status, busy, overlays, project, evid
     'findmnt() { [[ "$*" == "-rn -M $REFERENCE_CONFIG/session/audit -o FSTYPE,SOURCE" && "$mount" != absent ]] || return 1; printf "tmpfs %s\\n" "$mount"; }',
     'sudo() {',
     '  if [[ "$2" == mount ]]; then',
-    '    [[ "$*" == "-n mount -t tmpfs -o size=128k,mode=0700,uid=1,gid=1,nosuid,nodev,noexec $project $REFERENCE_CONFIG/session/audit" ]]',
+    '    [[ "$*" == "-n mount -t tmpfs -o size=512k,mode=0700,uid=1,gid=1,nosuid,nodev,noexec $project $REFERENCE_CONFIG/session/audit" ]]',
     '  elif [[ "$2" == umount ]]; then printf "unmount %s\\n" "$3" >&2; [[ "$busy" == false ]]; fi',
     '}',
     interrupt === 'finalize' ? 'python3() { interrupt; }' : 'python3() { printf "finalize\\n" >&2; }',
