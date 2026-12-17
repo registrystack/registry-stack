@@ -3456,7 +3456,7 @@ fn check_with_runtime(
 ) -> (ExitCode, Value) {
     let path = root.join("runtime-under-check.yaml");
     std::fs::write(&path, runtime).unwrap();
-    let mut arguments = vec!["check", project, "--runtime", path.to_str().unwrap()];
+    let mut arguments = vec!["check", project, "--runtime-config", path.to_str().unwrap()];
     arguments.extend_from_slice(extra);
     let (exit, report, stderr) = run_json(&arguments);
     assert!(stderr.is_empty(), "{}", String::from_utf8_lossy(&stderr));
@@ -3596,7 +3596,7 @@ fn check_notes_a_declared_database_a_read_only_project_does_not_use() {
             "adapterctl",
             "check",
             project.as_str(),
-            "--runtime",
+            "--runtime-config",
             path.to_str().unwrap(),
         ],
         &mut stdout,
