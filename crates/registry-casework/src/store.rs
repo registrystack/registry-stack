@@ -112,18 +112,7 @@ fn bound_database_connection(postgres: &mut PgConfig) {
     if postgres.get_connect_timeout().is_none() {
         postgres.connect_timeout(Duration::from_secs(5));
     }
-    if postgres.get_keepalives_idle() == PgConfig::new().get_keepalives_idle() {
-        postgres.keepalives_idle(Duration::from_secs(15));
-    }
-    if postgres.get_keepalives_interval().is_none() {
-        postgres.keepalives_interval(Duration::from_secs(5));
-    }
-    if postgres.get_keepalives_retries().is_none() {
-        postgres.keepalives_retries(3);
-    }
-    if postgres.get_tcp_user_timeout().is_none() {
-        postgres.tcp_user_timeout(Duration::from_secs(30));
-    }
+    registry_platform_postgres::set_socket_defaults(postgres);
 }
 
 pub(crate) async fn migrate_in(
