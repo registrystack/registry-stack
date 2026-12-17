@@ -131,6 +131,7 @@ Function passes stay in memory and expire on restart.
 
 1. Create a dedicated PostgreSQL database with a migration role that owns it and a separate runtime role.
    Put the connection URLs in the files named by `migrationUrlRef` and `runtimeUrlRef`.
+   If a URL omits these settings, Session defaults to `keepalives_idle=15`, `keepalives_interval=5`, `keepalives_retries=3` and `tcp_user_timeout=30` (timeouts in seconds, including Linux `tcp_user_timeout`).
    If the system already trusts the database certificate, omit `caBundleRef`. Otherwise, put the CA certificate in the file it names.
    At startup Session creates the tables and grants the runtime role access. The runtime pool has a fixed limit of 16 connections.
 2. Put 32 random bytes in the file named by `sealingKeys.current.keyRef`. Keep it separate from database backups.
@@ -143,7 +144,8 @@ Idle expiry can be up to 60 seconds late because Session records the last access
 It never shortens the idle lifetime. The absolute lifetime still applies.
 
 {/* Evidence: products/platform/examples/session/runtime.yaml;
-    crates/registry-session/src/config/store.rs; crates/registry-session/src/store_postgres.rs POOL_SIZE;
+    crates/registry-session/src/config/store.rs; crates/registry-session/src/store_postgres.rs POOL_SIZE, set_socket_defaults;
+    crates/registry-platform-postgres/src/lib.rs set_socket_defaults, tcp_user_timeout;
     crates/registry-session/src/store_postgres/migrations/grants.rs;
     crates/registry-session/src/store_postgres/sessions.rs TOUCH_ALLOWANCE;
     crates/registry-session/tests/store.rs. */}

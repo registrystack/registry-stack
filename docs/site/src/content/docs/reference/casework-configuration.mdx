@@ -55,7 +55,8 @@ Production refuses every development setting (`rstack dev` declares development)
 {/* Evidence: crates/registry-platform-config/src/blocks.rs network_exposure;
     crates/registry-casework/src/config.rs MetricsListenerConfig, check_database, AuditConfig;
     crates/registry-casework/src/activation.rs grant_runtime_role, observe_role;
-    crates/registry-casework/src/store.rs tcp_user_timeout, driver_config;
+    crates/registry-casework/src/store.rs driver_config;
+    crates/registry-platform-postgres/src/lib.rs set_socket_defaults, tcp_user_timeout;
     crates/registry-casework/src/audit.rs registry-casework-audit/v1, published_audit_record, begin_with_schema;
     crates/registry-casework/src/http.rs http_boundary;
     crates/registry-platform-audit/src/writer.rs for_process. */}
