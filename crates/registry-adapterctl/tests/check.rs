@@ -3421,3 +3421,198 @@ fn conflict_with_environment_names_the_production_flag() {
         );
     }
 }
+
+const MINIMAL_DATABASE: &str = "database:
+  runtimeUrlRef: secret:env/CASE_DB_RUNTIME
+  migrationUrlRef: secret:env/CASE_DB_MIGRATION
+";
+
+/// The minimal project with its write binding removed: it serves reads only.
+fn read_only_minimal(root: &Path) {
+    let path = root.join("project.yaml");
+    let text = std::fs::read_to_string(&path).unwrap();
+    let text = text
+        .replace(
+            "  - routeTemplate: create-case\n    routeId: createCase\n    parameters:\n      record-type: case\n",
+            "",
+        )
+        .replace(
+            "  - id: create-case\n    operation: cases-create\n    recordType: case\n    route: createCase\n    maximumUpstreamCalls: 5\n",
+            "",
+        )
+        .replace("      - cases-create\n", "");
+    assert!(!text.contains("cases-create"), "{text}");
+    std::fs::write(&path, text).unwrap();
+    // The fixture suites exercise the write; the read-only copy has none.
+    std::fs::remove_dir_all(root.join("fixtures")).unwrap();
+}
+
+/// Check `project` with `runtime` written beside it, plus `extra` arguments.
+fn check_with_runtime(
+    root: &Path,
+    project: &str,
+    runtime: &str,
+    extra: &[&str],
+) -> (ExitCode, Value) {
+    let path = root.join("runtime-under-check.yaml");
+    std::fs::write(&path, runtime).unwrap();
+    let mut arguments = vec!["check", project, "--runtime", path.to_str().unwrap()];
+    arguments.extend_from_slice(extra);
+    let (exit, report, stderr) = run_json(&arguments);
+    assert!(stderr.is_empty(), "{}", String::from_utf8_lossy(&stderr));
+    (exit, report)
+}
+
+/// The synthetic payment configuration of the maintained example, copied
+/// into `root` so the shared loader's ownership check reads a private file.
+fn payments_config(root: &Path) -> String {
+    let source = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../products/adapter/examples/payment-collections/payments.example.yaml");
+    let path = root.join("payments.yaml");
+    std::fs::copy(source, &path).unwrap();
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    path.to_str().unwrap().to_owned()
+}
+
+fn database_finding(report: &Value) -> Value {
+    report["diagnostics"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|diagnostic| diagnostic["code"] == "adapter.runtime.database-required")
+        .cloned()
+        .unwrap_or_else(|| panic!("expected adapter.runtime.database-required: {report}"))
+}
+
+/// A project that serves a write keeps state in PostgreSQL. `check` refuses
+/// a runtime without a `database` block with the refusal `adapter serve`
+/// gives at startup, word for word.
+#[test]
+fn check_refuses_a_served_write_without_a_database_as_serve_does() {
+    let (root, project) = mutated_project(|_| {});
+    let runtime = runtime_with_expressions("90").replace(MINIMAL_DATABASE, "");
+    let (exit, report) = check_with_runtime(root.path(), &project, &runtime, &[]);
+    assert_refused(exit, &report, "adapter.runtime.database-required");
+    let finding = database_finding(&report);
+    assert_eq!(finding["path"], "/database", "{finding}");
+    assert_eq!(
+        finding["message"],
+        registry_adapter_core::DatabaseRequired::ServedWrite.message(),
+        "{finding}"
+    );
+}
+
+/// A payment host keeps payment state in PostgreSQL even when its project
+/// serves only reads. The flag reads the file `adapter serve` reads.
+#[test]
+fn check_with_a_payments_configuration_requires_a_database() {
+    let (root, project) = mutated_project(read_only_minimal);
+    let payments = payments_config(root.path());
+    let runtime = runtime_with_expressions("90").replace(MINIMAL_DATABASE, "");
+    let (exit, report) = check_with_runtime(
+        root.path(),
+        &project,
+        &runtime,
+        &["--payments-config", &payments, "--posture", "development"],
+    );
+    assert_refused(exit, &report, "adapter.runtime.database-required");
+    assert_eq!(
+        database_finding(&report)["message"],
+        registry_adapter_core::DatabaseRequired::Payments.message()
+    );
+
+    let (exit, report) = check_with_runtime(
+        root.path(),
+        &project,
+        &runtime_with_expressions("90"),
+        &[
+            "--payments-config",
+            &payments,
+            "--posture",
+            "development",
+            "--deny-warnings",
+        ],
+    );
+    assert_eq!(exit, ExitCode::SUCCESS, "{report}");
+    assert!(
+        report.get("database").is_none(),
+        "the block is used: {report}"
+    );
+}
+
+/// The payments file is checked as `adapter serve` reads it: a file it
+/// would refuse is refused here too.
+#[test]
+fn check_refuses_a_payments_configuration_serve_would_refuse() {
+    let (root, project) = mutated_project(read_only_minimal);
+    let payments = root.path().join("payments.yaml");
+    std::fs::write(
+        &payments,
+        "apiVersion: id.registrystack.org/formats/adapter/payments/v1alpha1\nkind: AdapterPayments\nconnections: []\nunknownMember: 1\n",
+    )
+    .unwrap();
+    let (exit, report) = check_with_runtime(
+        root.path(),
+        &project,
+        &runtime_with_expressions("90"),
+        &["--payments-config", payments.to_str().unwrap()],
+    );
+    assert_eq!(exit, ExitCode::from(1), "{report}");
+    assert!(
+        report["diagnostics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|diagnostic| diagnostic["severity"] == "error"),
+        "{report}"
+    );
+}
+
+/// A read-only project that declares a `database` block passes, even under
+/// `--deny-warnings`, and the report notes that the block is unused unless
+/// the deployment also hosts payments.
+#[test]
+fn check_notes_a_declared_database_a_read_only_project_does_not_use() {
+    let (root, project) = mutated_project(read_only_minimal);
+    let runtime = runtime_with_expressions("90");
+    let (exit, report) = check_with_runtime(root.path(), &project, &runtime, &["--deny-warnings"]);
+    assert_eq!(exit, ExitCode::SUCCESS, "{report}");
+    let note = report["database"].as_str().expect("a database note");
+    assert_eq!(note, registry_adapter_core::DATABASE_UNUSED_NOTE);
+    assert!(note.contains("--payments-config"), "{note}");
+    assert!(
+        report["diagnostics"].as_array().unwrap().is_empty(),
+        "a note, not a finding: {report}"
+    );
+
+    let path = root.path().join("runtime-under-check.yaml");
+    let mut stdout = Vec::new();
+    let mut stderr = Vec::new();
+    let exit = registry_adapterctl::main_entry_from(
+        [
+            "adapterctl",
+            "check",
+            project.as_str(),
+            "--runtime",
+            path.to_str().unwrap(),
+        ],
+        &mut stdout,
+        &mut stderr,
+    );
+    assert_eq!(exit, ExitCode::SUCCESS);
+    let text = String::from_utf8_lossy(&stdout);
+    assert!(text.contains(&format!("database: {note}")), "{text}");
+
+    // Without the block there is nothing to note.
+    let (exit, report) = check_with_runtime(
+        root.path(),
+        &project,
+        &runtime.replace(MINIMAL_DATABASE, ""),
+        &["--deny-warnings"],
+    );
+    assert_eq!(exit, ExitCode::SUCCESS, "{report}");
+    assert!(report.get("database").is_none(), "{report}");
+}

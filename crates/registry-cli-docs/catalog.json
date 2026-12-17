@@ -1020,6 +1020,15 @@
               "environment": null
             },
             {
+              "display": "--payments-config <FILE>",
+              "description": "Payment configuration the deployment is served with, the file `adapter serve --payments-config` reads. It is checked the same way, and a payment host needs the runtime's `database` block",
+              "always_required": false,
+              "repeatable": false,
+              "default_values": [],
+              "possible_values": [],
+              "environment": null
+            },
+            {
               "display": "--profile <FILE>",
               "description": "Profile file read instead of the `profile.yaml` beside the project",
               "always_required": false,
@@ -1076,6 +1085,13 @@
               "when": "--environment",
               "arguments": [
                 "--runtime-config <FILE>"
+              ]
+            },
+            {
+              "kind": "requires-all",
+              "when": "--payments-config <FILE>",
+              "arguments": [
+                "--runtime <FILE>"
               ]
             }
           ],
@@ -2202,6 +2218,24 @@
             {
               "display": "--posture <POSTURE>",
               "description": "Declared posture: development or production. Unset means production",
+              "always_required": false,
+              "repeatable": false,
+              "default_values": [],
+              "possible_values": [],
+              "environment": null
+            },
+            {
+              "display": "--project <PROJECT>",
+              "description": "Adapter project the deployment serves, as given to `adapter serve --project`: its directory or its `project.yaml`. With it, a declared database is provisioned only when the project serves a write or the deployment hosts payments. Without it and without `--payments-config`, the declared database is provisioned",
+              "always_required": false,
+              "repeatable": false,
+              "default_values": [],
+              "possible_values": [],
+              "environment": null
+            },
+            {
+              "display": "--payments-config <FILE>",
+              "description": "Payment configuration the deployment is served with, the file `adapter serve --payments-config` reads. A payment host keeps state in the runtime's database",
               "always_required": false,
               "repeatable": false,
               "default_values": [],

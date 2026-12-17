@@ -4,9 +4,13 @@
 //! file. The file's two database URLs name the roles, the database and both
 //! passwords, so nothing is written twice. A runtime file without a
 //! `database` block keeps no state in PostgreSQL, so there is nothing to
-//! provision.
+//! provision. Given the project the deployment serves (`--project`) or the
+//! payment configuration it hosts (`--payments-config`), provision applies
+//! the rule `adapter serve` applies
+//! ([`registry_adapter_core::database_use`]): a declared block that the
+//! deployment does not use is not provisioned either.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use registry_adapter_core::{
     AdapterRuntimeConfig, ADAPTER_FACADE_REMOVED_KEYS, ADAPTER_RUNTIME_API_VERSION,
@@ -51,6 +55,41 @@ fn secret_refused(member: DatabaseMember, error: &SecretError) -> Vec<Diagnostic
     in_runtime_file(secret_refusal("database", member, error))
 }
 
+/// `adapterctl provision`: the shared arguments, plus what the deployment
+/// is served with, so provision decides as `adapter serve` decides.
+#[derive(Debug, clap::Args)]
+pub struct ProvisionCommandArgs {
+    #[command(flatten)]
+    pub shared: registry_platform_provision::ProvisionArgs,
+    /// Adapter project the deployment serves, as given to `adapter serve
+    /// --project`: its directory or its `project.yaml`. With it, a declared
+    /// database is provisioned only when the project serves a write or the
+    /// deployment hosts payments. Without it and without
+    /// `--payments-config`, the declared database is provisioned.
+    #[arg(long, value_name = "PROJECT")]
+    pub project: Option<PathBuf>,
+    /// Payment configuration the deployment is served with, the file
+    /// `adapter serve --payments-config` reads. A payment host keeps state
+    /// in the runtime's database.
+    #[arg(long, value_name = "FILE")]
+    pub payments_config: Option<PathBuf>,
+}
+
+/// What `adapterctl provision` tells a reader whose runtime file declares a
+/// database the deployment does not use.
+pub(crate) const DATABASE_UNUSED: &str = "adapterctl provision: nothing to provision. \
+The runtime configuration declares a database, but the project serves no write and no \
+payment configuration was given, so adapter serve never connects to it. A deployment served \
+with --payments-config uses it: pass the same --payments-config to provision it.";
+
+/// What `load` found to provision.
+pub(crate) enum Provisioned {
+    /// The database to create, with its roles.
+    Database(ProvisionInput),
+    /// Nothing, for the reason given.
+    Nothing(&'static str),
+}
+
 /// What `adapterctl provision` tells a reader whose runtime file declares no
 /// database.
 pub(crate) const NOTHING_TO_PROVISION: &str = "adapterctl provision: nothing to provision. \
@@ -58,12 +97,19 @@ The runtime configuration declares no database, so this deployment keeps no stat
 PostgreSQL. A deployment that serves a write or hosts payments needs a database block.";
 
 /// Reads the runtime file exactly as `adapter serve` does and resolves the
-/// two database URLs and the CA behind `database.caBundleRef`. `None` when
-/// the file declares no database.
+/// two database URLs and the CA behind `database.caBundleRef`. Nothing to
+/// provision when the file declares no database or, given `needs`, when the
+/// deployment does not use the one it declares.
+///
+/// # Errors
+///
+/// The findings about the runtime file, including the refusal
+/// `adapter serve` gives a deployment that keeps state without a database.
 pub(crate) fn load(
     path: &Path,
     declared: DeclaredPosture,
-) -> Result<Option<ProvisionInput>, Vec<Diagnostic>> {
+    needs: Option<registry_adapter_core::StateNeeds>,
+) -> Result<Provisioned, Vec<Diagnostic>> {
     let refuse = |code: &str, path: &str, message: String, action: &str| {
         vec![*refused(code, path, message, action)]
     };
@@ -87,8 +133,18 @@ pub(crate) fn load(
     .map_err(|error| error.diagnostics().to_vec())?;
     let explicit_settings = loaded.posture.explicit_setting_notices();
     let config = loaded.config;
-    let Some(database) = config.database.as_ref() else {
-        return Ok(None);
+    let database = match needs {
+        None => config.database.as_ref(),
+        Some(needs) => match registry_adapter_core::database_use(config.database.as_ref(), needs) {
+            Err(required) => return Err(in_runtime_file(required.diagnostic())),
+            Ok(registry_adapter_core::DatabaseUse::DeclaredUnused) => {
+                return Ok(Provisioned::Nothing(DATABASE_UNUSED));
+            }
+            Ok(decided) => decided.used(),
+        },
+    };
+    let Some(database) = database else {
+        return Ok(Provisioned::Nothing(NOTHING_TO_PROVISION));
     };
     let secrets = match config.secret_providers.as_ref() {
         Some(providers) => providers.resolver(loaded.development.as_ref()),
@@ -123,7 +179,7 @@ pub(crate) fn load(
                 .map_err(|refused| in_runtime_file(*refused))
         })
         .transpose()?;
-    Ok(Some(ProvisionInput {
+    Ok(Provisioned::Database(ProvisionInput {
         product: product(),
         migration_url,
         runtime_url,

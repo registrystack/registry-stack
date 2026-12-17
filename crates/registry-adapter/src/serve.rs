@@ -808,10 +808,13 @@ fn runtime_requirements(
     required
 }
 
-/// The PostgreSQL connections a deployment needs. A deployment keeps state,
-/// and needs them, when it serves a write (idempotency custody, asynchronous
-/// and resumable writes) or hosts payments. One that serves only reads needs
-/// none, and a `database` block it declares anyway is used as declared.
+/// The PostgreSQL connections a deployment needs, by the rule
+/// `adapterctl check` and `adapterctl provision` also apply
+/// ([`registry_adapter_core::database_use`]). A deployment keeps state, and
+/// needs them, when it serves a write (idempotency custody, asynchronous and
+/// resumable writes) or hosts payments. One that serves only reads needs
+/// none: a `database` block it declares anyway is never connected to,
+/// never migrated, and never read by readiness.
 ///
 /// # Errors
 ///
@@ -819,19 +822,16 @@ fn runtime_requirements(
 /// reason it needs one.
 pub(crate) fn required_database(
     runtime: &AdapterRuntimeConfig,
-    serves_write: bool,
-    hosts_payments: bool,
+    needs: registry_adapter_core::StateNeeds,
 ) -> Result<Option<&DatabaseConfig>, ServeError> {
-    match (&runtime.database, serves_write, hosts_payments) {
-        (Some(database), _, _) => Ok(Some(database)),
-        (None, false, false) => Ok(None),
-        (None, true, _) => Err(ServeError::Configuration(
-            "database is required: this deployment serves a write, and a write keeps idempotency custody, asynchronous and resumable progress in PostgreSQL; add a database block to the runtime configuration".to_owned(),
-        )),
-        (None, false, true) => Err(ServeError::Configuration(
-            "database is required: the payment module keeps payment state in PostgreSQL; add a database block to the runtime configuration".to_owned(),
-        )),
+    let decided = registry_adapter_core::database_use(runtime.database.as_ref(), needs)
+        .map_err(|required| ServeError::Configuration(required.to_string()))?;
+    if decided == registry_adapter_core::DatabaseUse::DeclaredUnused {
+        tracing::info!(
+            "the declared database is unused: this deployment serves no write and hosts no payments"
+        );
     }
+    Ok(decided.used())
 }
 
 /// Everything a runtime role must hold for a deployment: table privileges, by
@@ -1499,13 +1499,10 @@ async fn run_facade(
     }
     let effective_contract = EffectiveContract::from_loaded(&loaded)
         .map_err(|error| ServeError::Configuration(error.to_string()))?;
-    let serves_write = loaded.served.iter().any(|served| {
-        loaded
-            .profile
-            .operations
-            .get(served.operation.as_str())
-            .is_some_and(|operation| !operation.is_read())
-    });
+    let serves_write = registry_adapter_core::serves_write(
+        &loaded.profile,
+        loaded.served.iter().map(|served| served.operation.as_str()),
+    );
     let serves_fixed_write = loaded
         .served
         .iter()
@@ -1548,7 +1545,14 @@ async fn run_facade(
     let declares_resume = loaded.served.iter().any(|served| served.resume.is_some());
     // A configuration this refuses grants nothing: it settles before any
     // database work.
-    let database = required_database(&loaded.runtime, serves_write, payments.is_some())?.cloned();
+    let database = required_database(
+        &loaded.runtime,
+        registry_adapter_core::StateNeeds {
+            serves_write,
+            hosts_payments: payments.is_some(),
+        },
+    )?
+    .cloned();
     let response_retention_seconds = if serves_write {
         let retention = loaded.runtime.idempotency.ok_or_else(|| {
             ServeError::Configuration(

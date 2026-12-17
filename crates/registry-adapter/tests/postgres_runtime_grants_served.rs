@@ -723,7 +723,9 @@ async fn an_administrator_with_members_of_its_own_blocks_the_grant() {
 #[tokio::test]
 async fn a_migration_role_that_does_not_own_the_tables_fails_startup_and_grants_nothing() {
     let upstream = UpstreamDouble::start();
-    let database = migrated_schema(&upstream, &Served::govstack_project(), "grants-nonowner").await;
+    // A project that serves a write migrates the custody tables; a read-only
+    // one would leave its declared database untouched.
+    let database = migrated_schema(&upstream, &Served::example_project(), "grants-nonowner").await;
     let schema = current_schema(&database).await;
     let role = format!("{schema}_runtime");
     let migrator = format!("{schema}_migrator");
@@ -766,7 +768,9 @@ async fn a_migration_role_that_does_not_own_the_tables_fails_startup_and_grants_
 #[tokio::test]
 async fn a_migration_role_that_owns_only_some_tables_grants_nothing() {
     let upstream = UpstreamDouble::start();
-    let database = migrated_schema(&upstream, &Served::govstack_project(), "grants-partial").await;
+    // A project that serves a write migrates the custody tables; a read-only
+    // one would leave its declared database untouched.
+    let database = migrated_schema(&upstream, &Served::example_project(), "grants-partial").await;
     let schema = current_schema(&database).await;
     let role = format!("{schema}_runtime");
     let migrator = format!("{schema}_migrator");

@@ -879,6 +879,39 @@ authentication:
         served
     }
 
+    /// Start a project that serves only reads over an explicit pack, with a
+    /// `database` block whose URL is `database_url`: a deployment that
+    /// declares a database it does not need.
+    pub async fn start_read_only_declaring_database(
+        upstream_url: &str,
+        project: &Path,
+        pack: &Path,
+        endpoint: &str,
+        credential: &str,
+        database_url: &str,
+    ) -> Self {
+        let mut served = Self::spawn_in_posture(
+            upstream_url,
+            project,
+            Some(pack),
+            endpoint,
+            CURSOR_KEY,
+            &[],
+            "cursorKeyRef: secret:env/TEST_CURSOR_KEY\n",
+            credential,
+            86_400,
+            DEFAULT_RUNTIME_ID,
+            Store::Shared(database_url),
+            None,
+            access_token_test_key(jsonwebtoken::Algorithm::ES256),
+            None,
+            AuditSink::File,
+        )
+        .await;
+        served.wait_until_listening();
+        served
+    }
+
     /// As [`Self::start_without_database`], auditing to a standard output
     /// whose reading end is already closed.
     pub async fn start_without_database_auditing_to_closed_stdout(
