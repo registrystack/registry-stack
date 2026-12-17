@@ -1378,11 +1378,19 @@ class FunctionsConnectionsTest(ChartTest):
                 "kind": "PlatformConnectionsConfig",
                 "connections": compose_mappings,
             }))
-            return run([
+            result = run([
                 sys.executable, "-B", str(self.COMPOSE_RENDERER),
                 "--manifest", str(manifest_path), "--mapping", str(mapping_path),
-                "--credential-directory", tmp,
+                "--credential-directory", str(Path(tmp) / "credentials"),
+                "--mapping-directory", str(Path(tmp) / "mappings"),
             ], env=env)
+            configs = {}
+            if result.returncode == 0:
+                for name, config in json.loads(result.stdout)["configs"].items():
+                    path = Path(config["file"].replace("$$", "$"))
+                    self.assertEqual(path.parent, Path(tmp) / "mappings")
+                    configs[name] = json.loads(path.read_text(encoding="utf-8"))
+            return result, configs
 
     def test_accepts_postgres_migrations_descriptor_without_emitting_metadata(self):
         baseline_docs = render_one_host(self.arguments(self.MAPPINGS))
@@ -1394,7 +1402,7 @@ class FunctionsConnectionsTest(ChartTest):
             with self.subTest(label=label):
                 manifest = self.manifest_with(connections, keep_function_refs=True)
                 helm_result = self.helm_with_manifest(manifest, mappings)
-                compose_result = self.compose_with_manifest(manifest, mappings)
+                compose_result, compose_configs = self.compose_with_manifest(manifest, mappings)
                 self.assertEqual(helm_result.returncode, 0, helm_result.stderr)
                 self.assertEqual(compose_result.returncode, 0, compose_result.stderr)
                 parsed = subprocess.run(
@@ -1403,12 +1411,11 @@ class FunctionsConnectionsTest(ChartTest):
                 )
                 docs = [doc for doc in json.loads(parsed.stdout) if doc]
                 _, helm_config = self.addresses(docs)
-                compose_configs = json.loads(compose_result.stdout)["configs"]
                 self.assertEqual(helm_config["ledger.json"], baseline_config["ledger.json"])
                 self.assertEqual(helm_config["unused-tcp.json"], baseline_config["unused-tcp.json"])
                 for name in mappings:
                     helm_entry = helm_config[f"{name}.json"]
-                    compose_entry = json.loads(compose_configs[f"connection-{name}"]["content"])
+                    compose_entry = compose_configs[f"connection-{name}"]
                     expected_keys = {"kind", "host", "port", "database", "serverName"} if connections[name]["kind"] == "postgres" else {"kind", "host", "port"}
                     self.assertEqual(set(helm_entry), expected_keys)
                     self.assertEqual(set(compose_entry), expected_keys)
@@ -1433,7 +1440,7 @@ class FunctionsConnectionsTest(ChartTest):
                 }, keep_function_refs=True)
                 partial = {"unused-tcp": self.MAPPINGS["unused-tcp"]}
                 helm_result = self.helm_with_manifest(manifest, partial)
-                compose_result = self.compose_with_manifest(manifest, partial)
+                compose_result, _ = self.compose_with_manifest(manifest, partial)
                 self.assertNotEqual(helm_result.returncode, 0)
                 self.assertIn("functions.connections.ledger", helm_result.stderr)
                 self.assertIn("missing", helm_result.stderr)
@@ -1448,7 +1455,7 @@ class FunctionsConnectionsTest(ChartTest):
             with self.subTest(label=label):
                 manifest = self.manifest_with(case["connections"])
                 helm_result = self.helm_with_manifest(manifest, self.MAPPINGS)
-                compose_result = self.compose_with_manifest(manifest, self.MAPPINGS)
+                compose_result, _ = self.compose_with_manifest(manifest, self.MAPPINGS)
                 self.assertNotEqual(helm_result.returncode, 0, f"Helm accepted {label}")
                 self.assertNotEqual(compose_result.returncode, 0, f"Compose accepted {label}")
                 self.assertIn(expected, helm_result.stderr)
@@ -1847,13 +1854,12 @@ class FunctionsConnectionsTest(ChartTest):
                 mappings = self.mappings_for(connections)
                 mappings["ledger"] = dict(mappings["ledger"], caBundleKey="ledger-ca.pem")
                 helm_result = self.helm_with_manifest(manifest, mappings)
-                compose_result = self.compose_with_manifest(manifest, mappings)
+                compose_result, compose_configs = self.compose_with_manifest(manifest, mappings)
                 self.assertEqual(helm_result.returncode, 0, helm_result.stderr)
                 self.assertEqual(compose_result.returncode, 0, compose_result.stderr)
                 docs = self.parse_manifests(helm_result.stdout)
                 config_name, config = self.addresses(docs)
                 self.assertNotEqual(config_name, baseline_config_name)
-                compose_configs = json.loads(compose_result.stdout)["configs"]
                 ledger_relay = self.relay_service_name(docs, "ledger")
                 self.assertEqual(config["ledger.json"], {
                     "kind": "postgres", "host": ledger_relay, "port": 15432,
@@ -1868,7 +1874,7 @@ class FunctionsConnectionsTest(ChartTest):
                     "kind": "tcp", "host": self.relay_service_name(docs, "unused-tcp"), "port": 15432,
                 })
                 for name in mappings:
-                    compose_entry = json.loads(compose_configs[f"connection-{name}"]["content"])
+                    compose_entry = compose_configs[f"connection-{name}"]
                     self.assertEqual(set(config[f"{name}.json"]), set(compose_entry))
                     for field in ("kind", "port", "database", "serverName", "caBundleFile"):
                         self.assertEqual(config[f"{name}.json"].get(field), compose_entry.get(field))
