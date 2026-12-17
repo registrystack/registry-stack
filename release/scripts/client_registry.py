@@ -72,6 +72,7 @@ CLIENT_NPM_SPLIT_RELEASE = (0, 49, 0)
 SERVICE_PREVIEW_FIRST_RELEASE = (0, 50, 0)
 SERVICE_PREVIEW_DOORS_FIRST_RELEASE = (0, 53, 0)
 SERVICE_PREVIEW_SESSION_FIRST_RELEASE = (0, 55, 0)
+SERVICE_PREVIEW_STORE_FIRST_RELEASE = (0, 60, 0)
 NPM_PLATFORM_NAMES = ("darwin-arm64", "linux-arm64-gnu", "linux-x64-gnu")
 WHEEL_PLATFORMS = (
     "manylinux_2_17_x86_64.manylinux2014_x86_64",
@@ -522,6 +523,8 @@ def validate_web_npm(directory: Path, version: str) -> Path:
                 "static-files",
             )
             required.add("package/preview/static-types.json")
+        if release >= SERVICE_PREVIEW_STORE_FIRST_RELEASE:
+            helpers += ("migrations",)
         required.update(f"package/preview/{name}.mjs" for name in helpers)
     if not required.issubset(names) or any(
         not name.startswith("package/dist/") or not name.endswith((".js", ".d.ts"))

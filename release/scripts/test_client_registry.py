@@ -772,6 +772,7 @@ class WebPackageTest(unittest.TestCase):
             "package/preview/static-files.mjs",
             "package/preview/static-types.json",
         }
+        store_preview_files = session_preview_files | {"package/preview/migrations.mjs"}
         with tempfile.TemporaryDirectory() as temporary:
             directory = Path(temporary)
 
@@ -791,6 +792,8 @@ class WebPackageTest(unittest.TestCase):
                 ("0.54.0", current_helpers, "package/preview/log.mjs"),
                 ("0.55.0", session_preview_files, "package/preview/static-types.json"),
                 ("0.55.1", session_preview_files, "package/preview/session-gateway.mjs"),
+                ("0.59.0", session_preview_files, "package/preview/session-gateway.mjs"),
+                ("0.60.0", store_preview_files, "package/preview/migrations.mjs"),
             ):
                 path = directory / registry.web_npm_tarball(version)
                 with self.subTest(version=version, payload="complete"):
@@ -809,6 +812,12 @@ class WebPackageTest(unittest.TestCase):
             previous_version = "0.54.0"
             previous_path = directory / registry.web_npm_tarball(previous_version)
             write_archive(previous_path, previous_version, base | session_preview_files)
+            with self.assertRaisesRegex(registry.ClientRegistryError, "invalid web client payload"):
+                registry.validate_web_npm(directory, previous_version)
+
+            previous_version = "0.59.0"
+            previous_path = directory / registry.web_npm_tarball(previous_version)
+            write_archive(previous_path, previous_version, base | store_preview_files)
             with self.assertRaisesRegex(registry.ClientRegistryError, "invalid web client payload"):
                 registry.validate_web_npm(directory, previous_version)
 
