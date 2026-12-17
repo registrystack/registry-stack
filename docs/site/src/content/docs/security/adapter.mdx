@@ -63,7 +63,7 @@ filled query strings, tokens and secrets. Each exchange writes a durable request
 I/O. When the journal cannot take an entry, the call is refused and the source is never contacted.
 A write commits its custody in PostgreSQL before its final entry, so a crash between the two leaves
 the exchange with no `completed` entry. The journal never records a write custody did not commit.
-Monitor `adapter_journal_write_failures_total` and readiness.
+Monitor `adapter_audit_write_failures_total` and readiness.
 
 The journal is a file the Adapter process owns, or its standard output. Keep the file's directory
 owner-only and back it up with the rest of your audit evidence. Only the identities that review it

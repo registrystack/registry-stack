@@ -79,7 +79,7 @@ const document = {
   kind: 'AdapterEffectiveContract',
   digest: 'sha256:' + 'a'.repeat(64),
   contract: { operations: [{ id: 'read' }] },
-  readiness: { ready: true, configuration: 'loaded', journal: 'available' },
+  readiness: { ready: true, configuration: 'loaded', audit: 'available' },
 }
 
 for (const phase of ['headers', 'body']) {

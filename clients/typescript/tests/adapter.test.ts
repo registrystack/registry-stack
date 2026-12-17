@@ -35,7 +35,7 @@ test('Adapter acquires a fresh bearer per call, reads the effective contract and
             apiVersion: 'id.registrystack.org/formats/adapter/effective-contract/v1alpha1',
             kind: 'AdapterEffectiveContract',
             digest,
-            readiness: { ready: true, configuration: 'ready', journal: 'ready' },
+            readiness: { ready: true, configuration: 'ready', audit: 'ready' },
             contract: {
               schemaDialect: 'https://json-schema.org/draft/2020-12/schema',
               project: { id: 'dhis2-tracker-example', version: '1.0.0' },

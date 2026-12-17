@@ -86,7 +86,7 @@ pub struct Metrics {
     refusals: Arc<RefusalRecorder>,
     requests: CounterVec,
     upstream_failures: CounterVec,
-    journal_write_failures: CounterVec,
+    audit_write_failures: CounterVec,
     sweep_failures: CounterVec,
 }
 
@@ -117,9 +117,9 @@ impl Default for Metrics {
                 LabelSpace::closed_zero_filled(&["class"], &upstream).expect(DECLARATION),
             )
             .expect(DECLARATION),
-            journal_write_failures: CounterVec::new(
-                "adapter_journal_write_failures_total",
-                "Audit journal entries the writer refused, so the exchange answered an internal error.",
+            audit_write_failures: CounterVec::new(
+                "adapter_audit_write_failures_total",
+                "Audit entries the platform audit writer refused, so the exchange answered an internal error.",
                 LabelSpace::closed_zero_filled(&[], &[&[]]).expect(DECLARATION),
             )
             .expect(DECLARATION),
@@ -156,9 +156,9 @@ impl Metrics {
         }
     }
 
-    /// Count one audit journal entry the writer refused.
-    pub fn record_journal_write_failure(&self) {
-        count(&self.journal_write_failures, &[]);
+    /// Count one audit entry the platform audit writer refused.
+    pub fn record_audit_write_failure(&self) {
+        count(&self.audit_write_failures, &[]);
     }
 
     /// Count one failed retention sweep batch.
@@ -177,7 +177,7 @@ impl Metrics {
         for counter in [
             &self.requests,
             &self.upstream_failures,
-            &self.journal_write_failures,
+            &self.audit_write_failures,
             &self.sweep_failures,
             self.refusals.counter(),
         ] {
@@ -393,13 +393,13 @@ mod tests {
     }
 
     #[test]
-    fn journal_write_and_sweep_failures_are_counted_from_zero() {
+    fn audit_write_and_sweep_failures_are_counted_from_zero() {
         let metrics = Metrics::default();
-        assert!(text_has(&metrics, "adapter_journal_write_failures_total 0"));
-        metrics.record_journal_write_failure();
+        assert!(text_has(&metrics, "adapter_audit_write_failures_total 0"));
+        metrics.record_audit_write_failure();
         metrics.record_sweep_failure("idempotency response");
         metrics.record_sweep_failure("test");
-        assert!(text_has(&metrics, "adapter_journal_write_failures_total 1"));
+        assert!(text_has(&metrics, "adapter_audit_write_failures_total 1"));
         assert!(text_has(
             &metrics,
             "adapter_retention_sweep_failures_total{store=\"idempotency\"} 1"

@@ -368,10 +368,10 @@
           "readiness": {
             "additionalProperties": false,
             "properties": {
-              "configuration": {
+              "audit": {
                 "const": "ready"
               },
-              "journal": {
+              "configuration": {
                 "const": "ready"
               },
               "ready": {
@@ -381,7 +381,7 @@
             "required": [
               "ready",
               "configuration",
-              "journal"
+              "audit"
             ],
             "type": "object"
           },

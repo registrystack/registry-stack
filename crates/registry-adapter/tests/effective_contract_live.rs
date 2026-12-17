@@ -189,7 +189,7 @@ async fn protected_readback_is_the_cached_offline_contract_and_checks_audit_read
     );
     assert_eq!(
         first.2["readiness"],
-        json!({"ready": true, "configuration": "ready", "journal": "ready"})
+        json!({"ready": true, "configuration": "ready", "audit": "ready"})
     );
     let offline = offline_contract(&upstream.url(""));
     assert_eq!(first.2["digest"], offline["digest"]);

@@ -153,11 +153,11 @@ It does not require a data-operation scope, create a new grant, or make contract
 A successful response is the export envelope plus:
 
 ```json
-{"readiness":{"ready":true,"configuration":"ready","journal":"ready"}}
+{"readiness":{"ready":true,"configuration":"ready","audit":"ready"}}
 ```
 
-The endpoint returns `adapter.contract.unavailable` when the audit journal no longer accepts
-entries. `journal` names that audit journal, a file or standard output, not a database.
+The endpoint returns `adapter.contract.unavailable` when the audit destination no longer accepts
+entries. `audit` names that destination, a file or standard output, not a database.
 A gateway pins the expected `digest` and reads the protected runtime document when it establishes
 catalogue readiness.
 A mismatch or unavailable readiness prevents the catalogue from being served.

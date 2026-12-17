@@ -607,9 +607,9 @@ class EngineModuleBoundaryTests(unittest.TestCase):
 
     def test_a_brace_import_naming_a_facade_module_refuses(self):
         for body in (
-            "use crate::{facade, journal};\n",
+            "use crate::{facade, audit};\n",
             "use crate::{exchange, facade::Problems};\n",
-            "use crate::{\n    exchange,\n    journal::Entry,\n};\n",
+            "use crate::{\n    exchange,\n    audit::Entry,\n};\n",
         ):
             with self.subTest(body=body):
                 root = self.tree({"route.rs": body})
@@ -622,15 +622,15 @@ class EngineModuleBoundaryTests(unittest.TestCase):
         self.assertEqual(MODULE.module_violations(root), [])
 
     def test_a_brace_import_names_each_facade_module_it_lists(self):
-        root = self.tree({"route.rs": "use crate::{facade, journal};\n"})
+        root = self.tree({"route.rs": "use crate::{facade, audit};\n"})
         found = "\n".join(MODULE.module_violations(root))
         self.assertIn("facade module facade", found)
-        self.assertIn("facade module journal", found)
+        self.assertIn("facade module audit", found)
 
     def test_super_from_the_engine_root_module_reaches_the_crate_root(self):
         for body in (
-            "use super::journal::Entry;\n",
-            "use super::{journal, engine_thing};\n",
+            "use super::audit::Entry;\n",
+            "use super::{audit, engine_thing};\n",
         ):
             with self.subTest(body=body):
                 root = self.tree({"mod.rs": body})
@@ -639,7 +639,7 @@ class EngineModuleBoundaryTests(unittest.TestCase):
                 )
 
     def test_super_from_a_sibling_file_stays_inside_the_engine(self):
-        root = self.tree({"route.rs": "use super::journal_helper::Entry;\nuse super::exchange;\n"})
+        root = self.tree({"route.rs": "use super::audit_helper::Entry;\nuse super::exchange;\n"})
         self.assertEqual(MODULE.module_violations(root), [])
 
     def test_super_super_from_a_nested_module_reaches_the_crate_root(self):

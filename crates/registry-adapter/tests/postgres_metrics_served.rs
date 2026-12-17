@@ -86,7 +86,7 @@ async fn requests_upstream_failures_and_journal_failures_are_counted() {
         "{body}"
     );
     assert!(
-        has_line(&body, "adapter_journal_write_failures_total 0"),
+        has_line(&body, "adapter_audit_write_failures_total 0"),
         "{body}"
     );
     assert!(
@@ -103,7 +103,7 @@ async fn requests_upstream_failures_and_journal_failures_are_counted() {
     let (_, body) = scrape(metrics_port);
     assert!(
         body.lines().any(|line| line
-            .strip_prefix("adapter_journal_write_failures_total ")
+            .strip_prefix("adapter_audit_write_failures_total ")
             .is_some_and(|count| count.parse::<u64>().is_ok_and(|count| count >= 1))),
         "{body}"
     );

@@ -89,7 +89,7 @@ struct Document {
 struct Readiness {
     ready: bool,
     configuration: String,
-    journal: String,
+    audit: String,
 }
 #[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -515,7 +515,7 @@ impl AdapterContract {
             || document.digest != expected_digest
             || document.digest != contract_digest(&document.contract)?
             || document.readiness.as_ref().is_some_and(|ready| {
-                !ready.ready || ready.configuration != "ready" || ready.journal != "ready"
+                !ready.ready || ready.configuration != "ready" || ready.audit != "ready"
             })
         {
             return Err(AdapterContractLoadError::Malformed);
