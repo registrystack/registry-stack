@@ -4,7 +4,7 @@
 //! file. The file's two database URLs name the roles, the database and both
 //! passwords, so nothing is written twice. A runtime file without a
 //! `database` block keeps no state in PostgreSQL, so there is nothing to
-//! provision. Given the project the deployment serves (`--project`) or the
+//! provision. Given the project the deployment serves (`PROJECT`) or the
 //! payment configuration it hosts (`--payments-config`), provision applies
 //! the rule `adapter serve` applies
 //! ([`registry_adapter_core::database_use`]): a declared block that the
@@ -61,12 +61,12 @@ fn secret_refused(member: DatabaseMember, error: &SecretError) -> Vec<Diagnostic
 pub struct ProvisionCommandArgs {
     #[command(flatten)]
     pub shared: registry_platform_provision::ProvisionArgs,
-    /// Adapter project the deployment serves, as given to `adapter serve
-    /// --project`: its directory or its `project.yaml`. With it, a declared
+    /// Adapter project the deployment serves, as `adapterctl check` takes
+    /// it: its directory or its `project.yaml`. With it, a declared
     /// database is provisioned only when the project serves a write or the
     /// deployment hosts payments. Without it and without
     /// `--payments-config`, the declared database is provisioned.
-    #[arg(long, value_name = "PROJECT")]
+    #[arg(value_name = "PROJECT")]
     pub project: Option<PathBuf>,
     /// Payment configuration the deployment is served with, the file
     /// `adapter serve --payments-config` reads. A payment host keeps state

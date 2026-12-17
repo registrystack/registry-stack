@@ -2176,8 +2176,18 @@
           "invocation": "adapterctl provision",
           "about": "Create the roles and the database the runtime file names, or print the SQL",
           "long_about": null,
-          "usage": "adapterctl provision [OPTIONS] --runtime-config <FILE>",
-          "arguments": [],
+          "usage": "adapterctl provision [OPTIONS] --runtime-config <FILE> [PROJECT]",
+          "arguments": [
+            {
+              "display": "[PROJECT]",
+              "description": "Adapter project the deployment serves, as `adapterctl check` takes it: its directory or its `project.yaml`. With it, a declared database is provisioned only when the project serves a write or the deployment hosts payments. Without it and without `--payments-config`, the declared database is provisioned",
+              "always_required": false,
+              "repeatable": false,
+              "default_values": [],
+              "possible_values": [],
+              "environment": null
+            }
+          ],
           "options": [
             {
               "display": "--runtime-config <FILE>",
@@ -2218,15 +2228,6 @@
             {
               "display": "--posture <POSTURE>",
               "description": "Declared posture: development or production. Unset means production",
-              "always_required": false,
-              "repeatable": false,
-              "default_values": [],
-              "possible_values": [],
-              "environment": null
-            },
-            {
-              "display": "--project <PROJECT>",
-              "description": "Adapter project the deployment serves, as given to `adapter serve --project`: its directory or its `project.yaml`. With it, a declared database is provisioned only when the project serves a write or the deployment hosts payments. Without it and without `--payments-config`, the declared database is provisioned",
               "always_required": false,
               "repeatable": false,
               "default_values": [],
