@@ -397,9 +397,8 @@ install -d "$REFERENCE_CONFIG"/{session/secrets,session/audit,breg/audit,breg/ru
 install -d "$REFERENCE_CONFIG"/{thunderid/bootstrap-secrets,thunderid/secrets,gateway,gateway-checked,machine-edge}
 mkdir -p "$REFERENCE_CONFIG"/{relay,products-relay,functions,doors/functions}
 if [[ "$profile" == breg ]]; then
-  # The claimant and steward add audited work before the temporary fill.
-  journal_size=128k
-  if "$claim"; then journal_size=512k; fi
+  # Leave room for audited work after the fault probe and across ledger restore.
+  journal_size=512k
   mounted_journal=true
   sudo -n mount -t tmpfs -o "size=$journal_size,mode=0700,uid=$REFERENCE_UID,gid=$REFERENCE_GID,nosuid,nodev,noexec" "$project" "$REFERENCE_CONFIG/session/audit"
 fi

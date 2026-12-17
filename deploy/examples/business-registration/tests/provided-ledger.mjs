@@ -704,7 +704,7 @@ export function proveProvidedLedger({ composeArgs, applicationContainer, bundle,
       // Keep every mount at the path supervised by the parent EXIT trap.
       fs.mkdirSync(config, { mode: 0o700 })
       fs.mkdirSync(journal, { recursive: true, mode: 0o700 })
-      const options = `size=128k,mode=0700,uid=${process.getuid()},gid=${process.getgid()},nosuid,nodev,noexec`
+      const options = `size=512k,mode=0700,uid=${process.getuid()},gid=${process.getgid()},nosuid,nodev,noexec`
       archiveCommand('sudo', '-n', 'mount', '-t', 'tmpfs', '-o', options, project, journal)
       verifyFixtureMounts(archiveCommand, scratch, [mount])
       if (fs.readdirSync(journal).length) throw new Error('Expected an empty journal.')
