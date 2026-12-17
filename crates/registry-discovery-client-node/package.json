@@ -26,8 +26,8 @@
     "normalize:loader": "node ../../scripts/normalize-napi-loader.js"
   },
   "devDependencies": {
-    "@napi-rs/cli": "3.10.12",
-    "@types/node": "24.19.2",
+    "@napi-rs/cli": "3.12.0",
+    "@types/node": "24.19.5",
     "typescript": "6.0.3"
   }
 }
