@@ -15,10 +15,12 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use axum::http::StatusCode;
-use serde_json::Value;
+use registry_platform_crypto::{generate_private_jwk, GeneratedKeyAlgorithm};
+use serde_json::{json, Value};
 use support::{
-    acting_for_json, assert_not_stored, audience_of, browser, page, AuditSink, Harness, Options,
-    Page, StoreSchema, CITIZEN_CLIENT, FLOW_COOKIE, PERSON_AUDIENCE, SESSION_COOKIE,
+    acting_for_json, assert_not_stored, audience_of, browser, external_kind, page, AuditSink,
+    Harness, Options, Page, StoreSchema, CASEWORK_AUDIENCE, CITIZEN_CLIENT, FLOW_COOKIE,
+    PERSON_AUDIENCE, SESSION_COOKIE, STAFF_CLIENT,
 };
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
@@ -283,18 +285,28 @@ async fn a_signed_in_person_and_their_chosen_party_survive_restarts() {
         .await;
 }
 
-/// The browser leaves for the issuer from one process and comes back to
-/// another. The sign-in in progress is kept, sealed, between the two.
+/// A staff sign-in takes two hops. The browser comes back from the first to
+/// one process and from the second to another. The sign-in in progress is
+/// kept, sealed, between the two callbacks, with the grant of its finished
+/// hop, and the session it opens holds that grant.
 #[tokio::test]
 async fn a_sign_in_in_progress_survives_a_restart_between_two_hops() {
     let schema = Arc::new(StoreSchema::create().await);
     let harness = started_before_restarts(&schema).await;
-    let started = harness.start_sign_in("/apply/form").await;
+    let started = harness.start_sign_in("/staff/queue").await;
     assert_eq!(started.status, StatusCode::FOUND);
     let flow = started
         .cookie_pair(support::FLOW_COOKIE)
         .expect("a flow cookie");
-    let location = started.location().to_owned();
+    let callback = harness
+        .authorize_as(started.location(), "person-in-flight")
+        .await;
+    let first_hop = harness.callback(&callback, Some(&flow)).await;
+    assert_eq!(first_hop.status, StatusCode::FOUND, "{}", first_hop.body);
+    let flow = first_hop
+        .cookie_pair(support::FLOW_COOKIE)
+        .expect("the second hop's flow cookie");
+    let location = first_hop.location().to_owned();
     harness.stop().await;
 
     let rows = schema.rows().await;
@@ -307,9 +319,12 @@ async fn a_sign_in_in_progress_survives_a_restart_between_two_hops() {
         .1
         .into_owned();
     assert_not_stored(&rows, "state", &state);
-    assert_not_stored(&rows, "return path", "/apply/form");
+    assert_not_stored(&rows, "return path", "/staff/queue");
     let (_, flow_value) = flow.split_once('=').expect("a cookie pair");
     assert_not_stored(&rows, "flow cookie", flow_value);
+    for (_, refresh) in harness.issuer.issued_refresh_tokens() {
+        assert_not_stored(&rows, "the first hop's refresh token", &refresh);
+    }
 
     let _restarted = process(&harness, "restarted").await;
     let callback = harness.authorize_as(&location, "person-in-flight").await;
@@ -323,17 +338,26 @@ async fn a_sign_in_in_progress_survives_a_restart_between_two_hops() {
     )
     .await;
     assert_eq!(finished.status, StatusCode::OK, "{}", finished.body);
-    assert_eq!(finished.continue_path().as_deref(), Some("/apply/form"));
+    assert_eq!(finished.continue_path().as_deref(), Some("/staff/queue"));
     let cookie = finished
         .cookie_pair(SESSION_COOKIE)
         .expect("a session cookie");
-    let me = get(
-        &browser(),
-        format!("{}/session/me", harness.public),
-        &cookie,
-    )
-    .await;
+    let http = browser();
+    let me = get(&http, format!("{}/session/me", harness.public), &cookie).await;
     assert_eq!(me.status, StatusCode::OK);
+    assert_eq!(harness.issuer.authorize_calls(), 2, "two hops");
+    // The first hop's grant, read back from the sign-in the first process
+    // stored: two codes were redeemed and nothing was renewed.
+    for (route, audience) in [
+        ("/api/registry/records", PERSON_AUDIENCE),
+        ("/api/casework/cases", CASEWORK_AUDIENCE),
+    ] {
+        let check = get(&http, format!("{}/check{route}", harness.check), &cookie).await;
+        assert_eq!(check.status, StatusCode::OK, "{route}");
+        assert_eq!(audience_of(bearer(&check)), audience, "{route}");
+    }
+    assert_eq!(harness.issuer.token_calls(), 2);
+    assert_eq!(harness.issuer.refresh_calls(), 0);
     assert!(
         schema.rows().await.len() == 1,
         "the sign-in is taken, the session kept"
@@ -1073,6 +1097,277 @@ async fn an_undelivered_sign_in_left_by_a_database_failure_is_swept_at_its_expir
     .expect("the sweep queues the token again");
     let me = harness.get("/session/me", Some(&held.cookie)).await;
     assert_eq!(me.status, StatusCode::OK, "the held session is untouched");
+    Arc::into_inner(schema)
+        .expect("the harness is done with the schema")
+        .drop_schema()
+        .await;
+}
+
+/// Moves the deadline of every row of `table` by `interval`, on the
+/// database's clock.
+async fn move_deadlines(schema: &StoreSchema, table: &str, interval: &str) {
+    schema
+        .client()
+        .await
+        .batch_execute(&format!(
+            "UPDATE {table} SET deadline = statement_timestamp() + interval '{interval}'"
+        ))
+        .await
+        .expect("move the deadlines");
+}
+
+/// A person's fourth
+/// sign-in replaces their oldest session and no other: its row goes, its
+/// refresh token is revoked, and it is journaled as ended.
+#[tokio::test]
+async fn a_fourth_sign_in_replaces_the_persons_oldest_session() {
+    let schema = Arc::new(StoreSchema::create().await);
+    let harness = started(&schema).await;
+    let mut cookies = Vec::new();
+    for _ in 0..4 {
+        cookies.push(harness.sign_in("/apply/", "person-at-limit").await.cookie);
+    }
+    let issued = harness.issuer.issued_refresh_tokens();
+    assert_eq!(issued.len(), 4);
+    harness.issuer.wait_live_families(3).await;
+    let (client, oldest) = &issued[0];
+    assert_eq!(
+        harness.issuer.try_refresh(client, oldest).await,
+        StatusCode::BAD_REQUEST,
+        "the oldest session's token was revoked"
+    );
+    assert_eq!(stored_sessions(&schema).await, 3);
+    let oldest = harness.get("/session/me", Some(&cookies[0])).await;
+    assert_eq!(oldest.status, StatusCode::UNAUTHORIZED);
+    for cookie in &cookies[1..] {
+        let me = harness.get("/session/me", Some(cookie)).await;
+        assert_eq!(me.status, StatusCode::OK);
+    }
+    let ended = journaled(&harness)
+        .iter()
+        .filter(|action| *action == "session-ended")
+        .count();
+    assert_eq!(ended, 1, "the replaced session is journaled once");
+    Arc::into_inner(schema)
+        .expect("the harness is done with the schema")
+        .drop_schema()
+        .await;
+}
+
+/// A read that finds its
+/// session over ends it there, before any sweep: the row goes and its
+/// refresh token is revoked.
+#[tokio::test]
+async fn a_read_that_finds_its_session_over_ends_it() {
+    let begun = Instant::now();
+    let schema = Arc::new(StoreSchema::create().await);
+    let harness = started(&schema).await;
+    let signed = harness.sign_in("/apply/", "person-over").await;
+    harness.issuer.wait_live_families(1).await;
+
+    move_deadlines(&schema, "sessions", "-1 second").await;
+    let me = harness.get("/session/me", Some(&signed.cookie)).await;
+    assert_eq!(me.status, StatusCode::UNAUTHORIZED);
+    assert_eq!(
+        stored_sessions(&schema).await,
+        0,
+        "the read removed the row"
+    );
+    assert!(
+        begun.elapsed() < Duration::from_secs(15),
+        "ended before the reaper's second sweep"
+    );
+    harness.issuer.wait_live_families(0).await;
+    Arc::into_inner(schema)
+        .expect("the harness is done with the schema")
+        .drop_schema()
+        .await;
+}
+
+/// Exercise `end_expired` through the module door. A module
+/// check that finds a live session holding an expired token it cannot renew
+/// ends the session. An external kind's exchanged tokens carry no refresh
+/// token, and the row's deadline is moved past them so the read finds it
+/// live.
+#[tokio::test]
+async fn a_check_ends_a_live_session_whose_token_expired_unrenewable() {
+    let schema = Arc::new(StoreSchema::create().await);
+    let journal = AuditSink::default();
+    let key = generate_private_jwk(GeneratedKeyAlgorithm::Es256).expect("sign-in key");
+    let mut provider = None;
+    let harness = Harness::start_with_issuer(
+        Options {
+            store: Some(schema.clone()),
+            audit_sink: Some(journal.clone()),
+            ..Options::default()
+        },
+        |issuer, secrets, document| {
+            let (external, config) = external_kind(issuer, secrets, &document, STAFF_CLIENT, &key);
+            provider = Some(external);
+            config
+        },
+    )
+    .await;
+    let _provider = provider.expect("external provider");
+    harness
+        .issuer
+        .exchange_answers(vec![json!({"expires_in": 2}), json!({"expires_in": 2})]);
+    let staff = harness.sign_in("/staff/", "person-unrenewable").await;
+    let signed_in = Instant::now();
+    move_deadlines(&schema, "sessions", "1 hour").await;
+
+    tokio::time::sleep_until((signed_in + Duration::from_millis(2100)).into()).await;
+    let check = harness
+        .check("GET", "/api/registry/records", Some(&staff.cookie))
+        .await;
+    assert_eq!(check.status, StatusCode::UNAUTHORIZED, "{}", check.body);
+    assert_eq!(check.json()["code"], "session.expired");
+    assert_eq!(
+        stored_sessions(&schema).await,
+        0,
+        "the check removed the row"
+    );
+    journal
+        .wait_for(|text| text.contains("\"action\":\"session-ended\""))
+        .await;
+    Arc::into_inner(schema)
+        .expect("the harness is done with the schema")
+        .drop_schema()
+        .await;
+}
+
+/// Whether a connection waits for the renewal lock of the one stored
+/// session: the advisory lock whose key is the first eight bytes of its
+/// session key.
+async fn renewal_lock_awaited(schema: &StoreSchema) -> bool {
+    schema
+        .client()
+        .await
+        .query_one(
+            "SELECT count(*) FROM pg_locks l, sessions s \
+             WHERE l.locktype = 'advisory' AND NOT l.granted AND l.objsubid = 1 \
+             AND lpad(to_hex(l.classid::text::bigint), 8, '0') \
+                 || lpad(to_hex(l.objid::text::bigint), 8, '0') \
+                 = encode(substring(s.session_key FROM 1 FOR 8), 'hex')",
+            &[],
+        )
+        .await
+        .expect("read the locks")
+        .get::<_, i64>(0)
+        > 0
+}
+
+/// Exercise the waiting path of the PostgreSQL
+/// renewal lock. Two checks on one session whose token has expired, with the
+/// issuer's answer held. One holds the lock and asks the issuer, the other
+/// waits for the lock in the database, and both attach the one renewed
+/// token.
+#[tokio::test]
+async fn two_checks_on_an_expired_token_make_one_refresh() {
+    let schema = Arc::new(StoreSchema::create().await);
+    let harness = started(&schema).await;
+    harness.issuer.set_access_lifetime(1);
+    let signed = harness.sign_in("/apply/", "person-waiting").await;
+    harness.issuer.set_access_lifetime(600);
+    tokio::time::sleep(Duration::from_millis(1100)).await;
+
+    harness.issuer.hold_refresh_answers();
+    let check = || harness.check("GET", "/api/registry/records", Some(&signed.cookie));
+    let release = async {
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while harness.issuer.refresh_calls() == 0 || !renewal_lock_awaited(&schema).await {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("one check renews and the other waits for its lock");
+        harness.issuer.release_refresh_answers();
+    };
+    let (first, second, ()) = tokio::join!(check(), check(), release);
+    assert_eq!(first.status, StatusCode::OK, "{}", first.body);
+    assert_eq!(second.status, StatusCode::OK, "{}", second.body);
+    assert_eq!(harness.issuer.refresh_calls(), 1, "one refresh");
+    assert_eq!(bearer(&first), bearer(&second), "the one renewed token");
+    assert_eq!(harness.issuer.live_families(), 1);
+    Arc::into_inner(schema)
+        .expect("the harness is done with the schema")
+        .drop_schema()
+        .await;
+}
+
+/// A sign-out while a
+/// renewal waits on the issuer ends the session at once. The renewal finds
+/// nobody to keep the rotated refresh token, so it is revoked and the family
+/// ends.
+#[tokio::test]
+async fn a_sign_out_during_a_renewal_revokes_the_rotated_token() {
+    let schema = Arc::new(StoreSchema::create().await);
+    let harness = started(&schema).await;
+    harness.issuer.set_access_lifetime(2);
+    let signed = harness
+        .sign_in("/apply/", "person-leaving-mid-renewal")
+        .await;
+    harness.issuer.wait_live_families(1).await;
+    // The renewal window opens at half the lifetime.
+    tokio::time::sleep(Duration::from_millis(1100)).await;
+
+    harness.issuer.hold_refresh_answers();
+    let renewal = harness.check("GET", "/api/registry/records", Some(&signed.cookie));
+    let sign_out = async {
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while harness.issuer.refresh_calls() == 0 {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("the renewal reached the issuer");
+        let out = harness
+            .sign_out(Some(&signed.cookie), &[("origin", harness.public.as_str())])
+            .await;
+        assert_eq!(out.status, StatusCode::SEE_OTHER);
+        assert_eq!(stored_sessions(&schema).await, 0, "signed out at once");
+        harness.issuer.release_refresh_answers();
+    };
+    let _ = tokio::join!(renewal, sign_out);
+    // The issuer ignores the spent token. Only the rotated one, which the
+    // renewal finds nobody to keep, ends the family.
+    harness.issuer.wait_live_families(0).await;
+    assert_eq!(stored_sessions(&schema).await, 0);
+    Arc::into_inner(schema)
+        .expect("the harness is done with the schema")
+        .drop_schema()
+        .await;
+}
+
+/// The browser comes back to
+/// a two-hop sign-in whose row is past its deadline. The callback is
+/// refused, the row is taken, and the first hop's refresh token is revoked.
+#[tokio::test]
+async fn a_callback_to_an_expired_sign_in_revokes_its_first_hop() {
+    let begun = Instant::now();
+    let schema = Arc::new(StoreSchema::create().await);
+    let harness = started(&schema).await;
+    let started = harness.start_sign_in("/staff/").await;
+    let flow = started.cookie_pair(FLOW_COOKIE).expect("a flow cookie");
+    let callback = harness.authorize_as(started.location(), "staff-late").await;
+    let second = harness.callback(&callback, Some(&flow)).await;
+    assert_eq!(second.status, StatusCode::FOUND, "{}", second.body);
+    let flow = second
+        .cookie_pair(FLOW_COOKIE)
+        .expect("the next flow cookie");
+    let callback = harness.authorize_as(second.location(), "staff-late").await;
+    assert_eq!(harness.issuer.live_families(), 1);
+
+    move_deadlines(&schema, "pending_sign_ins", "-1 second").await;
+    let late = harness.callback(&callback, Some(&flow)).await;
+    assert_eq!(late.status, StatusCode::BAD_REQUEST, "{}", late.body);
+    assert_eq!(late.set_cookie(SESSION_COOKIE), None);
+    assert!(schema.rows().await.is_empty(), "the row is taken");
+    assert!(
+        begun.elapsed() < Duration::from_secs(15),
+        "taken before the reaper's second sweep"
+    );
+    harness.issuer.wait_live_families(0).await;
     Arc::into_inner(schema)
         .expect("the harness is done with the schema")
         .drop_schema()
