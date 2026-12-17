@@ -174,14 +174,11 @@ assert.equal(replay.status, 200, 'The same attempt key must return a successful 
 assert.equal(json(replay).recordId, recordId, 'The retry must return the same committed Record.')
 for (const response of [registered, replay]) assert.match(response.headers['registry-call-id'], /^[0-9a-f]{32}$/u)
 assert.notEqual(registered.headers['registry-call-id'], replay.headers['registry-call-id'])
-assert.deepEqual(await registeredIds(registrar), [...beforeRegistration, recordId].sort(),
-  'Two successful calls with one attempt key must add exactly one Record.')
 // The signed call's identifier joins Session's journal and BReg's audit (#3288).
 const journalText = path => readFileSync(join(config, path), 'utf8')
-let traceJoined
 for (const deadline = Date.now() + 5000; ;) {
   try {
-    traceJoined = traceJoin(registered.headers['registry-call-id'],
+    traceJoin(registered.headers['registry-call-id'],
       { session: journalText('session/audit/audit.jsonl'), breg: journalText('breg/audit/audit.jsonl') })
     break
   } catch (error) {
@@ -190,6 +187,8 @@ for (const deadline = Date.now() + 5000; ;) {
     await new Promise(resolve => setTimeout(resolve, 100))
   }
 }
+assert.deepEqual(await registeredIds(registrar), [...beforeRegistration, recordId].sort(),
+  'Two successful calls with one attempt key must add exactly one Record.')
 
 const providedLedger = composeArgs.includes(join(config, 'connections.compose.json'))
 const ledgerPasswords = new Set()
@@ -356,7 +355,7 @@ async function proveDoors() {
   const codeOnlyRollout = { changedBundle: true, unchangedDeclaration: true, unchangedSession: true, existingSignIn: true }
 
   return { doors: 'proved', products: Object.keys(products).length, functionHost: forbidden.length,
-    registrationReplay: { replies: [registered.status, replay.status], committed: 1 }, traceJoin: traceJoined, codeOnlyRollout,
+    registrationReplay: { replies: [registered.status, replay.status], committed: 1 }, codeOnlyRollout,
     functionTimeouts, hostFailure, journalRecovery }
 }
 
