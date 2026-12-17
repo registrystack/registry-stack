@@ -980,7 +980,7 @@ dependencies = [
 
 [[package]]
 name = "registry-cli-report"
-version = "0.60.0"
+version = "0.61.0"
 dependencies = [
  "registry-platform-config",
  "registry-platform-posture",
@@ -990,7 +990,7 @@ dependencies = [
 
 [[package]]
 name = "registry-manifest-cli"
-version = "0.60.0"
+version = "0.61.0"
 dependencies = [
  "clap",
  "registry-cli-report",
@@ -1007,7 +1007,7 @@ dependencies = [
 
 [[package]]
 name = "registry-manifest-core"
-version = "0.60.0"
+version = "0.61.0"
 dependencies = [
  "oxiri 0.3.1",
  "oxjsonld",
@@ -1033,11 +1033,11 @@ dependencies = [
 
 [[package]]
 name = "registry-platform-buildinfo"
-version = "0.60.0"
+version = "0.61.0"
 
 [[package]]
 name = "registry-platform-canonical-json"
-version = "0.60.0"
+version = "0.61.0"
 dependencies = [
  "ryu-js",
  "serde",
@@ -1047,7 +1047,7 @@ dependencies = [
 
 [[package]]
 name = "registry-platform-config"
-version = "0.60.0"
+version = "0.61.0"
 dependencies = [
  "registry-platform-canonical-json",
  "registry-platform-loopback",
@@ -1066,15 +1066,15 @@ dependencies = [
 
 [[package]]
 name = "registry-platform-loopback"
-version = "0.60.0"
+version = "0.61.0"
 
 [[package]]
 name = "registry-platform-posture"
-version = "0.60.0"
+version = "0.61.0"
 
 [[package]]
 name = "registry-platform-text"
-version = "0.60.0"
+version = "0.61.0"
 dependencies = [
  "hex",
  "icu_casemap",
@@ -1085,7 +1085,7 @@ dependencies = [
 
 [[package]]
 name = "registry-platform-yaml"
-version = "0.60.0"
+version = "0.61.0"
 dependencies = [
  "registry-platform-text",
  "saphyr-parser",
