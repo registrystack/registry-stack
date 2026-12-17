@@ -2214,7 +2214,7 @@ impl RuntimeConfigValueName {
 
 /// Where a product `*ctl` binary answers its CFG-CLI-4 deployment status query.
 #[derive(Clone, Copy)]
-enum DeploymentStatus {
+enum StatusQuery {
     /// `status`, beside the `plan` and `apply` that record activations.
     Status,
     /// `status` over Evidence's target-authority activation ledger, which has
@@ -2227,7 +2227,7 @@ enum DeploymentStatus {
     DeploymentStatus,
 }
 
-impl DeploymentStatus {
+impl StatusQuery {
     const fn subcommand(self) -> &'static str {
         match self {
             Self::Status | Self::StatusWithoutPlanApply => "status",
@@ -2251,7 +2251,7 @@ fn check_item_4_deployment_status(
     command: Command,
     expected_runtime_config: RuntimeConfigValueName,
 ) -> Vec<String> {
-    check_item_4_deployment_status_at(command, expected_runtime_config, DeploymentStatus::Status)
+    check_item_4_deployment_status_at(command, expected_runtime_config, StatusQuery::Status)
 }
 
 /// Check CFG-CLI-4 deployment status grammar at the subcommand `location`
@@ -2259,7 +2259,7 @@ fn check_item_4_deployment_status(
 fn check_item_4_deployment_status_at(
     mut command: Command,
     expected_runtime_config: RuntimeConfigValueName,
-    location: DeploymentStatus,
+    location: StatusQuery,
 ) -> Vec<String> {
     command.build();
     let root_name = command.get_name().to_owned();
@@ -3445,10 +3445,10 @@ fn item_4_violations(root: Command) -> Vec<String> {
             check_item_4_deployment_status(root, File)
         }
         "evidencectl" => {
-            check_item_4_deployment_status_at(root, File, DeploymentStatus::StatusWithoutPlanApply)
+            check_item_4_deployment_status_at(root, File, StatusQuery::StatusWithoutPlanApply)
         }
         "coordinatorctl" => {
-            check_item_4_deployment_status_at(root, File, DeploymentStatus::DeploymentStatus)
+            check_item_4_deployment_status_at(root, File, StatusQuery::DeploymentStatus)
         }
         _ => check_item_4_no_deployment_status(root),
     }
