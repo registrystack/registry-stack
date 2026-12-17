@@ -112,7 +112,7 @@ struct OperationRequest {
 async fn runtime_contract(State(state): State<AdapterState>, headers: HeaderMap) -> Json<Value> {
     state.contract_headers.lock().unwrap().push(headers);
     let mut document = state.runtime_contract;
-    document["readiness"] = json!({"ready":true,"configuration":"ready","journal":"ready"});
+    document["readiness"] = json!({"ready":true,"configuration":"ready","audit":"ready"});
     Json(document)
 }
 

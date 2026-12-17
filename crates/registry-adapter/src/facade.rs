@@ -2713,7 +2713,7 @@ async fn begin_audit(
 /// Count one refused audit entry and hand back its fixed account. The writer
 /// names no entry content in its refusal.
 fn audit_failure(metrics: &crate::metrics::Metrics) -> String {
-    metrics.record_journal_write_failure();
+    metrics.record_audit_write_failure();
     "the audit journal refused the entry".to_owned()
 }
 

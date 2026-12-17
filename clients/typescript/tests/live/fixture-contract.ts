@@ -86,7 +86,7 @@ export async function readFixtureContract(
   if (readiness !== undefined && readiness !== null &&
       (!isObject(readiness) || Object.keys(readiness).length !== 3 ||
        typeof readiness.ready !== 'boolean' || typeof readiness.configuration !== 'string' ||
-       typeof readiness.journal !== 'string')) {
+       typeof readiness.audit !== 'string')) {
     throw new Error(invalidEnvelope)
   }
   // Stage the original bytes so MCP still performs its native document scan and digest validation.

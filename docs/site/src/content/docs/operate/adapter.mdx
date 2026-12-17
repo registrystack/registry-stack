@@ -500,7 +500,7 @@ Facade series:
 | `adapter_http_requests_total` | counter | `route`, `method`, `status` (`1xx`..`5xx`, `other`) | Answered facade requests |
 | `adapter_upstream_failures_total` | counter | `class` (`upstream`, `upstream.http`, `upstream.timeout`, `upstream.connection`, `upstream.malformed`, `upstream.too-large`, `upstream.redirect`, `breaker.open`, `throttle.rejected`, `credential.rejected`, `egress.refused`) | Failed upstream exchanges, polls, and recovery checks |
 | `adapter_request_refusals_total` | counter | `check` (45 shared failed-check labels, initialised at zero) | Refused facade and payment requests (also logged up to 5/min per check without caller values) |
-| `adapter_journal_write_failures_total` | counter | none | Audit journal entries the writer refused, causing internal errors |
+| `adapter_audit_write_failures_total` | counter | none | Audit entries the audit writer refused, causing internal errors |
 | `adapter_retention_sweep_failures_total` | counter | `store` (`idempotency`, `other`) | Failed idempotency retention sweep batches (the audit file rotates and expires inside the writer) |
 
 Job host series:

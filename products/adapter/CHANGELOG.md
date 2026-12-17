@@ -20,6 +20,13 @@
   without a `database` block, and `adapterctl provision` reports that it has
   nothing to provision. A facade that serves a write, or hosts payments,
   refuses to start without one and names why.
+- BREAKING: The effective contract readback names its audit readiness
+  `readiness.audit` instead of `readiness.journal`, and the metric
+  `adapter_journal_write_failures_total` is now
+  `adapter_audit_write_failures_total`, matching
+  `render_audit_write_failures_total`. Clients that read the old field, and
+  dashboards or alerts on the old metric, need the new names. MCP and the
+  TypeScript client read the new field.
 - Migration: add `audit.hashKeyRef` and `audit.path` (or
   `audit.destination: stdout`) to each runtime file. A `retentionDays` value
   now sets how long a rotated audit file is kept. Remove the `database` block

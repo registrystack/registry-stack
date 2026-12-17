@@ -84,7 +84,7 @@ Use the metric names from your service and tune thresholds to your traffic.
 
 | Pattern | Example PromQL | When to use |
 | --- | --- | --- |
-| Unknown outcome or active hold (page) | `coordinator_dispatch_jobs{state="unknown"} > 0` or `messaging_dispatch_jobs{state="unknown"} > 0` | Any state requiring human reconciliation (`unknown`, `coordinator_runs_restore_review_required`, `breg_proposal_application_blocked_jobs`, `render_audit_write_failures_total`, `adapter_journal_write_failures_total`) |
+| Unknown outcome or active hold (page) | `coordinator_dispatch_jobs{state="unknown"} > 0` or `messaging_dispatch_jobs{state="unknown"} > 0` | Any state requiring human reconciliation (`unknown`, `coordinator_runs_restore_review_required`, `breg_proposal_application_blocked_jobs`, `render_audit_write_failures_total`, `adapter_audit_write_failures_total`) |
 | Clearable dead-letter or backlog | `breg_hook_deliveries{state="dead-lettered"} > 0` or `documents_verification_jobs{state="dead-lettered"} > 0` | Queues with an operator replay/discard command. Alert clears when the item is handled |
 | Non-clearable dead-letter (delta) | `max_over_time((casework_completion_deliveries{state="dead-lettered"} - casework_completion_deliveries{state="dead-lettered"} offset 1m)[15m:1m]) > 0` | Queues without a clear command (Casework completions, Scheduling outbox/hooks) so a retained row does not page until retention deletes it |
 | Standby-aware worker / pass staleness | `min without (instance) (adapter_job_last_successful_pass_age_seconds) > 1800` | Multi-process Adapter jobs where standby replicas age while the lease holder settles passes, for single-queue workers, alert on `*_worker_last_success_age_seconds` and `*_oldest_*_age_seconds` |

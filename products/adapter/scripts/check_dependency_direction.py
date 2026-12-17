@@ -109,12 +109,12 @@ ADAPTER_REACH = {
 # The facade modules of registry-adapter, staying beside the listener
 # when the engine module becomes a crate.
 FACADE_MODULES = (
+    "audit",
     "cli",
     "custody",
     "facade",
     "facade_generated_properties",
     "idempotent",
-    "journal",
     "notifier",
     "payments",
     "serve",

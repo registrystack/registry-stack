@@ -1504,14 +1504,14 @@ pub fn schema() -> Value {
             "configuration": {
               "const": "ready"
             },
-            "journal": {
+            "audit": {
               "const": "ready"
             }
           },
           "required": [
             "ready",
             "configuration",
-            "journal"
+            "audit"
           ],
           "additionalProperties": false
         }
@@ -1534,7 +1534,7 @@ pub struct RuntimeContractResponse<'a> {
 pub struct RuntimeReadiness {
     pub ready: bool,
     pub configuration: &'static str,
-    pub journal: &'static str,
+    pub audit: &'static str,
 }
 
 impl<'a> RuntimeContractResponse<'a> {
@@ -1547,7 +1547,7 @@ impl<'a> RuntimeContractResponse<'a> {
             readiness: RuntimeReadiness {
                 ready: true,
                 configuration: "ready",
-                journal: "ready",
+                audit: "ready",
             },
         }
     }

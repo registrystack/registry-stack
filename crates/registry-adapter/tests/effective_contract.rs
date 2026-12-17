@@ -500,7 +500,7 @@ fn export_and_runtime_readback_match_the_registered_closed_schema() {
     runtime["readiness"] = serde_json::json!({
         "ready": true,
         "configuration": "ready",
-        "journal": "ready"
+        "audit": "ready"
     });
     assert!(
         validator.is_valid(&runtime),
