@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.60.0
+
 - Added: `caseworkctl test --format junit` writes a JUnit XML report.
 
 - Casework refuses task grant approval if the signed assertion would exceed

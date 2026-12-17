@@ -7,6 +7,10 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## [Unreleased]
 
+## [0.60.0]
+
+- Registry Stack beta-74 packages Registry Manifest 0.60.0.
+
 - Add experimental `registry-manifest xroad plan`, `diff` and `apply` for
   existing X-Road 8 subsystems. Preview REST registration offline from DCAT
   and OpenAPI, compare it with the Connector and approve only missing additions

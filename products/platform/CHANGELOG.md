@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.60.0
+
 - BREAKING: Before upgrading, [configure `session.store`](../../docs/site/src/content/docs/configure/session.mdx#set-up-the-session-database)
   with a dedicated PostgreSQL database, separate migration and runtime roles
   and a 32-byte sealing key. The first deployment signs everyone out once.

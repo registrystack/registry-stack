@@ -1,0 +1,597 @@
+stack:
+  release: beta-74
+  version: 0.60.0
+  source_repo: registrystack/registry-stack
+  source_tag: v0.60.0
+artifacts:
+  registry-manifest: 0.60.0
+  evidence: 0.60.0
+  evidencectl: 0.60.0
+  evidence-oid4vci: 0.60.0
+  evidence-oid4vp: 0.60.0
+  evidencectl-installer: 0.60.0
+  registry-docs: 0.60.0
+  discovery: 0.60.0
+  discoveryctl: 0.60.0
+  discovery-installer: 0.60.0
+  breg: 0.60.0
+  bregctl: 0.60.0
+  breg-mcp: 0.60.0
+  breg-mcp-installer: 0.60.0
+  breg-review: 0.60.0
+  breg-review-installer: 0.60.0
+  breg-installer: 0.60.0
+  casework: 0.60.0
+  caseworkctl: 0.60.0
+  casework-installer: 0.60.0
+  scheduling: 0.60.0
+  schedulingctl: 0.60.0
+  scheduling-installer: 0.60.0
+  messaging: 0.60.0
+  messagingctl: 0.60.0
+  messaging-installer: 0.60.0
+  registry-render: 0.60.0
+  registry-render-installer: 0.60.0
+  registry-manifest-installer: 0.60.0
+  coordinator: 0.60.0
+  coordinatorctl: 0.60.0
+  coordinator-installer: 0.60.0
+  adapter: 0.60.0
+  adapterctl: 0.60.0
+  adapter-installer: 0.60.0
+  documents: 0.60.0
+  documentsctl: 0.60.0
+  documents-installer: 0.60.0
+  rstack: 0.60.0
+  rstack-installer: 0.60.0
+  registry-session: 0.60.0
+  registry-language-server: 0.60.0
+  registry-client-node: 0.60.0
+  registry-client-python: 0.60.0
+identifier_catalog:
+  path: products/identifiers/generated/catalog.v1.json
+  sha256: 2240a3b8d40d46e091b6a66eced1482ef677c0a9b33efe1a3e4f49b8f0a8fbfe
+  entry_count: 449
+external:
+  thunderid:
+    kind: image-pin
+    repo: thunder-id/thunderid
+    ref: 4781138cc2fad783db6a5287358a5aed4987eb53
+    version: 1.0.3
+    images:
+      thunderid: ghcr.io/thunder-id/thunderid:1.0.3@sha256:61bbc3b6b3d1a45d2cdc8017fe6832e9f4c5ce41a488f79d6c86c3d06dc3eec6
+  esignet-relay-authenticator:
+    kind: image-pin
+    repo: registrystack/esignet-relay-authenticator
+    ref: 9030f38aac2c85b2e7a2980ec23e2f8e72da97ff
+    version: 0.6.1
+    images:
+      authenticator: ghcr.io/registrystack/esignet-relay-authenticator:0.6.1@sha256:826ff864a981379dbbdd9bff0f663cd4c1952a1f1fa7c84a076bccce58931dd4
+      oidc-ui: ghcr.io/registrystack/esignet-oidc-ui:0.6.1@sha256:2629150e0733ad443d1e563d48790922c88968e93bbf5989a1b9c1974bc109c7
+warnings:
+  - code: session-store-postgresql
+    classification: breaking-change
+    surface: configuration
+    products: [platform]
+    detail: >-
+      Registry Session keeps sessions and pending sign-ins in a dedicated
+      PostgreSQL database and refuses to start without session.store. The
+      first deployment signs everyone out once.
+    action: >-
+      Create a dedicated PostgreSQL database with separate migration and runtime
+      roles, put a 32-byte sealing key in a file, add session.store to the
+      Session runtime file and keep one replica.
+    notes: Registry Session database
+    example:
+      file: runtime.yaml
+      before: |-
+        session:
+          idleLifetimeSeconds: 1800
+      after: |-
+        session:
+          idleLifetimeSeconds: 1800
+          store:
+            database:
+              runtimeUrlRef: secret:file/session-runtime-url
+              migrationUrlRef: secret:file/session-migration-url
+            sealingKeys:
+              current:
+                version: 1
+                keyRef: secret:file/session-sealing-key
+    check:
+      - registry-session --runtime-config FILE check
+  - code: session-call-context-signing
+    classification: breaking-change
+    surface: configuration
+    products: [platform, breg]
+    detail: >-
+      Registry Session signs the call context products verify and is the only
+      way a page acts for a party. Session refuses a function that admits a
+      non-public caller without a call context key, BReg refuses
+      Registry-Acting-For-Actor beside Session's context, and identity checks
+      refuse product facts without callContext.
+    action: >-
+      Set callContext.signingKeyRef to a dedicated ES256 P-256 key file, remove
+      caller-supplied Registry-Acting-For, Registry-Acting-For-Actor and
+      Txn-Token headers from pages, choose the party through PUT
+      /session/acting-for, and regenerate product facts before running the
+      identity check.
+    notes: Acting for a party through Registry Session
+    example:
+      file: runtime.yaml
+      before: |-
+        functions:
+          serviceId: permits-functions
+      after: |-
+        functions:
+          serviceId: permits-functions
+        callContext:
+          signingKeyRef: secret:file/call-context-key
+    check:
+      - registry-session --runtime-config FILE check
+      - rstack identity check identity-deployment.yaml --session-runtime-config SESSION_RUNTIME_FILE
+  - code: party-headers-refused
+    classification: breaking-change
+    surface: http
+    products: [documents, evidence, render, scheduling, messaging, adapter]
+    detail: >-
+      Evidence, the Evidence OpenID4VP verifier, Registry Render, Registry
+      Scheduling, Registry Messaging and the Registry Adapter facade and
+      payment routes refuse Registry-Acting-For and Registry-Acting-For-Actor with
+      HTTP 403 acting-for.unsupported where v0.59.0 ignored them. Document
+      Store refuses Registry-Acting-For without a verified Session call context
+      and either header outside representative access.
+    action: >-
+      Remove Registry-Acting-For and Registry-Acting-For-Actor from direct calls
+      to these products and send representative Document Store requests through
+      Registry Session.
+    notes: Party headers on products without representation
+    check:
+      - grep -rn -e Registry-Acting-For CALLER_SOURCE_DIR
+  - code: session-function-oid4vp-refused
+    classification: breaking-change
+    surface: configuration
+    products: [platform]
+    detail: >-
+      Registry Session refuses a non-public function whose asCaller or
+      asService.products names an evidence-oid4vp module, with
+      platform.session-runtime.function-product-not-callable.
+    action: >-
+      Remove evidence-oid4vp modules from functions.entries.*.asCaller and
+      asService.products, and call the verifier from page routes or a
+      standalone portal instead.
+    notes: Session functions that reach the OpenID4VP verifier
+    example:
+      file: runtime.yaml
+      before: |-
+        asCaller:
+          - {product: permits, module: registry}
+          - {product: wallet, module: wallet-check}
+      after: |-
+        asCaller:
+          - {product: permits, module: registry}
+    check:
+      - registry-session --runtime-config FILE check
+  - code: function-answers-pass-through
+    classification: breaking-change
+    surface: configuration
+    products: [platform, coordinator]
+    detail: >-
+      The development and reference hosts pass a successful function answer
+      through without decoding it or applying the old 4 MiB cap, and no longer
+      return function.answer-too-large. A Coordinator flow step reads one
+      complete unencoded answer, so limits.stream is refused beside
+      callers.coordinator.
+    action: >-
+      Remove limits.stream from functions with callers.coordinator, return
+      unencoded JSON within maximumResponseBytes to Coordinator, and treat a cut
+      answer as an unknown outcome.
+    notes: Function answers
+    example:
+      file: service.yaml
+      before: |-
+        functions:
+          assess-permit:
+            callers: {coordinator: {}}
+            limits: {stream: true}
+      after: |-
+        functions:
+          assess-permit:
+            callers: {coordinator: {}}
+    check:
+      - rstack service check service.yaml
+  - code: function-postgres-connection-object
+    classification: breaking-change
+    surface: sdk
+    products: [platform]
+    detail: >-
+      A function's postgres connection on ctx.connections is a frozen
+      PostgresConnection object instead of a string, with verified TLS by
+      default.
+    action: >-
+      Pass the connection object as the driver's only argument, for example new
+      pg.Pool(ctx.connections.ledger) or postgres(ctx.connections.ledger).
+    notes: Function PostgreSQL connections
+    check:
+      - 'grep -rn -e "connectionString: ctx.connections" FUNCTION_SOURCE_DIR'
+  - code: rust-and-typescript-types
+    classification: breaking-change
+    surface: sdk
+    products: [platform, evidence]
+    detail: >-
+      registry-mcp-edge adds a trace argument to Provider::list_tools, Evidence
+      audit event structs gain call_context and trace_id fields, and the Node
+      EvidenceClientConfig type requires exactly one of token or authorization.
+    action: >-
+      Add trace to custom MCP providers, add call_context and trace_id to
+      Evidence audit event literals, and update TypeScript code that extends
+      EvidenceClientConfig or passes grantId.
+    notes: Rust and TypeScript types
+    check:
+      - cargo check --locked
+      - npx tsc --noEmit
+  - code: cli-positional-project
+    classification: breaking-change
+    surface: cli
+    products: [adapter, coordinator, discovery, documents, messaging, platform]
+    detail: >-
+      Product command lines take the project directory as a positional
+      argument, and adapterctl renames --runtime and --project. Retired flags
+      exit 2 with no alias. adapterctl JSON reports add a top-level version and
+      payments check-pack moves the pack version to packVersion.
+    action: >-
+      Replace --project and --directory with the positional argument, rename
+      adapterctl --runtime to --runtime-config and --project to --project-file,
+      and update parsers of adapterctl JSON reports.
+    notes: Project arguments on the command line
+    check:
+      - bregctl api --help
+      - coordinatorctl check PROJECT
+      - discoveryctl check PROJECT --posture development
+      - documentsctl check PROJECT
+      - messagingctl check PROJECT
+      - adapterctl check PROJECT --runtime-config RUNTIME_FILE
+  - code: cli-renamed-flags
+    classification: breaking-change
+    surface: cli
+    products: [platform, breg, documents, messaging]
+    detail: >-
+      rstack update renames --preview to --dry-run and preview to dryRun,
+      bregctl migration reconcile renames --execute to --apply and executed to
+      applied, bregctl init renames --starter to --selection-preset, and
+      documentsctl and messagingctl package require exactly one of --output or
+      --dry-run.
+    action: >-
+      Update scripts and JSON consumers to the new flag and field names, and
+      drop --output from package dry runs.
+    notes: Renamed flags and dry runs
+    check:
+      - rstack update --help
+      - bregctl migration reconcile --help
+      - documentsctl package PROJECT --dry-run
+      - messagingctl package PROJECT --dry-run
+  - code: erase-commands-require-apply
+    classification: breaking-change
+    surface: cli
+    products: [breg, coordinator]
+    detail: >-
+      BReg history, retention and projection erase commands and coordinatorctl
+      retain preview by default and act only with --apply, so an unchanged
+      script exits 0 while erasing nothing.
+    action: >-
+      Add --apply to every scheduled or scripted erase, purge and retain
+      command, replace --acknowledge-irreversible with --apply and replace
+      bregctl proposal-retention dry-run with erase without --apply.
+    notes: Erasing commands preview by default
+    check:
+      - bregctl history erase --help
+      - coordinatorctl retain --help
+  - code: coordinator-json-envelope
+    classification: breaking-change
+    surface: cli
+    products: [coordinator]
+    detail: >-
+      coordinatorctl --format json reports use the shared envelope. status is
+      the exit class, the former status word is outcome, version is the CLI
+      version and workflowVersion the authored version.
+    action: >-
+      Update scripts that read coordinatorctl JSON reports to read outcome,
+      workflowVersion and run.
+    notes: Coordinator JSON reports
+    check:
+      - coordinatorctl --format json check PROJECT
+  - code: operator-reference-grammar
+    classification: breaking-change
+    surface: cli
+    products: [breg, casework, messaging, scheduling]
+    detail: >-
+      Operator references on bregctl, caseworkctl apply, messagingctl apply
+      and schedulingctl apply, and in BReg request files, accept only a 1 to 64
+      character ASCII identifier.
+    action: >-
+      Replace spaced or free-text operator references with an identifier such
+      as CHG-1234 and keep descriptions in the change record.
+    notes: Operator references
+    check:
+      - caseworkctl apply --help
+      - schedulingctl apply --help
+  - code: offline-runtime-file-checks
+    classification: breaking-change
+    surface: deployment
+    products: [adapter, breg, evidence]
+    detail: >-
+      adapterctl check, bregctl check --runtime-config and evidence check
+      --runtime-config apply the runtime path and permission rules offline.
+      evidence check also requires a regular file named runtime.yaml.
+    action: >-
+      Name runtime files by paths without .. components or symbolic links and
+      fix the owner and write permissions of each file and its ancestors.
+    notes: Offline runtime file checks
+    check:
+      - adapterctl check PROJECT --runtime-config RUNTIME_FILE
+      - bregctl check PROJECT --runtime-config RUNTIME_FILE
+      - evidence check --runtime-config RUNTIME_FILE
+  - code: breg-project-checks
+    classification: breaking-change
+    surface: configuration
+    products: [breg]
+    detail: >-
+      bregctl check and compilation refuse a lookup permission without lookups,
+      a fixed Plan whose target input is optional or whose structured input
+      accepts null, and a membership validity clear that grants authority.
+    action: >-
+      List the intended selectors under lookups, mark target inputs required,
+      reject null in structured inputs, and end a mandate with active false
+      instead of clearing its validity.
+    notes: BReg project checks
+    example:
+      file: registry.yaml
+      before: |-
+        records:
+          - recordType: person
+            operations: [lookup]
+            readableFields: [uin, status]
+      after: |-
+        records:
+          - recordType: person
+            operations: [lookup]
+            readableFields: [uin, status]
+            lookups:
+              - selector: by-uin
+                valueOrigin: request
+    check:
+      - bregctl check PROJECT
+  - code: breg-required-filter-objects
+    classification: breaking-change
+    surface: http
+    products: [breg]
+    detail: >-
+      query.filter-required Problems, OpenAPI query profiles and Registry
+      Metadata describe each requiredFilters alternative as an object with
+      fields and an optional minimumLength, and compilation limits that
+      Problem to 8,128 bytes.
+    action: >-
+      Update callers to read alternative.fields and alternative.minimumLength,
+      and reduce grants that bregctl check reports as too large.
+    notes: BReg required filter alternatives
+    check:
+      - bregctl check PROJECT
+  - code: catalogue-default-offer-removed
+    classification: breaking-change
+    surface: deployment
+    products: [manifest, breg]
+    detail: >-
+      Registry Manifest no longer fabricates an ODRL offer for a dataset
+      without an authored policy, so a rebuilt BReg package can change its
+      compiled revision with no model change.
+    action: >-
+      Upgrade catalogue readers, republish Manifest bundles from an empty
+      staging directory, recompile affected BReg packages and update revision
+      and digest pins before activation.
+    notes: Catalogues without a default offer
+    check:
+      - bregctl check PROJECT
+      - bregctl diff PROJECT --package ACTIVE_DIR
+  - code: casework-task-status-clients
+    classification: breaking-change
+    surface: configuration
+    products: [casework]
+    detail: >-
+      Casework checks and startup refuse a BReg task template that grants
+      writes or Proposal get or list without a taskAuthority.statusClients
+      entry for its resource.
+    action: >-
+      Admit the resource server's service client in its issuer's
+      allowedClients and map it to the template's exact resource under
+      taskAuthority.statusClients.
+    notes: Casework task status clients
+    example:
+      file: runtime.yaml
+      before: |-
+        taskAuthority:
+          issuer: https://authority.example
+          signingKeyRef: secret:file/authority
+      after: |-
+        taskAuthority:
+          issuer: https://authority.example
+          signingKeyRef: secret:file/authority
+          statusClients:
+            breg-status: https://breg.example
+    check:
+      - caseworkctl check PROJECT --runtime-config RUNTIME_FILE
+  - code: casework-inbox-minimum-reads
+    classification: breaking-change
+    surface: configuration
+    products: [casework]
+    detail: >-
+      inbox.maximumSourceReads and inbox.maximumCandidateScan require at least
+      2, and Casework refuses authored projects and sealed packages that set
+      either to 1.
+    action: >-
+      Set a valid inbox combination or remove the overrides, then check,
+      package, plan and apply.
+    notes: Casework inbox read limits
+    example:
+      file: casework.yaml
+      before: |-
+        inbox:
+          maximumSourceReads: 1
+          maximumCandidateScan: 1
+      after: |-
+        inbox:
+          defaultPageSize: 1
+          maximumSourceReads: 2
+          maximumCandidateScan: 2
+    check:
+      - caseworkctl check PROJECT
+  - code: coordinator-transform-abi-v4
+    classification: breaking-change
+    surface: state
+    products: [coordinator]
+    detail: >-
+      Pure Transforms can no longer use ** or **= and the interpreter ABI is
+      v4, so every package and run snapshot sealed by v0.59.0 is refused with
+      definition.abi.
+    action: >-
+      Settle or cancel live runs on v0.59.0, replace ** with pow, then check,
+      test, package and apply on v0.60.0.
+    notes: Coordinator Transform interpreter
+    check:
+      - coordinatorctl check PROJECT
+      - coordinatorctl test PROJECT
+  - code: coordinator-wait-on-cancel
+    classification: breaking-change
+    surface: configuration
+    products: [coordinator]
+    detail: >-
+      A wait-for step that declares onCancel must directly follow the call step
+      it observes as its only incoming route, or check, package and snapshot
+      restore refuse it with coordinator.definition.wait.
+    action: >-
+      Finish or cancel affected live runs, then place the wait directly after
+      its call or remove onCancel, and repackage.
+    notes: Coordinator waits with onCancel
+    example:
+      file: workflow.yaml
+      before: |-
+        workflow:
+          steps:
+            submit-review:
+              next: pause
+            pause:
+              type: wait-until
+              next: await-review
+            await-review:
+              type: wait-for
+              onCancel: withdraw
+      after: |-
+        workflow:
+          steps:
+            submit-review:
+              next: await-review
+            await-review:
+              type: wait-for
+              onCancel: withdraw
+    check:
+      - coordinatorctl check PROJECT
+      - coordinatorctl test PROJECT
+  - code: discovery-catalogue-limits
+    classification: breaking-change
+    surface: deployment
+    products: [discovery]
+    detail: >-
+      Discovery startup requires the full JSON catalogue and JSON-LD export to
+      fit the configured limits, including on Evidence-only deployments.
+    action: >-
+      Run the environment check against the candidate package and raise
+      limits.maximumResultRecords or limits.maximumResponseBytes, or build a
+      smaller package, before replacing the running deployment.
+    notes: Discovery catalogue limits
+    check:
+      - discoveryctl check --runtime-config runtime.yaml --environment
+  - code: documents-project-v1alpha2
+    classification: breaking-change
+    surface: configuration
+    products: [documents]
+    detail: >-
+      DocumentsProject moves from v1alpha1 to v1alpha2 with person in place of
+      represented-principal, and every policy digest changes.
+    action: >-
+      Update apiVersion and the four renamed spellings in documents.yaml, then
+      check, package, apply and restart documents serve.
+    notes: Document Store project format
+    example:
+      file: documents.yaml
+      before: |-
+        apiVersion: id.registrystack.org/formats/documents/project/v1alpha1
+        accessProfiles:
+          citizen:
+            actsAs: represented-principal
+        documentPolicies:
+          citizen-delivery:
+            representedPrincipalProfile: citizen
+            representedPrincipalGrants: permitted
+            custodian: represented-principal
+      after: |-
+        apiVersion: id.registrystack.org/formats/documents/project/v1alpha2
+        accessProfiles:
+          citizen:
+            actsAs: person
+        documentPolicies:
+          citizen-delivery:
+            personProfile: citizen
+            personGrants: permitted
+            custodian: person
+    check:
+      - documentsctl check PROJECT
+  - code: evidence-labels-and-claims
+    classification: breaking-change
+    surface: configuration
+    products: [evidence]
+    detail: >-
+      Evidence Definition and Output labels need 1 to 256 characters per text
+      and become public wallet metadata, and subjectBinding is reserved as a
+      credential claim name.
+    action: >-
+      Remove empty labels, shorten long ones, review labels and identifiers for
+      public use, rename any sdJwtVc.claim named subjectBinding and repackage.
+    notes: Evidence labels and credential claims
+    example:
+      file: evidence.yaml
+      before: |-
+        assertionDefinitions:
+          market-permit:
+            label: ""
+      after: |-
+        assertionDefinitions:
+          market-permit:
+            label: Market permit
+    check:
+      - evidencectl check PROJECT
+  - code: evidence-selector-aggregate-bytes
+    classification: breaking-change
+    surface: http
+    products: [evidence]
+    detail: >-
+      GET /v1/evidence-definitions requires maximumAggregateBytes on every
+      primary and alternative selector, with no default.
+    action: >-
+      Upgrade Evidence, its clients, the wallet adapter and downstream services
+      together, and refresh reviewed contracts and signed source pins.
+    notes: Evidence selector size bound
+    check:
+      - evidencectl check PROJECT
+  - code: audit-reader-trace-fields
+    classification: breaking-change
+    surface: state
+    products: [evidence, messaging, render, breg, platform]
+    detail: >-
+      Evidence and its OID4VCI and OpenID4VP front ends, Messaging, Render, the
+      BReg MCP gateway and BReg Review write optional callContext and traceId
+      fields in their existing audit schemas, and Session's function-end
+      entries add answerEnded, which closed readers refuse.
+    action: >-
+      Let closed audit readers accept the optional fields before upgrading.
+    notes: Audit journal readers
+    check:
+      - jq -c '.record.traceId // empty' AUDIT_FILE

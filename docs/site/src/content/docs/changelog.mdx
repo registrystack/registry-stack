@@ -17,31 +17,9 @@ Per-product detail is in the `CHANGELOG.md` of each product under
 [`products/`](https://github.com/registrystack/registry-stack/tree/main/products) in the source
 repository.
 
-## Unreleased
-
-One identity deployment can include
-[several instances of one product](../operate/advanced/generate-identity-configuration/#several-instances-of-one-product).
-Name each audience under `audiences` in the deployment file.
-Repeat `--facts FILE` on `rstack identity generate thunderid` for each instance.
-`identity.facts.duplicate-product` now applies only when you supply the same product and audience twice.
-If you see `identity.facts.instance-unnamed`, name every instance of the repeated product.
-For `identity.deployment.unknown-audience`, match the audience to a supplied facts file.
-For `identity.deployment.audience-name-taken`, choose a name no other product uses.
-For `identity.deployment.invalid-audiences`, write each entry as a name and an absolute URI, and give each audience once.
-`rstack identity check` accepts `--session-runtime-config FILE` with `--facts` and then runs the same Session checks as generation.
-With `--facts` alone, a deployment that lists Session exchange clients is no longer refused with `identity.session.exchange-grant-unused`.
-The check reports the warning `identity.session.runtime-not-checked` instead.
-
-{/* Evidence: crates/registry-rstack/src/cli.rs ThunderidArguments, IdentityCommand,
-    crates/registry-thunderid-tooling/src/identity_deployment.rs identity.deployment.invalid-audiences,
-    crates/registry-thunderid-tooling/src/identity_check.rs identity.session.runtime-not-checked,
-    crates/registry-rstack/tests/identity.rs check_of_a_deployment_with_an_exchange_client_needs_the_session_runtime_file(),
-    crates/registry-rstack/tests/identity.rs generate_accepts_product_facts_files(),
-    crates/registry-thunderid-tooling/src/identity_facts.rs merge_with_audiences(),
-    crates/registry-thunderid-tooling/src/identity_facts_tests.rs one_product_stated_twice_for_one_audience_is_refused(). */}
-
 ## Releases
 
+- [v0.60.0](https://github.com/registrystack/registry-stack/blob/main/release/notes/v0.60.0.md) (beta-74) lets a person act for a party across Registry Session, Base Registry Engine (BReg) and Document Store, with Session signing the call context. Service functions gain a persistent store and streamed answers, and a v0.58.x BReg registry upgrades straight to v0.60.0. Check the breaking changes to the Session database, function answers, command-line arguments and product formats before upgrading.
 - [v0.59.0](https://github.com/registrystack/registry-stack/blob/main/release/notes/v0.59.0.md) (beta-73) lets a caller choose which party to represent in Base Registry Engine (BReg). BReg, Casework, Messaging and Coordinator report whether a deployment needs human review. Check the breaking changes to BReg storage, membership declarations, access tokens and sign-in before upgrading.
 - [v0.58.0](https://github.com/registrystack/registry-stack/blob/main/release/notes/v0.58.0.md) (beta-72) makes `rstack service check` read the Session file a service names and report each declared public page and how much of it is reachable without sign-in. It lets a Base Registry Engine (BReg) Record type link a person's sign-in identity after registration, and BReg refuses access tokens with a whitespace-only principal. `rstack dev` previews admit external sign-ins to the Document Store. The stricter `rstack service check` and `rstack service session-functions` refusals are breaking.
 - [v0.57.0](https://github.com/registrystack/registry-stack/blob/main/release/notes/v0.57.0.md) (beta-71) ships Registry Document Store as a Beta product with binaries, installer and container image. It adds explicit `sessionExchangeClients` grants and widened-scope refusal, independent public Session rate limits (`rateLimits.globalPublic`), and explicit public Base Registry Engine (BReg) browse and scope checks. It also adds Rust-enforced Evidence `attribute-match` comparison, Coordinator `actsAs` profiles with structured operator reasons, and Lease-fenced Kubernetes operator recovery. Several Coordinator, Evidence and Platform authoring changes are breaking.

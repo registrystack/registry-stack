@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.60.0
+
 - Render can verify Session's `Txn-Token` with optional `authentication.callContext` beside
   `authentication.oidc`. The loopback development key cannot use the verifier.
   Without a verifier, Render ignores `Txn-Token`.
