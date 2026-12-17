@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.60.0
+
+- Use the Registry Manifest 0.60.0 binaries and installers from the Registry Stack beta-74 release.
+
 - BREAKING: Datasets without an authored policy now omit the ODRL offer.
   Upgrade readers first, republish from an empty staging directory, then
   rebuild affected BReg packages and update revision and digest pins.

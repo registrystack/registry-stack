@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.60.0
+
 - Added: `bregctl test --format junit` writes a JUnit XML report.
 - BReg v0.60.0 supports direct upgrades from v0.58.x and v0.59.x in one
   activation. With a membership boundary on a Proposal target, v0.59.0

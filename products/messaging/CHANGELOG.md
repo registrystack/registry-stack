@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.60.0
+
 - Before upgrading, update readers that reject unknown fields in
   `registry-messaging-audit/v1`. Accept optional `record.traceId` and
   `record.callContext` on request records. Audited HTTP requests carry the

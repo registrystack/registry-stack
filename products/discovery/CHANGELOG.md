@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.60.0
+
 - Add public DCAT 3 JSON-LD (`dcat-jsonld`) and unauthenticated Eclipse
   Dataspace Protocol 2025-1 (`dsp-2025-1`) catalog sources. Configure each
   source in `origins.yaml` and approve OpenAPI sources in its `contracts`
@@ -52,6 +54,9 @@
   for production origins), confirming exit `0` and no unexpected diagnostics,
   and verify packaging with
   `discoveryctl package <PROJECT> --output <DIRECTORY>`.
+
+## 0.50.0 to 0.59.0
+
 - BREAKING: Discovery origins, evidence mappings, runtime configuration, and
   packaged indexes now use the `/v1` format IDs. Upgrade Evidence publishers
   so their packages serve `registry-discovery-v1` catalogs, change the

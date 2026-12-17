@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.60.0
+
 - Remove `Registry-Acting-For` and `Registry-Acting-For-Actor` from direct
   facade and payment calls. After bearer and optional context checks pass,
   either header triggers HTTP 403 even without a verifier.

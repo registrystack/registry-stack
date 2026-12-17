@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.60.0
+
 - On upgrade, run [`documentsctl apply`](../../docs/site/src/content/docs/operate/documents.mdx#check-apply-and-start) even if the package digest is unchanged. Confirm schema version `102` with `documentsctl status` before restarting. This migration is separate from the `v1alpha2` rename. It adds register and party columns without backfilling existing documents.
 - A signed-in person with a mandate can list documents, read metadata and download verified content reserved for the selected party. [Representative access](../../docs/site/src/content/docs/reference/documents-configuration.mdx#representative-access) is read-only and never falls back to personal documents or grants. Set `representation` on the policy to name the register, mandate sources and eligible `actsAs: person` profiles. Sign-in must supply the required scopes.
 - Only a service reserving under a policy with `representation` may supply the optional `party` (canonical lowercase UUID) on `POST /v1/documents`. The party and register audience are fixed at reservation. Only the reserving service and an admitted representative see `party` in the document view. Update strict readers to accept this field and both mandate problem codes. In Rust, add `party: None` to existing `ReserveDocumentRequest` and `DocumentView` literals.

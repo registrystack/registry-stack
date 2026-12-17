@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.60.0
+
 - BREAKING: Every protected route refuses `Registry-Acting-For` or
   `Registry-Acting-For-Actor` with `403 acting-for.unsupported` after the
   access profile check, with or without a signed context. Scheduling does

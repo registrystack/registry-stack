@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.60.0
+
 - BREAKING: `coordinatorctl --format json` reports use the shared envelope.
   `status` is the exit class and the former status word is `outcome`.
   `version` is the `coordinatorctl` version and `workflowVersion` is the authored workflow version.
