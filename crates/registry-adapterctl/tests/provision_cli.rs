@@ -435,7 +435,6 @@ fn provision_with_a_read_only_project_leaves_a_declared_database_unprovisioned()
         "provision",
         "--runtime-config",
         &runtime,
-        "--project",
         &read_only,
         "--print-sql",
     ]);
@@ -451,7 +450,6 @@ fn provision_with_a_read_only_project_leaves_a_declared_database_unprovisioned()
         "provision",
         "--runtime-config",
         &runtime,
-        "--project",
         &read_only,
         "--payments-config",
         &payments,
@@ -473,7 +471,6 @@ fn provision_with_a_read_only_project_leaves_a_declared_database_unprovisioned()
         "provision",
         "--runtime-config",
         &runtime,
-        "--project",
         &writes,
         "--print-sql",
     ]);
@@ -496,7 +493,6 @@ fn provision_refuses_a_served_write_without_a_database() {
         "provision",
         "--runtime-config",
         &runtime,
-        "--project",
         &writes,
         "--print-sql",
     ]);

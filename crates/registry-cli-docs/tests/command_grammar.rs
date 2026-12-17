@@ -2078,6 +2078,51 @@ const ADAPTER_GRAMMAR_SPECS: &[PositionalCommandSpec<'_>] = &[
             ),
         ],
     },
+    PositionalCommandSpec {
+        invocation: "adapterctl provision",
+        positionals: &["PROJECT"],
+        required_group: None,
+        probes: &[
+            (
+                &["--runtime-config", "runtime.yaml", "--print-sql"],
+                None,
+                "omitting the optional PROJECT must be accepted",
+            ),
+            (
+                &["project", "--runtime-config", "runtime.yaml", "--print-sql"],
+                None,
+                "PROJECT before --runtime-config must be accepted",
+            ),
+            (
+                &[
+                    "--runtime-config",
+                    "runtime.yaml",
+                    "--print-sql",
+                    "--payments-config",
+                    "payments.yaml",
+                    "project",
+                ],
+                None,
+                "trailing PROJECT with --payments-config must be accepted",
+            ),
+            (
+                &["project", "--print-sql"],
+                Some(ErrorKind::MissingRequiredArgument),
+                "omitting required --runtime-config must fail",
+            ),
+            (
+                &[
+                    "--runtime-config",
+                    "runtime.yaml",
+                    "--print-sql",
+                    "--project",
+                    "project",
+                ],
+                Some(ErrorKind::UnknownArgument),
+                "--project flag must be refused",
+            ),
+        ],
+    },
 ];
 
 #[test]

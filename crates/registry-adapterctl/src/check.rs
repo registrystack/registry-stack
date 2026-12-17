@@ -479,7 +479,7 @@ pub(crate) fn project_state_needs(
 }
 
 /// What the deployment `adapterctl provision` was told about keeps in
-/// PostgreSQL: the project it serves (`--project`, read with its
+/// PostgreSQL: the project it serves (`PROJECT`, read with its
 /// `profile.yaml` beside it or the built-in profile) and the payment
 /// configuration it hosts (`--payments-config`, read and validated as
 /// `adapter serve` reads it). `None` when neither was given, so the caller

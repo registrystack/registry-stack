@@ -92,10 +92,16 @@ not required):
 adapterctl provision --runtime-config runtime.yaml --admin-url-file admin-url
 ```
 
-Pass `--project <project>`, and `--payments-config payments.yaml` for a payment host, to let
-`provision` decide as `adapter serve` does: it then reports nothing to provision for a read-only
-facade whose runtime file declares a `database` block, and refuses a project that serves a write
-without one. Without either flag, `provision` provisions the `database` block the runtime file
+Pass the project as a trailing `<project>`, as `adapterctl check` takes it, and
+`--payments-config payments.yaml` for a payment host, to let `provision` decide as `adapter serve`
+does:
+
+```sh
+adapterctl provision <project> --runtime-config runtime.yaml --admin-url-file admin-url
+```
+
+It then reports nothing to provision for a read-only facade whose runtime file declares a
+`database` block, and refuses a project that serves a write without one. Without either, `provision` provisions the `database` block the runtime file
 declares, which is what a payment-only host needs.
 
 Pass `--admin-url-env NAME` if preferred, `--format json` for a statement report, or `--print-sql`
