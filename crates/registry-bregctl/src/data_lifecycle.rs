@@ -3462,90 +3462,52 @@ mod tests {
     fn an_unknown_sidecar_version_is_refused_without_a_request_and_without_rendering_values() {
         let input = import_input();
         let (plan, inspected) = import_plan_and_inspected(&input);
-        let directory = test_directory("ingestion-v1-sidecar");
+        let directory = test_directory("ingestion-unknown-version-sidecar");
         let checkpoint_path = directory.join("import.checkpoint.json");
         let state_path = import_state_path(&checkpoint_path);
-        // The header a sidecar written before ingestion runs carries.
-        let legacy = json!({
-            "apiVersion": "registry.registrystack.org/bregctl-data/v1",
-            "kind": "BRegctlDataImportState",
-            "packageRevision": PACKAGE,
-            "schemaFingerprint": SCHEMA,
-            "entityId": ENTITY,
-            "operation": "create",
-            "profileId": PROFILE,
-            "inputDigest": plan.input_digest(),
-            "importId": "018f06d6-0248-4c7f-8a7e-df9dfbd83d2c",
-            "unknownCredential": "SECRET-CANARY",
-        });
-        let legacy_bytes = canonicalize_json(&legacy).unwrap();
-        fs::write(&state_path, &legacy_bytes).unwrap();
-        let (address, handle) = spawn_scripted_server(Vec::new());
-        let base = parse_breg_url(&format!("http://{address}")).unwrap();
-        let client =
-            ingestion_client(&base, "TEST-TOKEN", PeerPolicy::RefuseDevelopmentPeer).unwrap();
-        let drive = ingestion_drive(&plan, &inspected, &input, &client);
+        for (kind, code) in [
+            ("BRegctlDataImportState", "config.wrong-kind"),
+            (IMPORT_STATE_KIND, "config.unsupported-api-version"),
+        ] {
+            // A version this bregctl never wrote or retired.
+            let unknown = json!({
+                "apiVersion": "id.registrystack.org/formats/breg/data-import-state/v99",
+                "kind": kind,
+                "packageRevision": PACKAGE,
+                "schemaFingerprint": SCHEMA,
+                "entityId": ENTITY,
+                "operation": "create",
+                "profileId": PROFILE,
+                "inputDigest": plan.input_digest(),
+                "importId": "018f06d6-0248-4c7f-8a7e-df9dfbd83d2c",
+                "runId": "018f06d6-0248-4c7f-8a7e-df9dfbd83d2d",
+                "unknownCredential": "SECRET-CANARY",
+            });
+            let unknown_bytes = canonicalize_json(&unknown).unwrap();
+            fs::write(&state_path, &unknown_bytes).unwrap();
+            let (address, handle) = spawn_scripted_server(Vec::new());
+            let base = parse_breg_url(&format!("http://{address}")).unwrap();
+            let client =
+                ingestion_client(&base, "TEST-TOKEN", PeerPolicy::RefuseDevelopmentPeer).unwrap();
+            let drive = ingestion_drive(&plan, &inspected, &input, &client);
 
-        let destinations = ImportDestinations::resolve(&checkpoint_path).unwrap();
-        let error = match load_or_start_ingestion(&drive, destinations) {
-            Err(error) => error,
-            Ok(_) => {
-                panic!("a sidecar written before ingestion runs is refused rather than resumed")
-            }
-        };
-        let requests = handle.join().unwrap();
+            let destinations = ImportDestinations::resolve(&checkpoint_path).unwrap();
+            let error = match load_or_start_ingestion(&drive, destinations) {
+                Err(error) => error,
+                Ok(_) => panic!("a sidecar of an unknown version is refused rather than resumed"),
+            };
+            let requests = handle.join().unwrap();
 
-        assert_state_refused_with(&error, "config.wrong-kind");
-        let rendered = format!("{error:?}");
-        assert!(!rendered.contains("SECRET-CANARY"));
-        assert!(!rendered.contains(PACKAGE));
-        // The refusal happens before any network use, and the sidecar is left
-        // untouched.
-        assert!(requests.is_empty());
-        assert_eq!(fs::read(&state_path).unwrap(), legacy_bytes);
-        assert!(!checkpoint_path.exists());
-
-        fs::remove_dir_all(directory).unwrap();
-    }
-
-    #[test]
-    fn a_sidecar_of_another_version_in_the_current_shape_is_refused_without_a_request() {
-        let input = import_input();
-        let (plan, inspected) = import_plan_and_inspected(&input);
-        let directory = test_directory("ingestion-other-version-sidecar");
-        let checkpoint_path = directory.join("import.checkpoint.json");
-        let state_path = import_state_path(&checkpoint_path);
-        let other = json!({
-            "apiVersion": "registry.registrystack.org/bregctl-data/v1",
-            "kind": IMPORT_STATE_KIND,
-            "packageRevision": PACKAGE,
-            "schemaFingerprint": SCHEMA,
-            "entityId": ENTITY,
-            "operation": "create",
-            "profileId": PROFILE,
-            "inputDigest": plan.input_digest(),
-            "importId": "018f06d6-0248-4c7f-8a7e-df9dfbd83d2c",
-            "runId": "018f06d6-0248-4c7f-8a7e-df9dfbd83d2d",
-        });
-        let other_bytes = canonicalize_json(&other).unwrap();
-        fs::write(&state_path, &other_bytes).unwrap();
-        let (address, handle) = spawn_scripted_server(Vec::new());
-        let base = parse_breg_url(&format!("http://{address}")).unwrap();
-        let client =
-            ingestion_client(&base, "TEST-TOKEN", PeerPolicy::RefuseDevelopmentPeer).unwrap();
-        let drive = ingestion_drive(&plan, &inspected, &input, &client);
-
-        let destinations = ImportDestinations::resolve(&checkpoint_path).unwrap();
-        let error = match load_or_start_ingestion(&drive, destinations) {
-            Err(error) => error,
-            Ok(_) => panic!("a sidecar of another version is refused rather than resumed"),
-        };
-        let requests = handle.join().unwrap();
-
-        assert_state_refused_with(&error, "config.unsupported-api-version");
-        assert!(requests.is_empty());
-        assert_eq!(fs::read(&state_path).unwrap(), other_bytes);
-        assert!(!checkpoint_path.exists());
+            assert_state_refused_with(&error, code);
+            let rendered = format!("{error:?}");
+            assert!(!rendered.contains("SECRET-CANARY"), "{kind}");
+            assert!(!rendered.contains(PACKAGE), "{kind}");
+            // The refusal happens before any network use, and the sidecar is
+            // left untouched.
+            assert!(requests.is_empty(), "{kind}");
+            assert_eq!(fs::read(&state_path).unwrap(), unknown_bytes, "{kind}");
+            assert!(!checkpoint_path.exists(), "{kind}");
+        }
 
         fs::remove_dir_all(directory).unwrap();
     }
