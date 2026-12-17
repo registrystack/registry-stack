@@ -339,6 +339,7 @@ fn pool(
         &registry_platform_config::resolve_database_host,
     )
     .map_err(invalid)?;
+    registry_platform_postgres::set_socket_defaults(&mut postgres);
     let verified_tls = transport == DatabaseTransport::VerifiedTls;
     postgres.ssl_mode(if verified_tls {
         tokio_postgres::config::SslMode::Require

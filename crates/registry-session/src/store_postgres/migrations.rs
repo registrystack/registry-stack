@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! Embedded schema migration runner for the PostgreSQL session store, not yet
-//! wired.
+//! Embedded schema migration runner for the PostgreSQL session store.
 //!
 //! Migrations run inside one `READ COMMITTED` transaction under a per-schema
 //! two-argument transaction advisory lock whose class stays disjoint from the

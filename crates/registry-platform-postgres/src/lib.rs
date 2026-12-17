@@ -30,6 +30,26 @@ use tokio_postgres::Config;
 /// The port the driver uses for a host when the configuration names none.
 const DEFAULT_PORT: u16 = 5432;
 
+/// Bound waits on a silent peer for stores that use the driver's defaults.
+/// The driver reports the same idle time for an omitted value and an explicit
+/// setting equal to its default. Both receive the store's shorter idle time.
+pub fn set_socket_defaults(postgres: &mut Config) {
+    use std::time::Duration;
+
+    if postgres.get_keepalives_idle() == Config::new().get_keepalives_idle() {
+        postgres.keepalives_idle(Duration::from_secs(15));
+    }
+    if postgres.get_keepalives_interval().is_none() {
+        postgres.keepalives_interval(Duration::from_secs(5));
+    }
+    if postgres.get_keepalives_retries().is_none() {
+        postgres.keepalives_retries(3);
+    }
+    if postgres.get_tcp_user_timeout().is_none() {
+        postgres.tcp_user_timeout(Duration::from_secs(30));
+    }
+}
+
 /// Parse a runtime's connection string for the transport it will use.
 pub fn parse_runtime_url(
     input: &str,
@@ -610,6 +630,32 @@ mod tests {
             ]
         );
         assert_eq!(pinned.get_ports(), &[5433, 5433]);
+    }
+
+    #[test]
+    fn socket_defaults_bound_silent_connections_and_preserve_custom_settings() {
+        use std::time::Duration;
+
+        let mut config = Config::new();
+        super::set_socket_defaults(&mut config);
+        assert_eq!(config.get_keepalives_idle(), Duration::from_secs(15));
+        assert_eq!(
+            config.get_keepalives_interval(),
+            Some(Duration::from_secs(5))
+        );
+        assert_eq!(config.get_keepalives_retries(), Some(3));
+        assert_eq!(
+            config.get_tcp_user_timeout(),
+            Some(&Duration::from_secs(30))
+        );
+
+        let mut custom = Config::from_str(
+            "keepalives_idle=60 keepalives_interval=11 keepalives_retries=4 tcp_user_timeout=9000",
+        )
+        .unwrap();
+        let original = custom.clone();
+        super::set_socket_defaults(&mut custom);
+        assert_eq!(custom, original);
     }
 
     #[test]
