@@ -56,11 +56,33 @@ provision and connects to nothing. A facade that serves a write keeps idempotenc
 asynchronous and resumable progress in PostgreSQL, and the payment module keeps payment state there.
 Both refuse to start without a `database` block, and the refusal names why.
 
+`adapter serve`, `adapterctl check` and `adapterctl provision` apply the same rule with the same
+refusal. Check a deployment before you provision or serve it, with the files you serve it with:
+
+```sh
+adapterctl check <project> --runtime runtime.yaml [--payments-config payments.yaml]
+```
+
+A project that serves a write, or a deployment served with `--payments-config`, is refused without
+a `database` block (`adapter.runtime.database-required`). `--payments-config` reads and checks the
+payment file as `adapter serve --payments-config` does. A read-only facade that still declares a
+`database` block never connects to it, never migrates it, and its readiness does not depend on it.
+`check` reports that block in a `database` note. The note fails no strict mode, `--deny-warnings`
+included. It says the block is used only when the deployment also hosts payments: pass the same
+`--payments-config` to check that deployment.
+
 {/* Evidence: crates/registry-adapter/tests/read_only_audit_served.rs
     a_read_only_project_answers_without_a_database_and_pairs_its_audit_entries,
-    a_project_that_serves_a_write_without_a_database_is_refused_at_startup;
+    a_project_that_serves_a_write_without_a_database_is_refused_at_startup,
+    a_read_only_project_ignores_a_declared_database_it_does_not_need;
+    crates/registry-adapterctl/tests/check.rs
+    check_refuses_a_served_write_without_a_database_as_serve_does,
+    check_with_a_payments_configuration_requires_a_database,
+    check_notes_a_declared_database_a_read_only_project_does_not_use;
     crates/registry-adapterctl/tests/provision_cli.rs
-    a_runtime_without_a_database_has_nothing_to_provision_and_says_so. */}
+    a_runtime_without_a_database_has_nothing_to_provision_and_says_so,
+    provision_with_a_read_only_project_leaves_a_declared_database_unprovisioned,
+    provision_refuses_a_served_write_without_a_database. */}
 
 Put `database.migrationUrlRef` and `database.runtimeUrlRef` in their secret files, then run
 `adapterctl provision` once as a PostgreSQL role holding `CREATEROLE` and `CREATEDB` (superuser is
@@ -69,6 +91,12 @@ not required):
 ```sh
 adapterctl provision --runtime-config runtime.yaml --admin-url-file admin-url
 ```
+
+Pass `--project <project>`, and `--payments-config payments.yaml` for a payment host, to let
+`provision` decide as `adapter serve` does: it then reports nothing to provision for a read-only
+facade whose runtime file declares a `database` block, and refuses a project that serves a write
+without one. Without either flag, `provision` provisions the `database` block the runtime file
+declares, which is what a payment-only host needs.
 
 Pass `--admin-url-env NAME` if preferred, `--format json` for a statement report, or `--print-sql`
 (without admin flags) for a password-free `psql` script using `\password` prompts. Default

@@ -167,6 +167,7 @@ pub enum CheckCode {
     // adapter.runtime.*
     RuntimeAsyncIdempotencyRequired,
     RuntimeAsyncWaitExceedsRetention,
+    RuntimeDatabaseRequired,
     RuntimeInsecureOrigin,
     RuntimeInvalidOrigin,
     RuntimeInvalidOutboundTls,
@@ -320,6 +321,7 @@ impl CheckCode {
         Self::RouteWriteWithoutIdempotency,
         Self::RuntimeAsyncIdempotencyRequired,
         Self::RuntimeAsyncWaitExceedsRetention,
+        Self::RuntimeDatabaseRequired,
         Self::RuntimeInsecureOrigin,
         Self::RuntimeInvalidOrigin,
         Self::RuntimeInvalidOutboundTls,
@@ -511,6 +513,7 @@ impl CheckCode {
             Self::RuntimeAsyncWaitExceedsRetention => {
                 "adapter.runtime.async-wait-exceeds-retention"
             }
+            Self::RuntimeDatabaseRequired => "adapter.runtime.database-required",
             Self::RuntimeInsecureOrigin => "adapter.runtime.insecure-origin",
             Self::RuntimeInvalidOrigin => "adapter.runtime.invalid-origin",
             Self::RuntimeInvalidOutboundTls => "adapter.runtime.invalid-outbound-tls",
@@ -531,6 +534,7 @@ impl CheckCode {
             | Self::AuthNoneNotLoopback
             | Self::RuntimeAsyncIdempotencyRequired
             | Self::RuntimeAsyncWaitExceedsRetention
+            | Self::RuntimeDatabaseRequired
             | Self::RuntimeInsecureOrigin
             | Self::RuntimeInvalidOrigin
             | Self::RuntimeInvalidOutboundTls

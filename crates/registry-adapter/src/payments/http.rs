@@ -109,8 +109,10 @@ pub fn contract(config: &PaymentsConfig) -> serde_json::Value {
     })
 }
 
-/// Read the payment file for the combined startup decision.
-pub(crate) fn load_config(
+/// Read the payment file for the combined startup decision. `adapterctl
+/// check --payments-config` and `adapterctl provision --payments-config`
+/// read the same file the same way.
+pub fn load_config(
     path: &Path,
     declared: registry_platform_config::DeclaredPosture,
 ) -> registry_platform_config::RuntimeFileCheck<PaymentsConfig> {
@@ -532,8 +534,14 @@ pub async fn run_only(
         provider_pack_paths,
     )
     .await?;
-    let database = crate::serve::required_database(&runtime, false, true)?
-        .ok_or_else(|| refused("the payment module requires a database"))?;
+    let database = crate::serve::required_database(
+        &runtime,
+        registry_adapter_core::StateNeeds {
+            serves_write: false,
+            hosts_payments: true,
+        },
+    )?
+    .ok_or_else(|| refused("the payment module requires a database"))?;
     let pool = crate::serve::pool(database, &resolver, false, loaded.development.as_ref())?;
     let requirements = Arc::new(prepared.requirements());
     {

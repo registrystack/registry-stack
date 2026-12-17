@@ -154,6 +154,12 @@ pub struct CheckArgs {
     #[arg(long, requires = "runtime")]
     pub environment: bool,
 
+    /// Payment configuration the deployment is served with, the file
+    /// `adapter serve --payments-config` reads. It is checked the same way,
+    /// and a payment host needs the runtime's `database` block.
+    #[arg(long, value_name = "FILE", requires = "runtime")]
+    pub payments_config: Option<PathBuf>,
+
     /// Profile file read instead of the `profile.yaml` beside the project.
     #[arg(long, value_name = "FILE")]
     pub profile: Option<PathBuf>,
@@ -200,6 +206,21 @@ pub(crate) fn artifact_path(
     })
 }
 
+impl CheckFailure {
+    /// The failure as one finding, for a command that reports it among
+    /// other findings.
+    pub(crate) fn into_diagnostic(self) -> Diagnostic {
+        match self {
+            CheckFailure::Io { path, source } => Diagnostic::error(
+                "adapterctl.io-failure",
+                path,
+                format!("the file could not be read: {source}"),
+                "Correct the path or permissions, then retry.",
+            ),
+        }
+    }
+}
+
 /// One run's verdict: the findings collected over every file read, how many
 /// files were read, how many fixture suites were contract-checked, and the
 /// project path as given.
@@ -209,6 +230,8 @@ pub(crate) struct CheckRun {
     pub fixtures_checked: usize,
     pub explicit_production_settings: Vec<registry_cli_report::ExplicitSettingLine>,
     pub project: String,
+    /// A note on a `database` block the deployment declares but does not use.
+    pub database_note: Option<&'static str>,
 }
 
 /// Check one project. Reads every file even after a refusal so one pass
@@ -341,6 +364,14 @@ pub(crate) fn run(
             .unwrap_or_default()
     };
     let runtime = loaded.as_ref().map(|loaded| &loaded.config);
+    let hosts_payments = match &args.payments_config {
+        Some(path) => {
+            check_payments_config(path, declared, &mut report);
+            files += 1;
+            true
+        }
+        None => false,
+    };
 
     // A document the reader refuses stops the composition: the pure checks
     // need parsed values. The run still reports everything the reader found.
@@ -352,6 +383,7 @@ pub(crate) fn run(
             fixtures_checked: fixtures.len(),
             explicit_production_settings,
             project: project_string(&args.project),
+            database_note: None,
         });
     }
 
@@ -401,6 +433,19 @@ pub(crate) fn run(
     }
     check_fixture_bodies(&profile, &project, &fixtures, &mut report);
     check_consultation_fixture_bodies(&project, &directory, &fixtures, &mut report);
+    let database_note = runtime.and_then(|runtime| {
+        let needs = project_state_needs(&profile, &project, hosts_payments);
+        match registry_adapter_core::database_use(runtime.database.as_ref(), needs) {
+            Err(required) => {
+                report.push(required.diagnostic());
+                None
+            }
+            Ok(registry_adapter_core::DatabaseUse::DeclaredUnused) => {
+                Some(registry_adapter_core::DATABASE_UNUSED_NOTE)
+            }
+            Ok(_) => None,
+        }
+    });
     let explicit_production_settings = explicit_production_settings(&report);
     Ok(CheckRun {
         diagnostics: report.into_diagnostics(),
@@ -408,7 +453,144 @@ pub(crate) fn run(
         fixtures_checked: fixtures.len(),
         project: project_string(&args.project),
         explicit_production_settings,
+        database_note,
     })
+}
+
+/// What a deployment of `project` keeps in PostgreSQL. `check` and
+/// `provision` count every write the project binds; `adapter serve` counts
+/// the writes it actually serves, which can only be fewer, so a project
+/// these tools call read-only is never served as stateful.
+pub(crate) fn project_state_needs(
+    profile: &registry_adapter_core::AdapterProfile,
+    project: &registry_adapter_core::AdapterProject,
+    hosts_payments: bool,
+) -> registry_adapter_core::StateNeeds {
+    registry_adapter_core::StateNeeds {
+        serves_write: registry_adapter_core::serves_write(
+            profile,
+            project
+                .bindings
+                .iter()
+                .map(|binding| binding.operation.as_str()),
+        ),
+        hosts_payments,
+    }
+}
+
+/// What the deployment `adapterctl provision` was told about keeps in
+/// PostgreSQL: the project it serves (`--project`, read with its
+/// `profile.yaml` beside it or the built-in profile) and the payment
+/// configuration it hosts (`--payments-config`, read and validated as
+/// `adapter serve` reads it). `None` when neither was given, so the caller
+/// provisions what the runtime file declares.
+///
+/// # Errors
+///
+/// Every finding about an unreadable or refused project, profile or
+/// payment configuration.
+pub(crate) fn deployment_state_needs(
+    project: Option<&Path>,
+    payments_config: Option<&Path>,
+    declared: registry_platform_config::DeclaredPosture,
+) -> Result<Option<registry_adapter_core::StateNeeds>, Vec<Diagnostic>> {
+    if project.is_none() && payments_config.is_none() {
+        return Ok(None);
+    }
+    let mut report = Report::new(Vec::new());
+    let mut files = 0usize;
+    if let Some(path) = payments_config {
+        check_payments_config(path, declared, &mut report);
+    }
+    let serves_write = match project {
+        Some(project) => read_project_writes(project, &mut report, &mut files)
+            .map_err(|failure| vec![failure.into_diagnostic()])?,
+        None => Some(false),
+    };
+    if report.has_errors() {
+        return Err(report.into_diagnostics());
+    }
+    Ok(
+        serves_write.map(|serves_write| registry_adapter_core::StateNeeds {
+            serves_write,
+            hosts_payments: payments_config.is_some(),
+        }),
+    )
+}
+
+/// Whether `project` binds a write, read with the profile beside it or the
+/// built-in profile it selects. `None` when a document did not decode; the
+/// reader's findings are in `report`.
+fn read_project_writes(
+    project: &Path,
+    report: &mut Report,
+    files: &mut usize,
+) -> Result<Option<bool>, CheckFailure> {
+    let (project_path, directory) = resolve_project(project);
+    let Some((project, _)) = read::<registry_adapter_core::AdapterProject>(
+        &project_path,
+        &PROJECT_FORMAT,
+        report,
+        files,
+    )?
+    else {
+        return Ok(None);
+    };
+    let project = project.value;
+    let profile = if uses_built_in_govstack(&project) {
+        registry_adapter::govstack::built_in_profile(&project)
+    } else {
+        let profile_path = directory.join("profile.yaml");
+        if !profile_path.exists() {
+            return Err(CheckFailure::Io {
+                path: profile_path.display().to_string(),
+                source: io::Error::new(
+                    io::ErrorKind::NotFound,
+                    "no profile.yaml beside the project; give the project directory that holds the profile it serves",
+                ),
+            });
+        }
+        let Some((profile, _)) = read::<registry_adapter_core::AdapterProfile>(
+            &profile_path,
+            &PROFILE_FORMAT,
+            report,
+            files,
+        )?
+        else {
+            return Ok(None);
+        };
+        profile.value
+    };
+    Ok(Some(
+        project_state_needs(&profile, &project, false).serves_write,
+    ))
+}
+
+/// Read the payment configuration exactly as `adapter serve` does and add
+/// what it refuses to `report`.
+fn check_payments_config(
+    path: &Path,
+    declared: registry_platform_config::DeclaredPosture,
+    report: &mut Report,
+) {
+    let file = registry_adapter::payments::http::load_config(path, declared);
+    if let Some(loaded) = &file.loaded {
+        if let Err(error) = loaded
+            .config
+            .validate_for_check(loaded.development.as_ref())
+        {
+            report.push(file.error_at(
+                registry_adapter::payments::config::KIND,
+                error.code(),
+                "/connections",
+                "The payment connections were refused.",
+                "Run adapterctl payments check on the file for the full findings; then retry.",
+            ));
+        }
+    }
+    for diagnostic in file.diagnostics {
+        report.push(diagnostic);
+    }
 }
 
 /// Verify every project-owned transformation script and public schema against

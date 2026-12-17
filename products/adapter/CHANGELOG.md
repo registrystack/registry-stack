@@ -20,6 +20,19 @@
   without a `database` block, and `adapterctl provision` reports that it has
   nothing to provision. A facade that serves a write, or hosts payments,
   refuses to start without one and names why.
+- `adapter serve`, `adapterctl check` and `adapterctl provision` decide
+  whether a deployment needs its `database` block by one rule, with the same
+  refusal text. `adapterctl check --runtime` refuses a project that serves a
+  write without a `database` block (`adapter.runtime.database-required`).
+  `adapterctl check --payments-config FILE` reads and checks the payment file
+  `adapter serve --payments-config` reads, and a payment host then needs the
+  block too.
+- A read-only facade that declares a `database` block no longer connects to
+  it, migrates it or checks it for readiness. `adapterctl check` reports the
+  block as unused in a `database` note, which fails no strict mode.
+  `adapterctl provision --project DIR` (and `--payments-config FILE`) applies
+  the same rule and reports nothing to provision for such a deployment.
+  Without either flag, `provision` still provisions the declared block.
 - BREAKING: The effective contract readback names its audit readiness
   `readiness.audit` instead of `readiness.journal`, and the metric
   `adapter_journal_write_failures_total` is now

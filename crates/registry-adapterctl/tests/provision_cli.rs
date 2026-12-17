@@ -381,3 +381,131 @@ fn provision_print_applies_the_declared_posture_to_the_runtime() {
         .unwrap()
         .contains("CREATE ROLE"));
 }
+
+/// Copy the minimal fixture project into `directory`; `read_only` drops its
+/// write binding so the project serves reads only.
+fn minimal_project(directory: &Path, read_only: bool) -> String {
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/minimal");
+    let target = directory.join("project");
+    std::fs::create_dir(&target).unwrap();
+    for file in ["project.yaml", "profile.yaml", "pack.yaml"] {
+        std::fs::copy(source.join(file), target.join(file)).unwrap();
+    }
+    if read_only {
+        let path = target.join("project.yaml");
+        let text = std::fs::read_to_string(&path)
+            .unwrap()
+            .replace(
+                "  - routeTemplate: create-case\n    routeId: createCase\n    parameters:\n      record-type: case\n",
+                "",
+            )
+            .replace(
+                "  - id: create-case\n    operation: cases-create\n    recordType: case\n    route: createCase\n    maximumUpstreamCalls: 5\n",
+                "",
+            )
+            .replace("      - cases-create\n", "");
+        assert!(!text.contains("cases-create"), "{text}");
+        std::fs::write(&path, text).unwrap();
+    }
+    target.display().to_string()
+}
+
+fn payments_config(directory: &Path) -> String {
+    let path = directory.join("payments.yaml");
+    std::fs::copy(
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../products/adapter/examples/payment-collections/payments.example.yaml"),
+        &path,
+    )
+    .unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    path.display().to_string()
+}
+
+/// Given the project it serves, `provision` applies the rule `adapter serve`
+/// applies: a project that serves only reads leaves a declared `database`
+/// block unused, so there is nothing to provision, while a write or a
+/// payment host provisions it.
+#[test]
+fn provision_with_a_read_only_project_leaves_a_declared_database_unprovisioned() {
+    let directory = scratch();
+    let runtime = write_runtime(directory.path());
+    let read_only = minimal_project(directory.path(), true);
+    let output = ctl(&[
+        "provision",
+        "--runtime-config",
+        &runtime,
+        "--project",
+        &read_only,
+        "--print-sql",
+    ]);
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert_eq!(output.status.code(), Some(0), "{stdout}{stderr}");
+    assert!(stdout.contains("nothing to provision"), "{stdout}");
+    assert!(stdout.contains("--payments-config"), "{stdout}");
+    assert!(!stdout.contains("CREATE ROLE"), "{stdout}");
+
+    let payments = payments_config(directory.path());
+    let output = ctl(&[
+        "provision",
+        "--runtime-config",
+        &runtime,
+        "--project",
+        &read_only,
+        "--payments-config",
+        &payments,
+        "--posture",
+        "development",
+        "--print-sql",
+    ]);
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert_eq!(output.status.code(), Some(0), "{stdout}{stderr}");
+    assert!(
+        stdout.contains("CREATE ROLE"),
+        "a payment host provisions: {stdout}"
+    );
+
+    let other = scratch();
+    let writes = minimal_project(other.path(), false);
+    let output = ctl(&[
+        "provision",
+        "--runtime-config",
+        &runtime,
+        "--project",
+        &writes,
+        "--print-sql",
+    ]);
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    assert_eq!(output.status.code(), Some(0), "{stdout}");
+    assert!(
+        stdout.contains("CREATE ROLE"),
+        "a served write provisions: {stdout}"
+    );
+}
+
+/// A project that serves a write, given with a runtime file that declares no
+/// database, is refused with the refusal `adapter serve` gives.
+#[test]
+fn provision_refuses_a_served_write_without_a_database() {
+    let directory = scratch();
+    let runtime = write_read_only_runtime(directory.path());
+    let writes = minimal_project(directory.path(), false);
+    let output = ctl(&[
+        "provision",
+        "--runtime-config",
+        &runtime,
+        "--project",
+        &writes,
+        "--print-sql",
+    ]);
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert_ne!(output.status.code(), Some(0), "{stdout}{stderr}");
+    assert!(
+        format!("{stdout}{stderr}")
+            .contains(registry_adapter_core::DatabaseRequired::ServedWrite.message()),
+        "{stdout}{stderr}"
+    );
+}

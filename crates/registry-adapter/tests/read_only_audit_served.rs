@@ -188,12 +188,42 @@ async fn a_project_that_serves_a_write_without_a_database_is_refused_at_startup(
     let upstream = UpstreamDouble::start();
     let stderr =
         Served::refusal_without_database(&upstream.url(""), &Served::example_project()).await;
+    // The refusal is the one `adapterctl check` reports for the same files.
     assert!(
-        stderr.contains("database is required"),
-        "the refusal names the missing database: {stderr}"
+        stderr.contains(registry_adapter_core::DatabaseRequired::ServedWrite.message()),
+        "the refusal names the missing database and why: {stderr}"
     );
-    assert!(stderr.contains("write"), "the refusal names why: {stderr}");
     assert!(upstream.requests().is_empty());
+}
+
+/// A project that serves only reads never uses a `database` block it
+/// declares: startup neither connects nor migrates, and readiness does not
+/// depend on it. The block here names a port nothing listens on.
+#[tokio::test]
+async fn a_read_only_project_ignores_a_declared_database_it_does_not_need() {
+    let upstream = UpstreamDouble::start();
+    upstream.respond_with(source_answer());
+    let served = Served::start_read_only_declaring_database(
+        &upstream.url(""),
+        &opencrvs_project(),
+        &opencrvs_pack(),
+        "events",
+        &oauth(&upstream),
+        "postgresql://adapter@127.0.0.1:1/unreachable?connect_timeout=1",
+    )
+    .await;
+    let (status, _, ready) = served.get(registry_platform_httputil::probe::READY_PATH, None);
+    assert_eq!(status, 200, "{ready}\n{}", served.stderr_text());
+    assert_eq!(ready["status"], "ready", "{ready}");
+
+    let token = served.token("records.read");
+    let (status, _, retrieved) = served.get(RETRIEVE, Some(&token));
+    assert_eq!(status, 200, "{retrieved}\n{}", served.stderr_text());
+    assert_eq!(retrieved["recordId"], "EVT-SYNTHETIC-001");
+    assert_eq!(served.audit_entries().len(), 2, "the exchange is audited");
+
+    let (status, _, ready) = served.get(registry_platform_httputil::probe::READY_PATH, None);
+    assert_eq!(status, 200, "readiness still ignores the database: {ready}");
 }
 
 #[test]

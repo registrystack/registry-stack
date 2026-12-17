@@ -48,6 +48,7 @@ mod projection;
 mod result_schema;
 mod route;
 mod runtime;
+mod state;
 mod typed;
 mod write;
 
@@ -70,4 +71,5 @@ pub use projection::*;
 pub use result_schema::*;
 pub use route::*;
 pub use runtime::*;
+pub use state::*;
 pub use write::*;

@@ -85,7 +85,7 @@ enum Command {
     /// Check typed payment connections or export their fixed operation contract.
     Payments(payments::PaymentsArgs),
     /// Create the roles and the database the runtime file names, or print the SQL.
-    Provision(registry_platform_provision::ProvisionArgs),
+    Provision(provision::ProvisionCommandArgs),
     /// Write the generated JSON Schemas of every Adapter format, or
     /// check the committed ones for drift.
     Schemas(schemas::SchemasArgs),
@@ -170,10 +170,12 @@ where
     };
     let Cli { format, command } = cli;
     match &command {
-        Command::Provision(args) => return provision(args, format, stdout, stderr, false),
+        Command::Provision(args) => {
+            return provision(&args.shared, Some(args), format, stdout, stderr, false)
+        }
         Command::Job(job::JobArgs {
             command: job::JobCommand::Provision(args),
-        }) => return provision(args, format, stdout, stderr, true),
+        }) => return provision(args, None, format, stdout, stderr, true),
         _ => {}
     }
     if let Command::RstackDev(args) = command {
@@ -306,6 +308,7 @@ fn init(directory: &std::path::Path) -> Result<(), String> {
 /// every other command's.
 fn provision(
     args: &registry_platform_provision::ProvisionArgs,
+    deployment: Option<&provision::ProvisionCommandArgs>,
     format: OutputFormat,
     stdout: &mut dyn io::Write,
     stderr: &mut dyn io::Write,
@@ -338,19 +341,25 @@ fn provision(
             |path| job_provision::load(path, declared),
         )
     } else {
-        let loaded = match provision::load(&args.runtime_config, declared) {
-            Ok(None) => {
-                return registry_platform_provision::report_nothing_to_provision(
-                    "adapter",
-                    provision::NOTHING_TO_PROVISION,
-                    registry_platform_buildinfo::DISPLAY_VERSION,
-                    shared,
-                    declared,
-                );
-            }
-            Ok(Some(input)) => Ok(input),
-            Err(diagnostics) => Err(diagnostics),
-        };
+        let needs = check::deployment_state_needs(
+            deployment.and_then(|deployment| deployment.project.as_deref()),
+            deployment.and_then(|deployment| deployment.payments_config.as_deref()),
+            declared,
+        );
+        let loaded =
+            match needs.and_then(|needs| provision::load(&args.runtime_config, declared, needs)) {
+                Ok(provision::Provisioned::Nothing(reason)) => {
+                    return registry_platform_provision::report_nothing_to_provision(
+                        "adapter",
+                        reason,
+                        registry_platform_buildinfo::DISPLAY_VERSION,
+                        shared,
+                        declared,
+                    );
+                }
+                Ok(provision::Provisioned::Database(input)) => Ok(input),
+                Err(diagnostics) => Err(diagnostics),
+            };
         registry_platform_provision::run_provision(
             tool,
             registry_platform_buildinfo::DISPLAY_VERSION,
@@ -535,6 +544,11 @@ fn check_command(
         "filesChecked": run.files_checked,
         "diagnostics": checked.to_json_value(),
     });
+    if let Some(note) = run.database_note {
+        // An informational note, not a finding: a declared database a
+        // read-only deployment never uses fails no strict mode.
+        envelope["database"] = json!(note);
+    }
     if run.fixtures_checked > 0 {
         // The fixture pass checked the contracts only; the send-by-send
         // replay activates with the route engine. The
