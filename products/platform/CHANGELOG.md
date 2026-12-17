@@ -297,6 +297,11 @@
 
 - Changed: `rstack` forwards `--format junit` to `breg test` and `casework test`.
 
+- Security: the reference Functions host image ships Node 24.24.0 on Alpine
+  3.24.4, which fixes 16 Node advisories reported against 24.22.3, among them
+  CVE-2026-143941, CVE-2026-143942, CVE-2026-143943 and CVE-2026-143948,
+  rated High. The reference compositions run the same Node release.
+
 ## 0.59.0
 
 - Set `emailVerified` on a native `rstack dev` preview person in `dev.yaml` to

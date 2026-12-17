@@ -158,7 +158,7 @@ services:
         condition: service_started
 
   issuer-ready:
-    image: node:24.22.3@sha256:dc26ae92c9fb15cf6b1d63e20f0944b2efe0f115b20e00be48fb23fceb061c54
+    image: node:24.24.0@sha256:2eff7bfe375e165896a9398f15ec98647a1882909c9fb31fca16dd3e1dfe3624
     user: "${REFERENCE_UID:-1000}:${REFERENCE_GID:-1000}"
     network_mode: service:upstreams
     read_only: true
