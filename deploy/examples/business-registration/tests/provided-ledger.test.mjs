@@ -54,7 +54,8 @@ function stageArtifacts(t, { candidate = false, profile = 'breg', claim = false,
     runner.slice(start, end),
     'printf "%s\\n" "$REFERENCE_ARTIFACTS" "${binding:-}" "${archive:-}"',
   ].join('\n')
-  const result = spawnSync('/bin/bash', ['-euo', 'pipefail', '-c', script], {
+  // A socket on stdin can make Bash read the host's bashrc before the fixture runs.
+  const result = spawnSync('/bin/bash', ['--norc', '-euo', 'pipefail', '-c', script], {
     encoding: 'utf8', env: { PATH: '/usr/bin:/bin', REFERENCE_ARTIFACTS: stage, scratch,
       profile, candidate: String(candidate), claim: String(claim) },
   })
@@ -1699,7 +1700,8 @@ function runExit({ scratch, source, mount, status, busy, overlays, project, evid
     'export -f docker',
     'node() {',
     '  if [[ "$1" == /recipe/tests/door-proof.mjs ]]; then printf "%s" "$output"; return "$result"; fi',
-    '  if [[ "$1" == /recipe/tests/provided-ledger.mjs ]]; then shift; PATH="$scratch" "$node_bin" "$guard" "$@"; return; fi',
+    // In an EXIT trap, a bare return can reuse the status that triggered cleanup.
+    '  if [[ "$1" == /recipe/tests/provided-ledger.mjs ]]; then shift; PATH="$scratch" "$node_bin" "$guard" "$@"; return "$?"; fi',
     '  [[ "$1" == /recipe/tests/ledger-logs.mjs ]] || exit 99',
     '  shift; printf "scan %s\\n" "$*" >&2',
     '  if [[ -f "$scratch/service.log" ]]; then PATH="$scratch" "$node_bin" "$scanner" "$@"; fi',
@@ -1718,7 +1720,7 @@ function runExit({ scratch, source, mount, status, busy, overlays, project, evid
   ].join('\n')
   const members = evidence?.containers ?? ''
   const inspected = evidence?.volumes ?? ''
-  return spawnSync('/bin/bash', ['-euo', 'pipefail', '-c', script, 'bash', ...overlays], {
+  return spawnSync('/bin/bash', ['--norc', '-euo', 'pipefail', '-c', script, 'bash', ...overlays], {
     encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe', 'pipe'],
     env: {
       PATH: '/nonexistent', scratch, source, mount, result: String(status), busy: String(!!busy), project, members, inspected, output,
@@ -1761,7 +1763,7 @@ function comparisonFixture(t, candidate = false) {
     'python3() { /bin/mv "$scratch/pending" "$REFERENCE_CONFIG/connection-credentials/connection-ledger"; printf "overlay\\n"; }',
     runner.slice(start, end),
   ].join('\n')
-  const result = spawnSync('/bin/bash', ['-euo', 'pipefail', '-c', script], {
+  const result = spawnSync('/bin/bash', ['--norc', '-euo', 'pipefail', '-c', script], {
     encoding: 'utf8', env: { PATH: '/nonexistent', scratch, REFERENCE_CONFIG: config, candidate: String(candidate),
       recipe: fileURLToPath(new URL('..', import.meta.url)), node_bin: process.execPath },
   })
