@@ -1,16 +1,16 @@
-FROM node:24.22.3-alpine3.23@sha256:3946fb783fdce8a2812136ea694bc95c698c4f4096f3fd18568dc27a8ac389dc AS dependencies
+FROM node:24.24.0-alpine3.24@sha256:0a86784c21bbebb1d901d01fcfb06659da580c0d7e81a712d93e4fa2fb3a89f0 AS dependencies
 WORKDIR /app
 COPY package.json package-lock.json ./
 RUN npm ci --omit=dev --ignore-scripts --no-audit --no-fund
 ARG FUNCTIONS_HOST_VERSION=development
 RUN printf '%s\n' "${FUNCTIONS_HOST_VERSION}" > /app/VERSION
 
-FROM alpine:3.23.8@sha256:469c9ea410b9215eaee7976ba6c0639039b444be8e5d638f7abbada189971eb2 AS runtime-files
+FROM alpine:3.24.4@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf AS runtime-files
 # Assemble Node's shared libraries and the CA bundle without the Alpine tools.
 # Keep the signed package inventory and distribution identity for scanners.
 RUN apk --root /runtime --initdb --no-scripts --no-cache \
       --keys-dir /etc/apk/keys --repositories-file /etc/apk/repositories add \
-      musl=1.2.5-r24 libgcc=15.2.0-r2 libstdc++=15.2.0-r2 ca-certificates-bundle=20261020-r0 \
+      musl=1.2.6-r3 libgcc=15.2.0-r5 libstdc++=15.2.0-r5 ca-certificates-bundle=20261020-r0 \
     && cp /etc/os-release /runtime/etc/os-release \
     && printf '%s\n' 'registry-host:x:65532:65532:Registry host:/nonexistent:/nonexistent' > /runtime/etc/passwd \
     && printf '%s\n' 'registry-host:x:65532:' > /runtime/etc/group
