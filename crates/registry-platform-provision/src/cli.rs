@@ -1067,7 +1067,7 @@ fn nothing_to_provision_with(
     let mut output = Output {
         format,
         version,
-        declared,
+        declared: Some(declared),
         stdout,
         stderr,
     };
