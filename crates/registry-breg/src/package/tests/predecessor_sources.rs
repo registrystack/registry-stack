@@ -1395,7 +1395,27 @@ fn predecessor_sources_still_refuse_an_unrelated_retired_key() {
     assert!(error.diagnostics()[0].path.ends_with(".changeControl"));
 }
 
-fn load_v058_membership_predecessor(fixture: &str) -> (VerifiedPredecessorPackage, Value) {
+/// Only v0.60.0 reads a v0.58.x seal directly. On any other release, reading
+/// a committed v0.58 package must end in the reader's release refusal, and
+/// the caller gets `None` so the test stops there.
+pub(crate) fn read_v058_seal<T>(read: Result<T>) -> Option<T> {
+    if env!("CARGO_PKG_VERSION") == "0.60.0" {
+        return Some(read.unwrap_or_else(|error| {
+            panic!("v0.60.0 reads a v0.58.x seal directly, got {error:?}")
+        }));
+    }
+    match read {
+        Err(PackageError::PredecessorReleaseUnsupported {
+            major: 0,
+            minor: 58,
+            ..
+        }) => None,
+        Err(error) => panic!("expected the v0.58.x release refusal, got {error:?}"),
+        Ok(_) => panic!("only v0.60.0 reads a v0.58.x seal directly"),
+    }
+}
+
+fn load_v058_membership_predecessor(fixture: &str) -> Option<(VerifiedPredecessorPackage, Value)> {
     let archive = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests/fixtures")
         .join(fixture)
@@ -1403,18 +1423,20 @@ fn load_v058_membership_predecessor(fixture: &str) -> (VerifiedPredecessorPackag
     let context = PackageLoadContext {
         posture: registry_platform_config::Posture::Development,
     };
-    let seal = load_predecessor_package(&archive, &context).unwrap();
+    let seal = read_v058_seal(load_predecessor_package(&archive, &context))?;
     let mut project = registry_platform_yaml::Reader::new("registry.yaml")
         .scan(&fs::read(archive.join("source/registry.yaml")).unwrap())
         .unwrap()
         .unwrap()
         .to_json_value();
     project["recordTypes"]["membership"]["membership"]["profiles"] = json!(["clerk"]);
-    (seal, project)
+    Some((seal, project))
 }
 
-fn v058_membership_successor(fixture: &str) -> (VerifiedPredecessorPackage, PreparedPackage) {
-    let (seal, project) = load_v058_membership_predecessor(fixture);
+fn v058_membership_successor(
+    fixture: &str,
+) -> Option<(VerifiedPredecessorPackage, PreparedPackage)> {
+    let (seal, project) = load_v058_membership_predecessor(fixture)?;
     let successor = prepare_package(PackageBuildRequest {
         from_package_digest: Some(seal.package_digest().to_owned()),
         migration_plan: PackageMigrationPlanInput::SuccessorFromBaseline {
@@ -1423,7 +1445,7 @@ fn v058_membership_successor(fixture: &str) -> (VerifiedPredecessorPackage, Prep
         ..membership_request(&project)
     })
     .unwrap();
-    (seal, successor)
+    Some((seal, successor))
 }
 
 fn membership_lock_statements(statements: &[DdlStatement]) -> Vec<&DdlStatement> {
@@ -1517,14 +1539,20 @@ fn assert_v058_membership_refresh(successor: &PreparedPackage) -> &DdlStatement 
 
 #[test]
 fn v058_without_apply_drops_if_exists_before_creating_the_missing_membership_lock() {
-    let (seal, successor) = v058_membership_successor("v0.58.0-membership-predecessor");
+    let Some((seal, successor)) = v058_membership_successor("v0.58.0-membership-predecessor")
+    else {
+        return;
+    };
     assert!(membership_lock_statements(&seal.manifest.migration_plan.statements).is_empty());
     assert_v058_membership_refresh(&successor);
 }
 
 #[test]
 fn v058_with_apply_drops_the_boolean_membership_lock_before_creating_its_replacement() {
-    let (seal, successor) = v058_membership_successor("v0.58.0-membership-apply-predecessor");
+    let Some((seal, successor)) = v058_membership_successor("v0.58.0-membership-apply-predecessor")
+    else {
+        return;
+    };
     let archived = membership_lock_statements(&seal.manifest.migration_plan.statements);
     assert_eq!(archived.len(), 1);
     assert!(archived[0].sql.contains("(uuid) RETURNS boolean"));
@@ -1541,7 +1569,11 @@ fn v058_without_apply_guards_retiring_the_absent_membership_lock() {
         ReviewedMigrationSource, ReviewedMigrationStepDescriptor,
     };
 
-    let (seal, mut project) = load_v058_membership_predecessor("v0.58.0-membership-predecessor");
+    let Some((seal, mut project)) =
+        load_v058_membership_predecessor("v0.58.0-membership-predecessor")
+    else {
+        return;
+    };
     assert!(membership_lock_statements(&seal.manifest.migration_plan.statements).is_empty());
 
     // Retire the membership source and drop clerk's membership boundaries so
