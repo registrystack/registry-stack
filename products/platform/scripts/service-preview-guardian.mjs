@@ -771,7 +771,7 @@ export async function prepareGuardianDocument(dev, run, loopback) {
   return { party, documentId, revoke }
 }
 
-function assertProcedureInspection(inspection, procedure, { failureCode = null, checkFailureCode = true } = {}) {
+function assertProcedureInspection(inspection, procedure, { failureCode = null, checkFailureCode = true, inFlightMutation = null } = {}) {
   assert.ok(isPlainObject(inspection))
   assert.ok(isPlainObject(inspection.run))
   assert.ok(Array.isArray(inspection.steps))
@@ -780,7 +780,9 @@ function assertProcedureInspection(inspection, procedure, { failureCode = null, 
   assert.equal(inspection.run.runId, procedure.runId)
   assert.equal(inspection.run.workflow, procedureWorkflowName)
   assert.equal(inspection.run.workflowRevision, procedure.workflowRevision)
-  assert.equal(inspection.run.uncertain, false)
+  // The run reports its current step's mark. A caller that names an in-flight
+  // mutation checks that mark against the leased step itself.
+  if (inFlightMutation === null || inspection.run.step !== inFlightMutation) assert.equal(inspection.run.uncertain, false)
   if (checkFailureCode) assert.equal(inspection.run.failureCode, failureCode)
   assert.equal(inspection.run.restoreReviewRequired, false)
   assert.equal(inspection.run.cancelRequested, false)
@@ -813,6 +815,23 @@ function indexSteps(steps, expectedNames) {
 }
 
 function assertAcceptedSubmitEffect(inspection, expectedOperationRevision) {
+  return assertSubmitEffect(inspection, 'accepted', expectedOperationRevision)
+}
+
+// Coordinator marks a mutating call uncertain when it commits the intent to
+// send, and clears the mark in the transaction that records the answer. In
+// between, the submit step stays leased and its effect reads unknown.
+function assertSubmitInFlight(inspection, submit) {
+  assert.equal(inspection.run.uncertain, submit.uncertain)
+  if (!submit.uncertain) {
+    if (inspection.effects.length > 0) assertAcceptedSubmitEffect(inspection)
+    return
+  }
+  assert.equal(submit.state, 'leased')
+  assertSubmitEffect(inspection, 'unknown')
+}
+
+function assertSubmitEffect(inspection, state, expectedOperationRevision) {
   assert.equal(inspection.effects.length, 1)
   const [effect] = inspection.effects
   assert.ok(isPlainObject(effect))
@@ -821,7 +840,7 @@ function assertAcceptedSubmitEffect(inspection, expectedOperationRevision) {
   assert.equal(typeof effect.operationRevision, 'string')
   assert.match(effect.operationRevision, revisionPattern)
   if (expectedOperationRevision !== undefined) assert.equal(effect.operationRevision, expectedOperationRevision)
-  assert.equal(effect.state, 'accepted')
+  assert.equal(effect.state, state)
   return effect.operationRevision
 }
 
@@ -1074,7 +1093,7 @@ function inspectUntilProposalObserved(inspectRun, proposal, wait) {
     assert.ok(stepIndex >= 0)
     const steps = indexSteps(inspection.steps, proposalStepOrder.slice(0, stepIndex + 1).sort())
     for (const step of steps.values()) {
-      assert.equal(step.uncertain, false)
+      if (stepIndex !== 2 || step.step !== 'submit-enrolment') assert.equal(step.uncertain, false)
       assert.equal(step.failureCode, null)
     }
     for (const name of proposalStepOrder.slice(0, stepIndex)) assertDeliveredStep(steps.get(name))
@@ -1084,7 +1103,7 @@ function inspectUntilProposalObserved(inspectRun, proposal, wait) {
     }
     if (stepIndex === 2) {
       assert.deepEqual(inspection.waits, [])
-      if (inspection.effects.length > 0) assertAcceptedSubmitEffect(inspection)
+      assertSubmitInFlight(inspection, steps.get('submit-enrolment'))
       return false
     }
     assertAcceptedSubmitEffect(inspection)
@@ -1096,7 +1115,7 @@ function inspectUntilProposalObserved(inspectRun, proposal, wait) {
     assert.ok(Number.isInteger(awaitStep.generation) && awaitStep.generation >= 1)
     assertInFlightAwaitStep(inspection, awaitStep, waitStatus, 0)
     return false
-  })
+  }, { inFlightMutation: 'submit-enrolment' })
 }
 
 function inspectUntilRefused(inspectRun, procedure, wait) {
