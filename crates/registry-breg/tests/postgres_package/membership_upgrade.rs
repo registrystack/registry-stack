@@ -27,11 +27,31 @@ enum Successor {
     RetireMembership,
 }
 
-async fn empty_membership() -> MembershipUpgrade {
+/// Only v0.60.0 reads a v0.58.x seal directly. On any other release, reading
+/// a committed v0.58 package must end in the reader's release refusal, and
+/// the caller gets `None` so the test stops there.
+fn read_v058_seal<T>(read: Result<T, PackageError>) -> Option<T> {
+    if env!("CARGO_PKG_VERSION") == "0.60.0" {
+        return Some(read.unwrap_or_else(|error| {
+            panic!("v0.60.0 reads a v0.58.x seal directly, got {error:?}")
+        }));
+    }
+    match read {
+        Err(PackageError::PredecessorReleaseUnsupported {
+            major: 0,
+            minor: 58,
+            ..
+        }) => None,
+        Err(error) => panic!("expected the v0.58.x release refusal, got {error:?}"),
+        Ok(_) => panic!("only v0.60.0 reads a v0.58.x seal directly"),
+    }
+}
+
+async fn empty_membership() -> Option<MembershipUpgrade> {
     empty_membership_to(Successor::AdmitClerk).await
 }
 
-async fn empty_membership_to(successor: Successor) -> MembershipUpgrade {
+async fn empty_membership_to(successor: Successor) -> Option<MembershipUpgrade> {
     prepare_upgrade(
         "v0.58.0-membership-predecessor",
         "sha256:88a57d0530d2c204e2c09be1a60e380ec638cbe9e624225e41d0d0e97006adb3",
@@ -43,7 +63,9 @@ async fn empty_membership_to(successor: Successor) -> MembershipUpgrade {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn empty_v058_proposal_membership_upgrades_directly() {
-    let upgrade = empty_membership().await;
+    let Some(upgrade) = empty_membership().await else {
+        return;
+    };
     upgrade_membership(&upgrade, Some(CURRENT_LOCK)).await;
     upgrade.database.cleanup().await;
 }
@@ -52,7 +74,9 @@ async fn empty_v058_proposal_membership_upgrades_directly() {
 /// with `IF EXISTS`, and the result is exactly the successor's catalog.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn v058_proposal_membership_retirement_drops_the_absent_lock() {
-    let upgrade = empty_membership_to(Successor::RetireMembership).await;
+    let Some(upgrade) = empty_membership_to(Successor::RetireMembership).await else {
+        return;
+    };
     let membership = &upgrade.predecessor.migration_baseline().entities["membership"];
     let table = membership.physical_table.clone();
     let lock = upgrade
@@ -92,7 +116,9 @@ async fn v058_proposal_membership_retirement_drops_the_absent_lock() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn populated_v058_proposal_membership_upgrades_directly() {
-    let upgrade = empty_membership().await;
+    let Some(upgrade) = empty_membership().await else {
+        return;
+    };
     let admin = &upgrade.database.admin;
     // The archived clerk can Start, Get and Cancel, but cannot create Records.
     // Seed through the archived views under the fixture administrator.
@@ -177,7 +203,9 @@ async fn populated_rows(upgrade: &MembershipUpgrade) -> Vec<Value> {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn v058_proposal_membership_refuses_a_changed_owner() {
-    let upgrade = empty_membership().await;
+    let Some(upgrade) = empty_membership().await else {
+        return;
+    };
     let database = &upgrade.database;
     database
         .admin
@@ -192,7 +220,9 @@ async fn v058_proposal_membership_refuses_a_changed_owner() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn v058_proposal_membership_refuses_an_unexpected_object() {
-    let upgrade = empty_membership().await;
+    let Some(upgrade) = empty_membership().await else {
+        return;
+    };
     let (migration, task) = upgrade.database.connect_migration().await;
     migration
         .batch_execute("CREATE TABLE registry_data.unexpected (id uuid)")
@@ -255,13 +285,16 @@ async fn managed_row_counts(database: &TestDatabase) -> BTreeMap<String, i64> {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn v058_proposal_membership_with_apply_replaces_the_boolean_lock() {
-    let upgrade = prepare_upgrade(
+    let Some(upgrade) = prepare_upgrade(
         "v0.58.0-membership-apply-predecessor",
         "sha256:e98ec942236adbba0b6b88160f022fb6a2852298c597da777d798e268d4f01a7",
         Some("boolean"),
         Successor::AdmitClerk,
     )
-    .await;
+    .await
+    else {
+        return;
+    };
     upgrade_membership(&upgrade, Some(CURRENT_LOCK)).await;
     upgrade.database.cleanup().await;
 }
@@ -282,13 +315,15 @@ async fn prepare_upgrade(
     fingerprint: &str,
     lock_result: Option<&str>,
     successor_kind: Successor,
-) -> MembershipUpgrade {
+) -> Option<MembershipUpgrade> {
     let archive = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests/fixtures")
         .join(fixture)
         .join("package");
-    let (predecessor, model) = load_predecessor_rehearsal_baseline(&archive, &local_context())
-        .expect("the original v0.58.0 package is a supported predecessor");
+    let (predecessor, model) = read_v058_seal(load_predecessor_rehearsal_baseline(
+        &archive,
+        &local_context(),
+    ))?;
     assert_eq!(predecessor.compiler_release(), Some("0.58.0"));
     assert_eq!(predecessor.schema_fingerprint(), fingerprint);
 
@@ -323,7 +358,7 @@ async fn prepare_upgrade(
         Some(admitted) => (admitted, Vec::new()),
         None => retiring_successor(&archive, &predecessor, &current).await,
     };
-    MembershipUpgrade {
+    Some(MembershipUpgrade {
         database,
         predecessor,
         target_archive,
@@ -331,7 +366,7 @@ async fn prepare_upgrade(
         current,
         timeouts,
         backup_binding_paths,
-    }
+    })
 }
 
 impl MembershipUpgrade {

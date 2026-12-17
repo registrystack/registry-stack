@@ -2798,7 +2798,9 @@ mod tests {
     }
 
     #[cfg(feature = "tooling")]
-    fn v058_membership_catalog(fixture: &str) -> (ExpectedManagedCatalog, ExpectedManagedCatalog) {
+    fn v058_membership_catalog(
+        fixture: &str,
+    ) -> Option<(ExpectedManagedCatalog, ExpectedManagedCatalog)> {
         let archive = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("tests/fixtures")
             .join(fixture)
@@ -2806,18 +2808,22 @@ mod tests {
         let context = crate::package::PackageLoadContext {
             posture: registry_platform_config::Posture::Development,
         };
-        let (seal, registry) =
-            crate::package::load_predecessor_rehearsal_baseline(&archive, &context).unwrap();
+        let (seal, registry) = crate::package::predecessor_source_tests::read_v058_seal(
+            crate::package::load_predecessor_rehearsal_baseline(&archive, &context),
+        )?;
         assert_eq!(seal.compiler_release(), Some("0.58.0"));
         let (historical, current) = ExpectedManagedCatalog::for_predecessor(&registry, &seal);
         assert!(current.as_ref() == Some(&ExpectedManagedCatalog::compiled(&registry)));
-        (historical, current.unwrap().v059_predecessor())
+        Some((historical, current.unwrap().v059_predecessor()))
     }
 
     #[cfg(feature = "tooling")]
     #[test]
     fn v058_membership_without_apply_has_only_the_target_probe() {
-        let (catalog, later) = v058_membership_catalog("v0.58.0-membership-predecessor");
+        let Some((catalog, later)) = v058_membership_catalog("v0.58.0-membership-predecessor")
+        else {
+            return;
+        };
         let lock = crate::membership::lock_function_name("clerk", "membership");
         let target = crate::membership::target_function_name("clerk", "membership");
         let functions = catalog
@@ -2854,7 +2860,11 @@ mod tests {
     #[cfg(feature = "tooling")]
     #[test]
     fn v058_membership_with_apply_requires_a_boolean_lock() {
-        let (catalog, later) = v058_membership_catalog("v0.58.0-membership-apply-predecessor");
+        let Some((catalog, later)) =
+            v058_membership_catalog("v0.58.0-membership-apply-predecessor")
+        else {
+            return;
+        };
         let lock = crate::membership::lock_function_name("clerk", "membership");
         let helper = catalog
             .objects

@@ -9,7 +9,7 @@ mod change_target_tests;
 mod immediate_action_tests;
 #[cfg(test)]
 #[path = "package/tests/predecessor_sources.rs"]
-mod predecessor_source_tests;
+pub(crate) mod predecessor_source_tests;
 #[cfg(test)]
 #[path = "package/tests/record_timers.rs"]
 mod record_timer_tests;
