@@ -2664,3 +2664,51 @@ for (const source of ['report', 'manifest']) {
     }
   })
 }
+
+// The runtime commits uncertain=true on a mutation before it sends the call
+// (Store::before_io) and clears it in the transaction that records the answer.
+// An inspection between those commits sees the run and the submit step
+// uncertain and the submit effect unknown.
+const submitInFlight = ({ run = {}, submit = {}, steps, effects } = {}) => procedureInspection({
+  run: { runId: proposalRunId, step: 'submit-enrolment', state: 'running', nextDueAt: null, uncertain: true, ...run },
+  steps: steps ?? [
+    procedureStep('wait-for-send'),
+    procedureStep('read-person'),
+    procedureStep('submit-enrolment', { state: 'leased', attempt: 1, commandPrepared: true, uncertain: true, ...submit }),
+  ],
+  effects: effects ?? [acceptedSubmitEffect({ state: 'unknown' })],
+})
+
+test('the guardian probe accepts the Proposal submit in flight between its intent and answer commits', async t => {
+  const { run, requestsByEvent } = await journey(t, {
+    on: {
+      proposalInspect: [
+        () => Response.json(submitInFlight({ run: { uncertain: false }, submit: { uncertain: false }, effects: [] })),
+        () => Response.json(submitInFlight()),
+        () => Response.json(observedProposalInspection()),
+      ],
+    },
+  })
+  await run()
+  assert.equal(requestsByEvent.proposalInspect.length, 3)
+})
+
+for (const [label, inspection] of [
+  ['uncertain submit no longer leased', submitInFlight({ submit: { state: 'pending', attempt: 1 } })],
+  ['uncertain submit with an accepted effect', submitInFlight({ effects: [acceptedSubmitEffect()] })],
+  ['unknown submit effect on a certain step', submitInFlight({ run: { uncertain: false }, submit: { uncertain: false } })],
+  ['uncertain run on a certain submit', submitInFlight({ submit: { uncertain: false }, effects: [] })],
+  ['uncertain delivered read-person', submitInFlight({
+    steps: [
+      procedureStep('wait-for-send'),
+      procedureStep('read-person', { uncertain: true }),
+      procedureStep('submit-enrolment', { state: 'leased', attempt: 1, commandPrepared: true, uncertain: true }),
+    ],
+  })],
+  ['uncertain run at await-proposal', observedProposalInspection(undefined, { run: { uncertain: true } })],
+]) {
+  test('the guardian probe fails proposal observation on ' + label, async t => {
+    const { run } = await journey(t, { on: { proposalInspect: () => Response.json(inspection) } })
+    await assert.rejects(run, { message: 'Guardian preview failed during proposal observation.' })
+  })
+}
