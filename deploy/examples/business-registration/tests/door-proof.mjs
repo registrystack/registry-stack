@@ -21,6 +21,7 @@ import { eventually, proveFunctionTimeouts, proveHostFailure, proveJournalRecove
 import { functionStreamLogsMatch, proveFunctionStreams } from './live-function-streams.mjs'
 import { proveLedgerIsolation, proveProvidedLedger, stageLedgerRollout } from './provided-ledger.mjs'
 import { issuer, json, origin, referenceHost } from './reference-browser.mjs'
+import { traceJoin } from './trace-join.mjs'
 
 const [config, passwords, bundle, bundleDigest, appPort, issuerPort, ...composeArgs] = process.argv.slice(2)
 const { Browser, compose: hostCompose, exchange } = referenceHost({ config, appPort, issuerPort, composeArgs })
@@ -175,6 +176,20 @@ for (const response of [registered, replay]) assert.match(response.headers['regi
 assert.notEqual(registered.headers['registry-call-id'], replay.headers['registry-call-id'])
 assert.deepEqual(await registeredIds(registrar), [...beforeRegistration, recordId].sort(),
   'Two successful calls with one attempt key must add exactly one Record.')
+// The signed call's identifier joins Session's journal and BReg's audit (#3288).
+const journalText = path => readFileSync(join(config, path), 'utf8')
+let traceJoined
+for (const deadline = Date.now() + 5000; ;) {
+  try {
+    traceJoined = traceJoin(registered.headers['registry-call-id'],
+      { session: journalText('session/audit/audit.jsonl'), breg: journalText('breg/audit/audit.jsonl') })
+    break
+  } catch (error) {
+    // A journal entry can land after the answer, so retry briefly before naming the gap.
+    if (Date.now() >= deadline) throw error
+    await new Promise(resolve => setTimeout(resolve, 100))
+  }
+}
 
 const providedLedger = composeArgs.includes(join(config, 'connections.compose.json'))
 const ledgerPasswords = new Set()
@@ -341,7 +356,7 @@ async function proveDoors() {
   const codeOnlyRollout = { changedBundle: true, unchangedDeclaration: true, unchangedSession: true, existingSignIn: true }
 
   return { doors: 'proved', products: Object.keys(products).length, functionHost: forbidden.length,
-    registrationReplay: { replies: [registered.status, replay.status], committed: 1 }, codeOnlyRollout,
+    registrationReplay: { replies: [registered.status, replay.status], committed: 1 }, traceJoin: traceJoined, codeOnlyRollout,
     functionTimeouts, hostFailure, journalRecovery }
 }
 

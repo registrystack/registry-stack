@@ -6,6 +6,7 @@ import { once } from 'node:events'
 import { createServer } from 'node:http'
 import { test } from 'node:test'
 import { addressOptions, answer, cookieLines, doorChecks, reach, reviewChecks } from './door-probe.mjs'
+import { traceJoin } from './trace-join.mjs'
 
 const pass = 'rsp1_abcdefgh_' + 'A'.repeat(43)
 const digests = { declarationDigest: 'd'.repeat(64), bundleDigest: 'b'.repeat(64) }
@@ -147,4 +148,28 @@ test('the review probe separates a bad path from a missing or unknown reviewer b
     ['/source/v1/proposals/synthetic/review-context?accessProfile=reviewer', undefined],
     ['/source/v1/proposals/synthetic/review-context?accessProfile=reviewer', 'Bearer synthetic-unindexed'],
   ])
+})
+
+// The door proof joins one signed call across Session's journal and BReg's audit file.
+// Here the join runs on synthetic journal lines, so a join that accepts another identifier
+// cannot pass the live proof by mistake.
+test('the trace join finds the returned call ID in Session and as the BReg trace ID', () => {
+  const callId = 'a'.repeat(32)
+  const other = 'b'.repeat(32)
+  const lines = records => records.map(record => JSON.stringify({ schema: 'synthetic/v1', record })).join('\n') + '\n'
+  const session = lines([
+    { action: 'function-admit', outcome: 'ok', callId },
+    { action: 'function-swap', outcome: 'ok', callId },
+    { action: 'function-admit', outcome: 'ok', callId: other },
+  ])
+  const breg = lines([{ phase: 'attempt', traceId: callId }, { phase: 'attempt', traceId: other }])
+  assert.deepEqual(traceJoin(callId, { session, breg }), { session: ['function-admit', 'function-swap'], breg: 1 })
+
+  const wrong = lines([{ phase: 'attempt', traceId: other }])
+  assert.throws(() => traceJoin(callId, { session, breg: wrong }), /BReg audit holds no entry with the call's trace ID/u)
+  const unswapped = lines([{ action: 'function-admit', outcome: 'ok', callId }])
+  assert.throws(() => traceJoin(callId, { session: unswapped, breg }), /Session journal does not hold/u)
+  // An unfinished final line is skipped, as the journal reader skips it.
+  assert.deepEqual(traceJoin(callId, { session, breg: breg + '{"schema":"synth' }).breg, 1)
+  assert.throws(() => traceJoin('not-a-call-id', { session, breg }), /32 lowercase hex/u)
 })
