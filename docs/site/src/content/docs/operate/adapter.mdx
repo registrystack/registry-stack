@@ -60,7 +60,7 @@ Both refuse to start without a `database` block, and the refusal names why.
 refusal. Check a deployment before you provision or serve it, with the files you serve it with:
 
 ```sh
-adapterctl check <project> --runtime runtime.yaml [--payments-config payments.yaml]
+adapterctl check <project> --runtime-config runtime.yaml [--payments-config payments.yaml]
 ```
 
 A project that serves a write, or a deployment served with `--payments-config`, is refused without

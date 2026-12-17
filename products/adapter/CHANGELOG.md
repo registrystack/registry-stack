@@ -22,8 +22,9 @@
   refuses to start without one and names why.
 - `adapter serve`, `adapterctl check` and `adapterctl provision` decide
   whether a deployment needs its `database` block by one rule, with the same
-  refusal text. `adapterctl check --runtime` refuses a project that serves a
-  write without a `database` block (`adapter.runtime.database-required`).
+  refusal text. `adapterctl check --runtime-config` refuses a project that
+  serves a write without a `database` block
+  (`adapter.runtime.database-required`).
   `adapterctl check --payments-config FILE` reads and checks the payment file
   `adapter serve --payments-config` reads, and a payment host then needs the
   block too.

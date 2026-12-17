@@ -1091,7 +1091,7 @@
               "kind": "requires-all",
               "when": "--payments-config <FILE>",
               "arguments": [
-                "--runtime <FILE>"
+                "--runtime-config <FILE>"
               ]
             }
           ],
