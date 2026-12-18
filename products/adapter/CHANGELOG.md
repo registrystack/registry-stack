@@ -2,10 +2,6 @@
 
 ## Unreleased
 
-- The PostgreSQL job source now emits `LIMIT $(n+2)` bound to
-  `maximumRowsPerPage + 1` beside the engine's `OFFSET $(n+1)` parameter so
-  PostgreSQL plans bounded scans and Top-N sorts immediately while preserving
-  existing pagination semantics and pack contracts.
 - `adapter-job` schema migration now runs inside one transaction under
   `pg_catalog.pg_advisory_xact_lock`, preventing a failed or cancelled
   migration from returning a pooled runtime connection with a dangling
