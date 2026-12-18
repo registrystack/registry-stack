@@ -367,28 +367,39 @@ where
                 Err(error) => return Err(error),
             }
         }
+        let mut did_work = false;
         if !recovery_only {
             if *stopped.borrow() {
                 return Ok(());
             }
             // Store activation, hold, custody and audit gates are never cached.
-            if let Err(error) = tick().await {
-                failures = failures.saturating_add(1);
-                let delay = retry_delay(failures);
-                tracing::warn!(
-                    code = %error.code,
-                    retry_in_ms = delay.as_millis() as u64,
-                    "worker poll failed; confirming the deployment before the next poll"
-                );
-                if pause(delay, &stopped).await {
-                    return Ok(());
+            match tick().await {
+                Ok(worked) => did_work = worked,
+                Err(error) => {
+                    failures = failures.saturating_add(1);
+                    let delay = retry_delay(failures);
+                    tracing::warn!(
+                        code = %error.code,
+                        retry_in_ms = delay.as_millis() as u64,
+                        "worker poll failed; confirming the deployment before the next poll"
+                    );
+                    if pause(delay, &stopped).await {
+                        return Ok(());
+                    }
+                    continue;
                 }
-                continue;
             }
         }
         if failures > 0 {
             tracing::info!(failures, "worker loop resumed");
             failures = 0;
+        }
+        if did_work {
+            if *stopped.borrow() {
+                return Ok(());
+            }
+            tokio::task::yield_now().await;
+            continue;
         }
         if pause(poll_interval, &stopped).await {
             return Ok(());
@@ -495,6 +506,46 @@ mod tests {
         tokio::task::yield_now().await;
         assert_eq!(checks.load(Ordering::SeqCst), 2);
         assert_eq!(ticks.load(Ordering::SeqCst), 301);
+        task.abort();
+        assert!(task.await.unwrap_err().is_cancelled());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn busy_ticks_drain_without_waiting_poll_interval() {
+        let ticks = Arc::new(AtomicUsize::new(0));
+        let drained = Arc::new(tokio::sync::Notify::new());
+        let begun = Instant::now();
+        let task = tokio::spawn(worker_loop(
+            Duration::from_millis(100),
+            false,
+            running(),
+            || std::future::ready(Ok(())),
+            {
+                let ticks = ticks.clone();
+                let drained = drained.clone();
+                move || {
+                    let tick = ticks.fetch_add(1, Ordering::SeqCst) + 1;
+                    if tick == 5 {
+                        drained.notify_one();
+                    }
+                    std::future::ready(Ok(tick < 5))
+                }
+            },
+        ));
+        drained.notified().await;
+        assert_eq!(ticks.load(Ordering::SeqCst), 5);
+        assert_eq!(
+            begun.elapsed(),
+            Duration::ZERO,
+            "consecutive non-idle ticks must drain without sleeping poll_interval"
+        );
+        // Once idle, the loop waits a full poll_interval before polling again.
+        tokio::time::advance(Duration::from_millis(99)).await;
+        tokio::task::yield_now().await;
+        assert_eq!(ticks.load(Ordering::SeqCst), 5);
+        tokio::time::advance(Duration::from_millis(1)).await;
+        tokio::task::yield_now().await;
+        assert_eq!(ticks.load(Ordering::SeqCst), 6);
         task.abort();
         assert!(task.await.unwrap_err().is_cancelled());
     }

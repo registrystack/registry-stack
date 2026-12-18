@@ -5,7 +5,12 @@ use super::*;
 impl Store {
     pub(crate) async fn is_ready(&self) -> Result<bool> {
         let mut client = self.client().await.map_err(unavailable)?;
-        let tx = client.transaction().await.map_err(unavailable)?;
+        let tx = client
+            .build_transaction()
+            .read_only(true)
+            .start()
+            .await
+            .map_err(unavailable)?;
         self.verify_transaction(&tx).await.map_err(unavailable)?;
         let held: bool = tx
             .query_one(
@@ -18,6 +23,7 @@ impl Store {
             .await
             .map_err(unavailable)?
             .get(0);
+        tx.commit().await.map_err(unavailable)?;
         Ok(!held && self.security.audit.ready().await)
     }
 }

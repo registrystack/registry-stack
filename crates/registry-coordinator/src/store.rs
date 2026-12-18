@@ -141,6 +141,7 @@ pub struct Store {
     replay_binding: Option<String>,
     replay_actor: Option<Actor>,
     security: Arc<StoreSecurity>,
+    admission_key_marker: Arc<str>,
     flows_digest: Option<String>,
     definitions: Arc<DefinitionCache>,
     metrics: Arc<Metrics>,
@@ -848,7 +849,7 @@ impl Store {
     }
 
     pub(crate) async fn open_config(
-        config: tokio_postgres::Config,
+        mut config: tokio_postgres::Config,
         namespace: &str,
         security: StoreSecurity,
         tls: Option<tokio_postgres_rustls::MakeRustlsConnect>,
@@ -875,6 +876,7 @@ impl Store {
                 )
             })?
             .to_owned();
+        registry_platform_postgres::set_socket_defaults(&mut config);
         let manager_config = ManagerConfig {
             recycling_method: RecyclingMethod::Verified,
         };
@@ -900,6 +902,14 @@ impl Store {
             }))
             .build()
             .map_err(unavailable)?;
+        // Precompute constant custody markers once at startup so per-transaction
+        // verification does not recompute HMAC-SHA256 on every transaction.
+        let admission_key_marker: Arc<str> = Arc::from(
+            security
+                .keys
+                .commitment("admission-key-custody", &[security.database_id.as_bytes()]),
+        );
+        let _ = security.keys.custody_markers(&security.database_id);
         let store = Self {
             pool,
             database,
@@ -908,6 +918,7 @@ impl Store {
             replay_binding: None,
             replay_actor: None,
             security: Arc::new(security),
+            admission_key_marker,
             flows_digest: None,
             definitions: Arc::new(DefinitionCache::new(DEFINITION_CACHE_LIMIT)),
             metrics: Arc::default(),
@@ -1261,11 +1272,8 @@ impl Store {
             .keys
             .unregistered_versions(&self.security.database_id, state_key_commitments)
     }
-    fn admission_key_marker(&self) -> String {
-        self.security.keys.commitment(
-            "admission-key-custody",
-            &[self.security.database_id.as_bytes()],
-        )
+    fn admission_key_marker(&self) -> &str {
+        &self.admission_key_marker
     }
     pub(crate) fn command_key(&self, start_identity: &str, step: &str) -> String {
         self.security.keys.commitment(
@@ -2982,16 +2990,34 @@ impl Store {
         match self.require_unheld(&tx).await {
             Ok(()) => {}
             Err(error) if matches!(error.code.as_str(), "restore-hold" | "activation-changed") => {
+                tx.commit().await.map_err(unavailable)?;
                 return Ok(false);
             }
             Err(error) => return Err(error),
         }
         let fence = job.fence();
-        let row=tx.query_opt(&format!("SELECT r.cancel_requested OR r.restore_review_required,r.deadline_at>clock_timestamp() FROM {}.jobs j JOIN {}.runs r ON r.run_id=j.run_id WHERE j.run_id=$1 AND j.step=$2 AND j.generation=$3 AND j.attempt=$4 AND j.lease_token=$5 AND j.state='leased' AND j.lease_expires_at>clock_timestamp() FOR UPDATE OF j,r",self.namespace,self.namespace),&[&fence.id,&fence.part,&fence.generation,&fence.attempt,&fence.lease_token]).await.map_err(unavailable)?;
+        let row = tx
+            .query_opt(
+                &format!(
+                    "SELECT r.cancel_requested OR r.restore_review_required,r.deadline_at>clock_timestamp() FROM {}.jobs j JOIN {}.runs r ON r.run_id=j.run_id WHERE j.run_id=$1 AND j.step=$2 AND j.generation=$3 AND j.attempt=$4 AND j.lease_token=$5 AND j.state='leased' AND j.lease_expires_at>clock_timestamp() FOR UPDATE OF j,r",
+                    self.namespace, self.namespace
+                ),
+                &[
+                    &fence.id,
+                    &fence.part,
+                    &fence.generation,
+                    &fence.attempt,
+                    &fence.lease_token,
+                ],
+            )
+            .await
+            .map_err(unavailable)?;
         let Some(row) = row else {
+            tx.commit().await.map_err(unavailable)?;
             return Ok(false);
         };
         if row.get::<_, bool>(0) || !row.get::<_, bool>(1) {
+            tx.commit().await.map_err(unavailable)?;
             return Ok(false);
         }
         if dispatch_risk {
@@ -3016,9 +3042,23 @@ impl Store {
     ) -> Result<Option<FrozenCommand>> {
         let client = self.client().await.map_err(unavailable)?;
         let fence = job.fence();
-        let row=client.query_opt(&format!(
-            "SELECT accepted.command FROM {0}.jobs accepted JOIN {0}.jobs waiting ON waiting.run_id=accepted.run_id WHERE accepted.run_id=$1 AND accepted.step=$6 AND accepted.state='delivered' AND NOT accepted.uncertain AND waiting.step=$2 AND waiting.generation=$3 AND waiting.attempt=$4 AND waiting.lease_token=$5 AND waiting.state='leased' AND waiting.lease_expires_at>clock_timestamp()",self.namespace),
-            &[&fence.id,&fence.part,&fence.generation,&fence.attempt,&fence.lease_token,&accepted_step]).await.map_err(unavailable)?;
+        let row = client
+            .query_opt(
+                &format!(
+                    "SELECT accepted.command FROM {0}.jobs accepted JOIN {0}.jobs waiting ON waiting.run_id=accepted.run_id WHERE accepted.run_id=$1 AND accepted.step=$6 AND accepted.state='delivered' AND NOT accepted.uncertain AND waiting.step=$2 AND waiting.generation=$3 AND waiting.attempt=$4 AND waiting.lease_token=$5 AND waiting.state='leased' AND waiting.lease_expires_at>clock_timestamp()",
+                    self.namespace
+                ),
+                &[
+                    &fence.id,
+                    &fence.part,
+                    &fence.generation,
+                    &fence.attempt,
+                    &fence.lease_token,
+                    &accepted_step,
+                ],
+            )
+            .await
+            .map_err(unavailable)?;
         row.and_then(|row| row.get::<_, Option<Value>>(0))
             .map(|value| self.open_value(fence.id, "command", accepted_step, &value))
             .transpose()
@@ -3042,11 +3082,40 @@ impl Store {
         let tx = client.transaction().await.map_err(unavailable)?;
         self.verify_transaction(&tx).await.map_err(unavailable)?;
         let fence = job.fence();
-        let valid=tx.query_opt(&format!("SELECT run_id FROM {}.jobs WHERE run_id=$1 AND step=$2 AND generation=$3 AND attempt=$4 AND lease_token=$5 AND state='leased' AND lease_expires_at>clock_timestamp() FOR UPDATE",self.namespace),&[&fence.id,&fence.part,&fence.generation,&fence.attempt,&fence.lease_token]).await.map_err(unavailable)?;
+        let valid = tx
+            .query_opt(
+                &format!(
+                    "SELECT run_id FROM {}.jobs WHERE run_id=$1 AND step=$2 AND generation=$3 AND attempt=$4 AND lease_token=$5 AND state='leased' AND lease_expires_at>clock_timestamp() FOR UPDATE",
+                    self.namespace
+                ),
+                &[
+                    &fence.id,
+                    &fence.part,
+                    &fence.generation,
+                    &fence.attempt,
+                    &fence.lease_token,
+                ],
+            )
+            .await
+            .map_err(unavailable)?;
         if valid.is_none() {
+            tx.commit().await.map_err(unavailable)?;
             return Ok(None);
         }
-        let Some(row)=tx.query_opt(&format!("SELECT w.timeout_at,clock_timestamp(),w.not_before,w.observations,w.started_at,GREATEST(w.interval_seconds,$3),COALESCE(w.timeout_at=r.service_deadline_at,false) FROM {0}.completion_waits w JOIN {0}.runs r ON r.run_id=w.run_id WHERE w.run_id=$1 AND w.step=$2 FOR UPDATE OF w",self.namespace),&[&fence.id,&fence.part,&interval]).await.map_err(unavailable)? else{return Ok(None)};
+        let Some(row) = tx
+            .query_opt(
+                &format!(
+                    "SELECT w.timeout_at,clock_timestamp(),w.not_before,w.observations,w.started_at,GREATEST(w.interval_seconds,$3),COALESCE(w.timeout_at=r.service_deadline_at,false) FROM {0}.completion_waits w JOIN {0}.runs r ON r.run_id=w.run_id WHERE w.run_id=$1 AND w.step=$2 FOR UPDATE OF w",
+                    self.namespace
+                ),
+                &[&fence.id, &fence.part, &interval],
+            )
+            .await
+            .map_err(unavailable)?
+        else {
+            tx.commit().await.map_err(unavailable)?;
+            return Ok(None);
+        };
         let timeout: DateTime<Utc> = row.get(0);
         let now: DateTime<Utc> = row.get(1);
         let not_before: DateTime<Utc> = row.get(2);
@@ -3057,6 +3126,7 @@ impl Store {
         let service_deadline = timed_out && row.get::<_, bool>(6);
         let ceiling = observation_limit(started, timeout, interval as u32);
         if now < not_before {
+            tx.commit().await.map_err(unavailable)?;
             return Ok(Some(if timed_out {
                 ObservationPermit::TimedOut { service_deadline }
             } else {
@@ -3067,13 +3137,22 @@ impl Store {
             }));
         }
         if observations as u32 >= ceiling {
+            tx.commit().await.map_err(unavailable)?;
             return Ok(Some(if timed_out {
                 ObservationPermit::TimedOut { service_deadline }
             } else {
                 ObservationPermit::Exhausted
             }));
         }
-        tx.execute(&format!("UPDATE {}.completion_waits SET read_at=$3,not_before=$3::timestamptz+$4::integer*interval '1 second',observations=observations+1,interval_seconds=$4 WHERE run_id=$1 AND step=$2",self.namespace),&[&fence.id,&fence.part,&now,&interval]).await.map_err(unavailable)?;
+        tx.execute(
+            &format!(
+                "UPDATE {}.completion_waits SET read_at=$3,not_before=$3::timestamptz+$4::integer*interval '1 second',observations=observations+1,interval_seconds=$4 WHERE run_id=$1 AND step=$2",
+                self.namespace
+            ),
+            &[&fence.id, &fence.part, &now, &interval],
+        )
+        .await
+        .map_err(unavailable)?;
         tx.commit().await.map_err(unavailable)?;
         Ok(Some(ObservationPermit::Observe {
             timed_out,
@@ -3271,32 +3350,29 @@ impl DispatchStore for Store {
         &self,
         tx: &Transaction<'_>,
     ) -> std::result::Result<(), DispatchError> {
-        let database: String = tx.query_one("SELECT current_database()", &[]).await?.get(0);
-        if database != self.database {
-            return Err(DispatchError::Unavailable);
-        }
         let row = tx
             .query_one(
                 &format!(
-                    "SELECT database_id,schema_version,active_flows_digest,admission_key_commitment,state_key_commitments FROM {}.control WHERE id",
+                    "SELECT current_database(),database_id,schema_version,active_flows_digest,admission_key_commitment,state_key_commitments FROM {}.control WHERE id",
                     self.namespace
                 ),
                 &[],
             )
             .await?;
-        if row.get::<_, String>(0) != self.security.database_id
-            || row.get::<_, i32>(1) != SCHEMA_VERSION
-            || row.get::<_, String>(3) != self.admission_key_marker()
+        if row.get::<_, &str>(0) != self.database
+            || row.get::<_, &str>(1) != self.security.database_id
+            || row.get::<_, i32>(2) != SCHEMA_VERSION
+            || row.get::<_, &str>(4) != self.admission_key_marker()
             || self
                 .flows_digest
                 .as_ref()
-                .is_some_and(|expected| row.get::<_, Option<String>>(2).as_ref() != Some(expected))
+                .is_some_and(|expected| row.get::<_, Option<&str>>(3) != Some(expected.as_str()))
         {
             return Err(DispatchError::Unavailable);
         }
         self.security
             .keys
-            .verify_custody(&self.security.database_id, &row.get::<_, Value>(4), false)
+            .verify_custody(&self.security.database_id, &row.get::<_, Value>(5), false)
             .map_err(|_| DispatchError::Unavailable)?;
         if self.replay_binding.is_some() {
             // The replay-only clone acquires this lock in Dispatch's owned
