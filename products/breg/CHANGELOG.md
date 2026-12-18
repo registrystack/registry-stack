@@ -287,7 +287,9 @@
   same stated actor. Such a download is refused with a concealed `404`
   without that grant, writes a subject access entry for each target, and
   is refused whole when the entry cannot be written. An erased file is
-  never the caller's own.
+  never the caller's own. To keep a reviewer or staff profile downloading
+  other people's files, give it a Record `get` grant on each target Record
+  type of the Action, with the row boundaries it should read under.
 - Added: the review-context read and its document and answer-file
   downloads, the task-grant context read, and a message review receipt
   write a subject access entry for each Record whose values they release,
