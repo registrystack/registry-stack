@@ -612,14 +612,14 @@ pub(crate) fn submission_block_detail_sql(first: usize) -> String {
             OR EXISTS (
               SELECT 1 FROM jsonb_array_elements(
                   COALESCE(p.snapshot#>'{{applicationPreconditions,targets}}','[]'::jsonb)) g
-               WHERE NOT ({ceiling}::jsonb->'read' ? (g->>'entityId'))
+               WHERE NOT COALESCE({ceiling}::jsonb->'read' ? (g->>'entityId'),false)
                   OR (jsonb_typeof({ceiling}::jsonb->'read'->(g->>'entityId'))='array'
                       AND EXISTS (
                         SELECT 1 FROM jsonb_object_keys(COALESCE(g->'values','{{}}'::jsonb)) k
                          WHERE NOT ({ceiling}::jsonb->'read'->(g->>'entityId') ? k))))
             OR EXISTS (
               SELECT 1 FROM jsonb_array_elements(COALESCE(p.snapshot->'inputTargets','[]'::jsonb)) i
-               WHERE NOT ({ceiling}::jsonb->'read' ? (i->>'recordType')))
+               WHERE NOT COALESCE({ceiling}::jsonb->'read' ? (i->>'recordType'),false))
             THEN 'outside-ceiling'
           ELSE NULL
         END"
