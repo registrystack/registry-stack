@@ -4703,6 +4703,27 @@ jobs:
             "${client_dir}/node_modules/playwright-core/index.mjs" \
             "${RUNNER_TEMP}/${name}"
 
+      # The example stays out of the preview rosters: only its offline tests run,
+      # with no network and no rstack dev start. A skip fails the step.
+      - name: Test the DHIS2 publisher example offline
+        if: needs.changes.outputs.service_previews == 'true'
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+          name="$(npm pack "${GITHUB_WORKSPACE}/clients/typescript" --ignore-scripts --silent --pack-destination "${RUNNER_TEMP}")"
+          copies="${RUNNER_TEMP}/dhis2-publisher-example"
+          mkdir -p "${copies}"
+          cp -R "${GITHUB_WORKSPACE}/products/platform/examples/service-previews/dhis2-publisher" "${copies}/"
+          node "${GITHUB_WORKSPACE}/products/platform/scripts/prepare-service-preview-locks.mjs" "${RUNNER_TEMP}/${name}" "${copies}"
+          npm ci --prefix "${copies}/dhis2-publisher" --ignore-scripts --no-audit --no-fund
+          report="${RUNNER_TEMP}/dhis2-publisher.tap"
+          (cd "${copies}/dhis2-publisher" && node --test --test-reporter=spec --test-reporter-destination=stdout \
+            --test-reporter=tap --test-reporter-destination="${report}" functions/publish-dhis2/*.test.mjs)
+          if ! grep -qx '# skipped 0' "${report}"; then
+            echo "::error::A DHIS2 publisher example test skipped, so it proved nothing."
+            exit 1
+          fi
+
   typescript-live:
     name: TypeScript live against running products
     needs: [changes, rust-policy]
