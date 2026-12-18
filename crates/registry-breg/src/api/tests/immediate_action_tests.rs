@@ -3268,14 +3268,14 @@ impl BoundGrantFixture {
     }
 
     /// The matching token, then the grant naming another principal, then the
-    /// grant naming another purpose the profile also allows. Each verifies.
+    /// matching grant on a request for another purpose the profile also
+    /// allows. The authenticator takes a grant request's purpose from the
+    /// grant, so the last is built directly to exercise the route guard.
     async fn variants(&self) -> [VerifiedRequestClaims; 3] {
         let mut other_principal = self.token.clone();
         other_principal["registry_principal"] = json!("someone-else");
-        let mut other_purpose = self.token.clone();
-        other_purpose["registry_purpose"] = json!("case-audit");
         let mut verified = Vec::new();
-        for token in [self.token.clone(), other_principal, other_purpose] {
+        for token in [self.token.clone(), other_principal] {
             verified.push(
                 self.auth
                     .authenticate(&self.idp.mint_token(token))
@@ -3283,6 +3283,8 @@ impl BoundGrantFixture {
                     .unwrap(),
             );
         }
+        let other_purpose = verified[0].clone().with_purpose_for_test("case-audit");
+        verified.push(other_purpose);
         verified.try_into().unwrap()
     }
 }

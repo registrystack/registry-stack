@@ -326,6 +326,15 @@ async fn authenticator(
     registry: &registry_breg::CompiledRegistry,
     idp: &MockIdp,
 ) -> RegistryAuthenticator {
+    authenticator_reading_purpose_from(registry, idp, "registry_purpose").await
+}
+
+/// An authenticator whose direct tokens carry their purpose in `purpose_claim`.
+async fn authenticator_reading_purpose_from(
+    registry: &registry_breg::CompiledRegistry,
+    idp: &MockIdp,
+    purpose_claim: &str,
+) -> RegistryAuthenticator {
     let mut verifier = oidc_verifier_config(idp.issuer(), vec!["urn:example:breg".into()]);
     verifier.allowed_clients = vec!["agent-client".into()];
     RegistryAuthenticator::new(
@@ -336,7 +345,7 @@ async fn authenticator(
             JwksFetcherConfig::defaults(),
             FetchUrlPolicy::https_or_loopback(),
         )),
-        AuthorityClaimConfig::new("registry_principal", Some("registry_purpose".into())),
+        AuthorityClaimConfig::new("registry_principal", Some(purpose_claim.into())),
     )
     .unwrap()
 }
@@ -1104,5 +1113,26 @@ async fn cancel_only_task_grant_gets_no_decision_or_input_on_its_response() {
         assert!(cancelled.get(member).is_none(), "{member}: {cancelled}");
     }
     assert!(!cancelled.to_string().contains("Task reason canary"));
+    fixture.finish().await;
+}
+
+/// A task-grant Proposal is started and submitted for the verified grant's
+/// purpose, so a deployment whose direct purpose claim is another name still
+/// serves the grant tokens, which carry only `registry_purpose`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn task_proposal_purpose_comes_from_the_grant_when_direct_purpose_is_another_claim() {
+    let status = status();
+    let checker = status.clone();
+    let fixture = client_http::ClientFixture::start_with_mutations(
+        registry(false, false),
+        clerk(),
+        move |service| service.with_task_status(checker),
+    )
+    .await;
+    let target = create_target(&fixture, "grant-purpose").await;
+    let idp = MockIdp::start().await;
+    let auth = authenticator_reading_purpose_from(&fixture.registry, &idp, "request_purpose").await;
+    let (_, submitted, _) = submit_with_task(&fixture, &auth, &idp, &target, "grant-purpose").await;
+    assert_eq!(submitted["state"], "submitted", "{submitted}");
     fixture.finish().await;
 }

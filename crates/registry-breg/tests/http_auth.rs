@@ -1826,11 +1826,11 @@ async fn delegated_read_status(harness: &Harness, token: &str) -> StatusCode {
 }
 
 #[tokio::test]
-async fn task_grant_must_name_the_request_principal_and_purpose() {
+async fn task_grant_must_name_the_request_principal_and_decides_its_purpose() {
     // The deployment reads the principal from a claim other than `sub` and the
-    // request purpose from a claim other than the grant's contextual purpose,
-    // and the task profile accepts two purposes. The grant still binds only
-    // the request that names its own principal and purpose.
+    // direct-token purpose from a claim other than the grant's purpose, and
+    // the task profile accepts two purposes. The grant binds only the request
+    // that names its own principal, and the request is for the grant's purpose.
     let source = CONTEXTUAL_PROJECT
         .replace("principalClaim: sub", "principalClaim: registry_principal")
         .replace(
@@ -1856,20 +1856,98 @@ async fn task_grant_must_name_the_request_principal_and_purpose() {
     );
     assert_eq!(harness.records.calls.load(Ordering::SeqCst), 1);
 
-    for (claim, value) in [
-        ("registry_principal", "another-principal-never-rendered"),
-        ("registry_purpose", "record-audit"),
-    ] {
-        let mut mismatched = claims.clone();
-        mismatched[claim] = json!(value);
-        let token = harness.signed_token(mismatched, "JWT");
+    let mut mismatched = claims.clone();
+    mismatched["registry_principal"] = json!("another-principal-never-rendered");
+    let token = harness.signed_token(mismatched, "JWT");
+    assert_eq!(
+        delegated_read_status(&harness, &token).await,
+        StatusCode::FORBIDDEN,
+        "a grant that does not name the request's principal is refused"
+    );
+    assert_eq!(harness.records.calls.load(Ordering::SeqCst), 1);
+
+    let mut audit = claims;
+    audit["registry_purpose"] = json!("record-audit");
+    let token = harness.signed_token(audit, "JWT");
+    assert_eq!(
+        delegated_read_status(&harness, &token).await,
+        StatusCode::OK,
+        "a grant for another accepted purpose is served for that purpose"
+    );
+    assert_eq!(harness.records.calls.load(Ordering::SeqCst), 2);
+}
+
+#[tokio::test]
+async fn task_grant_request_purpose_is_the_verified_grant_purpose() {
+    // Direct tokens carry their purpose in `request_purpose`. A task-grant
+    // request is for the grant's own `registry_purpose`, whatever the
+    // configured claim carries or omits. The task profile accepts only
+    // `record-review`, and the grant binding compares the grant's purpose
+    // with the request purpose, so each served read was for `record-review`.
+    let harness = contextual_harness_with(
+        CONTEXTUAL_PROJECT,
+        AuthorityClaimConfig::new("sub", Some("request_purpose".to_owned())),
+        None,
+    )
+    .await;
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let mut grant = delegated_task_claims(now);
+    grant.as_object_mut().unwrap().remove("request_purpose");
+    let token = harness.signed_token(grant.clone(), "JWT");
+    assert_eq!(
+        delegated_read_status(&harness, &token).await,
+        StatusCode::OK,
+        "a grant token without the configured purpose claim is served"
+    );
+
+    for value in [json!("record-audit"), json!(["record-review"])] {
+        grant["request_purpose"] = value;
+        let token = harness.signed_token(grant.clone(), "JWT");
         assert_eq!(
             delegated_read_status(&harness, &token).await,
-            StatusCode::FORBIDDEN,
-            "a grant that does not name the request's {claim} value is refused"
+            StatusCode::OK,
+            "the configured claim on a grant token does not name the request purpose"
         );
-        assert_eq!(harness.records.calls.load(Ordering::SeqCst), 1);
     }
+    assert_eq!(harness.records.calls.load(Ordering::SeqCst), 3);
+}
+
+#[tokio::test]
+async fn direct_token_purpose_is_read_from_the_configured_claim() {
+    let harness = contextual_harness_with(
+        CONTEXTUAL_PROJECT,
+        AuthorityClaimConfig::new("sub", Some("request_purpose".to_owned())),
+        None,
+    )
+    .await;
+    let path = format!("/v1/records/cases/{RECORD_ID}?accessProfile=standing-human");
+    let direct = json!({
+        "aud": AUDIENCE,
+        "sub": PRINCIPAL,
+        "azp": "agent-client",
+        "registry_actor_kind": "human",
+        "request_purpose": "record-review",
+        "registry_purpose": "record-audit",
+        "scope": "registry.read",
+    });
+    let token = harness.signed_token(direct.clone(), "JWT");
+    let response = harness.send(&path, &[bearer(&token)], None).await;
+    assert_eq!(response.status(), StatusCode::OK);
+
+    let mut swapped = direct;
+    swapped["request_purpose"] = json!("record-audit");
+    swapped["registry_purpose"] = json!("record-review");
+    let token = harness.signed_token(swapped, "JWT");
+    let response = harness.send(&path, &[bearer(&token)], None).await;
+    assert_eq!(
+        response.status(),
+        StatusCode::FORBIDDEN,
+        "a direct token never takes its purpose from `registry_purpose`"
+    );
+    assert_eq!(harness.records.calls.load(Ordering::SeqCst), 1);
 }
 
 #[tokio::test]

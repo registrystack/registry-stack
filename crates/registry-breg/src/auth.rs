@@ -765,13 +765,6 @@ impl RegistryAuthenticator {
             }
         })
         .map_err(|error| error.because(FailedCheck::TokenClaims))?;
-        let purpose = self
-            .purpose_claim
-            .as_deref()
-            .map(|name| optional_direct_string(claims.get(name)))
-            .transpose()
-            .map_err(|error| error.because(FailedCheck::TokenClaims))?
-            .flatten();
         if verified.scopes.len() > MAX_SCOPE_VALUES {
             return Err(invalid_claims(FailedCheck::TokenClaims));
         }
@@ -851,6 +844,18 @@ impl RegistryAuthenticator {
             task_grant_token_lifetime(verified.claims.iat, verified.claims.exp, now, rules.leeway)
                 .map_err(invalid_claims)?;
         }
+        // A task-grant request is for the purpose its verified grant names.
+        // The configured purpose claim names the purpose of a direct token.
+        let purpose = match &grant {
+            Some(grant) => Some(grant.purpose().to_owned()),
+            None => self
+                .purpose_claim
+                .as_deref()
+                .map(|name| optional_direct_string(claims.get(name)))
+                .transpose()
+                .map_err(|error| error.because(FailedCheck::TokenClaims))?
+                .flatten(),
+        };
         let grant_subjects = if grant.is_some() {
             bounded_identity(claims.get("identity"))
                 .map_err(|error| error.because(FailedCheck::TaskGrantClaims))?

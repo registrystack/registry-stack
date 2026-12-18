@@ -18,7 +18,7 @@ Base Registry Engine (BReg) admits two agent patterns under `actorKind: agent`: 
 Author `taskGrant: { sourceIssuer: "https://..." }` only in project `accessProfiles` (`actorKind: agent`, exact `requesterClients`, `requiredPurposes`). Modules cannot contribute task-grant profiles (`breg.access-profile.task-grant-module-forbidden`). Task tokens never fall back to standing profiles.
 
 - **Token lifetime ceiling**: task-grant tokens must carry `iat`, have `exp - iat <= 900` seconds (regardless of issuer `maximumTokenLifetimeSeconds`), and have `iat <= now + leewayMilliseconds`.
-- **Principal, purpose, and bounds**: the grant must match the profile's configured principal and purpose claims, the BReg audience, and all compiled collections and operations of the profile. Extra bounds in the grant add no fields or operations. Action and Proposal routes check `action:<id>` and `proposal:` bounds against the matching permission, and wrong-resource or partial bounds are refused.
+- **Principal, purpose, and bounds**: the grant must match the profile's configured principal claim, the BReg audience, and all compiled collections and operations of the profile. The request purpose is the grant's `registry_purpose`, which must be one of the profile's `requiredPurposes`. Extra bounds in the grant add no fields or operations. Action and Proposal routes check `action:<id>` and `proposal:` bounds against the matching permission, and wrong-resource or partial bounds are refused.
 - **Row boundaries**: for task-grant tokens, row-boundary claims other than `sub` resolve only from the grant's signed `identity` object (flat token claims are ignored). Profiles or targets without a claim or membership boundary trigger `breg.access-profile.task-grant-rows-unbound`.
 - **Live status scope**: BReg verifies fresh Casework status on Proposal `get`, Proposal `list`, and every new governed mutation (including Proposal application). Record reads (`get`, `lookup`, `list`, `revisions`, `snapshot`) skip live status checks and stay valid until the earlier of token or grant expiry.
 
@@ -27,7 +27,8 @@ Author `taskGrant: { sourceIssuer: "https://..." }` only in project `accessProfi
     scoped_task_grant_profile_without_row_boundaries_is_flagged_everywhere,
     task_grant_profile_with_row_boundaries_draws_no_finding;
     crates/registry-breg/src/task_grant/tests.rs a_scheduling_grant_is_refused_by_the_breg_binding;
-    crates/registry-breg/tests/postgres_action_task_grants.rs. */}
+    crates/registry-breg/tests/postgres_action_task_grants.rs;
+    crates/registry-breg/tests/http_auth.rs task_grant_request_purpose_is_the_verified_grant_purpose. */}
 {/* TODO[evidence]: no named test asserts that a flat token claim is ignored in favor of the signed identity object, or that a grant naming more bounds than the profile is admitted. */}
 
 ## Standing native agents

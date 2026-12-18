@@ -318,7 +318,7 @@ and keep token lifetimes short. See the
 | `exp`, `iat`, `nbf` | Lifetime `<= maximumTokenLifetimeSeconds` (max 7200). Skew `<= leewayMilliseconds` (max 300000). |
 | `azp` or `client_id` | Listed in `allowedClients` (unless `unrestricted`). |
 | `scope` (`scopeClaim`) | Single claim carrying every required permission (string split on `scopeSeparator` or string array). |
-| principal and purpose | `authorityClaims.principal` matches each profile's `principalClaim` (no fallback). `authorityClaims.purpose` is required when `requiredPurposes` is set. |
+| principal and purpose | `authorityClaims.principal` matches each profile's `principalClaim` (no fallback). `authorityClaims.purpose` is required when `requiredPurposes` is set. A task-grant request takes its purpose from the grant, not from this claim. |
 | `registry_actor_kind` | Direct tokens carry `human`, `agent`, or `service` matching profile `actorKind` if declared. Verified trusted-actor exchanges always classify as `agent` and require `actorKind: agent`. |
 | assignment claims | Scalar for `equals` row boundaries, array for `in` boundaries, derived by the issuer from trusted assignments. |
 
