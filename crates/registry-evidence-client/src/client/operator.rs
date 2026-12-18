@@ -471,12 +471,6 @@ mod tests {
             ),
             (
                 409,
-                "idempotency.in-progress",
-                "Idempotent request is in progress",
-                "a request under this idempotency key has not finished; repeat it later",
-            ),
-            (
-                409,
                 "credential-status.transition-refused",
                 "Credential status change refused",
                 "the entry's status does not allow this change; revocation is final",

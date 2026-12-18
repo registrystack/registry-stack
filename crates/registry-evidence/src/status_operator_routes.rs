@@ -2,11 +2,13 @@
 //! suspend, revoke and reinstate of one entry.
 //!
 //! These routes are the operator surface of the `evidence credential-status`
-//! subcommands. They call the same operator layer
-//! ([`CredentialStatus::apply_operator_change`] and
-//! [`CredentialStatus::pending_report`]); the one difference is the actor,
-//! which here is the verified subject of the admitted caller and never a
-//! stated operator reference.
+//! subcommands. They run the same transition step and audit record as
+//! [`CredentialStatus::apply_operator_change`], through
+//! [`CredentialStatus::apply_operator_request`], which also claims the
+//! idempotency key and stores the answer in the change's own transaction,
+//! and they read [`CredentialStatus::pending_report`]. The actor here is the
+//! verified subject of the admitted caller, never a stated operator
+//! reference.
 //!
 //! The routes do not admit a caller. The admission layer in front of
 //! [`status_operator_router`] verifies the caller and inserts its subject as
@@ -39,7 +41,7 @@ use crate::runtime::EvidenceRuntime;
 use crate::server::{bytes_response, problem_response};
 use crate::status::{
     CaseReference, CredentialStatus, OperatorAction, OperatorActor, OperatorChange,
-    OperatorRequestClaim, PendingItem, ReasonCategory, StatusTarget,
+    OperatorRequestAnswer, OperatorRequestKey, PendingItem, ReasonCategory, StatusTarget,
 };
 
 /// The pending reinstatements, a page at a time.
@@ -311,36 +313,6 @@ async fn change(
     let (Ok(key_reference), Ok(request_reference)) = references else {
         return problem_response(PlainCode::ServiceUnavailable, "audit-reference", &operation);
     };
-    let claim = status
-        .ledger()
-        .claim_operator_request(status.reserved(), &key_reference, &request_reference)
-        .await;
-    match claim {
-        Ok(OperatorRequestClaim::Fresh) => {}
-        Ok(OperatorRequestClaim::Replay(answer)) => return answer_response(&answer, &operation),
-        Ok(OperatorRequestClaim::KeyReused) => {
-            return problem_response(
-                PlainCode::IdempotencyKeyReused,
-                "operator-idempotency-key",
-                &operation,
-            )
-        }
-        Ok(OperatorRequestClaim::InProgress) => {
-            return problem_response(
-                PlainCode::IdempotencyInProgress,
-                "operator-idempotency-key",
-                &operation,
-            )
-        }
-        Err(_) => {
-            return problem_response(
-                PlainCode::ServiceUnavailable,
-                "credential-status",
-                &operation,
-            )
-        }
-    }
-
     let change = OperatorChange {
         action,
         target,
@@ -348,50 +320,31 @@ async fn change(
         case_reference,
         reason,
     };
-    // The change runs as its own task, so a caller that goes away cannot
-    // stop it between a committed change and its recorded answer.
+    // The request runs as its own task, so a caller that goes away does not
+    // cut its transaction short.
     let task = tokio::spawn(async move {
-        let audit = runtime.audit();
-        let assurance_profile = runtime.bundle().config.assurance_profile;
-        let report = match status
-            .apply_operator_change(audit, assurance_profile, &change)
-            .await
-        {
-            Ok(report) => report,
-            Err(_) => {
-                // A failed change claims nothing, so a repeat runs it again.
-                // A release that fails leaves the key answering in progress.
-                if status
-                    .ledger()
-                    .release_operator_request(status.reserved(), &key_reference)
-                    .await
-                    .is_err()
-                {
-                    tracing::warn!(
-                        safe_error_category = "operator-idempotency-release",
-                        "a failed credential status change left its idempotency key claimed"
-                    );
-                }
-                return None;
-            }
+        let key = OperatorRequestKey {
+            key_reference: &key_reference,
+            request_reference: &request_reference,
         };
-        let answer = serde_json::to_string(&report).ok()?;
-        if status
-            .ledger()
-            .complete_operator_request(status.reserved(), &key_reference, &answer)
+        status
+            .apply_operator_request(
+                runtime.audit(),
+                runtime.bundle().config.assurance_profile,
+                &change,
+                &key,
+            )
             .await
-            .is_err()
-        {
-            tracing::warn!(
-                safe_error_category = "operator-idempotency-record",
-                "a credential status change applied but its idempotency key holds no answer"
-            );
-            return None;
-        }
-        Some(answer)
     });
     match task.await {
-        Ok(Some(answer)) => answer_response(&answer, &operation),
+        Ok(Ok(OperatorRequestAnswer::Report { report, .. })) => {
+            answer_response(&report, &operation)
+        }
+        Ok(Ok(OperatorRequestAnswer::KeyReused)) => problem_response(
+            PlainCode::IdempotencyKeyReused,
+            "operator-idempotency-key",
+            &operation,
+        ),
         _ => problem_response(
             PlainCode::ServiceUnavailable,
             "credential-status",
@@ -599,7 +552,7 @@ mod tests {
             let conflicts = operation["responses"]["409"]["content"]["application/problem+json"]
                 ["schema"]["oneOf"]
                 .as_array()
-                .expect("three conflicts")
+                .expect("two conflicts")
                 .iter()
                 .map(|variant| variant["allOf"][1]["properties"]["code"]["enum"][0].clone())
                 .collect::<Vec<_>>();
@@ -607,7 +560,6 @@ mod tests {
                 conflicts,
                 [
                     "idempotency.key-reused",
-                    "idempotency.in-progress",
                     "credential-status.transition-refused"
                 ],
                 "{route}"

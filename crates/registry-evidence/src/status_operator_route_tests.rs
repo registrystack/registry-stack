@@ -360,8 +360,7 @@ fn revocation_by_route_is_terminal() {
     assert_eq!(rows[0]["to_status"], 1);
 }
 
-/// Every refused request changes nothing, and a request refused before the
-/// change claims no key.
+/// Every refused request changes nothing and claims no key.
 #[test]
 fn refused_requests_change_nothing() {
     let database_url = status_database_url();
@@ -413,7 +412,7 @@ fn refused_requests_change_nothing() {
         assert_eq!(problem_code(&response), "resource.not-found");
         assert_eq!(entry_status(&runtime, &status).await, EntryStatus::Valid);
 
-        // The key refused before the change was never claimed.
+        // A refused request never claimed its key.
         let response = post_change(&operator, SUSPENSIONS_ROUTE, "k-3", &body).await;
         assert_eq!(response.status_code(), 200, "{}", response.text());
     });
@@ -434,7 +433,10 @@ fn refused_requests_change_nothing() {
                 .expect("the claims count")
                 .get::<_, i64>(0)
         });
-    assert_eq!(claimed, 2, "the unknown entry and the last suspension");
+    assert_eq!(
+        claimed, 1,
+        "only the last suspension: a refusal claims no key"
+    );
 }
 
 /// The pending list pages in list and index order under a cursor, and an
@@ -531,11 +533,12 @@ fn the_pending_list_pages() {
     });
 }
 
-/// A key whose change never recorded an answer, as when the process stops
-/// between the change and the record, answers in progress and changes
-/// nothing; the change runs again under a new key.
+/// A request whose answer cannot be written after its change was decided,
+/// as when the process stops between the change and the record, commits
+/// nothing: the same key then writes the change cleanly, and a repeat
+/// answers that first answer.
 #[test]
-fn a_claim_without_an_answer_answers_in_progress() {
+fn a_change_interrupted_before_its_answer_leaves_the_key_free() {
     let database_url = status_database_url();
     let url = database_url.clone();
     with_deployment(&database_url, move |_, runtime, http| async move {
@@ -543,16 +546,49 @@ fn a_claim_without_an_answer_answers_in_progress() {
         let entry = named(&entry_of(&status).0);
         let operator = operator_server(&runtime);
         let body = change_body(&entry, "lost-device");
+        let administrator = administrator(&url).await;
+        administrator
+            .batch_execute(
+                "CREATE FUNCTION evidence_status.interrupt_answer() RETURNS trigger \
+                 LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'interrupted'; END $$; \
+                 CREATE TRIGGER interrupt_answer BEFORE UPDATE ON evidence_status.operator_requests \
+                 FOR EACH ROW EXECUTE FUNCTION evidence_status.interrupt_answer();",
+            )
+            .await
+            .expect("the interruption is installed");
+        let interrupted = post_change(&operator, SUSPENSIONS_ROUTE, "stopped-1", &body).await;
+        assert_eq!(interrupted.status_code(), 503, "{}", interrupted.text());
+        assert_eq!(entry_status(&runtime, &status).await, EntryStatus::Valid);
+        let claims: i64 = administrator
+            .query_one(
+                "SELECT count(*) FROM evidence_status.operator_requests",
+                &[],
+            )
+            .await
+            .expect("the claims count")
+            .get(0);
+        assert_eq!(
+            claims, 0,
+            "the interrupted claim rolled back with the change"
+        );
+        administrator
+            .batch_execute(
+                "DROP TRIGGER interrupt_answer ON evidence_status.operator_requests; \
+                 DROP FUNCTION evidence_status.interrupt_answer();",
+            )
+            .await
+            .expect("the interruption is removed");
+
         let first = post_change(&operator, SUSPENSIONS_ROUTE, "stopped-1", &body).await;
         assert_eq!(first.status_code(), 200, "{}", first.text());
-        administrator(&url)
-            .await
-            .batch_execute("UPDATE evidence_status.operator_requests SET answer = NULL")
-            .await
-            .expect("the answer is cleared");
+        assert_eq!(first.json::<Value>()["changed"], 1);
+        assert_eq!(
+            entry_status(&runtime, &status).await,
+            EntryStatus::Suspended
+        );
         let repeat = post_change(&operator, SUSPENSIONS_ROUTE, "stopped-1", &body).await;
-        assert_eq!(repeat.status_code(), 409);
-        assert_eq!(problem_code(&repeat), "idempotency.in-progress");
+        assert_eq!(repeat.status_code(), 200);
+        assert_eq!(repeat.as_bytes(), first.as_bytes());
         let other = post_change(
             &operator,
             SUSPENSIONS_ROUTE,
@@ -561,9 +597,6 @@ fn a_claim_without_an_answer_answers_in_progress() {
         )
         .await;
         assert_eq!(problem_code(&other), "idempotency.key-reused");
-        let fresh = post_change(&operator, SUSPENSIONS_ROUTE, "stopped-2", &body).await;
-        assert_eq!(fresh.status_code(), 200);
-        assert_eq!(fresh.json::<Value>()["unchanged"], 1);
     });
     assert_eq!(transition_rows_blocking(&database_url).len(), 1);
 }

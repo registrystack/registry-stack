@@ -178,7 +178,6 @@ pub(crate) fn is_refusal_code(code: ProblemCode) -> bool {
         | ProblemCode::ServiceUnavailable
         | ProblemCode::ResourceNotFound
         | ProblemCode::IdempotencyKeyReused
-        | ProblemCode::IdempotencyInProgress
         | ProblemCode::StatusTransitionRefused => false,
     }
 }
