@@ -1206,12 +1206,16 @@ fn blocked_event_destinations_bound(
 /// refused activation perform the pure guard above without changing work.
 ///
 /// On an Action unchanged against the verified `predecessor`, a draft is
-/// saved input, so it takes the candidate's revision, and each unblocked
+/// saved input, so it takes the candidate's revision. An unblocked
 /// submission frozen under another revision gets a proof-free carry row for
 /// this activation, which the runtime gates and row policies accept in place
-/// of revision equality. Every other open Proposal not frozen under the
-/// candidate's revision, and without a carry row, is blocked. A block is never
-/// lifted: its Review and jobs were withdrawn when it was set.
+/// of revision equality, only when it stood under the `replaced` activation:
+/// it is frozen under the revision the predecessor archive stored for the
+/// Action, or the replaced activation holds a carry row for the same
+/// submission, frozen revision and effects. Every other open Proposal not
+/// frozen under the candidate's revision, and without a carry row, is
+/// blocked. A block is never lifted: its Review and jobs were withdrawn when
+/// it was set.
 ///
 /// Each Proposal this activation newly blocks advances its workflow revision
 /// and gets one `blocked` lifecycle event, captured under the `target`
@@ -1220,6 +1224,7 @@ fn blocked_event_destinations_bound(
 pub(crate) async fn mark_incompatible_proposals(
     transaction: &tokio_postgres::Transaction<'_>,
     candidate: &CompiledRegistry,
+    replaced: Option<&ExpectedRegistryIdentity>,
     target: &ExpectedRegistryIdentity,
     predecessor: Option<&crate::package::CompiledRegistryMigrationBaseline>,
     events: crate::proposal_events::ActivationEventCapture<'_>,
@@ -1231,6 +1236,13 @@ pub(crate) async fn mark_incompatible_proposals(
     let activation =
         Uuid::parse_str(&target.activation_id).map_err(|_| ProposalRetentionError::Unavailable)?;
     let source = crate::hooks::delivery_source(&target.package_id, events.instance_id());
+    // The activation this one replaces, as the caller passed it: the
+    // registry state row already names the target here.
+    let replaced_digest = replaced.map(|replaced| replaced.package_digest.as_str());
+    let replaced_activation = replaced
+        .map(|replaced| Uuid::parse_str(&replaced.activation_id))
+        .transpose()
+        .map_err(|_| ProposalRetentionError::Unavailable)?;
     let unchanged = unchanged_proposal_actions(candidate, predecessor);
     for action in &candidate.actions().actions {
         let CompiledActionExecution::Proposal { proposal } = &action.execution else {
@@ -1251,6 +1263,14 @@ pub(crate) async fn mark_incompatible_proposals(
                 .system_apply_grant
                 .as_ref()
                 .map(|grant| grant.revision.as_str());
+            // The revision string the archive stored, which an earlier
+            // release may have computed differently from this one.
+            let archived_revision = predecessor
+                .actions
+                .actions
+                .iter()
+                .find(|previous| previous.id == action.id)
+                .map(|previous| previous.definition_revision.as_str());
             transaction
                 .execute(
                     "INSERT INTO registry_internal.registry_proposal_activation_compatibility
@@ -1266,6 +1286,13 @@ pub(crate) async fn mark_incompatible_proposals(
                          USING(action_id,proposal_id,submission_version)
                       WHERE s.action_id=$1 AND s.state='submitted' AND s.blocked_reason IS NULL
                         AND s.action_revision<>$2 AND p.erased_at IS NULL
+                        AND (s.action_revision=$7 OR EXISTS (
+                            SELECT 1 FROM registry_internal.registry_proposal_activation_compatibility r
+                             WHERE r.action_id=s.action_id AND r.proposal_id=s.proposal_id
+                               AND r.submission_version=s.submission_version
+                               AND r.frozen_action_revision=s.action_revision
+                               AND r.effect_digest=p.effect_digest
+                               AND r.candidate_package_digest=$8 AND r.activation_id=$9))
                      ON CONFLICT DO NOTHING",
                     &[
                         &action.id,
@@ -1274,6 +1301,9 @@ pub(crate) async fn mark_incompatible_proposals(
                         &predecessor.package_digest,
                         &candidate_digest,
                         &activation,
+                        &archived_revision,
+                        &replaced_digest,
+                        &replaced_activation,
                     ],
                 )
                 .await
@@ -1381,6 +1411,7 @@ pub async fn mark_incompatible_proposals_for_test(
     mark_incompatible_proposals(
         transaction,
         candidate,
+        None,
         &target,
         None,
         crate::proposal_events::ActivationEventCapture::new("activation-test"),

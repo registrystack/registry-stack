@@ -429,6 +429,19 @@ async fn successor_client(
     registry: registry_breg::CompiledRegistry,
     identity: registry_breg::postgres::ExpectedRegistryIdentity,
 ) -> client_http::ClientHttp {
+    client_http::ClientHttp::start(
+        registry_breg::api::router(successor_service(fixture, registry, identity)),
+        claims(),
+    )
+    .await
+}
+
+#[cfg(feature = "tooling")]
+fn successor_service(
+    fixture: &client_http::ClientFixture,
+    registry: registry_breg::CompiledRegistry,
+    identity: registry_breg::postgres::ExpectedRegistryIdentity,
+) -> std::sync::Arc<registry_breg::api::HttpService> {
     use registry_breg::api::{HttpService, ReadRuntimeIdentity};
     use registry_breg::postgres::{
         PostgresRecordMutationService, PostgresRecordReadService, RegistryLockKey,
@@ -478,7 +491,48 @@ async fn successor_client(
         cursors,
     )
     .with_postgres_mutations(Arc::new(mutations));
-    client_http::ClientHttp::start(registry_breg::api::router(Arc::new(service)), claims()).await
+    Arc::new(service)
+}
+
+/// Send one request through the real router as the clerk.
+#[cfg(feature = "tooling")]
+async fn clerk_request(
+    service: std::sync::Arc<registry_breg::api::HttpService>,
+    method: &str,
+    path: &str,
+    headers: &[(&str, &str)],
+    body: Option<Value>,
+) -> (axum::http::StatusCode, axum::http::HeaderMap, Value) {
+    use tower::ServiceExt;
+    let mut request = axum::http::Request::builder()
+        .method(method)
+        .uri(path)
+        .header("content-type", "application/json");
+    for (name, value) in headers {
+        request = request.header(*name, *value);
+    }
+    let response = registry_breg::api::router(service)
+        .layer(axum::Extension(claims()))
+        .oneshot(
+            request
+                .body(body.map_or_else(axum::body::Body::empty, |body| {
+                    axum::body::Body::from(serde_json::to_vec(&body).unwrap())
+                }))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let status = response.status();
+    let headers = response.headers().clone();
+    let bytes = axum::body::to_bytes(response.into_body(), 1 << 22)
+        .await
+        .unwrap();
+    let value = if bytes.is_empty() {
+        Value::Null
+    } else {
+        serde_json::from_slice(&bytes).unwrap()
+    };
+    (status, headers, value)
 }
 
 #[cfg(feature = "tooling")]
@@ -814,18 +868,131 @@ fn unchanged_action_without_cancel(source: &Value) -> Value {
     candidate
 }
 
+/// Every submitted Proposal is frozen under its Action's current revision,
+/// carried by the active activation, or blocked. Run after each activation.
+#[cfg(feature = "tooling")]
+async fn assert_every_submission_is_current_carried_or_blocked(
+    fixture: &client_http::ClientFixture,
+    registry: &registry_breg::CompiledRegistry,
+    active: &registry_breg::postgres::ExpectedRegistryIdentity,
+) {
+    let (actions, revisions): (Vec<String>, Vec<String>) = registry
+        .actions()
+        .actions
+        .iter()
+        .map(|action| (action.id.clone(), action.definition_revision.clone()))
+        .unzip();
+    let escaped = fixture
+        .database
+        .admin
+        .query(
+            "SELECT s.proposal_id FROM registry_internal.registry_proposal_state s
+               LEFT JOIN unnest($1::text[],$2::text[]) AS current(action_id,revision)
+                 ON current.action_id=s.action_id
+              WHERE s.state='submitted'
+                AND NOT (s.action_revision IS NOT DISTINCT FROM current.revision
+                  OR s.blocked_reason IS NOT NULL
+                  OR EXISTS (
+                    SELECT 1 FROM registry_internal.registry_proposal_activation_compatibility c
+                     WHERE c.action_id=s.action_id AND c.proposal_id=s.proposal_id
+                       AND c.submission_version=s.submission_version
+                       AND c.frozen_action_revision=s.action_revision
+                       AND c.current_action_revision=current.revision
+                       AND c.candidate_package_digest=$3 AND c.activation_id::text=$4))",
+            &[
+                &actions,
+                &revisions,
+                &active.package_digest,
+                &active.activation_id,
+            ],
+        )
+        .await
+        .unwrap();
+    assert!(
+        escaped.is_empty(),
+        "submissions neither current, carried by the active activation, nor blocked: {:?}",
+        escaped
+            .iter()
+            .map(|row| row.get::<_, uuid::Uuid>(0))
+            .collect::<Vec<_>>()
+    );
+}
+
+/// Carry rows that name this Proposal for one activation.
+#[cfg(feature = "tooling")]
+async fn carry_rows(fixture: &client_http::ClientFixture, id: &str, activation: &str) -> i64 {
+    fixture
+        .database
+        .admin
+        .query_one(
+            "SELECT count(*) FROM registry_internal.registry_proposal_activation_compatibility
+              WHERE proposal_id=$1 AND activation_id::text=$2",
+            &[&uuid::Uuid::parse_str(id).unwrap(), &activation],
+        )
+        .await
+        .unwrap()
+        .get(0)
+}
+
+/// Prepare Apply on the observed submission and run it.
+#[cfg(feature = "tooling")]
+async fn apply_observed(
+    current: &client_http::ClientHttp,
+    id: &str,
+    idempotency: &str,
+) -> Result<BRegProposal, registry_breg_client::BaseRegistryClientError> {
+    let metadata = current
+        .client
+        .registry_contract(Some("clerk"))
+        .await
+        .unwrap();
+    let get = metadata.value.select_proposal_get("clerk").unwrap();
+    let observed = current.client.get_proposal(&get, id).await.unwrap().value;
+    let apply = current
+        .client
+        .prepare_proposal(
+            &observed,
+            "apply",
+            json!({
+                "submissionVersion": observed.submission_version(),
+                "effectDigest": observed.effect_digest().unwrap(),
+            }),
+            &key(idempotency),
+        )
+        .unwrap();
+    current
+        .client
+        .execute_proposal(&apply)
+        .await
+        .map(|applied| applied.value)
+}
+
+/// An earlier release stored the Action under another revision string, and
+/// its sealed archive says so. The successor leaves the Action's behaviour
+/// unchanged, so the submission stored under that string is carried.
 #[cfg(feature = "tooling")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_release_that_moves_an_unchanged_actions_revision_keeps_its_submission_applicable() {
     let source = registry_source();
-    let original = compile(&source);
-    let fixture = client_http::ClientFixture::start(original.clone(), claims()).await;
+    let (fixture, published) =
+        proposal_activation::start_over_published_package(&source, claims(), |inventory| {
+            for action in &mut inventory.actions {
+                action.definition_revision = EARLIER_REVISION.into();
+            }
+        })
+        .await;
+    let predecessor = published.predecessor();
+    assert_eq!(
+        predecessor.migration_baseline().actions.actions[0].definition_revision,
+        EARLIER_REVISION,
+        "the archive stores the earlier release's revision string"
+    );
     let draft = start_proposal(&fixture).await;
     let submitted = submit_proposal(&fixture, &draft).await;
     freeze_under_an_earlier_revision(&fixture, submitted.id()).await;
     let candidate = unchanged_action_without_cancel(&source);
-    assert_same_action_revision(&original, &compile(&candidate));
     let compiled_candidate = compile(&candidate);
+    assert_same_action_revision(&fixture.registry, &compiled_candidate);
     assert_eq!(
         registry_breg::proposal_retention::guard_successor_activation(
             &fixture.database.admin,
@@ -837,14 +1004,10 @@ async fn a_release_that_moves_an_unchanged_actions_revision_keeps_its_submission
         Err(unrecoverable(1, ProposalRecoveryGap::NoRecoveryGrant)),
         "without the verified predecessor the moved revision reads as a change"
     );
-    let predecessor = registry_breg::package::CompiledRegistryMigrationBaseline::from_compiled(
-        &fixture.identity.package_digest,
-        &fixture.registry,
-    );
     registry_breg::proposal_retention::guard_successor_activation(
         &fixture.database.admin,
         &compiled_candidate,
-        Some(&predecessor),
+        Some(predecessor.migration_baseline()),
         None,
     )
     .await
@@ -854,6 +1017,7 @@ async fn a_release_that_moves_an_unchanged_actions_revision_keeps_its_submission
         &fixture,
         &fixture.registry,
         &fixture.identity,
+        &predecessor,
         &candidate,
     )
     .await;
@@ -885,51 +1049,184 @@ async fn a_release_that_moves_an_unchanged_actions_revision_keeps_its_submission
         1,
         "activation records the carried submission"
     );
+    assert_every_submission_is_current_carried_or_blocked(&fixture, package.registry(), &identity)
+        .await;
 
     // A role change activates the same package under a new identity, with no
-    // predecessor archive, and carries the submission again.
+    // predecessor archive, and carries what the replaced activation carried.
     let identity =
         proposal_activation::reactivate_for_role_change(&fixture, &package, &identity).await;
     assert_eq!(stored_state(&fixture, submitted.id()).await.2, None);
     assert_eq!(carried(identity.activation_id.clone()).await, 1);
+    assert_every_submission_is_current_carried_or_blocked(&fixture, package.registry(), &identity)
+        .await;
 
     let current = successor_client(&fixture, package.registry().clone(), identity).await;
-    let metadata = current
-        .client
-        .registry_contract(Some("clerk"))
+    let applied = apply_observed(&current, submitted.id(), "carried-apply")
         .await
-        .unwrap();
-    let get = metadata.value.select_proposal_get("clerk").unwrap();
-    let observed = current
-        .client
-        .get_proposal(&get, submitted.id())
-        .await
-        .unwrap()
-        .value;
-    assert_eq!(observed.state(), BRegProposalState::Submitted);
-    assert!(observed.blocked_reason().is_none());
-    let apply = current
-        .client
-        .prepare_proposal(
-            &observed,
-            "apply",
-            json!({
-                "submissionVersion": observed.submission_version(),
-                "effectDigest": observed.effect_digest().unwrap(),
-            }),
-            &key("carried-apply"),
-        )
-        .unwrap();
-    let applied = current
-        .client
-        .execute_proposal(&apply)
-        .await
-        .expect("the carried submission applies on its original effects")
-        .value;
+        .expect("the carried submission applies on its original effects");
     assert_eq!(applied.state(), BRegProposalState::Applied);
 
     drop(current);
     fixture.finish().await;
+}
+
+/// A role change carries only what stood under the activation it replaces.
+/// A submission frozen under an earlier revision whose block was lifted
+/// outside activation stood under neither the archived revision nor a carry
+/// row, so the role change blocks it and Apply is refused.
+#[cfg(feature = "tooling")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_role_change_does_not_carry_a_submission_the_replaced_activation_left_blocked() {
+    let source = registry_source();
+    let original = compile(&source);
+    let fixture = client_http::ClientFixture::start(original.clone(), claims()).await;
+    let draft = start_proposal(&fixture).await;
+    let submitted = submit_proposal(&fixture, &draft).await;
+    let id = uuid::Uuid::parse_str(submitted.id()).unwrap();
+    let set_block = |reason: Option<&'static str>| {
+        let admin = &fixture.database.admin;
+        async move {
+            admin
+                .execute(
+                    "UPDATE registry_internal.registry_proposal_state SET blocked_reason=$2
+                      WHERE proposal_id=$1",
+                    &[&id, &reason],
+                )
+                .await
+                .unwrap();
+        }
+    };
+    set_block(Some("application-refused")).await;
+
+    let changed = changed_action_source(&source);
+    assert_changed_action_revision(&original, &compile(&changed));
+    let (package, identity) = proposal_activation::activate_with_compatibility(
+        &fixture,
+        &fixture.registry,
+        &fixture.identity,
+        &changed,
+        None,
+    )
+    .await;
+    assert_eq!(
+        stored_state(&fixture, submitted.id()).await,
+        (
+            "submitted".to_owned(),
+            original.actions().actions[0].definition_revision.clone(),
+            Some("application-refused".to_owned())
+        ),
+        "a block keeps its reason across an activation that changes the Action"
+    );
+    assert_eq!(
+        carry_rows(&fixture, submitted.id(), &identity.activation_id).await,
+        0
+    );
+    assert_every_submission_is_current_carried_or_blocked(&fixture, package.registry(), &identity)
+        .await;
+
+    // Stand in for any path that lifts a block on a submitted Proposal.
+    set_block(None).await;
+    let identity =
+        proposal_activation::reactivate_for_role_change(&fixture, &package, &identity).await;
+    assert_eq!(
+        carry_rows(&fixture, submitted.id(), &identity.activation_id).await,
+        0,
+        "the replaced activation neither archived this revision nor carried the submission"
+    );
+    assert_eq!(
+        stored_state(&fixture, submitted.id()).await.2.as_deref(),
+        Some("package-changed")
+    );
+    assert_every_submission_is_current_carried_or_blocked(&fixture, package.registry(), &identity)
+        .await;
+
+    // The client offers no Apply link, so send Apply to the route directly.
+    let service = successor_service(&fixture, package.registry().clone(), identity);
+    let path = format!("/v1/proposals/{}", submitted.id());
+    let (status, headers, observed) = clerk_request(service.clone(), "GET", &path, &[], None).await;
+    assert_eq!(status, axum::http::StatusCode::OK, "{observed}");
+    assert_eq!(observed["blockedReason"], "package-changed", "{observed}");
+    let etag = headers["etag"].to_str().unwrap().to_owned();
+    let (status, _, refused) = clerk_request(
+        service,
+        "POST",
+        &format!("{path}/apply"),
+        &[("if-match", &etag), ("idempotency-key", "uncarried-apply")],
+        Some(json!({
+            "submissionVersion": observed["submissionVersion"],
+            "effectDigest": observed["effectDigest"],
+        })),
+    )
+    .await;
+    assert_eq!(
+        (status, refused["code"].clone()),
+        (
+            axum::http::StatusCode::PRECONDITION_FAILED,
+            json!("precondition.failed")
+        ),
+        "a submission no activation carried is not applied: {refused}"
+    );
+    assert_eq!(stored_state(&fixture, submitted.id()).await.0, "submitted");
+    fixture.finish().await;
+}
+
+/// A candidate that changes the Action but whose own predecessor baseline
+/// shows the Action as it is now, stored under the submission's revision.
+#[cfg(feature = "tooling")]
+fn forged_unchanged_baseline(
+    fixture: &client_http::ClientFixture,
+    changed: &Value,
+) -> registry_breg::package::CompiledRegistryMigrationBaseline {
+    let mut baseline = registry_breg::package::CompiledRegistryMigrationBaseline::from_compiled(
+        &fixture.identity.package_digest,
+        &fixture.registry,
+    );
+    baseline.actions = compile(changed).actions().clone();
+    baseline.actions.actions[0].definition_revision = fixture.registry.actions().actions[0]
+        .definition_revision
+        .clone();
+    baseline
+}
+
+/// Only the verified active archive decides that an Action is unchanged:
+/// neither the candidate's own predecessor baseline nor a baseline bound
+/// with `with_predecessor_migration_baseline` carries a submission.
+#[cfg(feature = "tooling")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn only_the_verified_archive_carries_a_submission_across_a_changed_action() {
+    for bind in [false, true] {
+        let source = registry_source();
+        let original = compile(&source);
+        let fixture = client_http::ClientFixture::start(original.clone(), claims()).await;
+        let draft = start_proposal(&fixture).await;
+        let submitted = submit_proposal(&fixture, &draft).await;
+        let changed = changed_action_source(&source);
+        assert_changed_action_revision(&original, &compile(&changed));
+        let baseline = forged_unchanged_baseline(&fixture, &changed);
+
+        let identity = proposal_activation::activate_successor_claiming_baseline(
+            &fixture,
+            &fixture.registry,
+            &fixture.identity,
+            &baseline,
+            &changed,
+            bind,
+        )
+        .await;
+        let (state, _, blocked) = stored_state(&fixture, submitted.id()).await;
+        assert_eq!(state, "submitted");
+        assert_eq!(
+            blocked.as_deref(),
+            Some("package-changed"),
+            "a baseline the archive did not supply decides nothing (bound: {bind})"
+        );
+        assert_eq!(
+            carry_rows(&fixture, submitted.id(), &identity.activation_id).await,
+            0
+        );
+        fixture.finish().await;
+    }
 }
 
 #[cfg(feature = "tooling")]
@@ -963,14 +1260,14 @@ async fn a_package_block_survives_an_activation_that_restores_the_action() {
     let draft = start_proposal(&fixture).await;
     let submitted = submit_proposal(&fixture, &draft).await;
     let changed = changed_action_source(&source);
-    let (changed_package, changed_identity) = proposal_activation::activate_with_compatibility(
-        &fixture,
-        &fixture.registry,
-        &fixture.identity,
-        &changed,
-        None,
-    )
-    .await;
+    let (changed_package, changed_identity, changed_published) =
+        proposal_activation::activate_published(
+            &fixture,
+            &fixture.registry,
+            &fixture.identity,
+            &changed,
+        )
+        .await;
     assert_eq!(
         stored_state(&fixture, submitted.id()).await.2.as_deref(),
         Some("package-changed")
@@ -982,6 +1279,7 @@ async fn a_package_block_survives_an_activation_that_restores_the_action() {
         &fixture,
         changed_package.registry(),
         &changed_identity,
+        &changed_published.predecessor(),
         &source,
     )
     .await;
@@ -996,8 +1294,8 @@ async fn a_package_block_survives_an_activation_that_restores_the_action() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_draft_on_an_unchanged_action_follows_the_current_revision() {
     let source = registry_source();
-    let original = compile(&source);
-    let fixture = client_http::ClientFixture::start(original.clone(), claims()).await;
+    let (fixture, published) =
+        proposal_activation::start_over_published_package(&source, claims(), |_| {}).await;
     let draft = start_proposal(&fixture).await;
     freeze_under_an_earlier_revision(&fixture, draft.id()).await;
     let candidate = unchanged_action_without_cancel(&source);
@@ -1006,13 +1304,17 @@ async fn a_draft_on_an_unchanged_action_follows_the_current_revision() {
         &fixture,
         &fixture.registry,
         &fixture.identity,
+        &published.predecessor(),
         &candidate,
     )
     .await;
     let registry = package.registry().clone();
     let (state, revision, blocked) = stored_state(&fixture, draft.id()).await;
     assert_eq!(state, "draft");
-    assert_eq!(revision, original.actions().actions[0].definition_revision);
+    assert_eq!(
+        revision,
+        fixture.registry.actions().actions[0].definition_revision
+    );
     assert_eq!(blocked, None);
 
     let current = successor_client(&fixture, registry, identity).await;

@@ -2927,6 +2927,7 @@ async fn finish_proposal_activation_in(
     crate::proposal_retention::mark_incompatible_proposals(
         transaction,
         registry,
+        current,
         target,
         same_package.as_ref().or(predecessor),
         events,

@@ -548,7 +548,7 @@ Ordered by operator impact, each with condition, consequence, mitigation, and re
 
 ### `BREG-RES-02`: single-role mode does not separate the credentials
 
-- **Condition / consequence**: when `database.roles.migration` equals `database.roles.runtime`, the runtime connects as migration owner, can rewrite the activation ledger, and can delete hook delivery rows directly (`startup.role_mode.single`).
+- **Condition / consequence**: when `database.roles.migration` equals `database.roles.runtime`, the runtime connects as migration owner, can rewrite the activation ledger and the Proposal carry ledger, and can delete hook delivery rows directly (`startup.role_mode.single`).
 - **Mitigation**: run split roles in production (obligation 1). Related: `BREG-SEC-04`, `BREG-SEC-118`, `BREG-SEC-119`, `BREG-SEC-307`.
 
 ### `BREG-RES-03`: the migration credential authorises any valid successor

@@ -1109,7 +1109,9 @@ impl<'a> ApplyVerifiedPackageRequest<'a> {
     /// Bind successor history readiness to the verified predecessor baseline
     /// when the target manifest cannot carry one. The baseline only describes
     /// historical storage shape; it does not grant startup, runtime, or SQL
-    /// execution authority.
+    /// execution authority, and it never decides which open Proposals an
+    /// activation keeps: only the archive bound with
+    /// [`Self::with_verified_predecessor`] does.
     #[must_use]
     pub fn with_predecessor_migration_baseline(
         mut self,
@@ -1119,13 +1121,13 @@ impl<'a> ApplyVerifiedPackageRequest<'a> {
         self
     }
 
-    /// The active package's model as the caller verified it: the active
-    /// archive, or a baseline the caller read from it. Never the candidate's
-    /// own copy, which its author controls.
+    /// The active package's model from the verified active archive. Never
+    /// the candidate's own copy, which its author controls, and never the
+    /// baseline bound with [`Self::with_predecessor_migration_baseline`],
+    /// which nothing compares with the active archive.
     fn verified_predecessor_baseline(&self) -> Option<&'a CompiledRegistryMigrationBaseline> {
         self.verified_predecessor
             .map(VerifiedPredecessorPackage::migration_baseline)
-            .or(self.predecessor_migration_baseline)
     }
 
     /// Bind the sealed active archive for a successor which may need to
