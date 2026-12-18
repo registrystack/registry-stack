@@ -136,6 +136,12 @@ from `rstack dev`:
   without its key.
 - If the handler throws before answering, both return 500 `function.failed`
   with the call ID. Only `rstack dev` exposes the error and stack.
+- A webhook handler here sees its function's own path, `/api/functions/NAME`,
+  because the edge rewrites the webhook route. Under `rstack dev` it sees
+  `/api/webhooks/functions/NAME`.
+- For a delivery that is both over 1 MiB and not a POST, the edge answers
+  413 `function.body-too-large` before Session reads it, while `rstack dev`
+  and Session's own check answer 405 first.
 
 For the test's slow page handler, both hosts return 504 `function.timeout`
 with `outcomeUnknown: false` because the binding knows no write occurred.
@@ -144,7 +150,12 @@ headers, function cookies, redirects with their `Location` and body, empty
 answers, queries including a bare `?`, and 413 `function.body-too-large`.
 It compares raw encoded bytes and outcome headers, checks that chunks arrive
 before the answer ends and verifies that a disconnect aborts `ctx.signal`,
-cancels the stream and frees the slot.
+cancels the stream and frees the slot. For webhooks it checks that both
+hosts hand the handler the same caller, `ctx.webhook`, body and provider
+headers, and answer a missed deadline with 503 and `Retry-After: 1`. With
+`REGISTRY_STORE_TEST_DATABASE_URL` set to a disposable database, it runs one
+store function on the `rstack dev` memory store and on this host's
+PostgreSQL store and compares the values, versions and conflicting updates.
 
 ## Streamed answers behind an ingress
 

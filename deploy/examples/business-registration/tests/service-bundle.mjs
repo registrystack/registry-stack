@@ -189,7 +189,58 @@ export default defineFunction('transport-headers', async request => Response.jso
 // Response only after the deadline. endless-answer returns at once with a body that sends one
 // chunk and never ends by itself. After seeing the bytes, the test can write more through
 // referenceWriteAnswer and close or fail through referenceEndAnswer unless cancelled first.
-export const deadlineFunctions = ['slow-answer', 'endless-answer']
+export const deadlineFunctions = ['slow-answer', 'endless-answer', 'webhook-slow']
+
+// Test-only functions only a webhook calls. webhook-delivery answers with what of a verified
+// delivery reaches its handler: the caller, the delivery context the binding reads, its public
+// path, its body and those of the probe headers it was given. webhook-slow answers only
+// after its 1-second deadline.
+export const webhookProbeHeaders = [
+  'authorization', 'content-type', 'cookie', 'idempotency-key', 'registry-call-key', 'registry-call-webhook-event',
+  'registry-call-webhook-received-at', 'webhook-id', 'webhook-signature', 'webhook-timestamp', 'x-provider-extra',
+]
+export const webhookFunctions = ['webhook-delivery', 'webhook-slow']
+
+const webhookDelivery = `import { defineFunction } from '../../generated/server.js'
+
+const probes = ${JSON.stringify(webhookProbeHeaders)}
+
+export default defineFunction('webhook-delivery', async (request, ctx) => Response.json({
+  caller: ctx.caller,
+  webhook: ctx.webhook && { ...ctx.webhook, receivedAt: ctx.webhook.receivedAt.toISOString() },
+  path: new URL(request.url).pathname,
+  body: await request.text(),
+  headers: Object.fromEntries([...request.headers].filter(([name]) => probes.includes(name))),
+}))
+`
+
+const webhookSlow = `import { defineFunction } from '../../generated/server.js'
+
+export default defineFunction('webhook-slow', async () => {
+  await new Promise(resolve => setTimeout(resolve, 1_500))
+  return new Response('late')
+})
+`
+
+// A test-only page function over the service store's one collection: it writes an entry, reads
+// it back, replaces it on its version, then tries a conflicting update and a conflicting delete
+// on the version it already replaced, and reads what is left.
+const storeNotes = `import { defineFunction } from '../../generated/server.js'
+
+export default defineFunction('store-notes', async (request, ctx) => {
+  const { key } = await request.json()
+  const notes = ctx.store.notes
+  const created = await notes.put(key, { text: 'first' })
+  if (created === null) throw new Error('An unconditional put gave no version.')
+  const read = await notes.get(key)
+  const updated = await notes.put(key, { text: 'second' }, { ifVersion: created })
+  const conflict = await notes.put(key, { text: 'stale' }, { ifVersion: created })
+  const conflictingDelete = await notes.delete(key, { ifVersion: created })
+  const absent = await notes.put(key, { text: 'again' }, { ifAbsent: true })
+  const final = await notes.get(key)
+  return Response.json({ created, read, updated, conflict, conflictingDelete, absent, final })
+})
+`
 
 const slowAnswer = `import { defineFunction } from '../../generated/server.js'
 
@@ -370,11 +421,13 @@ cp "$REFERENCE_FIXTURE_OPENAPI" "$5/generated/openapi.json"
 // permit-review's assess-permit for pages and digest-application for the Coordinator only, plus
 // list-records, echo-request, module-file, fail-always, sized-answer, large-download, encoded-answer,
 // redirect-answer, transport-headers, slow-answer, sse-answer, endless-answer, disconnect-answer, disconnect-stream,
-// silent-stream, idle-stream, total-stream and both late product streams for pages, as one exported bundle.
+// silent-stream, idle-stream, total-stream and both late product streams for pages, and webhook-delivery and
+// webhook-slow for a webhook caller only, as one exported bundle. With store, it also declares the service
+// store's one collection, notes, which the page function store-notes lists.
 // list-records and the late product streams declare permits, the one product a function acts on as its
 // caller. A Coordinator may call list-records too. These functions name the plan's product profile
 // so the functions door that pins it admits a call with a live pass.
-export async function permitReviewBundle(scratch) {
+export async function permitReviewBundle(scratch, { store = false } = {}) {
   if (!clientPackage) throw new Error('Set REFERENCE_CLIENT_PACKAGE to the installed and built client package.')
   // The permit-review example beside the client package in the same checkout.
   const permitReview = pathToFileURL(join(clientPackage, '..', '..', 'products', 'platform', 'examples', 'service-previews', 'permit-review') + '/')
@@ -388,6 +441,8 @@ export async function permitReviewBundle(scratch) {
     ['sized-answer', sizedAnswer], ['encoded-answer', encodedAnswer], ['redirect-answer', redirectAnswer],
     ['transport-headers', transportHeadersFunction], ['slow-answer', slowAnswer],
     ['disconnect-answer', endlessAnswer('disconnect-answer')],
+    ['webhook-delivery', webhookDelivery], ['webhook-slow', webhookSlow],
+    ...store ? [['store-notes', storeNotes]] : [],
   ]) {
     await writeFunction(project, name, source)
   }
@@ -413,8 +468,9 @@ export async function permitReviewBundle(scratch) {
   const { buildPreview } = await import(pathToFileURL(join(clientPackage, 'preview', 'build.mjs')).href)
   const built = join(root, 'built')
   const pageFunctions = ['assess-permit', 'list-records', 'echo-request', 'module-file', 'fail-always', 'sized-answer',
-    'encoded-answer', 'redirect-answer', 'transport-headers', 'disconnect-answer', 'slow-answer', ...Object.keys(streams)]
-  const functions = [...pageFunctions, 'digest-application']
+    'encoded-answer', 'redirect-answer', 'transport-headers', 'disconnect-answer', 'slow-answer', ...Object.keys(streams),
+    ...store ? ['store-notes'] : []]
+  const functions = [...pageFunctions, 'digest-application', ...webhookFunctions]
   await buildPreview({
     file: join(project, 'service.yaml'),
     workspaceRoot: root,
@@ -422,7 +478,10 @@ export async function permitReviewBundle(scratch) {
     product,
     ui: { project: join(project, 'web'), output: join(project, 'web', 'dist') },
     functions: Object.fromEntries(functions.map(name => [name, join(project, 'functions', name, 'index.ts')])),
-    preview: { page: '/', breg: {}, functions: pageFunctions, coordinatorFunctions: ['digest-application'] },
+    preview: {
+      page: '/', breg: {}, functions: pageFunctions, coordinatorFunctions: ['digest-application'], webhookFunctions,
+    },
+    ...store && { store: { collections: ['notes'] } },
     functionProducts: Object.fromEntries(functions.map(name => [name,
       name === 'list-records' ? [product.id] : streams[name]?.asCaller ?? []])),
     machineFunctions: ['digest-application', 'list-records'],
@@ -431,6 +490,7 @@ export async function permitReviewBundle(scratch) {
     manifestFunctions: functions.map(id => ({
       id, entry: `functions/${id}.mjs`, secrets: [],
       ...(streams[id]?.limits ?? functionLimits(id)),
+      ...id === 'store-notes' && { store: ['notes'] },
     })),
   }, built)
 
@@ -462,6 +522,16 @@ export async function stubBreg() {
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
   return { calls, origin: 'http://127.0.0.1:' + server.address().port, close: () => new Promise(resolve => server.close(resolve)) }
 }
+
+// The caller Session's webhook check names for every verified delivery.
+export const webhookCaller = Object.freeze({ kind: 'service', via: 'webhook', role: null, clientId: 'webhook' })
+
+// The request headers Session's check has Envoy remove from a machine or webhook call before
+// it reaches the function host, as crates/registry-session/src/wire.rs names them.
+const serviceCallRemoves = [
+  'authorization', 'cookie', 'registry-run-id', 'registry-run-step', 'registry-run-attempt', 'registry-run-timeout',
+  'registry-acting-for', 'registry-acting-for-actor', 'txn-token',
+]
 
 // Session's side of a page call, built from the client package's own stand-in for Session's
 // wire, preview/call-pass.mjs: the code rstack dev's run uses, so both sides of a parity test
@@ -510,15 +580,17 @@ export async function startSession({ manifest, breg, credential, person, passes 
     response.writeHead(upstream.status, { 'content-type': upstream.headers.get('content-type') }).end(body)
   }
 
-  function prepareCall(name, headers, caller = pageCaller) {
+  // A webhook delivery's call names its verified event and when Session received it, and its
+  // pass reaches no product as a caller.
+  function prepareCall(name, headers, caller = pageCaller, webhook) {
     const callId = wire.newCallId()
     const timeout = timeoutFor(name)
     const stream = manifest.functions.find(item => item.id === name)?.stream
     const admittedAt = performance.now()
     const deadline = admittedAt + timeout
     const streamDeadline = stream ? admittedAt + stream.maximumSeconds * 1_000 : deadline
-    const pass = caller === pageCaller ? store.mint({
-      owner, functionName: name, callId, products: manifest.functionProducts[name] ?? [],
+    const pass = caller === pageCaller || webhook ? store.mint({
+      owner, functionName: name, callId, products: webhook ? [] : manifest.functionProducts[name] ?? [],
       declarationDigest: manifest.declarationDigest, forward,
       deadline: stream?.productCalls === true ? streamDeadline : deadline,
       ...(stream && { callBound: streamDeadline + 2_000 }),
@@ -527,7 +599,12 @@ export async function startSession({ manifest, breg, credential, person, passes 
     const sent = new Headers(headers)
     for (const header of [...sent.keys()]) if (wire.isCallHeader(header)) sent.delete(header)
     if (pass !== null) sent.set(wire.functionCallHeaders.pass, pass)
-    else sent.delete("authorization")
+    if (caller !== pageCaller) for (const header of serviceCallRemoves) sent.delete(header)
+    if (webhook) {
+      sent.set('registry-call-key', 'webhook:' + webhook.event)
+      sent.set('registry-call-webhook-event', webhook.event)
+      sent.set('registry-call-webhook-received-at', webhook.receivedAt)
+    }
     sent.set(wire.functionCallHeaders.id, callId)
     sent.set(wire.functionCallHeaders.timeout, String(timeout))
     sent.set(wire.functionCallHeaders.caller, wire.callerHeader(caller))
@@ -537,8 +614,8 @@ export async function startSession({ manifest, breg, credential, person, passes 
 
   // One page call to a function host at url, as Session's check sends it. A body goes as bytes,
   // so the call carries a content type only when the page sent one.
-  function call(url, name, { method = 'POST', headers = {}, body, signal, caller = pageCaller } = {}) {
-    const sent = prepareCall(name, headers, caller)
+  function call(url, name, { method = 'POST', headers = {}, body, signal, caller = pageCaller, webhook } = {}) {
+    const sent = prepareCall(name, headers, caller, webhook)
     return fetch(url, {
       method, headers: sent, body: typeof body === 'string' ? Buffer.from(body) : body, signal, redirect: 'manual',
       ...(body instanceof ReadableStream && { duplex: 'half' }),
@@ -547,8 +624,8 @@ export async function startSession({ manifest, breg, credential, person, passes 
 
   // One page call sent over node:http so neither Accept-Encoding nor response Content-Encoding
   // is altered by fetch.
-  function rawCall(url, name, { method = 'POST', headers = {}, body = '', caller = pageCaller } = {}) {
-    const sent = prepareCall(name, headers, caller)
+  function rawCall(url, name, { method = 'POST', headers = {}, body = '', caller = pageCaller, webhook } = {}) {
+    const sent = prepareCall(name, headers, caller, webhook)
     return rawHttpRequest(url, { method, headers: Object.fromEntries(sent), body })
   }
 
@@ -574,11 +651,44 @@ export async function startSession({ manifest, breg, credential, person, passes 
     }
   }
 
+  // Session's webhook check and pass release listener, as rstack dev's Session gateway reaches
+  // them: each delivery to a function is admitted under its webhook-id as its event, received at
+  // receivedAt, with the call headers prepareCall sets and the removals Session's check names.
+  // Its signature is not checked: crates/registry-session/tests/webhook.rs covers verification.
+  const webhookChecks = new Set()
+  async function startWebhookCheck({ receivedAt }) {
+    const server = createServer(async (request, response) => {
+      // The check reads the whole delivery before it answers.
+      await new Promise(resolve => request.resume().once('end', resolve))
+      if (request.method === 'DELETE' && request.url === '/pass/registry-call-pass') {
+        const pass = /^Bearer (\S+)$/u.exec(request.headers.authorization ?? '')?.[1]
+        if (pass !== undefined && store.find(pass) !== undefined) store.end(pass)
+        response.writeHead(204).end()
+        return
+      }
+      const name = /^\/webhook\/api\/webhooks\/functions\/([a-z][a-z0-9-]*)$/u.exec(request.url)?.[1]
+      const event = request.headers['webhook-id']
+      if (request.method !== 'POST' || name === undefined || typeof event !== 'string') {
+        response.writeHead(404, { 'registry-session-answer': '1' }).end()
+        return
+      }
+      const sent = prepareCall(name, {}, webhookCaller, { event, receivedAt })
+      response.writeHead(200, {
+        ...Object.fromEntries(sent), 'x-envoy-auth-headers-to-remove': serviceCallRemoves.join(','),
+      }).end()
+    })
+    await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+    webhookChecks.add(server)
+    return 'http://127.0.0.1:' + server.address().port
+  }
+
   return {
     productsUrl: new URL(door.origin).host, passes: store, refusals, prepareCall, call, rawCall, gatewaySession,
+    startWebhookCheck,
     close: async () => {
       await settled()
       await door.close()
+      for (const server of webhookChecks) await new Promise(resolve => server.close(resolve))
     },
   }
 }
