@@ -321,6 +321,7 @@ pub(crate) struct Statements {
     pub(crate) purge_observations: String,
     pub(crate) set_staleness_clock: String,
     pub(crate) start_staleness_clocks: String,
+    pub(crate) stop_staleness_clocks: String,
     pub(crate) staleness_clock: String,
     pub(crate) list_ids: String,
     pub(crate) list_entries: String,
@@ -464,6 +465,10 @@ impl Statements {
                 "INSERT INTO {s}.staleness_clock (mapping_block, last_observed_at) \
                  SELECT block, statement_timestamp() FROM unnest($1::text[]) AS blocks(block) \
                  ON CONFLICT (mapping_block) DO NOTHING"
+            ),
+            // A mapping that no longer declares source changes keeps no cap.
+            stop_staleness_clocks: format!(
+                "DELETE FROM {s}.staleness_clock WHERE mapping_block <> ALL($1::text[])"
             ),
             staleness_clock: format!(
                 "SELECT count(*), min(last_observed_at) FROM {s}.staleness_clock \

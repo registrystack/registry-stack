@@ -421,3 +421,43 @@ async fn a_registration_without_source_changes_starts_no_clock() {
         None
     );
 }
+
+#[tokio::test]
+async fn a_current_registration_stops_the_clock_of_a_mapping_that_no_longer_declares_source_changes(
+) {
+    let test = ledger().await;
+    let register = |version, blocks: &'static [&'static str]| {
+        let test = &test;
+        async move {
+            test.ledger
+                .register_mapping_version(
+                    &test.reserved,
+                    status_support::mapping_version(version),
+                    blocks,
+                )
+                .await
+                .unwrap();
+        }
+    };
+    let clock = || async {
+        test.ledger
+            .oldest_source_observation(&test.reserved)
+            .await
+            .unwrap()
+    };
+
+    register(1, &[MAPPING_BLOCK]).await;
+    assert!(clock().await.is_some());
+
+    // A process on a superseded mapping version leaves the clocks alone.
+    register(2, &[MAPPING_BLOCK]).await;
+    register(1, &[]).await;
+    assert!(
+        clock().await.is_some(),
+        "a superseded registration stopped a clock"
+    );
+
+    // The current mapping no longer declares source changes: no cap.
+    register(2, &[]).await;
+    assert_eq!(clock().await, None);
+}

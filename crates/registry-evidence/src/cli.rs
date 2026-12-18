@@ -216,10 +216,11 @@ pub enum CredentialStatusCommand {
     /// mapped to valid lifts nothing. A run never revokes and never
     /// reinstates. If the run would suspend more than the mapping's
     /// `maximumChangePercent` of live entries, it changes nothing, prints the
-    /// extract digest and exits 3; rerun with `--accept-guard` and that
+    /// extract digest and exits 4; rerun with `--accept-guard` and that
     /// digest to apply. The extract file is removed when the command ends,
     /// whatever the outcome. Exits 0 when applied, 1 when refused or
-    /// failed, 2 on a usage error, 3 on a guard stop.
+    /// failed, 2 on a usage error, 3 when a dependency is unavailable, 4 on
+    /// a guard stop.
     Reconcile {
         /// Runtime configuration file.
         #[arg(long = "runtime-config", value_name = "FILE")]
