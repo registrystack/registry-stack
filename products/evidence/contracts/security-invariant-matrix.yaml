@@ -508,4 +508,24 @@ cross_cutting:
     threat: A forged, stale, replayed or foreign delivery, or a missing or unmapped source value, changes a credential's status; a hook makes a revocation permanent without a person's recorded decision or reinstates a credential; or a hook's selector values or record identifier reach the ledger, the audit or the logs.
     enforcement: The source-change route exists only when a hook source is configured and verifies every delivery with the Standard Webhooks receiver under that publisher's keys and the freshness window, requiring the envelope source to equal the publisher whose key verified it. Only a record subject is read; any other subject is refused. A requirement changes only when its sourceChanges names that publisher and record type. A missing or null selector field, a missing or null status, a value the mapping does not name, or a revision not newer than the last observed changes nothing, is counted under a closed reason, and is acknowledged. Revocation happens only for a source value the mapping names revoked; a tombstone suspends; a value mapped to valid attempts no transition, so only an operator reinstates. The observation is recorded before live entries are read, so an allocation that commits later inherits it, and each change goes through the ledger's one transition path under hook provenance and the process's registered mapping version, with its status audit record written before the transition commits. The subject is held only as keyed pseudonyms, and the audit names the entry by a keyed reference.
     negative_test: sec-status-source-change-intake
+  status_extract_incomplete:
+    threat: A truncated, foreign, malformed or oversized reconciliation extract suspends entries as absent, or changes some entries before the run finds the fault.
+    enforcement: A run streams the whole extract and checks the header's publisher and requirement, every line's shape, the line, size and record limits, and the trailer's recordCount before it changes anything. Any fault refuses the run as a whole; the ledger is unchanged, the extract file is removed and a refused run record is audited.
+    negative_test: sec-status-extract-incomplete-refused
+  status_extract_no_values_retained:
+    threat: A reconciliation extract's selector values or source status values reach the ledger, the audit, the run report or the logs, or the file outlives the run.
+    enforcement: Each record's selector fields are keyed as soon as the line is read and only the pseudonyms, mapped status and revision of records that match a live entry are kept. The ledger stores pseudonyms, statuses, revisions and the extract digest; the audit and the report carry counts, the digest and the extract identifier. The extract file is removed when the command ends, whatever the outcome, and is never copied.
+    negative_test: sec-status-extract-no-values-retained
+  status_extract_stale_revision:
+    threat: An old extract undoes a newer hook, or an extract that repeats the revision already applied changes an entry again.
+    enforcement: A record changes an entry only when its revision is strictly newer than the latest observation under the registered mapping version; an older or equal revision records nothing and is counted. No run suspension applies to an entry whose own source read is later than the extract's publishedAt plus the clock-skew allowance, so an extract older than an issuance never suspends it as absent.
+    negative_test: sec-status-extract-stale-revision-ignored
+  status_extract_duplicate_entry:
+    threat: Two lines of one extract name the same ledger entry with different statuses, and file order decides its status.
+    enforcement: A run refuses the extract as a whole when two lines match the same ledger entry, before it changes anything.
+    negative_test: sec-status-extract-duplicate-entry-refused
+  status_extract_absence_never_unrevokes:
+    threat: A reconciliation run, by absence or by a mapped value, revokes an entry or moves a revoked or suspended entry back to valid.
+    enforcement: The transition table refuses reconciliation provenance any move to valid or to revoked from every state. A run suspends a valid entry for a record mapped to suspended or revoked, or for an absent subject; a record mapped to valid records an observation for the pending list and lifts nothing. Revoked entries are not live and a run never reads them. Only a person's run decision, through the operator layer with an operator and a case reference, confirms a revocation or reinstates an absence.
+    negative_test: sec-status-extract-absence-never-unrevokes
 fixture_index: ../fixtures/conformance/coverage-matrix.yaml

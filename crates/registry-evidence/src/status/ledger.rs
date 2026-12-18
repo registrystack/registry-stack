@@ -320,6 +320,7 @@ pub(crate) struct Statements {
     pub(crate) upsert_observation: String,
     pub(crate) purge_observations: String,
     pub(crate) set_staleness_clock: String,
+    pub(crate) start_staleness_clocks: String,
     pub(crate) staleness_clock: String,
     pub(crate) list_ids: String,
     pub(crate) list_entries: String,
@@ -330,6 +331,9 @@ pub(crate) struct Statements {
     pub(crate) read_operator_request: String,
     pub(crate) complete_operator_request: String,
     pub(crate) release_operator_request: String,
+    pub(crate) requirement_live_entries: String,
+    pub(crate) requirement_observations: String,
+    pub(crate) run_suspensions: String,
 }
 
 impl Statements {
@@ -455,6 +459,12 @@ impl Statements {
                  ON CONFLICT (mapping_block) DO UPDATE \
                  SET last_observed_at = EXCLUDED.last_observed_at"
             ),
+            // A clock already running keeps its time.
+            start_staleness_clocks: format!(
+                "INSERT INTO {s}.staleness_clock (mapping_block, last_observed_at) \
+                 SELECT block, statement_timestamp() FROM unnest($1::text[]) AS blocks(block) \
+                 ON CONFLICT (mapping_block) DO NOTHING"
+            ),
             staleness_clock: format!(
                 "SELECT count(*), min(last_observed_at) FROM {s}.staleness_clock \
                  WHERE mapping_block = ANY($1::text[])"
@@ -487,6 +497,32 @@ impl Statements {
             // operator's suspension. An entry suspended by inheritance has
             // no suspension row; its applied revision decides. No observed
             // revision the entry already reflects is newer.
+            requirement_live_entries: format!(
+                "SELECT list_id, idx, selector_pseudonym, pseudonym_key_version, status \
+                 FROM {s}.allocations \
+                 WHERE requirement_id = $1 AND status <> 1 \
+                   AND not_after > statement_timestamp() \
+                 ORDER BY list_id, idx"
+            ),
+            requirement_observations: format!(
+                "SELECT selector_pseudonym, pseudonym_key_version, source_revision, \
+                        mapping_version, status \
+                 FROM {s}.observations WHERE requirement_id = $1"
+            ),
+            // A run's suspension still stands when the entry is suspended and
+            // no transition followed the run's own row.
+            run_suspensions: format!(
+                "SELECT t.list_id, t.idx FROM {s}.transitions t \
+                 JOIN {s}.allocations a ON a.list_id = t.list_id AND a.idx = t.idx \
+                 WHERE t.cause = 'reconciliation' AND t.extract_digest = $1 \
+                   AND t.reason_category = $2 AND t.to_status = 2 AND a.status = 2 \
+                   AND NOT EXISTS ( \
+                       SELECT 1 FROM {s}.transitions later \
+                       WHERE later.list_id = t.list_id AND later.idx = t.idx \
+                         AND (later.occurred_at, later.transition_id) \
+                             > (t.occurred_at, t.transition_id)) \
+                 ORDER BY t.list_id, t.idx"
+            ),
             pending_reinstatements: format!(
                 "SELECT a.list_id, a.idx, a.requirement_id, o.source_revision, o.captured_at \
                  FROM {s}.allocations a \

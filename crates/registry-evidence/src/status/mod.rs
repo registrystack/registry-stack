@@ -25,6 +25,7 @@ mod provenance;
 mod pseudonym;
 mod publish;
 mod publisher;
+mod reconciliation;
 mod retention;
 mod schema;
 mod transition;
@@ -67,6 +68,7 @@ pub use publisher::{
     PublicationReport, PublicationSettings, ServedList, StatusListClaim, StatusListClaims,
     StatusListPublisher,
 };
+pub use reconciliation::{newer_than, KeyedEntry, ObservedRevision, ReconciliationView};
 pub use retention::{check_observation_retention, retention_floor, RetentionBelowFloor};
 pub use schema::{SchemaName, DEFAULT_SCHEMA};
 pub use transition::{transition, EntryStatus, Refusal, Transition, TransitionCause};

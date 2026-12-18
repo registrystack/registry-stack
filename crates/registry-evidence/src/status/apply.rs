@@ -37,6 +37,8 @@ pub(crate) enum ChangeOutcome {
     /// A hook or reconciliation tried to lift a suspension, which only an
     /// operator may do.
     RefusedReinstatement,
+    /// A reconciliation tried to revoke, which it never may.
+    RefusedRevocation,
 }
 
 impl ChangeOutcome {
@@ -50,6 +52,9 @@ impl ChangeOutcome {
             TransitionOutcome::Refused(Refusal::Terminal) => Self::RefusedTerminal,
             TransitionOutcome::Refused(Refusal::RaisePendingReinstatement) => {
                 Self::RefusedReinstatement
+            }
+            TransitionOutcome::Refused(Refusal::RevocationByReconciliation) => {
+                Self::RefusedRevocation
             }
         }
     }
@@ -136,11 +141,21 @@ pub(crate) fn status_column(status: EntryStatus) -> i16 {
 impl StatusLedger {
     /// Record the mapping version this process runs. The ledger keeps the
     /// highest version any process has registered.
+    ///
+    /// In the same transaction, start the staleness clock of each of
+    /// `clock_blocks`, the requirements that map source changes, at the
+    /// registration instant unless it is already running. A deployment whose
+    /// reconciliation never runs therefore goes stale once the staleness
+    /// bound passes, instead of keeping no cap.
     pub async fn register_mapping_version(
         &self,
         pool: &ReservedPool,
         version: MappingVersion,
+        clock_blocks: &[&str],
     ) -> Result<MappingRegistration, StatusError> {
+        for block in clock_blocks {
+            super::observations::validate_mapping_block(block)?;
+        }
         let mut client = pool.client().await?;
         let transaction = client
             .build_transaction()
@@ -155,6 +170,12 @@ impl StatusLedger {
             )
             .await
             .map_err(|error| failed(&error))?;
+        if !clock_blocks.is_empty() {
+            transaction
+                .execute(&self.statements.start_staleness_clocks, &[&clock_blocks])
+                .await
+                .map_err(|error| failed(&error))?;
+        }
         transaction.commit().await.map_err(|error| failed(&error))?;
         let highest = MappingVersion::from_column(row.get(0))?;
         if highest == version {

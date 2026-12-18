@@ -96,7 +96,7 @@ fn request_at(
 async fn register(ledger: &TestLedger, version: u32) -> MappingRegistration {
     ledger
         .ledger
-        .register_mapping_version(&ledger.reserved, mapping_version(version))
+        .register_mapping_version(&ledger.reserved, mapping_version(version), &[])
         .await
         .unwrap()
 }
@@ -598,7 +598,12 @@ async fn an_input_older_than_the_entry_source_read_less_the_skew_changes_nothing
     let within_hour = Some(SourceTime::new(hour + TimeDelta::minutes(20)));
     let applied = apply(
         &ledger,
-        &request_at(&entry, EntryStatus::Suspended, hook(1, 5), within_hour),
+        &request_at(
+            &entry,
+            EntryStatus::Suspended,
+            reconciliation(1, None),
+            within_hour,
+        ),
     )
     .await
     .unwrap();
@@ -610,12 +615,7 @@ async fn an_input_older_than_the_entry_source_read_less_the_skew_changes_nothing
     let at_skew = Some(SourceTime::new(hour - TimeDelta::minutes(10)));
     let applied = apply(
         &ledger,
-        &request_at(
-            &entry,
-            EntryStatus::Invalid,
-            reconciliation(1, None),
-            at_skew,
-        ),
+        &request_at(&entry, EntryStatus::Invalid, hook(1, 5), at_skew),
     )
     .await
     .unwrap();
@@ -912,7 +912,7 @@ async fn a_promoted_key_inherits_the_higher_mapping_of_an_equal_revision() {
         status_support::ledger_on(&ledger.schema, status_support::promoted_pseudonym_keys());
     assert_eq!(
         promoted
-            .register_mapping_version(&ledger.reserved, mapping_version(2))
+            .register_mapping_version(&ledger.reserved, mapping_version(2), &[])
             .await
             .unwrap(),
         MappingRegistration::Current
@@ -1130,12 +1130,9 @@ async fn a_revision_of_another_requirement_never_makes_an_input_stale() {
         matches!(suspended, TransitionOutcome::Applied { .. }),
         "{suspended:?}"
     );
-    let invalidated = apply(
-        &ledger,
-        &request(&entry, EntryStatus::Invalid, reconciliation(1, Some(5))),
-    )
-    .await
-    .unwrap();
+    let invalidated = apply(&ledger, &request(&entry, EntryStatus::Invalid, hook(1, 5)))
+        .await
+        .unwrap();
     assert!(
         matches!(invalidated, TransitionOutcome::Applied { .. }),
         "{invalidated:?}"
@@ -1392,7 +1389,11 @@ async fn concurrent_mapping_registrations_succeed_under_a_repeatable_read_defaul
             for round in 0..10_u32 {
                 ledger
                     .ledger
-                    .register_mapping_version(&ledger.reserved, mapping_version(worker + round))
+                    .register_mapping_version(
+                        &ledger.reserved,
+                        mapping_version(worker + round),
+                        &[],
+                    )
                     .await
                     .expect("every registration succeeds");
             }

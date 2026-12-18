@@ -145,7 +145,7 @@ async fn no_canary_reaches_any_ledger_table() {
 
     ledger
         .ledger
-        .register_mapping_version(&ledger.reserved, mapping_version(1))
+        .register_mapping_version(&ledger.reserved, mapping_version(1), &[])
         .await
         .unwrap();
     for subject in [&person, &record] {
@@ -467,7 +467,7 @@ async fn no_error_or_key_type_formats_a_canary_or_key_bytes() {
     push(None, format!("{:?}", ledger.reserved));
     ledger
         .ledger
-        .register_mapping_version(&ledger.reserved, mapping_version(1))
+        .register_mapping_version(&ledger.reserved, mapping_version(1), &[])
         .await
         .unwrap();
     ledger

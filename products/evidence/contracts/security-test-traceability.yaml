@@ -1020,3 +1020,26 @@ entries:
       - {file: crates/registry-evidence/src/status_source_change_tests.rs, name: unmapped_missing_or_null_values_change_nothing_and_are_counted}
       - {file: crates/registry-evidence/src/status_source_change_tests.rs, name: hook_and_operator_revocations_read_differently}
       - {file: crates/registry-evidence/src/status_source_change_tests.rs, name: a_superseded_mapping_version_applies_no_hook}
+  - id: sec-status-extract-incomplete-refused
+    tests:
+      - {file: crates/registry-evidence/tests/status_reconciliation.rs, name: sec_status_extract_incomplete_refused}
+      - {file: crates/registry-evidence/tests/status_reconciliation.rs, name: the_guard_stops_a_run_until_an_operator_accepts_that_extract}
+      - {file: crates/registry-evidence/tests/status_reconciliation.rs, name: a_run_under_a_superseded_mapping_version_changes_nothing}
+  - id: sec-status-extract-no-values-retained
+    tests:
+      - {file: crates/registry-evidence/tests/status_reconciliation.rs, name: sec_status_extract_no_values_retained}
+      - {file: crates/registry-evidence/tests/cli.rs, name: a_reconcile_command_removes_its_extract_on_every_early_exit}
+      - {file: crates/registry-evidence/tests/status_extract_scale.rs, name: a_million_record_extract_is_read_checked_and_keyed_in_bounded_memory}
+  - id: sec-status-extract-stale-revision-ignored
+    tests:
+      - {file: crates/registry-evidence/tests/status_reconciliation.rs, name: sec_status_extract_stale_revision_ignored}
+      - {file: crates/registry-evidence/tests/status_reconciliation.rs, name: an_extract_older_than_an_issuance_does_not_suspend_it_as_absent}
+  - id: sec-status-extract-duplicate-entry-refused
+    tests:
+      - {file: crates/registry-evidence/tests/status_reconciliation.rs, name: sec_status_extract_duplicate_entry_refused}
+  - id: sec-status-extract-absence-never-unrevokes
+    tests:
+      - {file: crates/registry-evidence/tests/status_reconciliation.rs, name: sec_status_extract_absence_never_unrevokes}
+      - {file: crates/registry-evidence/tests/status_reconciliation.rs, name: run_decisions_act_only_on_entries_the_run_left_suspended}
+      - {file: crates/registry-evidence/tests/status_operator.rs, name: reconciliation_reaches_neither_valid_nor_revoked_from_any_state}
+      - {file: crates/registry-evidence/src/status/transition.rs, name: reconciliation_never_revokes}

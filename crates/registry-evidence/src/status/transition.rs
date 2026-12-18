@@ -76,13 +76,18 @@ pub enum Refusal {
     /// raises a pending reinstatement instead.
     #[error("only an operator may reinstate a SUSPENDED entry; raise a pending reinstatement")]
     RaisePendingReinstatement,
+    /// A reconciliation run only suspends. Revoking is a person's decision
+    /// or one the source records and a hook relays.
+    #[error("a reconciliation run never revokes; it suspends")]
+    RevocationByReconciliation,
 }
 
 /// Apply the fixed transition table to one request.
 ///
 /// Hooks and reconciliation only move entries away from VALID. SUSPENDED to
-/// VALID is the one reversal and is operator-only. INVALID is terminal.
-/// Reapplying the current status changes nothing.
+/// VALID is the one reversal and is operator-only. Reconciliation only
+/// suspends; it never revokes. INVALID is terminal. Reapplying the current
+/// status changes nothing.
 pub fn transition(
     from: EntryStatus,
     to: EntryStatus,
@@ -94,6 +99,9 @@ pub fn transition(
             Ok(Transition::Unchanged(from))
         }
         (Invalid, Valid | Suspended) => Err(Refusal::Terminal),
+        (Valid | Suspended, Invalid) if cause == TransitionCause::Reconciliation => {
+            Err(Refusal::RevocationByReconciliation)
+        }
         (Valid, Suspended | Invalid) | (Suspended, Invalid) => Ok(Transition::Change { from, to }),
         (Suspended, Valid) => match cause {
             TransitionCause::Operator => Ok(Transition::Change { from, to }),
@@ -137,14 +145,19 @@ mod tests {
             (Valid, Suspended, Reconciliation, change(Valid, Suspended)),
             (Valid, Invalid, Hook, change(Valid, Invalid)),
             (Valid, Invalid, Operator, change(Valid, Invalid)),
-            (Valid, Invalid, Reconciliation, change(Valid, Invalid)),
+            (
+                Valid,
+                Invalid,
+                Reconciliation,
+                Err(Refusal::RevocationByReconciliation),
+            ),
             (Suspended, Invalid, Hook, change(Suspended, Invalid)),
             (Suspended, Invalid, Operator, change(Suspended, Invalid)),
             (
                 Suspended,
                 Invalid,
                 Reconciliation,
-                change(Suspended, Invalid),
+                Err(Refusal::RevocationByReconciliation),
             ),
             (
                 Suspended,
@@ -214,6 +227,15 @@ mod tests {
                 if let Ok(Transition::Change { to, .. }) = transition(from, Valid, cause) {
                     panic!("{cause:?} moved {from:?} to {to:?}");
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn reconciliation_never_revokes() {
+        for from in STATUSES {
+            if let Ok(Transition::Change { to, .. }) = transition(from, Invalid, Reconciliation) {
+                panic!("reconciliation moved {from:?} to {to:?}");
             }
         }
     }

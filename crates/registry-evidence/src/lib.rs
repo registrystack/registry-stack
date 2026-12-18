@@ -43,6 +43,7 @@ pub mod source_evidence;
 pub mod source_sqlite;
 pub mod status;
 pub mod status_operator_routes;
+pub mod status_reconciliation;
 pub mod status_source_changes;
 pub mod trace;
 pub mod values;

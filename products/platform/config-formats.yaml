@@ -5373,7 +5373,7 @@ outOfScope:
     reason: Generated Document Store event data payloads, governed by the document event contract rather than a configuration format.
   - files: products/breg/generated/*/generated/**
     reason: Compiled package content; the registry/package format governs the envelope.
-  - files: products/evidence/contracts/{audit-event,authority-context,definitions,evidence,request,request-batch,request-batch-response,request-batch-audit-event,public-check-answer,public-check-audit-event,public-check-request,status-audit-event}.schema.yaml
+  - files: products/evidence/contracts/{audit-event,authority-context,definitions,evidence,request,request-batch,request-batch-response,request-batch-audit-event,public-check-answer,public-check-audit-event,public-check-request,status-audit-event,status-reconciliation-run-audit-event}.schema.yaml
     reason: Evidence wire and audit contracts, governed by the API contract.
   - files: products/evidence/contracts/{verification-policy,holder-bound-verification-policy}.schema.yaml
     reason: Frozen version 1 Evidence verification policy schemas, still read for policies relying parties retain. The formats are registered at version 2, which extends version 1 with credentialStatus.

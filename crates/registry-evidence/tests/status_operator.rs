@@ -158,7 +158,7 @@ fn hook_request(entry: &StatusEntry, to: EntryStatus, source_revision: i64) -> T
 async fn register_mapping(ledger: &TestLedger) {
     ledger
         .ledger
-        .register_mapping_version(&ledger.reserved, mapping_version(1))
+        .register_mapping_version(&ledger.reserved, mapping_version(1), &[])
         .await
         .unwrap();
 }
@@ -557,38 +557,57 @@ async fn a_revocation_of_a_suspension_by_an_operator_writes_the_rows_a_hook_writ
 }
 
 #[tokio::test]
-async fn reconciliation_has_no_path_to_valid() {
-    // The reconciliation run is not built yet. What the ledger enforces for
-    // it today: it never moves a suspended entry to VALID, and it cannot act
-    // through the operator layer, which always writes operator provenance.
+async fn reconciliation_reaches_neither_valid_nor_revoked_from_any_state() {
+    // A reconciliation run only suspends: it never reinstates and never
+    // revokes, from any state, and the operator layer cannot carry its
+    // provenance, which is always an operator's.
     let ledger = ledger().await;
     register_mapping(&ledger).await;
-    let entries = allocate(&ledger, SELECTOR_CANARY, 1).await;
-    hook_suspend(&ledger, &entries[0], 1).await;
-    let lift = TransitionRequest {
-        entry: entries[0].clone(),
-        to: EntryStatus::Valid,
-        reason: reason("source-change"),
-        provenance: Provenance::Reconciliation {
-            mapping_version: mapping_version(1),
-            run_id: Uuid::new_v4(),
-            extract_digest: [0x3c; 32],
-            revision: Some(revision(5)),
-        },
-        source_time: Some(SourceTime::new(now())),
-    };
-    assert_eq!(
+    let entries = allocate(&ledger, SELECTOR_CANARY, 3).await;
+    hook_suspend(&ledger, &entries[1], 1).await;
+    assert!(matches!(
         ledger
             .ledger
-            .apply_transition(&ledger.reserved, &lift)
+            .apply_transition(
+                &ledger.reserved,
+                &hook_request(&entries[2], EntryStatus::Invalid, 1)
+            )
             .await
             .unwrap(),
-        TransitionOutcome::Refused(Refusal::RaisePendingReinstatement)
-    );
-    assert_eq!(
-        status_of(&ledger, &entries[0]).await,
-        EntryStatus::Suspended
-    );
+        TransitionOutcome::Applied { .. }
+    ));
+    let starts = [
+        EntryStatus::Valid,
+        EntryStatus::Suspended,
+        EntryStatus::Invalid,
+    ];
+    for (entry, start) in entries.iter().zip(starts) {
+        assert_eq!(status_of(&ledger, entry).await, start);
+        for to in [EntryStatus::Valid, EntryStatus::Invalid] {
+            let request = TransitionRequest {
+                entry: entry.clone(),
+                to,
+                reason: reason("source-change"),
+                provenance: Provenance::Reconciliation {
+                    mapping_version: mapping_version(1),
+                    run_id: Uuid::new_v4(),
+                    extract_digest: [0x3c; 32],
+                    revision: Some(revision(5)),
+                },
+                source_time: Some(SourceTime::new(now())),
+            };
+            let outcome = ledger
+                .ledger
+                .apply_transition(&ledger.reserved, &request)
+                .await
+                .unwrap();
+            assert!(
+                !matches!(outcome, TransitionOutcome::Applied { .. }),
+                "reconciliation moved {start:?} to {to:?}: {outcome:?}"
+            );
+            assert_eq!(status_of(&ledger, entry).await, start);
+        }
+    }
     let causes: Vec<Value> = rows(&inspector().await, &ledger.schema, "transitions")
         .await
         .into_iter()

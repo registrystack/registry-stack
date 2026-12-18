@@ -122,7 +122,7 @@ fn failed(error: &tokio_postgres::Error) -> StatusError {
 const MAXIMUM_MAPPING_BLOCK_BYTES: usize = 256;
 
 /// Refuse a mapping block identifier the staleness clock cannot store.
-fn validate_mapping_block(mapping_block: &str) -> Result<(), StatusError> {
+pub(crate) fn validate_mapping_block(mapping_block: &str) -> Result<(), StatusError> {
     if mapping_block.is_empty() || mapping_block.len() > MAXIMUM_MAPPING_BLOCK_BYTES {
         return Err(StatusError::InvalidInput(
             "the mapping block identifier must be 1 to 256 bytes",
@@ -144,10 +144,27 @@ impl StatusLedger {
         subject: &StatusSubject,
         observation: &Observation,
     ) -> Result<ObservationOutcome, StatusError> {
-        validate_requirement_id(requirement_id)?;
-        let pseudonym = self.pseudonym_keys.pseudonym(subject)?;
         let lookups = self.pseudonym_keys.lookup_pseudonyms(subject)?;
-        let lock_keys = pseudonym_lock_keys(&lookups);
+        self.record_keyed_observation(pool, requirement_id, &lookups, observation)
+            .await
+    }
+
+    /// [`Self::record_observation`] for a subject already keyed: `lookups`
+    /// holds its pseudonym under every ring key, the current key first, as
+    /// [`super::PseudonymKeyRing::lookup_pseudonyms`] returns them. A
+    /// reconciliation run keeps only these, never the subject's values.
+    pub(crate) async fn record_keyed_observation(
+        &self,
+        pool: &ReservedPool,
+        requirement_id: &str,
+        lookups: &[StatusPseudonym],
+        observation: &Observation,
+    ) -> Result<ObservationOutcome, StatusError> {
+        validate_requirement_id(requirement_id)?;
+        let pseudonym = *lookups.first().ok_or(StatusError::InvalidInput(
+            "a keyed subject has its pseudonym under the current key",
+        ))?;
+        let lock_keys = pseudonym_lock_keys(lookups);
         let lookups: Vec<&[u8]> = lookups
             .iter()
             .map(|pseudonym| pseudonym.as_bytes().as_slice())
