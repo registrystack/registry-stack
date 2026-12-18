@@ -727,17 +727,23 @@ impl SchedulingService {
                 open,
                 ..
             } => {
-                // Each served window is its own capacity, read from its own
-                // anchor; a window outside the range is never read.
-                let mut entries = Vec::new();
-                for window in windows
+                // Each served window is its own capacity, read in one batch
+                // across the windows in range; windows outside the range are
+                // never read.
+                let in_range: Vec<_> = windows
                     .iter()
                     .filter(|window| window.start >= from && window.start < to)
-                {
-                    let snapshot = self.store.window_snapshot(&window.id, now).await?;
+                    .collect();
+                let window_ids: Vec<String> =
+                    in_range.iter().map(|window| window.id.clone()).collect();
+                let snapshots = self.store.window_snapshots(&window_ids, now).await?;
+                let empty = LedgerSnapshot { claims: Vec::new() };
+                let mut entries = Vec::new();
+                for window in in_range {
+                    let snapshot = snapshots.get(&window.id).unwrap_or(&empty);
                     entries.extend(window_entries(
                         window,
-                        &snapshot,
+                        snapshot,
                         from,
                         to,
                         now,
@@ -900,7 +906,10 @@ impl SchedulingService {
                     // explaining the start.
                     let mut probe = probe.clone();
                     probe.window_revision = Some(window.revision);
-                    let snapshot = self.store.window_snapshot(&window.id, now).await?;
+                    let window_ids = [window.id.clone()];
+                    let snapshots = self.store.window_snapshots(&window_ids, now).await?;
+                    let empty = LedgerSnapshot { claims: Vec::new() };
+                    let snapshot = snapshots.get(&window.id).unwrap_or(&empty);
                     evaluate_window_admission(
                         &WindowContext {
                             offering,
@@ -909,7 +918,7 @@ impl SchedulingService {
                             closures: &closures,
                             lead_time_minutes,
                             horizon_days,
-                            snapshot: &snapshot,
+                            snapshot,
                             policy_revision: self.revision(),
                             channels: &channels,
                             now,
