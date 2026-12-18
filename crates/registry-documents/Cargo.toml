@@ -118,6 +118,7 @@ registry-platform-authcommon = { workspace = true, features = ["refusal-recorder
 registry-platform-buildinfo.workspace = true
 registry-platform-canonical-json.workspace = true
 registry-platform-config.workspace = true
+registry-platform-crypto.workspace = true
 registry-platform-postgres.workspace = true
 registry-platform-dispatch = { workspace = true, features = ["postgres"] }
 registry-platform-objectstore.workspace = true
@@ -146,7 +147,6 @@ aws-lc-rs.workspace = true
 base64.workspace = true
 jsonschema.workspace = true
 registry-documents-client.workspace = true
-registry-platform-crypto.workspace = true
 registry-platform-testing = { workspace = true, features = ["migration-pins", "token-fixtures"] }
 reqwest.workspace = true
 serde_norway.workspace = true
