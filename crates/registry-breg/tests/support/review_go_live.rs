@@ -3099,11 +3099,21 @@ async fn earlier_release_fixture_with(
 ) {
     let source = reviewed_source(automatic, true, false);
     let bindings = authority.registry.clone();
+    // Every Action stands under the earlier revision string.
+    let actions: Vec<&str> = source["actions"]
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
     let (fixture, published) = proposal_activation::start_over_published_package(
         &source,
         claims(),
         move |service| service.with_review_result_source(bindings),
-        Some(EARLIER_REVISION),
+        Some(proposal_activation::Earlier {
+            revision: EARLIER_REVISION,
+            actions: &actions,
+        }),
     )
     .await;
     (fixture, source, published)
