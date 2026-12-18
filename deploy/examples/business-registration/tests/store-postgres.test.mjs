@@ -194,10 +194,13 @@ test('a delayed query ends within the store deadline and its connection is not r
   assert.ok(slow.ms < waitMs + 400, `The delayed query took ${Math.round(slow.ms)} ms.`)
   assert.equal(relayed.totalCount, 0, 'The connection whose query timed out must leave the pool.')
 
-  // Later calls get a connection, a new one, and answer.
+  // Later calls get a connection, a new one, and answer. The call opens that connection first,
+  // and on a loaded runner TCP, startup and authentication alone can take most of waitMs. It is
+  // bounded by one wait for the connection and one for the query, still far below the delayed
+  // query's five seconds, so it shows the call did not reuse that connection's wait.
   const answered = await elapsed(() => collection.get('kept'))
   assert.equal(answered.value?.value, 1)
-  assert.ok(answered.ms < waitMs, `The next call took ${Math.round(answered.ms)} ms.`)
+  assert.ok(answered.ms < 2 * waitMs + 400, `The next call took ${Math.round(answered.ms)} ms.`)
   assert.notEqual(await backend(), first, 'A new connection must serve the next call.')
   const gone = Date.now() + 2000
   const alive = async () => (await pool.query('SELECT 1 FROM pg_stat_activity WHERE pid = $1', [first])).rowCount
@@ -233,7 +236,10 @@ test('a connection that stops answering is destroyed, later calls wait within th
   assert.equal(relay.open(), 0, 'The host must destroy each connection whose query timed out.')
 
   relay.recover()
+  // The first call after recovery opens a new connection before its query, and on a loaded
+  // runner that can take most of waitMs. Each phase has its own wait, so it is bounded by two.
+  // A call still held by the stall would not answer at all.
   const resumed = await elapsed(() => collection.get('b'))
   assert.equal(resumed.value?.value, 2)
-  assert.ok(resumed.ms < waitMs, `The first call after recovery took ${Math.round(resumed.ms)} ms.`)
+  assert.ok(resumed.ms < 2 * waitMs + 400, `The first call after recovery took ${Math.round(resumed.ms)} ms.`)
 })
