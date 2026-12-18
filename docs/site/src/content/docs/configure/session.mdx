@@ -147,7 +147,7 @@ It never shortens the idle lifetime. The absolute lifetime still applies.
 
 Readiness answers within 5 seconds, its wait for a database connection included.
 Each cleanup batch waits at most 5 seconds for the database. The first batch of a cleanup run counts its wait for a connection inside those 5 seconds, and later batches reuse that connection.
-A connection that does not answer in time is closed and replaced. Each cleanup statement also carries a database statement timeout of the time its batch had left, so the database ends a statement Session gave up on shortly after Session stops waiting. Session recovers by itself once the database answers again.
+A connection that does not answer in time is closed and replaced. Each cleanup statement also carries a database statement timeout of the time its batch had left, so the database ends a statement Session gave up on shortly after Session stops waiting. A batch that runs out of time logs the error `a session store cleanup batch ran out of time`, and any other failure logs `the session store is unavailable`. Session recovers by itself once the database answers again.
 Checks that need the same session's token renewed wait for one renewal inside Session and take no database connection while they wait, so renewals of other sessions keep moving.
 Cleanup logs one error with a count when it removes sessions or sign-ins that no configured key opens. Their refresh tokens cannot be revoked.
 
