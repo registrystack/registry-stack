@@ -380,6 +380,60 @@ fn database_pool_config_schema_declares_bounds_and_default() {
     );
 }
 
+#[test]
+fn pooled_database_config_defaults_and_enforces_pool_bounds() {
+    let base = "runtimeUrlRef: secret:env/RUNTIME_URL\nmigrationUrlRef: secret:env/MIGRATION_URL\n";
+    let omitted: PooledDatabaseConfig = read_block(base).unwrap();
+    assert!(omitted.pool.is_none());
+    assert_eq!(
+        omitted.effective_maximum_connections(),
+        crate::DEFAULT_DATABASE_POOL_MAXIMUM_CONNECTIONS as usize
+    );
+    let rendered = format!("{omitted:?}");
+    assert!(!rendered.contains("secret:"), "{rendered}");
+    assert_eq!(
+        omitted.references(),
+        [
+            ("database.runtimeUrlRef", "secret:env/RUNTIME_URL"),
+            ("database.migrationUrlRef", "secret:env/MIGRATION_URL"),
+        ]
+    );
+    let roundtrip = PooledDatabaseConfig::from(omitted.as_database_config());
+    assert_eq!(roundtrip, omitted);
+
+    for connections in [1_u32, 24, crate::MAX_DATABASE_POOL_MAXIMUM_CONNECTIONS] {
+        let yaml = format!("{base}pool:\n  maximumConnections: {connections}\n");
+        let parsed: PooledDatabaseConfig = read_block(&yaml).unwrap();
+        assert_eq!(parsed.effective_maximum_connections(), connections as usize);
+    }
+
+    for bad in [0_u32, crate::MAX_DATABASE_POOL_MAXIMUM_CONNECTIONS + 1] {
+        let yaml = format!("{base}pool:\n  maximumConnections: {bad}\n");
+        let error = read_block::<PooledDatabaseConfig>(&yaml).unwrap_err();
+        assert_eq!(codes(&error), ["config.out-of-range"], "{bad}: {error}");
+    }
+
+    for unknown in [
+        format!("{base}pool:\n  maxSize: 12\n"),
+        format!("{base}extraKey: true\n"),
+    ] {
+        let error = read_block::<PooledDatabaseConfig>(&unknown).unwrap_err();
+        assert_eq!(codes(&error), ["config.unknown-key"], "{unknown}: {error}");
+    }
+}
+
+#[cfg(feature = "schema")]
+#[test]
+fn pooled_database_config_schema_includes_pool_without_null() {
+    let schema = serde_json::to_value(schemars::schema_for!(PooledDatabaseConfig)).unwrap();
+    assert_eq!(schema["additionalProperties"], false);
+    assert_eq!(
+        schema["properties"]["pool"]["$ref"],
+        "#/$defs/DatabasePoolConfig"
+    );
+    assert!(schema["properties"]["pool"].get("anyOf").is_none());
+}
+
 const CALL_CONTEXT: &str = "trustDomain: https://service.example.test:8443
 jwksSource:
   type: static

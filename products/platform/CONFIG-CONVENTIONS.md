@@ -1086,6 +1086,7 @@ appears here or in the list after the table.
 | `authentication.policies` | `accessProfiles` | CFG-NAME-5 |
 | `recordIdentifier` | `recordId` | CFG-NAME-5 |
 | `recordIdentifiers` | `recordIds` | CFG-NAME-5 |
+| `database.pool.maxSize` | `database.pool.maximumConnections` | CFG-NAME-5 |
 | `--selector-profile` | `--lookup` | BReg, v0.49.0 |
 | `loopback-development-http` | `loopback-http` | BReg, v0.49.0 |
 | `databaseInitializationEnvironment` | none: delete the key | BReg, v0.49.0 |
