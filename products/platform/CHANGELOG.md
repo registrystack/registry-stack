@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+- `registry-platform-httputil`: `ExchangeAuthorization::upstream` accepts an
+  owned or `Arc`-shared `PrivateKeyJwt` exchange provider, and
+  `with_fetch_url_policy` applies to that context's exchanges without changing
+  a shared provider. `registry-mcp-edge` delegation and the
+  `registry-casework-breg` delegated display exchange now build one exchange
+  provider at startup, so each delegated call skips the key probe and reuses
+  one connection pool to the token endpoint. Every call still performs its own
+  RFC 8693 exchange; no exchanged token is shared across calls.
+- `registry-platform-hooks` (`DeliveryWorker`) logs a rate-limited warning,
+  `error_code = "hooks.delivery.backlog_near_expiry"`, when it claims a
+  delivery with a quarter or less of its payload retention left, so an
+  operator learns that a destination is draining slower than retention before
+  its oldest events expire undelivered. The warning carries durations and a
+  suppressed-claim count only, at most once every 5 minutes per worker.
+
 - `registry-platform-dispatch` (`DispatchWorker`) and `registry-platform-hooks`
   (`DeliveryWorker`) now run lapsed-lease recovery and undispatched-job expiry
   sweeps on a periodic maintenance cadence (immediately on the first tick, then

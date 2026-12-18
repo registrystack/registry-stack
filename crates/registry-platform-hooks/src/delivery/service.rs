@@ -210,6 +210,7 @@ impl<S: DeliverySeams> DeliveryService<S> {
                 dead_letter_reason_column: std::sync::atomic::AtomicU8::new(
                     DEAD_LETTER_REASON_UNKNOWN,
                 ),
+                backlog: super::backlog::BacklogExpiryGuard::default(),
             },
             DispatchConfig {
                 table,
@@ -3481,6 +3482,10 @@ mod tests {
                 ),
             ]
         );
+        // The stored payload was captured in January 2026 and expires a day
+        // from now, so the claim read well under a quarter of its retention
+        // left and warned.
+        assert!(worker.dispatcher.store().backlog.has_warned());
     }
 
     /// Discard the stored pending delivery in `schema` while a deferred

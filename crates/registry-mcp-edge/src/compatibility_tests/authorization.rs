@@ -221,3 +221,36 @@ async fn delegation_reuses_one_exchange_within_one_call_and_exchanges_freshly_pe
     let _second = header(&second_call.bearer_token().await.expect("second exchange"));
     assert_eq!(fixture.server.exchange_observations().len(), 2);
 }
+
+#[tokio::test]
+async fn every_call_shares_one_exchanging_client_and_still_exchanges_for_itself() {
+    let fixture = fixture().await;
+    let shared = fixture.delegation.exchange_for_test();
+    let baseline = Arc::strong_count(&shared);
+
+    let calls = (0..3)
+        .map(|_| {
+            fixture
+                .delegation
+                .authorization(&caller(&fixture, now() + 300))
+                .expect("authorization")
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        Arc::strong_count(&shared),
+        baseline + calls.len(),
+        "each call holds the binding's one exchanging client instead of building its own"
+    );
+
+    for call in &calls {
+        call.bearer_token().await.expect("exchange");
+    }
+    assert_eq!(
+        fixture.server.exchange_observations().len(),
+        calls.len(),
+        "every call performs its own exchange"
+    );
+
+    drop(calls);
+    assert_eq!(Arc::strong_count(&shared), baseline);
+}

@@ -27,6 +27,7 @@ use registry_platform_dispatch::{
 };
 use tokio_postgres::{Row, Transaction};
 
+use super::backlog::{BacklogExpiryGuard, PayloadHeadroom};
 use super::seams::{
     DeliveryAuditDisposition, DeliveryAuditOutcome, DeliveryAuditPhase, DeliveryAuditRecord,
     DeliveryError, DeliveryOperationalEvent, DeliverySeams, DeliveryTransitionCode,
@@ -61,7 +62,11 @@ pub(super) const DISPATCH_SQL: DispatchSql = DispatchSql {
                   delivery.deployed_maximum_attempts,
                   delivery.retry_delays_ms,
                   delivery.package_revision,
-                  delivery.handler_kind",
+                  delivery.handler_kind,
+                  GREATEST(EXTRACT(EPOCH FROM outbox.payload_expires_at
+                                              - transaction_timestamp()), 0)::bigint,
+                  GREATEST(EXTRACT(EPOCH FROM outbox.payload_expires_at
+                                              - outbox.created_at), 0)::bigint",
         joins: "JOIN {schema}.registry_webhook_deliveries AS delivery
                   ON delivery.event_id = state.event_id
                  AND delivery.compiled_delivery_id = state.compiled_delivery_id
@@ -144,6 +149,7 @@ pub(super) struct HookStore<S: DeliverySeams> {
     pub(super) schema: String,
     pub(super) dead_letter_reason_column: AtomicU8,
     pub(super) local_package_revision: Option<String>,
+    pub(super) backlog: BacklogExpiryGuard,
 }
 
 impl<S: DeliverySeams> HookStore<S> {
@@ -365,6 +371,17 @@ impl<S: DeliverySeams> DispatchStore for HookStore<S> {
             retry_delays_ms,
         )
         .map_err(|_| ClaimRefusal::PolicyRefused)?;
+        // The headroom only informs a warning, so a row that cannot report
+        // it is still delivered.
+        if let (Ok(remaining_seconds), Ok(retention_seconds)) = (
+            row.try_get::<_, i64>(first + 5),
+            row.try_get::<_, i64>(first + 6),
+        ) {
+            self.backlog.check(PayloadHeadroom {
+                remaining_seconds,
+                retention_seconds,
+            });
+        }
         Ok(Decoded {
             policy,
             job: HookJob {

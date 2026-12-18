@@ -7900,6 +7900,7 @@ dependencies = [
  "time",
  "tokio",
  "tokio-postgres",
+ "tracing",
  "url",
  "uuid",
  "wat",
