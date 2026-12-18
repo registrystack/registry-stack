@@ -105,10 +105,12 @@ See [Publish a statistical series](../../configure/breg-statistics/) for usage.
   - `exact-public-values`: releases exact values for every measure type only when the unit, every read field, and every derived-field source Record type are classified `public` (`exact-release-not-public`).
 - **Grants and `exactReads`:** at most one profile may hold `publish`. When one does, it and every `read-live` profile must also hold `read-releases` (and `read-live` profiles cannot declare `requiredFilters`: `read-live-required-filters`).
   `exactReads: {accessProfile}` is required whenever any profile holds `read-exact` (`exact-reads-missing`/`unused`/`profile-unknown`), must satisfy publisher independence and readability checks, and neither `read-exact` nor `exactReads` may use a standing-agent or task-grant profile (`standing-agent-read-exact-forbidden`, `exact-reads-profile-agent`). Neither changes the definition digest.
+- **Release hooks:** `hooks` lists observers with a unique `id`, optional `label` and `description`, optional `transitions` (`published`, `withdrawn`, both when omitted), and a `url` handler whose `destinationId` follows the logical destination rules (`breg.event.hook-destination-invalid`). A `rhai` or `wasm` handler fails `hook-handler-unsupported`, and hooks on a dataset no profile publishes fail `hook-without-releases`. Hooks do not change the definition digest. See [Notify a subscriber when a release changes](../../configure/breg-statistics/#notify-a-subscriber-when-a-release-changes).
 
 {/* Evidence: crates/registry-breg/src/compiler/statistics.rs, compile(),
     validate_publisher_independence(), validate_live_reader_lists_unfiltered();
-    crates/registry-breg/src/contract.rs, StatisticalDisclosureSource, StatisticalMeasureSource. */}
+    crates/registry-breg/src/contract.rs, StatisticalDisclosureSource, StatisticalMeasureSource,
+    StatisticalReleaseHookSource; crates/registry-breg/src/release_hooks.rs, compile_hooks(). */}
 
 ## Attachment storage
 

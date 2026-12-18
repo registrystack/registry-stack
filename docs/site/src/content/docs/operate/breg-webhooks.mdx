@@ -45,11 +45,12 @@ Receivers handling both kinds must inspect `dataschema` and `subject` before rea
 
 - Record event: per-event `urn:breg:event-schema:...` `dataschema`, `subject.recordReference`/`recordRevision`, and `data.recordType`/`recordId`/`values`/`revision`.
 - Proposal event: `dataschema` `https://id.registrystack.org/contracts/breg/proposal-event/v1`, `type: proposal.<transition>`, `subject.proposalReference`/`proposalRevision`, and value-free `data` (`actionId`, `proposalId`, `transition`, `state`, `revision`, plus `messageFrom` on `proposal.messaged`).
+- Statistical release event: `dataschema` `https://id.registrystack.org/contracts/breg/statistical-release-event/v1`, `type` the declared hook `id`, `subject.releaseReference`/`releaseVersion`, and identifier-only `data` (`datasetId`, `periodCode`, `version`, `status`, `transition`, `definitionDigest`). Sample one by its hook `id`. See [Notify a subscriber when a release changes](../../configure/breg-statistics/#notify-a-subscriber-when-a-release-changes).
 
 {/* Evidence: crates/registry-bregctl/src/{hook_lifecycle,lib}.rs;
     crates/registry-rstack-dev/src/{products,lib}.rs;
     products/breg/examples/webhook-receiver/receiver.py;
-    crates/registry-breg/src/{proposal_hooks,proposal_events}.rs;
+    crates/registry-breg/src/{proposal_hooks,proposal_events,release_hooks}.rs;
     crates/registry-platform-hooks/src/envelope.rs. */}
 
 ## Declare an event and authorise proposing hooks
