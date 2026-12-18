@@ -1129,14 +1129,16 @@ async fn batch_read(
     let item_headers = HeaderMap::new();
     let outer = deadline.map(|Extension(deadline)| deadline.0);
     let mut results = Vec::with_capacity(reads.len());
+    let mut refused = Vec::new();
     for (index, read) in reads.into_iter().enumerate() {
         let mut answered = None;
         // Each item is its own audited request: a fresh request id under the
         // batch's trace.
+        let item = correlation.read_item();
         let response = serve(
             &service,
             &read.route,
-            &correlation.read_item(),
+            &item,
             &claims,
             outer,
             read.raw_query,
@@ -1147,7 +1149,11 @@ async fn batch_read(
         )
         .await;
         let status = response.status();
-        let Ok(body) = to_bytes(response.into_body(), MAX_BATCH_RESPONSE_BYTES).await else {
+        let (parts, body) = response.into_parts();
+        if !status.is_success() {
+            refused.push((item, Response::from_parts(parts, Body::empty())));
+        }
+        let Ok(body) = to_bytes(body, MAX_BATCH_RESPONSE_BYTES).await else {
             return unavailable();
         };
         let Ok(body) = serde_json::from_slice::<Value>(&body) else {
@@ -1180,6 +1186,12 @@ async fn batch_read(
     };
     if bytes.len() > MAX_BATCH_RESPONSE_BYTES {
         return refuse(invalid_query()).await;
+    }
+    // The batch answers 200, so each refused item records its own refusal,
+    // once the batch answers: a batch that ends with another answer counts
+    // nothing the caller did not see.
+    for (item, response) in &refused {
+        crate::correlation::record_noted_refusal(response, item);
     }
     bytes_response(bytes, "application/json", true)
 }
@@ -1509,7 +1521,8 @@ fn parse_withdrawal_reason(value: &Value) -> Result<WithdrawalReason, Option<Req
 }
 
 /// The document with only the selected cells, and the selection echoed. The
-/// cell and byte caps apply to what is returned.
+/// read's cell, period and computation bounds already counted the full read;
+/// only the byte cap applies to what is returned.
 #[allow(clippy::result_large_err)] // HTTP errors carry their complete response.
 fn selected_response(
     mut document: StatisticsDocument,
