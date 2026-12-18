@@ -2513,8 +2513,9 @@ async fn record_erase_and_rebaseline_flip(
 }
 
 /// The `erase-and-rebaseline` lifecycle erases the pre-flip revision an
-/// applied Proposal wrote and completes. That Proposal stays applied and names
-/// no erased revision, and the record keeps its file.
+/// applied Proposal wrote and completes. That Proposal stays applied, its
+/// frozen snapshot of the field's plaintext is erased so it names no erased
+/// revision, and the record keeps its file.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn erase_and_rebaseline_erases_a_revision_a_proposal_wrote() {
     // The rebaseline checks each live row against its journal, so the
@@ -2593,10 +2594,21 @@ async fn erase_and_rebaseline_erases_a_revision_a_proposal_wrote() {
     .await;
     assert_eq!(status, StatusCode::OK, "{enrolled}");
     assert_eq!(enrolled["state"], "applied", "{enrolled}");
-    assert_eq!(
-        enrolled["application"]["resultLinks"],
-        json!([]),
-        "{enrolled}"
+    assert!(enrolled.get("application").is_none(), "{enrolled}");
+    let erased: bool = fixture
+        .database
+        .admin
+        .query_one(
+            "SELECT snapshot IS NULL AND erased_at IS NOT NULL
+               FROM registry_internal.registry_proposal_submissions WHERE proposal_id = $1",
+            &[&uuid::Uuid::parse_str(enrol.id()).unwrap()],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert!(
+        erased,
+        "the pre-flip snapshot holding the plaintext is erased"
     );
     assert_file(
         &download(
