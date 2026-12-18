@@ -15,6 +15,11 @@
   `audit` block that `adapter serve` would refuse, such as a file destination
   without `path`, with `adapter.runtime.invalid-audit`.
   See [Audit and data minimisation](../../docs/site/src/content/docs/configure/adapter.mdx#audit-and-data-minimisation).
+- The `exchangeCreated` entry's verified `callContext` names the person
+  behind a Session call as a keyed `principalPseudonym`, or the service as a
+  keyed `clientPseudonym`, under the `audit.hashKeyRef` key, as every other
+  product on the shared audit writer does. These references match another
+  product's only under the same key. No plain subject is written.
 - An exchange whose events outgrow one audit entry writes them across
   several response entries in order, each with `part.index` and `part.count`
   and the exchange's outcome, so a long exchange stays within the writer's

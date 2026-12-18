@@ -3569,7 +3569,8 @@ async fn authenticate(
         .map_err(|refusal| {
             request_refusal_response(state.loaded.problems(), refusal, request_id)
         })?;
-    let detail = exchange_created_detail(context.as_ref(), correlation).map_err(|error| {
+    let detail = exchange_created_detail(context.as_ref(), correlation, state.audit.key_hasher())
+        .map_err(|error| {
         tracing::error!(%error, "the verified call context could not be journaled");
         facade_problem(
             state.loaded.problems(),
@@ -3585,10 +3586,14 @@ async fn authenticate(
 fn exchange_created_detail(
     context: Option<&VerifiedCallContext>,
     correlation: Option<&RequestCorrelation>,
+    hasher: &registry_platform_audit::AuditKeyHasher,
 ) -> Result<Option<Value>, registry_platform_audit::CallContextAuditError> {
     let mut detail = serde_json::Map::new();
     if let Some(context) = context {
-        detail.insert("callContext".to_owned(), json!(context.to_audit(None)?));
+        detail.insert(
+            "callContext".to_owned(),
+            json!(context.to_audit(Some(hasher))?),
+        );
     }
     // The GovStack header identifies this attempt even when the stored
     // Problem body carries the original attempt's trace.
@@ -5784,8 +5789,17 @@ mod tests {
         );
     }
 
+    /// A keyed audit hasher, as a production deployment's audit key gives.
+    fn test_key_hasher() -> registry_platform_audit::AuditKeyHasher {
+        registry_platform_audit::AuditProfile::production_from_secret_bytes(
+            zeroize::Zeroizing::new(vec![7; 32]),
+        )
+        .unwrap()
+        .key_hasher()
+    }
+
     #[tokio::test]
-    async fn exchange_creation_uses_keyless_service_facts_and_propagates_audit_errors() {
+    async fn exchange_creation_keys_the_session_service_and_propagates_audit_errors() {
         use registry_platform_oidc::call_context::{
             CallContextCall, CallContextFunction, CallContextService, CallContextSigner,
             CallContextSigningInput, CallContextVerifier,
@@ -5824,23 +5838,28 @@ mod tests {
         let mut context = verifier
             .verify_token(token.as_str(), &input.audience, bearer)
             .unwrap();
+        let hasher = test_key_hasher();
+        // The service Session named is a keyed pseudonym under the
+        // deployment's audit key, derived as every product derives it.
+        let pseudonym =
+            registry_platform_audit::derive_client_pseudonym(&hasher, "synthetic-client").unwrap();
+        assert!(pseudonym.starts_with("hmac-sha256:"), "{pseudonym}");
         let expected = json!({"callContext": {
             "callId": input.call_id,
             "callerKind": "service",
             "via": "machine",
             "function": "lookup",
-            "declarationDigest": digest
+            "declarationDigest": digest,
+            "clientPseudonym": pseudonym
         }});
-        assert_eq!(exchange_created_detail(None, None).unwrap(), None);
-        assert!(
-            exchange_created_detail(Some(&context), None)
-                .unwrap()
-                .as_ref()
-                == Some(&expected)
-        );
+        // A plain service call carries no context and so no reference.
+        assert_eq!(exchange_created_detail(None, None, &hasher).unwrap(), None);
+        let keyed = exchange_created_detail(Some(&context), None, &hasher).unwrap();
+        assert!(keyed.as_ref() == Some(&expected));
+        assert!(!keyed.unwrap().to_string().contains("synthetic-client"));
 
         let correlation = RequestCorrelation::server_created();
-        let created = exchange_created_detail(Some(&context), Some(&correlation))
+        let created = exchange_created_detail(Some(&context), Some(&correlation), &hasher)
             .unwrap()
             .unwrap();
         assert_eq!(created["traceId"], correlation.trace_id().as_str());
@@ -5848,7 +5867,7 @@ mod tests {
 
         context.call_id.clear();
         assert_eq!(
-            exchange_created_detail(Some(&context), Some(&correlation)),
+            exchange_created_detail(Some(&context), Some(&correlation), &hasher),
             Err(registry_platform_audit::CallContextAuditError::InvalidField("callId"))
         );
     }
@@ -5916,7 +5935,7 @@ mod tests {
         let original_body = stored.body().to_vec();
         let response = second.finish(replay_response(stored));
         let trace = registry_platform_httpsec::response_trace_id(response.headers()).unwrap();
-        let detail = exchange_created_detail(None, Some(&second)).unwrap();
+        let detail = exchange_created_detail(None, Some(&second), &test_key_hasher()).unwrap();
         assert_eq!(detail, Some(json!({"traceId": trace.as_str()})));
         let body = axum::body::to_bytes(response.into_body(), 4096)
             .await
