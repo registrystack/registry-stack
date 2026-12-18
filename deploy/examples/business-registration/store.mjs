@@ -16,6 +16,25 @@ export const STORE_LOCK_KEY = Object.freeze([
 
 export const STORE_CLEANUP_BATCH = 1000
 
+// How long a store with no function listing it waits for the database: the host's connect bound.
+const UNLISTED_STORE_WAIT_MS = 30_000
+
+// The longest the store waits for anything, in milliseconds: the shortest deadline of a function
+// that lists a store collection, so no store wait outlasts a call that made it.
+export function storeWaitMs(functions) {
+  const deadlines = functions.filter(item => item.store.length > 0).map(item => item.limits.timeoutSeconds * 1000)
+  return deadlines.length > 0 ? Math.min(...deadlines) : UNLISTED_STORE_WAIT_MS
+}
+
+// The pg Pool options that bound every store wait: a pool slot or a new connection
+// (connectionTimeoutMillis), and each query, on the client (query_timeout) for a connection that
+// stops answering and on the server (statement_timeout) for a statement that runs long. A query
+// that fails releases its connection with the error, so the pool discards it and opens a new one
+// for a later call.
+export function storePoolOptions(waitMs) {
+  return { connectionTimeoutMillis: waitMs, query_timeout: waitMs, statement_timeout: waitMs }
+}
+
 // One layout and no ledger: a later change adds its own idempotent statement here.
 const LAYOUT_SQL = Object.freeze([
   'CREATE SEQUENCE IF NOT EXISTS public.registry_store_version',

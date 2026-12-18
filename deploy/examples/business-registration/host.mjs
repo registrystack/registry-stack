@@ -7,7 +7,9 @@ import {
   parseManifestConnections,
   runConnectionMigrations,
 } from './migrations.mjs'
-import { STORE_CLEANUP_BATCH, initialiseStore, postgresStore, removeExpiredEntries } from './store.mjs'
+import {
+  STORE_CLEANUP_BATCH, initialiseStore, postgresStore, removeExpiredEntries, storePoolOptions, storeWaitMs,
+} from './store.mjs'
 import { createHash, randomUUID } from 'node:crypto'
 import { constants, realpathSync } from 'node:fs'
 import { lstat, open, readFile, readdir, realpath, unlink } from 'node:fs/promises'
@@ -888,9 +890,13 @@ async function connectMigrationClient(name, target) {
   })
 }
 
-// The service store's pool, on the same verified TLS and relay as a provided connection.
-function storePool(target) {
-  return new PgPool(verifiedPgOptions(target, () => new RelaySocket(target.host, target.port)))
+// The service store's pool, on the same verified TLS and relay as a provided connection, with
+// every wait bounded by waitMs.
+function storePool(target, waitMs) {
+  return new PgPool({
+    ...verifiedPgOptions(target, () => new RelaySocket(target.host, target.port)),
+    ...storePoolOptions(waitMs),
+  })
 }
 
 // A store that cannot open is named, never with the driver's text.
@@ -930,8 +936,8 @@ function functionStore(store) {
 // Opens the service store before the host serves: its layout, then the expired entries, then the
 // same removal every ten minutes. A store that cannot open ends its pool. Closing stops the
 // removal, waits for one under way and ends the pool.
-async function openStore(mount, connect) {
-  const pool = await connect(mount.target, storePool)
+async function openStore(mount, connect, waitMs) {
+  const pool = await connect(mount.target, target => storePool(target, waitMs))
   pool.on('error', () => console.error('The service store lost an idle connection.'))
   const end = () => pool.end().catch(() => console.error('The service store could not close its connections.'))
   const hasCaBundle = mount.target.ca !== undefined
@@ -1535,7 +1541,7 @@ export async function startHost(directory, expectedDigest, {
     connect: name => connectMigration(name, connections.get(name).migration, connectMigrationClient),
   })
   if (functionListener?.node) await clearStaleSocket(functionListener.node.path)
-  const store = storeMount && await openStore(storeMount, connectStore)
+  const store = storeMount && await openStore(storeMount, connectStore, storeWaitMs(bundle.functions))
   const checked = checkedModules(bundle.root, bundle.modules)
   let modules
   try {
