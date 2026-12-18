@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { fakeContext, memoryStore } from '@registrystack/client/functions/testing'
-import { bregDouble, dhis2Double, ids, key, origin, testMapping } from './doubles.mjs'
+import { bregDouble, dhis2Double, ids, key, origin, releaseHeader, testMapping, user } from './doubles.mjs'
 import { maximumValuesPerPeriod } from './mapping.ts'
 import { budget, publish } from './publish.ts'
 
@@ -293,6 +293,98 @@ test('a value someone changed in DHIS2 stops a correction without overwriting or
   assert.equal(dhis2.imports().length, posts)
   assert.equal(dhis2.current(key('2026-03', 'north', 'female')), '12')
   assert.equal(dhis2.current(key('2026-03', 'south', 'female')), '10')
+})
+
+test('a value the publisher\'s account holds with no receipt is not claimed, even when it is the value wanted', async () => {
+  const { breg, dhis2, run } = deployment()
+  // As after the mapping revision changed: DHIS2 holds the value under the
+  // publisher's account, and no receipt of this revision records it.
+  dhis2.values.set(key('2026-03', 'north', 'female'), { value: '10', storedBy: user, deleted: false })
+  breg.release.publish('2026-03', 1)
+  const { status, body } = await run()
+  assert.equal(status, 422)
+  assert.deepEqual(outcomes(body), [['2026-03', 1, 'attention', 'ownership-uncertain']])
+  assert.deepEqual(dhis2.imports(), [])
+})
+
+// The rules for one cell, as the README states them: a value is the
+// publisher's to change only while DHIS2 holds it as the publisher's account
+// stored it and as a receipt records it, and any other stored value stops the
+// period and stays. A pending receipt counts as a record. Each row sets what
+// the release wants for north/female (a number, or null for a withheld cell),
+// what DHIS2 holds there and under which account, and what the receipt
+// records. The period's other cells are held as the receipt records them.
+// Columns: wanted, stored, account, receipt, outcome, held after, sent.
+const cellRows = [
+  // Wanted, nothing stored.
+  ['15', null, null, 'none', 'delivered', '15', true],
+  ['15', null, null, 'records 10', 'corrected', '15', true],
+  ['15', null, null, 'pending 15', 'delivered', '15', true],
+  // Wanted, stored by the publisher's account.
+  ['15', '15', 'publisher', 'records 15', 'in-place', '15', false],
+  ['15', '10', 'publisher', 'records 10', 'corrected', '15', true],
+  ['15', '15', 'publisher', 'pending 15', 'confirmed', '15', false],
+  ['15', '15', 'publisher', 'none', 'ownership-uncertain', '15', false],
+  ['15', '10', 'publisher', 'none', 'ownership-uncertain', '10', false],
+  ['15', '15', 'publisher', 'records 10', 'ownership-uncertain', '15', false],
+  ['15', '12', 'publisher', 'records 10', 'ownership-uncertain', '12', false],
+  // Wanted, stored by someone else.
+  ['15', '15', 'clerk', 'none', 'ownership-uncertain', '15', false],
+  ['15', '10', 'clerk', 'none', 'ownership-uncertain', '10', false],
+  ['15', '15', 'clerk', 'records 15', 'ownership-uncertain', '15', false],
+  ['15', '10', 'clerk', 'records 10', 'ownership-uncertain', '10', false],
+  ['15', '15', 'clerk', 'pending 15', 'ownership-uncertain', '15', false],
+  // Withheld, nothing stored: nothing is deleted because a value is absent.
+  [null, null, null, 'none', 'delivered', undefined, false],
+  [null, null, null, 'records 10', 'in-place', undefined, false],
+  // Withheld, stored by the publisher's account.
+  [null, '10', 'publisher', 'records 10', 'corrected', undefined, true],
+  [null, '12', 'publisher', 'records 10', 'ownership-uncertain', '12', false],
+  [null, '10', 'publisher', 'none', 'ownership-uncertain', '10', false],
+  // Withheld, stored by someone else.
+  [null, '10', 'clerk', 'records 10', 'ownership-uncertain', '10', false],
+  [null, '10', 'clerk', 'none', 'ownership-uncertain', '10', false],
+]
+
+test('each combination of wanted, stored, account and receipt for one cell has the README\'s outcome', async () => {
+  const cell = key('2026-03', 'north', 'female')
+  const others = ['north,male', 'south,female', 'south,male', 'central,female', 'central,male']
+    .map(at => key('2026-03', ...at.split(',')))
+  const prefix = ['births', origin, ids.dataSet, testMapping().revision, ''].join('|')
+  for (const [wanted, stored, account, receipt, outcome, held, sent] of cellRows) {
+    const row = JSON.stringify([wanted, stored, account, receipt])
+    const { breg, dhis2, store, run } = deployment()
+    const cells = { 'north,female': wanted === null ? 'suppressed' : Number(wanted) }
+    const [kind, recorded] = receipt.split(' ')
+    const values = Object.fromEntries([...others.map(at => [at, '10']), ...recorded ? [[cell, recorded]] : []])
+    if (kind !== 'none') for (const at of others) dhis2.values.set(at, { value: '10', storedBy: user, deleted: false })
+    if (stored !== null) dhis2.values.set(cell, { value: stored, storedBy: account === 'publisher' ? user : 'data-clerk', deleted: false })
+    let version = 1
+    if (kind === 'records') {
+      // Version 1 is delivered and recorded; the row's release is version 2.
+      breg.release.publish('2026-03', 1)
+      breg.release.publish('2026-03', 2, { cells })
+      version = 2
+      await store.put('receipts', prefix + '2026-03', JSON.stringify({ period: '2026-03', version: 1,
+        contentDigest: releaseHeader('2026-03', 1).contentDigest, state: 'delivered', values }), {})
+    } else {
+      breg.release.publish('2026-03', 1, { cells })
+    }
+    if (kind === 'pending') {
+      // Recorded before a send whose outcome the run never learnt.
+      await store.put('receipts', prefix + '2026-03', JSON.stringify({ period: '2026-03', version: 0, contentDigest: null,
+        state: 'none', values: {}, pending: { version: 1, contentDigest: releaseHeader('2026-03', 1, { cells }).contentDigest,
+          action: 'deliver', values } }), {})
+    }
+    const { body } = await run()
+    const expected = ['ownership-uncertain'].includes(outcome) ? ['2026-03', version, 'attention', outcome] : ['2026-03', version, outcome]
+    assert.deepEqual(outcomes(body), [expected], row)
+    assert.equal(dhis2.current(cell), held, row)
+    const real = dhis2.imports().filter(({ query }) => new URLSearchParams(query).get('dryRun') === 'false')
+    const touched = real.some(({ body: values }) => values.dataValues.some(value =>
+      [value.dataElement, value.period, value.orgUnit, value.categoryOptionCombo, value.attributeOptionCombo].join('|') === cell))
+    assert.equal(touched, sent, row)
+  }
 })
 
 test('a corrected final replaces owned values and removes a newly suppressed owned value by targeted DELETE', async () => {

@@ -161,7 +161,6 @@ class Run {
     const pe = dhis2Period(period)
     const before = await this.#client.values(this.#mapping, pe)
     const maps = ownedValues(receipt)
-    const recorded = (key: string) => maps.some(map => Object.hasOwn(map, key))
     const owned = (key: string, value: string) => maps.some(map => Object.hasOwn(map, key) && map[key] === value)
     const keys = new Set([...target.desired.keys(), ...maps.flatMap(map => Object.keys(map))])
     const upserts = new Map<string, string | null>()
@@ -170,17 +169,13 @@ class Run {
       const wanted = target.desired.get(key) ?? null
       const stored = before.get(key)
       const ours = stored !== undefined && stored.storedBy === this.#user && owned(key, stored.value)
+      // A value someone entered or changed, or one no receipt records, is never
+      // claimed, overwritten or removed, even when it is the value wanted.
+      if (stored !== undefined && !ours) throw new Attention('ownership-uncertain')
       if (wanted !== null) {
-        if (stored === undefined || ours) {
-          if (stored?.value !== wanted) upserts.set(key, wanted)
-        } else if (stored.value !== wanted || stored.storedBy !== this.#user) {
-          // A value someone else entered or changed: never overwrite it.
-          throw new Attention('ownership-uncertain')
-        }
+        if (stored?.value !== wanted) upserts.set(key, wanted)
       } else if (stored !== undefined) {
-        if (ours) deletes.set(key, null)
-        else if (recorded(key)) throw new Attention('ownership-uncertain')
-        // A value the publisher never delivered is not its to remove.
+        deletes.set(key, null)
       }
     }
     const values = Object.fromEntries([...target.desired].filter((pair): pair is [string, string] => pair[1] !== null))
