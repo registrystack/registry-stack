@@ -220,11 +220,13 @@ impl IssuanceTransaction<'_> {
         }
     }
 
-    /// Apply the inherited status to the batch, then commit. Past the
-    /// deadline this returns [`StatusError::DeadlineExceeded`] and discards
-    /// the connection: the transaction may have committed or rolled back;
-    /// the signed credentials must not be issued either way.
-    pub async fn commit(mut self) -> Result<(), StatusError> {
+    /// Apply the inherited status to the batch, then commit, and return the
+    /// status every member of the batch holds once committed: VALID unless
+    /// it inherited an observed status. Past the deadline this returns
+    /// [`StatusError::DeadlineExceeded`] and discards the connection: the
+    /// transaction may have committed or rolled back; the signed credentials
+    /// must not be issued either way.
+    pub async fn commit(mut self) -> Result<EntryStatus, StatusError> {
         match self.state {
             State::Ended => return Err(StatusError::TransactionEnded),
             State::Allocating => {
@@ -233,7 +235,7 @@ impl IssuanceTransaction<'_> {
             }
             State::Idle => {
                 self.state = State::Ended;
-                return Ok(());
+                return Ok(EntryStatus::Valid);
             }
             State::Open => {}
         }
@@ -253,11 +255,11 @@ impl IssuanceTransaction<'_> {
             .unwrap_or(Err(StatusError::DeadlineExceeded))
         };
         match result {
-            Ok(()) => {
+            Ok(status) => {
                 // Back to the pool, outside any transaction.
                 self.client = None;
                 self.state = State::Ended;
-                Ok(())
+                Ok(status)
             }
             Err(error) => {
                 self.discard();
@@ -483,7 +485,7 @@ async fn inherit_and_commit(
     client: &Object,
     deadline: Instant,
     inheritance: &Inheritance,
-) -> Result<(), StatusError> {
+) -> Result<EntryStatus, StatusError> {
     let failed = |error: tokio_postgres::Error| issuance_failure(&error);
     client
         .execute(
@@ -511,6 +513,7 @@ async fn inherit_and_commit(
         )
         .await
         .map_err(failed)?;
+    let mut committed = EntryStatus::Valid;
     if let Some(row) = latest {
         let observed = ObservedStatus {
             status: entry_status_column(row.get(0))?,
@@ -532,8 +535,10 @@ async fn inherit_and_commit(
             )
             .await
             .map_err(failed)?;
+        committed = status;
     }
-    client.batch_execute("COMMIT").await.map_err(failed)
+    client.batch_execute("COMMIT").await.map_err(failed)?;
+    Ok(committed)
 }
 
 /// Reserve `count` entries on the open list, rotating to a fresh list when

@@ -410,6 +410,22 @@ where
         })
     });
 
+    // The status list publisher, when this deployment issues credential
+    // status, republishes every list on its interval and whenever an
+    // issuance inherits a status. It stops with the server.
+    let publication = startup_runtime.status_lists().is_some().then(|| {
+        // A dropped sender also ends the wait.
+        let mut stopped = stop_metrics.subscribe();
+        let runtime = Arc::clone(&startup_runtime);
+        tokio::spawn(async move {
+            runtime
+                .run_status_list_publication(async move {
+                    let _ = stopped.changed().await;
+                })
+                .await;
+        })
+    });
+
     let result = serve_listener(listener, app, &listener_config, async move {
         shutdown.await;
         drop(stop_metrics);
@@ -417,6 +433,9 @@ where
     .await;
     if let Some(server) = metrics_server {
         let _ = server.await;
+    }
+    if let Some(publication) = publication {
+        let _ = publication.await;
     }
 
     // A disconnected client can cause axum to drop its handler future. The
