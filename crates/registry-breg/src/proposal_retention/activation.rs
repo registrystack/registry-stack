@@ -662,6 +662,9 @@ pub(crate) async fn submission_is_compatible(
     if frozen.contract_fingerprint().as_str() == action.definition_revision {
         return Ok(true);
     }
+    if carried_by_active_activation(client, expected, action, id, frozen).await? {
+        return Ok(true);
+    }
     let rows = retained(client, expected, registry_id, Some(id)).await?;
     let Some(row) = rows
         .iter()
@@ -692,5 +695,53 @@ pub(crate) async fn submission_is_compatible(
         &[&action.id,&id,&version,&frozen.effect_digest().as_str(),&frozen.contract_fingerprint().as_str(),
             &frozen.system_grant_revision(),&action.definition_revision,&current_grant,&expected.package_digest,&activation])
         .await.map_err(|_|MutationError::Unavailable)?;
+    Ok(row.is_some())
+}
+
+/// Whether the active activation found this submission's Action unchanged and
+/// carried it: a proof-free row binding the exact frozen submission to the
+/// Action revision the active package runs.
+async fn carried_by_active_activation(
+    client: &impl GenericClient,
+    expected: &ExpectedRegistryIdentity,
+    action: &CompiledAction,
+    id: Uuid,
+    frozen: &crate::proposal_workflow::ProposalSnapshot,
+) -> Result<bool, MutationError> {
+    let CompiledActionExecution::Proposal { proposal } = &action.execution else {
+        return Ok(false);
+    };
+    let current_grant = proposal
+        .system_apply_grant
+        .as_ref()
+        .map(|grant| grant.revision.as_str());
+    let activation =
+        Uuid::parse_str(&expected.activation_id).map_err(|_| MutationError::Unavailable)?;
+    let version = i64::from(frozen.version().get());
+    let row = client
+        .query_opt(
+            "SELECT 1 FROM registry_internal.registry_proposal_activation_compatibility c
+              WHERE c.action_id=$1 AND c.proposal_id=$2 AND c.submission_version=$3
+                AND c.effect_digest=$4 AND c.frozen_action_revision=$5
+                AND c.frozen_system_grant_revision IS NOT DISTINCT FROM $6
+                AND c.current_action_revision=$7
+                AND c.current_system_grant_revision IS NOT DISTINCT FROM $8
+                AND c.closure_digest IS NULL
+                AND c.candidate_package_digest=$9 AND c.activation_id=$10",
+            &[
+                &action.id,
+                &id,
+                &version,
+                &frozen.effect_digest().as_str(),
+                &frozen.contract_fingerprint().as_str(),
+                &frozen.system_grant_revision(),
+                &action.definition_revision,
+                &current_grant,
+                &expected.package_digest,
+                &activation,
+            ],
+        )
+        .await
+        .map_err(|_| MutationError::Unavailable)?;
     Ok(row.is_some())
 }

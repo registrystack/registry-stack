@@ -211,7 +211,7 @@ no-change rebuild first when crossing compiler releases, runtime-file changes al
 | `initial-activation`, `role-mode-change`, `interrupted-activation`, `package-not-servable` | First apply, role/grant change, interrupted maintenance, or catalog/maintenance fault |
 | `reviewed-migration`, `data-backfill-required`, `destructive-or-irreversible`, `unsupported-change` | Non-additive or reviewed migration |
 | `access-or-disclosure-change`, `derived-sql-changed`, `record-type-added` | Alters access, disclosure, derived SQL, or Record types |
-| `frozen-proposals-affected` | Proposal Action revision changed (blocks in-flight Proposals as `package-changed` and withdraws Reviews) |
+| `frozen-proposals-affected` | A Proposal Action changed against the active package (blocks in-flight Proposals as `package-changed` and withdraws Reviews). A revision that only a new release computes differently does not raise it |
 | `lock-or-rewrite-risk`, `unrecognised-statement`, `engine-schema-change` | Table-locking constraint/index, non-trivial DDL, or engine schema change |
 | `timezone-changed`, `timer-change`, `statistical-release-hidden`, `unclassified-change` | Timezone, timer, statistical dataset definition, or other model change |
 
@@ -270,7 +270,7 @@ backup).
 
 :::caution
 An incompatible activation withdraws in-flight Reviews and closes their application jobs. A
-successor that restores the earlier Action does not revive them. Check affected submitted Proposals
+successor that restores the earlier Action does not revive them or lift their block. Check affected submitted Proposals
 before activation and arrange [requester recovery](#recover-a-blocked-proposal).
 :::
 

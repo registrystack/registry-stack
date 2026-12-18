@@ -170,11 +170,6 @@ pub enum IngestionServiceError {
 }
 
 impl PostgresRecordMutationService {
-    /// The compiled package this service serves.
-    pub(crate) fn registry(&self) -> &CompiledRegistry {
-        &self.registry
-    }
-
     #[must_use]
     pub fn with_task_status(
         mut self,

@@ -71,9 +71,6 @@ CREATE POLICY "registry_proposal_12b790ee8e26cd3131ac2265d257186a57830c89" ON re
           AND (p_state.action_revision=(NULLIF(current_setting('registry.proposal_target_context', true), '')::jsonb ->> 'actionRevision') OR EXISTS (
               SELECT 1 FROM registry_internal.registry_proposal_activation_compatibility c
               JOIN registry_internal.registry_state active ON active.singleton
-              JOIN registry_internal.registry_proposal_review_submissions q
-                ON q.action_id=c.action_id AND q.proposal_id=c.proposal_id
-               AND q.submission_version=c.submission_version
               WHERE c.action_id=p_frozen.action_id AND c.proposal_id=p_frozen.proposal_id
                 AND c.submission_version=p_frozen.submission_version AND c.effect_digest=p_frozen.effect_digest
                 AND c.frozen_action_revision=p_state.action_revision
@@ -83,8 +80,12 @@ CREATE POLICY "registry_proposal_12b790ee8e26cd3131ac2265d257186a57830c89" ON re
                      c.current_system_grant_revision=(NULLIF(current_setting('registry.proposal_target_context', true), '')::jsonb ->> 'systemGrantRevision'))
                 AND c.candidate_package_digest=active.active_package_digest
                 AND c.activation_id=active.active_activation_id
-                AND c.expected_policy=q.expected_policy AND c.accepted_binding=q.accepted_binding
-                AND NOT q.withdrawn
+                AND (c.closure_digest IS NULL OR EXISTS (
+                    SELECT 1 FROM registry_internal.registry_proposal_review_submissions q
+                    WHERE q.action_id=c.action_id AND q.proposal_id=c.proposal_id
+                      AND q.submission_version=c.submission_version
+                      AND c.expected_policy=q.expected_policy AND c.accepted_binding=q.accepted_binding
+                      AND NOT q.withdrawn))
           ))
           AND (NULLIF(current_setting('registry.proposal_target_context', true), '')::jsonb ->> 'actorKind'='caller' OR (
               p_frozen.snapshot ->> 'systemGrantRevision'=COALESCE(NULLIF(current_setting('registry.proposal_target_context', true), '')::jsonb ->> 'frozenSystemGrantRevision', NULLIF(current_setting('registry.proposal_target_context', true), '')::jsonb ->> 'systemGrantRevision')
@@ -103,7 +104,7 @@ CREATE POLICY "registry_proposal_12b790ee8e26cd3131ac2265d257186a57830c89" ON re
                 AND p_input.value ->> 'recordId'=(NULLIF(current_setting('registry.proposal_target_context', true), '')::jsonb ->> 'targetRecordId')
           ))
     )));
-COMMENT ON POLICY "registry_proposal_12b790ee8e26cd3131ac2265d257186a57830c89" ON registry_data."breg_e_contact_67133dce65a54144" IS 'breg/policy/v1/fcfae3ba20e014007ac634cac51bac44baf17844583a89d8d68a66f759745585';
+COMMENT ON POLICY "registry_proposal_12b790ee8e26cd3131ac2265d257186a57830c89" ON registry_data."breg_e_contact_67133dce65a54144" IS 'breg/policy/v1/1dd4c5f12dc23a5b1f94d50abb20898e1e4b7a6dba276b85a8a5885eaee387eb';
 CREATE POLICY "registry_proposal_74799e330c5e10b458d44793160eebe477e8f6fe" ON registry_data."breg_e_contact_67133dce65a54144" FOR UPDATE USING ((jsonb_typeof(NULLIF(current_setting('registry.proposal_target_context', true), '')::jsonb) = 'object' AND NULLIF(current_setting('registry.proposal_target_context', true), '')::jsonb ->> 'version' = '1' AND NULLIF(current_setting('registry.proposal_target_context', true), '')::jsonb ->> 'actorKind' = 'system' AND NULLIF(current_setting('registry.proposal_target_context', true), '')::jsonb ->> 'actionId' = 'register-contact' AND NULLIF(current_setting('registry.proposal_target_context', true), '')::jsonb ->> 'actionRevision' = 'sha256:2a81cd7c0637d4bfd3043ca4643134bde20a92d9e14ba15cd966a8e00d3e40da' AND NULLIF(current_setting('registry.proposal_target_context', true), '')::jsonb ->> 'systemGrantRevision' = 'sha256:4c7009790caae7d25e3bda52605cdea35d888a5fb7f45bd4b0ac764ccf3ae2ba' AND NULLIF(current_setting('registry.proposal_target_context', true), '')::jsonb ->> 'selectedAccessProfile' = 'system-proposal-apply' AND NULLIF(current_setting('registry.access_profile', true), '') = 'system-proposal-apply' AND NULLIF(current_setting('registry.proposal_target_context', true), '')::jsonb ->> 'principal' = 'urn:registrystack:breg:system:proposal-apply' AND NULLIF(current_setting('registry.principal', true), '') = 'urn:registrystack:breg:system:proposal-apply' AND NULLIF(current_setting('registry.purpose', true), '') IS NULL AND NULLIF(current_setting('registry.proposal_target_context', true), '')::jsonb ->> 'purpose' IS NULL AND NULLIF(current_setting('registry.proposal_target_context', true), '')::jsonb -> 'rowBoundaries' = '[]'::jsonb AND NULLIF(current_setting('registry.proposal_target_context', true), '')::jsonb ->> 'authorityOperation' = 'apply' AND NULLIF(current_setting('registry.proposal_target_context', true), '')::jsonb ->> 'targetEntityId' = 'contact' AND NULLIF(current_setting('registry.proposal_target_context', true), '')::jsonb ->> 'targetRecordId' = record_id::text AND record_lifecycle = 'active') AND NULLIF(current_setting('registry.proposal_target_context', true), '')::jsonb ->> 'phase' = 'inspection' AND NULLIF(current_setting('registry.proposal_target_context', true), '')::jsonb ->> 'operation' = 'get' AND jsonb_typeof(NULLIF(current_setting('registry.proposal_target_context', true), '')::jsonb -> 'fields') = 'array' AND (NULLIF(current_setting('registry.proposal_target_context', true), '')::jsonb -> 'fields') <@ '["email","jurisdiction","name"]'::jsonb AND (EXISTS (
         SELECT 1 FROM registry_internal.registry_proposal_state AS p_state
         JOIN registry_internal.registry_proposal_submissions AS p_frozen
@@ -119,9 +120,6 @@ CREATE POLICY "registry_proposal_74799e330c5e10b458d44793160eebe477e8f6fe" ON re
           AND (p_state.action_revision=(NULLIF(current_setting('registry.proposal_target_context', true), '')::jsonb ->> 'actionRevision') OR EXISTS (
               SELECT 1 FROM registry_internal.registry_proposal_activation_compatibility c
               JOIN registry_internal.registry_state active ON active.singleton
-              JOIN registry_internal.registry_proposal_review_submissions q
-                ON q.action_id=c.action_id AND q.proposal_id=c.proposal_id
-               AND q.submission_version=c.submission_version
               WHERE c.action_id=p_frozen.action_id AND c.proposal_id=p_frozen.proposal_id
                 AND c.submission_version=p_frozen.submission_version AND c.effect_digest=p_frozen.effect_digest
                 AND c.frozen_action_revision=p_state.action_revision
@@ -131,8 +129,12 @@ CREATE POLICY "registry_proposal_74799e330c5e10b458d44793160eebe477e8f6fe" ON re
                      c.current_system_grant_revision=(NULLIF(current_setting('registry.proposal_target_context', true), '')::jsonb ->> 'systemGrantRevision'))
                 AND c.candidate_package_digest=active.active_package_digest
                 AND c.activation_id=active.active_activation_id
-                AND c.expected_policy=q.expected_policy AND c.accepted_binding=q.accepted_binding
-                AND NOT q.withdrawn
+                AND (c.closure_digest IS NULL OR EXISTS (
+                    SELECT 1 FROM registry_internal.registry_proposal_review_submissions q
+                    WHERE q.action_id=c.action_id AND q.proposal_id=c.proposal_id
+                      AND q.submission_version=c.submission_version
+                      AND c.expected_policy=q.expected_policy AND c.accepted_binding=q.accepted_binding
+                      AND NOT q.withdrawn))
           ))
           AND (NULLIF(current_setting('registry.proposal_target_context', true), '')::jsonb ->> 'actorKind'='caller' OR (
               p_frozen.snapshot ->> 'systemGrantRevision'=COALESCE(NULLIF(current_setting('registry.proposal_target_context', true), '')::jsonb ->> 'frozenSystemGrantRevision', NULLIF(current_setting('registry.proposal_target_context', true), '')::jsonb ->> 'systemGrantRevision')
@@ -151,7 +153,7 @@ CREATE POLICY "registry_proposal_74799e330c5e10b458d44793160eebe477e8f6fe" ON re
                 AND p_input.value ->> 'recordId'=(NULLIF(current_setting('registry.proposal_target_context', true), '')::jsonb ->> 'targetRecordId')
           ))
     ))) WITH CHECK (false);
-COMMENT ON POLICY "registry_proposal_74799e330c5e10b458d44793160eebe477e8f6fe" ON registry_data."breg_e_contact_67133dce65a54144" IS 'breg/policy/v1/2f5e9ca48e109709d688efcdee731c0032799dcc14370e716fec80fdb1327b14';
+COMMENT ON POLICY "registry_proposal_74799e330c5e10b458d44793160eebe477e8f6fe" ON registry_data."breg_e_contact_67133dce65a54144" IS 'breg/policy/v1/3a6f8cbf465444cdd963de2b9f3b13f75b8802eb821bea35f06ca35775f95bed';
 CREATE POLICY "registry_proposal_ee483997e295a0ef9da9a0c079cc29f2c7ce444b" ON registry_data."breg_e_contact_67133dce65a54144" FOR SELECT USING ((jsonb_typeof(NULLIF(current_setting('registry.proposal_target_context', true), '')::jsonb) = 'object' AND NULLIF(current_setting('registry.proposal_target_context', true), '')::jsonb ->> 'version' = '1' AND NULLIF(current_setting('registry.proposal_target_context', true), '')::jsonb ->> 'actorKind' = 'system' AND NULLIF(current_setting('registry.proposal_target_context', true), '')::jsonb ->> 'actionId' = 'register-contact' AND NULLIF(current_setting('registry.proposal_target_context', true), '')::jsonb ->> 'actionRevision' = 'sha256:2a81cd7c0637d4bfd3043ca4643134bde20a92d9e14ba15cd966a8e00d3e40da' AND NULLIF(current_setting('registry.proposal_target_context', true), '')::jsonb ->> 'systemGrantRevision' = 'sha256:4c7009790caae7d25e3bda52605cdea35d888a5fb7f45bd4b0ac764ccf3ae2ba' AND NULLIF(current_setting('registry.proposal_target_context', true), '')::jsonb ->> 'selectedAccessProfile' = 'system-proposal-apply' AND NULLIF(current_setting('registry.access_profile', true), '') = 'system-proposal-apply' AND NULLIF(current_setting('registry.proposal_target_context', true), '')::jsonb ->> 'principal' = 'urn:registrystack:breg:system:proposal-apply' AND NULLIF(current_setting('registry.principal', true), '') = 'urn:registrystack:breg:system:proposal-apply' AND NULLIF(current_setting('registry.purpose', true), '') IS NULL AND NULLIF(current_setting('registry.proposal_target_context', true), '')::jsonb ->> 'purpose' IS NULL AND NULLIF(current_setting('registry.proposal_target_context', true), '')::jsonb -> 'rowBoundaries' = '[]'::jsonb AND NULLIF(current_setting('registry.proposal_target_context', true), '')::jsonb ->> 'authorityOperation' = 'apply' AND NULLIF(current_setting('registry.proposal_target_context', true), '')::jsonb ->> 'targetEntityId' = 'contact' AND NULLIF(current_setting('registry.proposal_target_context', true), '')::jsonb ->> 'targetRecordId' = record_id::text AND record_lifecycle = 'active') AND NULLIF(current_setting('registry.proposal_target_context', true), '')::jsonb ->> 'phase' = 'application' AND NULLIF(current_setting('registry.proposal_target_context', true), '')::jsonb ->> 'operation' = 'get' AND jsonb_typeof(NULLIF(current_setting('registry.proposal_target_context', true), '')::jsonb -> 'fields') = 'array' AND (NULLIF(current_setting('registry.proposal_target_context', true), '')::jsonb -> 'fields') <@ '["email","jurisdiction","name"]'::jsonb AND (EXISTS (
         SELECT 1 FROM registry_internal.registry_proposal_state AS p_state
         JOIN registry_internal.registry_proposal_submissions AS p_frozen
@@ -167,9 +169,6 @@ CREATE POLICY "registry_proposal_ee483997e295a0ef9da9a0c079cc29f2c7ce444b" ON re
           AND (p_state.action_revision=(NULLIF(current_setting('registry.proposal_target_context', true), '')::jsonb ->> 'actionRevision') OR EXISTS (
               SELECT 1 FROM registry_internal.registry_proposal_activation_compatibility c
               JOIN registry_internal.registry_state active ON active.singleton
-              JOIN registry_internal.registry_proposal_review_submissions q
-                ON q.action_id=c.action_id AND q.proposal_id=c.proposal_id
-               AND q.submission_version=c.submission_version
               WHERE c.action_id=p_frozen.action_id AND c.proposal_id=p_frozen.proposal_id
                 AND c.submission_version=p_frozen.submission_version AND c.effect_digest=p_frozen.effect_digest
                 AND c.frozen_action_revision=p_state.action_revision
@@ -179,8 +178,12 @@ CREATE POLICY "registry_proposal_ee483997e295a0ef9da9a0c079cc29f2c7ce444b" ON re
                      c.current_system_grant_revision=(NULLIF(current_setting('registry.proposal_target_context', true), '')::jsonb ->> 'systemGrantRevision'))
                 AND c.candidate_package_digest=active.active_package_digest
                 AND c.activation_id=active.active_activation_id
-                AND c.expected_policy=q.expected_policy AND c.accepted_binding=q.accepted_binding
-                AND NOT q.withdrawn
+                AND (c.closure_digest IS NULL OR EXISTS (
+                    SELECT 1 FROM registry_internal.registry_proposal_review_submissions q
+                    WHERE q.action_id=c.action_id AND q.proposal_id=c.proposal_id
+                      AND q.submission_version=c.submission_version
+                      AND c.expected_policy=q.expected_policy AND c.accepted_binding=q.accepted_binding
+                      AND NOT q.withdrawn))
           ))
           AND (NULLIF(current_setting('registry.proposal_target_context', true), '')::jsonb ->> 'actorKind'='caller' OR (
               p_frozen.snapshot ->> 'systemGrantRevision'=COALESCE(NULLIF(current_setting('registry.proposal_target_context', true), '')::jsonb ->> 'frozenSystemGrantRevision', NULLIF(current_setting('registry.proposal_target_context', true), '')::jsonb ->> 'systemGrantRevision')
@@ -199,7 +202,7 @@ CREATE POLICY "registry_proposal_ee483997e295a0ef9da9a0c079cc29f2c7ce444b" ON re
                 AND p_input.value ->> 'recordId'=(NULLIF(current_setting('registry.proposal_target_context', true), '')::jsonb ->> 'targetRecordId')
           ))
     )));
-COMMENT ON POLICY "registry_proposal_ee483997e295a0ef9da9a0c079cc29f2c7ce444b" ON registry_data."breg_e_contact_67133dce65a54144" IS 'breg/policy/v1/9b0a290ef12bef91878e16b5653074ad8ff6bfaa5de33ba52eba70161b045aa0';
+COMMENT ON POLICY "registry_proposal_ee483997e295a0ef9da9a0c079cc29f2c7ce444b" ON registry_data."breg_e_contact_67133dce65a54144" IS 'breg/policy/v1/ab7227e573d45c83401647a5349ab41435102d3d1bf397af9478d3a5b4a7bc1c';
 CREATE POLICY "registry_proposal_ab7e59ff2adfd6851a90c8aee16fda839f85c8ff" ON registry_data."breg_e_contact_67133dce65a54144" FOR UPDATE USING ((jsonb_typeof(NULLIF(current_setting('registry.proposal_target_context', true), '')::jsonb) = 'object' AND NULLIF(current_setting('registry.proposal_target_context', true), '')::jsonb ->> 'version' = '1' AND NULLIF(current_setting('registry.proposal_target_context', true), '')::jsonb ->> 'actorKind' = 'system' AND NULLIF(current_setting('registry.proposal_target_context', true), '')::jsonb ->> 'actionId' = 'register-contact' AND NULLIF(current_setting('registry.proposal_target_context', true), '')::jsonb ->> 'actionRevision' = 'sha256:2a81cd7c0637d4bfd3043ca4643134bde20a92d9e14ba15cd966a8e00d3e40da' AND NULLIF(current_setting('registry.proposal_target_context', true), '')::jsonb ->> 'systemGrantRevision' = 'sha256:4c7009790caae7d25e3bda52605cdea35d888a5fb7f45bd4b0ac764ccf3ae2ba' AND NULLIF(current_setting('registry.proposal_target_context', true), '')::jsonb ->> 'selectedAccessProfile' = 'system-proposal-apply' AND NULLIF(current_setting('registry.access_profile', true), '') = 'system-proposal-apply' AND NULLIF(current_setting('registry.proposal_target_context', true), '')::jsonb ->> 'principal' = 'urn:registrystack:breg:system:proposal-apply' AND NULLIF(current_setting('registry.principal', true), '') = 'urn:registrystack:breg:system:proposal-apply' AND NULLIF(current_setting('registry.purpose', true), '') IS NULL AND NULLIF(current_setting('registry.proposal_target_context', true), '')::jsonb ->> 'purpose' IS NULL AND NULLIF(current_setting('registry.proposal_target_context', true), '')::jsonb -> 'rowBoundaries' = '[]'::jsonb AND NULLIF(current_setting('registry.proposal_target_context', true), '')::jsonb ->> 'authorityOperation' = 'apply' AND NULLIF(current_setting('registry.proposal_target_context', true), '')::jsonb ->> 'targetEntityId' = 'contact' AND NULLIF(current_setting('registry.proposal_target_context', true), '')::jsonb ->> 'targetRecordId' = record_id::text AND record_lifecycle = 'active') AND NULLIF(current_setting('registry.proposal_target_context', true), '')::jsonb ->> 'phase' = 'application' AND NULLIF(current_setting('registry.proposal_target_context', true), '')::jsonb ->> 'operation' = 'get' AND jsonb_typeof(NULLIF(current_setting('registry.proposal_target_context', true), '')::jsonb -> 'fields') = 'array' AND (NULLIF(current_setting('registry.proposal_target_context', true), '')::jsonb -> 'fields') <@ '["email","jurisdiction","name"]'::jsonb AND (EXISTS (
         SELECT 1 FROM registry_internal.registry_proposal_state AS p_state
         JOIN registry_internal.registry_proposal_submissions AS p_frozen
@@ -215,9 +218,6 @@ CREATE POLICY "registry_proposal_ab7e59ff2adfd6851a90c8aee16fda839f85c8ff" ON re
           AND (p_state.action_revision=(NULLIF(current_setting('registry.proposal_target_context', true), '')::jsonb ->> 'actionRevision') OR EXISTS (
               SELECT 1 FROM registry_internal.registry_proposal_activation_compatibility c
               JOIN registry_internal.registry_state active ON active.singleton
-              JOIN registry_internal.registry_proposal_review_submissions q
-                ON q.action_id=c.action_id AND q.proposal_id=c.proposal_id
-               AND q.submission_version=c.submission_version
               WHERE c.action_id=p_frozen.action_id AND c.proposal_id=p_frozen.proposal_id
                 AND c.submission_version=p_frozen.submission_version AND c.effect_digest=p_frozen.effect_digest
                 AND c.frozen_action_revision=p_state.action_revision
@@ -227,8 +227,12 @@ CREATE POLICY "registry_proposal_ab7e59ff2adfd6851a90c8aee16fda839f85c8ff" ON re
                      c.current_system_grant_revision=(NULLIF(current_setting('registry.proposal_target_context', true), '')::jsonb ->> 'systemGrantRevision'))
                 AND c.candidate_package_digest=active.active_package_digest
                 AND c.activation_id=active.active_activation_id
-                AND c.expected_policy=q.expected_policy AND c.accepted_binding=q.accepted_binding
-                AND NOT q.withdrawn
+                AND (c.closure_digest IS NULL OR EXISTS (
+                    SELECT 1 FROM registry_internal.registry_proposal_review_submissions q
+                    WHERE q.action_id=c.action_id AND q.proposal_id=c.proposal_id
+                      AND q.submission_version=c.submission_version
+                      AND c.expected_policy=q.expected_policy AND c.accepted_binding=q.accepted_binding
+                      AND NOT q.withdrawn))
           ))
           AND (NULLIF(current_setting('registry.proposal_target_context', true), '')::jsonb ->> 'actorKind'='caller' OR (
               p_frozen.snapshot ->> 'systemGrantRevision'=COALESCE(NULLIF(current_setting('registry.proposal_target_context', true), '')::jsonb ->> 'frozenSystemGrantRevision', NULLIF(current_setting('registry.proposal_target_context', true), '')::jsonb ->> 'systemGrantRevision')
@@ -247,7 +251,7 @@ CREATE POLICY "registry_proposal_ab7e59ff2adfd6851a90c8aee16fda839f85c8ff" ON re
                 AND p_input.value ->> 'recordId'=(NULLIF(current_setting('registry.proposal_target_context', true), '')::jsonb ->> 'targetRecordId')
           ))
     ))) WITH CHECK (false);
-COMMENT ON POLICY "registry_proposal_ab7e59ff2adfd6851a90c8aee16fda839f85c8ff" ON registry_data."breg_e_contact_67133dce65a54144" IS 'breg/policy/v1/3ea2f95fad4588656325d2032dfbc98ff6c1a885c74f6b8d489d57f95ed869f1';
+COMMENT ON POLICY "registry_proposal_ab7e59ff2adfd6851a90c8aee16fda839f85c8ff" ON registry_data."breg_e_contact_67133dce65a54144" IS 'breg/policy/v1/0321010904b95ba63f6c308baa0673a1362cbc4d9da4d9efff9b958c922f3cf5';
 CREATE POLICY "registry_proposal_0593100becf8e952b45c607ee37c11c85a5fa795" ON registry_data."breg_e_contact_67133dce65a54144" FOR SELECT USING ((jsonb_typeof(NULLIF(current_setting('registry.proposal_target_context', true), '')::jsonb) = 'object' AND NULLIF(current_setting('registry.proposal_target_context', true), '')::jsonb ->> 'version' = '1' AND NULLIF(current_setting('registry.proposal_target_context', true), '')::jsonb ->> 'actorKind' = 'system' AND NULLIF(current_setting('registry.proposal_target_context', true), '')::jsonb ->> 'actionId' = 'register-contact' AND NULLIF(current_setting('registry.proposal_target_context', true), '')::jsonb ->> 'actionRevision' = 'sha256:2a81cd7c0637d4bfd3043ca4643134bde20a92d9e14ba15cd966a8e00d3e40da' AND NULLIF(current_setting('registry.proposal_target_context', true), '')::jsonb ->> 'systemGrantRevision' = 'sha256:4c7009790caae7d25e3bda52605cdea35d888a5fb7f45bd4b0ac764ccf3ae2ba' AND NULLIF(current_setting('registry.proposal_target_context', true), '')::jsonb ->> 'selectedAccessProfile' = 'system-proposal-apply' AND NULLIF(current_setting('registry.access_profile', true), '') = 'system-proposal-apply' AND NULLIF(current_setting('registry.proposal_target_context', true), '')::jsonb ->> 'principal' = 'urn:registrystack:breg:system:proposal-apply' AND NULLIF(current_setting('registry.principal', true), '') = 'urn:registrystack:breg:system:proposal-apply' AND NULLIF(current_setting('registry.purpose', true), '') IS NULL AND NULLIF(current_setting('registry.proposal_target_context', true), '')::jsonb ->> 'purpose' IS NULL AND NULLIF(current_setting('registry.proposal_target_context', true), '')::jsonb -> 'rowBoundaries' = '[]'::jsonb AND NULLIF(current_setting('registry.proposal_target_context', true), '')::jsonb ->> 'authorityOperation' = 'apply' AND NULLIF(current_setting('registry.proposal_target_context', true), '')::jsonb ->> 'targetEntityId' = 'contact' AND NULLIF(current_setting('registry.proposal_target_context', true), '')::jsonb ->> 'targetRecordId' = record_id::text AND record_lifecycle = 'active') AND NULLIF(current_setting('registry.proposal_target_context', true), '')::jsonb ->> 'phase' = 'application' AND NULLIF(current_setting('registry.proposal_target_context', true), '')::jsonb ->> 'operation' = 'create' AND jsonb_typeof(NULLIF(current_setting('registry.proposal_target_context', true), '')::jsonb -> 'fields') = 'array' AND (NULLIF(current_setting('registry.proposal_target_context', true), '')::jsonb -> 'fields') <@ '["email","jurisdiction","name"]'::jsonb AND (EXISTS (
         SELECT 1 FROM registry_internal.registry_proposal_state AS p_state
         JOIN registry_internal.registry_proposal_submissions AS p_frozen
@@ -266,9 +270,6 @@ CREATE POLICY "registry_proposal_0593100becf8e952b45c607ee37c11c85a5fa795" ON re
           AND (p_state.action_revision=(NULLIF(current_setting('registry.proposal_target_context', true), '')::jsonb ->> 'actionRevision') OR EXISTS (
               SELECT 1 FROM registry_internal.registry_proposal_activation_compatibility c
               JOIN registry_internal.registry_state active ON active.singleton
-              JOIN registry_internal.registry_proposal_review_submissions q
-                ON q.action_id=c.action_id AND q.proposal_id=c.proposal_id
-               AND q.submission_version=c.submission_version
               WHERE c.action_id=p_frozen.action_id AND c.proposal_id=p_frozen.proposal_id
                 AND c.submission_version=p_frozen.submission_version AND c.effect_digest=p_frozen.effect_digest
                 AND c.frozen_action_revision=p_state.action_revision
@@ -278,8 +279,12 @@ CREATE POLICY "registry_proposal_0593100becf8e952b45c607ee37c11c85a5fa795" ON re
                      c.current_system_grant_revision=(NULLIF(current_setting('registry.proposal_target_context', true), '')::jsonb ->> 'systemGrantRevision'))
                 AND c.candidate_package_digest=active.active_package_digest
                 AND c.activation_id=active.active_activation_id
-                AND c.expected_policy=q.expected_policy AND c.accepted_binding=q.accepted_binding
-                AND NOT q.withdrawn
+                AND (c.closure_digest IS NULL OR EXISTS (
+                    SELECT 1 FROM registry_internal.registry_proposal_review_submissions q
+                    WHERE q.action_id=c.action_id AND q.proposal_id=c.proposal_id
+                      AND q.submission_version=c.submission_version
+                      AND c.expected_policy=q.expected_policy AND c.accepted_binding=q.accepted_binding
+                      AND NOT q.withdrawn))
           ))
           AND (NULLIF(current_setting('registry.proposal_target_context', true), '')::jsonb ->> 'actorKind'='caller' OR (
               p_frozen.snapshot ->> 'systemGrantRevision'=COALESCE(NULLIF(current_setting('registry.proposal_target_context', true), '')::jsonb ->> 'frozenSystemGrantRevision', NULLIF(current_setting('registry.proposal_target_context', true), '')::jsonb ->> 'systemGrantRevision')
@@ -290,7 +295,7 @@ CREATE POLICY "registry_proposal_0593100becf8e952b45c607ee37c11c85a5fa795" ON re
           AND p_target.operation='create' AND p_target.erased_at IS NULL
           AND p_target.expected_revision IS NOT DISTINCT FROM (NULLIF(current_setting('registry.proposal_target_context', true), '')::jsonb ->> 'expectedRevision')::bigint
     )));
-COMMENT ON POLICY "registry_proposal_0593100becf8e952b45c607ee37c11c85a5fa795" ON registry_data."breg_e_contact_67133dce65a54144" IS 'breg/policy/v1/cedb9416546b04dce0549718d77b1ffa0206e00971597b5dbe85f05963d1024b';
+COMMENT ON POLICY "registry_proposal_0593100becf8e952b45c607ee37c11c85a5fa795" ON registry_data."breg_e_contact_67133dce65a54144" IS 'breg/policy/v1/aa331181f8cdf91a51d67da265ed2ad9729c948ed1ea31e940d8c19d5e1f1216';
 CREATE POLICY "registry_proposal_80ace348d573c58942af1063349e37e92a8bd85e" ON registry_data."breg_e_contact_67133dce65a54144" FOR INSERT WITH CHECK ((jsonb_typeof(NULLIF(current_setting('registry.proposal_target_context', true), '')::jsonb) = 'object' AND NULLIF(current_setting('registry.proposal_target_context', true), '')::jsonb ->> 'version' = '1' AND NULLIF(current_setting('registry.proposal_target_context', true), '')::jsonb ->> 'actorKind' = 'system' AND NULLIF(current_setting('registry.proposal_target_context', true), '')::jsonb ->> 'actionId' = 'register-contact' AND NULLIF(current_setting('registry.proposal_target_context', true), '')::jsonb ->> 'actionRevision' = 'sha256:2a81cd7c0637d4bfd3043ca4643134bde20a92d9e14ba15cd966a8e00d3e40da' AND NULLIF(current_setting('registry.proposal_target_context', true), '')::jsonb ->> 'systemGrantRevision' = 'sha256:4c7009790caae7d25e3bda52605cdea35d888a5fb7f45bd4b0ac764ccf3ae2ba' AND NULLIF(current_setting('registry.proposal_target_context', true), '')::jsonb ->> 'selectedAccessProfile' = 'system-proposal-apply' AND NULLIF(current_setting('registry.access_profile', true), '') = 'system-proposal-apply' AND NULLIF(current_setting('registry.proposal_target_context', true), '')::jsonb ->> 'principal' = 'urn:registrystack:breg:system:proposal-apply' AND NULLIF(current_setting('registry.principal', true), '') = 'urn:registrystack:breg:system:proposal-apply' AND NULLIF(current_setting('registry.purpose', true), '') IS NULL AND NULLIF(current_setting('registry.proposal_target_context', true), '')::jsonb ->> 'purpose' IS NULL AND NULLIF(current_setting('registry.proposal_target_context', true), '')::jsonb -> 'rowBoundaries' = '[]'::jsonb AND NULLIF(current_setting('registry.proposal_target_context', true), '')::jsonb ->> 'authorityOperation' = 'apply' AND NULLIF(current_setting('registry.proposal_target_context', true), '')::jsonb ->> 'targetEntityId' = 'contact' AND NULLIF(current_setting('registry.proposal_target_context', true), '')::jsonb ->> 'targetRecordId' = record_id::text AND record_lifecycle = 'active') AND NULLIF(current_setting('registry.proposal_target_context', true), '')::jsonb ->> 'phase' = 'application' AND NULLIF(current_setting('registry.proposal_target_context', true), '')::jsonb ->> 'operation' = 'create' AND jsonb_typeof(NULLIF(current_setting('registry.proposal_target_context', true), '')::jsonb -> 'fields') = 'array' AND (NULLIF(current_setting('registry.proposal_target_context', true), '')::jsonb -> 'fields') <@ '["email","jurisdiction","name"]'::jsonb AND (EXISTS (
         SELECT 1 FROM registry_internal.registry_proposal_state AS p_state
         JOIN registry_internal.registry_proposal_submissions AS p_frozen
@@ -309,9 +314,6 @@ CREATE POLICY "registry_proposal_80ace348d573c58942af1063349e37e92a8bd85e" ON re
           AND (p_state.action_revision=(NULLIF(current_setting('registry.proposal_target_context', true), '')::jsonb ->> 'actionRevision') OR EXISTS (
               SELECT 1 FROM registry_internal.registry_proposal_activation_compatibility c
               JOIN registry_internal.registry_state active ON active.singleton
-              JOIN registry_internal.registry_proposal_review_submissions q
-                ON q.action_id=c.action_id AND q.proposal_id=c.proposal_id
-               AND q.submission_version=c.submission_version
               WHERE c.action_id=p_frozen.action_id AND c.proposal_id=p_frozen.proposal_id
                 AND c.submission_version=p_frozen.submission_version AND c.effect_digest=p_frozen.effect_digest
                 AND c.frozen_action_revision=p_state.action_revision
@@ -321,8 +323,12 @@ CREATE POLICY "registry_proposal_80ace348d573c58942af1063349e37e92a8bd85e" ON re
                      c.current_system_grant_revision=(NULLIF(current_setting('registry.proposal_target_context', true), '')::jsonb ->> 'systemGrantRevision'))
                 AND c.candidate_package_digest=active.active_package_digest
                 AND c.activation_id=active.active_activation_id
-                AND c.expected_policy=q.expected_policy AND c.accepted_binding=q.accepted_binding
-                AND NOT q.withdrawn
+                AND (c.closure_digest IS NULL OR EXISTS (
+                    SELECT 1 FROM registry_internal.registry_proposal_review_submissions q
+                    WHERE q.action_id=c.action_id AND q.proposal_id=c.proposal_id
+                      AND q.submission_version=c.submission_version
+                      AND c.expected_policy=q.expected_policy AND c.accepted_binding=q.accepted_binding
+                      AND NOT q.withdrawn))
           ))
           AND (NULLIF(current_setting('registry.proposal_target_context', true), '')::jsonb ->> 'actorKind'='caller' OR (
               p_frozen.snapshot ->> 'systemGrantRevision'=COALESCE(NULLIF(current_setting('registry.proposal_target_context', true), '')::jsonb ->> 'frozenSystemGrantRevision', NULLIF(current_setting('registry.proposal_target_context', true), '')::jsonb ->> 'systemGrantRevision')
@@ -333,7 +339,7 @@ CREATE POLICY "registry_proposal_80ace348d573c58942af1063349e37e92a8bd85e" ON re
           AND p_target.operation='create' AND p_target.erased_at IS NULL
           AND p_target.expected_revision IS NOT DISTINCT FROM (NULLIF(current_setting('registry.proposal_target_context', true), '')::jsonb ->> 'expectedRevision')::bigint
     )));
-COMMENT ON POLICY "registry_proposal_80ace348d573c58942af1063349e37e92a8bd85e" ON registry_data."breg_e_contact_67133dce65a54144" IS 'breg/policy/v1/3cb80b6fae29e8dae41c8a615a24cff1baadd7dfc982f976292edf59548cb906';
+COMMENT ON POLICY "registry_proposal_80ace348d573c58942af1063349e37e92a8bd85e" ON registry_data."breg_e_contact_67133dce65a54144" IS 'breg/policy/v1/f71e78f505543e5aec538d8c5783b11f9f30d1c2542a66c8083cdd3db4e8a906';
 CREATE VIEW registry_source."contact"
                  WITH (security_invoker=true)
                  AS SELECT record_id AS "id", "breg_f_contact_name_65097df652ed4b63" AS "name", "breg_f_contact_email_81e3bc296a8eee9d" AS "email", "breg_f_contact_jurisdiction_2f8e3324037bb7f5" AS "jurisdiction"

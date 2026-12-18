@@ -419,12 +419,39 @@ fn add_application_policies(
     }
 }
 
+/// A frozen submission the active activation carried under the Action
+/// revision it runs. A row without a closure proof records an Action the
+/// activation found unchanged; a row with one records an accepted-Review
+/// closure, which holds only while that Review binding is not withdrawn.
+fn carried_across_activation_expression() -> String {
+    format!("EXISTS (
+              SELECT 1 FROM registry_internal.registry_proposal_activation_compatibility c
+              JOIN registry_internal.registry_state active ON active.singleton
+              WHERE c.action_id=p_frozen.action_id AND c.proposal_id=p_frozen.proposal_id
+                AND c.submission_version=p_frozen.submission_version AND c.effect_digest=p_frozen.effect_digest
+                AND c.frozen_action_revision=p_state.action_revision
+                AND c.current_action_revision=({CONTEXT} ->> 'actionRevision')
+                AND c.frozen_system_grant_revision IS NOT DISTINCT FROM (p_frozen.snapshot ->> 'systemGrantRevision')
+                AND ({CONTEXT} ->> 'actorKind'='caller' OR
+                     c.current_system_grant_revision=({CONTEXT} ->> 'systemGrantRevision'))
+                AND c.candidate_package_digest=active.active_package_digest
+                AND c.activation_id=active.active_activation_id
+                AND (c.closure_digest IS NULL OR EXISTS (
+                    SELECT 1 FROM registry_internal.registry_proposal_review_submissions q
+                    WHERE q.action_id=c.action_id AND q.proposal_id=c.proposal_id
+                      AND q.submission_version=c.submission_version
+                      AND c.expected_policy=q.expected_policy AND c.accepted_binding=q.accepted_binding
+                      AND NOT q.withdrawn))
+          )")
+}
+
 fn frozen_read_target_expression(applied: bool) -> String {
     let states = if applied {
         "IN ('submitted', 'applied')"
     } else {
         "= 'submitted'"
     };
+    let carried = carried_across_activation_expression();
     format!("EXISTS (
         SELECT 1 FROM registry_internal.registry_proposal_state AS p_state
         JOIN registry_internal.registry_proposal_submissions AS p_frozen
@@ -437,24 +464,7 @@ fn frozen_read_target_expression(applied: bool) -> String {
           AND p_state.action_revision=COALESCE({CONTEXT} ->> 'frozenActionRevision', {CONTEXT} ->> 'actionRevision')
           AND p_frozen.contract_fingerprint=COALESCE({CONTEXT} ->> 'frozenActionRevision', {CONTEXT} ->> 'actionRevision')
           AND p_frozen.effect_digest=({CONTEXT} ->> 'effectDigest') AND p_frozen.erased_at IS NULL
-          AND (p_state.action_revision=({CONTEXT} ->> 'actionRevision') OR EXISTS (
-              SELECT 1 FROM registry_internal.registry_proposal_activation_compatibility c
-              JOIN registry_internal.registry_state active ON active.singleton
-              JOIN registry_internal.registry_proposal_review_submissions q
-                ON q.action_id=c.action_id AND q.proposal_id=c.proposal_id
-               AND q.submission_version=c.submission_version
-              WHERE c.action_id=p_frozen.action_id AND c.proposal_id=p_frozen.proposal_id
-                AND c.submission_version=p_frozen.submission_version AND c.effect_digest=p_frozen.effect_digest
-                AND c.frozen_action_revision=p_state.action_revision
-                AND c.current_action_revision=({CONTEXT} ->> 'actionRevision')
-                AND c.frozen_system_grant_revision IS NOT DISTINCT FROM (p_frozen.snapshot ->> 'systemGrantRevision')
-                AND ({CONTEXT} ->> 'actorKind'='caller' OR
-                     c.current_system_grant_revision=({CONTEXT} ->> 'systemGrantRevision'))
-                AND c.candidate_package_digest=active.active_package_digest
-                AND c.activation_id=active.active_activation_id
-                AND c.expected_policy=q.expected_policy AND c.accepted_binding=q.accepted_binding
-                AND NOT q.withdrawn
-          ))
+          AND (p_state.action_revision=({CONTEXT} ->> 'actionRevision') OR {carried})
           AND ({CONTEXT} ->> 'actorKind'='caller' OR (
               p_frozen.snapshot ->> 'systemGrantRevision'=COALESCE({CONTEXT} ->> 'frozenSystemGrantRevision', {CONTEXT} ->> 'systemGrantRevision')
               AND p_frozen.effect_digest=({CONTEXT} ->> 'frozenSubmissionDigest')
@@ -475,6 +485,7 @@ fn frozen_read_target_expression(applied: bool) -> String {
 }
 
 fn frozen_target_expression(operation: Operation) -> String {
+    let carried = carried_across_activation_expression();
     format!("EXISTS (
         SELECT 1 FROM registry_internal.registry_proposal_state AS p_state
         JOIN registry_internal.registry_proposal_submissions AS p_frozen
@@ -490,24 +501,7 @@ fn frozen_target_expression(operation: Operation) -> String {
           AND p_state.action_revision=COALESCE({CONTEXT} ->> 'frozenActionRevision', {CONTEXT} ->> 'actionRevision')
           AND p_frozen.contract_fingerprint=COALESCE({CONTEXT} ->> 'frozenActionRevision', {CONTEXT} ->> 'actionRevision')
           AND p_frozen.effect_digest=({CONTEXT} ->> 'effectDigest') AND p_frozen.erased_at IS NULL
-          AND (p_state.action_revision=({CONTEXT} ->> 'actionRevision') OR EXISTS (
-              SELECT 1 FROM registry_internal.registry_proposal_activation_compatibility c
-              JOIN registry_internal.registry_state active ON active.singleton
-              JOIN registry_internal.registry_proposal_review_submissions q
-                ON q.action_id=c.action_id AND q.proposal_id=c.proposal_id
-               AND q.submission_version=c.submission_version
-              WHERE c.action_id=p_frozen.action_id AND c.proposal_id=p_frozen.proposal_id
-                AND c.submission_version=p_frozen.submission_version AND c.effect_digest=p_frozen.effect_digest
-                AND c.frozen_action_revision=p_state.action_revision
-                AND c.current_action_revision=({CONTEXT} ->> 'actionRevision')
-                AND c.frozen_system_grant_revision IS NOT DISTINCT FROM (p_frozen.snapshot ->> 'systemGrantRevision')
-                AND ({CONTEXT} ->> 'actorKind'='caller' OR
-                     c.current_system_grant_revision=({CONTEXT} ->> 'systemGrantRevision'))
-                AND c.candidate_package_digest=active.active_package_digest
-                AND c.activation_id=active.active_activation_id
-                AND c.expected_policy=q.expected_policy AND c.accepted_binding=q.accepted_binding
-                AND NOT q.withdrawn
-          ))
+          AND (p_state.action_revision=({CONTEXT} ->> 'actionRevision') OR {carried})
           AND ({CONTEXT} ->> 'actorKind'='caller' OR (
               p_frozen.snapshot ->> 'systemGrantRevision'=COALESCE({CONTEXT} ->> 'frozenSystemGrantRevision', {CONTEXT} ->> 'systemGrantRevision')
               AND p_frozen.effect_digest=({CONTEXT} ->> 'frozenSubmissionDigest')

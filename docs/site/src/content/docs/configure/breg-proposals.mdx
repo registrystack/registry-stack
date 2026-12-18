@@ -199,8 +199,11 @@ BReg never copies raw provider error text.
 
 ### Package activation blocks and apply authority
 
-Activating a package that changes an Action's revision marks open submitted Proposals `package-changed`, closes their queued or blocked application jobs, and withdraws their open Reviews in the same transaction.
-Rolling back the package never revives a withdrawn round or closed job: the requester must Rebase and Submit (or Cancel).
+An Action is unchanged when this release computes the same definition revision from the active package's archived model as from the candidate.
+Open Proposals on an unchanged Action keep their state across the activation, even when an earlier release stored a different revision string for them, and a draft takes the current revision.
+Activating a package that changes an Action marks its open submitted Proposals `package-changed`, closes their queued or blocked application jobs, and withdraws their open Reviews in the same transaction.
+The block stays: a later activation never lifts it, even one that restores the Action, so the requester must Rebase and Submit (or Cancel).
+`plan` and `apply` refuse with `apply.proposals.recovery-required` when the activation would block open Proposals and no access profile holds both Get and Cancel on their Action, or when it removes an Action, or takes it out of Proposal mode, while any of its Proposals are open.
 `bregctl review-recovery resubmit` and `retry-application` refuse Proposals blocked by `package-changed` or `application-refused`.
 Track affected jobs via the `breg_proposal_application_blocked_jobs` metric.
 

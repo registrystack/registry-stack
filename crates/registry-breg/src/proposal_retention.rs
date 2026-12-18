@@ -1006,6 +1006,46 @@ impl ProposalRetentionOperatorService {
     }
 }
 
+/// The Proposal Actions a successor leaves unchanged: the predecessor has
+/// the Action in Proposal mode, and the current release computes the same
+/// definition revision from the predecessor's archived model as from the
+/// candidate. The stored revision strings may differ, because an earlier
+/// release may have computed them differently; Proposals frozen under such an
+/// Action keep their state across the activation.
+///
+/// `predecessor` must come from the verified active package archive, never
+/// from the candidate's own copy of it, which the candidate's author controls.
+/// Without it every Action counts as changed.
+pub(crate) fn unchanged_proposal_actions<'a>(
+    candidate: &'a CompiledRegistry,
+    predecessor: Option<&crate::package::CompiledRegistryMigrationBaseline>,
+) -> BTreeSet<&'a str> {
+    let Some(predecessor) = predecessor else {
+        return BTreeSet::new();
+    };
+    candidate
+        .actions()
+        .actions
+        .iter()
+        .filter(|action| action.execution.is_proposal())
+        .filter(|action| {
+            predecessor
+                .actions
+                .actions
+                .iter()
+                .find(|previous| previous.id == action.id)
+                .is_some_and(|previous| {
+                    previous.execution.is_proposal()
+                        && crate::immediate_actions::definition_revision(
+                            previous,
+                            &predecessor.entities,
+                        ) == action.definition_revision
+                })
+        })
+        .map(|action| action.id.as_str())
+        .collect()
+}
+
 /// Why the open Proposals of one Action would have no recovery path after a
 /// successor activation.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -1014,8 +1054,8 @@ pub enum ProposalRecoveryGap {
     ActionRemoved,
     /// The candidate's Action no longer runs in Proposal mode.
     NotProposalMode,
-    /// The candidate changes the Action's definition revision, so activation
-    /// blocks these Proposals, and no Proposal grant can recover them.
+    /// Activation leaves these Proposals blocked, and no profile holds both
+    /// Get and Cancel on the Action.
     NoRecoveryGrant,
 }
 
@@ -1031,30 +1071,33 @@ pub struct UnrecoverableProposals {
 }
 
 /// Refuse successor activation when it would strand open Proposals: their
-/// Action is removed or leaves Proposal mode, or the candidate changes the
-/// Action's definition revision (so activation blocks them as
-/// `package-changed`) and grants no recovery path. A recovery path is one
-/// Proposal grant with Get, and one grant with Cancel plus Get or List, so a
-/// profile can both obtain the lifecycle condition and cancel.
+/// Action is removed or leaves Proposal mode while any draft or submitted
+/// Proposal exists on it, or activation would leave Proposals blocked and the
+/// candidate grants no recovery path. A recovery path is one Proposal grant
+/// with Get, and one grant with Cancel plus Get or List, so a profile can
+/// both obtain the lifecycle condition and cancel.
 ///
-/// An open Proposal whose stored Action revision equals the candidate's is
-/// not blocked by activation, so it needs no recovery grant. The comparison is
-/// the one `mark_incompatible_proposals` makes, without the accepted-Review
-/// carry-across: that proof exists only inside an apply, and plan must give
-/// the same answer, so such a Proposal is still counted as blocked here.
+/// Activation leaves a Proposal blocked when it is blocked already, or when
+/// its Action changed and the Proposal is not frozen under the candidate's
+/// revision. An Action unchanged against the verified `predecessor` blocks
+/// nothing. The accepted-Review carry-across is not considered: that proof
+/// exists only inside an apply, and plan must give the same answer, so such a
+/// Proposal is still counted as blocked here.
 pub async fn guard_successor_activation(
     client: &impl GenericClient,
     candidate: &CompiledRegistry,
+    predecessor: Option<&crate::package::CompiledRegistryMigrationBaseline>,
 ) -> Result<()> {
     if !proposal_tables_exist(client).await? {
         return Ok(());
     }
+    let unchanged = unchanged_proposal_actions(candidate, predecessor);
     let rows = client
         .query(
-            "SELECT action_id,action_revision,count(*)::bigint
+            "SELECT action_id,action_revision,blocked_reason IS NOT NULL,count(*)::bigint
             FROM registry_internal.registry_proposal_state
             WHERE state IN ('draft','submitted')
-            GROUP BY action_id,action_revision
+            GROUP BY action_id,action_revision,blocked_reason IS NOT NULL
             ORDER BY action_id,action_revision",
             &[],
         )
@@ -1064,8 +1107,9 @@ pub async fn guard_successor_activation(
     for row in rows {
         let id: String = row.get(0);
         let revision: String = row.get(1);
+        let blocked: bool = row.get(2);
         let count =
-            u64::try_from(row.get::<_, i64>(2)).map_err(|_| ProposalRetentionError::Unavailable)?;
+            u64::try_from(row.get::<_, i64>(3)).map_err(|_| ProposalRetentionError::Unavailable)?;
         let gap = match candidate
             .actions()
             .actions
@@ -1074,13 +1118,12 @@ pub async fn guard_successor_activation(
         {
             None => Some(ProposalRecoveryGap::ActionRemoved),
             Some(action) => match &action.execution {
-                CompiledActionExecution::Proposal { .. }
-                    if action.definition_revision == revision =>
-                {
-                    None
-                }
                 CompiledActionExecution::Proposal { proposal } => {
-                    (!proposal.has_recovery_grant()).then_some(ProposalRecoveryGap::NoRecoveryGrant)
+                    let left_blocked = blocked
+                        || (action.definition_revision != revision
+                            && !unchanged.contains(action.id.as_str()));
+                    (left_blocked && !proposal.has_recovery_grant())
+                        .then_some(ProposalRecoveryGap::NoRecoveryGrant)
                 }
                 CompiledActionExecution::Immediate => Some(ProposalRecoveryGap::NotProposalMode),
             },
@@ -1106,20 +1149,73 @@ pub async fn guard_successor_activation(
 
 /// Call only inside the successful activation transaction. Rehearsals and
 /// refused activation perform the pure guard above without changing work.
+///
+/// On an Action unchanged against the verified `predecessor`, a draft is
+/// saved input, so it takes the candidate's revision, and each unblocked
+/// submission frozen under another revision gets a proof-free carry row for
+/// this activation, which the runtime gates and row policies accept in place
+/// of revision equality. Every other open Proposal not frozen under the
+/// candidate's revision, and without a carry row, is blocked. A block is never
+/// lifted: its Review and jobs were withdrawn when it was set.
 pub(crate) async fn mark_incompatible_proposals(
     client: &impl GenericClient,
     candidate: &CompiledRegistry,
     candidate_digest: &str,
     activation_id: &str,
+    predecessor: Option<&crate::package::CompiledRegistryMigrationBaseline>,
 ) -> Result<()> {
     if !proposal_tables_exist(client).await? {
         return Ok(());
     }
     let activation =
         Uuid::parse_str(activation_id).map_err(|_| ProposalRetentionError::Unavailable)?;
+    let unchanged = unchanged_proposal_actions(candidate, predecessor);
     for action in &candidate.actions().actions {
-        if !action.execution.is_proposal() {
+        let CompiledActionExecution::Proposal { proposal } = &action.execution else {
             continue;
+        };
+        if let (true, Some(predecessor)) = (unchanged.contains(action.id.as_str()), predecessor) {
+            client
+                .execute(
+                    "UPDATE registry_internal.registry_proposal_state
+                        SET action_revision=$2,updated_at=transaction_timestamp()
+                      WHERE action_id=$1 AND state='draft' AND blocked_reason IS NULL
+                        AND action_revision<>$2",
+                    &[&action.id, &action.definition_revision],
+                )
+                .await
+                .map_err(map_retention_error)?;
+            let current_grant = proposal
+                .system_apply_grant
+                .as_ref()
+                .map(|grant| grant.revision.as_str());
+            client
+                .execute(
+                    "INSERT INTO registry_internal.registry_proposal_activation_compatibility
+                         (action_id,proposal_id,submission_version,effect_digest,
+                          frozen_action_revision,frozen_system_grant_revision,
+                          current_action_revision,current_system_grant_revision,
+                          from_package_digest,candidate_package_digest,activation_id)
+                     SELECT s.action_id,s.proposal_id,s.submission_version,p.effect_digest,
+                            s.action_revision,p.snapshot->>'systemGrantRevision',
+                            $2,$3,$4,$5,$6
+                       FROM registry_internal.registry_proposal_state s
+                       JOIN registry_internal.registry_proposal_submissions p
+                         USING(action_id,proposal_id,submission_version)
+                      WHERE s.action_id=$1 AND s.state='submitted' AND s.blocked_reason IS NULL
+                        AND s.action_revision<>$2 AND p.erased_at IS NULL
+                     ON CONFLICT DO NOTHING",
+                    &[
+                        &action.id,
+                        &action.definition_revision,
+                        &current_grant,
+                        &predecessor.package_digest,
+                        &candidate_digest,
+                        &activation,
+                    ],
+                )
+                .await
+                .map_err(map_retention_error)?;
         }
         let rows = client.query("WITH compatibility AS (
             SELECT s.action_id,s.proposal_id,
@@ -1135,7 +1231,7 @@ pub(crate) async fn mark_incompatible_proposals(
             WHERE s.action_id=$1 AND s.state IN ('draft','submitted')
             FOR UPDATE OF s)
             UPDATE registry_internal.registry_proposal_state s
-            SET blocked_reason=CASE WHEN s.blocked_reason IN ('application-refused','application-rebase','target-outside-party','transfer-refused')
+            SET blocked_reason=CASE WHEN s.blocked_reason IS NOT NULL
                 THEN s.blocked_reason WHEN c.compatible THEN NULL ELSE 'package-changed' END,
                 updated_at=transaction_timestamp()
             FROM compatibility c
@@ -1163,7 +1259,7 @@ pub async fn mark_incompatible_proposals_for_test(
     candidate_digest: &str,
     activation_id: &str,
 ) -> Result<()> {
-    mark_incompatible_proposals(client, candidate, candidate_digest, activation_id).await
+    mark_incompatible_proposals(client, candidate, candidate_digest, activation_id, None).await
 }
 
 /// Erase payload detail for exactly one Proposal version while keeping

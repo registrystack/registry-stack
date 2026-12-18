@@ -485,7 +485,7 @@ pub(crate) async fn review_context_readable(
     action: &CompiledAction,
     document: &ProposalDocument,
 ) -> Result<bool, MutationError> {
-    if action.definition_revision != document.action_revision {
+    if action.definition_revision != document.current_action_revision() {
         return Ok(false);
     }
     let workflow =

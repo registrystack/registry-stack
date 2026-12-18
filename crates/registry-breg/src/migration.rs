@@ -1109,6 +1109,15 @@ impl<'a> ApplyVerifiedPackageRequest<'a> {
         self
     }
 
+    /// The active package's model as the caller verified it: the active
+    /// archive, or a baseline the caller read from it. Never the candidate's
+    /// own copy, which its author controls.
+    fn verified_predecessor_baseline(&self) -> Option<&'a CompiledRegistryMigrationBaseline> {
+        self.verified_predecessor
+            .map(VerifiedPredecessorPackage::migration_baseline)
+            .or(self.predecessor_migration_baseline)
+    }
+
     /// Bind the sealed active archive for a successor which may need to
     /// migrate engine-owned storage. The locked activation verifies both
     /// the archived identity and the live predecessor catalog.
@@ -1968,6 +1977,7 @@ async fn activate(request: ApplyVerifiedPackageRequest<'_>, mode: ApplyMode) -> 
             crate::proposal_retention::guard_successor_activation(
                 connection.client_for_activation_inspection(),
                 request.package.registry(),
+                request.verified_predecessor_baseline(),
             )
             .await
         };
@@ -2060,6 +2070,7 @@ async fn activate(request: ApplyVerifiedPackageRequest<'_>, mode: ApplyMode) -> 
             .activate_role_change(
                 request.package.registry(),
                 request.proposal_activation_compatibility_inventory,
+                request.verified_predecessor_baseline(),
                 current,
                 &target,
                 MaintenanceTransition {
@@ -2213,6 +2224,7 @@ async fn activate(request: ApplyVerifiedPackageRequest<'_>, mode: ApplyMode) -> 
         .activate_verified_package(
             registry,
             request.proposal_activation_compatibility_inventory,
+            request.verified_predecessor_baseline(),
             current,
             successor_history.and_then(|(_, descriptor)| descriptor),
             &target,
@@ -2252,6 +2264,7 @@ async fn rehearse_begin(
         crate::proposal_retention::guard_successor_activation(
             connection.client_for_activation_inspection(),
             request.package.registry(),
+            request.verified_predecessor_baseline(),
         )
         .await
         .map_err(|error| {
@@ -2696,6 +2709,7 @@ fn predecessor_baselines_match(
         && target.routes == verified.routes
         && target.access == verified.access
         && target.queries == verified.queries
+        && target.actions == verified.actions
 }
 
 /// Whether an operator reference matches the shared `OperatorReference`

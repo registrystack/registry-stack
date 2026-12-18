@@ -1603,7 +1603,10 @@ async fn native_submission_reclaims_exact_work_and_fences_late_success_and_failu
 
 #[tokio::test]
 async fn cancellation_names_a_package_change_under_its_own_key() {
-    for package_changed in [false, true] {
+    // A withdrawn round of a plain submission, of one an activation blocked,
+    // and of one an earlier release froze under another revision string: only
+    // the block names the package change.
+    for (package_changed, earlier_revision) in [(false, false), (true, false), (false, true)] {
         let authority = Authority::start(false, true).await;
         let fixture = fixture(&authority).await;
         let id = submitted(&fixture, "cancellation-cause").await;
@@ -1611,8 +1614,15 @@ async fn cancellation_names_a_package_change_under_its_own_key() {
         accept(&fixture, id, &accepted).await;
         *authority.state.accepted.lock().unwrap() = Some(accepted);
         if package_changed {
-            // The submission was frozen under a revision the active package
-            // no longer has, as an activation that changed the Action leaves it.
+            // As an activation that changed the Action leaves it.
+            fixture.database.admin.execute(
+                "UPDATE registry_internal.registry_proposal_state SET blocked_reason='package-changed' WHERE proposal_id=$1",
+                &[&id],
+            ).await.unwrap();
+        }
+        if earlier_revision {
+            // As an activation that found the Action unchanged carries it:
+            // the requester then withdrew it.
             fixture.database.admin.execute(
                 "UPDATE registry_internal.registry_proposal_state SET action_revision=$2 WHERE proposal_id=$1",
                 &[&id, &format!("sha256:{}", "0".repeat(64))],

@@ -322,9 +322,20 @@ The [mandate check](../../reference/mandate-checks/) lets a service ask whether 
   - **Proposal messages** (`BREG-SEC-275` to `BREG-SEC-282`, `BREG-SEC-288`, `BREG-SEC-289`): verified direct humans only, opened at first Submit and closed on terminal state, per-side `maximumCount` caps, control/bidi/zero-width characters refused (clients must render as plain text), thread revisions never fence automatic Apply, and `proposal.messaged` events omit text.
 - **Record history Proposal links** (`BREG-SEC-217`): revision `proposal` members appear only when the caller passes Proposal `get`, ownership, and current target membership (never for task grants or standing agents, fails closed `503` on check errors). Known limits: timing signal for denied `get` holders (up to 100 short transactions per page), no separate Proposal-read audit entry, and link vanishes if a targeted Record is tombstoned.
 - **Record files and promotions** (`BREG-SEC-218` to `BREG-SEC-223`): slots are write-once (`409 attachment.slot-write-once`, enforced permanently even after `eraseFiles` markers) and unencrypted (excluded from field disclosure and field encryption). Downloads require `readableAttachments` beside `get`, approved verification verdict, and matching size/digest (`404` otherwise, logged in read audit and `accessLog`). Promotions from Proposals require compatible media/size limits, equal or stricter classification label, and re-verified approval inside the Apply lock. Blobs are deleted only when zero Record and Proposal references remain.
+- **Proposals across a successor activation** (`BREG-SEC-31`, `BREG-SEC-176`, `BREG-SEC-185`, `BREG-SEC-194`): an Action is unchanged when this release computes the same definition revision from the active package's archived model as from the candidate. Only the archive `bregctl` verified against the database decides this, never the candidate's own copy of its predecessor, which its author controls. Without that archive every Action counts as changed. On an unchanged Action a draft takes the current revision and each unblocked submission gets a carry row for that activation, which the Apply gate, the automatic worker, review context and the row policies accept in place of an equal revision. Activating the same package again, as a role change does, carries the same way. Every other open Proposal on a changed Action is blocked and its Review withdrawn, and a later activation never lifts that block, even one that restores the Action. Activation is refused when it would block open Proposals and the candidate grants no profile both Get and Cancel on their Action, or when it removes an Action, or takes it out of Proposal mode, while any of its Proposals are open.
 - **Background workers**: in-process refresh workers validate identity bounds at check (`breg.external-refresh.worker-not-admitted`, logged and skipped at startup) and audit as `external-refresh-plan-step`. Record hook proposal answers use an authored project profile excluded from HTTP issuers, refusing caller-dependent/claim/membership target grants (`BREG-SEC-291`).
 
-{/* Evidence: crates/registry-breg/src/event_destination.rs, distinct_delivery_keys();
+{/* Evidence: crates/registry-breg/src/proposal_retention.rs, unchanged_proposal_actions, guard_successor_activation, mark_incompatible_proposals;
+    crates/registry-breg/src/proposal_ddl.rs, carried_across_activation_expression;
+    crates/registry-breg/src/postgres/interlock.rs, finish_proposal_activation_in;
+    crates/registry-breg/tests/postgres_proposal_recovery_permissions.rs,
+    a_release_that_moves_an_unchanged_actions_revision_keeps_its_submission_applicable,
+    without_a_verified_predecessor_a_moved_revision_still_blocks,
+    a_package_block_survives_an_activation_that_restores_the_action,
+    a_draft_on_an_unchanged_action_follows_the_current_revision,
+    refused_split_recovery_successor_preserves_activation_and_pending_work,
+    successor_without_the_action_of_open_proposals_is_refused;
+    crates/registry-breg/src/event_destination.rs, distinct_delivery_keys();
     crates/registry-breg/src/review_store.rs, verify_completion(), receive_completion();
     crates/registry-breg/tests/support/proposal_review_asks.rs;
     crates/registry-breg/tests/support/proposal_review_asks_final.rs;

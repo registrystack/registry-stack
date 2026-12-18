@@ -148,7 +148,7 @@ fn successor_reasons(
     match active {
         Some(active) => {
             registry_setting_reasons(active.governed_model(), candidate.governed_model(), reasons);
-            proposal_revision_reasons(active.governed_model(), candidate.governed_model(), reasons);
+            proposal_revision_reasons(active.migration_baseline(), candidate.registry(), reasons);
             // Within one compiler release the engine's own tables are the
             // same, so a different fingerprint comes from the listed changes,
             // each decided above. With no listed change, or across compiler
@@ -240,47 +240,35 @@ fn registry_setting_reasons(
 }
 
 /// A Proposal is frozen under its Action's definition revision. Apply blocks
-/// every draft and submitted Proposal frozen under a revision the candidate
-/// no longer has, and withdraws its Reviews, so a changed revision needs a
-/// person whatever caused it: an added field on a Record type the Action
-/// writes, or a release that computes the revision differently. Whether a
-/// Proposal is in flight is not read from the database, because one can be
-/// started between plan and apply.
+/// every draft and submitted Proposal on an Action the candidate changes, and
+/// withdraws its Reviews, so a changed Action needs a person. An Action is
+/// unchanged when this release computes the same revision from the archived
+/// predecessor model as from the candidate, whatever revision an earlier
+/// release stored. Whether a Proposal is in flight is not read from the
+/// database, because one can be started between plan and apply.
 fn proposal_revision_reasons(
-    active: &Value,
-    candidate: &Value,
+    active: &crate::package::CompiledRegistryMigrationBaseline,
+    candidate: &crate::CompiledRegistry,
     reasons: &mut Vec<UnattendedReason>,
 ) {
-    let actions = |model: &Value| {
-        model
-            .pointer("/actionInventory/actions")
-            .and_then(Value::as_array)
-            .map(|actions| {
-                actions
-                    .iter()
-                    .filter_map(|action| {
-                        Some((action.get("id")?.as_str()?.to_owned(), action.clone()))
-                    })
-                    .collect::<std::collections::BTreeMap<_, _>>()
-            })
-            .unwrap_or_default()
-    };
-    let before = actions(active);
-    let after = actions(candidate);
-    for (id, action) in &before {
-        let proposal = action.pointer("/execution/proposal").is_some()
-            || after
-                .get(id)
-                .is_some_and(|after| after.pointer("/execution/proposal").is_some());
-        let changed = after.get(id).is_some_and(|after| {
-            after.get("definitionRevision") != action.get("definitionRevision")
-        });
-        if proposal && changed {
+    let unchanged = crate::proposal_retention::unchanged_proposal_actions(candidate, Some(active));
+    for action in &active.actions.actions {
+        let Some(after) = candidate
+            .actions()
+            .actions
+            .iter()
+            .find(|after| after.id == action.id)
+        else {
+            continue;
+        };
+        let proposal = action.execution.is_proposal() || after.execution.is_proposal();
+        if proposal && !unchanged.contains(action.id.as_str()) {
             reasons.push(UnattendedReason::new(
                 FROZEN_PROPOSALS_AFFECTED,
                 "actionInventory",
                 format!(
-                    "the package changes the definition revision of the Proposal Action `{id}`, so apply blocks its draft and submitted Proposals frozen under the old revision and withdraws their Reviews; a person checks them first"
+                    "the package changes the Proposal Action `{}`, so apply blocks its draft and submitted Proposals and withdraws their Reviews; a person checks them first",
+                    action.id
                 ),
             ));
         }

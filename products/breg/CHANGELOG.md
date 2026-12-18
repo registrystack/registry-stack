@@ -253,6 +253,23 @@
   single-root lookups bind an exact equality predicate instead of
   `$p::uuid IS NULL OR ...`) and add JSONB `@>` containment predicates for
   non-Decimal, non-null exact filters.
+- Fixed: upgrading to a release that computes a Proposal Action's revision
+  differently no longer blocks its open Proposals. Activation compares the
+  candidate with the active package's archived model, and an Action this
+  release finds unchanged keeps its submitted Proposals in review and
+  applicable on their original approval. Drafts take the current revision.
+- Changed: `plan` and `apply` ask for a recovery grant only when the
+  activation would block open Proposals. They then refuse with
+  `apply.proposals.recovery-required` unless one access profile holds both
+  Get and Cancel on the Action, and name each Action, its open count and
+  the fix. `bregctl check` reports `breg.proposal.recovery-grant-missing`
+  for a Proposal Action with no such profile.
+- BREAKING: a `package-changed` block now stays when a later activation
+  restores the Action. Its Review was already withdrawn and its application
+  closed, so the requester Cancels, or Rebases and Submits, as after any
+  other block. Operator `review-recovery resubmit` names the block.
+- Changed: a Review cancel sent because activation blocked the Proposal
+  says the package changed, under its own idempotency key.
 - BREAKING: `authentication.authorityClaims` and access-profile row claims
   refuse a protocol claim (such as `act`, `scope`, `nonce`, `scp` or `sid`)
   and an issuer-owned claim (`identity`, `registry_approver`,
