@@ -329,11 +329,12 @@ never later-verifiable evidence and never a fallback when signing fails.
 
 The SD-JWT VC format is a second encoding of the one stateless assertion the
 signed default carries, under the frozen RFC 9901 and SD-JWT VC draft 18 profile in
-[the SD-JWT VC profile](contracts/sd-jwt-vc-profile.yaml). A credential status
-profile, approved but not served, will add a status list and revocation for a
-requirement that declares credential status under version 2 of the profile. Its
-codec and status check, its ledger module, and a PostgreSQL store for the OID4VCI
-adapter exist as library code that the served runtime does not call.
+[the SD-JWT VC profile](contracts/sd-jwt-vc-profile.yaml). A requirement that
+declares credential status under version 2 of the profile gets a status list
+entry in every SD-JWT VC it issues, and Evidence signs and serves the lists
+([the status list profile](contracts/status-list-profile.yaml)). A PostgreSQL
+store for the OID4VCI adapter exists as library code that the served runtime
+does not call.
 
 ## Current verification
 
