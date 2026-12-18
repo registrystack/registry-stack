@@ -5,9 +5,12 @@
 - The runtime request pool now opens at most
   `database.pool.maximumConnections` PostgreSQL connections (default `10`, was
   a fixed `32`) and its sessions carry a 30-second `statement_timeout` and
-  `idle_in_transaction_session_timeout`. Migration and activation connections
-  keep socket bounds only, a pool of `2`, and set a 5-second transaction
-  `lock_timeout` before applying schema migrations.
+  `idle_in_transaction_session_timeout`. To keep the earlier size set
+  `database.pool.maximumConnections: 32`. The session settings are sent as
+  startup options, and a value you set in the connection URL's options takes
+  precedence. Migration and activation connections keep socket bounds only, a
+  pool of `2`, and set a 5-second transaction `lock_timeout` before applying
+  schema migrations.
 - Additive schema migration `0204_performance_indexes.sql` adds indexes for
   review accountability, submission reservations, completion outbox, review
   asks, cursors, clock occurrences, and active/erased requests (with a 5-second

@@ -2397,9 +2397,9 @@ async fn plan_and_status_as_a_rotated_runtime_role_that_cannot_read_the_ledger_n
         .expect("the environment secret provider configures");
     let store = PostgresStore::connect_runtime_pooled(
         &repaired.database.as_database_config(),
+        repaired.database.pool.as_ref(),
         &resolver,
         repaired.development_witness(),
-        repaired.database.pool.as_ref(),
     )
     .unwrap();
     store
