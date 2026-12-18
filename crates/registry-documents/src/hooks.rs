@@ -31,7 +31,7 @@ use registry_platform_config::{
 };
 use registry_platform_dispatch::postgres::PooledClient;
 use registry_platform_hooks::delivery::{
-    activate_url_hook_destinations, hook_audit_entry, insert_delivery, verify_active_package,
+    activate_url_hook_destinations, hook_audit_entry, insert_delivery,
     ActivatedUrlHookDestinations, DeliveryAuditOutcome, DeliveryAuditRecord, DeliveryCapture,
     DeliveryConfig, DeliveryConnection, DeliveryError, DeliveryOperationalEvent, DeliveryOutcome,
     DeliverySeams, DeliveryService, DeliveryWorker, HookHandlerBinding, NoLocalHandler,
@@ -52,7 +52,6 @@ use tokio::sync::watch;
 use tokio_postgres::Transaction;
 use uuid::Uuid;
 
-use crate::activation;
 use crate::audit::{DocumentsAudit, DOCUMENTS_AUDIT_SCHEMA, HOOK_DELIVERY_EVENT};
 use crate::config::{UNBOUND_HOOK_DESTINATION_CODE, UNBOUND_HOOK_DESTINATION_MESSAGE};
 use crate::store::PostgresStore;
@@ -915,23 +914,35 @@ impl DeliverySeams for DocumentsDeliverySeams {
         Ok(PooledClient::boxed(client))
     }
 
-    /// Every delivery transaction must find its package and deployment
+    /// Every delivery transaction must find its package, posture, and deployment
     /// still active. A bounded attempt whose material was already loaded
     /// may finish after activation; its disposition checks again.
     async fn verify_transaction(&self, transaction: &Transaction<'_>) -> Result<(), DeliveryError> {
+        if !self
+            .store
+            .matches_active_package(&self.identity.database_id, &self.identity.package_digest)
+        {
+            tracing::warn!("the hook delivery identity does not match the bound store package");
+            return Err(DeliveryError::Unavailable);
+        }
         self.store.fence(transaction).await.map_err(|error| {
             tracing::warn!(error = %error, "the hook delivery package is not active");
             DeliveryError::Unavailable
         })?;
-        verify_active_package(
-            transaction,
-            &activation::layout(),
-            &self.identity.database_id,
-            &self.identity.package_digest,
-            self.store.posture,
-            IDENTITY_LOCK_TIMEOUT_MS,
-        )
-        .await
+        // Bound subsequent row locks (`Dispatcher::finish`, `after_finished`)
+        // after `fence` sets the transaction isolation level.
+        let lock_timeout = format!("{IDENTITY_LOCK_TIMEOUT_MS}ms");
+        transaction
+            .execute_typed(
+                "SELECT set_config('lock_timeout', $1::text, true)",
+                &[(&lock_timeout, tokio_postgres::types::Type::TEXT)],
+            )
+            .await
+            .map_err(|error| {
+                tracing::warn!(error = %error, "could not bound the hook delivery lock timeout");
+                DeliveryError::Unavailable
+            })?;
+        Ok(())
     }
 
     fn destination(&self, logical_destination_id: &str) -> Option<Self::Destination> {

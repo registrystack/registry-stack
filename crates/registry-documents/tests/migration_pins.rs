@@ -21,6 +21,10 @@ const PINS: &[(&str, &str)] = &[
         "0102_document_party.sql",
         "42d1782ea10447cf7c1e07e36c50b70ab0ae7998d8245088fc65ff5eeecde59d",
     ),
+    (
+        "0103_performance_indexes.sql",
+        "cfa1da72ba4a6ec29d2c37b68c82b5b2e8feabf422f621885e0ea695580f9d50",
+    ),
 ];
 
 #[test]

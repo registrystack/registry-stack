@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Additive schema migration `0103_performance_indexes.sql` adds an index on
+  `documents_documents (party_register, party, created_at, document_id)` for
+  representative document listings and partial dead-letter indexes on the
+  verification and erasure job tables (with a 5-second transaction
+  `lock_timeout`). On upgrade, run `documentsctl apply` even if the package
+  digest is unchanged and confirm schema version `103` with `documentsctl
+  status` before restarting.
 - BREAKING: a project whose operator profile (`actsAs: operator`) declares any `actorKind` other than `human` is refused at load with `documents.project.operator-not-human` at that profile's `actorKind`. Operators replay and discard held work, and only a named person makes such a change, so a service token never reaches the operator routes. Migration: set `actorKind: human` on every operator profile and give its console a person's sign-in. `documentsctl check` reports the profile before you package.
 
 ## 0.60.0
