@@ -211,6 +211,7 @@ fn map_error(error: ProposalRetentionError) -> ProposalRetentionCliError {
             ProposalRetentionCliError::PackagePinMismatch(mismatch)
         }
         ProposalRetentionError::ActiveProposalRecoveryUnavailable(_)
+        | ProposalRetentionError::BlockedEventDestinationUnavailable(_)
         | ProposalRetentionError::PostureMismatch { .. }
         | ProposalRetentionError::Unavailable => ProposalRetentionCliError::Operator,
     }

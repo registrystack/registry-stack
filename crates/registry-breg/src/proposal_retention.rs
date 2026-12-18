@@ -54,6 +54,12 @@ pub enum ProposalRetentionError {
     },
     #[error("active Proposals require explicit rebase or cancellation")]
     ActiveProposalRecoveryUnavailable(Vec<UnrecoverableProposals>),
+    /// Activation would block open Proposals on these Actions, whose hooks
+    /// deliver `blocked` events to a `url` destination the target runtime
+    /// configuration does not bind. Action identifiers are authored
+    /// configuration, so the refusal names them.
+    #[error("activation would block open Proposals whose blocked events have no bound destination")]
+    BlockedEventDestinationUnavailable(Vec<String>),
     #[error("Proposal detail is still pinned by an active submission")]
     ActiveDetailPinned,
     #[error("Proposal retention policy does not permit operator erasure")]
@@ -1093,10 +1099,17 @@ pub struct UnrecoverableProposals {
 /// nothing. The accepted-Review carry-across is not considered: that proof
 /// exists only inside an apply, and plan must give the same answer, so such a
 /// Proposal is still counted as blocked here.
+///
+/// Activation records a `blocked` event for each Proposal it newly blocks.
+/// When such a Proposal's Action has a `url` hook that receives `blocked`,
+/// the target runtime's `destinations` must bind that hook's destination;
+/// otherwise activation is refused here, before maintenance, rather than
+/// failing inside the activation transaction.
 pub async fn guard_successor_activation(
     client: &impl GenericClient,
     candidate: &CompiledRegistry,
     predecessor: Option<&crate::package::CompiledRegistryMigrationBaseline>,
+    destinations: Option<&crate::event_destination::ActivatedEventDestinationRegistry>,
 ) -> Result<()> {
     if !proposal_tables_exist(client).await? {
         return Ok(());
@@ -1114,6 +1127,7 @@ pub async fn guard_successor_activation(
         .await
         .map_err(map_retention_error)?;
     let mut stranded: Vec<UnrecoverableProposals> = Vec::new();
+    let mut unbound: Vec<String> = Vec::new();
     for row in rows {
         let id: String = row.get(0);
         let revision: String = row.get(1);
@@ -1129,10 +1143,16 @@ pub async fn guard_successor_activation(
             None => Some(ProposalRecoveryGap::ActionRemoved),
             Some(action) => match &action.execution {
                 CompiledActionExecution::Proposal { proposal } => {
-                    let left_blocked = blocked
-                        || (action.definition_revision != revision
-                            && !unchanged.contains(action.id.as_str()));
-                    (left_blocked && !proposal.has_recovery_grant())
+                    let newly_blocked = !blocked
+                        && action.definition_revision != revision
+                        && !unchanged.contains(action.id.as_str());
+                    if newly_blocked
+                        && !blocked_event_destinations_bound(proposal, destinations)
+                        && !unbound.contains(&action.id)
+                    {
+                        unbound.push(action.id.clone());
+                    }
+                    ((blocked || newly_blocked) && !proposal.has_recovery_grant())
                         .then_some(ProposalRecoveryGap::NoRecoveryGrant)
                 }
                 CompiledActionExecution::Immediate => Some(ProposalRecoveryGap::NotProposalMode),
@@ -1148,13 +1168,36 @@ pub async fn guard_successor_activation(
             }),
         }
     }
-    if stranded.is_empty() {
-        Ok(())
-    } else {
-        Err(ProposalRetentionError::ActiveProposalRecoveryUnavailable(
+    if !stranded.is_empty() {
+        return Err(ProposalRetentionError::ActiveProposalRecoveryUnavailable(
             stranded,
-        ))
+        ));
     }
+    if !unbound.is_empty() {
+        return Err(ProposalRetentionError::BlockedEventDestinationUnavailable(
+            unbound,
+        ));
+    }
+    Ok(())
+}
+
+/// Whether every `url` hook of the Action that receives `blocked` has its
+/// destination bound in the target runtime. Local handlers need none.
+fn blocked_event_destinations_bound(
+    proposal: &crate::model::CompiledProposalPolicy,
+    destinations: Option<&crate::event_destination::ActivatedEventDestinationRegistry>,
+) -> bool {
+    proposal
+        .hooks
+        .iter()
+        .filter(|hook| {
+            crate::proposal_hooks::matching_transitions(&hook.transitions)
+                .any(|transition| transition == crate::contract::ProposalEventTransition::Blocked)
+        })
+        .filter_map(|hook| hook.destination_id.as_deref())
+        .all(|destination| {
+            destinations.is_some_and(|destinations| destinations.lookup(destination).is_some())
+        })
 }
 
 /// Call only inside the successful activation transaction. Rehearsals and
@@ -1167,25 +1210,32 @@ pub async fn guard_successor_activation(
 /// of revision equality. Every other open Proposal not frozen under the
 /// candidate's revision, and without a carry row, is blocked. A block is never
 /// lifted: its Review and jobs were withdrawn when it was set.
+///
+/// Each Proposal this activation newly blocks advances its workflow revision
+/// and gets one `blocked` lifecycle event, captured under the `target`
+/// identity with authority kind `system`. A Proposal blocked already keeps
+/// its revision and gets no event.
 pub(crate) async fn mark_incompatible_proposals(
-    client: &impl GenericClient,
+    transaction: &tokio_postgres::Transaction<'_>,
     candidate: &CompiledRegistry,
-    candidate_digest: &str,
-    activation_id: &str,
+    target: &ExpectedRegistryIdentity,
     predecessor: Option<&crate::package::CompiledRegistryMigrationBaseline>,
+    events: crate::proposal_events::ActivationEventCapture<'_>,
 ) -> Result<()> {
-    if !proposal_tables_exist(client).await? {
+    if !proposal_tables_exist(transaction).await? {
         return Ok(());
     }
+    let candidate_digest = target.package_digest.as_str();
     let activation =
-        Uuid::parse_str(activation_id).map_err(|_| ProposalRetentionError::Unavailable)?;
+        Uuid::parse_str(&target.activation_id).map_err(|_| ProposalRetentionError::Unavailable)?;
+    let source = crate::hooks::delivery_source(&target.package_id, events.instance_id());
     let unchanged = unchanged_proposal_actions(candidate, predecessor);
     for action in &candidate.actions().actions {
         let CompiledActionExecution::Proposal { proposal } = &action.execution else {
             continue;
         };
         if let (true, Some(predecessor)) = (unchanged.contains(action.id.as_str()), predecessor) {
-            client
+            transaction
                 .execute(
                     "UPDATE registry_internal.registry_proposal_state
                         SET action_revision=$2,updated_at=transaction_timestamp()
@@ -1199,7 +1249,7 @@ pub(crate) async fn mark_incompatible_proposals(
                 .system_apply_grant
                 .as_ref()
                 .map(|grant| grant.revision.as_str());
-            client
+            transaction
                 .execute(
                     "INSERT INTO registry_internal.registry_proposal_activation_compatibility
                          (action_id,proposal_id,submission_version,effect_digest,
@@ -1227,8 +1277,8 @@ pub(crate) async fn mark_incompatible_proposals(
                 .await
                 .map_err(map_retention_error)?;
         }
-        let rows = client.query("WITH compatibility AS (
-            SELECT s.action_id,s.proposal_id,
+        let rows = transaction.query("WITH compatibility AS (
+            SELECT s.action_id,s.proposal_id,s.blocked_reason IS NOT NULL AS was_blocked,
                 (s.action_revision=$2 OR (s.state='submitted' AND EXISTS (
                     SELECT 1 FROM registry_internal.registry_proposal_activation_compatibility c
                     JOIN registry_internal.registry_proposal_submissions p USING(action_id,proposal_id,submission_version)
@@ -1243,33 +1293,93 @@ pub(crate) async fn mark_incompatible_proposals(
             UPDATE registry_internal.registry_proposal_state s
             SET blocked_reason=CASE WHEN s.blocked_reason IS NOT NULL
                 THEN s.blocked_reason WHEN c.compatible THEN NULL ELSE 'package-changed' END,
+                workflow_revision=s.workflow_revision
+                    +CASE WHEN NOT c.was_blocked AND NOT c.compatible THEN 1 ELSE 0 END,
                 updated_at=transaction_timestamp()
             FROM compatibility c
             WHERE s.action_id=c.action_id AND s.proposal_id=c.proposal_id
-            RETURNING s.proposal_id,c.compatible",
+            RETURNING s.proposal_id,c.compatible,NOT c.was_blocked AND NOT c.compatible,
+                s.state,s.submission_version,s.workflow_revision,s.action_revision,
+                (SELECT p.effect_digest FROM registry_internal.registry_proposal_submissions p
+                  WHERE s.state='submitted' AND p.action_id=s.action_id
+                    AND p.proposal_id=s.proposal_id AND p.submission_version=s.submission_version)",
             &[&action.id,&action.definition_revision,&candidate_digest,&activation]).await.map_err(map_retention_error)?;
         let incompatible = rows
             .iter()
             .filter(|row| !row.get::<_, bool>(1))
             .map(|row| row.get::<_, Uuid>(0))
             .collect::<Vec<_>>();
-        crate::review_store::withdraw_incompatible_proposals(client, &action.id, &incompatible)
+        crate::review_store::withdraw_incompatible_proposals(transaction, &action.id, &incompatible)
             .await
             .map_err(|_| ProposalRetentionError::Unavailable)?;
+        for row in rows.iter().filter(|row| row.get::<_, bool>(2)) {
+            let proposal_id: Uuid = row.get(0);
+            let state: String = row.get(3);
+            let turn = crate::lifecycle::proposal_turn(
+                crate::proposal_workflow::ProposalState::from_storage(&state)
+                    .map_err(|_| ProposalRetentionError::Unavailable)?,
+                crate::lifecycle::ProposalTurnContext::blocked(),
+            );
+            let reference = format!("/v1/proposals/{proposal_id}");
+            crate::proposal_events::insert_proposal_lifecycle_event(
+                transaction,
+                candidate,
+                Some(action),
+                events.destinations(),
+                crate::proposal_events::ProposalLifecycleEvent {
+                    action_id: &action.id,
+                    action_revision: &row.get::<_, String>(6),
+                    proposal_id,
+                    version: u32::try_from(row.get::<_, i64>(4))
+                        .map_err(|_| ProposalRetentionError::Unavailable)?,
+                    revision: u64::try_from(row.get::<_, i64>(5))
+                        .map_err(|_| ProposalRetentionError::Unavailable)?,
+                    from_state: &state,
+                    state: &state,
+                    transition: "blocked",
+                    message_from: None,
+                    effect_digest: row.get::<_, Option<String>>(7).as_deref(),
+                    authority_kind: "system",
+                    system_grant_revision: None,
+                    turn: turn.as_str(),
+                    reference: &reference,
+                    package_revision: &target.activation_id,
+                    schema_fingerprint: &target.schema_fingerprint,
+                    source: &source,
+                },
+            )
+            .await
+            .map_err(|_| ProposalRetentionError::Unavailable)?;
+        }
     }
     Ok(())
 }
 
-/// Exercise activation bookkeeping inside a disposable test transaction.
+/// Exercise activation bookkeeping inside a disposable test transaction,
+/// capturing `blocked` events for local hook handlers only.
 #[cfg(feature = "postgres-test")]
 #[doc(hidden)]
 pub async fn mark_incompatible_proposals_for_test(
-    client: &impl GenericClient,
+    transaction: &tokio_postgres::Transaction<'_>,
     candidate: &CompiledRegistry,
     candidate_digest: &str,
     activation_id: &str,
 ) -> Result<()> {
-    mark_incompatible_proposals(client, candidate, candidate_digest, activation_id, None).await
+    let target = ExpectedRegistryIdentity {
+        package_id: candidate.registry_id().to_owned(),
+        database_id: "activation-test".to_owned(),
+        package_digest: candidate_digest.to_owned(),
+        activation_id: activation_id.to_owned(),
+        schema_fingerprint: format!("sha256:{}", "0".repeat(64)),
+    };
+    mark_incompatible_proposals(
+        transaction,
+        candidate,
+        &target,
+        None,
+        crate::proposal_events::ActivationEventCapture::new("activation-test"),
+    )
+    .await
 }
 
 /// Erase payload detail for exactly one Proposal version while keeping

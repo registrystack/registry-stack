@@ -483,7 +483,8 @@ fn execute(
         ),
     }
     .with_destructive_backup_evidence(&backup_evidence)
-    .with_event_destination_compatibility_inventory(&event_destination_compatibility);
+    .with_event_destination_compatibility_inventory(&event_destination_compatibility)
+    .with_event_destinations(&activated_event_destinations);
     if let Some(inventory) = proposal_compatibility.as_ref() {
         apply = apply.with_proposal_activation_compatibility(inventory);
     }

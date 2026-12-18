@@ -1332,6 +1332,67 @@ async fn operator_cancels_a_blocked_proposal_whose_action_left_the_active_packag
 }
 
 #[tokio::test]
+async fn activation_records_one_blocked_event_per_newly_blocked_proposal() {
+    let authority = Authority::start(false, true).await;
+    let (fixture, source) = automatic_fixture(&authority).await;
+    let submitted_id = submitted(&fixture, "blocked-event-submitted").await;
+    let draft_id = draft(&fixture, "blocked-event-draft").await;
+    let before = [
+        proposal_trace(&fixture, submitted_id).await,
+        proposal_trace(&fixture, draft_id).await,
+    ];
+    let (package, active) = activate(&fixture, &source, &authority).await;
+    let blocked_events = |events: Vec<(String, Value)>| {
+        events
+            .into_iter()
+            .filter(|(event_type, _)| event_type == "proposal.blocked")
+            .map(|(_, data)| data)
+            .collect::<Vec<_>>()
+    };
+    for ((id, state), before) in [(submitted_id, "submitted"), (draft_id, "draft")]
+        .into_iter()
+        .zip(&before)
+    {
+        let revision = before["revision"].as_i64().unwrap() + 1;
+        let after = proposal_trace(&fixture, id).await;
+        assert_eq!(after["revision"], revision, "{state}");
+        let events = blocked_events(lifecycle_events(&fixture, id).await);
+        assert_eq!(events.len(), 1, "{state}: {events:?}");
+        assert_eq!(events[0]["fromState"], state);
+        assert_eq!(events[0]["state"], state);
+        assert_eq!(events[0]["authorityKind"], "system");
+        assert_eq!(events[0]["turn"], "party");
+        assert_eq!(events[0]["revision"], revision);
+    }
+
+    // A later activation finds both blocked already: no event, no revision.
+    let mut successor = source.clone();
+    for id in ["extra", "later"] {
+        successor["recordTypes"]["target"]["fields"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"id":id,"type":"boolean","required":false,"classification":"internal"}));
+    }
+    let traces = [
+        proposal_trace(&fixture, submitted_id).await,
+        proposal_trace(&fixture, draft_id).await,
+    ];
+    proposal_activation::activate_with_compatibility(
+        &fixture,
+        package.registry(),
+        &active,
+        &successor,
+        Some(&authority.registry),
+    )
+    .await;
+    for (id, trace) in [submitted_id, draft_id].into_iter().zip(&traces) {
+        assert_eq!(&proposal_trace(&fixture, id).await, trace);
+        assert_eq!(blocked_events(lifecycle_events(&fixture, id).await).len(), 1);
+    }
+    fixture.finish().await;
+}
+
+#[tokio::test]
 async fn retention_list_names_the_block_of_a_current_version_only() {
     let authority = Authority::start(false, true).await;
     let (fixture, source) = automatic_fixture(&authority).await;

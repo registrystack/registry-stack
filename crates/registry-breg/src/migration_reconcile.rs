@@ -107,6 +107,9 @@ pub struct ReconcileRequest<'a> {
     pub operator_reference: &'a str,
     pub proposal_activation_compatibility_inventory:
         Option<&'a crate::proposal_retention::ProposalActivationCompatibilityInventory>,
+    /// Where a completed activation captures the `blocked` events of the
+    /// Proposals it blocks.
+    pub events: crate::proposal_events::ActivationEventCapture<'a>,
 }
 
 /// The active catalog evidence available to reconciliation.
@@ -314,6 +317,7 @@ impl From<MigrationError> for ReconcileError {
             | MigrationError::FieldEncryptionRetainedProposalSnapshots { .. }
             | MigrationError::BlindIndexReindexRowLimit { .. }
             | MigrationError::ActiveProposalRecoveryUnavailable(_)
+            | MigrationError::BlockedProposalEventDestinationUnavailable(_)
             | MigrationError::BackupEvidence
             | MigrationError::BackupBindingDocument(_)
             | MigrationError::ActivationAuditIncomplete
@@ -585,6 +589,7 @@ async fn reconcile_under_lock(
                     request.target_package.registry(),
                     request.proposal_activation_compatibility_inventory,
                     verified_predecessor_baseline(request.current_catalog),
+                    request.events,
                     Some(request.current),
                     predecessor_history_descriptor.as_ref(),
                     target,

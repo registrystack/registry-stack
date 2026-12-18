@@ -2564,6 +2564,7 @@ async fn real_postgres_reconciliation_refuses_invalid_operator_reference_before_
     for (reference, audit, expected) in attempts {
         let error = reconcile_failed_migration(ReconcileRequest {
             proposal_activation_compatibility_inventory: None,
+            events: registry_breg::proposal_events::ActivationEventCapture::new("reconcile-test"),
             config: &database.migration_config,
             target_package: &initial,
             current: &current,
@@ -8728,6 +8729,7 @@ async fn reconcile_with_catalog(
     );
     reconcile_failed_migration(ReconcileRequest {
         proposal_activation_compatibility_inventory: None,
+        events: registry_breg::proposal_events::ActivationEventCapture::new("reconcile-test"),
         config: &database.migration_config,
         target_package: package,
         current,

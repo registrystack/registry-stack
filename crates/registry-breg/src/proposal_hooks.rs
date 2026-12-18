@@ -26,8 +26,9 @@ pub const PROPOSAL_EVENT_SCHEMA_PATH: &str =
 pub const MAX_PROPOSAL_EVENT_PAYLOAD_BYTES: u32 = 8192;
 
 /// Every lifecycle transition an event can carry, in schema order. An
-/// authored hook without a `transitions` filter receives each of them.
-pub const PROPOSAL_EVENT_TRANSITIONS: [ProposalEventTransition; 14] = [
+/// authored hook without a `transitions` filter receives each of them,
+/// including `blocked`, which activation records when it blocks a Proposal.
+pub const PROPOSAL_EVENT_TRANSITIONS: [ProposalEventTransition; 15] = [
     ProposalEventTransition::Started,
     ProposalEventTransition::Edited,
     ProposalEventTransition::Submitted,
@@ -42,6 +43,7 @@ pub const PROPOSAL_EVENT_TRANSITIONS: [ProposalEventTransition; 14] = [
     ProposalEventTransition::Asked,
     ProposalEventTransition::Answered,
     ProposalEventTransition::Messaged,
+    ProposalEventTransition::Blocked,
 ];
 
 /// Who caused a lifecycle transition: a verified caller, the built-in
@@ -368,10 +370,11 @@ fn event_schema_enums_are_the_shared_vocabularies() {
         schema["properties"]["authorityKind"]["enum"],
         json!(["caller", "system", "review", "operator"])
     );
+    assert!(transitions.contains(&json!("blocked")));
     assert_eq!(
         matching_transitions(&BTreeSet::new()).collect::<Vec<_>>(),
         PROPOSAL_EVENT_TRANSITIONS,
-        "a hook without a filter receives every transition"
+        "a hook without a filter receives every transition, blocked included"
     );
     assert_eq!(
         matching_transitions(&BTreeSet::from([ProposalEventTransition::Cancelled]))

@@ -634,7 +634,8 @@ fn event_inspection_uses_owner_hooks_for_phase_and_transitions() {
             "added",
             "asked",
             "answered",
-            "messaged"
+            "messaged",
+            "blocked"
         ])
     );
     let model = inspect_registry(&registry);

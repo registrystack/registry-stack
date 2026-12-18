@@ -17,6 +17,7 @@ use registry_breg::migration_reconcile::{
     ReconcileOutcome, ReconcileReport, ReconcileRequest, ReconcileTimeouts,
 };
 use registry_breg::package::{load_package, PackageError};
+use registry_breg::proposal_events::ActivationEventCapture;
 use registry_breg::runtime_config::{load_runtime_config, RuntimeConfigError};
 
 use crate::active_registry::{
@@ -37,6 +38,8 @@ pub(crate) enum ReconcileLifecycleError {
     TargetPackage(PackageError),
     DatabaseConfiguration,
     TimeoutConfiguration,
+    /// The target runtime's hook destinations could not be activated.
+    EventDestinations(String),
     Runtime,
     Reconcile(ReconcileError),
 }
@@ -112,10 +115,29 @@ pub(crate) fn run(
         .enable_all()
         .build()
         .map_err(|_| ReconcileLifecycleError::Runtime)?;
+    // Completing the pinned activation blocks Proposals as apply would, so
+    // their blocked events need the target runtime's destinations.
+    let destinations = if request.execute {
+        Some(
+            config
+                .activate_event_destinations(target.registry())
+                .map_err(|error| ReconcileLifecycleError::EventDestinations(error.to_string()))?,
+        )
+    } else {
+        None
+    };
+    let events = {
+        let events = ActivationEventCapture::new(config.identity().instance_id());
+        match destinations.as_ref() {
+            Some(destinations) => events.with_destinations(destinations),
+            None => events,
+        }
+    };
     let reconcile = |current, audit| {
         runtime
             .block_on(reconcile_failed_migration(ReconcileRequest {
                 proposal_activation_compatibility_inventory: None,
+                events,
                 config: &connection,
                 target_package: &target,
                 current: &current,

@@ -15,6 +15,43 @@ use std::collections::BTreeMap;
 use tokio_postgres::Transaction;
 use uuid::Uuid;
 
+/// Where an activation captures the `blocked` events of the Proposals it
+/// blocks: the deployment instance its envelopes name as their source, and
+/// the target runtime's activated destinations for `url` hooks. Local hook
+/// handlers need no destination.
+#[derive(Clone, Copy)]
+pub struct ActivationEventCapture<'a> {
+    instance_id: &'a str,
+    destinations: Option<&'a ActivatedEventDestinationRegistry>,
+}
+
+impl<'a> ActivationEventCapture<'a> {
+    /// Capture for `instance_id`, the runtime file's `identity.instanceId`,
+    /// without remote destinations.
+    #[must_use]
+    pub fn new(instance_id: &'a str) -> Self {
+        Self {
+            instance_id,
+            destinations: None,
+        }
+    }
+
+    /// Bind the target runtime's activated event destinations.
+    #[must_use]
+    pub fn with_destinations(mut self, destinations: &'a ActivatedEventDestinationRegistry) -> Self {
+        self.destinations = Some(destinations);
+        self
+    }
+
+    pub(crate) fn instance_id(&self) -> &'a str {
+        self.instance_id
+    }
+
+    pub(crate) fn destinations(&self) -> Option<&'a ActivatedEventDestinationRegistry> {
+        self.destinations
+    }
+}
+
 pub(crate) struct ProposalLifecycleEvent<'a> {
     pub action_id: &'a str,
     pub action_revision: &'a str,
