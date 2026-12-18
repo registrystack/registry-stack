@@ -23,7 +23,7 @@
 //! no orphaned object is erased. A removal request still stops release at
 //! once, and a lapsed upload is still expired, since neither erases bytes.
 //!
-//! Each pass also prunes one bounded batch of terminal hook delivery
+//! Each pass also prunes bounded batches of terminal hook delivery
 //! metadata older than the hook metadata horizon, whatever the erasure
 //! setting: delivered and expired deliveries, and dead letters whose payload
 //! the hook expiry pass has already erased. That pass writes their audit
@@ -37,7 +37,7 @@ use registry_platform_dispatch::postgres::{
     AttemptAudit, ClaimRefusal, Decoded, DispatchConfig, DispatchConnection, DispatchEvent,
     DispatchSql, DispatchStore, DispatchTransport, Dispatcher, JobKey, JobState, JobTable,
     LeasedJob, PooledClient, ReplayAudit, ReplayOutcome, RetentionError, SelectSql, TargetAction,
-    TransitionAudit, TransitionOutcome,
+    TransitionAudit, TransitionOutcome, MAX_PRUNE_BATCH,
 };
 use registry_platform_dispatch::{
     AttemptTimeoutBound, Backoff, ConfigError, DispatchError, Jitter, JobPolicy, RetrySchedule,
@@ -74,6 +74,11 @@ const BATCH: i64 = 100;
 
 /// The most orphaned objects one cleanup pass erases.
 const ORPHAN_BATCH: i64 = 32;
+
+/// The most terminal hook delivery pruning batches one cleanup pass runs.
+/// Each batch deletes at most [`MAX_PRUNE_BATCH`] rows in its own fenced
+/// transaction, releasing locks between batches.
+const HOOK_PRUNE_MAX_BATCHES_PER_PASS: usize = 100;
 
 /// How long an unfinished upload's object is left alone beyond the longest
 /// transfer deadline, so a write still in flight is never swept.
@@ -432,13 +437,17 @@ impl ErasureTransport {
         Self { store, storage }
     }
 
-    async fn attempt(&self, version_id: Uuid) -> Sent<ErasureDetail> {
+    async fn attempt(
+        &self,
+        transaction: &Transaction<'_>,
+        version_id: Uuid,
+    ) -> Sent<ErasureDetail> {
         if matches!(self.storage.as_ref(), ContentStorage::Database { .. }) {
             return delivered(Vec::new());
         }
         // Only a committed object can be served. An object an unfinished
         // upload left uncommitted is the orphan sweep's.
-        let rows = match self.committed_objects(version_id).await {
+        let rows = match self.committed_objects(transaction, version_id).await {
             Ok(rows) => rows,
             Err(error) => {
                 tracing::error!(version = %version_id, error = %error, "the objects to erase could not be read; erasure will retry");
@@ -460,10 +469,10 @@ impl ErasureTransport {
 
     async fn committed_objects(
         &self,
+        transaction: &Transaction<'_>,
         version_id: Uuid,
     ) -> Result<Vec<(Uuid, String, String)>, CleanupError> {
-        let client = self.store.client().await?;
-        let rows = client
+        let rows = transaction
             .query(
                 "SELECT object_id, binding_digest, sha256 FROM documents_staged_objects
                   WHERE version_id = $1 AND committed",
@@ -547,7 +556,7 @@ impl DispatchTransport for ErasureTransport {
                 tracing::warn!(error = %error, "the erasure package is not active");
                 DispatchError::Unavailable
             })?;
-            let sent = self.attempt(job.key.id()).await;
+            let sent = self.attempt(&transaction, job.key.id()).await;
             transaction.commit().await?;
             Ok(sent)
         };
@@ -699,10 +708,34 @@ async fn expire_uploads(
     }
 }
 
-/// Prune one bounded batch of terminal hook delivery metadata older than
-/// `horizon`, in its own transaction. The platform primitive keeps pending
-/// and leased work, and a dead letter until its payload has been erased.
+/// Prune bounded batches of terminal hook delivery metadata older than
+/// `horizon`, each batch in its own fenced transaction. Stops as soon as a
+/// batch prunes fewer than [`MAX_PRUNE_BATCH`] rows or after
+/// [`HOOK_PRUNE_MAX_BATCHES_PER_PASS`] batches. The platform primitive keeps
+/// pending and leased work, and a dead letter until its payload has been
+/// erased.
 async fn prune_hook_deliveries(
+    store: &PostgresStore,
+    schema: &str,
+    horizon: Duration,
+) -> Result<u64, CleanupError> {
+    let (pruned, capped) = drain_bounded_batches(
+        HOOK_PRUNE_MAX_BATCHES_PER_PASS,
+        MAX_PRUNE_BATCH as u64,
+        || prune_hook_deliveries_batch(store, schema, horizon),
+    )
+    .await?;
+    if capped {
+        tracing::warn!(
+            pruned,
+            max_batches = HOOK_PRUNE_MAX_BATCHES_PER_PASS,
+            "hook metadata retention reached its per-pass batch bound"
+        );
+    }
+    Ok(pruned)
+}
+
+async fn prune_hook_deliveries_batch(
     store: &PostgresStore,
     schema: &str,
     horizon: Duration,
@@ -720,6 +753,29 @@ async fn prune_hook_deliveries(
             .await?;
     transaction.commit().await?;
     Ok(pruned)
+}
+
+/// Drain up to `max_batches` bounded steps, stopping as soon as a step
+/// returns zero or fewer than `batch_size` rows. Returns `(total, capped)`
+/// where `capped` is true when all `max_batches` steps filled `batch_size`.
+async fn drain_bounded_batches<E, F, Fut>(
+    max_batches: usize,
+    batch_size: u64,
+    mut step: F,
+) -> Result<(u64, bool), E>
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = Result<u64, E>>,
+{
+    let mut total = 0_u64;
+    for _ in 0..max_batches {
+        let pruned = step().await?;
+        total = total.saturating_add(pruned);
+        if pruned == 0 || pruned < batch_size {
+            return Ok((total, false));
+        }
+    }
+    Ok((total, max_batches > 0))
 }
 
 /// Give every version whose erasure is due its one erasure job. A version
@@ -990,5 +1046,61 @@ mod tests {
         assert_eq!(policy.maximum_attempts, MAXIMUM_ATTEMPTS);
         assert_eq!(policy.on_uncertain, UncertainOutcome::Retry);
         assert!(policy.expires_at.is_none());
+    }
+
+    #[tokio::test]
+    async fn hook_pruning_drains_multiple_batches_up_to_its_pass_cap() {
+        // Stops after a single empty batch.
+        let mut calls = 0_usize;
+        let result = drain_bounded_batches::<(), _, _>(100, 256, || {
+            calls += 1;
+            async { Ok(0) }
+        })
+        .await
+        .unwrap();
+        assert_eq!(result, (0, false));
+        assert_eq!(calls, 1);
+
+        // Stops as soon as a batch returns fewer than batch_size rows.
+        let sequence = [256_u64, 256, 17, 256];
+        let mut index = 0_usize;
+        let result = drain_bounded_batches::<(), _, _>(100, 256, || {
+            let value = sequence[index];
+            index += 1;
+            async move { Ok(value) }
+        })
+        .await
+        .unwrap();
+        assert_eq!(result, (256 + 256 + 17, false));
+        assert_eq!(index, 3);
+
+        // Caps at max_batches when every batch is full and reports capped.
+        let mut capped_calls = 0_usize;
+        let result =
+            drain_bounded_batches::<(), _, _>(HOOK_PRUNE_MAX_BATCHES_PER_PASS, 256, || {
+                capped_calls += 1;
+                async { Ok(256) }
+            })
+            .await
+            .unwrap();
+        assert_eq!(result, (HOOK_PRUNE_MAX_BATCHES_PER_PASS as u64 * 256, true));
+        assert_eq!(capped_calls, HOOK_PRUNE_MAX_BATCHES_PER_PASS);
+
+        // Surfaces an error immediately without running further batches.
+        let mut err_calls = 0_usize;
+        let err = drain_bounded_batches(10, 256, || {
+            err_calls += 1;
+            let attempt = err_calls;
+            async move {
+                if attempt == 2 {
+                    Err("boom")
+                } else {
+                    Ok(256)
+                }
+            }
+        })
+        .await;
+        assert_eq!(err, Err("boom"));
+        assert_eq!(err_calls, 2);
     }
 }

@@ -155,47 +155,104 @@ impl JobRow {
 const JOB_COLUMNS: &str = "j.version_id, d.document_id, d.policy_id, j.state, j.generation,
      j.attempt, j.updated_at, j.next_attempt_at, j.dead_lettered_at, v.reserved_at";
 
-/// The scope, state, cursor, and item conditions every job query shares,
-/// over parameters `$1` to `$5`, and its order and limit over `$6`. A
-/// family's own value, if any, is `$7`.
-const JOB_FILTER: &str = "d.policy_id = ANY($1)
-     AND ($2::text IS NULL OR j.state = $2)
-     AND ($3::timestamptz IS NULL OR (v.reserved_at, v.version_id) > ($3, $4))
-     AND ($5::uuid IS NULL OR j.version_id = $5)
-   ORDER BY v.reserved_at, v.version_id
-   LIMIT $6";
-
-/// The values of `$1` to `$6` of [`JOB_FILTER`] for `selection`.
-struct JobParameters {
-    state: Option<&'static str>,
-    after: Option<DateTime<Utc>>,
-    after_id: Uuid,
-    item: Option<Uuid>,
-    fetch: i64,
-}
-
-impl JobParameters {
-    fn of(selection: &Selection<'_, Uuid>) -> Self {
-        match selection {
-            Selection::Page { state, page } => {
-                let (after, after_id) = Cursor::bounds(page.cursor);
-                Self {
-                    state: state.map(WorkState::as_str),
-                    after,
-                    after_id,
-                    item: None,
-                    fetch: page.fetch(),
-                }
+/// Build a sargable job query with no `$param IS NULL OR` disjunctions:
+/// `$1` is `scope.policies` and `$2` is the family's own parameter (`JOB_DOMAIN`
+/// or `JOB_PART`). Item lookups bind `j.version_id = $3` directly with `LIMIT 1`
+/// and no sort; page queries append only the active state and cursor clauses.
+fn job_query_sql(
+    columns: &str,
+    table: &str,
+    family_condition: &str,
+    selection: &Selection<'_, Uuid>,
+) -> String {
+    let mut sql = format!(
+        "SELECT {columns}
+           FROM {table} AS j
+           JOIN documents_versions AS v ON v.version_id = j.version_id
+           JOIN documents_documents AS d ON d.document_id = v.document_id
+          WHERE {family_condition}
+            AND d.policy_id = ANY($1)"
+    );
+    match selection {
+        Selection::Item(_) => {
+            sql.push_str("\n            AND j.version_id = $3\n          LIMIT 1");
+        }
+        Selection::Page { state, page } => {
+            let mut next = 3_usize;
+            if state.is_some() {
+                sql.push_str(&format!("\n            AND j.state = ${next}"));
+                next += 1;
             }
-            Selection::Item(id) => Self {
-                state: None,
-                after: None,
-                after_id: Uuid::nil(),
-                item: Some(*id),
-                fetch: 1,
-            },
+            if page.cursor.is_some() {
+                sql.push_str(&format!(
+                    "\n            AND (v.reserved_at, v.version_id) > (${next}, ${})",
+                    next + 1
+                ));
+                next += 2;
+            }
+            sql.push_str(&format!(
+                "\n          ORDER BY v.reserved_at, v.version_id\n          LIMIT ${next}"
+            ));
         }
     }
+    sql
+}
+
+/// Build a sargable hook delivery query with no `$param IS NULL OR`
+/// disjunctions: `$1` is `scope.policies`, `$2` is `GRANT_ENTITY`, `$3` is
+/// `grant_pattern`, `$4` is `VERSION_ENTITY`, and `$5` is `version_pattern`.
+fn hook_query_sql(selection: &Selection<'_, (Uuid, LocalId)>) -> String {
+    // Each capture writes one event per delivery, so the event id alone
+    // orders deliveries captured in the same instant.
+    let mut sql = String::from(
+        "SELECT state.event_id, state.compiled_delivery_id, outbox.event_type,
+                outbox.trigger, delivery.logical_destination_id, document.policy_id,
+                state.state, state.generation, state.attempt,
+                state.dead_letter_reason, delivery.created_at, state.updated_at,
+                state.next_attempt_at, state.dead_lettered_at
+           FROM registry_webhook_delivery_state AS state
+           JOIN registry_webhook_deliveries AS delivery
+             ON delivery.event_id = state.event_id
+            AND delivery.compiled_delivery_id = state.compiled_delivery_id
+           JOIN registry_outbox AS outbox ON outbox.event_id = state.event_id
+           LEFT JOIN documents_grants AS document_grant
+             ON outbox.entity_id = $2
+            AND document_grant.grant_id =
+                substring(outbox.record_reference FROM $3)::uuid
+           JOIN documents_versions AS version
+             ON version.version_id = CASE outbox.entity_id
+                    WHEN $4 THEN substring(outbox.record_reference FROM $5)::uuid
+                    WHEN $2 THEN document_grant.version_id
+                END
+           JOIN documents_documents AS document
+             ON document.document_id = version.document_id
+          WHERE document.policy_id = ANY($1)",
+    );
+    match selection {
+        Selection::Item(_) => {
+            sql.push_str(
+                "\n            AND state.event_id = $6\n            AND state.compiled_delivery_id = $7\n          LIMIT 1",
+            );
+        }
+        Selection::Page { state, page } => {
+            let mut next = 6_usize;
+            if state.is_some() {
+                sql.push_str(&format!("\n            AND state.state = ${next}"));
+                next += 1;
+            }
+            if page.cursor.is_some() {
+                sql.push_str(&format!(
+                    "\n            AND (delivery.created_at, state.event_id) > (${next}, ${})",
+                    next + 1
+                ));
+                next += 2;
+            }
+            sql.push_str(&format!(
+                "\n          ORDER BY delivery.created_at, state.event_id\n          LIMIT ${next}"
+            ));
+        }
+    }
+    sql
 }
 
 impl DocumentService {
@@ -222,19 +279,33 @@ impl DocumentService {
         stage: &'static str,
         sql: &str,
         scope: &OperatorScope,
+        family_param: &(dyn ToSql + Sync),
         selection: &Selection<'_, Uuid>,
-        extra: &[&(dyn ToSql + Sync)],
     ) -> Result<Vec<Row>, ServiceError> {
-        let parameters = JobParameters::of(selection);
-        let mut values: Vec<&(dyn ToSql + Sync)> = vec![
-            &scope.policies,
-            &parameters.state,
-            &parameters.after,
-            &parameters.after_id,
-            &parameters.item,
-            &parameters.fetch,
-        ];
-        values.extend_from_slice(extra);
+        let mut values: Vec<&(dyn ToSql + Sync)> = vec![&scope.policies, family_param];
+        let state_str;
+        let cursor_at;
+        let cursor_id;
+        let fetch;
+        match selection {
+            Selection::Item(id) => {
+                values.push(id);
+            }
+            Selection::Page { state, page } => {
+                if let Some(state) = state {
+                    state_str = state.as_str();
+                    values.push(&state_str);
+                }
+                if let Some(cursor) = page.cursor {
+                    cursor_at = cursor.at;
+                    cursor_id = cursor.id;
+                    values.push(&cursor_at);
+                    values.push(&cursor_id);
+                }
+                fetch = page.fetch();
+                values.push(&fetch);
+            }
+        }
         let client = self.client().await?;
         client
             .query(sql, &values)
@@ -247,21 +318,19 @@ impl DocumentService {
         scope: &OperatorScope,
         selection: &Selection<'_, Uuid>,
     ) -> Result<Vec<JobRow>, ServiceError> {
-        let sql = format!(
-            "SELECT {JOB_COLUMNS}
-               FROM documents_verification_jobs AS j
-               JOIN documents_versions AS v ON v.version_id = j.version_id
-               JOIN documents_documents AS d ON d.document_id = v.document_id
-              WHERE {current} AND {JOB_FILTER}",
-            current = crate::verification::current_part_condition("$7"),
+        let sql = job_query_sql(
+            JOB_COLUMNS,
+            "documents_verification_jobs",
+            &crate::verification::current_part_condition("$2"),
+            selection,
         );
         let rows = self
             .job_rows(
                 "verification job read",
                 &sql,
                 scope,
+                &crate::verification::JOB_DOMAIN,
                 selection,
-                &[&crate::verification::JOB_DOMAIN],
             )
             .await?;
         rows.iter()
@@ -313,20 +382,19 @@ impl DocumentService {
         scope: &OperatorScope,
         selection: &Selection<'_, Uuid>,
     ) -> Result<Vec<(JobRow, Option<DateTime<Utc>>)>, ServiceError> {
-        let sql = format!(
-            "SELECT {JOB_COLUMNS}, v.erasure_due_at
-               FROM documents_erasure_jobs AS j
-               JOIN documents_versions AS v ON v.version_id = j.version_id
-               JOIN documents_documents AS d ON d.document_id = v.document_id
-              WHERE j.part = $7 AND {JOB_FILTER}"
+        let sql = job_query_sql(
+            &format!("{JOB_COLUMNS}, v.erasure_due_at"),
+            "documents_erasure_jobs",
+            "j.part = $2",
+            selection,
         );
         let rows = self
             .job_rows(
                 "erasure job read",
                 &sql,
                 scope,
+                &crate::erasure::JOB_PART,
                 selection,
-                &[&crate::erasure::JOB_PART],
             )
             .await?;
         rows.iter()
@@ -386,78 +454,45 @@ impl DocumentService {
         scope: &OperatorScope,
         selection: &Selection<'_, (Uuid, LocalId)>,
     ) -> Result<Vec<HookRow>, ServiceError> {
-        let (state, after, after_id, event, delivery, fetch) = match selection {
-            Selection::Page { state, page } => {
-                let (after, after_id) = Cursor::bounds(page.cursor);
-                (
-                    state.map(WorkState::as_str),
-                    after,
-                    after_id,
-                    None,
-                    None,
-                    page.fetch(),
-                )
-            }
-            Selection::Item((event, delivery)) => (
-                None,
-                None,
-                Uuid::nil(),
-                Some(*event),
-                Some(delivery.as_str().to_owned()),
-                1,
-            ),
-        };
-        // Each capture writes one event per delivery, so the event id alone
-        // orders deliveries captured in the same instant.
-        let sql = "SELECT state.event_id, state.compiled_delivery_id, outbox.event_type,
-                          outbox.trigger, delivery.logical_destination_id, document.policy_id,
-                          state.state, state.generation, state.attempt,
-                          state.dead_letter_reason, delivery.created_at, state.updated_at,
-                          state.next_attempt_at, state.dead_lettered_at
-                     FROM registry_webhook_delivery_state AS state
-                     JOIN registry_webhook_deliveries AS delivery
-                       ON delivery.event_id = state.event_id
-                      AND delivery.compiled_delivery_id = state.compiled_delivery_id
-                     JOIN registry_outbox AS outbox ON outbox.event_id = state.event_id
-                     LEFT JOIN documents_grants AS document_grant
-                       ON outbox.entity_id = $8
-                      AND document_grant.grant_id =
-                          substring(outbox.record_reference FROM $9)::uuid
-                     JOIN documents_versions AS version
-                       ON version.version_id = CASE outbox.entity_id
-                              WHEN $10 THEN substring(outbox.record_reference FROM $11)::uuid
-                              WHEN $8 THEN document_grant.version_id
-                          END
-                     JOIN documents_documents AS document
-                       ON document.document_id = version.document_id
-                    WHERE document.policy_id = ANY($1)
-                      AND ($2::text IS NULL OR state.state = $2)
-                      AND ($3::timestamptz IS NULL
-                           OR (delivery.created_at, state.event_id) > ($3, $4))
-                      AND ($5::uuid IS NULL
-                           OR (state.event_id = $5 AND state.compiled_delivery_id = $6))
-                    ORDER BY delivery.created_at, state.event_id
-                    LIMIT $7";
+        let sql = hook_query_sql(selection);
         let grant_pattern = grant_reference_pattern();
         let version_pattern = version_reference_pattern();
+        let mut values: Vec<&(dyn ToSql + Sync)> = vec![
+            &scope.policies,
+            &GRANT_ENTITY,
+            &grant_pattern,
+            &VERSION_ENTITY,
+            &version_pattern,
+        ];
+        let delivery_str;
+        let state_str;
+        let cursor_at;
+        let cursor_id;
+        let fetch;
+        match selection {
+            Selection::Item((event, delivery)) => {
+                delivery_str = delivery.as_str();
+                values.push(event);
+                values.push(&delivery_str);
+            }
+            Selection::Page { state, page } => {
+                if let Some(state) = state {
+                    state_str = state.as_str();
+                    values.push(&state_str);
+                }
+                if let Some(cursor) = page.cursor {
+                    cursor_at = cursor.at;
+                    cursor_id = cursor.id;
+                    values.push(&cursor_at);
+                    values.push(&cursor_id);
+                }
+                fetch = page.fetch();
+                values.push(&fetch);
+            }
+        }
         let client = self.client().await?;
         let rows = client
-            .query(
-                sql,
-                &[
-                    &scope.policies,
-                    &state,
-                    &after,
-                    &after_id,
-                    &event,
-                    &delivery,
-                    &fetch,
-                    &GRANT_ENTITY,
-                    &grant_pattern,
-                    &VERSION_ENTITY,
-                    &version_pattern,
-                ],
-            )
+            .query(&sql, &values)
             .await
             .map_err(|error| unavailable("hook delivery read", &error))?;
         rows.iter()
@@ -615,5 +650,83 @@ mod tests {
                 "{unknown:?}"
             );
         }
+    }
+
+    #[test]
+    fn operator_queries_omit_nullable_or_predicates_and_specialize_item_lookups() {
+        let cursor = Cursor {
+            at: DateTime::from_timestamp_micros(1_790_000_000_000_000).unwrap(),
+            id: Uuid::nil(),
+        };
+        let empty_page = PageRequest {
+            cursor: None,
+            limit: 50,
+        };
+        let cursor_page = PageRequest {
+            cursor: Some(cursor),
+            limit: 50,
+        };
+
+        // Job item lookup hits version_id directly with no sort or IS NULL OR.
+        let job_item = job_query_sql(
+            JOB_COLUMNS,
+            "documents_erasure_jobs",
+            "j.part = $2",
+            &Selection::Item(Uuid::nil()),
+        );
+        assert!(!job_item.contains("IS NULL"));
+        assert!(!job_item.contains("ORDER BY"));
+        assert!(job_item.contains("j.version_id = $3"));
+        assert!(job_item.ends_with("LIMIT 1"));
+
+        // Job page queries emit only active predicates with sequential placeholders.
+        let job_plain = job_query_sql(
+            JOB_COLUMNS,
+            "documents_erasure_jobs",
+            "j.part = $2",
+            &Selection::Page {
+                state: None,
+                page: &empty_page,
+            },
+        );
+        assert!(!job_plain.contains("IS NULL"));
+        assert!(!job_plain.contains("j.state ="));
+        assert!(!job_plain.contains("v.reserved_at, v.version_id) >"));
+        assert!(job_plain.ends_with("LIMIT $3"));
+
+        let job_state_and_cursor = job_query_sql(
+            JOB_COLUMNS,
+            "documents_erasure_jobs",
+            "j.part = $2",
+            &Selection::Page {
+                state: Some(WorkState::DeadLettered),
+                page: &cursor_page,
+            },
+        );
+        assert!(!job_state_and_cursor.contains("IS NULL"));
+        assert!(job_state_and_cursor.contains("j.state = $3"));
+        assert!(job_state_and_cursor.contains("(v.reserved_at, v.version_id) > ($4, $5)"));
+        assert!(job_state_and_cursor.ends_with("LIMIT $6"));
+
+        // Hook item lookup hits primary key directly with no sort or IS NULL OR.
+        let hook_item = hook_query_sql(&Selection::Item((
+            Uuid::nil(),
+            LocalId::new("notify").unwrap(),
+        )));
+        assert!(!hook_item.contains("IS NULL"));
+        assert!(!hook_item.contains("ORDER BY"));
+        assert!(hook_item.contains("state.event_id = $6"));
+        assert!(hook_item.contains("state.compiled_delivery_id = $7"));
+        assert!(hook_item.ends_with("LIMIT 1"));
+
+        // Hook page query with state + cursor binds $6..$9 cleanly.
+        let hook_state_and_cursor = hook_query_sql(&Selection::Page {
+            state: Some(WorkState::DeadLettered),
+            page: &cursor_page,
+        });
+        assert!(!hook_state_and_cursor.contains("IS NULL"));
+        assert!(hook_state_and_cursor.contains("state.state = $6"));
+        assert!(hook_state_and_cursor.contains("(delivery.created_at, state.event_id) > ($7, $8)"));
+        assert!(hook_state_and_cursor.ends_with("LIMIT $9"));
     }
 }

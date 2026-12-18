@@ -65,6 +65,9 @@ const fn versions_start_at_baseline_and_increase(migrations: &[(i64, &str)]) -> 
 /// spell "document"; each schema gets its own key within that domain.
 pub(crate) const MIGRATION_LOCK_KEY: i64 = 0x646f_6375_6d65_6e74;
 
+/// Default maximum connections per Document Store pool.
+const DEFAULT_POOL_MAX_SIZE: usize = 32;
+
 #[derive(Debug, Error)]
 pub enum StoreError {
     #[error("the Document Store cannot confirm its served package is active; apply the intended package and restart the runtime")]
@@ -131,6 +134,26 @@ impl PostgresStore {
             &config.runtime_url_ref,
             posture,
             witness,
+            DEFAULT_POOL_MAX_SIZE,
+        )
+    }
+
+    #[cfg(feature = "postgres-test")]
+    pub(crate) fn connect_runtime_with_max_size(
+        config: &DatabaseConfig,
+        secrets: &SecretResolver,
+        posture: Posture,
+        witness: Option<&DevelopmentWitness>,
+        max_size: usize,
+    ) -> Result<Self, StoreError> {
+        Self::connect_reference(
+            config,
+            secrets,
+            registry_platform_config::DatabaseMember::RuntimeUrl,
+            &config.runtime_url_ref,
+            posture,
+            witness,
+            max_size,
         )
     }
 
@@ -154,6 +177,7 @@ impl PostgresStore {
             &config.migration_url_ref,
             posture,
             witness,
+            DEFAULT_POOL_MAX_SIZE,
         )
     }
 
@@ -164,6 +188,7 @@ impl PostgresStore {
         reference: &str,
         posture: Posture,
         witness: Option<&DevelopmentWitness>,
+        max_size: usize,
     ) -> Result<Self, StoreError> {
         let protected = secrets.resolve(reference).map_err(|error| {
             StoreError::SecretConfiguration(describe_secret_failure(
@@ -191,7 +216,7 @@ impl PostgresStore {
             Manager::from_config(postgres, tokio_postgres::NoTls, manager_config)
         };
         let pool = Pool::builder(manager)
-            .max_size(32)
+            .max_size(max_size)
             .wait_timeout(Some(Duration::from_secs(5)))
             .create_timeout(Some(Duration::from_secs(5)))
             .recycle_timeout(Some(Duration::from_secs(5)))

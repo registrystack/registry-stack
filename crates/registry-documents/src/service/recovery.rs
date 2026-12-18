@@ -325,6 +325,8 @@ impl DocumentService {
             .await
             .map_err(|error| unavailable("operator action package admission", &error))?;
         if let Replay::Repeat(_) = replay(&transaction, &key, &digest).await? {
+            drop(transaction);
+            drop(client);
             let answer = self.work_view(scope, item).await;
             return Ok(Acted {
                 outcome: "repeated",
@@ -365,6 +367,8 @@ impl DocumentService {
                     .await
                     .map_err(|error| unavailable("verification discard", &error))?;
                 if !discarded {
+                    drop(transaction);
+                    drop(client);
                     return Err(self.refusal_after(scope, item, expected, None).await);
                 }
                 Change::Committed(None)
@@ -379,7 +383,7 @@ impl DocumentService {
                 },
                 action,
             ) => {
-                if !self.hook_recoverable(*event_id, delivery_id).await? {
+                if !Self::hook_recoverable_in(&*transaction, *event_id, delivery_id).await? {
                     return Err(ProblemCode::OperatorNotRecoverable.into());
                 }
                 let deliveries = self
@@ -439,8 +443,12 @@ impl DocumentService {
             }),
             // The key failed before the commit, so a discard rolled back
             // with it.
-            Err(error) => Err((error, true)),
+            Err(error) => {
+                drop(transaction);
+                Err((error, true))
+            }
         };
+        drop(client);
         match committed {
             Ok(()) => Ok(done(match failed {
                 Some(problem) => Err(problem),
@@ -595,12 +603,11 @@ impl DocumentService {
 
     /// Whether a hook delivery can still be replayed or discarded: it was
     /// captured for operator replay and its payload is still held.
-    async fn hook_recoverable(
-        &self,
+    async fn hook_recoverable_in<C: tokio_postgres::GenericClient>(
+        client: &C,
         event_id: Uuid,
         delivery_id: &LocalId,
     ) -> Result<bool, ServiceError> {
-        let client = self.client().await?;
         let row = client
             .query_opt(
                 "SELECT delivery.operator_replay

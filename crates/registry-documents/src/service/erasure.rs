@@ -73,11 +73,11 @@ impl DocumentService {
         caller: &Caller,
         document_id: Uuid,
     ) -> Result<Requested, ServiceError> {
-        let record = self
-            .record(document_id)
+        let mut client = self.client().await?;
+        let record = Self::record_in(&**client, document_id)
             .await?
             .ok_or_else(|| ServiceError::concealed(FailedCheck::Visibility))?;
-        let access = self.access(caller, &record).await?;
+        let access = self.access_in(&**client, caller, &record).await?;
         if !access.sees() {
             return Err(ServiceError::concealed(FailedCheck::Visibility));
         }
@@ -91,7 +91,6 @@ impl DocumentService {
         let grace = i32::try_from(policy.mandatory_restrictions.cleanup_grace_hours.get())
             .map_err(|error| unavailable("erasure grace", &error))?;
         let version_id = record.version_id;
-        let mut client = self.client().await?;
         let transaction = client
             .transaction()
             .await
@@ -180,7 +179,7 @@ impl DocumentService {
             .await
             .map_err(|error| unavailable("erasure commit", &error))?;
         Ok(Requested {
-            view: self.current_view(caller, document_id).await?,
+            view: self.current_view_in(&**client, caller, document_id).await?,
             repeated,
             revoked_grants,
             due_at: timestamp(due),
