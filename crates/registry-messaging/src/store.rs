@@ -510,6 +510,7 @@ fn driver_config(
     } else {
         tokio_postgres::config::SslMode::Disable
     });
+    registry_platform_postgres::set_socket_defaults(&mut postgres);
     Ok((postgres, verified_tls))
 }
 
@@ -577,6 +578,53 @@ mod driver_config_tests {
             ]
         );
         assert!(postgres.get_ports().iter().all(|port| *port == 5433));
+    }
+
+    #[test]
+    fn socket_defaults_are_applied_and_explicit_keepalive_settings_are_preserved() {
+        let config = DatabaseConfig {
+            runtime_url_ref: "secret:env/DB_RUNTIME".to_owned(),
+            migration_url_ref: "secret:env/DB_MIGRATION".to_owned(),
+            ca_bundle_ref: None,
+            transport: None,
+        };
+        let (defaulted, _) = driver_config(
+            &config,
+            "postgresql://app@db.example/messaging?sslmode=verify-full",
+            None,
+            registry_platform_config::DatabaseMember::RuntimeUrl,
+            &|_| panic!("TLS retains the name"),
+        )
+        .unwrap();
+        assert_eq!(defaulted.get_keepalives_idle(), Duration::from_secs(15));
+        assert_eq!(
+            defaulted.get_keepalives_interval(),
+            Some(Duration::from_secs(5))
+        );
+        assert_eq!(defaulted.get_keepalives_retries(), Some(3));
+        assert_eq!(
+            defaulted.get_tcp_user_timeout(),
+            Some(&Duration::from_secs(30))
+        );
+
+        let (explicit, _) = driver_config(
+            &config,
+            "postgresql://app@db.example/messaging?sslmode=verify-full&keepalives_idle=45&keepalives_interval=10&keepalives_retries=4",
+            None,
+            registry_platform_config::DatabaseMember::RuntimeUrl,
+            &|_| panic!("TLS retains the name"),
+        )
+        .unwrap();
+        assert_eq!(explicit.get_keepalives_idle(), Duration::from_secs(45));
+        assert_eq!(
+            explicit.get_keepalives_interval(),
+            Some(Duration::from_secs(10))
+        );
+        assert_eq!(explicit.get_keepalives_retries(), Some(4));
+        assert_eq!(
+            explicit.get_tcp_user_timeout(),
+            Some(&Duration::from_secs(30))
+        );
     }
 }
 
