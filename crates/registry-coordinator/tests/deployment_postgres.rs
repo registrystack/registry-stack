@@ -9506,10 +9506,10 @@ async fn retention_http_preview_erase_and_strict_dry_run_parsing() {
     f.stop().await;
 }
 
-/// Readiness (`/ready`), `deployment-status`, and admission each set a bounded
-/// `SET LOCAL lock_timeout` before waiting on `admission_lock`, so they fail
-/// fast under lock saturation instead of hanging past probe timeouts or
-/// exhausting the connection pool.
+/// Readiness (`/ready`) and `deployment-status` read live definitions without
+/// taking `admission_lock`, while admission (`POST /v1/runs`) sets a bounded
+/// `SET LOCAL lock_timeout` before waiting on `admission_lock` so it fails fast
+/// with `503` under lock saturation instead of exhausting the connection pool.
 #[tokio::test]
 async fn readiness_status_and_admission_fail_fast_under_held_admission_lock() {
     let f = TwoFlowFixture::start().await;

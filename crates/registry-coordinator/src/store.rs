@@ -18,10 +18,10 @@ use deadpool_postgres::{Hook, HookError, Manager, ManagerConfig, Pool, Recycling
 use registry_platform_audit::{AuditEntry, AuditProfile, AuditRequest, AuditWriter};
 use registry_platform_crypto::domain_separated_sha256;
 use registry_platform_dispatch::postgres::{
-    AttemptAudit, ClaimRefusal, Decoded, DispatchConfig, DispatchConnection, DispatchEvent,
-    DispatchSql, DispatchStore, Dispatcher, Disposition, ExpirySql, JobKey, JobState, JobTable,
-    LeasedJob, PooledClient, ReplayAudit, SelectSql, TargetAction, Transition, TransitionAudit,
-    TransitionOutcome,
+    enqueue, AttemptAudit, ClaimRefusal, Decoded, DispatchConfig, DispatchConnection,
+    DispatchEvent, DispatchSql, DispatchStore, Dispatcher, Disposition, ExpirySql, JobKey,
+    JobState, JobTable, LeasedJob, PooledClient, ReplayAudit, SelectSql, TargetAction, Transition,
+    TransitionAudit, TransitionOutcome,
 };
 use registry_platform_dispatch::{
     AttemptTimeoutBound, Backoff, DispatchError, Jitter, JobPolicy, RetrySchedule, UncertainOutcome,
@@ -116,9 +116,9 @@ const POOL_SIZE: usize = 32;
 /// and an idle session takes to prove it still answers before it is replaced.
 const POOL_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// How long admission, readiness, status and plan transactions wait for
-/// `admission_lock` (or control locks) before failing fast instead of piling up
-/// past probe timeouts or exhausting the connection pool.
+/// How long admission and `plan` transactions wait for `admission_lock` (or
+/// control locks) before failing fast instead of piling up or exhausting the
+/// connection pool.
 pub(super) const ADMISSION_LOCK_TIMEOUT: &str = "2s";
 
 /// The run-level terms of the claim predicate, as `run` columns. The worker's
@@ -1469,36 +1469,6 @@ impl Store {
         Ok(())
     }
 
-    /// Insert one initial `pending` job row with its `pure` flag directly on
-    /// `INSERT`, avoiding a follow-up `UPDATE`, and return PostgreSQL's
-    /// computed `next_attempt_at`.
-    async fn enqueue_step(
-        &self,
-        tx: &Transaction<'_>,
-        run: Uuid,
-        step: &str,
-        not_before: Option<SystemTime>,
-        pure: bool,
-    ) -> std::result::Result<Option<DateTime<Utc>>, DispatchError> {
-        let key = JobKey::new(run, step).map_err(|_| DispatchError::Unavailable)?;
-        let id = key.id();
-        let part = key.part();
-        let row = tx
-            .query_one(
-                &format!(
-                    "INSERT INTO {}.jobs
-                     (run_id, step, generation, state, attempt, next_attempt_at, pure)
-                     VALUES ($1, $2, 1, 'pending', 0,
-                             GREATEST(transaction_timestamp(), $3::timestamptz), $4)
-                     RETURNING next_attempt_at",
-                    self.namespace
-                ),
-                &[&id, &part, &not_before, &pure],
-            )
-            .await?;
-        Ok(row.try_get(0)?)
-    }
-
     #[expect(
         clippy::too_many_arguments,
         reason = "Admission binds caller identity, command, runtime and expected revision independently"
@@ -1664,20 +1634,29 @@ impl Store {
         let sealed_input = self.seal(run, "input", "", &input)?;
         let sealed_outputs = self.seal(run, "outputs", "", &BTreeMap::<String, Value>::new())?;
         tx.execute(&format!("INSERT INTO {}.runs (run_id,start_identity,input_digest,workflow_id,workflow_version,definition_digest,snapshot,input,binding_digest,step,admitted_at,deadline_at,service_deadline_at,outputs,owner_hash,event_binding) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)", self.namespace), &[&run, &identity, &input_digest, &definition.workflow.id, &definition.workflow.version, &definition.digest, &sealed_snapshot, &sealed_input, &binding_digest, &definition.workflow.start, &now, &deadline, &service_deadline, &sealed_outputs, &producer,&event_binding]).await.map_err(unavailable)?;
+        enqueue(
+            tx,
+            &self.table,
+            &JobKey::new(run, definition.workflow.start.clone()).map_err(unavailable)?,
+            due.map(SystemTime::from),
+        )
+        .await
+        .map_err(unavailable)?;
         let pure = matches!(
             definition.workflow.steps.get(&definition.workflow.start),
             Some(Step::Choose { .. } | Step::Finish { .. })
         );
-        let next_due_at = self
-            .enqueue_step(
-                tx,
-                run,
-                &definition.workflow.start,
-                due.map(SystemTime::from),
-                pure,
+        let next_due_at: Option<DateTime<Utc>> = tx
+            .query_one(
+                &format!(
+                    "UPDATE {}.jobs SET pure=$3 WHERE run_id=$1 AND step=$2 RETURNING next_attempt_at",
+                    self.namespace
+                ),
+                &[&run, &definition.workflow.start, &pure],
             )
             .await
-            .map_err(unavailable)?;
+            .map_err(unavailable)?
+            .get(0);
         let status =
             admitted_run_status(run, definition, binding_digest, now, deadline, next_due_at);
         Ok((run, Some(status)))
@@ -3048,11 +3027,13 @@ impl Store {
         }
         if !cancelled && failure.is_none() {
             if let Some(next) = &detail.next {
-                let pure = matches!(
-                    definition.workflow.steps.get(next),
-                    Some(Step::Choose { .. } | Step::Finish { .. })
-                );
-                self.enqueue_step(tx, id, next, due, pure).await?;
+                enqueue(
+                    tx,
+                    &self.table,
+                    &JobKey::new(id, next).map_err(|_| DispatchError::Unavailable)?,
+                    due,
+                )
+                .await?;
                 if let Some((key, timeout_seconds, follows)) = &wait {
                     let timeout_seconds =
                         i32::try_from(*timeout_seconds).map_err(|_| DispatchError::Unavailable)?;
@@ -3065,6 +3046,18 @@ impl Store {
                     )
                     .await?;
                 }
+                let pure = matches!(
+                    definition.workflow.steps.get(next),
+                    Some(Step::Choose { .. } | Step::Finish { .. })
+                );
+                tx.execute(
+                    &format!(
+                        "UPDATE {}.jobs SET pure=$3 WHERE run_id=$1 AND step=$2",
+                        self.namespace
+                    ),
+                    &[&id, &next, &pure],
+                )
+                .await?;
                 if let Some(wait_step) = pending_wait.filter(|_| deferred_to_wait) {
                     if !self
                         .route_authored_cancel(tx, id, wait_step, &definition, true)
@@ -3120,11 +3113,25 @@ impl Store {
             )
             .await?;
         }
+        enqueue(
+            tx,
+            &self.table,
+            &JobKey::new(run, next.clone()).map_err(|_| DispatchError::Unavailable)?,
+            None,
+        )
+        .await?;
         let pure = matches!(
             definition.workflow.steps.get(next),
             Some(Step::Choose { .. } | Step::Finish { .. })
         );
-        self.enqueue_step(tx, run, next, None, pure).await?;
+        tx.execute(
+            &format!(
+                "UPDATE {}.jobs SET pure=$3 WHERE run_id=$1 AND step=$2",
+                self.namespace
+            ),
+            &[&run, next, &pure],
+        )
+        .await?;
         self.end_waits(tx, run, step, true).await?;
         Ok(true)
     }

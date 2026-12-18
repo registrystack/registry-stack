@@ -319,17 +319,18 @@ fn retry_delay(failures: u32) -> Duration {
 // moved fence from a lost connection, so the loop pauses and runs the full
 // deployment check before it polls again. That check decides:
 // - confirmed: poll again, and reset the pause once a poll succeeds;
-// - `store-unavailable` (no connection could be opened): poll nothing, pause
-//   longer and check again, so an outage is waited out rather than ending the
-//   service;
+// - `store-unavailable` (no connection could be opened, or a connection was
+//   closed, terminated, or hit a transport error during the check): poll
+//   nothing, pause longer and check again, so an outage is waited out rather
+//   than ending the service;
 // - any other refusal, a moved activation or changed key custody among them:
 //   stop the service.
-// A connection that opens but fails partway through the check is a refusal,
-// and the service stops for its supervisor to restart it.
 //
-// A stop request ends the loop at its next pause, and no poll starts after it;
-// a poll or check already running finishes first. The loop then returns
-// `Ok(())`, the only way it returns without an error.
+// When a poll processes work, the loop yields and polls again immediately so
+// ready steps drain without sleeping `poll_interval`. A stop request ends the
+// loop before the next poll or at its next pause; a poll or check already
+// running finishes first. The loop then returns `Ok(())`, the only way it
+// returns without an error.
 async fn worker_loop<C, CF, W, WF>(
     poll_interval: Duration,
     recovery_only: bool,

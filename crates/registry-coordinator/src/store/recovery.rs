@@ -945,7 +945,20 @@ impl Store {
         &self,
         runtime: &crate::runtime::RuntimeConfig,
     ) -> Result<()> {
-        self.check_runtime_bindings_waiting(runtime, None).await
+        let mut client = self.client().await.map_err(unavailable)?;
+        let tx = client.transaction().await.map_err(unavailable)?;
+        self.lock_admissions(&tx).await?;
+        let refused = self
+            .scan_live_definitions(&tx, Some(runtime), false)
+            .await?;
+        self.verify_transaction(&tx).await.map_err(unavailable)?;
+        tx.commit().await.map_err(unavailable)?;
+        drop(client);
+        for run in &refused {
+            self.hold_definition_refused(run.run_id, &run.finding_code)
+                .await?;
+        }
+        Ok(())
     }
 
     /// The same check for `/ready`, run in a `REPEATABLE READ READ ONLY`
@@ -965,32 +978,6 @@ impl Store {
             .start()
             .await
             .map_err(unavailable)?;
-        let refused = self
-            .scan_live_definitions(&tx, Some(runtime), false)
-            .await?;
-        self.verify_transaction(&tx).await.map_err(unavailable)?;
-        tx.commit().await.map_err(unavailable)?;
-        drop(client);
-        for run in &refused {
-            self.hold_definition_refused(run.run_id, &run.finding_code)
-                .await?;
-        }
-        Ok(())
-    }
-
-    async fn check_runtime_bindings_waiting(
-        &self,
-        runtime: &crate::runtime::RuntimeConfig,
-        lock_timeout: Option<&str>,
-    ) -> Result<()> {
-        let mut client = self.client().await.map_err(unavailable)?;
-        let tx = client.transaction().await.map_err(unavailable)?;
-        if let Some(lock_timeout) = lock_timeout {
-            tx.batch_execute(&format!("SET LOCAL lock_timeout = '{lock_timeout}'"))
-                .await
-                .map_err(unavailable)?;
-        }
-        self.lock_admissions(&tx).await?;
         let refused = self
             .scan_live_definitions(&tx, Some(runtime), false)
             .await?;
@@ -1036,22 +1023,13 @@ impl Store {
         &self,
         runtime: &crate::runtime::RuntimeConfig,
     ) -> Result<Vec<HeldRun>> {
-        self.observe_runtime_bindings_waiting(runtime, Some(ADMISSION_LOCK_TIMEOUT))
-            .await
-    }
-
-    async fn observe_runtime_bindings_waiting(
-        &self,
-        runtime: &crate::runtime::RuntimeConfig,
-        lock_timeout: Option<&str>,
-    ) -> Result<Vec<HeldRun>> {
         let mut client = self.client().await.map_err(unavailable)?;
         let tx = client.transaction().await.map_err(unavailable)?;
-        if let Some(lock_timeout) = lock_timeout {
-            tx.batch_execute(&format!("SET LOCAL lock_timeout = '{lock_timeout}'"))
-                .await
-                .map_err(unavailable)?;
-        }
+        tx.batch_execute(&format!(
+            "SET LOCAL lock_timeout = '{ADMISSION_LOCK_TIMEOUT}'"
+        ))
+        .await
+        .map_err(unavailable)?;
         self.lock_admissions(&tx).await?;
         let refused = self.scan_live_definitions(&tx, Some(runtime), true).await?;
         self.verify_transaction(&tx).await.map_err(unavailable)?;

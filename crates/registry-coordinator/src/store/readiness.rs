@@ -11,11 +11,6 @@ impl Store {
             .start()
             .await
             .map_err(unavailable)?;
-        tx.batch_execute(&format!(
-            "SET LOCAL lock_timeout = '{ADMISSION_LOCK_TIMEOUT}'"
-        ))
-        .await
-        .map_err(unavailable)?;
         self.verify_transaction(&tx).await.map_err(unavailable)?;
         let held: bool = tx
             .query_one(
