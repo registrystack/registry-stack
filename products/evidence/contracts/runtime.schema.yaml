@@ -386,6 +386,68 @@ properties:
     else:
       required:
         - path
+  credentialStatus:
+    description: >-
+      Turns on credential status for this deployment (status-list-profile.yaml): the
+      PostgreSQL status ledger, the two status keys, and the public list route. Required
+      when any requirement in the bundle declares `credentialStatus`; startup is refused
+      without it and names the requirement. Allowed with no declaring requirement, so the
+      lists of credentials already issued stay served and can still be changed after a
+      requirement stops declaring status. Absent, Evidence opens no database connection
+      and serves no list. Startup is refused on a partial block and names the missing
+      member, when `service.providerId` is not an HTTPS origin, and when either status key
+      equals the other, the audit pseudonymization key, or the subject-binding secret.
+    type: object
+    additionalProperties: false
+    required:
+      - database
+      - pseudonymKeys
+      - holderDigestKeys
+    properties:
+      database:
+        description: >-
+          The PostgreSQL connection of the status ledger, provisioned with `evidencectl
+          provision --store status`. Evidence is the only writer; it applies its own
+          migrations through `migrationUrlRef` at startup and writes through the
+          least-privileged `runtimeUrlRef`.
+        $ref: '#/$defs/StatusDatabase'
+      pseudonymKeys:
+        description: >-
+          The status pseudonym key ring. Selector values are keyed with the current key before
+          anything is written; retained keys serve lookups of entries written before a
+          rotation.
+        $ref: '#/$defs/StatusKeyRing'
+      holderDigestKeys:
+        description: >-
+          The holder-key digest key ring. A holder-bound credential's holder key thumbprint
+          is keyed with the current key before it is written; the thumbprint itself is never
+          stored.
+        $ref: '#/$defs/StatusKeyRing'
+      listMaximumAgeDays:
+        description: >-
+          Age at which the open status list stops taking new entries, even when it is not yet
+          half full; a fresh list then opens. Defaults to 30.
+        type: integer
+        minimum: 1
+        maximum: 365
+        default: 30
+      publicationIntervalSeconds:
+        description: >-
+          Longest time between two publications of a list, and the `ttl` each list carries.
+          A status change is visible in the served list no later than one interval after it
+          is recorded. Defaults to 300.
+        type: integer
+        minimum: 60
+        maximum: 3600
+        default: 300
+      listLifetimeSeconds:
+        description: >-
+          How long a published list is valid, as `exp` minus `iat`. It must be at least twice
+          `publicationIntervalSeconds`. Defaults to 86400.
+        type: integer
+        minimum: 120
+        maximum: 604800
+        default: 86400
   outboundTls:
     description: >-
       Groups outbound TLS trust for calls to configured sources; it can add private certificate
@@ -501,6 +563,68 @@ $defs:
   local-id:
     type: string
     pattern: ^[a-z][a-z0-9._-]{0,127}$
+  StatusDatabase:
+    type: object
+    additionalProperties: false
+    description: >-
+      The shared platform PostgreSQL connection block. Both URLs are secret references and
+      may name the same secret.
+    required:
+      - runtimeUrlRef
+      - migrationUrlRef
+    properties:
+      runtimeUrlRef:
+        description: Secret reference to the least-privileged runtime connection URL.
+        $ref: '#/$defs/SecretReference'
+      migrationUrlRef:
+        description: Secret reference to the migration connection URL.
+        $ref: '#/$defs/SecretReference'
+      caBundleRef:
+        description: >-
+          Secret reference to a PEM root certificate the connection trusts. Absent, the
+          connection trusts the platform's root certificates.
+        $ref: '#/$defs/SecretReference'
+      transport:
+        description: >-
+          How the connection is protected. Absent means `verified-tls`. A plaintext
+          transport is refused outside the local assurance profile.
+        enum:
+          - verified-tls
+          - private-plaintext
+  StatusKeyRing:
+    type: object
+    additionalProperties: false
+    description: >-
+      One status key ring: the current key, used for every write, and earlier versions kept
+      for lookups. Each key holds at least 32 bytes. Versions are unique, retained versions
+      are lower than the current one, and no two versions share key material.
+    required:
+      - current
+    properties:
+      current:
+        $ref: '#/$defs/StatusKey'
+      retained:
+        description: Earlier key versions, used only to look up entries written before a rotation. Omitting it means none.
+        type: array
+        minItems: 1
+        maxItems: 8
+        items:
+          $ref: '#/$defs/StatusKey'
+  StatusKey:
+    type: object
+    additionalProperties: false
+    required:
+      - version
+      - keyRef
+    properties:
+      version:
+        description: The version recorded beside every value this key produced.
+        type: integer
+        minimum: 1
+        maximum: 2147483647
+      keyRef:
+        description: Secret reference to the key material, at least 32 bytes.
+        $ref: '#/$defs/SecretReference'
   SecretReference:
     type: string
     pattern: ^(?:secret:env/[A-Z][A-Z0-9_]{0,127}|secret:file/[a-z][a-z0-9._-]{0,127})$

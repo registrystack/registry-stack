@@ -31,6 +31,25 @@ The normative source set is:
   exact claim and disclosure mapping, the optional `cnf` holder key, the
   issuer-metadata path, RFC 9901 and SD-JWT VC draft v18 pins, and its explicit profile non-goals. It adds a
   serialization of the same assertion and no credential lifecycle;
+- `status-list-profile.yaml`: credential status. It pins
+  draft-ietf-oauth-status-list-22 (JWT form, 2 bits, ES256), compares drafts
+  14, 21 and 22 field by field with what Evidence emits and accepts, and fixes
+  the list token, the public list route, the signer, lifetimes, the client
+  fetch rule, and what walt.id, HAIP and Inji verifiers see. Draft until its
+  tests exist;
+- `sd-jwt-vc-profile-v2.yaml`, `holder-bound-profile-v2.yaml` and
+  `oid4vci-profile-v2.yaml`: the version 2 profiles for a requirement that
+  declares `credentialStatus`. Each states only what changes from version 1:
+  the `status` reference in the signed payload. Version 1 stays in force for
+  every requirement without `credentialStatus`;
+- `verification-policy-v2.schema.yaml` and
+  `holder-bound-verification-policy-v2.schema.yaml`: version 1 plus the
+  optional `credentialStatus` block (`whenUnavailable`, `maximumListBytes`)
+  and the `--status-list` input of the offline commands. A version 1 policy
+  keeps refusing a credential that carries `status`;
+- `status-audit-event.schema.yaml`: the closed audit record of a status
+  allocation, transition, pending reinstatement, or approval, which names an
+  entry only by a keyed reference;
 - `verification-policy.schema.yaml`: the closed relying-procedure policy
   document consumed by the offline `evidence verify` command, including
   required and optional output rules, its frozen command surface, exit codes,
@@ -153,15 +172,15 @@ Evidence vocabulary.
     safe outer problem with no partial results.
 
 Version 1 stops before documents, credential issuance protocols and credential
-lifecycle (except the credential status profile, which is not yet published as a contract), replay or nonce state beyond the stateless request-nonce echo and
+lifecycle (except credential status, defined by `status-list-profile.yaml` and the version 2 profiles), replay or nonce state beyond the stateless request-nonce echo and
 comparison, server-issued challenges, OOTS, delegated agents, federation,
 workflow, a public requester-entitlement or definition catalog, a searchable,
 mutable, aggregate, or federated catalog, runtime bundle mutation, source
 planning, multi-source fulfillment, and a general policy engine. The SD-JWT VC
 response format is a serialization of the same assertion under
 `sd-jwt-vc-profile.yaml`; it introduces no offer, code, nonce, status, or
-persisted credential state; version 2 adds the status reference and the ledger, and nothing
-else. Authenticated definition discovery is a closed projection of
+persisted credential state; its version 2 (`sd-jwt-vc-profile-v2.yaml`) adds the status
+reference and the ledger, and nothing else. Authenticated definition discovery is a closed projection of
 existing authority, not an authorization source or catalog. The separately
 packaged public provider advertisement exposes only closed service facts for
 external indexing and creates neither trust nor access. No contract here

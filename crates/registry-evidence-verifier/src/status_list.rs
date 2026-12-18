@@ -1,4 +1,4 @@
-//! Token Status List (draft-ietf-oauth-status-list-21) codec and the pure
+//! Token Status List (draft-ietf-oauth-status-list-22) codec and the pure
 //! relying-party status check.
 //!
 //! The check takes the Status List Token bytes a caller already fetched; it

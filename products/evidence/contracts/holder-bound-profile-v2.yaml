@@ -1,0 +1,36 @@
+contract: registry.evidence.holder-bound-profile/v2
+status: draft
+status_rule: >-
+  Draft until the issuing runtime, the verifier and every negative test named
+  below exist and resolve through security-test-traceability.yaml.
+extends: registry.evidence.holder-bound-profile/v1
+summary: >-
+  The holder-bound profile for a requirement that declares
+  `credentialStatus`. It is version 1 with the status reference of
+  sd-jwt-vc-profile-v2.yaml added to the issuer-signed payload. A holder-bound
+  credential with status is the long-lived wallet credential: it can be
+  suspended or revoked through its list instead of only expiring.
+applies_to:
+  requirement: a holder-bound requirement whose bundle entry declares `credentialStatus`
+  version_1: Superseded for requirements that declare `credentialStatus`; unchanged for every other requirement.
+changes_from_v1:
+  allowed_claim: status, exactly as sd-jwt-vc-profile-v2.yaml states
+  non_goal_removed: status lists, revocation, suspension, or a credential-status endpoint
+  consequence: >-
+    The service can withdraw a credential it issued: an operator or a source
+    record change moves its entry to suspended or revoked, and a relying party
+    that checks status refuses it. A relying party that does not check status,
+    or a wallet that ignores it, still sees a valid credential until
+    validUntil. Withdrawal is only as strong as the verifier's check.
+  ledger_privacy: >-
+    The ledger keeps a keyed digest of the holder key thumbprint, never the
+    thumbprint or the key, and keyed selector pseudonyms, never selector
+    values or record identifiers.
+verifier_rules:
+  - Apply every version 1 verifier rule first and unchanged, including key-binding verification before any policy comparison.
+  - Under a version 1 holder-bound verification policy, keep refusing a credential that carries `status`.
+  - Under a version 2 holder-bound verification policy, apply the status rules of sd-jwt-vc-profile-v2.yaml after the key-binding JWT verifies.
+negative_tests:
+  - sec-sd-jwt-vc-v2-status-placement
+  - sec-sd-jwt-vc-v1-policy-refuses-status
+  - sec-status-list-unavailable-never-valid

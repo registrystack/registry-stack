@@ -2,8 +2,8 @@
 //! Appendix C encoding vectors, one refusal per SL 8.3 failure, the inflation
 //! and size bounds, and the bit-order round trip.
 //!
-//! The standard pin is draft-ietf-oauth-status-list-21, as in
-//! `products/evidence/contracts/sd-jwt-vc-profile.yaml`.
+//! The standard pin is draft-ietf-oauth-status-list-22, as in
+//! `products/evidence/contracts/status-list-profile.yaml`.
 
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use chrono::{DateTime, TimeZone, Utc};

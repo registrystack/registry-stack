@@ -1,0 +1,52 @@
+contract: registry.evidence.sd-jwt-vc-profile/v2
+status: draft
+status_rule: >-
+  Draft until the issuing runtime, the verifier and every negative test named
+  below exist and resolve through security-test-traceability.yaml.
+extends: registry.evidence.sd-jwt-vc-profile/v1
+summary: >-
+  The audience-scoped SD-JWT VC profile for a requirement that declares
+  `credentialStatus`. It is version 1 with exactly one change: the credential
+  carries a Token Status List reference in its signed payload, as
+  status-list-profile.yaml defines. Every other statement of version 1 holds
+  unchanged, including the claim mapping, the disclosure rules, signing, key
+  discovery, and the verifier rules.
+applies_to:
+  requirement: a requirement whose bundle entry declares `credentialStatus`
+  version_1: >-
+    Superseded for requirements that declare `credentialStatus`. A requirement
+    without it keeps version 1 exactly: no `status` claim, no database, no
+    list.
+changes_from_v1:
+  allowed_claim:
+    status:
+      shape: '{"status_list": {"idx": <integer>, "uri": "<list uri>"}}'
+      placement: the issuer-signed payload; never a selective disclosure, never a decoy digest
+      source: the ledger allocation made inside the signing transaction for this credential
+      rule: >-
+        `idx` is a random entry, unique on its list and never reused. `uri` is
+        the list route on the origin of `iss`. The pair names an entry, not a
+        credential or a subject.
+  prohibited_claims_removed: [status]
+  prohibited_claims_kept:
+    - nbf
+    - aud
+    - any selector profile, selector field name, or selector value
+    - any source identity, source response fragment, or adapter identity
+    - any grant identifier, requester identity, or actor identity
+    - any reissuance reference or persistent credential identifier
+  issuance_order: >-
+    The version 1 signing order, with the list entry allocated and the ledger
+    row written inside the signing transaction before the signer is called. If
+    allocation, the ledger write, or the commit fails, no credential is
+    released and the failure is the version 1 safe 503.
+verifier_rules:
+  - Apply every version 1 verifier rule first and unchanged.
+  - Under a version 1 verification policy, keep refusing a credential that carries `status`.
+  - Under a version 2 verification policy, read `status` only from the issuer-signed payload. A `status` disclosure, or a `status` that is not exactly a `status_list` object holding `idx` and `uri`, refuses the credential.
+  - Refuse a `uri` whose origin differs from the origin of `iss`.
+  - Check status only after every other check has passed, as status-list-profile.yaml states, and report valid, suspended, revoked or unavailable.
+negative_tests:
+  - sec-sd-jwt-vc-v2-status-placement
+  - sec-sd-jwt-vc-v1-policy-refuses-status
+  - sec-status-list-unavailable-never-valid

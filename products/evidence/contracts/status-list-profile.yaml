@@ -1,0 +1,236 @@
+contract: registry.evidence.status-list-profile/v1
+status: draft
+status_rule: >-
+  Draft until the issuing runtime, the verifier, the three clients, and every
+  negative test named below exist and resolve through
+  security-test-traceability.yaml. A frozen contract whose tests do not exist
+  is an aspiration rather than a guarantee.
+summary: >-
+  The Token Status List profile Evidence publishes and checks. A requirement
+  that declares `credentialStatus` gets a status reference in every SD-JWT VC
+  it issues, and Evidence serves one signed list per status list on its own
+  public route. A relying party fetches the list, verifies it against the
+  same issuer keys as the credential, and reads one entry: valid, suspended or
+  revoked. A list that cannot be fetched or verified gives no statement and is
+  reported as unavailable, never as valid. This profile fixes the wire shape
+  the version 2 credential profiles reference; it adds no per-credential
+  lookup, no credential identifier, and no other lifecycle operation.
+standards_profile:
+  token_status_list: draft-ietf-oauth-status-list-22
+  form: JWT only (section 5.1). The CWT form is not emitted or accepted.
+  pin_reason: >-
+    Draft 22 (15 December 2026) is the version in the RFC Editor queue, so the
+    RFC will match it except for editorial changes. Drafts 14, 21 and 22 are
+    the same on the JWT wire: the section 5.1 text is unchanged, and the
+    Appendix C test vectors are byte-identical. Pinning 22 therefore costs no
+    interoperability with verifiers that follow 14 or 21.
+  evolution_rule: A later draft or RFC is a reviewed profile revision, never an implicit library upgrade.
+  sources_read:
+    - draft-ietf-oauth-status-list-14 (10 December 2025)
+    - draft-ietf-oauth-status-list-21 (21 June 2026)
+    - draft-ietf-oauth-status-list-22 (15 December 2026), IESG state RFC Ed Queue on 18 December 2026
+    - OpenID4VC High Assurance Interoperability Profile 1.0 Final, which cites draft 14
+    - walt.id waltid-identity v1.3.1, whose status libraries cite draft 21
+    - MOSIP vc-verifier v1.10.0
+draft_comparison:
+  rule: >-
+    One row per field or rule a verifier reads. `drafts` holds the requirement
+    in drafts 14, 21 and 22, naming the draft where one differs. Every
+    difference between the drafts is a tightening of a SHOULD into a MUST, not
+    a change of shape.
+  rows:
+    - field: credential `status.status_list`
+      drafts: an object with at least `idx` and `uri` (14, 21, 22)
+      evidence_emits: exactly `idx` and `uri`
+      evidence_accepts: exactly `idx` and `uri`; another member is refused, because the profile is closed
+    - field: credential `status.status_list.uri`
+      drafts: an RFC 3986 URI (14, 21, 22)
+      evidence_emits: an https URL on the origin of the credential's `iss`
+      evidence_accepts: an https URL with a host, no userinfo, no fragment, at most 2048 bytes, on the origin of the credential's `iss`
+    - field: credential `status` placement
+      drafts: a claim of the referenced token (14, 21, 22)
+      evidence_emits: in the signed payload, never as a selective disclosure
+      evidence_accepts: only in the signed payload; a disclosed `status` is refused
+    - field: token header `typ`
+      drafts: "`statuslist+jwt` (14, 21, 22)"
+      evidence_emits: "`statuslist+jwt`"
+      evidence_accepts: "`statuslist+jwt`, with or without the `application/` prefix and in any letter case, as RFC 7515 section 4.1.9 compares media types"
+    - field: token header `alg`
+      drafts: any JWS signature or MAC algorithm (14, 21, 22)
+      evidence_emits: ES256, with `kid` (and `x5c` when the deployment configures a certificate chain for the credential)
+      evidence_accepts: ES256 only
+    - field: token `sub`
+      drafts: required, equal to the credential's `uri` (14, 21, 22)
+      evidence_emits: the list's `uri`
+      evidence_accepts: exactly equal to the credential's `uri`
+    - field: token `iat`
+      drafts: required (14, 21, 22)
+      evidence_emits: the publication time
+      evidence_accepts: required integer
+    - field: token `exp`
+      drafts: recommended (14, 21, 22)
+      evidence_emits: always, `listLifetimeSeconds` after `iat`
+      evidence_accepts: required integer, honoured at most 7 days after `iat` by default. Stricter than the drafts on purpose, because a list without `exp` could be replayed forever.
+    - field: token `ttl`
+      drafts: recommended, a positive number (14, 21, 22)
+      evidence_emits: always, equal to `publicationIntervalSeconds`
+      evidence_accepts: a positive integer, clamped to 60 seconds through 24 hours; absent means the clamp maximum
+    - field: token `iss`
+      drafts: not required; a token may carry other claims (14, 21, 22)
+      evidence_emits: the credential's `iss`
+      evidence_accepts: not checked, because the pinned issuer key set is the binding
+    - field: token `status_list`
+      drafts: "`bits` and `lst`, optional `aggregation_uri` (14, 21, 22)"
+      evidence_emits: "`bits: 2`, no `aggregation_uri`"
+      evidence_accepts: "`bits` 2 only; `lst` must inflate to at most 262144 bytes (2^20 entries)"
+    - field: list compression
+      drafts: zlib-wrapped DEFLATE (14, 21, 22)
+      evidence_emits: the highest compression level
+      evidence_accepts: a bounded inflate that refuses output past the profile maximum
+    - field: status values
+      drafts: 0x00 VALID, 0x01 INVALID, 0x02 SUSPENDED, 0x03 and 0x0C-0x0F application specific (14, 21, 22); registered values are a MUST from 16
+      evidence_emits: 0x00, 0x01 and 0x02 only
+      evidence_accepts: 0x00 valid, 0x02 suspended, every other value revoked
+    - field: media type
+      drafts: "`application/statuslist+jwt` (14, 21, 22)"
+      evidence_emits: "`Content-Type: application/statuslist+jwt`"
+      evidence_accepts: the client sends `Accept application/statuslist+jwt` and refuses any other response type
+    - field: serving the list with GET
+      drafts: SHOULD (14); MUST (21, 22)
+      evidence_emits: one GET route per list
+      evidence_accepts: one GET
+    - field: redirects
+      drafts: detect redirect loops (14); follow RFC 9110 section 15.4 (21, 22)
+      evidence_emits: no redirect
+      evidence_accepts: no redirect is followed; a 3xx answer is unavailable
+    - field: index out of bounds
+      drafts: SHOULD reject (14); MUST reject (21, 22)
+      evidence_emits: an index inside the list
+      evidence_accepts: refused as unavailable
+    - field: historical resolution with `time`
+      drafts: optional; an unsupported time gives 406 (14) or 404 (21, 22)
+      evidence_emits: not supported; a request with a query string is answered 501
+      evidence_accepts: never sends `time`
+    - field: an invalid credential
+      drafts: credential checks come first (14); no status fetch for an invalid credential (21, 22)
+      evidence_emits: not applicable
+      evidence_accepts: every credential check runs before the fetch
+    - field: list signer (section 11.3)
+      drafts: the credential's issuer or a delegated status issuer (14, 21, 22)
+      evidence_emits: the credential signing key, found through the same key discovery path as the credential
+      evidence_accepts: only a key from the issuer key set pinned for the credential
+  other_verifiers:
+    - verifier: walt.id waltid-identity v1.3.1, `credential-status` policy
+      sees: the same bytes as Evidence's own clients
+      risk: >-
+        It refuses a list whose signer it cannot reach by the same path as the
+        credential's key: the same embedded key (`x5c`, `x5t`, or `kid`), the
+        same DID or https issuer resolution, or a delegated certificate. An
+        inline JWK never qualifies.
+      decision: >-
+        The list carries `iss` equal to the credential's `iss`, the same `kid`,
+        and the same `x5c` when one is configured, so it resolves through
+        `/.well-known/jwt-vc-issuer` exactly as the credential does.
+    - verifier: OpenID4VC HAIP 1.0 Final
+      sees: the same bytes; HAIP cites draft 14
+      risk: HAIP requires the list key in an `x5c` header with a certificate that is not self-signed.
+      decision: >-
+        Evidence is not a HAIP issuer unless a deployment configures an X.509
+        chain for its signing key. No change; this is recorded so nobody
+        claims HAIP status conformance without that chain.
+    - verifier: MOSIP vc-verifier v1.10.0 (Inji Verify and Inji Wallet)
+      sees: nothing. It has no Token Status List code for any format.
+      risk: >-
+        An SD-JWT VC `status` claim is ignored and the credential still
+        verifies, so a suspended or revoked credential shows as valid.
+      decision: Recorded; tested and documented under the compatibility work, never claimed as status support.
+token:
+  header:
+    typ: statuslist+jwt
+    alg: ES256
+    kid: the RFC 7638 thumbprint of the active credential signing key, as on the credential
+    x5c: present exactly when the credential carries one
+  claims:
+    iss: the credential's `iss`, which is `service.providerId`
+    sub: the list `uri`, byte for byte
+    iat: the publication instant, in whole seconds
+    exp: "`iat` plus `listLifetimeSeconds`"
+    ttl: "`publicationIntervalSeconds`"
+    status_list: "`bits: 2` and `lst`, the zlib-compressed byte array"
+  bits: 2
+  entries_per_list: 1048576
+  values:
+    valid: 0
+    revoked: 1
+    suspended: 2
+  public_words: valid, suspended and revoked. The draft's name INVALID for value 1 is written revoked in Evidence material.
+route:
+  uri: "`<origin of service.providerId>/status/v1/lists/<list-id>`, where `<list-id>` is 22 base64url characters"
+  origin_rule: >-
+    The list is served on the origin of `service.providerId`, the same origin
+    as `/.well-known/jwt-vc-issuer` and the published key set. The wallet-facing
+    OID4VCI service may run on another host; it never names the list, because
+    the credential it delivers carries the `iss` Evidence signed. A deployment
+    with status requires `service.providerId` to be an HTTPS origin.
+  method: GET only. Every other method is refused with 405.
+  query: none. A request with a query string is answered 501.
+  response: "`200` with `Content-Type: application/statuslist+jwt`, the compact token as the body, and `Cache-Control: max-age` no longer than `ttl`. An unknown list id is `404`."
+  redirects: never
+  authentication: none. The route is public and carries its own rate limit.
+  lookup: >-
+    The list is the only thing served. There is no route that takes a
+    credential, an index, a subject, or a holder key, so status cannot be
+    queried per credential.
+signer:
+  key: the credential signing key, never a separate status key
+  discovery: the same key discovery path as the credential, through `/.well-known/jwt-vc-issuer` and the published key set
+  rotation: a list is signed again with the active key at every publication, so a retired key stops signing lists at rotation
+lifetime_and_caching:
+  publication: >-
+    Evidence signs and publishes every list again at least every
+    `publicationIntervalSeconds`, and after a status change within that same
+    interval. A change is therefore visible in the served list no later than
+    one publication interval after it is recorded.
+  exp: "`listLifetimeSeconds` after `iat`, at least two publication intervals and at most 7 days, so a list never outlives the verifier's default horizon"
+  ttl: equal to the publication interval
+  client_cache: The Evidence clients keep no list between checks. Each status check fetches the list once.
+unlinkability:
+  index: random, unique per credential on its list, and never reused
+  allocation: inside the signing transaction, so a failed allocation or ledger write issues nothing
+  linkage: A list carries no credential identifier, subject, record identifier or holder key. A verifier learns one entry's value and nothing about the subject.
+client_fetch:
+  rule: >-
+    This is the one exception to the client rule against following links
+    found in responses. A client fetches a status list only when the
+    credential under check has already passed every other verification step,
+    and only when the list `uri` has the same origin (scheme, host and port)
+    as the credential's `iss`, which the verification policy pins.
+  bounds:
+    - HTTPS only, no proxy
+    - GET with `Accept application/statuslist+jwt`
+    - no redirect is followed
+    - one request per check, no retry
+    - the response body is read up to the policy's `maximumListBytes`, and the list inflates to at most 262144 bytes
+  results:
+    valid: the entry is 0
+    suspended: the entry is 2
+    revoked: the entry is 1 or any value Evidence never writes
+    unavailable: >-
+      The list could not be fetched, was not HTTPS, was on another origin,
+      redirected, was too large, did not verify, was expired, named another
+      `uri`, or did not hold the index. Never valid.
+  policy: >-
+    Suspended and revoked always refuse the credential. The version 2
+    verification policy decides whether unavailable refuses, and its default
+    refuses.
+compatibility:
+  without_status: >-
+    A credential without `status` verifies exactly as under the version 1
+    profiles. A deployment whose bundle declares no `credentialStatus` and
+    whose runtime file has no `credentialStatus` block needs no database and
+    behaves as before.
+  version_1_policies: A version 1 verification policy keeps refusing a credential that carries `status`.
+negative_tests:
+  - sec-status-list-token-refusals
+  - sec-status-list-unavailable-never-valid
+  - sec-status-list-fetch-bounds
