@@ -26,7 +26,7 @@ use crate::migration_plan::open_work::{
 use crate::migration_plan::{OpenWorkStatement, ValidatedReviewedMigrationPlan};
 use crate::model::{
     CompiledAction, CompiledActionExecution, CompiledEntity, CompiledProposalApplication,
-    CompiledProposalReview, CompiledRegistry,
+    CompiledRegistry,
 };
 use crate::package::{CompiledRegistryChangeCode, CompiledRegistryMigrationBaseline};
 
@@ -219,7 +219,7 @@ pub(crate) enum ActionCarry {
     /// blocks.
     BlockAll(BlockDetail),
     /// Open submissions carry when they pass these checks.
-    Carry(SubmissionChecks),
+    Carry(Box<SubmissionChecks>),
 }
 
 /// The per-submission checks of a carried Action, as SQL parameters.
@@ -353,7 +353,7 @@ impl<'a> ActivationCarry<'a> {
                     .then(|| (entity.clone(), table.clone()))
             })
             .collect();
-        ActionCarry::Carry(SubmissionChecks {
+        ActionCarry::Carry(Box::new(SubmissionChecks {
             archived_revision: before.definition_revision.clone(),
             resubmit_revisions,
             changed_shapes: self.changed_shapes.clone(),
@@ -362,7 +362,7 @@ impl<'a> ActivationCarry<'a> {
             changed_inputs: changed_inputs(before, action),
             changed_fields: self.changed_fields.clone(),
             stored_tables,
-        })
+        }))
     }
 }
 
@@ -689,6 +689,7 @@ impl ActionCarry {
 /// wide, and the predecessor's review authority still declared. `plan` and
 /// the unattended check use it, because whether a Proposal is in flight is
 /// not read from the database there.
+#[cfg(feature = "tooling")]
 pub(crate) fn carries_any_frozen_work(
     carry: &ActionCarry,
     before: &CompiledAction,
@@ -702,7 +703,7 @@ pub(crate) fn carries_any_frozen_work(
     }
     // A snapshot frozen before Submit recorded the Evidence timestamp inputs
     // may be open, and the per-submission checks block it.
-    if crate::commit_evidence::requirement_inputs(&before.commit_evidence)
+    if crate::model::CompiledCommitEvidence::requirement_inputs(&before.commit_evidence)
         .iter()
         .any(|input| checks.changed_inputs.iter().any(|changed| changed == input))
     {
@@ -728,7 +729,7 @@ pub(crate) fn carries_any_frozen_work(
         return false;
     }
     if let CompiledActionExecution::Proposal { proposal } = &before.execution {
-        if let CompiledProposalReview::Required { authority, .. } = &proposal.review {
+        if let crate::model::CompiledProposalReview::Required { authority, .. } = &proposal.review {
             if !checks.authorities.contains(authority) {
                 return false;
             }
@@ -738,6 +739,7 @@ pub(crate) fn carries_any_frozen_work(
 }
 
 /// Whether the ceiling `inner` lies inside `outer`.
+#[cfg(any(feature = "tooling", test))]
 fn within(inner: &Value, outer: &Value) -> bool {
     let fields = |value: &Value| -> BTreeSet<String> {
         value

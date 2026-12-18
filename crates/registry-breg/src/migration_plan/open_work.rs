@@ -518,7 +518,7 @@ fn guard_read_inputs(action: &CompiledAction) -> BTreeSet<String> {
         .chain(selectors)
         .cloned()
         .chain(
-            crate::commit_evidence::requirement_inputs(&action.commit_evidence)
+            crate::model::CompiledCommitEvidence::requirement_inputs(&action.commit_evidence)
                 .into_iter()
                 .map(str::to_owned),
         )

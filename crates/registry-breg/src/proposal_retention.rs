@@ -13,7 +13,9 @@ pub(crate) use activation::{
 pub use activation::{
     prepare_proposal_activation_compatibility, ProposalActivationCompatibilityInventory,
 };
-pub(crate) use carry::{carries_any_frozen_work, open_work_statements, ActivationCarry};
+#[cfg(feature = "tooling")]
+pub(crate) use carry::carries_any_frozen_work;
+pub(crate) use carry::{open_work_statements, ActivationCarry};
 pub use carry::{BlockDetail, OpenWorkStatements};
 
 use std::collections::{BTreeMap, BTreeSet};
