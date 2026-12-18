@@ -306,7 +306,7 @@ same scheme, host, and port as the issuer.
 | Deployment | Configuration |
 | --- | --- |
 | Local development on loopback | The product's local development mode (see below) |
-| Docker Compose with an HTTP issuer on the container network | `allowInsecureHttp: true` beside the issuer |
+| Docker Compose in development with an HTTP issuer on the container network | `allowInsecureHttp: true` beside the issuer. Production refuses it: serve the issuer over HTTPS, if needed from an internal certificate authority (see below) |
 | Kubernetes or a private network with an HTTPS issuer | No additional setting |
 | Hosted issuer on public addresses | No additional setting |
 
@@ -315,7 +315,9 @@ signing-key endpoint learned through discovery also remains blocked when it reso
 or loopback address, even if the declared issuer is private. Redirects are not followed, so an
 accepted origin cannot redirect a key fetch to a different destination.
 
-{/* Evidence: crates/registry-platform-oidc/src/lib.rs, IssuerNetworkPolicy;
+{/* Evidence: crates/registry-platform-config/src/blocks.rs, OidcIssuerConfig::check and
+    platform.posture.insecure-issuer-http;
+    crates/registry-platform-oidc/src/lib.rs, IssuerNetworkPolicy;
     crates/registry-platform-httputil/src/lib.rs, FetchUrlPolicy and
     outbound_client_does_not_follow_redirects. */}
 
