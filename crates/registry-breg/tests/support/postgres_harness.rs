@@ -213,6 +213,72 @@ impl TestDatabase {
         assert_every_audit_request_answered_once(&self.audit.entries());
     }
 
+    /// Wait until the audit capture holds at least `count` entries, then wait
+    /// a little longer so an entry written late, such as a second answer to
+    /// one attempt, is in the journal returned.
+    #[allow(dead_code)] // Only the commit-cancellation tests wait on late entries.
+    pub async fn wait_for_audit_entries(&self, count: usize) -> Vec<Value> {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
+        while self.audit.entries().len() < count {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "the audit journal never reached {count} entries"
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        self.audit_entries()
+    }
+
+    /// Make every COMMIT of a transaction that inserted into
+    /// `registry_data."{table}"` sleep for one second in a deferred trigger,
+    /// so a test can act while that COMMIT is in flight.
+    #[allow(dead_code)] // Only the commit-cancellation tests slow a commit.
+    pub async fn slow_commits_inserting_into(&self, table: &str) {
+        self.admin
+            .batch_execute(&format!(
+                "CREATE FUNCTION public.test_slow_commit()
+                   RETURNS trigger LANGUAGE plpgsql AS $$
+                 BEGIN PERFORM pg_sleep(1); RETURN NULL; END $$;
+                 GRANT EXECUTE ON FUNCTION public.test_slow_commit() TO PUBLIC;
+                 CREATE CONSTRAINT TRIGGER test_slow_commit
+                   AFTER INSERT ON registry_data.\"{table}\"
+                   DEFERRABLE INITIALLY DEFERRED FOR EACH ROW
+                   EXECUTE FUNCTION public.test_slow_commit();"
+            ))
+            .await
+            .expect("administrator installs the deferred slow commit");
+    }
+
+    /// Wait until a session of this database is sleeping in the deferred
+    /// trigger [`Self::slow_commits_inserting_into`] installs, during its
+    /// COMMIT.
+    #[allow(dead_code)] // Only the commit-cancellation tests slow a commit.
+    pub async fn wait_for_slowed_commit(&self) {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        loop {
+            let sleeping: bool = self
+                .admin
+                .query_one(
+                    "SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_stat_activity
+                      WHERE datname = current_database()
+                        AND query = 'COMMIT' AND wait_event = 'PgSleep')",
+                    &[],
+                )
+                .await
+                .expect("administrator reads session activity")
+                .get(0);
+            if sleeping {
+                return;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "no COMMIT reached the deferred slow trigger"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+
     /// The record of every audit entry accepted so far.
     #[allow(dead_code)] // Not every integration target reads audit entries.
     pub fn audit_records(&self) -> Vec<Value> {

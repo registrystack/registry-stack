@@ -7,6 +7,8 @@ mod action;
 pub(crate) use action::erase_expired_action_evidence;
 pub(crate) use action::validate_action_attachments;
 pub(crate) use action::{HookChangeApplication, HookChangeOutcome};
+mod commit_audit;
+use commit_audit::CommitWitness;
 mod membership;
 mod reference_reach;
 pub(crate) use membership::probe_action_memberships;
@@ -1048,10 +1050,12 @@ impl MutationTransaction {
                 .await?;
             return Err(error);
         }
-        let _attempt = self.begin_boundary_audit(&request).await?;
+        let mut attempt = Some(self.begin_boundary_audit(&request).await?);
         let mut retries = 0;
         let result = loop {
-            let result = self.execute_after_attempt(client, &request, fault).await;
+            let result = self
+                .execute_after_attempt(client, &request, fault, &mut attempt)
+                .await;
             if matches!(result, Err(MutationError::MembershipKeyDrift))
                 && retries < 2
                 && !fault.is_enabled()
@@ -1118,11 +1122,11 @@ impl MutationTransaction {
                 .await?;
             return Err(error);
         }
-        let _attempt = self.begin_batch_boundary_audit(&request).await?;
+        let mut attempt = Some(self.begin_batch_boundary_audit(&request).await?);
         let mut retries = 0;
         let result = loop {
             let result = self
-                .execute_batch_after_attempt(client, &request, fault)
+                .execute_batch_after_attempt(client, &request, fault, &mut attempt)
                 .await;
             if matches!(result, Err(MutationError::MembershipKeyDrift))
                 && retries < 2
@@ -1233,11 +1237,15 @@ impl MutationTransaction {
         Ok(())
     }
 
+    /// `attempt` is the mutation's accepted attempt. It stays with the caller
+    /// unless the change commits, when it moves to the terminal entry that
+    /// answers it.
     async fn execute_after_attempt(
         &self,
         client: &mut Client,
         request: &MutationRequest<'_>,
         fault: FaultControl,
+        attempt: &mut Option<AuditRequest>,
     ) -> Result<MutationOutcome, MutationError> {
         let canonical_request_digest = canonical_request_digest(request)?;
         let binding = resolve_binding(
@@ -1255,6 +1263,7 @@ impl MutationTransaction {
                 key_domain: IdempotencyKeyDomain::Caller,
             },
         )?;
+        let read_back = deadpool_postgres::Object::pool(client);
         let transaction = begin_record_transaction_for_write(
             client,
             self.lock_key,
@@ -1549,14 +1558,14 @@ impl MutationTransaction {
         })
         .await?;
         fault.fail_at(MutationFaultPoint::BeforeCommit)?;
-        transaction
-            .commit()
-            .await
-            .map_err(|_| MutationError::CommitUnresolved)?;
-        self.audit
-            .append(entry)
-            .await
-            .map_err(|_| MutationError::CommitUnresolved)?;
+        self.commit_and_answer(
+            transaction,
+            attempt,
+            read_back,
+            CommitWitness::stored_result(&binding),
+            vec![entry],
+        )
+        .await?;
         fault.fail_at(MutationFaultPoint::AfterCommitBeforeResponseRelease)?;
         Ok(MutationOutcome {
             response: held,
@@ -1623,11 +1632,15 @@ impl MutationTransaction {
         Ok((refusal, Some(blocked_record)))
     }
 
+    /// `attempt` is the batch's accepted attempt. It stays with the caller
+    /// unless the change commits, when it moves to the terminal entry that
+    /// answers it.
     async fn execute_batch_after_attempt(
         &self,
         client: &mut Client,
         request: &BatchMutationRequest<'_>,
         fault: FaultControl,
+        attempt: &mut Option<AuditRequest>,
     ) -> Result<MutationOutcome, MutationError> {
         let canonical_request_digest = canonical_batch_request_digest(request)?;
         let binding = resolve_binding(
@@ -1652,6 +1665,7 @@ impl MutationTransaction {
                 },
             },
         )?;
+        let read_back = deadpool_postgres::Object::pool(client);
         let transaction = begin_record_transaction_for_write(
             client,
             self.lock_key,
@@ -2323,23 +2337,28 @@ impl MutationTransaction {
             NativeMutationOperation::Batch
         })
         .await?;
-        fault.fail_at(MutationFaultPoint::BeforeCommit)?;
-        transaction
-            .commit()
-            .await
-            .map_err(|_| MutationError::CommitUnresolved)?;
-        self.audit
-            .append(entry)
-            .await
-            .map_err(|_| MutationError::CommitUnresolved)?;
-        crate::import_authority::append_transitions(&self.audit, authority_records)
-            .await
-            .map_err(|_| MutationError::CommitUnresolved)?;
+        // The terminal entry answers the attempt, then the authority
+        // transitions and the run record follow under their own correlations.
+        let mut entries = vec![entry];
+        entries.extend(
+            crate::import_authority::transition_entries(authority_records)
+                .map_err(|_| MutationError::Unavailable)?,
+        );
         if let Some(record) = run_record {
-            crate::ingestion_store::append_run_audit(&self.audit, record)
-                .await
-                .map_err(|_| MutationError::CommitUnresolved)?;
+            entries.push(
+                crate::ingestion_store::run_audit_entry(record)
+                    .map_err(|_| MutationError::Unavailable)?,
+            );
         }
+        fault.fail_at(MutationFaultPoint::BeforeCommit)?;
+        self.commit_and_answer(
+            transaction,
+            attempt,
+            read_back,
+            CommitWitness::stored_result(&binding),
+            entries,
+        )
+        .await?;
         fault.fail_at(MutationFaultPoint::AfterCommitBeforeResponseRelease)?;
         Ok(MutationOutcome {
             response: held,

@@ -447,7 +447,7 @@ impl PostgresRecordMutationService {
             .finalize_evidence_action(
                 guard.client(),
                 &self.registry,
-                &prepared,
+                &mut prepared,
                 &frozen,
                 claims,
                 target_authority,

@@ -139,9 +139,10 @@ impl MutationTransaction {
             "timers.{}.{}.invoke",
             authority.timer.record_type, authority.timer.id
         );
-        let _attempt = self
-            .begin_action_boundary_audit(claims, &route_id, execution.correlation)
-            .await?;
+        let mut attempt = Some(
+            self.begin_action_boundary_audit(claims, &route_id, execution.correlation)
+                .await?,
+        );
         let application_id = authority.occurrence_id;
         let preflight = self
             .preflight_timer_action(client, registry, action, claims, authority, application_id)
@@ -282,6 +283,7 @@ impl MutationTransaction {
                 Some(authority),
                 &[],
                 None,
+                &mut attempt,
             )
             .await;
         let definite_refusal = failure_is_refusal(&result) && !fault.is_enabled();
@@ -589,9 +591,10 @@ impl MutationTransaction {
         validate_precondition_set(action, &input.preconditions)?;
         let attachments = input.attachments;
         validate_action_attachments(action, &attachments)?;
-        let _attempt = self
-            .begin_action_boundary_audit(claims, input.route_id, input.correlation)
-            .await?;
+        let mut attempt = Some(
+            self.begin_action_boundary_audit(claims, input.route_id, input.correlation)
+                .await?,
+        );
         let request_digest = canonical_action_request_digest(
             action,
             &normalized_input,
@@ -627,7 +630,7 @@ impl MutationTransaction {
         let application_id = Uuid::new_v4();
         let mut retryable_attempts = 0;
         let result = loop {
-            let attempt = self
+            let result = self
                 .execute_immediate_action_after_attempt(
                     client,
                     registry,
@@ -651,16 +654,17 @@ impl MutationTransaction {
                     None,
                     &attachments,
                     staging_pool,
+                    &mut attempt,
                 )
                 .await;
-            if matches!(attempt, Err(MutationError::RetryableConflict))
+            if matches!(result, Err(MutationError::RetryableConflict))
                 && retryable_attempts < 2
                 && !fault.is_enabled()
             {
                 retryable_attempts += 1;
                 continue;
             }
-            break attempt;
+            break result;
         };
         if failure_is_refusal(&result) && !fault.is_enabled() {
             self.record_action_boundary_audit(
@@ -1408,10 +1412,11 @@ impl MutationTransaction {
         };
         let application_id = Uuid::new_v4();
         let correlation = RequestCorrelation::breg_created();
-        let _attempt = self
-            .begin_action_boundary_audit(&claims, &route_id, &correlation)
-            .await
-            .map_err(|_| UncertainApply)?;
+        let mut attempt = Some(
+            self.begin_action_boundary_audit(&claims, &route_id, &correlation)
+                .await
+                .map_err(|_| UncertainApply)?,
+        );
 
         let deadline = tokio::time::Instant::now() + HOOK_PROPOSAL_APPLY_BUDGET;
         let fault = FaultControl::Disabled;
@@ -1419,7 +1424,7 @@ impl MutationTransaction {
         let trusted_now = time::OffsetDateTime::now_utc();
         let mut retryable_attempts = 0;
         let result = loop {
-            let attempt = self
+            let result = self
                 .execute_immediate_action_after_attempt(
                     client,
                     registry,
@@ -1443,16 +1448,17 @@ impl MutationTransaction {
                     None,
                     &[],
                     None,
+                    &mut attempt,
                 )
                 .await;
-            if matches!(attempt, Err(MutationError::RetryableConflict))
+            if matches!(result, Err(MutationError::RetryableConflict))
                 && retryable_attempts < 2
                 && !fault.is_enabled()
             {
                 retryable_attempts += 1;
                 continue;
             }
-            break attempt;
+            break result;
         };
         if failure_is_refusal(&result) && !fault.is_enabled() {
             self.record_action_boundary_audit(
@@ -1659,10 +1665,12 @@ impl MutationTransaction {
         timer_authority: Option<&TimerActionAuthority>,
         attachments: &[ActionRequestAttachment],
         staging_pool: Option<&crate::postgres::RuntimePool>,
+        attempt: &mut Option<AuditRequest>,
     ) -> Result<ImmediateActionExecutionOutcome, MutationError> {
         if tokio::time::Instant::now() >= deadline {
             return Err(MutationError::Unavailable);
         }
+        let read_back = deadpool_postgres::Object::pool(client);
         let transaction = if timer_authority.is_some() {
             begin_timer_action_transaction(
                 client,
@@ -2368,14 +2376,14 @@ impl MutationTransaction {
         }
 
         check_current_action_grant(claims)?;
-        transaction
-            .commit()
-            .await
-            .map_err(|_| MutationError::CommitUnresolved)?;
-        self.audit
-            .append(entry)
-            .await
-            .map_err(|_| MutationError::CommitUnresolved)?;
+        self.commit_and_answer(
+            transaction,
+            attempt,
+            read_back,
+            CommitWitness::stored_result(binding),
+            vec![entry],
+        )
+        .await?;
         #[cfg(feature = "postgres-test")]
         if let Some(timer) = timer_authority {
             timer
@@ -4709,7 +4717,7 @@ impl MutationTransaction {
         &self,
         client: &mut Client,
         registry: &CompiledRegistry,
-        prepared: &PreparedEvidenceAction,
+        prepared: &mut PreparedEvidenceAction,
         frozen: &FrozenEvidenceEvaluation,
         claims: &ActionClaimContext,
         target_authority: &BTreeMap<String, Vec<RowBoundaryContext>>,
@@ -4747,6 +4755,7 @@ impl MutationTransaction {
                     None,
                     &[],
                     None,
+                    &mut prepared.attempt,
                 )
                 .await;
             if matches!(result, Err(MutationError::RetryableConflict))
