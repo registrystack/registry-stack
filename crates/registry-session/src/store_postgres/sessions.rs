@@ -4,7 +4,10 @@
 //!
 //! A `sessions` row is keyed by the SHA-256 of the session cookie, its
 //! `session_key`. Its `deadline` is the absolute end of the session and its
-//! `last_seen` the last touch, both on the database's clock.
+//! `last_seen` the last touch, both on the database's clock. The seal holds
+//! the same deadline, written once at admission: a read that opens the seal
+//! takes the session as over at the earlier of the two, and the column alone
+//! serves the index and the sweep.
 //!
 //! `last_seen` is written at most once a minute, so it can be up to 60
 //! seconds older than the last use. A session is over when its deadline has
@@ -244,6 +247,14 @@ pub(crate) struct ReadSession {
     pub(crate) renew_retry_at: Option<OffsetDateTime>,
 }
 
+impl ReadSession {
+    /// Whether the read came at or after the deadline the session's seal
+    /// holds, whatever the row's `deadline` column says.
+    pub(super) fn past_sealed_deadline(&self) -> bool {
+        self.payload.deadline <= self.read.now
+    }
+}
+
 impl std::fmt::Debug for ReadSession {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
@@ -405,6 +416,9 @@ async fn read_session_snapshot(
     let Some(session) = read_session_from_row(*key, payload, &row, arrived, 4) else {
         return Err(unavailable());
     };
+    if session.past_sealed_deadline() {
+        return Ok(SessionSnapshot::Over);
+    }
     Ok(SessionSnapshot::Live(Box::new(session)))
 }
 
@@ -547,7 +561,8 @@ pub(super) enum RewriteDecision<T> {
 pub(super) enum RewriteOutcome<T> {
     /// No row exists under that key.
     Missing,
-    /// The row is past its deadline or idle bound on the database's clock.
+    /// The row is past its deadline, the sealed deadline or its idle bound
+    /// on the database's clock.
     /// The rewrite transaction rolled back without modifying the row; callers
     /// that end over sessions follow up with `remove_over_sessions`.
     Over,
@@ -559,6 +574,7 @@ pub(super) enum RewriteOutcome<T> {
 }
 
 /// Locks the session row `key` (`SELECT ... FOR UPDATE`), opens its seal,
+/// answers over when the row's `deadline` or the sealed one has passed,
 /// passes the payload and the statement's `statement_timestamp()` to `mutate`,
 /// and when it asks to write, drops the expired earlier review bearers and
 /// any past the bound, reseals under the current key with a fresh
@@ -622,6 +638,13 @@ pub(super) async fn rewrite_session<T>(
         .ok()
         .and_then(|at| absolute_time(at).ok())
         .ok_or(SessionsUnavailable)?;
+    if payload.deadline <= statement_time {
+        transaction
+            .rollback()
+            .await
+            .map_err(|_| SessionsUnavailable)?;
+        return Ok(RewriteOutcome::Over);
+    }
     let output = match mutate(&mut payload, statement_time) {
         RewriteDecision::Keep(output) => {
             transaction
@@ -3323,6 +3346,63 @@ pub(super) mod tests {
         assert_session_matches(&named, &session, "live v1");
         assert_eq!(recovered.unreadable, 0);
         assert!(events.is_empty());
+        schema.drop().await;
+    }
+
+    #[tokio::test]
+    async fn a_session_past_its_sealed_deadline_is_over_whatever_its_row_says() {
+        let schema = sessions_schema().await;
+        let mut client = schema.connect().await;
+        let named = Named::new(&["live", "sealed over"]);
+        for name in ["live", "sealed over"] {
+            add_sealed_session(&client, &named.get(name), name, 3_600, -120).await;
+        }
+        // Both rows' `deadline` columns are an hour ahead. One seal ends an
+        // hour ahead too, the other a second ago.
+        for (name, seconds) in [("live", 3_600), ("sealed over", -1)] {
+            let deadline = review::tests::from_database_now(&client, seconds).await;
+            reseal(&client, &named.get(name), |payload| {
+                payload.deadline = deadline
+            })
+            .await;
+        }
+
+        for touch in [false, true] {
+            let live = ok(read(&mut client, &named.get("live"), touch).await, "a read");
+            let live = ok(live.session.ok_or(()), "the live session is read");
+            assert_session_matches(&named, &live, "live");
+            let over = ok(
+                read(&mut client, &named.get("sealed over"), touch).await,
+                "a read",
+            );
+            assert!(over.session.is_none(), "touch {touch}");
+        }
+
+        let party = |name: &str| ActingForPayload {
+            register: format!("synthetic-register-{name}"),
+            party: format!("synthetic-party-{name}"),
+        };
+        for (name, expected) in [
+            ("live", SetActingFor::Stored),
+            ("sealed over", SetActingFor::SessionGone),
+        ] {
+            let answer = ok(
+                guarded(
+                    set_acting_for(
+                        &mut client,
+                        &keys(),
+                        &named.get(name),
+                        IDLE,
+                        Some(&party(name)),
+                        party("chosen"),
+                    ),
+                    "set the party in time",
+                )
+                .await,
+                "set the party",
+            );
+            assert_eq!(answer, expected, "{name}");
+        }
         schema.drop().await;
     }
 }

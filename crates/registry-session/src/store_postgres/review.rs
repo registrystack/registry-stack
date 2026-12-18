@@ -255,7 +255,9 @@ async fn read_review_snapshot(
                         .payload
                         .holds_review_bearer(bearer_digest, audience, session.read.now)
                 });
-                if held {
+                if session.past_sealed_deadline() {
+                    ReviewFound::Missing
+                } else if held {
                     ReviewFound::One(Box::new(session))
                 } else {
                     tracing::warn!("a review entry did not match its session and was ignored");
@@ -279,7 +281,7 @@ pub(super) mod tests {
     use super::*;
     use crate::store_postgres::sessions::tests::{
         add_sealed_session, add_sealed_session_with_keys, change, lost_connection, refresh_token,
-        rows as session_rows, seal_review_bearer, swept_names, IDLE, REVIEW_AUDIENCE,
+        reseal, rows as session_rows, seal_review_bearer, swept_names, IDLE, REVIEW_AUDIENCE,
     };
     use crate::store_postgres::tests::{
         assert_unreadable_read_log, capture_store_logs, guarded, keys, ok, refuse_commits,
@@ -972,6 +974,25 @@ pub(super) mod tests {
             capture_store_logs(read(&mut client, &named.get("bearer"))).await;
         assert_eq!(read_names(&named, outcome), ("missing", vec![], 0));
         assert_ignored_entry_log(&events);
+        schema.drop().await;
+    }
+
+    #[tokio::test]
+    async fn a_holder_past_its_sealed_deadline_is_missing_whatever_its_row_says() {
+        let schema = review_schema().await;
+        let mut client = schema.connect().await;
+        let named = Named::new(&["bearer", "one"]);
+        add_sealed_session(&client, &named.get("one"), "one", 3_600, -120).await;
+        hold(&mut client, &named, "bearer", "one", 600).await;
+        let sealed_deadline = from_database_now(&client, -1).await;
+        reseal(&client, &named.get("one"), |payload| {
+            payload.deadline = sealed_deadline;
+        })
+        .await;
+
+        let (outcome, _, _) = capture_store_logs(read(&mut client, &named.get("bearer"))).await;
+        let (found, _, unreadable) = read_names(&named, outcome);
+        assert_eq!((found, unreadable), ("missing", 0));
         schema.drop().await;
     }
 

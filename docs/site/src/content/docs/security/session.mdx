@@ -84,7 +84,7 @@ Session seals the following values before writing them.
 - A pending sign-in holds its kind, return path, ordered audiences, current step, state, nonce and PKCE verifier.
   Once known, it includes the subject, allowed claims and grants from completed steps.
 - A session holds its sign-in kind, issuer, subject, external sign-in flag, claims, grants and chosen register and party.
-  It also holds the digests and expiry times of up to four earlier Casework bearers that are still valid.
+  It also holds its absolute deadline, and the digests and expiry times of up to four earlier Casework bearers that are still valid.
 - Each grant includes the audience, access token, any refresh token, issue time and expiry.
 
 The database alone cannot reveal the raw cookie, tokens or sealed identity and party details.
