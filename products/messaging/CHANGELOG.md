@@ -8,6 +8,19 @@
   eight worker lanes) instead of on every claim tick, removing repeated expiry
   scans from the claim hot path while still expiring due messages past their
   `expiresAt` inline before sending.
+- Retention reads the payloads it still has to erase from the payloads not
+  yet erased, through a partial index that schema version 103 adds, instead of
+  walking past every payload already erased on each batch. A preview still
+  counts exactly what is due; an applied batch only checks whether anything is
+  due before it journals. `messagingctl apply` builds the index under a 5
+  second lock wait, and every pending migration now waits at most 5 seconds
+  for a table lock.
+- The runtime request pool opens at most 10 PostgreSQL connections instead of
+  32, and its sessions carry a 30 second statement timeout, a 30 second
+  idle-in-transaction timeout, server keepalives, and UTC. Options set in the
+  connection URL are kept. The retention sweep, migrations, activation, and
+  `messagingctl` reach PostgreSQL through separate pools of at most 4
+  connections without those timeouts.
 
 ## 0.60.0
 

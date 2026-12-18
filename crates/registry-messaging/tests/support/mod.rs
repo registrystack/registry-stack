@@ -298,6 +298,7 @@ impl Harness {
             &config.database,
             &secrets,
             config.development_witness(),
+            None,
         )
         .expect("the store");
         let audit = Arc::new(MessagingAudit::new(

@@ -290,13 +290,17 @@ async fn erase_batch(
     let before: SystemTime = row.get(0);
     let payload_days = i32::from(retention.payload_retention_days);
     let record_days = i32::from(retention.record_retention_days);
+    // A preview reports exactly what is due. An applied batch only needs to
+    // know whether anything is due, to decide whether to journal it, so it
+    // stops at the first row of each kind.
+    let probe = if apply { 1 } else { limit };
     let candidates = (
         count(
             &transaction,
             &payloads_due(""),
             before,
             Some(payload_days),
-            limit,
+            probe,
         )
         .await?,
         count(
@@ -304,7 +308,7 @@ async fn erase_batch(
             &submission_receipts_due(""),
             before,
             None,
-            limit,
+            probe,
         )
         .await?,
         count(
@@ -312,7 +316,7 @@ async fn erase_batch(
             &records_due(""),
             before,
             Some(record_days),
-            limit,
+            probe,
         )
         .await?,
     );
@@ -376,14 +380,22 @@ async fn erase_batch(
 
 /// The oldest terminal jobs, at most `$3`, whose payload is past its period
 /// and not yet erased, with `lock` appended to the query.
+///
+/// The candidates are read from the payloads not yet erased, through their
+/// partial index, before any job is looked at. An erased payload keeps its
+/// row until its record is deleted, so walking the terminal jobs oldest
+/// first instead would pass every payload already erased on every batch.
+/// `MATERIALIZED` keeps the planner from turning the read back into that
+/// walk, which a `LIMIT` over the terminal-job index invites.
 fn payloads_due(lock: &str) -> String {
     format!(
-        "SELECT job.message_id \
-           FROM messaging_dispatch_jobs AS job \
-           JOIN messaging_message_payloads AS payload USING (message_id) \
+        "WITH unerased AS MATERIALIZED ( \
+              SELECT message_id FROM messaging_message_payloads WHERE erased_at IS NULL) \
+         SELECT job.message_id \
+           FROM unerased \
+           JOIN messaging_dispatch_jobs AS job USING (message_id) \
           WHERE job.state IN {TERMINAL} \
             AND job.updated_at <= $1::timestamptz - make_interval(days => $2) \
-            AND payload.erased_at IS NULL \
           ORDER BY job.updated_at, job.message_id \
           LIMIT $3{lock}"
     )
