@@ -318,6 +318,22 @@ async fn a_status_link_mode_returns_and_replays_202_without_repeating_the_effect
         1,
         "the exact replay never repeats the source mutation"
     );
+    // Both exchanges answered 202 from custody, so each response entry says
+    // `accepted`; an unanswered request would read `unfinished`.
+    let mut outcomes = Vec::new();
+    for _ in 0..50 {
+        outcomes = served
+            .audit_entries()
+            .iter()
+            .filter(|entry| entry["phase"] == "response")
+            .map(|entry| entry["record"]["outcome"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>();
+        if outcomes.len() >= 2 {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert_eq!(outcomes, ["accepted", "accepted"]);
 }
 
 #[tokio::test]

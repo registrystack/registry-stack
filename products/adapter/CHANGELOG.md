@@ -26,6 +26,9 @@
   1 MiB entry cap. Fewer parts on disk than `count` means a later part was
   refused and the caller was answered `500`. An event `detail` over 16 KiB
   is recorded as an `omitted` marker with its size, and logged.
+- An exact replay of a stored asynchronous `202` records `exchangeAccepted`,
+  as a replayed completion records `exchangeCompleted`, so the replay's
+  response entry reads `accepted` instead of `unfinished`.
 - BREAKING: A write commits its stored response in PostgreSQL before its final
   audit entry, so the two are no longer one transaction. A crash or audit
   failure between them answers the caller with an error and leaves the
