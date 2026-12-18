@@ -1961,12 +1961,12 @@ async fn verification_runs_on_the_shared_dispatch_job_table() {
             // Its retry, approved.
             (1, "attempt:started"),
             (1, "terminal:approved"),
-            // The current upload, claimed in the pass that recovers the
-            // lapsed lease, whose worker answers that lease as unfinished
-            // before its own verdict.
-            (2, "attempt:started"),
-            (3, "terminal:unfinished"),
-            (2, "terminal:approved"),
+            // Lapsed-lease recovery commits and answers that lease as
+            // unfinished before the pass claims and verifies the current
+            // upload.
+            (2, "terminal:unfinished"),
+            (3, "attempt:started"),
+            (3, "terminal:approved"),
             // The retired row's retry, discarded without a verifier request.
             (4, "attempt:started"),
             (4, "terminal:discarded"),
@@ -1982,7 +1982,7 @@ async fn verification_runs_on_the_shared_dispatch_job_table() {
             &format!("{lapsed_id}:{lapsed_token}"),
         )
         .unwrap();
-    assert_eq!(attempts[5].2, lapsed_reference);
+    assert_eq!(attempts[4].2, lapsed_reference);
     fixture.finish().await;
 }
 
