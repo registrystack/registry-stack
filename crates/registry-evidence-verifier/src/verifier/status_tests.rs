@@ -18,7 +18,7 @@ use super::tests::{
 use super::*;
 use crate::fixtures::jwks_document;
 use crate::model::HolderPublicKey;
-use crate::status_list::{encode, StatusPolicyError};
+use crate::status_list::encode;
 
 const ISSUER: &str = "https://evidence.example";
 const LIST_URI: &str = "https://evidence.example/status/v1/lists/AAAAAAAAAAAAAAAAAAAAAA";
@@ -41,11 +41,7 @@ fn v2(policy: EvidenceVerificationPolicy) -> EvidenceVerificationPolicy {
 }
 
 fn accepting() -> CredentialStatusPolicy {
-    CredentialStatusPolicy::new(
-        WhenUnavailable::Accept,
-        CredentialStatusPolicy::DEFAULT_MAXIMUM_LIST_BYTES,
-    )
-    .expect("policy builds")
+    CredentialStatusPolicy::new(WhenUnavailable::Accept)
 }
 
 /// Issue `evidence` as an SD-JWT VC carrying `status` in its signed payload.
@@ -449,10 +445,9 @@ async fn a_list_signed_by_a_revoked_key_or_over_the_size_bound_is_unavailable() 
         ),
         StatusOutcome::Unavailable(StatusUnavailable::UnknownKey)
     );
-    let small = CredentialStatusPolicy::new(WhenUnavailable::Refuse, token.len() as u64 - 1)
-        .expect("policy builds");
+    let oversized = vec![b'a'; default.maximum_list_bytes() + 1];
     assert_eq!(
-        check_credential_status(&reference, Some(&token), &jwks, &[], now(), &small),
+        check_credential_status(&reference, Some(&oversized), &jwks, &[], now(), &default),
         StatusOutcome::Unavailable(StatusUnavailable::TokenTooLarge)
     );
     assert_eq!(
@@ -557,14 +552,12 @@ fn a_version_2_document_states_its_credential_status_and_defaults_the_rest() {
     assert_eq!(partial.credential_status(), Some(&accepting()));
     let stated = read_audience(audience_document(
         VERIFICATION_POLICY_API_VERSION_V2,
-        Some(json!({"whenUnavailable": "refuse", "maximumListBytes": 4_194_304})),
+        Some(json!({"whenUnavailable": "refuse"})),
     ))
     .expect("reads");
     assert_eq!(
-        stated
-            .credential_status()
-            .map(CredentialStatusPolicy::maximum_list_bytes),
-        Some(4_194_304)
+        stated.credential_status(),
+        Some(&CredentialStatusPolicy::default())
     );
     let version_1 =
         read_audience(audience_document(VERIFICATION_POLICY_API_VERSION, None)).expect("reads");
@@ -580,14 +573,9 @@ fn a_credential_status_outside_the_contract_is_refused() {
             json!({}),
         ),
         (
-            "zero bytes",
+            "a list size bound, which is fixed",
             VERIFICATION_POLICY_API_VERSION_V2,
-            json!({"maximumListBytes": 0}),
-        ),
-        (
-            "over 4 MiB",
-            VERIFICATION_POLICY_API_VERSION_V2,
-            json!({"maximumListBytes": 4_194_305}),
+            json!({"maximumListBytes": 1_048_576}),
         ),
         (
             "unknown member",
@@ -615,21 +603,8 @@ fn a_credential_status_outside_the_contract_is_refused() {
     let mut document = holder_bound_policy_document();
     document.credential_status = Some(CredentialStatusDocument::default());
     assert_eq!(
-        document.clone().try_into_policy(now()).err(),
-        Some(PolicyBoundsError::CredentialStatusVersion)
-    );
-    document.api_version = HolderBoundPolicyApiVersion::V2;
-    document.credential_status = Some(CredentialStatusDocument {
-        when_unavailable: WhenUnavailable::Accept,
-        maximum_list_bytes: 0,
-    });
-    assert_eq!(
         document.try_into_policy(now()).err(),
-        Some(PolicyBoundsError::MaximumListBytes(0))
-    );
-    assert_eq!(
-        CredentialStatusPolicy::new(WhenUnavailable::Refuse, 0),
-        Err(StatusPolicyError::TokenBytes)
+        Some(PolicyBoundsError::CredentialStatusVersion)
     );
 }
 
@@ -637,14 +612,14 @@ fn a_credential_status_outside_the_contract_is_refused() {
 fn a_version_2_document_round_trips_through_its_wire_form() {
     let document: EvidenceVerificationPolicyDocument = serde_json::from_value(audience_document(
         VERIFICATION_POLICY_API_VERSION_V2,
-        Some(json!({"whenUnavailable": "accept", "maximumListBytes": 2048})),
+        Some(json!({"whenUnavailable": "accept"})),
     ))
     .expect("reads");
     let written = serde_json::to_value(&document).expect("writes");
     assert_eq!(written["apiVersion"], VERIFICATION_POLICY_API_VERSION_V2);
     assert_eq!(
         written["credentialStatus"],
-        json!({"whenUnavailable": "accept", "maximumListBytes": 2048})
+        json!({"whenUnavailable": "accept"})
     );
     // A version 1 document writes no credentialStatus member at all.
     let version_1: EvidenceVerificationPolicyDocument =
@@ -677,15 +652,15 @@ fn the_enforced_version_2_bounds_are_the_contract_bounds() {
         let number = |value: &serde_norway::Value| -> u64 {
             serde_norway::from_value(value.clone()).expect("the contract states a number")
         };
-        assert_eq!(number(&status["maximumListBytes"]["minimum"]), 1);
-        assert_eq!(
-            number(&status["maximumListBytes"]["maximum"]),
-            CredentialStatusPolicy::MAXIMUM_LIST_BYTES_LIMIT
-        );
-        assert_eq!(
-            number(&status["maximumListBytes"]["default"]),
-            CredentialStatusPolicy::DEFAULT_MAXIMUM_LIST_BYTES
-        );
+        // The list size bound is fixed, so the policy states only what an
+        // unavailable status does.
+        let members: Vec<String> = status
+            .as_mapping()
+            .expect("the contract states the credentialStatus members")
+            .keys()
+            .map(|key| serde_norway::from_value(key.clone()).expect("a member name"))
+            .collect();
+        assert_eq!(members, ["whenUnavailable"]);
         assert_eq!(
             number(&properties["maximumAssertionLifetimeSeconds"]["maximum"]),
             MAXIMUM_ASSERTION_LIFETIME_SECONDS

@@ -1408,8 +1408,8 @@ impl EvidenceClient {
     /// names a status list leads to a request: one GET, over HTTPS, to the
     /// list on the origin of the credential's `iss`, refused before any
     /// connection when it is anywhere else. No redirect is followed, nothing
-    /// is retried or cached, and the list is read up to the configured
-    /// [`EvidenceClientConfig::maximum_status_list_bytes`]. The list is
+    /// is retried or cached, and the list token is read up to the verifier's
+    /// fixed bound of 1 MiB. The list is
     /// verified against the pinned key set. Suspended and revoked refuse the
     /// credential; a list that could not be fetched or verified is
     /// unavailable, which refuses it unless the configuration accepts an
@@ -1436,7 +1436,7 @@ impl EvidenceClient {
         response: &RawEvidenceResponse,
         now: DateTime<Utc>,
     ) -> Result<VerifiedEvidence, EvidenceClientError> {
-        let credential_status = self.config.credential_status()?;
+        let credential_status = self.config.credential_status();
         let checked = self.retain_verification(prepared).check(
             &response.body,
             now,
@@ -1500,7 +1500,7 @@ impl EvidenceClient {
             now,
             Some(&self.config.revoked_key_ids),
             response.trace_id.clone(),
-            Some(self.config.credential_status()?),
+            Some(self.config.credential_status()),
         )
     }
 
@@ -4232,12 +4232,7 @@ mod tests {
                         &response.body,
                         fixture.now,
                         Some(&[]),
-                        Some(
-                            client
-                                .config
-                                .credential_status()
-                                .expect("the policy builds"),
-                        ),
+                        Some(client.config.credential_status()),
                     )
                     .expect("every check but status passes");
                 assert_eq!(
@@ -4355,12 +4350,7 @@ mod tests {
                     &response.body,
                     fixture.now,
                     Some(&[]),
-                    Some(
-                        client
-                            .config
-                            .credential_status()
-                            .expect("the policy builds"),
-                    ),
+                    Some(client.config.credential_status()),
                 )
                 .expect("every check but status passes")
                 .finish(token, None)

@@ -1047,10 +1047,7 @@ fn under_accept_an_unavailable_status_verifies_and_reports_unavailable() {
     request_and_verify_with_status_options(
         status_bearing_spec(),
         status_bearing_answer,
-        &[
-            ("status_when_unavailable", serde_json::json!("accept")),
-            ("maximum_status_list_bytes", serde_json::json!(2048)),
-        ],
+        &[("status_when_unavailable", serde_json::json!("accept"))],
         |_, outcome| {
             let verified = outcome.expect("an unavailable status is accepted when configured");
             assert_eq!(credential_status(&verified).as_deref(), Some("unavailable"));

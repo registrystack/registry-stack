@@ -107,18 +107,11 @@ properties:
         description: >-
           What an unavailable result does: a list that could not be fetched,
           was on another origin than the credential's `iss`, redirected, was too
-          large, did not verify, had expired, named another `uri`, or did not
-          hold the index. `refuse` refuses the credential. `accept` accepts it
-          and reports the status as unavailable; it never reports it as valid.
-      maximumListBytes:
-        type: integer
-        minimum: 1
-        maximum: 4194304
-        default: 1048576
-        description: >-
-          Largest status list token the procedure reads, in bytes. A larger
-          response is unavailable. The list also never inflates past 262144
-          bytes, the profile maximum of 2^20 two-bit entries.
+          large (a token over 1048576 bytes, or a list inflating past 262144
+          bytes, the profile maximum of 2^20 two-bit entries), did not verify,
+          had expired, named another `uri`, or did not hold the index. `refuse`
+          refuses the credential. `accept` accepts it and reports the status as
+          unavailable; it never reports it as valid.
 $defs:
   expected-subject:
     type: object

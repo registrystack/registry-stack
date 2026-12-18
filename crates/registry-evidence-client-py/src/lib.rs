@@ -956,9 +956,7 @@ impl EvidenceClient {
     /// `max_metadata_bytes` bounds the documents `discover` and `fetch_jwks`
     /// read, which are neither signed nor verified, and is a separate decision.
     /// `status_when_unavailable` ("refuse" by default, or "accept") decides a
-    /// credential whose status list could not be obtained, and
-    /// `maximum_status_list_bytes` (1 MiB by default, 4 MiB at most) bounds
-    /// the list `request_and_verify` fetches.
+    /// credential whose status list could not be obtained.
     #[new]
     #[pyo3(signature = (
         base_url,
@@ -974,7 +972,6 @@ impl EvidenceClient {
         authorization=None,
         refuse_development_peer=false,
         status_when_unavailable=None,
-        maximum_status_list_bytes=None,
     ))]
     #[allow(clippy::too_many_arguments)]
     fn new(
@@ -992,13 +989,9 @@ impl EvidenceClient {
         authorization: Option<&Bound<'_, PyAny>>,
         refuse_development_peer: bool,
         status_when_unavailable: Option<String>,
-        maximum_status_list_bytes: Option<&Bound<'_, PyAny>>,
     ) -> PyResult<Self> {
         let trusted_jwks_json = python_to_json(trusted_jwks)
             .map_err(|error| to_py_err(py, &map_conversion_error(&error)))?;
-        let maximum_status_list_bytes = maximum_status_list_bytes
-            .map(|value| configuration_u64(py, value, "maximum_status_list_bytes"))
-            .transpose()?;
         let token_json = token
             .map(python_to_json)
             .transpose()
@@ -1030,13 +1023,7 @@ impl EvidenceClient {
                 .transpose()?,
             peer_policy(refuse_development_peer),
         )
-        .and_then(|config| {
-            with_status_settings(
-                config,
-                status_when_unavailable.as_deref(),
-                maximum_status_list_bytes,
-            )
-        })
+        .and_then(|config| with_status_settings(config, status_when_unavailable.as_deref()))
         .map_err(|error| to_py_err(py, &map_config_error(&error)))?;
         let inner = py
             .detach(|| RealEvidenceClient::new(config))

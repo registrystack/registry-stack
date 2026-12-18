@@ -30,4 +30,3 @@ keyBindingNonce: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
 maximumKeyBindingAgeSeconds: 300
 credentialStatus:
   whenUnavailable: refuse
-  maximumListBytes: 1048576

@@ -117,11 +117,6 @@ pub enum PolicyBoundsError {
         "credentialStatus is a version 2 member; a version 1 policy states no credential status"
     )]
     CredentialStatusVersion,
-    #[error(
-        "credentialStatus.maximumListBytes must be 1 to {}",
-        CredentialStatusPolicy::MAXIMUM_LIST_BYTES_LIMIT
-    )]
-    MaximumListBytes(u64),
 }
 
 /// The channels a policy accepts when it states none: `source` only, so a
@@ -172,13 +167,6 @@ fn checked_assertion_lifetime(seconds: u64) -> Result<Duration, PolicyBoundsErro
     Ok(Duration::from_secs(seconds))
 }
 
-fn checked_credential_status(
-    document: CredentialStatusDocument,
-) -> Result<CredentialStatusPolicy, PolicyBoundsError> {
-    CredentialStatusPolicy::new(document.when_unavailable, document.maximum_list_bytes)
-        .map_err(|_| PolicyBoundsError::MaximumListBytes(document.maximum_list_bytes))
-}
-
 /// The credential status rule of one policy document: `None` for version 1,
 /// which states none and refuses a credential that carries `status`, and the
 /// stated or default rule for version 2.
@@ -189,49 +177,20 @@ fn credential_status_of(
     match (version_2, document) {
         (false, None) => Ok(None),
         (false, Some(_)) => Err(PolicyBoundsError::CredentialStatusVersion),
-        (true, document) => checked_credential_status(document.unwrap_or_default()).map(Some),
+        (true, document) => Ok(Some(CredentialStatusPolicy::new(
+            document.unwrap_or_default().when_unavailable,
+        ))),
     }
 }
 
-fn read_maximum_list_bytes<'de, D>(deserializer: D) -> Result<u64, D::Error>
-where
-    D: serde::Deserializer<'de>,
-{
-    let bytes = u64::deserialize(deserializer)?;
-    checked_credential_status(CredentialStatusDocument {
-        when_unavailable: WhenUnavailable::Refuse,
-        maximum_list_bytes: bytes,
-    })
-    .map_err(serde::de::Error::custom)?;
-    Ok(bytes)
-}
-
-fn default_maximum_list_bytes() -> u64 {
-    CredentialStatusPolicy::DEFAULT_MAXIMUM_LIST_BYTES
-}
-
 /// The `credentialStatus` member of a version 2 policy document, as written.
-/// Omitting the member, or either of its members, applies the defaults:
-/// refuse an unavailable status, and read at most 1 MiB of list.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+/// Omitting the member, or its `whenUnavailable`, refuses an unavailable
+/// status.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CredentialStatusDocument {
     #[serde(default)]
     pub when_unavailable: WhenUnavailable,
-    #[serde(
-        default = "default_maximum_list_bytes",
-        deserialize_with = "read_maximum_list_bytes"
-    )]
-    pub maximum_list_bytes: u64,
-}
-
-impl Default for CredentialStatusDocument {
-    fn default() -> Self {
-        Self {
-            when_unavailable: WhenUnavailable::Refuse,
-            maximum_list_bytes: CredentialStatusPolicy::DEFAULT_MAXIMUM_LIST_BYTES,
-        }
-    }
 }
 
 fn checked_clock_skew(seconds: u64) -> Result<Duration, PolicyBoundsError> {

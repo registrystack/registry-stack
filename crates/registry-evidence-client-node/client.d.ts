@@ -285,8 +285,6 @@ export type EvidenceClientConfig = {
    * never `valid`. Suspended and revoked always refuse.
    */
   statusWhenUnavailable?: 'refuse' | 'accept'
-  /** Bound on the status list `requestAndVerify` reads: 1 through 4194304, default 1048576. */
-  maximumStatusListBytes?: number
 } & (
   | {
       token: EvidenceTokenConfig

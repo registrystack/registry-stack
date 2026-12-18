@@ -66,11 +66,8 @@ function assertConfigurationRefusal(build) {
   });
 }
 
-test('the status list bound takes 1 byte through 4 MiB and refuses 0 and 4194305', () => {
+test('the status list bound is fixed, so a configured bound is refused', () => {
   for (const maximumStatusListBytes of [1, 1_048_576, 4_194_304]) {
-    assert.ok(new EvidenceClient(configurationOnly({ maximumStatusListBytes })) instanceof EvidenceClient);
-  }
-  for (const maximumStatusListBytes of [0, 4_194_305, -1, 1.5, '1024', null]) {
     assertConfigurationRefusal(() => new EvidenceClient(configurationOnly({ maximumStatusListBytes })));
   }
 });
@@ -108,10 +105,7 @@ test('under accept an unavailable status verifies and reports unavailable', asyn
   const spec = sdJwtVcSpec();
   const stub = await startStubServer({ 'POST /v1/evidence': statusBearingRoute(spec, signingKey) });
   try {
-    const client = clientFor(stub, signingKey, {
-      statusWhenUnavailable: 'accept',
-      maximumStatusListBytes: 2048,
-    });
+    const client = clientFor(stub, signingKey, { statusWhenUnavailable: 'accept' });
     const prepared = client.prepare(spec);
     const verified = await client.requestAndVerify(prepared);
     assert.equal(verified.evidence.requestNonce, prepared.requestNonce);

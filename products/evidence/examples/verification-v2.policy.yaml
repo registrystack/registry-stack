@@ -28,4 +28,3 @@ maximumAssertionLifetimeSeconds: 86400
 revokedKeyIds: []
 credentialStatus:
   whenUnavailable: refuse
-  maximumListBytes: 1048576

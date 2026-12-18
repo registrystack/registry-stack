@@ -18,9 +18,16 @@ const statusCheckingEvidenceClient = new evidence.EvidenceClient({
   revokedKeyIds: [],
   token: { static: 'placeholder-token' },
   statusWhenUnavailable: 'accept',
-  maximumStatusListBytes: 1_048_576,
 })
 void statusCheckingEvidenceClient
+new evidence.EvidenceClient({
+  baseUrl: 'https://evidence.example.invalid/',
+  trustedJwks: { keys: [] },
+  revokedKeyIds: [],
+  token: { static: 'placeholder-token' },
+  // @ts-expect-error the status list bound is fixed, not configured
+  maximumStatusListBytes: 1_048_576,
+})
 new evidence.EvidenceClient({
   baseUrl: 'https://evidence.example.invalid/',
   trustedJwks: { keys: [] },
