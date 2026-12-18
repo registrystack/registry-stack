@@ -13,7 +13,8 @@
   random entry in a status list that Evidence signs and serves at
   `GET /status/v1/lists/{list-id}`. The entry is written in the signing
   transaction, and a ledger failure answers 503 with nothing released.
-  Startup creates the `evidence_status` schema with the migration URL. A
+  Startup creates the `evidence_status` schema with the migration URL and
+  grants the runtime URL's login what it needs on its tables. A
   deployment without status behaves as before and needs no database. The
   credential status formats are new in v0.61.0 and may change.
 - A version 2 verification policy checks a credential's status and takes an

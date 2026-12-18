@@ -109,8 +109,12 @@ You can run the same provision command again to converge the same target.
 
 Provision grants database `CREATE` to the migration login and `CONNECT` to both
 logins. On an existing database, check that the runtime login holds only the
-intended privileges. The explicit store migration and its table grants are a
-separate step. Neither served runtime selects the PostgreSQL store.
+intended privileges. For the status store, Evidence migrates the
+`evidence_status` schema with the migration login at startup and grants the
+runtime login what it needs on that schema's tables, with no `DELETE` on
+allocations. For the OID4VCI store, the explicit store migration and its table
+grants are a separate step, and the served runtime does not select the
+PostgreSQL store.
 
 ## Governed bundle and operator runtime
 
