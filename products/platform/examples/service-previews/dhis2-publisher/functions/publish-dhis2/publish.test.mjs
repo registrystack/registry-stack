@@ -314,6 +314,26 @@ test('a corrected final replaces owned values and removes a newly suppressed own
   assert.equal(dhis2.values.get(key('2026-03', 'south', 'female')).deleted, true)
 })
 
+test('an import of unknown outcome stops the period before the next import is sent', async () => {
+  const { breg, dhis2, run } = deployment()
+  breg.release.publish('2026-03', 1)
+  await run()
+  breg.release.publish('2026-03', 2, { cells: { 'north,female': 20, 'south,female': 'suppressed' } })
+  // DHIS2 applies the upsert, then its answer is lost.
+  dhis2.crashAfterApply()
+  const before = dhis2.imports().length
+  const { status, body } = await run()
+  assert.equal(status, 422)
+  assert.deepEqual(outcomes(body), [['2026-03', 2, 'attention', 'import-outcome-unknown']])
+  assert.deepEqual(imports(dhis2).slice(before), [['CREATE_AND_UPDATE', 'true', 1], ['DELETE', 'true', 1], ['CREATE_AND_UPDATE', 'false', 1]])
+  assert.equal(dhis2.current(key('2026-03', 'south', 'female')), '10')
+  // The next run reads DHIS2 again and finishes the correction.
+  const again = await run()
+  assert.deepEqual(outcomes(again.body), [['2026-03', 2, 'corrected']])
+  assert.equal(dhis2.current(key('2026-03', 'north', 'female')), '20')
+  assert.equal(dhis2.current(key('2026-03', 'south', 'female')), undefined)
+})
+
 test('a newly suppressed cell someone changed is left in place and reported', async () => {
   const { breg, dhis2, run } = deployment()
   breg.release.publish('2026-03', 1)
