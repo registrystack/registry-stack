@@ -682,12 +682,15 @@ impl ProposalRetentionOperatorService {
             .erase_in_transaction(&mut client, scope.clone(), correlation)
             .await;
         let (plan, erasure, entry) = match erased {
-            Ok((plan, erasure, entry, true)) => (plan, erasure, entry),
-            Ok((plan, erasure, entry, false)) => {
+            Ok((plan, erasure, entry, Ok(()))) => (plan, erasure, entry),
+            Ok((plan, erasure, entry, Err(transaction_id))) => {
                 // A commit that returned an error may still have committed,
                 // so the outcome recorded for this destructive operation is
                 // the one the database holds, read on a fresh connection.
-                match self.erasure_committed(&pool, scope.clone()).await {
+                match self
+                    .erasure_transaction_committed(&pool, scope.clone(), &transaction_id)
+                    .await
+                {
                     Some(true) => (plan, erasure, entry),
                     resolved => {
                         let outcome = if resolved == Some(false) {
@@ -746,33 +749,21 @@ impl ProposalRetentionOperatorService {
         })
     }
 
-    /// Whether the detail `scope` names is erased, read on a fresh
-    /// connection after an erasure commit returned an error. `None` when the
-    /// state cannot be read.
-    async fn erasure_committed(
-        &self,
-        pool: &crate::postgres::RuntimePool,
-        scope: ProposalDetailErasureScope<'_>,
-    ) -> Option<bool> {
-        let mut client = pool.get().await.ok()?;
-        let transaction = self.begin_verified_transaction(&mut client).await.ok()?;
-        let plan = load_erasure_plan(&transaction, &self.context.registry, scope, false)
-            .await
-            .ok()?;
-        transaction.commit().await.ok()?;
-        Some(plan.detail_erased)
-    }
-
     /// Erase one request's detail in one transaction and build the terminal
-    /// entry that records it. The flag is false when the commit returned an
-    /// error, which does not prove the transaction rolled back; every
-    /// earlier error is returned as one.
+    /// entry that records it. The last member is the transaction id when the
+    /// commit returned an error, which does not prove the transaction rolled
+    /// back; every earlier error is returned as one.
     async fn erase_in_transaction(
         &self,
         client: &mut deadpool_postgres::Client,
         scope: ProposalDetailErasureScope<'_>,
         correlation: RequestCorrelation,
-    ) -> Result<(ProposalErasurePlan, ProposalDetailErasure, AuditEntry, bool)> {
+    ) -> Result<(
+        ProposalErasurePlan,
+        ProposalDetailErasure,
+        AuditEntry,
+        std::result::Result<(), String>,
+    )> {
         let transaction = self.begin_verified_transaction(client).await?;
         let plan =
             load_erasure_plan(&transaction, &self.context.registry, scope.clone(), true).await?;
@@ -790,7 +781,12 @@ impl ProposalRetentionOperatorService {
             erasure,
             correlation,
         )?;
-        let acknowledged = transaction.commit().await.is_ok();
+        let transaction_id: String = transaction
+            .query_one("SELECT pg_current_xact_id()::text", &[])
+            .await
+            .map_err(|_| ProposalRetentionError::Unavailable)?
+            .get(0);
+        let acknowledged = transaction.commit().await.map_err(|_| transaction_id);
         Ok((plan, erasure, entry, acknowledged))
     }
 
@@ -1938,6 +1934,65 @@ async fn proposal_tables_exist(client: &impl GenericClient) -> Result<bool> {
 
 fn map_retention_error(_error: tokio_postgres::Error) -> ProposalRetentionError {
     ProposalRetentionError::Unavailable
+}
+
+impl ProposalRetentionOperatorService {
+    /// Whether the erasure transaction `transaction_id` committed, read on a
+    /// fresh connection after its COMMIT returned an error. The verified
+    /// transaction first waits, under the lock timeout, for the Registry lock
+    /// an erasure still committing holds. It answers committed only when that
+    /// transaction's own status is committed and the detail `scope` names is
+    /// erased: the status tells this erasure from a re-erase or a concurrent
+    /// operator's, and the detail tells that its effect is really there,
+    /// which the status alone does not after a failover to a standby that
+    /// never received the COMMIT. An aborted transaction is not committed.
+    /// `None` when neither can be proved.
+    async fn erasure_transaction_committed(
+        &self,
+        pool: &crate::postgres::RuntimePool,
+        scope: ProposalDetailErasureScope<'_>,
+        transaction_id: &str,
+    ) -> Option<bool> {
+        let mut client = pool.get().await.ok()?;
+        let transaction = self.begin_verified_transaction(&mut client).await.ok()?;
+        let plan = load_erasure_plan(&transaction, &self.context.registry, scope, false)
+            .await
+            .ok()?;
+        let status: Option<String> = transaction
+            .query_one("SELECT pg_xact_status($1::text::xid8)", &[&transaction_id])
+            .await
+            .ok()?
+            .get(0);
+        // The read writes nothing; dropping the transaction rolls it back
+        // and releases the Registry lock.
+        match status.as_deref() {
+            Some("committed") if plan.detail_erased => Some(true),
+            Some("aborted") => Some(false),
+            _ => None,
+        }
+    }
+
+    /// The audit outcome an erasure whose COMMIT returned an error records,
+    /// read back for the transaction `transaction_id`.
+    #[cfg(feature = "postgres-test")]
+    #[doc(hidden)]
+    pub async fn read_back_erasure_for_test(
+        &self,
+        scope: ProposalDetailErasureScope<'_>,
+        transaction_id: &str,
+    ) -> &'static str {
+        let Ok(pool) = self.context.migration_connection.build_pool() else {
+            return "unfinished";
+        };
+        match self
+            .erasure_transaction_committed(&pool, scope, transaction_id)
+            .await
+        {
+            Some(true) => "erased",
+            Some(false) => "failed",
+            None => "unfinished",
+        }
+    }
 }
 
 #[cfg(test)]

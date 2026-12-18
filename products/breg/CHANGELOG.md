@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Fixed: an Evidence retention or Proposal detail erasure whose COMMIT
+  returned an error is recorded with the outcome the database holds. The
+  read-back waits, under the lock timeout, for a commit still in flight, and
+  answers `erased` only when the erasure's own transaction committed and its
+  effect is present, `failed` when it aborted, and `unfinished` otherwise. A
+  commit still landing was recorded `failed`, and a re-erase or a concurrent
+  operator's erasure could be recorded as this one's. Refs #1604.
 - Fixed: `bregctl status` reports `instanceClaim.matches`, and its text output
   leads with `bregctl instance-claim adopt` when the instance claim names
   another database. A logically restored copy reported `ready` with no sign
