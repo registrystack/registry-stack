@@ -20,7 +20,13 @@ type Context = FunctionContext<'publish-dhis2'>
 type Store = Context['store']['receipts']
 type Births = Context['asService']['births']
 type Action = 'deliver' | 'withdraw'
-type Pending = { version: number; contentDigest: string | null; action: Action; values: Record<string, string> }
+// `carried` holds values an earlier unconfirmed action stored, as the last DHIS2
+// read showed them, so a later action still owns them until a read confirms
+// them absent or replaced.
+type Pending = {
+  version: number; contentDigest: string | null; action: Action; values: Record<string, string>
+  carried?: Record<string, string>
+}
 // What one period holds in DHIS2 on the publisher's behalf, as last confirmed.
 export type Receipt = {
   period: string
@@ -44,6 +50,12 @@ class Attention extends Error {
 
 function refusalCodes(result: ImportResult): string[] | undefined {
   return result.kind === 'refused' ? result.codes : undefined
+}
+
+/** Every value map a receipt holds the publisher's values in. */
+function ownedValues(receipt: Receipt | null): Record<string, string>[] {
+  if (receipt === null) return []
+  return [receipt.values, receipt.pending?.values ?? {}, receipt.pending?.carried ?? {}]
 }
 
 class Run {
@@ -119,12 +131,10 @@ class Run {
     target: { version: number; contentDigest: string | null; action: Action; desired: Desired }): Promise<string> {
     const pe = dhis2Period(period)
     const before = await this.#client.values(this.#mapping, pe)
-    const recorded = (key: string) => receipt !== null && (Object.hasOwn(receipt.values, key)
-      || (receipt.pending !== undefined && Object.hasOwn(receipt.pending.values, key)))
-    const owned = (key: string, value: string) => receipt !== null &&
-      (receipt.values[key] === value || receipt.pending?.values[key] === value)
-    const keys = new Set([...target.desired.keys(), ...Object.keys(receipt?.values ?? {}),
-      ...Object.keys(receipt?.pending?.values ?? {})])
+    const maps = ownedValues(receipt)
+    const recorded = (key: string) => maps.some(map => Object.hasOwn(map, key))
+    const owned = (key: string, value: string) => maps.some(map => Object.hasOwn(map, key) && map[key] === value)
+    const keys = new Set([...target.desired.keys(), ...maps.flatMap(map => Object.keys(map))])
     const upserts = new Map<string, string | null>()
     const deletes = new Map<string, string | null>()
     for (const key of keys) {
@@ -162,8 +172,20 @@ class Run {
     // Recorded before sending, so a run that stops after the send can still
     // recognise these values as the publisher's.
     const base: Receipt = receipt ?? { period, version: 0, contentDigest: null, state: 'none', values: {} }
-    entry = await this.#write(period, { ...base,
-      pending: { version: target.version, contentDigest: target.contentDigest, action: target.action, values } }, entry)
+    // A pending action this one replaces may have stored values no confirmed
+    // receipt records. Those DHIS2 still holds as the publisher stored them
+    // stay owned until a later read confirms them absent or replaced.
+    const carried: Record<string, string> = {}
+    for (const map of [receipt?.pending?.values ?? {}, receipt?.pending?.carried ?? {}]) {
+      for (const [key, value] of Object.entries(map)) {
+        const held = before.get(key)
+        if (held?.value === value && held.storedBy === this.#user && base.values[key] !== value && values[key] !== value) carried[key] = value
+      }
+    }
+    entry = await this.#write(period, { ...base, pending: {
+      version: target.version, contentDigest: target.contentDigest, action: target.action, values,
+      ...(Object.keys(carried).length && { carried }),
+    } }, entry)
 
     let refused: ImportResult | undefined
     for (const [changes, strategy] of [[upserts, 'CREATE_AND_UPDATE'], [deletes, 'DELETE']] as const) {
@@ -195,7 +217,7 @@ class Run {
   /** Removes every value the receipt owns, for a confirmed withdrawal of the delivered version. */
   async withdraw(period: string, receipt: Receipt, entry: string | null, version: number): Promise<void> {
     const desired: Desired = new Map()
-    for (const key of [...Object.keys(receipt.values), ...Object.keys(receipt.pending?.values ?? {})]) desired.set(key, null)
+    for (const key of ownedValues(receipt).flatMap(map => Object.keys(map))) desired.set(key, null)
     const outcome = await this.apply(period, receipt, entry, { version, contentDigest: null, action: 'withdraw', desired })
     this.record(period, version, outcome)
   }

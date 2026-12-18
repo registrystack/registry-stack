@@ -95,7 +95,10 @@ example `ownership-uncertain`, `import-refused` (with DHIS2 error codes),
   period. They hold each value under its five-part target key: data element,
   period, organisation unit, category option combination and attribute option
   combination. A receipt is written as pending before a send, so a run that
-  stopped after DHIS2 accepted values can recognise them as its own.
+  stopped after DHIS2 accepted values can recognise them as its own. When a
+  correction or withdrawal replaces a pending action that was never
+  confirmed, the receipt keeps the values that action stored until a DHIS2
+  read shows them removed or replaced.
 - A value is the publisher's to change only while DHIS2 holds it as the
   token's account stored it and as a receipt records it. A value someone
   entered or changed stops that period. The value is left in place.

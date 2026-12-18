@@ -92,6 +92,77 @@ test('a run that stopped after sending finishes from its pending receipt without
   assert.equal(dhis2.imports().length, posts)
 })
 
+// DHIS2 applies the next real import, then the connection fails and so does the
+// reconciling read, so the run stops with the values stored and unconfirmed.
+function loseNextOutcome(dhis2) {
+  const fetch = dhis2.fetch
+  dhis2.crashAfterApply()
+  let sent = false
+  dhis2.fetch = async (input, init) => {
+    const url = new URL(input)
+    if (sent && (init?.method ?? 'GET') === 'GET' && url.pathname === '/api/dataValueSets') throw new TypeError('fetch failed')
+    if (init?.method === 'POST' && url.searchParams.get('dryRun') === 'false') sent = true
+    return fetch(input, init)
+  }
+  return () => { dhis2.fetch = fetch }
+}
+
+// The next real DELETE import fails before it reaches DHIS2.
+function failNextDelete(dhis2) {
+  const fetch = dhis2.fetch
+  dhis2.fetch = async (input, init) => {
+    const search = new URL(input).searchParams
+    if (init?.method === 'POST' && search.get('importStrategy') === 'DELETE' && search.get('dryRun') === 'false') {
+      dhis2.fetch = fetch
+      throw new TypeError('fetch failed')
+    }
+    return fetch(input, init)
+  }
+}
+
+const stored = (dhis2, period) => [...dhis2.values].filter(([k, value]) => k.includes('|' + period + '|') && !value.deleted).length
+const prefix = ['births', origin, ids.dataSet, 'births-to-dhis2-1', ''].join('|')
+
+test('a withdrawal over an unconfirmed delivery still removes the values that delivery stored', async () => {
+  const { breg, dhis2, run } = deployment()
+  breg.release.publish('2026-03', 1)
+  const restore = loseNextOutcome(dhis2)
+  await assert.rejects(run(), { code: 'function.publish-unavailable' })
+  restore()
+  assert.equal(stored(dhis2, '202603'), 6)
+  breg.release.withdraw('2026-03', 1)
+  failNextDelete(dhis2)
+  const second = await run()
+  assert.deepEqual(outcomes(second.body).map(entry => entry.slice(0, 3)), [['2026-03', 1, 'attention']])
+  assert.equal(stored(dhis2, '202603'), 6)
+  const third = await run()
+  assert.deepEqual(outcomes(third.body), [['2026-03', 1, 'withdrawn']])
+  assert.equal(stored(dhis2, '202603'), 0)
+})
+
+test('a correction over an unconfirmed correction removes a value only the earlier one added', async () => {
+  const { breg, dhis2, store, run } = deployment()
+  const added = key('2026-03', 'south', 'female')
+  breg.release.publish('2026-03', 1, { cells: { 'south,female': 'suppressed' } })
+  await run()
+  breg.release.publish('2026-03', 2)
+  const restore = loseNextOutcome(dhis2)
+  await assert.rejects(run(), { code: 'function.publish-unavailable' })
+  restore()
+  assert.equal(dhis2.current(added), '10')
+  breg.release.publish('2026-03', 3, { cells: { 'south,female': 'suppressed' } })
+  // This run's recheck window has moved past March, so the scan meets version 3
+  // while version 2 is still pending.
+  await store.put('runs', 'recheck', JSON.stringify({ after: prefix + '2026-03' }), {})
+  failNextDelete(dhis2)
+  const second = await run()
+  assert.deepEqual(outcomes(second.body).map(entry => entry.slice(0, 3)), [['2026-03', 3, 'attention']])
+  assert.equal(dhis2.current(added), '10')
+  await run()
+  assert.equal(dhis2.current(added), undefined)
+  assert.equal(stored(dhis2, '202603'), 5)
+})
+
 test('a partial conflict is a failure even when DHIS2 imported the rest, and the next run completes it', async () => {
   const { breg, dhis2, run } = deployment()
   breg.release.publish('2026-03', 1)
