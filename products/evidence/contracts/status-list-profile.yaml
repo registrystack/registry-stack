@@ -139,7 +139,7 @@ draft_comparison:
         chain for its signing key. No change; this is recorded so nobody
         claims HAIP status conformance without that chain.
     - verifier: MOSIP vc-verifier v1.10.0 (Inji Verify and Inji Wallet)
-      sees: nothing. It has no Token Status List code for any format.
+      sees: nothing. It has no Token Status List check for SD-JWT VC. Its develop branch adds one for mdoc only.
       risk: >-
         An SD-JWT VC `status` claim is ignored and the credential still
         verifies, so a suspended or revoked credential shows as valid.
