@@ -316,7 +316,8 @@ pub struct UserType {
     pub id: String,
     /// The ThunderID type name users of this type carry.
     pub name: String,
-    /// Optional string attributes beyond username, email and password.
+    /// Optional attributes beyond username, email and password. Each is a
+    /// string unless a product's identity facts declare it `string-array`.
     #[serde(
         default,
         skip_serializing_if = "Vec::is_empty",
