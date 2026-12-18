@@ -494,6 +494,37 @@ at Pod scope, while `dependencyEgress` admits Evidence issuer and source paths.
 Secret separation, the Unix socket, provider policy, and Evidence's fixed
 source bindings remain the authorisation boundaries.
 
+### Credential status reconciliation
+
+Set `evidence.credentialStatus.reconcile.schedule` to render a CronJob that
+reconciles one requirement's credential status entries with BReg. Its
+`status-extract` init container runs `bregctl data status-extract` in the BReg
+image with a private-key JWT, and its `reconcile` container runs
+`evidence credential-status reconcile` on the result. The extract is as
+sensitive as the register, so it stays in a memory-backed volume and the
+reconcile command removes it on every exit. Runs never overlap and are not
+retried. Exit 4 is a guard stop that changes nothing: a person reads the
+extract digest from the job's JSON report and reruns the command with
+`--accept-guard <digest>`. The status database URLs and
+`credentialStatus.hookSources[].hmacSha256KeyRef` keys are ordinary secret
+references in `evidence.runtimeSecrets`. Admit the status database in
+`evidence.networkPolicy.dependencyEgress`, which the serving Pod and the job
+both receive.
+
+| Value | Meaning |
+| --- | --- |
+| `evidence.credentialStatus.reconcile.schedule` | Cron schedule. Empty renders no CronJob |
+| `evidence.credentialStatus.reconcile.requirement` | Handle of the requirement whose `sourceChanges` mapping the extract serves |
+| `evidence.credentialStatus.reconcile.bregUrl` | HTTPS base URL of BReg (bregctl accepts HTTP only for loopback) |
+| `evidence.credentialStatus.reconcile.recordType`, `.profile`, `.fields`, `.statusField`, `.publisher`, `.mapping` | The matching `bregctl data status-extract` arguments. The job mounts `breg.package` read-only for `--package` |
+| `evidence.credentialStatus.reconcile.tokenEndpoint`, `.clientId`, `.issuer`, `.resource`, `.scopes` | Private-key JWT client credentials for BReg |
+| `evidence.credentialStatus.reconcile.privateJwkSecretName` | Secret holding the client's private JWK under the key `private.jwk`. Only the extract step receives it, and the reconcile container never does |
+| `evidence.credentialStatus.reconcile.extractSizeLimit` | Size limit of the in-memory extract volume, `64Mi` by default |
+| `evidence.credentialStatus.reconcile.bregEgress` | Egress rules for BReg and the token endpoint, admitted for the job only |
+
+The job writes its audit record to `evidence.audit.existingClaim`, so that
+claim must be mountable by the job while Evidence serves.
+
 ## Evidence OpenID4VP verifier contract
 
 `evidenceOid4vp` deploys the optional `evidence-oid4vp` verifier front end

@@ -546,6 +546,36 @@ evidence:
           k8s-app: kube-dns
     dependencyEgress: []
     transitEgress: []
+  credentialStatus:
+    # A CronJob that writes a status extract from BReg with bregctl, then runs
+    # `evidence credential-status reconcile` on it. The extract stays in a
+    # memory volume and the reconcile command removes it. Exit 4 is a guard
+    # stop: a person reruns with --accept-guard and the digest it printed.
+    reconcile:
+      # Empty renders no CronJob.
+      schedule: ""
+      requirement: ""
+      # HTTPS base URL of BReg; bregctl accepts HTTP only for loopback.
+      bregUrl: ""
+      recordType: ""
+      profile: ""
+      fields: []
+      statusField: ""
+      publisher: ""
+      mapping: ""
+      tokenEndpoint: ""
+      clientId: ""
+      issuer: ""
+      resource: ""
+      scopes: []
+      # Secret holding the client's private JWK under the key private.jwk.
+      # Only the extract step mounts it.
+      privateJwkSecretName: ""
+      extractSizeLimit: 64Mi
+      # Egress to BReg and the token endpoint, added to the job's policy
+      # beside networkPolicy.dependencyEgress (which reaches the status
+      # database).
+      bregEgress: []
   nodeSelector: {}
   tolerations: []
   affinity: {}
