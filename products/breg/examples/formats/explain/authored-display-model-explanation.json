@@ -300,8 +300,6 @@
           "/statisticalDatasets/entry-counts/disclosure/type",
           "/statisticalDatasets/entry-counts/disclosure/minimumCount",
           "/statisticalDatasets/entry-counts/disclosure/roundingBase",
-          "/statisticalDatasets/entry-counts/disclosure/contributor",
-          "/statisticalDatasets/entry-counts/disclosure/contributor/type",
           "/actions",
           "/actions/register-entry",
           "/actions/register-entry/label",
@@ -602,7 +600,7 @@
   "registryId": "labelled-directory",
   "requiresPostgis": false,
   "reviewAuthorities": [],
-  "revision": "sha256:fdd3559b887ab4c5b6d046acb50a98ed01f0b145589d667e159b63695658dc01",
+  "revision": "sha256:595caee092b5560d2e7558431ac4811294a5ee071ef7c2944fa1d6f9579f337c",
   "statisticalDatasets": [
     {
       "accessProfiles": {
@@ -626,7 +624,7 @@
           "writableFields": []
         }
       },
-      "definitionDigest": "sha256:4bce92b15075b6ef40113059abaf193e1a87e7919ca4356a82559507648d07df",
+      "definitionDigest": "sha256:7207fef3c6e7d92e282b5015cbb95cb67670bb124fcd06ea533d4f4fb0c25a9c",
       "dependencyEntities": [
         "entry"
       ],
@@ -645,9 +643,6 @@
         }
       ],
       "disclosure": {
-        "contributor": {
-          "type": "each-record"
-        },
         "method": "minimum-count-and-rounding",
         "minimumCount": 5,
         "roundingBase": 5
