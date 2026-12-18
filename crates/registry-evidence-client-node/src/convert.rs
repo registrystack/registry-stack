@@ -996,7 +996,6 @@ pub fn config_from_json(value: &Value) -> Result<EvidenceClientConfig, ConfigErr
             "maximumResponseBytes",
             "maxMetadataBytes",
             "statusWhenUnavailable",
-            "maximumStatusListBytes",
             "refuseDevelopmentPeer",
         ],
         "the client configuration",
@@ -1012,7 +1011,6 @@ pub fn config_from_json(value: &Value) -> Result<EvidenceClientConfig, ConfigErr
             "maximumResponseBytes",
             "maxMetadataBytes",
             "statusWhenUnavailable",
-            "maximumStatusListBytes",
             "refuseDevelopmentPeer",
         ],
         "client configuration",
@@ -1089,12 +1087,6 @@ pub fn config_from_json(value: &Value) -> Result<EvidenceClientConfig, ConfigErr
         optional_string(object, "statusWhenUnavailable").map_err(ConfigError::Shape)?
     {
         config = config.with_status_when_unavailable(when_unavailable(&word)?);
-    }
-    // The 1 byte to 4 MiB range is the real client's own refusal.
-    if let Some(maximum_bytes) =
-        optional_u64(object, "maximumStatusListBytes").map_err(ConfigError::Shape)?
-    {
-        config = config.with_maximum_status_list_bytes(maximum_bytes);
     }
 
     Ok(config)
@@ -1910,21 +1902,18 @@ mod tests {
     }
 
     #[test]
-    fn the_status_settings_default_to_refuse_and_one_mebibyte_and_reach_the_config() {
+    fn the_status_setting_defaults_to_refuse_and_reaches_the_config() {
         let default =
             config_from_json(&valid_config_json_with_static_token()).expect("the config converts");
         assert_eq!(default.status_when_unavailable(), WhenUnavailable::Refuse);
-        assert_eq!(default.maximum_status_list_bytes(), 1_048_576);
 
         let mut configured = valid_config_json_with_static_token();
         configured["statusWhenUnavailable"] = serde_json::json!("accept");
-        configured["maximumStatusListBytes"] = serde_json::json!(4_194_304);
         let configured = config_from_json(&configured).expect("the config converts");
         assert_eq!(
             configured.status_when_unavailable(),
             WhenUnavailable::Accept
         );
-        assert_eq!(configured.maximum_status_list_bytes(), 4_194_304);
 
         let mut refusing = valid_config_json_with_static_token();
         refusing["statusWhenUnavailable"] = serde_json::json!("refuse");

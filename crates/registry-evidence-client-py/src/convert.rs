@@ -1028,12 +1028,10 @@ pub fn config_from_parts_with_authorization_durations(
     Ok(config)
 }
 
-/// Apply the credential status settings. The word is checked here; the 1 byte
-/// to 4 MiB bound is the real client's own refusal.
+/// Apply the credential status setting, whose word is checked here.
 pub fn with_status_settings(
     config: EvidenceClientConfig,
     status_when_unavailable: Option<&str>,
-    maximum_status_list_bytes: Option<u64>,
 ) -> Result<EvidenceClientConfig, ConfigError> {
     let mut config = config;
     if let Some(word) = status_when_unavailable {
@@ -1046,9 +1044,6 @@ pub fn with_status_settings(
                 )))
             }
         });
-    }
-    if let Some(maximum_bytes) = maximum_status_list_bytes {
-        config = config.with_maximum_status_list_bytes(maximum_bytes);
     }
     Ok(config)
 }
@@ -1881,28 +1876,25 @@ mod tests {
     }
 
     #[test]
-    fn the_status_settings_default_to_refuse_and_one_mebibyte_and_reach_the_config() {
-        let default = with_status_settings(static_token_config(), None, None)
-            .expect("no setting is well-shaped");
+    fn the_status_setting_defaults_to_refuse_and_reaches_the_config() {
+        let default =
+            with_status_settings(static_token_config(), None).expect("no setting is well-shaped");
         assert_eq!(default.status_when_unavailable(), WhenUnavailable::Refuse);
-        assert_eq!(default.maximum_status_list_bytes(), 1_048_576);
 
-        let configured =
-            with_status_settings(static_token_config(), Some("accept"), Some(4_194_304))
-                .expect("the settings are well-shaped");
+        let configured = with_status_settings(static_token_config(), Some("accept"))
+            .expect("the setting is well-shaped");
         assert_eq!(
             configured.status_when_unavailable(),
             WhenUnavailable::Accept
         );
-        assert_eq!(configured.maximum_status_list_bytes(), 4_194_304);
 
-        let refusing = with_status_settings(static_token_config(), Some("refuse"), None)
+        let refusing = with_status_settings(static_token_config(), Some("refuse"))
             .expect("the setting is well-shaped");
         assert_eq!(refusing.status_when_unavailable(), WhenUnavailable::Refuse);
 
         for word in ["ignore", "Accept", ""] {
             assert!(matches!(
-                with_status_settings(static_token_config(), Some(word), None),
+                with_status_settings(static_token_config(), Some(word)),
                 Err(ConfigError::Shape(_))
             ));
         }

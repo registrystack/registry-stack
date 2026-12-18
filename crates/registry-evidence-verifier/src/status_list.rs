@@ -451,30 +451,15 @@ pub struct CredentialStatusPolicy {
 }
 
 impl CredentialStatusPolicy {
-    /// Largest status list token a policy reads by default, in bytes.
-    pub const DEFAULT_MAXIMUM_LIST_BYTES: u64 = StatusPolicy::DEFAULT_MAX_TOKEN_BYTES as u64;
-    /// Largest `maximumListBytes` a policy may state.
-    pub const MAXIMUM_LIST_BYTES_LIMIT: u64 = MAX_TOKEN_BYTES_LIMIT as u64;
-
-    /// # Errors
-    /// Refuses a `maximum_list_bytes` outside 1 through
-    /// [`Self::MAXIMUM_LIST_BYTES_LIMIT`].
-    pub fn new(
-        when_unavailable: WhenUnavailable,
-        maximum_list_bytes: u64,
-    ) -> Result<Self, StatusPolicyError> {
-        let bytes =
-            usize::try_from(maximum_list_bytes).map_err(|_| StatusPolicyError::TokenBytes)?;
-        let defaults = StatusPolicy::default();
-        Ok(Self {
+    /// The list token is read under the fixed bounds of
+    /// [`StatusPolicy::default`], at most
+    /// [`StatusPolicy::DEFAULT_MAX_TOKEN_BYTES`].
+    #[must_use]
+    pub fn new(when_unavailable: WhenUnavailable) -> Self {
+        Self {
             when_unavailable,
-            list: StatusPolicy::new(
-                bytes,
-                defaults.min_ttl_seconds(),
-                defaults.max_ttl_seconds(),
-                defaults.max_expiry_horizon_seconds(),
-            )?,
-        })
+            list: StatusPolicy::default(),
+        }
     }
 
     #[must_use]
@@ -525,10 +510,7 @@ impl CredentialStatusPolicy {
 
 impl Default for CredentialStatusPolicy {
     fn default() -> Self {
-        Self {
-            when_unavailable: WhenUnavailable::Refuse,
-            list: StatusPolicy::default(),
-        }
+        Self::new(WhenUnavailable::Refuse)
     }
 }
 
@@ -990,8 +972,7 @@ mod tests {
     fn suspended_and_revoked_always_refuse_and_unavailable_follows_the_policy() {
         let unavailable = StatusOutcome::Unavailable(StatusUnavailable::Expired);
         let refuse = CredentialStatusPolicy::default();
-        let accept =
-            CredentialStatusPolicy::new(WhenUnavailable::Accept, 1_048_576).expect("policy");
+        let accept = CredentialStatusPolicy::new(WhenUnavailable::Accept);
         for policy in [refuse, accept] {
             assert_eq!(policy.decide(StatusOutcome::Valid), Ok(()));
             assert_eq!(
@@ -1008,24 +989,14 @@ mod tests {
     }
 
     #[test]
-    fn the_credential_status_policy_holds_the_contract_bounds() {
+    fn the_credential_status_policy_reads_a_list_under_the_fixed_bound() {
         let policy = CredentialStatusPolicy::default();
         assert_eq!(policy.when_unavailable(), WhenUnavailable::Refuse);
         assert_eq!(policy.maximum_list_bytes(), 1_048_576);
-        for bytes in [1, CredentialStatusPolicy::MAXIMUM_LIST_BYTES_LIMIT] {
-            assert!(CredentialStatusPolicy::new(WhenUnavailable::Refuse, bytes).is_ok());
-        }
-        for bytes in [
-            0,
-            CredentialStatusPolicy::MAXIMUM_LIST_BYTES_LIMIT + 1,
-            u64::MAX,
-        ] {
-            assert_eq!(
-                CredentialStatusPolicy::new(WhenUnavailable::Refuse, bytes),
-                Err(StatusPolicyError::TokenBytes)
-            );
-        }
-        assert_eq!(CredentialStatusPolicy::MAXIMUM_LIST_BYTES_LIMIT, 4_194_304);
+        assert_eq!(
+            CredentialStatusPolicy::new(WhenUnavailable::Accept).maximum_list_bytes(),
+            StatusPolicy::DEFAULT_MAX_TOKEN_BYTES
+        );
     }
 
     #[test]

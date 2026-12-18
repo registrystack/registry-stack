@@ -198,8 +198,7 @@ stay offline and judge the status unavailable. A suspended or revoked
 credential is refused with `kind: "verification"` and `code: "status"`. A list
 that could not be obtained is unavailable, which refuses the credential unless
 the client is built with `statusWhenUnavailable: "accept"` (the default is
-`"refuse"`). `maximumStatusListBytes` bounds the list read, 1 through 4194304
-bytes, 1048576 by default.
+`"refuse"`). The list token is read up to 1048576 bytes, a fixed bound.
 
 A verified result's `credentialStatus` is `"valid"` or, under `"accept"`,
 `"unavailable"`; it is absent for a credential that carries no status

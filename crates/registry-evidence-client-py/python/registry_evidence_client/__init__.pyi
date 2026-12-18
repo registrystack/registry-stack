@@ -509,7 +509,6 @@ class EvidenceClient:
         authorization: Optional[Mapping[str, Any]] = ...,
         refuse_development_peer: bool = False,
         status_when_unavailable: Optional[Literal["refuse", "accept"]] = ...,
-        maximum_status_list_bytes: Optional[int] = ...,
     ) -> None: ...
     @staticmethod
     def from_profile(

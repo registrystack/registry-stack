@@ -45,9 +45,7 @@ export declare class EvidenceClient {
    * `maxMetadataBytes` bounds the documents `discover` and `fetchJwks` read,
    * which are neither signed nor verified, and is a separate decision.
    * `statusWhenUnavailable` (`refuse` by default, or `accept`) decides a
-   * credential whose status list could not be obtained, and
-   * `maximumStatusListBytes` (1 MiB by default, 4 MiB at most) bounds the
-   * list `requestAndVerify` fetches.
+   * credential whose status list could not be obtained.
    */
   constructor(config: any)
   /**

@@ -16,7 +16,7 @@
 use std::path::Path;
 
 use registry_evidence_verifier::model::ChannelKind;
-use registry_evidence_verifier::status_list::{CredentialStatusPolicy, WhenUnavailable};
+use registry_evidence_verifier::status_list::WhenUnavailable;
 use registry_evidence_verifier::verifier::{
     EvidenceVerificationPolicyDocument, HolderBoundDeclaration,
     HolderBoundPresentationPolicyDocument, MAXIMUM_ASSERTION_LIFETIME_SECONDS,
@@ -93,7 +93,6 @@ type AssertionLifetime =
 type ClockSkew = BoundedU64<0, MAXIMUM_CLOCK_SKEW_SECONDS>;
 type KeyBindingAge = BoundedU64<MINIMUM_KEY_BINDING_AGE_SECONDS, MAXIMUM_KEY_BINDING_AGE_SECONDS>;
 type CredentialAge = BoundedU64<MINIMUM_CREDENTIAL_AGE_SECONDS, MAXIMUM_CREDENTIAL_AGE_SECONDS>;
-type MaximumListBytes = BoundedU64<1, { CredentialStatusPolicy::MAXIMUM_LIST_BYTES_LIMIT }>;
 /// Most channels `acceptedChannels` can name: the closed vocabulary has two.
 const MAXIMUM_ACCEPTED_CHANNELS: usize = 2;
 type ListItems = BoundedU32<1, 64>;
@@ -322,15 +321,13 @@ impl PolicyFile for HolderBoundPolicyFile {
     }
 }
 
-/// The `credentialStatus` member of a version 2 policy, as written. Either
+/// The `credentialStatus` member of a version 2 policy, as written. Its
 /// member may be omitted for its default.
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct CredentialStatusFile {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     when_unavailable: Option<WhenUnavailable>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    maximum_list_bytes: Option<MaximumListBytes>,
 }
 
 /// `credentialStatus` is a version 2 member: a version 1 document stays
@@ -714,11 +711,11 @@ maximumAssertionLifetimeSeconds: 3600
     }
 
     /// Version 2 of both documents adds `credentialStatus`; version 1 stays
-    /// closed to it, and the member's own bounds are the contract's.
+    /// closed to it, and the member is closed to anything but `whenUnavailable`.
     #[test]
     fn credential_status_reads_under_version_2_only() {
         let version_2 = |text: String| text.replacen("-policy/v1\n", "-policy/v2\n", 1);
-        let status = "credentialStatus:\n  whenUnavailable: accept\n  maximumListBytes: 4194304\n";
+        let status = "credentialStatus:\n  whenUnavailable: accept\n";
         let policy = read_verification_policy(
             "policy.yaml",
             format!("{}{status}", version_2(verification_policy())).as_bytes(),
@@ -726,7 +723,6 @@ maximumAssertionLifetimeSeconds: 3600
         .expect("the version 2 policy reads");
         let stated = policy.credential_status.expect("credentialStatus is read");
         assert_eq!(stated.when_unavailable, WhenUnavailable::Accept);
-        assert_eq!(stated.maximum_list_bytes, 4_194_304);
         let holder_bound =
             read_holder_bound_policy("policy.yaml", version_2(holder_bound_policy()).as_bytes())
                 .expect("the version 2 holder-bound policy reads");
@@ -746,12 +742,12 @@ maximumAssertionLifetimeSeconds: 3600
                 "/credentialStatus",
             ),
             (
-                "too many bytes",
+                "a list size bound, which is fixed",
                 format!(
-                    "{}credentialStatus:\n  maximumListBytes: 4194305\n",
+                    "{}credentialStatus:\n  maximumListBytes: 1048576\n",
                     version_2(verification_policy())
                 ),
-                "config.out-of-range",
+                "config.unknown-key",
                 "/credentialStatus/maximumListBytes",
             ),
             (

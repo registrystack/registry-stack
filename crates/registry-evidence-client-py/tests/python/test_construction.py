@@ -175,7 +175,6 @@ class ConstructionTest(unittest.TestCase):
             max_metadata_bytes=None,
             authorization=None,
             status_when_unavailable=None,
-            maximum_status_list_bytes=None,
         )
         self.assertIsInstance(client, revc.EvidenceClient)
 
@@ -184,15 +183,9 @@ class ConstructionTest(unittest.TestCase):
             "https://example.org", fixtures.VALID_JWKS, [], "test-token", **options
         )
 
-    def test_the_status_list_bound_takes_one_byte_through_four_mebibytes(self):
-        for maximum in (1, 1_048_576, 4_194_304):
-            with self.subTest(maximum=maximum):
-                self.assertIsInstance(
-                    self._client(maximum_status_list_bytes=maximum), revc.EvidenceClient
-                )
-        for maximum in (0, 4_194_305, -1, True, 2**64, 1.5, "1024"):
-            with self.subTest(maximum=maximum), self.assertRaises(revc.ConfigurationError):
-                self._client(maximum_status_list_bytes=maximum)
+    def test_the_status_list_bound_is_fixed_and_not_an_option(self):
+        with self.assertRaises(TypeError):
+            self._client(maximum_status_list_bytes=1_048_576)
 
     def test_status_when_unavailable_is_refuse_or_accept(self):
         for word in ("refuse", "accept"):

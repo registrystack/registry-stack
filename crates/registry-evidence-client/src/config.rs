@@ -85,7 +85,6 @@ pub struct EvidenceClientConfig {
     pub(crate) maximum_response_bytes: u64,
     pub(crate) max_metadata_bytes: u64,
     status_when_unavailable: WhenUnavailable,
-    maximum_status_list_bytes: u64,
 }
 
 impl EvidenceClientConfig {
@@ -108,7 +107,6 @@ impl EvidenceClientConfig {
             maximum_response_bytes: DEFAULT_MAXIMUM_RESPONSE_BYTES,
             max_metadata_bytes: DEFAULT_MAX_METADATA_BYTES,
             status_when_unavailable: WhenUnavailable::Refuse,
-            maximum_status_list_bytes: CredentialStatusPolicy::DEFAULT_MAXIMUM_LIST_BYTES,
         })
     }
 
@@ -156,7 +154,6 @@ impl EvidenceClientConfig {
             maximum_response_bytes: DEFAULT_MAXIMUM_RESPONSE_BYTES,
             max_metadata_bytes: DEFAULT_MAX_METADATA_BYTES,
             status_when_unavailable: WhenUnavailable::Refuse,
-            maximum_status_list_bytes: CredentialStatusPolicy::DEFAULT_MAXIMUM_LIST_BYTES,
         }
     }
 
@@ -203,7 +200,6 @@ impl EvidenceClientConfig {
             maximum_response_bytes: DEFAULT_MAXIMUM_RESPONSE_BYTES,
             max_metadata_bytes: DEFAULT_MAX_METADATA_BYTES,
             status_when_unavailable: WhenUnavailable::Refuse,
-            maximum_status_list_bytes: CredentialStatusPolicy::DEFAULT_MAXIMUM_LIST_BYTES,
         }
     }
 
@@ -260,31 +256,15 @@ impl EvidenceClientConfig {
         self
     }
 
-    /// Bound the status list token a status check reads, 1 byte through
-    /// 4 MiB; 1 MiB by default. A larger list is unavailable.
-    #[must_use]
-    pub fn with_maximum_status_list_bytes(mut self, maximum_status_list_bytes: u64) -> Self {
-        self.maximum_status_list_bytes = maximum_status_list_bytes;
-        self
-    }
-
     #[must_use]
     pub fn status_when_unavailable(&self) -> WhenUnavailable {
         self.status_when_unavailable
     }
 
-    #[must_use]
-    pub fn maximum_status_list_bytes(&self) -> u64 {
-        self.maximum_status_list_bytes
-    }
-
     /// How this relying party judges a credential that carries a status
     /// reference, as a version 2 verification policy states it.
-    pub(crate) fn credential_status(&self) -> Result<CredentialStatusPolicy, EvidenceClientError> {
-        CredentialStatusPolicy::new(self.status_when_unavailable, self.maximum_status_list_bytes)
-            .map_err(|_| {
-                EvidenceClientError::configuration("the status list bound must be 1 byte to 4 MiB")
-            })
+    pub(crate) fn credential_status(&self) -> CredentialStatusPolicy {
+        CredentialStatusPolicy::new(self.status_when_unavailable)
     }
 
     #[must_use]
@@ -406,7 +386,6 @@ impl EvidenceClientConfig {
                 "the timeouts must be greater than zero",
             ));
         }
-        self.credential_status()?;
         Ok(())
     }
 }
@@ -426,7 +405,6 @@ impl fmt::Debug for EvidenceClientConfig {
             .field("maximum_response_bytes", &self.maximum_response_bytes)
             .field("max_metadata_bytes", &self.max_metadata_bytes)
             .field("status_when_unavailable", &self.status_when_unavailable)
-            .field("maximum_status_list_bytes", &self.maximum_status_list_bytes)
             .finish_non_exhaustive()
     }
 }
@@ -673,31 +651,20 @@ mod tests {
     }
 
     #[test]
-    fn the_status_settings_default_to_the_policy_defaults_and_hold_its_bounds() {
+    fn the_status_setting_defaults_to_the_policy_default() {
         let default = config("https://evidence.example.org");
         assert_eq!(default.status_when_unavailable(), WhenUnavailable::Refuse);
-        assert_eq!(default.maximum_status_list_bytes(), 1_048_576);
         assert_eq!(
             default.credential_status(),
-            Ok(CredentialStatusPolicy::default())
+            CredentialStatusPolicy::default()
         );
-        for bytes in [1, 4_194_304] {
-            assert!(config("https://evidence.example.org")
-                .with_status_when_unavailable(WhenUnavailable::Accept)
-                .with_maximum_status_list_bytes(bytes)
-                .validate()
-                .is_ok());
-        }
-        for bytes in [0, 4_194_305] {
-            assert_eq!(
-                config("https://evidence.example.org")
-                    .with_maximum_status_list_bytes(bytes)
-                    .validate(),
-                Err(EvidenceClientError::configuration(
-                    "the status list bound must be 1 byte to 4 MiB"
-                ))
-            );
-        }
+        let accepting = config("https://evidence.example.org")
+            .with_status_when_unavailable(WhenUnavailable::Accept);
+        assert!(accepting.validate().is_ok());
+        assert_eq!(
+            accepting.credential_status(),
+            CredentialStatusPolicy::new(WhenUnavailable::Accept)
+        );
     }
 
     #[test]
