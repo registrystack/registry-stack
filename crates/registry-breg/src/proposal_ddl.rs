@@ -337,30 +337,7 @@ fn add_application_policies(
         check_expression: Some("false".to_owned()),
     });
     for operation in [Operation::Create, Operation::Patch] {
-        let mut fields = BTreeSet::new();
-        let mut targets_operation = false;
-        for effect in &action.effects {
-            if effect.target.entity_id == entity.id && effect.operation == operation {
-                targets_operation = true;
-                fields.extend(effect.mutations.iter().map(|mutation| match mutation {
-                    CompiledPlanMutation::Set { field, .. }
-                    | CompiledPlanMutation::Clear { field } => field.clone(),
-                }));
-            }
-        }
-        if let Some(function) = &action.handler {
-            for write in &function.writes {
-                if write.ceiling.target_entity_id == entity.id
-                    && write.ceiling.operation == operation
-                {
-                    targets_operation = true;
-                    fields.extend(write.ceiling.fields.iter().cloned());
-                }
-            }
-        }
-        if operation == Operation::Create && targets_operation {
-            fields.extend(entity.generated_fields().map(|field| field.id.clone()));
-        }
+        let fields = caller_write_fields(entity, action, operation);
         if fields.is_empty() {
             continue;
         }
@@ -417,6 +394,42 @@ fn add_application_policies(
             check_expression: Some(bounded),
         });
     }
+}
+
+/// The fields a caller's Apply of `action` may write on `entity` with
+/// `operation`: what its fixed effects set or clear and its Function's write
+/// ceilings name, with the generated fields of a created Record. The
+/// application row policies bound writes by this set, and activation checks
+/// frozen work against it before carrying it.
+pub(crate) fn caller_write_fields(
+    entity: &CompiledEntity,
+    action: &CompiledAction,
+    operation: Operation,
+) -> BTreeSet<String> {
+    let mut fields = BTreeSet::new();
+    let mut targets_operation = false;
+    for effect in &action.effects {
+        if effect.target.entity_id == entity.id && effect.operation == operation {
+            targets_operation = true;
+            fields.extend(effect.mutations.iter().map(|mutation| match mutation {
+                CompiledPlanMutation::Set { field, .. } | CompiledPlanMutation::Clear { field } => {
+                    field.clone()
+                }
+            }));
+        }
+    }
+    if let Some(function) = &action.handler {
+        for write in &function.writes {
+            if write.ceiling.target_entity_id == entity.id && write.ceiling.operation == operation {
+                targets_operation = true;
+                fields.extend(write.ceiling.fields.iter().cloned());
+            }
+        }
+    }
+    if operation == Operation::Create && targets_operation {
+        fields.extend(entity.generated_fields().map(|field| field.id.clone()));
+    }
+    fields
 }
 
 /// A frozen submission the active activation carried under the Action

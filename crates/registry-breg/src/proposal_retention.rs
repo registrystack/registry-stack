@@ -4,6 +4,8 @@
 
 #[path = "proposal_retention/activation.rs"]
 mod activation;
+#[path = "proposal_retention/carry.rs"]
+mod carry;
 pub(crate) use activation::{
     install_activation_compatibility, submission_is_compatible,
     verify_activation_compatibility_freshness,
@@ -11,6 +13,8 @@ pub(crate) use activation::{
 pub use activation::{
     prepare_proposal_activation_compatibility, ProposalActivationCompatibilityInventory,
 };
+pub(crate) use carry::{carries_any_frozen_work, ActivationCarry};
+pub use carry::{BlockDetail, OpenWorkStatement, OpenWorkStatements};
 
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -1039,46 +1043,6 @@ impl ProposalRetentionOperatorService {
     }
 }
 
-/// The Proposal Actions a successor leaves unchanged: the predecessor has
-/// the Action in Proposal mode, and the current release computes the same
-/// definition revision from the predecessor's archived model as from the
-/// candidate. The stored revision strings may differ, because an earlier
-/// release may have computed them differently; Proposals frozen under such an
-/// Action keep their state across the activation.
-///
-/// `predecessor` must come from the verified active package archive, never
-/// from the candidate's own copy of it, which the candidate's author controls.
-/// Without it every Action counts as changed.
-pub(crate) fn unchanged_proposal_actions<'a>(
-    candidate: &'a CompiledRegistry,
-    predecessor: Option<&crate::package::CompiledRegistryMigrationBaseline>,
-) -> BTreeSet<&'a str> {
-    let Some(predecessor) = predecessor else {
-        return BTreeSet::new();
-    };
-    candidate
-        .actions()
-        .actions
-        .iter()
-        .filter(|action| action.execution.is_proposal())
-        .filter(|action| {
-            predecessor
-                .actions
-                .actions
-                .iter()
-                .find(|previous| previous.id == action.id)
-                .is_some_and(|previous| {
-                    previous.execution.is_proposal()
-                        && crate::immediate_actions::definition_revision(
-                            previous,
-                            &predecessor.entities,
-                        ) == action.definition_revision
-                })
-        })
-        .map(|action| action.id.as_str())
-        .collect()
-}
-
 /// Why the open Proposals of one Action would have no recovery path after a
 /// successor activation.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -1111,11 +1075,15 @@ pub struct UnrecoverableProposals {
 /// both obtain the lifecycle condition and cancel.
 ///
 /// Activation leaves a Proposal blocked when it is blocked already, or when
-/// its Action changed and the Proposal is not frozen under the candidate's
-/// revision. An Action unchanged against the verified `predecessor` blocks
-/// nothing. The accepted-Review carry-across is not considered: that proof
-/// exists only inside an apply, and plan must give the same answer, so such a
-/// Proposal is still counted as blocked here.
+/// it is a submission not frozen under the candidate's revision that the
+/// carry classification blocks: the same classification and per-submission
+/// predicate activation runs, against the verified `predecessor` and the
+/// activation the candidate replaces. Drafts are never blocked. No
+/// `openWork` statement is counted here, so an Action change that needs one
+/// counts its submissions as blocked. The accepted-Review carry-across is
+/// not considered: that proof exists only inside an apply, and plan must
+/// give the same answer, so such a Proposal is still counted as blocked
+/// here.
 ///
 /// Activation records a `blocked` event for each Proposal it newly blocks,
 /// including one whose application block a package change replaces.
@@ -1132,28 +1100,41 @@ pub async fn guard_successor_activation(
     if !proposal_tables_exist(client).await? {
         return Ok(());
     }
-    let unchanged = unchanged_proposal_actions(candidate, predecessor);
     let rows = client
         .query(
-            "SELECT action_id,action_revision,blocked_reason IS NOT NULL,
-                COALESCE(blocked_reason='package-changed',false),count(*)::bigint
+            "SELECT action_id,count(*) FILTER (WHERE blocked_reason IS NOT NULL)::bigint,
+                count(*)::bigint
             FROM registry_internal.registry_proposal_state
             WHERE state IN ('draft','submitted')
-            GROUP BY 1,2,3,4
-            ORDER BY action_id,action_revision",
+            GROUP BY 1
+            ORDER BY 1",
             &[],
         )
         .await
         .map_err(map_retention_error)?;
+    let replaced = client
+        .query_opt(
+            "SELECT active_package_digest,active_activation_id
+               FROM registry_internal.registry_state WHERE singleton",
+            &[],
+        )
+        .await
+        .map_err(map_retention_error)?;
+    let replaced_digest = replaced
+        .as_ref()
+        .and_then(|row| row.get::<_, Option<String>>(0));
+    let replaced_activation = replaced
+        .as_ref()
+        .and_then(|row| row.get::<_, Option<Uuid>>(1));
+    let statements = OpenWorkStatements::new();
+    let carries = ActivationCarry::new(candidate, predecessor);
     let mut stranded: Vec<UnrecoverableProposals> = Vec::new();
     let mut unbound: Vec<String> = Vec::new();
     for row in rows {
         let id: String = row.get(0);
-        let revision: String = row.get(1);
-        let blocked: bool = row.get(2);
-        let package_blocked: bool = row.get(3);
-        let count =
-            u64::try_from(row.get::<_, i64>(4)).map_err(|_| ProposalRetentionError::Unavailable)?;
+        let blocked = row.get::<_, i64>(1) > 0;
+        let open =
+            u64::try_from(row.get::<_, i64>(2)).map_err(|_| ProposalRetentionError::Unavailable)?;
         let gap = match candidate
             .actions()
             .actions
@@ -1163,14 +1144,40 @@ pub async fn guard_successor_activation(
             None => Some(ProposalRecoveryGap::ActionRemoved),
             Some(action) => match &action.execution {
                 CompiledActionExecution::Proposal { proposal } => {
+                    let carry = carries.classify(action, statements.get(&action.id));
+                    let checks = carry.bound();
                     // A package change replaces an application block.
-                    let newly_blocked = !package_blocked
-                        && action.definition_revision != revision
-                        && !unchanged.contains(action.id.as_str());
-                    if newly_blocked
-                        && !blocked_event_destinations_bound(proposal, destinations)
-                        && !unbound.contains(&action.id)
-                    {
+                    let newly_blocked: i64 = client
+                        .query_one(
+                            &format!(
+                                "SELECT count(*)::bigint
+                                   FROM registry_internal.registry_proposal_state s
+                                   JOIN registry_internal.registry_proposal_submissions p
+                                     USING(action_id,proposal_id,submission_version)
+                                  WHERE s.action_id=$1 AND s.state='submitted'
+                                    AND s.action_revision<>$2
+                                    AND s.blocked_reason IS DISTINCT FROM 'package-changed'
+                                    AND ({}) IS NOT NULL",
+                                carry::submission_block_detail_sql(3)
+                            ),
+                            &[
+                                &action.id,
+                                &action.definition_revision,
+                                &checks.block,
+                                &checks.resubmit_revisions,
+                                &checks.archived_revision,
+                                &replaced_digest,
+                                &replaced_activation,
+                                &checks.changed_shapes,
+                                &checks.ceiling,
+                                &checks.authorities,
+                            ],
+                        )
+                        .await
+                        .map_err(map_retention_error)?
+                        .get(0);
+                    let newly_blocked = newly_blocked > 0;
+                    if newly_blocked && !blocked_event_destinations_bound(proposal, destinations) {
                         unbound.push(action.id.clone());
                     }
                     ((blocked || newly_blocked) && !proposal.has_recovery_grant())
@@ -1180,14 +1187,11 @@ pub async fn guard_successor_activation(
             },
         };
         let Some(gap) = gap else { continue };
-        match stranded.last_mut() {
-            Some(last) if last.action_id == id => last.open += count,
-            _ => stranded.push(UnrecoverableProposals {
-                action_id: id,
-                open: count,
-                gap,
-            }),
-        }
+        stranded.push(UnrecoverableProposals {
+            action_id: id,
+            open,
+            gap,
+        });
     }
     if !stranded.is_empty() {
         return Err(ProposalRetentionError::ActiveProposalRecoveryUnavailable(
@@ -1224,16 +1228,19 @@ fn blocked_event_destinations_bound(
 /// Call only inside the successful activation transaction. Rehearsals and
 /// refused activation perform the pure guard above without changing work.
 ///
-/// On an Action unchanged against the verified `predecessor`, a draft is
-/// saved input, so it takes the candidate's revision. A submission frozen
-/// under another revision, blocked or not, gets a proof-free carry row for
-/// this activation, which the runtime gates and row policies accept in place
-/// of revision equality, only when it stood under the `replaced` activation:
+/// A draft is saved input: an unblocked draft takes the candidate's
+/// revision, and activation never blocks one.
+///
+/// Each submission not frozen under the candidate's revision is classified
+/// against the verified `predecessor` with the reviewed migration's
+/// `statements`. A carried submission gets a proof-free carry row for this
+/// activation, which the runtime gates and row policies accept in place of
+/// revision equality, only when it stood under the `replaced` activation:
 /// it is frozen under the revision the predecessor archive stored for the
 /// Action, or the replaced activation holds a carry row for the same
-/// submission, frozen revision and effects. Every other open Proposal not
-/// frozen under the candidate's revision, and without a carry row, is
-/// blocked `package-changed`, which replaces an application block.
+/// submission, frozen revision and effects. Every other such submission,
+/// without a carry row, is blocked `package-changed` with the detail code
+/// that says why, which replaces an application block.
 ///
 /// A compatible Proposal keeps whatever block it has, with its Review and
 /// jobs: activation is a no-op for it. A block is never lifted.
@@ -1242,14 +1249,15 @@ fn blocked_event_destinations_bound(
 /// has its Review withdrawn and its application jobs closed, and gets one
 /// `blocked` lifecycle event, captured under the `target` identity with
 /// authority kind `system`, naming the application block it replaces. A
-/// Proposal blocked `package-changed` already keeps its revision and gets no
-/// event.
+/// Proposal blocked `package-changed` already keeps its revision and detail,
+/// and gets no event.
 pub(crate) async fn mark_incompatible_proposals(
     transaction: &tokio_postgres::Transaction<'_>,
     candidate: &CompiledRegistry,
     replaced: Option<&ExpectedRegistryIdentity>,
     target: &ExpectedRegistryIdentity,
     predecessor: Option<&crate::package::CompiledRegistryMigrationBaseline>,
+    statements: &OpenWorkStatements,
     events: crate::proposal_events::ActivationEventCapture<'_>,
 ) -> Result<()> {
     if !proposal_tables_exist(transaction).await? {
@@ -1266,37 +1274,32 @@ pub(crate) async fn mark_incompatible_proposals(
         .map(|replaced| Uuid::parse_str(&replaced.activation_id))
         .transpose()
         .map_err(|_| ProposalRetentionError::Unavailable)?;
-    let unchanged = unchanged_proposal_actions(candidate, predecessor);
+    let carries = ActivationCarry::new(candidate, predecessor);
     for action in &candidate.actions().actions {
         let CompiledActionExecution::Proposal { proposal } = &action.execution else {
             continue;
         };
-        if let (true, Some(predecessor)) = (unchanged.contains(action.id.as_str()), predecessor) {
-            transaction
-                .execute(
-                    "UPDATE registry_internal.registry_proposal_state
-                        SET action_revision=$2,updated_at=transaction_timestamp()
-                      WHERE action_id=$1 AND state='draft' AND blocked_reason IS NULL
-                        AND action_revision<>$2",
-                    &[&action.id, &action.definition_revision],
-                )
-                .await
-                .map_err(map_retention_error)?;
+        transaction
+            .execute(
+                "UPDATE registry_internal.registry_proposal_state
+                    SET action_revision=$2,updated_at=transaction_timestamp()
+                  WHERE action_id=$1 AND state='draft' AND blocked_reason IS NULL
+                    AND action_revision<>$2",
+                &[&action.id, &action.definition_revision],
+            )
+            .await
+            .map_err(map_retention_error)?;
+        let carry = carries.classify(action, statements.get(&action.id));
+        let checks = carry.bound();
+        if let (carry::ActionCarry::Carry(_), Some(predecessor)) = (&carry, predecessor) {
             let current_grant = proposal
                 .system_apply_grant
                 .as_ref()
                 .map(|grant| grant.revision.as_str());
-            // The revision string the archive stored, which an earlier
-            // release may have computed differently from this one.
-            let archived_revision = predecessor
-                .actions
-                .actions
-                .iter()
-                .find(|previous| previous.id == action.id)
-                .map(|previous| previous.definition_revision.as_str());
             transaction
                 .execute(
-                    "INSERT INTO registry_internal.registry_proposal_activation_compatibility
+                    &format!(
+                        "INSERT INTO registry_internal.registry_proposal_activation_compatibility
                          (action_id,proposal_id,submission_version,effect_digest,
                           frozen_action_revision,frozen_system_grant_revision,
                           current_action_revision,current_system_grant_revision,
@@ -1308,15 +1311,10 @@ pub(crate) async fn mark_incompatible_proposals(
                        JOIN registry_internal.registry_proposal_submissions p
                          USING(action_id,proposal_id,submission_version)
                       WHERE s.action_id=$1 AND s.state='submitted'
-                        AND s.action_revision<>$2 AND p.erased_at IS NULL
-                        AND (s.action_revision=$7 OR EXISTS (
-                            SELECT 1 FROM registry_internal.registry_proposal_activation_compatibility r
-                             WHERE r.action_id=s.action_id AND r.proposal_id=s.proposal_id
-                               AND r.submission_version=s.submission_version
-                               AND r.frozen_action_revision=s.action_revision
-                               AND r.effect_digest=p.effect_digest
-                               AND r.candidate_package_digest=$8 AND r.activation_id=$9))
+                        AND s.action_revision<>$2 AND ({}) IS NULL
                      ON CONFLICT DO NOTHING",
+                        carry::submission_block_detail_sql(7)
+                    ),
                     &[
                         &action.id,
                         &action.definition_revision,
@@ -1324,29 +1322,37 @@ pub(crate) async fn mark_incompatible_proposals(
                         &predecessor.package_digest,
                         &candidate_digest,
                         &activation,
-                        &archived_revision,
+                        &checks.block,
+                        &checks.resubmit_revisions,
+                        &checks.archived_revision,
                         &replaced_digest,
                         &replaced_activation,
+                        &checks.changed_shapes,
+                        &checks.ceiling,
+                        &checks.authorities,
                     ],
                 )
                 .await
                 .map_err(map_retention_error)?;
         }
-        let rows = transaction.query("WITH compatibility AS (
+        let rows = transaction.query(&format!("WITH compatibility AS (
             SELECT s.action_id,s.proposal_id,s.blocked_reason AS prior_reason,
-                (s.action_revision=$2 OR (s.state='submitted' AND EXISTS (
+                (s.action_revision=$2 OR EXISTS (
                     SELECT 1 FROM registry_internal.registry_proposal_activation_compatibility c
-                    JOIN registry_internal.registry_proposal_submissions p USING(action_id,proposal_id,submission_version)
                     WHERE c.action_id=s.action_id AND c.proposal_id=s.proposal_id
                       AND c.submission_version=s.submission_version
                       AND c.frozen_action_revision=s.action_revision
                       AND c.current_action_revision=$2 AND c.candidate_package_digest=$3 AND c.activation_id=$4
-                      AND c.effect_digest=p.snapshot->>'effectDigest' AND p.erased_at IS NULL))) AS compatible
+                      AND c.effect_digest=p.snapshot->>'effectDigest' AND p.erased_at IS NULL)) AS compatible,
+                ({}) AS detail
             FROM registry_internal.registry_proposal_state s
-            WHERE s.action_id=$1 AND s.state IN ('draft','submitted')
+            JOIN registry_internal.registry_proposal_submissions p USING(action_id,proposal_id,submission_version)
+            WHERE s.action_id=$1 AND s.state='submitted'
             FOR UPDATE OF s)
             UPDATE registry_internal.registry_proposal_state s
             SET blocked_reason=CASE WHEN c.compatible THEN s.blocked_reason ELSE 'package-changed' END,
+                blocked_detail=CASE WHEN c.compatible OR c.prior_reason='package-changed' THEN s.blocked_detail
+                    ELSE COALESCE(c.detail,'not-carried-forward') END,
                 workflow_revision=s.workflow_revision
                     +CASE WHEN NOT c.compatible AND c.prior_reason IS DISTINCT FROM 'package-changed'
                         THEN 1 ELSE 0 END,
@@ -1357,10 +1363,12 @@ pub(crate) async fn mark_incompatible_proposals(
                 NOT c.compatible AND c.prior_reason IS DISTINCT FROM 'package-changed',
                 s.state,s.submission_version,s.workflow_revision,s.action_revision,
                 (SELECT p.effect_digest FROM registry_internal.registry_proposal_submissions p
-                  WHERE s.state='submitted' AND p.action_id=s.action_id
+                  WHERE p.action_id=s.action_id
                     AND p.proposal_id=s.proposal_id AND p.submission_version=s.submission_version),
-                c.prior_reason",
-            &[&action.id,&action.definition_revision,&candidate_digest,&activation]).await.map_err(map_retention_error)?;
+                c.prior_reason", carry::submission_block_detail_sql(5)),
+            &[&action.id,&action.definition_revision,&candidate_digest,&activation,
+              &checks.block,&checks.resubmit_revisions,&checks.archived_revision,&replaced_digest,&replaced_activation,
+              &checks.changed_shapes,&checks.ceiling,&checks.authorities]).await.map_err(map_retention_error)?;
         let newly_blocked = rows
             .iter()
             .filter(|row| row.get::<_, bool>(2))
@@ -1440,6 +1448,38 @@ pub async fn mark_incompatible_proposals_for_test(
         None,
         &target,
         None,
+        &OpenWorkStatements::new(),
+        crate::proposal_events::ActivationEventCapture::new("activation-test"),
+    )
+    .await
+}
+
+/// Run activation bookkeeping against a verified `predecessor` with the
+/// reviewed migration's `statements`, inside a disposable test transaction.
+#[cfg(feature = "postgres-test")]
+#[doc(hidden)]
+pub async fn classify_open_work_for_test(
+    transaction: &tokio_postgres::Transaction<'_>,
+    candidate: &CompiledRegistry,
+    candidate_digest: &str,
+    activation_id: &str,
+    predecessor: &crate::package::CompiledRegistryMigrationBaseline,
+    statements: &OpenWorkStatements,
+) -> Result<()> {
+    let target = ExpectedRegistryIdentity {
+        package_id: candidate.registry_id().to_owned(),
+        database_id: "activation-test".to_owned(),
+        package_digest: candidate_digest.to_owned(),
+        activation_id: activation_id.to_owned(),
+        schema_fingerprint: format!("sha256:{}", "0".repeat(64)),
+    };
+    mark_incompatible_proposals(
+        transaction,
+        candidate,
+        None,
+        &target,
+        Some(predecessor),
+        statements,
         crate::proposal_events::ActivationEventCapture::new("activation-test"),
     )
     .await

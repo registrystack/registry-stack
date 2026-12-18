@@ -2924,12 +2924,16 @@ async fn finish_proposal_activation_in(
                 registry,
             )
         });
+    // The reviewed migration descriptor does not carry an `openWork`
+    // statement yet, so an Action change that needs one blocks its open
+    // submissions.
     crate::proposal_retention::mark_incompatible_proposals(
         transaction,
         registry,
         current,
         target,
         same_package.as_ref().or(predecessor),
+        &crate::proposal_retention::OpenWorkStatements::new(),
         events,
     )
     .await

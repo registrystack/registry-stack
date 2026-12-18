@@ -239,19 +239,19 @@ fn registry_setting_reasons(
     }
 }
 
-/// A Proposal is frozen under its Action's definition revision. Apply blocks
-/// every draft and submitted Proposal on an Action the candidate changes, and
-/// withdraws its Reviews, so a changed Action needs a person. An Action is
-/// unchanged when this release computes the same revision from the archived
-/// predecessor model as from the candidate, whatever revision an earlier
-/// release stored. Whether a Proposal is in flight is not read from the
-/// database, because one can be started between plan and apply.
+/// A submitted Proposal is frozen under its Action's definition revision.
+/// Apply carries it across a changed Action only when the carry
+/// classification does; otherwise it blocks it and withdraws its Review, so
+/// a person checks first. Whether a Proposal is in flight is not read from
+/// the database, because one can be started between plan and apply, so an
+/// Action counts when the two models alone cannot show that every
+/// submission the predecessor could have frozen carries.
 fn proposal_revision_reasons(
     active: &crate::package::CompiledRegistryMigrationBaseline,
     candidate: &crate::CompiledRegistry,
     reasons: &mut Vec<UnattendedReason>,
 ) {
-    let unchanged = crate::proposal_retention::unchanged_proposal_actions(candidate, Some(active));
+    let carries = crate::proposal_retention::ActivationCarry::new(candidate, Some(active));
     for action in &active.actions.actions {
         let Some(after) = candidate
             .actions()
@@ -261,13 +261,16 @@ fn proposal_revision_reasons(
         else {
             continue;
         };
-        let proposal = action.execution.is_proposal() || after.execution.is_proposal();
-        if proposal && !unchanged.contains(action.id.as_str()) {
+        if !action.execution.is_proposal() && !after.execution.is_proposal() {
+            continue;
+        }
+        let carry = carries.classify(after, None);
+        if !crate::proposal_retention::carries_any_frozen_work(&carry, action, active) {
             reasons.push(UnattendedReason::new(
                 FROZEN_PROPOSALS_AFFECTED,
                 "actionInventory",
                 format!(
-                    "the package changes the Proposal Action `{}`, so apply blocks its draft and submitted Proposals and withdraws their Reviews; a person checks them first",
+                    "the package changes the Proposal Action `{}`, so apply blocks its submitted Proposals and withdraws their Reviews; a person checks them first",
                     action.id
                 ),
             ));
