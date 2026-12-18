@@ -4,6 +4,11 @@
 
 - Update Wasmtime LTS to 48.0.12 in the platform executor and BReg handler SDK
   for RUSTSEC-2026-0691, RUSTSEC-2026-0692 and RUSTSEC-2026-0693.
+- The Compose reference host's Casework run follows one signed call across
+  Session's journal and the BReg and Casework audit files by its
+  `registry-call-id`, and proves that a caller-supplied call id or
+  `traceparent` neither replaces the minted id nor joins the call to another.
+
 - `rstack identity generate thunderid` types each `userTypes` attribute from
   the products' identity facts, so an attribute a product declares as
   `string-array` is a list in the generated user type before any user of
