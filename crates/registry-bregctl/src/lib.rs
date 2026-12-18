@@ -1223,6 +1223,7 @@ enum ReviewRecoveryCommand {
     ///
     /// For dependency-outage, source-unavailable or a retained executor-unavailable
     /// error, check the audit journal and restore the dependency before retrying.
+    /// For evidence-not-accepted, correct the Evidence provider or its binding first.
     /// The built-in worker needs no executor credentials.
     ///
     /// Retry lease-expired only while attempts remain. A retry preserves the

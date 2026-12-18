@@ -212,6 +212,7 @@ pub enum BRegProposalApplicationMode {
 pub enum BRegProposalApplicationReason {
     PackageChanged,
     DependencyOutage,
+    EvidenceNotAccepted,
     LeaseExpired,
     ApplicationRefused,
     TargetOutsideParty,
@@ -2487,7 +2488,8 @@ fn valid_application_shape(
     automatic_retry: Option<&BRegProposalAutomaticRetry>,
 ) -> bool {
     use BRegProposalApplicationReason::{
-        DependencyOutage, LeaseExpired, PackageChanged, TargetOutsideParty, TransferRefused,
+        DependencyOutage, EvidenceNotAccepted, LeaseExpired, PackageChanged, TargetOutsideParty,
+        TransferRefused,
     };
     use BRegProposalApplicationState::{
         Applied, Applying, AwaitingReview, Blocked, Cancelled, Pending, Rejected,
@@ -2498,9 +2500,13 @@ fn valid_application_shape(
             recovery,
             Some(BRegApplicationRecoveryHint::Rebase | BRegApplicationRecoveryHint::Revise)
         ))
+        || (reason == Some(EvidenceNotAccepted)
+            && recovery == Some(BRegApplicationRecoveryHint::Revise))
         || recovery
             == reason.map(|reason| match reason {
-                DependencyOutage | LeaseExpired => BRegApplicationRecoveryHint::Retry,
+                DependencyOutage | EvidenceNotAccepted | LeaseExpired => {
+                    BRegApplicationRecoveryHint::Retry
+                }
                 PackageChanged => BRegApplicationRecoveryHint::Rebase,
                 TargetOutsideParty | TransferRefused => BRegApplicationRecoveryHint::Cancel,
                 _ => BRegApplicationRecoveryHint::CorrectInput,

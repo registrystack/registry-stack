@@ -199,6 +199,7 @@ impl EvidenceProvider {
                     "supportedValues":[{"providesValueFor":if category {"urn:example:farmer:category"} else {"urn:example:farmer:active"}, "value":if category {json!("smallholder")} else {json!(mode != "inactive")}}]
                 });
                 if mode == "nonce" { payload["requestNonce"] = json!("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"); }
+                if mode == "revision" { payload["configurationRevision"] = json!(format!("sha256:{}", "2".repeat(64))); }
                 if mode == "holder-presented" {
                     payload["channel"] = json!("holder-presented");
                     payload["presentedCredential"] = json!({

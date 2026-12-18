@@ -300,16 +300,16 @@ Resubmit and Retry cannot reopen that round, and a late approval cannot authoris
 Read `applicationStatus` on submitted Proposals and check the
 [audit journal](../breg-monitor/#interpret-refusal-reasons) before retrying:
 
-- `dependency-outage`, `source-unavailable`, `executor-unavailable` (legacy), or held/exhausted
-  Evidence faults (`evidence_not_accepted` holds even with attempts left, `evidence_outage`
+- `dependency-outage`, `evidence-not-accepted` with `recovery: retry`, `source-unavailable`,
+  `executor-unavailable` (legacy), or held/exhausted Evidence faults (`evidence_not_accepted` holds even with attempts left, `evidence_outage`
   exhausts attempts): restore the dependency, provider binding, credentials, or clock sync, then
   requeue. Each accepted retry after attempt exhaustion grants one additional attempt up to 1,000
   total attempts (after 1,000 attempts, HTTP Retry returns `412 precondition.failed` and CLI
   refuses with `application-state`, a verified human with a separate `apply` grant can still use
   manual Apply).
 - `lease-expired` with attempts remaining: retryable without extending the attempt budget.
-- `application-refused`, exhausted `lease-expired` (`correct-input`), `target-outside-party`, or
-  `transfer-refused`: not retryable, so the requester must Revise, Rebase, or Cancel (`target-outside-party`
+- `application-refused`, `evidence-not-accepted` with `recovery: revise`, exhausted `lease-expired`
+  (`correct-input`), `target-outside-party`, or `transfer-refused`: not retryable, so the requester must Revise, Rebase, or Cancel (`target-outside-party`
   and `transfer-refused` allow Cancel only).
 - Missing `reviewAuthorities` binding: restore exact endpoint, producer, policy, and credential
   (never treat an outage as approval).

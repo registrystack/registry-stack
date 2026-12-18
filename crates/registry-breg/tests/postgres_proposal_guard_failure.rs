@@ -1369,7 +1369,7 @@ async fn a_refusal_the_journal_cannot_record_requeues_as_an_outage_and_the_next_
         None,
     );
     harness
-        .assert_blocked_dependency_outage(&submitted, &target_id, 2, 2)
+        .assert_blocked_evidence_not_accepted(&submitted, &target_id, 2, 2)
         .await;
     harness.finish().await;
 }
@@ -1382,6 +1382,119 @@ async fn automatic_proposal_evidence_unverifiable_assertion_holds_with_no_schedu
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn automatic_proposal_evidence_denied_credential_holds_with_no_scheduled_retry() {
     assert_automatic_evidence_fault_holds("denied-problem", "auto-commit-evidence-403").await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn automatic_proposal_evidence_revision_mismatch_holds_for_an_official_retry() {
+    // Evidence signs another configuration revision than the one the active
+    // Action and the frozen submission both name. Nothing the requester can
+    // change fixes that, so the job holds for an official's Retry.
+    let (harness, submitted, target_id) =
+        start_held_evidence_fault("revision", "auto-evidence-revision-mismatch").await;
+    harness.provider.mode("");
+    operator_retry_application(&harness, &submitted, "evidence-not-accepted").await;
+    assert_released_evidence_job_applies_once(harness, &submitted, &target_id).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn automatic_proposal_frozen_under_an_earlier_evidence_revision_returns_to_the_party_to_revise(
+) {
+    use proposal_commit_evidence::{
+        ProposalCommitEvidenceHarness, AUTOMATIC_MAXIMUM_ATTEMPTS, FARMER_NUMBER,
+    };
+    use registry_breg::review_recovery::{ReviewRecoveryError, ReviewRecoveryRefusal};
+    use registry_breg_client::{
+        BRegApplicationRecoveryHint, BRegProposalApplicationReason, BRegProposalApplicationState,
+        BRegProposalAutomaticRetry, BRegProposalStatus, BRegProposalTurn,
+    };
+    use std::sync::Arc;
+
+    let (mut harness, submitted, target_id) =
+        ProposalCommitEvidenceHarness::start_automatic_submitted("auto-evidence-earlier-revision")
+            .await;
+    // The submission froze the capability under revision 1. Serve the worker
+    // an active Action that names revision 2 for the same capability, as a
+    // carried submission meets after the Evidence configuration moved, and
+    // let the provider sign revision 2.
+    let earlier = format!("sha256:{}", "1".repeat(64));
+    let served = serde_json::to_string(&*harness.fixture.registry).unwrap();
+    assert!(served.contains(&earlier));
+    let active: registry_breg::CompiledRegistry =
+        serde_json::from_str(&served.replace(&earlier, &format!("sha256:{}", "2".repeat(64))))
+            .unwrap();
+    harness.fixture.mutations = Arc::new(
+        registry_breg::postgres::PostgresRecordMutationService::new(
+            harness.fixture.pool.clone(),
+            Arc::new(active),
+            harness.fixture.identity.clone(),
+            "client-capability-test",
+            registry_breg::postgres::RegistryLockKey::derive(
+                harness.fixture.registry.registry_id(),
+            )
+            .unwrap(),
+            std::time::Duration::from_secs(2),
+            harness.fixture.audit_capture.audit(
+                registry_platform_audit::AuditProfile::production_from_secret_bytes(
+                    vec![0x61; 32].into(),
+                )
+                .unwrap(),
+            ),
+        )
+        .with_evidence_evaluator(Arc::new(
+            registry_breg::action_evidence::ActionEvidenceEvaluator::new(harness.provider.client()),
+        )),
+    );
+    harness.provider.mode("revision");
+    assert!(harness.run_automatic_once().await);
+    harness.assert_single_provider_request(FARMER_NUMBER);
+    harness
+        .assert_refusal_left_no_effects_or_retained_use(&submitted, &target_id, FARMER_NUMBER)
+        .await;
+
+    let job = harness.application_job(&submitted).await;
+    assert_eq!(job.state, "blocked");
+    assert_eq!(job.attempt_count, 1);
+    assert_eq!(
+        job.last_error_code.as_deref(),
+        Some("evidence-revision-changed")
+    );
+    assert_eq!(job.claim_token, None);
+    let current = harness.read_proposal(&submitted).await;
+    assert_eq!(current.blocked_reason(), None);
+    assert_eq!(current.status(), Some(BRegProposalStatus::AwaitingParty));
+    assert_eq!(current.turn(), Some(BRegProposalTurn::Party));
+    let status = current.application_status().unwrap();
+    assert_eq!(status.state, BRegProposalApplicationState::Blocked);
+    assert_eq!(
+        status.reason,
+        Some(BRegProposalApplicationReason::EvidenceNotAccepted)
+    );
+    assert_eq!(status.recovery, Some(BRegApplicationRecoveryHint::Revise));
+    assert_eq!(
+        status.automatic_retry,
+        Some(BRegProposalAutomaticRetry {
+            scheduled: false,
+            attempts: 1,
+            maximum_attempts: u16::try_from(AUTOMATIC_MAXIMUM_ATTEMPTS).unwrap(),
+        })
+    );
+
+    // A retry would send the same frozen revision again, so neither the
+    // worker nor an operator may release the job.
+    harness
+        .assert_no_automatic_retry(&submitted, &target_id, &job)
+        .await;
+    assert_eq!(
+        try_operator_retry_application(&harness, &submitted)
+            .await
+            .unwrap_err(),
+        ReviewRecoveryError::Ineligible {
+            reason: ReviewRecoveryRefusal::ApplicationState,
+            state: "blocked".into(),
+            code: Some("evidence-revision-changed".into()),
+        }
+    );
+    harness.finish().await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -1524,19 +1637,20 @@ async fn operator_retry_application_requeues_a_held_evidence_fault_without_reset
         start_held_evidence_fault("nonce", "auto-evidence-operator-retry").await;
     harness.provider.mode("");
 
-    operator_retry_application(&harness, &submitted).await;
+    operator_retry_application(&harness, &submitted, "evidence-not-accepted").await;
     assert_released_evidence_job_applies_once(harness, &submitted, &target_id).await;
 }
 
 async fn operator_retry_application(
     harness: &proposal_commit_evidence::ProposalCommitEvidenceHarness,
     submitted: &BRegProposal,
+    previous_code: &str,
 ) {
     let recovery = try_operator_retry_application(harness, submitted)
         .await
         .unwrap();
     assert_eq!(recovery.previous_state, "blocked");
-    assert_eq!(recovery.previous_code.as_deref(), Some("dependency-outage"));
+    assert_eq!(recovery.previous_code.as_deref(), Some(previous_code));
     assert_eq!(recovery.state, "queued");
 }
 
@@ -1737,6 +1851,7 @@ async fn stalled_final_attempt_after_lease_expiry_still_exhausts_the_budget() {
 async fn exhaust_evidence_budget(
     name: &str,
     final_mode: &str,
+    final_reason: registry_breg_client::BRegProposalApplicationReason,
 ) -> (
     proposal_commit_evidence::ProposalCommitEvidenceHarness,
     BRegProposal,
@@ -1758,7 +1873,13 @@ async fn exhaust_evidence_budget(
     harness.make_application_job_due(&submitted).await;
     assert!(harness.run_automatic_once().await);
     let held = harness
-        .assert_blocked_dependency_outage(&submitted, &target_id, AUTOMATIC_MAXIMUM_ATTEMPTS, 2)
+        .assert_blocked_for_official_retry(
+            &submitted,
+            &target_id,
+            AUTOMATIC_MAXIMUM_ATTEMPTS,
+            2,
+            final_reason,
+        )
         .await;
     (harness, held, target_id)
 }
@@ -1767,8 +1888,12 @@ async fn exhaust_evidence_budget(
 async fn automatic_proposal_evidence_outage_stops_at_the_attempt_budget_with_no_effects() {
     use proposal_commit_evidence::AUTOMATIC_MAXIMUM_ATTEMPTS;
 
-    let (harness, held, target_id) =
-        exhaust_evidence_budget("auto-outage-budget", "service-unavailable-problem").await;
+    let (harness, held, target_id) = exhaust_evidence_budget(
+        "auto-outage-budget",
+        "service-unavailable-problem",
+        registry_breg_client::BRegProposalApplicationReason::DependencyOutage,
+    )
+    .await;
     let state = harness.proposal_state(held.id()).await;
     assert_eq!(state.state, "submitted");
     assert_eq!(state.blocked_reason, None);
@@ -1816,7 +1941,12 @@ async fn outage_exhausted_job_reads_dependency_outage_retry_and_each_human_retry
 
     // A verification fault on the last budgeted attempt holds the same job.
     // Keep the provider down through both explicit releases.
-    let (harness, held, target_id) = exhaust_evidence_budget("auto-outage-releases", "nonce").await;
+    let (harness, held, target_id) = exhaust_evidence_budget(
+        "auto-outage-releases",
+        "nonce",
+        registry_breg_client::BRegProposalApplicationReason::EvidenceNotAccepted,
+    )
+    .await;
     harness.provider.mode("service-unavailable-problem");
     let client = &harness.fixture.http.client;
     let retry = client
@@ -1828,7 +1958,7 @@ async fn outage_exhausted_job_reads_dependency_outage_retry_and_each_human_retry
 
     for consumed in [AUTOMATIC_MAXIMUM_ATTEMPTS, AUTOMATIC_MAXIMUM_ATTEMPTS + 1] {
         if consumed > AUTOMATIC_MAXIMUM_ATTEMPTS {
-            operator_retry_application(&harness, &held).await;
+            operator_retry_application(&harness, &held, "dependency-outage").await;
         }
         let job = harness.application_job(&held).await;
         assert_eq!(job.state, "queued");
@@ -1858,8 +1988,12 @@ async fn a_job_at_the_stored_attempt_ceiling_refuses_retry_and_still_allows_manu
     use proposal_commit_evidence::FARMER_NUMBER;
     use registry_breg::review_recovery::{ReviewRecoveryError, ReviewRecoveryRefusal};
 
-    let (harness, held, target_id) =
-        exhaust_evidence_budget("auto-outage-ceiling", "service-unavailable-problem").await;
+    let (harness, held, target_id) = exhaust_evidence_budget(
+        "auto-outage-ceiling",
+        "service-unavailable-problem",
+        registry_breg_client::BRegProposalApplicationReason::DependencyOutage,
+    )
+    .await;
     let updated = harness
         .fixture
         .database

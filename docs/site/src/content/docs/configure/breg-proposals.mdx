@@ -66,7 +66,8 @@ Proposal Evidence checks belong in `commitGuards.evidence` and run at Apply (man
 Commit-time Evidence only admits or refuses frozen effects and never alters them.
 
 - Automatic Apply retries transport errors, valid `429`/`5xx` Problems, and stale-before-commit Evidence after 5 seconds while attempts remain.
-- Unverifiable or malformed responses (including bare proxy `502`), expired or future-dated observations, and exhausted outage retries block the job (`state: blocked`, `reason: dependency-outage`, `recovery: retry`) for human Retry or operator `retry-application` (up to 1,000 attempts total, after which only manual Apply remains).
+- Exhausted outage retries block the job (`state: blocked`, `reason: dependency-outage`, `recovery: retry`), and unverifiable or malformed responses (including bare proxy `502`) and expired or future-dated observations block it with `reason: evidence-not-accepted` and `recovery: retry`, for human Retry or operator `retry-application` (up to 1,000 attempts total, after which only manual Apply remains).
+- When the submission froze an Evidence configuration revision that the active Action no longer names, a refusal blocks with `reason: evidence-not-accepted` and `recovery: revise`: a retry would send the same revision again, so the requester Revises and Submits again.
 - A provider `422` (no Evidence), rejected selector, or unmet predicate blocks with `reason: application-refused` and `recovery: revise` (`attempts-exhausted` with `correct-input` on the final attempt) with no automatic retry.
 - Manual Apply makes no automatic retry: provider failures return `503 action.evidence-failed`, deadlines return `503 service.unavailable`, unmet predicates return `412 precondition.failed`, and the submitted Proposal remains unblocked.
 

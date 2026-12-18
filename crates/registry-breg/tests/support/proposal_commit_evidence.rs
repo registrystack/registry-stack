@@ -1114,7 +1114,7 @@ impl ProposalCommitEvidenceHarness {
         submitted: &BRegProposal,
         target_id: &str,
     ) {
-        self.assert_blocked_dependency_outage(submitted, target_id, 1, 1)
+        self.assert_blocked_evidence_not_accepted(submitted, target_id, 1, 1)
             .await;
     }
 
@@ -1125,13 +1125,52 @@ impl ProposalCommitEvidenceHarness {
         attempts: i32,
         provider_calls: usize,
     ) -> BRegProposal {
+        self.assert_blocked_for_official_retry(
+            submitted,
+            target_id,
+            attempts,
+            provider_calls,
+            BRegProposalApplicationReason::DependencyOutage,
+        )
+        .await
+    }
+
+    pub async fn assert_blocked_evidence_not_accepted(
+        &self,
+        submitted: &BRegProposal,
+        target_id: &str,
+        attempts: i32,
+        provider_calls: usize,
+    ) -> BRegProposal {
+        self.assert_blocked_for_official_retry(
+            submitted,
+            target_id,
+            attempts,
+            provider_calls,
+            BRegProposalApplicationReason::EvidenceNotAccepted,
+        )
+        .await
+    }
+
+    /// The job holds for an official's Retry: blocked with no live claim,
+    /// business write, application, retained use or scheduled retry. The job
+    /// code and the status reason are the same kebab-case value.
+    pub async fn assert_blocked_for_official_retry(
+        &self,
+        submitted: &BRegProposal,
+        target_id: &str,
+        attempts: i32,
+        provider_calls: usize,
+        reason: BRegProposalApplicationReason,
+    ) -> BRegProposal {
+        let code = serde_json::to_value(reason).unwrap();
         self.assert_provider_requests(&vec![FARMER_NUMBER; provider_calls]);
         self.assert_refusal_left_no_effects_or_retained_use(submitted, target_id, FARMER_NUMBER)
             .await;
         let job = self.application_job(submitted).await;
         assert_eq!(job.state, "blocked");
         assert_eq!(job.attempt_count, attempts);
-        assert_eq!(job.last_error_code.as_deref(), Some("dependency-outage"));
+        assert_eq!(job.last_error_code.as_deref(), code.as_str());
         assert_eq!(job.claim_token, None);
         assert_eq!(job.application_id, None);
         if attempts <= AUTOMATIC_MAXIMUM_ATTEMPTS {
@@ -1150,7 +1189,7 @@ impl ProposalCommitEvidenceHarness {
             Some(&BRegProposalApplicationStatus {
                 state: BRegProposalApplicationState::Blocked,
                 mode: BRegProposalApplicationMode::Automatic,
-                reason: Some(BRegProposalApplicationReason::DependencyOutage),
+                reason: Some(reason),
                 recovery: Some(BRegApplicationRecoveryHint::Retry),
                 automatic_retry: Some(BRegProposalAutomaticRetry {
                     scheduled: false,

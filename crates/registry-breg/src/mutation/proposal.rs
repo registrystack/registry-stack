@@ -5540,6 +5540,8 @@ fn automatic_application_recovery(
         Some("dependency-outage" | "source-unavailable" | "executor-unavailable") => {
             ("dependency-outage", "retry")
         }
+        Some("evidence-not-accepted") => ("evidence-not-accepted", "retry"),
+        Some("evidence-revision-changed") => ("evidence-not-accepted", "revise"),
         _ if exhausted && refusal.and_then(ApplicationRefusal::party_error).is_none() => {
             ("attempts-exhausted", "correct-input")
         }
@@ -7357,6 +7359,54 @@ mod turn_tests {
                     "{code}"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn evidence_not_accepted_stays_with_officials_for_retry() {
+        for exhausted in [false, true] {
+            let (reason, recovery) =
+                automatic_application_recovery(Some("evidence-not-accepted"), exhausted);
+            assert_eq!(
+                (reason, recovery),
+                ("evidence-not-accepted", "retry"),
+                "{exhausted}"
+            );
+            let status = json!({"mode":"automatic","state":"blocked","recovery":recovery});
+            assert_eq!(
+                proposal_turn(
+                    "submitted",
+                    false,
+                    ProposalReviewProgress::NotRequired,
+                    &status
+                ),
+                "official",
+                "{exhausted}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_earlier_evidence_revision_returns_to_the_party_to_revise() {
+        for exhausted in [false, true] {
+            let (reason, recovery) =
+                automatic_application_recovery(Some("evidence-revision-changed"), exhausted);
+            assert_eq!(
+                (reason, recovery),
+                ("evidence-not-accepted", "revise"),
+                "{exhausted}"
+            );
+            let status = json!({"mode":"automatic","state":"blocked","recovery":recovery});
+            assert_eq!(
+                proposal_turn(
+                    "submitted",
+                    false,
+                    ProposalReviewProgress::NotRequired,
+                    &status
+                ),
+                "party",
+                "{exhausted}"
+            );
         }
     }
 

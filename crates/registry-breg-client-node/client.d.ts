@@ -1179,7 +1179,7 @@ export interface BRegProposalApplication {
 export interface BRegProposalApplicationStatus {
   readonly state: 'awaiting-review' | 'pending' | 'applying' | 'blocked' | 'applied' | 'cancelled' | 'rejected'
   readonly mode: 'automatic' | 'manual'
-  readonly reason?: 'package-changed' | 'dependency-outage' | 'lease-expired' | 'application-refused' | 'target-outside-party' | 'transfer-refused' | 'attempts-exhausted'
+  readonly reason?: 'package-changed' | 'dependency-outage' | 'evidence-not-accepted' | 'lease-expired' | 'application-refused' | 'target-outside-party' | 'transfer-refused' | 'attempts-exhausted'
   readonly recovery?: 'retry' | 'rebase' | 'revise' | 'cancel' | 'correct-input'
   readonly automaticRetry?: {readonly scheduled: boolean; readonly attempts: number; readonly maximumAttempts: number}
 }

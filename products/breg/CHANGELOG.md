@@ -268,6 +268,13 @@
   blocks drafts: an unblocked draft takes the candidate's revision. Each
   activation block records why in the new `blocked_detail` column of the
   Proposal state row; `blocked_reason` stays `package-changed`.
+- BREAKING: the application status `reason` of a Proposal gains
+  `evidence-not-accepted` for an automatic Apply that Evidence did not
+  accept, which earlier read `dependency-outage`. Recovery stays `retry`,
+  or is `revise` when the Proposal was submitted under an earlier Evidence
+  configuration revision than the active Action names, since a retry would
+  send that revision again. Strict clients must accept the new value; the
+  Rust, Node.js, Python and TypeScript clients do.
 - BREAKING: a Proposal document, and its review document, state the
   Action revision the Proposal answers to under the active package. A
   submission an activation carried across an unchanged Action shows the
