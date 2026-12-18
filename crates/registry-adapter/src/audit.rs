@@ -102,8 +102,12 @@ impl FacadeAudit {
         posture: Posture,
     ) -> Result<Self, ServeError> {
         let profile = audit_profile(runtime, resolver)?;
+        // The refusal `adapterctl check` reports, worded once for both.
         let destination = runtime.audit.destination().map_err(|error| {
-            ServeError::Configuration(format!("audit: the destination is refused: {error}"))
+            ServeError::Configuration(format!(
+                "audit: the destination is refused: {}",
+                registry_adapter_core::audit_destination_finding(&error).message
+            ))
         })?;
         let writer = AuditWriter::open(destination, posture)
             .await

@@ -6954,7 +6954,54 @@ pub fn check_runtime(workspace: &Workspace<'_>, runtime: &AdapterRuntimeConfig) 
             ));
         }
     }
+    if let Err(error) = runtime.audit.destination() {
+        findings.push(audit_destination_finding(&error));
+    }
     findings
+}
+
+/// The refusal of the runtime's `audit` block, at the member to fix and under
+/// the member names the runtime file uses. `adapter serve` refuses startup
+/// with the same message.
+#[must_use]
+pub fn audit_destination_finding(
+    error: &registry_platform_audit::AuditDestinationError,
+) -> Diagnostic {
+    use registry_platform_audit::AuditDestinationError as Refused;
+    // The shared writer names the retention member `retainDays`; the runtime
+    // file writes it `retentionDays`.
+    let message = error
+        .to_string()
+        .replace("audit.retainDays", "audit.retentionDays");
+    let (member, action) = match error {
+        Refused::FileOnlyField { field } => (
+            match *field {
+                "retainDays" => "retentionDays",
+                other => other,
+            },
+            "Remove the member, or write the audit to a file.",
+        ),
+        Refused::RotateBytesOutOfRange { .. } => {
+            ("rotateBytes", "Write a size within the bounds.")
+        }
+        Refused::RetainDaysOutOfRange { .. } => {
+            ("retentionDays", "Write a number of days within the bounds.")
+        }
+        Refused::MissingPath => (
+            "path",
+            "Add audit.path, the absolute path of the active audit file, or set audit.destination to stdout.",
+        ),
+        _ => (
+            "path",
+            "Write audit.path as an absolute file path with no . or .. segment, ending in a portable file name.",
+        ),
+    };
+    finding(
+        CheckCode::RuntimeInvalidAudit,
+        &format!("/audit/{member}"),
+        &message,
+        action,
+    )
 }
 
 /// The outbound TLS block answers the same rules Evidence puts on its
@@ -13955,6 +14002,55 @@ mod tests {
         let mut ws = workspace(&profile, &pack, &project);
         ws.runtime = Some(&runtime);
         assert_clean(check_runtime(&ws, &runtime));
+    }
+
+    /// The audit destination `adapter serve` would refuse at startup is
+    /// refused by the check, at the member to fix.
+    #[test]
+    fn runtime_refuses_an_audit_destination_serve_would_refuse() {
+        let profile = profile_builder(vec![]);
+        let pack = pack_builder(vec![oauth_endpoint()], vec![]);
+        let project = project_builder(&pack);
+        let audited = |audit: serde_json::Value| {
+            let mut runtime = runtime_builder(vec![oauth_binding("https://cases.example.invalid")]);
+            runtime.audit = serde_json::from_value(audit).expect("audit");
+            let mut ws = workspace(&profile, &pack, &project);
+            ws.runtime = Some(&runtime);
+            check_runtime(&ws, &runtime)
+        };
+        let key = serde_json::json!({ "hashKeyRef": "secret:env/AUDIT_KEY" });
+        let block = |members: serde_json::Value| {
+            let mut block =
+                serde_json::json!({ "registry-platform-yaml/shared-block/audit-key": key });
+            block
+                .as_object_mut()
+                .unwrap()
+                .extend(members.as_object().unwrap().clone());
+            block
+        };
+        for (members, path) in [
+            (serde_json::json!({}), "/audit/path"),
+            (
+                serde_json::json!({ "path": "relative/audit.jsonl" }),
+                "/audit/path",
+            ),
+            (
+                serde_json::json!({ "destination": "stdout", "retentionDays": 30 }),
+                "/audit/retentionDays",
+            ),
+        ] {
+            let findings = audited(block(members.clone()));
+            assert_eq!(findings.len(), 1, "{members}: {findings:?}");
+            assert_eq!(findings[0].code, CheckCode::RuntimeInvalidAudit.code());
+            assert_eq!(findings[0].path, path, "{members}");
+            assert!(findings[0].message.contains("audit."), "{findings:?}");
+        }
+        assert_clean(audited(block(
+            serde_json::json!({ "destination": "stdout" }),
+        )));
+        assert_clean(audited(block(
+            serde_json::json!({ "path": "/var/lib/registry-adapter/audit/audit.jsonl" }),
+        )));
     }
 
     #[test]

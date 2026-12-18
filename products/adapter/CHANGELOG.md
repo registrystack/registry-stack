@@ -9,7 +9,9 @@
   `path` (required with `file`), `rotateBytes` and `retentionDays`.
   Each exchange writes a durable request entry before any source I/O and a
   response entry when it answers. Callers appear as keyed `hmac-sha256:`
-  references, never a subject.
+  references, never a subject. `adapterctl check --runtime-config` refuses an
+  `audit` block that `adapter serve` would refuse, such as a file destination
+  without `path`, with `adapter.runtime.invalid-audit`.
   See [Audit and data minimisation](../../docs/site/src/content/docs/configure/adapter.mdx#audit-and-data-minimisation).
 - BREAKING: A write commits its stored response in PostgreSQL before its final
   audit entry, so the two are no longer one transaction. A crash or audit

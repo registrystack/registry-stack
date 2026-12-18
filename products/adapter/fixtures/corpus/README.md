@@ -143,6 +143,7 @@ and deployment custody aligned. Each refuses with its directory's exact code.
 | `adapter.runtime.async-idempotency-required` | The runtime omits exact-response custody for an asynchronous binding | checks with runtime |
 | `adapter.runtime.async-wait-exceeds-retention` | The bounded wait equals, rather than stays below, custody retention | checks with runtime |
 | `adapter.runtime.database-required` | The project serves a write and the runtime declares no `database` block, so `adapter serve` would refuse to start | checks with runtime |
+| `adapter.runtime.invalid-audit` | The `audit` block writes to a file and names no `path`, so `adapter serve` would refuse to start | checks with runtime |
 
 ### Profile members
 

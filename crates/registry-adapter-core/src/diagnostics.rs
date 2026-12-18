@@ -169,6 +169,7 @@ pub enum CheckCode {
     RuntimeAsyncWaitExceedsRetention,
     RuntimeDatabaseRequired,
     RuntimeInsecureOrigin,
+    RuntimeInvalidAudit,
     RuntimeInvalidOrigin,
     RuntimeInvalidOutboundTls,
     RuntimeMissingEndpoint,
@@ -323,6 +324,7 @@ impl CheckCode {
         Self::RuntimeAsyncWaitExceedsRetention,
         Self::RuntimeDatabaseRequired,
         Self::RuntimeInsecureOrigin,
+        Self::RuntimeInvalidAudit,
         Self::RuntimeInvalidOrigin,
         Self::RuntimeInvalidOutboundTls,
         Self::RuntimeMissingEndpoint,
@@ -515,6 +517,7 @@ impl CheckCode {
             }
             Self::RuntimeDatabaseRequired => "adapter.runtime.database-required",
             Self::RuntimeInsecureOrigin => "adapter.runtime.insecure-origin",
+            Self::RuntimeInvalidAudit => "adapter.runtime.invalid-audit",
             Self::RuntimeInvalidOrigin => "adapter.runtime.invalid-origin",
             Self::RuntimeInvalidOutboundTls => "adapter.runtime.invalid-outbound-tls",
             Self::RuntimeMissingEndpoint => "adapter.runtime.missing-endpoint",
@@ -536,6 +539,7 @@ impl CheckCode {
             | Self::RuntimeAsyncWaitExceedsRetention
             | Self::RuntimeDatabaseRequired
             | Self::RuntimeInsecureOrigin
+            | Self::RuntimeInvalidAudit
             | Self::RuntimeInvalidOrigin
             | Self::RuntimeInvalidOutboundTls
             | Self::RuntimeMissingEndpoint
