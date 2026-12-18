@@ -1282,6 +1282,16 @@ pub(crate) async fn tombstone_erased_cached_responses(
                         )
                     )
              ),
+             immediate_action_candidates AS (
+                 SELECT action_result.key_reference
+                   FROM registry_internal.registry_immediate_action_results AS action_result
+                   JOIN registry_internal.registry_idempotency AS idempotency
+                     ON idempotency.key_reference = action_result.key_reference
+                  WHERE idempotency.result_kind = 'immediate_action'
+                    AND action_result.target_entity_id = $1
+                    AND action_result.target_record_id = $2
+                    AND action_result.target_record_revision <= $3
+             ),
              record_candidates AS (
                  SELECT idempotency.key_reference
                    FROM registry_internal.registry_idempotency AS idempotency
@@ -1304,11 +1314,13 @@ pub(crate) async fn tombstone_erased_cached_responses(
                         ELSE $6::bytea
                     END,
                     response_headers = $7
-              WHERE idempotency.result_kind IN ('record', 'batch')
+              WHERE idempotency.result_kind IN ('record', 'batch', 'immediate_action')
                 AND idempotency.key_reference IN (
                     SELECT key_reference FROM record_candidates
                     UNION
                     SELECT key_reference FROM batch_candidates
+                    UNION
+                    SELECT key_reference FROM immediate_action_candidates
                 )",
             &[
                 &entity_id,

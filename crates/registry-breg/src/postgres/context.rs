@@ -2249,17 +2249,7 @@ pub(crate) async fn begin_registry_transaction<'a>(
     lock_timeout: Duration,
     expected: &ExpectedRegistryIdentity,
 ) -> Result<GuardedTransaction<'a>> {
-    begin_registry_transaction_at_isolation(client, lock_key, lock_timeout, expected, None).await
-}
-
-async fn begin_registry_transaction_at_isolation<'a>(
-    client: &'a mut Client,
-    lock_key: RegistryLockKey,
-    lock_timeout: Duration,
-    expected: &ExpectedRegistryIdentity,
-    isolation: Option<IsolationLevel>,
-) -> Result<GuardedTransaction<'a>> {
-    begin_registry_transaction_inner(client, lock_key, lock_timeout, expected, false, isolation)
+    begin_registry_transaction_inner(client, lock_key, lock_timeout, expected, false)
         .await
         .map_err(|error| match error {
             RegistryTransactionError::Kernel(error) => error,
@@ -2280,7 +2270,7 @@ pub(crate) async fn begin_registry_transaction_with_reason<'a>(
     lock_timeout: Duration,
     expected: &ExpectedRegistryIdentity,
 ) -> std::result::Result<GuardedTransaction<'a>, RegistryTransactionError> {
-    begin_registry_transaction_inner(client, lock_key, lock_timeout, expected, false, None).await
+    begin_registry_transaction_inner(client, lock_key, lock_timeout, expected, false).await
 }
 
 pub(crate) async fn begin_registry_read_transaction_with_reason<'a>(
@@ -2289,7 +2279,7 @@ pub(crate) async fn begin_registry_read_transaction_with_reason<'a>(
     lock_timeout: Duration,
     expected: &ExpectedRegistryIdentity,
 ) -> std::result::Result<GuardedTransaction<'a>, RegistryTransactionError> {
-    begin_registry_transaction_inner(client, lock_key, lock_timeout, expected, true, None).await
+    begin_registry_transaction_inner(client, lock_key, lock_timeout, expected, true).await
 }
 
 const SET_LOCK_TIMEOUT: &str = "SELECT set_config('lock_timeout', $1::text, true)";
@@ -2310,7 +2300,6 @@ async fn begin_registry_transaction_inner<'a>(
     lock_timeout: Duration,
     expected: &ExpectedRegistryIdentity,
     read_only: bool,
-    isolation: Option<IsolationLevel>,
 ) -> std::result::Result<GuardedTransaction<'a>, RegistryTransactionError> {
     expected.validate()?;
     if lock_timeout.is_zero() || lock_timeout > Duration::from_secs(30) {
@@ -2319,10 +2308,16 @@ async fn begin_registry_transaction_inner<'a>(
         )
         .into());
     }
-    let mut builder = client.build_transaction();
-    if let Some(level) = isolation {
-        builder = builder.isolation_level(level);
-    }
+    // The activation fence acquires pg_advisory_xact_lock_shared and then
+    // reads registry_state. Under REPEATABLE READ or SERIALIZABLE, the lock
+    // statement captures a snapshot before blocking, so a concurrent
+    // activation or maintenance transition that commits while waiting would
+    // remain invisible to the post-lock identity check. Pin READ COMMITTED on
+    // every activation-fenced transaction regardless of server or role
+    // defaults.
+    let mut builder = client
+        .build_transaction()
+        .isolation_level(IsolationLevel::ReadCommitted);
     if read_only {
         builder = builder.read_only(true);
     }
@@ -2403,18 +2398,10 @@ pub(crate) async fn begin_record_transaction_for_write<'a>(
     lock_timeout: Duration,
     expected: &ExpectedRegistryIdentity,
     claims: &ClaimContext,
-    locks_membership: bool,
+    _locks_membership: bool,
 ) -> Result<GuardedTransaction<'a>> {
     claims.validate()?;
-    let isolation = locks_membership.then_some(IsolationLevel::ReadCommitted);
-    let guarded = begin_registry_transaction_at_isolation(
-        client,
-        lock_key,
-        lock_timeout,
-        expected,
-        isolation,
-    )
-    .await?;
+    let guarded = begin_registry_transaction(client, lock_key, lock_timeout, expected).await?;
     install_record_claims(guarded.transaction(), expected, claims).await?;
     Ok(guarded)
 }
@@ -2487,18 +2474,10 @@ pub(crate) async fn begin_action_transaction_for_write<'a>(
     lock_timeout: Duration,
     expected: &ExpectedRegistryIdentity,
     claims: &ActionClaimContext,
-    locks_membership: bool,
+    _locks_membership: bool,
 ) -> Result<GuardedTransaction<'a>> {
     claims.validate()?;
-    let isolation = locks_membership.then_some(IsolationLevel::ReadCommitted);
-    let guarded = begin_registry_transaction_at_isolation(
-        client,
-        lock_key,
-        lock_timeout,
-        expected,
-        isolation,
-    )
-    .await?;
+    let guarded = begin_registry_transaction(client, lock_key, lock_timeout, expected).await?;
     install_action_claims(guarded.transaction(), expected, claims).await?;
     Ok(guarded)
 }

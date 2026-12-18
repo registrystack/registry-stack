@@ -21,20 +21,22 @@
 //!
 //! The worker and queue gauges carry one fixed label each, from
 //! [`ProgressWorker`] and [`PendingQueue`]. A worker's age is read from the
-//! handle its loop notes successes on. Queue ages and Record-timer state are
-//! read independently on each scrape, through at most one pool connection at
-//! a time and separate read-only transactions. They share one five-second
-//! scrape deadline, and each transaction's server-side statement timeout is the
-//! time left, so a slow query is cancelled on the server. A sample that starts
-//! with no time left counts as failed. A failed sample is omitted rather than rendered as an empty
-//! queue, and emits a closed operational event without erasing an independent
-//! successful sample. The hook delivery and import run counts are sampled the
-//! same way, each in its own read-only transaction, and are counted by state
-//! across every delivery and every run: the run count has no creator or access
-//! context label, although the run endpoints are creator-scoped. A failed
-//! sample is counted in `breg_metrics_sample_failures_total`. The package info series carries the single `sha256:`
-//! digest of the package this process verified at startup, so it adds one
-//! series per process.
+//! handle its loop notes successes on. Queue ages, Record-timer state, hook
+//! delivery counts, and import run counts are read on each scrape through one
+//! pooled connection and one `READ COMMITTED READ ONLY` transaction when all
+//! reads succeed, sharing one five-second scrape deadline with a matching
+//! server-side statement timeout so a slow query is cancelled on the server.
+//! Each sample still fails independently: after a database error, the aborted
+//! transaction is rolled back and subsequent samples open a fresh read-only
+//! transaction on the connection while time remains. A sample that starts with
+//! no time left counts as failed. A failed sample is omitted rather than
+//! rendered as an empty queue, and emits a closed operational event without
+//! erasing an independent successful sample. The hook delivery and import run
+//! counts span every delivery and every run: the run count has no creator or
+//! access context label, although the run endpoints are creator-scoped. A
+//! failed sample is counted in `breg_metrics_sample_failures_total`. The
+//! package info series carries the single `sha256:` digest of the package this
+//! process verified at startup, so it adds one series per process.
 
 use std::{
     collections::BTreeMap,
@@ -707,64 +709,95 @@ impl Metrics {
     /// [`Self::sample_queues`] with every read bounded by one `deadline`,
     /// which also bounds each read's server-side statement timeout. A read
     /// that starts with no time left never starts.
+    ///
+    /// Healthy scrapes run all four reads on one pooled connection inside one
+    /// `READ COMMITTED READ ONLY` transaction. Each sample still fails
+    /// independently: after a database error, the aborted transaction rolls
+    /// back before the next sample starts a fresh read-only transaction.
     async fn sample_queues_before(
         &self,
         pool: &RuntimePool,
         deadline: ScrapeDeadline,
     ) -> QueueSample {
         use crate::startup::OperationalEvent;
+
+        let mut session = SampleSession::new(pool.clone());
         // Each sample stands alone: a queue failure leaves out only the queue
         // series, and the timer, hook and import samples still run.
         let mut sample = self
-            .sample(
+            .sample_with_session(
                 SampleKind::Queue,
                 OperationalEvent::MetricsQueueSampleFailed,
                 deadline,
-                read_queues(pool, deadline),
+                &mut session,
+                |client| Box::pin(read_queues_on_client(client)),
             )
             .await
             .unwrap_or_else(QueueSample::unsampled);
+        let digest = self.active_package_digest.clone();
         sample.timer = self
-            .sample(
+            .sample_with_session(
                 SampleKind::Timer,
                 OperationalEvent::MetricsTimerSampleFailed,
                 deadline,
-                read_timer_sample_from_pool(pool, deadline, self.active_package_digest.as_deref()),
+                &mut session,
+                move |client| {
+                    Box::pin(async move { read_timer_sample(client, digest.as_deref()).await })
+                },
             )
             .await;
         sample.hook_deliveries = self
-            .sample(
+            .sample_with_session(
                 SampleKind::HookDelivery,
                 OperationalEvent::MetricsHookDeliverySampleFailed,
                 deadline,
-                read_hook_deliveries(pool, deadline),
+                &mut session,
+                |client| Box::pin(read_hook_deliveries_on_client(client)),
             )
             .await;
         sample.ingestion_runs = self
-            .sample(
+            .sample_with_session(
                 SampleKind::IngestionRun,
                 OperationalEvent::MetricsIngestionRunSampleFailed,
                 deadline,
-                read_ingestion_runs(pool, deadline),
+                &mut session,
+                |client| Box::pin(read_ingestion_runs_on_client(client)),
             )
             .await;
+        session.finish(deadline).await;
         sample
     }
 
-    /// Run one read before `deadline`. A failure or a timeout is counted
-    /// once and logged by its error class, never by query text or row data,
-    /// and leaves the sample without a value.
-    async fn sample<T>(
+    /// Run one read before `deadline` on `session`. A failure or timeout is
+    /// counted once and logged by its error class, never by query text or row
+    /// data, leaves the sample without a value, and recovers or discards the
+    /// session before the next sample runs.
+    async fn sample_with_session<T, F>(
         &self,
         kind: SampleKind,
         event: crate::startup::OperationalEvent,
         deadline: ScrapeDeadline,
-        read: impl std::future::Future<Output = Result<T, String>>,
-    ) -> Option<T> {
-        let class = match deadline.run(read).await {
+        session: &mut SampleSession,
+        read: F,
+    ) -> Option<T>
+    where
+        F: for<'c> FnOnce(
+            &'c tokio_postgres::Client,
+        ) -> std::pin::Pin<
+            Box<dyn std::future::Future<Output = Result<T, String>> + Send + 'c>,
+        >,
+    {
+        let result = deadline
+            .run(async {
+                let client = session.ensure_transaction(deadline).await?;
+                read(client).await
+            })
+            .await;
+        let class = match result {
             Ok(value) => return Some(value),
             Err(class) => class,
         };
+        session.recover_after_error(deadline).await;
         self.note_sample_failure(kind);
         event.emit_metrics_sample_failure(&class);
         None
@@ -772,6 +805,154 @@ impl Metrics {
 
     fn note_sample_failure(&self, kind: SampleKind) {
         self.sample_failures[kind as usize].fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+/// Minimum elapsed scrape budget (in milliseconds) before refreshing
+/// `SET LOCAL statement_timeout` between statements in the same read-only
+/// scrape transaction.
+const STATEMENT_TIMEOUT_REFRESH_DELTA_MS: u64 = 50;
+
+fn begin_sample_sql(milliseconds: u64) -> String {
+    format!(
+        "BEGIN ISOLATION LEVEL READ COMMITTED READ ONLY; SET LOCAL statement_timeout = '{milliseconds}ms'"
+    )
+}
+
+fn refresh_statement_timeout_sql(milliseconds: u64) -> String {
+    format!("SET LOCAL statement_timeout = '{milliseconds}ms'")
+}
+
+const fn should_refresh_statement_timeout(last_set_ms: u64, remaining_ms: u64) -> bool {
+    last_set_ms.saturating_sub(remaining_ms) >= STATEMENT_TIMEOUT_REFRESH_DELTA_MS
+}
+
+/// Holds one pooled connection under [`QueryCancellationGuard`] for a single
+/// metrics scrape, reusing one `READ COMMITTED READ ONLY` transaction across
+/// healthy samples while rolling back or discarding on error so no dirty or
+/// in-transaction connection ever returns to the pool.
+struct SampleSession {
+    pool: RuntimePool,
+    guard: Option<crate::postgres::cancellation::QueryCancellationGuard>,
+    in_transaction: bool,
+    last_statement_timeout_ms: Option<u64>,
+}
+
+impl SampleSession {
+    fn new(pool: RuntimePool) -> Self {
+        Self {
+            pool,
+            guard: None,
+            in_transaction: false,
+            last_statement_timeout_ms: None,
+        }
+    }
+
+    async fn ensure_transaction(
+        &mut self,
+        deadline: ScrapeDeadline,
+    ) -> Result<&tokio_postgres::Client, String> {
+        let remaining_ms = deadline
+            .statement_timeout_milliseconds()
+            .ok_or_else(|| CLASS_NO_TIME_LEFT.to_owned())?;
+        if self.guard.is_none() {
+            let client = self.pool.get().await.map_err(|_| CLASS_POOL.to_owned())?;
+            self.guard = Some(crate::postgres::cancellation::QueryCancellationGuard::new(
+                self.pool.clone(),
+                client,
+            ));
+        }
+        let guard = self
+            .guard
+            .as_mut()
+            .expect("the scrape session holds its guarded client");
+        if !self.in_transaction {
+            // Mark in-transaction before sending BEGIN so dropping this future
+            // on timeout leaves the guard armed and discards the session.
+            self.in_transaction = true;
+            guard
+                .client()
+                .batch_execute(&begin_sample_sql(remaining_ms))
+                .await
+                .map_err(|error| database_error_class(&error))?;
+            self.last_statement_timeout_ms = Some(remaining_ms);
+        } else if self
+            .last_statement_timeout_ms
+            .is_none_or(|last| should_refresh_statement_timeout(last, remaining_ms))
+        {
+            guard
+                .client()
+                .batch_execute(&refresh_statement_timeout_sql(remaining_ms))
+                .await
+                .map_err(|error| database_error_class(&error))?;
+            self.last_statement_timeout_ms = Some(remaining_ms);
+        }
+        Ok(guard.client())
+    }
+
+    async fn recover_after_error(&mut self, deadline: ScrapeDeadline) {
+        if !self.in_transaction {
+            return;
+        }
+        if deadline.statement_timeout_milliseconds().is_none() {
+            // No budget left: drop the guard armed so any still-running
+            // statement is cancelled, drained, and discarded.
+            self.discard();
+            return;
+        }
+        let rolled_back = match self.guard.as_mut() {
+            Some(guard) => deadline
+                .run(async {
+                    guard
+                        .client()
+                        .batch_execute("ROLLBACK")
+                        .await
+                        .map_err(|error| database_error_class(&error))
+                })
+                .await
+                .is_ok(),
+            None => false,
+        };
+        if rolled_back {
+            self.in_transaction = false;
+            self.last_statement_timeout_ms = None;
+        } else {
+            self.discard();
+        }
+    }
+
+    async fn finish(mut self, deadline: ScrapeDeadline) {
+        if self.in_transaction {
+            let committed = match self.guard.as_mut() {
+                Some(guard) => deadline
+                    .run(async {
+                        guard
+                            .client()
+                            .batch_execute("COMMIT")
+                            .await
+                            .map_err(|error| database_error_class(&error))
+                    })
+                    .await
+                    .is_ok(),
+                None => false,
+            };
+            if committed {
+                self.in_transaction = false;
+                if let Some(guard) = self.guard.as_mut() {
+                    guard.disarm();
+                }
+            } else {
+                self.discard();
+            }
+        } else if let Some(guard) = self.guard.as_mut() {
+            guard.disarm();
+        }
+    }
+
+    fn discard(&mut self) {
+        self.in_transaction = false;
+        self.last_statement_timeout_ms = None;
+        drop(self.guard.take());
     }
 }
 
@@ -784,34 +965,6 @@ fn database_error_class(error: &tokio_postgres::Error) -> String {
     )
 }
 
-/// Start a read-only transaction whose server-side `statement_timeout` is
-/// the time left before `deadline`, so a slow query is cancelled on the
-/// server and not only abandoned by the client. A read that starts with no
-/// time left never gets here: `ScrapeDeadline::run` refuses it first. One
-/// that spends the budget waiting for a connection fails here.
-async fn begin_sample(
-    client: &mut deadpool_postgres::Client,
-    deadline: ScrapeDeadline,
-) -> Result<deadpool_postgres::Transaction<'_>, String> {
-    let transaction = client
-        .build_transaction()
-        .read_only(true)
-        .start()
-        .await
-        .map_err(|error| database_error_class(&error))?;
-    let milliseconds = deadline
-        .statement_timeout_milliseconds()
-        .ok_or_else(|| CLASS_NO_TIME_LEFT.to_owned())?;
-    transaction
-        .execute(
-            "SELECT set_config('statement_timeout', $1, true)",
-            &[&format!("{milliseconds}ms")],
-        )
-        .await
-        .map_err(|error| database_error_class(&error))?;
-    Ok(transaction)
-}
-
 /// Read every queue age in one bounded, read-only statement. The due
 /// predicates follow each worker's claim, so work scheduled for a later
 /// retry does not count as waiting. A hook lease that expired is claimable
@@ -819,10 +972,10 @@ async fn begin_sample(
 /// extends its lease without advancing `next_attempt_at`, so a claimable
 /// submission has waited since the later of the two; `GREATEST` ignores a
 /// NULL lease.
-async fn read_queues(pool: &RuntimePool, deadline: ScrapeDeadline) -> Result<QueueSample, String> {
-    let mut client = pool.get().await.map_err(|_| CLASS_POOL.to_owned())?;
-    let transaction = begin_sample(&mut client, deadline).await?;
-    let row = transaction
+async fn read_queues_on_client(
+    client: &impl tokio_postgres::GenericClient,
+) -> Result<QueueSample, String> {
+    let row = client
         .query_one(
             &format!(
                 "SELECT
@@ -871,10 +1024,6 @@ async fn read_queues(pool: &RuntimePool, deadline: ScrapeDeadline) -> Result<Que
         row.try_get::<_, i64>(3)
             .map_err(|error| database_error_class(&error))?,
     );
-    transaction
-        .commit()
-        .await
-        .map_err(|error| database_error_class(&error))?;
     Ok(QueueSample {
         ages,
         blocked_application_jobs,
@@ -887,13 +1036,10 @@ async fn read_queues(pool: &RuntimePool, deadline: ScrapeDeadline) -> Result<Que
 /// Count every outbound hook delivery by state in one bounded, read-only
 /// statement. Delivered, dead-lettered, and expired rows stay until the
 /// retention worker removes them, so the count is of retained deliveries.
-async fn read_hook_deliveries(
-    pool: &RuntimePool,
-    deadline: ScrapeDeadline,
+async fn read_hook_deliveries_on_client(
+    client: &impl tokio_postgres::GenericClient,
 ) -> Result<[i64; HOOK_DELIVERY_STATES.len()], String> {
-    let mut client = pool.get().await.map_err(|_| CLASS_POOL.to_owned())?;
-    let transaction = begin_sample(&mut client, deadline).await?;
-    let row = transaction
+    let row = client
         .query_one(
             &format!(
                 "SELECT count(*) FILTER (WHERE state = 'pending')::bigint,
@@ -914,10 +1060,6 @@ async fn read_hook_deliveries(
             .try_get::<_, i64>(column)
             .map_err(|error| database_error_class(&error))?;
     }
-    transaction
-        .commit()
-        .await
-        .map_err(|error| database_error_class(&error))?;
     Ok(counts)
 }
 
@@ -926,13 +1068,10 @@ async fn read_hook_deliveries(
 /// open run whose package binding is no longer the active one counts as
 /// blocked, the state its run document renders. A run with no active binding
 /// to compare with counts as blocked too, so no run is dropped from the total.
-async fn read_ingestion_runs(
-    pool: &RuntimePool,
-    deadline: ScrapeDeadline,
+async fn read_ingestion_runs_on_client(
+    client: &impl tokio_postgres::GenericClient,
 ) -> Result<[i64; INGESTION_RUN_STATES.len()], String> {
-    let mut client = pool.get().await.map_err(|_| CLASS_POOL.to_owned())?;
-    let transaction = begin_sample(&mut client, deadline).await?;
-    let row = transaction
+    let row = client
         .query_one(
             "WITH effective AS (
                  SELECT CASE
@@ -964,32 +1103,7 @@ async fn read_ingestion_runs(
             .try_get::<_, i64>(column)
             .map_err(|error| database_error_class(&error))?;
     }
-    transaction
-        .commit()
-        .await
-        .map_err(|error| database_error_class(&error))?;
     Ok(counts)
-}
-
-/// Read the timer sample independently from the existing queues. Each scrape
-/// holds at most one pool connection at a time: the queue transaction commits
-/// before this read-only transaction starts. A timer failure can therefore
-/// omit only timer series without erasing healthy queue observations. Every
-/// read of the scrape shares one five-second deadline, with no public
-/// configuration knob.
-async fn read_timer_sample_from_pool(
-    pool: &RuntimePool,
-    deadline: ScrapeDeadline,
-    process_package_digest: Option<&str>,
-) -> Result<TimerSample, String> {
-    let mut client = pool.get().await.map_err(|_| CLASS_POOL.to_owned())?;
-    let transaction = begin_sample(&mut client, deadline).await?;
-    let sample = read_timer_sample(&*transaction, process_package_digest).await?;
-    transaction
-        .commit()
-        .await
-        .map_err(|error| database_error_class(&error))?;
-    Ok(sample)
 }
 
 async fn read_timer_sample(
@@ -1854,5 +1968,20 @@ mod tests {
             .expect("unrouted request responds");
         assert_eq!(response.status(), StatusCode::NOT_FOUND);
         assert_eq!(response.headers()["x-route-template"], UNMATCHED_ROUTE);
+    }
+
+    #[test]
+    fn sample_transaction_sql_uses_read_committed_read_only_and_bounded_timeout_refresh() {
+        assert_eq!(
+            begin_sample_sql(4_950),
+            "BEGIN ISOLATION LEVEL READ COMMITTED READ ONLY; SET LOCAL statement_timeout = '4950ms'"
+        );
+        assert_eq!(
+            refresh_statement_timeout_sql(3_200),
+            "SET LOCAL statement_timeout = '3200ms'"
+        );
+        assert!(!should_refresh_statement_timeout(5_000, 4_960));
+        assert!(should_refresh_statement_timeout(5_000, 4_950));
+        assert!(should_refresh_statement_timeout(5_000, 1));
     }
 }

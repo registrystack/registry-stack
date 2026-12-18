@@ -89,8 +89,13 @@ async fn stuck_hook_deliveries(harness: &mut NativeTimerHarness) -> Result<(), S
     ] {
         harness.expect_non_info_code(0, code, 1)?;
     }
-    // The hook worker reads the same locked relation, so it fails too.
-    for code in ["hook.claim.recovery_failed", "hook.worker.iteration_failed"] {
+    // The hook worker reads the same locked relation, so it fails too, either
+    // during periodic lease recovery or directly during claim selection.
+    for code in [
+        "hook.claim.recovery_failed",
+        "hook.claim.select_failed",
+        "hook.worker.iteration_failed",
+    ] {
         harness.expect_non_info_code_range(0, code, 0, 100)?;
     }
     // The first retention tick may also encounter that lock. Its next tick

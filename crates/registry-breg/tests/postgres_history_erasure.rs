@@ -441,6 +441,331 @@ async fn audited_erasure_deletes_targeted_history_and_makes_bookmark_unavailable
     database.cleanup().await;
 }
 
+/// History erasure must also tombstone cached `immediate_action` idempotency
+/// responses that mutated an erased record revision (including hidden-effect
+/// and already-dropped receipts), while preserving immediate actions that only
+/// touched later revisions or other records.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn erasure_tombstones_immediate_action_cached_responses_and_preserves_later_or_other_actions()
+{
+    let database = TestDatabase::create(4).await;
+    let (mut migration, migration_task) = database.connect_migration().await;
+    let registry = compiled_registry();
+    let expected = install_ready_history_registry(&database, &mut migration, &registry).await;
+    let lock_key = RegistryLockKey::derive(&expected.package_id).expect("lock key derives");
+    let audit_profile = AuditProfile::production_from_secret_bytes(vec![0x72; 32].into())
+        .expect("test owns a keyed audit profile");
+    let record_id = Uuid::parse_str(RECORD_CANARY).unwrap();
+    let other_record_id = Uuid::from_u128(0x018feaa0_68f9_4a45_b9e3_58436df07af8);
+
+    let transaction = migration
+        .transaction()
+        .await
+        .expect("migration can begin transaction");
+    seed_two_revision_history(&transaction, record_id, CURRENT_PACKAGE).await;
+    insert_revision(&transaction, other_record_id, 1, CURRENT_PACKAGE, "create").await;
+
+    // 1. Immediate action with visible result targeting erased (ENTITY, record_id, rev 1).
+    insert_idempotency_response(
+        &transaction,
+        "action-erased-key",
+        "action-erased-binding",
+        "immediate_action",
+        None,
+        None,
+        Some(1),
+        json!({
+            "applicationId": "00000000-0000-4000-8000-000000000101",
+            "action": "enroll-member",
+            "results": {
+                "create-membership": {
+                    "recordType": ENTITY,
+                    "recordId": record_id.to_string(),
+                    "revision": 1
+                }
+            }
+        }),
+    )
+    .await;
+    insert_immediate_action_result_link(
+        &transaction,
+        "action-erased-key",
+        "create-membership",
+        "enroll-member",
+        ENTITY,
+        record_id,
+        1,
+    )
+    .await;
+
+    // 2. Immediate action whose grant hid the effect from response_body (`result_count = 0`),
+    // while registry_immediate_action_results still records the mutated erased revision.
+    insert_idempotency_response(
+        &transaction,
+        "action-hidden-effect-key",
+        "action-hidden-effect-binding",
+        "immediate_action",
+        None,
+        None,
+        Some(0),
+        json!({
+            "applicationId": "00000000-0000-4000-8000-000000000102",
+            "action": "enroll-member",
+            "actingFor": record_id.to_string(),
+            "results": {}
+        }),
+    )
+    .await;
+    insert_immediate_action_result_link(
+        &transaction,
+        "action-hidden-effect-key",
+        "create-membership",
+        "enroll-member",
+        ENTITY,
+        record_id,
+        1,
+    )
+    .await;
+
+    // 3. Immediate action whose receipt body was already dropped by receipt retention:
+    // erasure must still flip result_kind to 'erased' without restoring a body.
+    insert_idempotency_response(
+        &transaction,
+        "action-dropped-receipt-key",
+        "action-dropped-receipt-binding",
+        "immediate_action",
+        None,
+        None,
+        Some(1),
+        json!({
+            "applicationId": "00000000-0000-4000-8000-000000000103",
+            "action": "enroll-member",
+            "results": {
+                "create-membership": {
+                    "recordType": ENTITY,
+                    "recordId": record_id.to_string(),
+                    "revision": 1
+                }
+            }
+        }),
+    )
+    .await;
+    insert_immediate_action_result_link(
+        &transaction,
+        "action-dropped-receipt-key",
+        "create-membership",
+        "enroll-member",
+        ENTITY,
+        record_id,
+        1,
+    )
+    .await;
+    transaction
+        .execute(
+            "UPDATE registry_internal.registry_idempotency
+                SET response_body = NULL,
+                    receipt_dropped_at = transaction_timestamp(),
+                    caller_issuer = NULL,
+                    caller_subject = NULL,
+                    idempotency_key = NULL
+              WHERE key_reference = 'action-dropped-receipt-key'",
+            &[],
+        )
+        .await
+        .expect("dropped immediate_action receipt is seeded");
+
+    // 4. Immediate action targeting rev 2 of the same record: must survive erasure through rev 1.
+    insert_idempotency_response(
+        &transaction,
+        "action-later-rev-key",
+        "action-later-rev-binding",
+        "immediate_action",
+        None,
+        None,
+        Some(1),
+        json!({
+            "applicationId": "00000000-0000-4000-8000-000000000104",
+            "action": "update-member",
+            "results": {
+                "patch-membership": {
+                    "recordType": ENTITY,
+                    "recordId": record_id.to_string(),
+                    "revision": 2
+                }
+            }
+        }),
+    )
+    .await;
+    insert_immediate_action_result_link(
+        &transaction,
+        "action-later-rev-key",
+        "patch-membership",
+        "update-member",
+        ENTITY,
+        record_id,
+        2,
+    )
+    .await;
+
+    // 5. Immediate action targeting a different record: must survive erasure of record_id.
+    insert_idempotency_response(
+        &transaction,
+        "action-other-record-key",
+        "action-other-record-binding",
+        "immediate_action",
+        None,
+        None,
+        Some(1),
+        json!({
+            "applicationId": "00000000-0000-4000-8000-000000000105",
+            "action": "enroll-member",
+            "results": {
+                "create-membership": {
+                    "recordType": ENTITY,
+                    "recordId": other_record_id.to_string(),
+                    "revision": 1
+                }
+            }
+        }),
+    )
+    .await;
+    insert_immediate_action_result_link(
+        &transaction,
+        "action-other-record-key",
+        "create-membership",
+        "enroll-member",
+        ENTITY,
+        other_record_id,
+        1,
+    )
+    .await;
+    transaction.commit().await.expect("fixture commits");
+
+    let preview = preview_record_history(
+        &mut migration,
+        HistoryErasureRequest {
+            expected: &expected,
+            migration_role: &database.migration_role,
+            lock_key,
+            timeouts: HistoryErasureTimeouts::new(Duration::from_secs(5), Duration::from_secs(5))
+                .unwrap(),
+            audit: &audit_profile,
+            operator_reference: OPERATOR_CANARY,
+            reason: REASON_CANARY,
+            target: RecordHistoryErasureTarget::new(ENTITY, record_id, 1),
+        },
+    )
+    .await
+    .expect("preview succeeds");
+
+    let outcome = erase_record_history(
+        &mut migration,
+        HistoryErasureRequest {
+            expected: &expected,
+            migration_role: &database.migration_role,
+            lock_key,
+            timeouts: HistoryErasureTimeouts::new(Duration::from_secs(5), Duration::from_secs(5))
+                .unwrap(),
+            audit: &database.audit(audit_profile),
+            operator_reference: OPERATOR_CANARY,
+            reason: REASON_CANARY,
+            target: RecordHistoryErasureTarget::new(ENTITY, record_id, 1),
+        },
+    )
+    .await
+    .expect("erasure succeeds");
+
+    assert_eq!(preview, outcome, "preview must match applied outcome");
+    assert_eq!(
+        outcome.scrubbed_cached_response_count, 4,
+        "1 record key + 3 immediate_action keys targeting rev 1 must be tombstoned"
+    );
+
+    for key in ["action-erased-key", "action-hidden-effect-key"] {
+        let row = migration
+            .query_one(
+                "SELECT result_kind, result_count, response_body
+                   FROM registry_internal.registry_idempotency
+                  WHERE key_reference = $1",
+                &[&key],
+            )
+            .await
+            .expect("tombstoned immediate_action row resolves");
+        assert_eq!(row.get::<_, String>(0), "erased", "{key} must be erased");
+        assert!(
+            row.get::<_, Option<i16>>(1).is_none(),
+            "{key} must clear result_count"
+        );
+        assert_eq!(
+            row.get::<_, Option<Vec<u8>>>(2).as_deref(),
+            Some(br#"{"kind":"erased"}"#.as_slice()),
+            "{key} response_body must be replaced with minimal tombstone"
+        );
+    }
+
+    let dropped = migration
+        .query_one(
+            "SELECT result_kind, result_count IS NULL, response_body IS NULL,
+                    receipt_dropped_at IS NOT NULL
+               FROM registry_internal.registry_idempotency
+              WHERE key_reference = 'action-dropped-receipt-key'",
+            &[],
+        )
+        .await
+        .expect("dropped immediate_action row resolves");
+    assert_eq!(
+        (
+            dropped.get::<_, String>(0),
+            dropped.get::<_, bool>(1),
+            dropped.get::<_, bool>(2),
+            dropped.get::<_, bool>(3),
+        ),
+        ("erased".to_owned(), true, true, true),
+        "dropped immediate_action receipt becomes erased without restoring a body"
+    );
+
+    for preserved_key in ["action-later-rev-key", "action-other-record-key"] {
+        let row = migration
+            .query_one(
+                "SELECT result_kind, result_count, response_body IS NOT NULL
+                   FROM registry_internal.registry_idempotency
+                  WHERE key_reference = $1",
+                &[&preserved_key],
+            )
+            .await
+            .expect("preserved immediate_action row resolves");
+        assert_eq!(
+            (
+                row.get::<_, String>(0),
+                row.get::<_, Option<i16>>(1),
+                row.get::<_, bool>(2),
+            ),
+            ("immediate_action".to_owned(), Some(1), true),
+            "{preserved_key} must remain intact"
+        );
+    }
+
+    let tx = migration
+        .transaction()
+        .await
+        .expect("migration can begin transaction");
+    let replay = idempotency::lock_and_load_record_for_test(
+        &tx,
+        "action-erased-key",
+        "action-erased-binding",
+        format!("{ENTITY}:{record_id}"),
+    )
+    .await;
+    assert!(
+        matches!(replay, Err(idempotency::IdempotencyError::Conflict)),
+        "tombstoned immediate_action key must refuse replay with Conflict"
+    );
+    tx.commit().await.expect("check transaction commits");
+
+    migration_task.abort();
+    database.cleanup().await;
+}
+
 /// Generic record-history erasure preserves native Proposal workflow
 /// records. Proposals, target snapshots, and application receipts have their
 /// own retention contract even when they refer to the erased record.
@@ -2599,6 +2924,37 @@ async fn insert_idempotency_response_bytes(
         )
         .await
         .expect("idempotency response inserts");
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn insert_immediate_action_result_link(
+    transaction: &tokio_postgres::Transaction<'_>,
+    key_reference: &str,
+    effect_id: &str,
+    action_id: &str,
+    target_entity_id: &str,
+    target_record_id: Uuid,
+    target_record_revision: i64,
+) {
+    let target_record_reference = format!("{target_entity_id}:{target_record_id}");
+    transaction
+        .execute(
+            "INSERT INTO registry_internal.registry_immediate_action_results
+                 (key_reference, effect_id, action_id, target_entity_id, target_record_id,
+                  target_record_reference, target_record_revision, mutation_kind)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, 'create')",
+            &[
+                &key_reference,
+                &effect_id,
+                &action_id,
+                &target_entity_id,
+                &target_record_id,
+                &target_record_reference,
+                &target_record_revision,
+            ],
+        )
+        .await
+        .expect("immediate_action result link inserts");
 }
 
 fn field_encryption_terminal_entries(database: &TestDatabase) -> Vec<serde_json::Value> {

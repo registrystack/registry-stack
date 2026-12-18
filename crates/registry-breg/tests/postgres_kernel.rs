@@ -1127,3 +1127,170 @@ async fn idle_in_transaction_bound_rolls_back_and_the_pool_recovers() {
     drop(client);
     database.cleanup().await;
 }
+
+/// The activation fence acquires `pg_advisory_xact_lock_shared` and then reads
+/// `registry_state`. Every guarded transaction must therefore pin
+/// `READ COMMITTED` even when the runtime role defaults to `REPEATABLE READ`,
+/// so a maintenance or activation update that commits while the fence waits is
+/// visible to the post-lock identity check.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn activation_fence_pins_read_committed_despite_role_default_isolation() {
+    let registry = compiled_registry();
+    let database = TestDatabase::create(2).await;
+    database
+        .admin
+        .batch_execute(&format!(
+            "CREATE EXTENSION btree_gist;
+             ALTER ROLE {} SET default_transaction_isolation = 'repeatable read';",
+            quote(database.runtime_role.as_str())
+        ))
+        .await
+        .expect("administrator installs prerequisite and sets repeatable-read role default");
+    let (mut migration, migration_task) = database.connect_migration().await;
+    install_compiled_schema(&migration, &registry, &database.runtime_role)
+        .await
+        .expect("migration role installs compiled registry");
+    let identity = initialize_compiled_registry_state_for_test(
+        &migration,
+        &database.runtime_role,
+        &registry,
+        RegistryStateTestIdentity {
+            package_id: PACKAGE_ID,
+            database_id: DATABASE_ID,
+            label: "package-1",
+        },
+    )
+    .await
+    .expect("migration role initializes registry state");
+    let lock_key = RegistryLockKey::derive(PACKAGE_ID).expect("lock key derives");
+    let context = claims(&registry, "alpha");
+    let pool = database
+        .runtime_config
+        .build_pool()
+        .expect("runtime pool builds");
+
+    // 1. Direct isolation check on a guarded transaction that does not lock membership.
+    {
+        let mut client = pool
+            .get_for_test()
+            .await
+            .expect("pool returns a runtime connection");
+        let default_isolation: String = client
+            .query_one("SHOW default_transaction_isolation", &[])
+            .await
+            .expect("role default isolation is readable")
+            .get(0);
+        assert_eq!(default_isolation, "repeatable read");
+        let guarded = begin_record_transaction(
+            &mut client,
+            lock_key,
+            Duration::from_secs(5),
+            &identity,
+            &context,
+        )
+        .await
+        .expect("guarded record transaction opens");
+        let tx_isolation: String = guarded
+            .transaction_for_test()
+            .query_one("SELECT current_setting('transaction_isolation')", &[])
+            .await
+            .expect("transaction isolation is readable")
+            .get(0);
+        assert_eq!(
+            tx_isolation, "read committed",
+            "activation-fenced transaction must pin READ COMMITTED despite role default"
+        );
+        guarded.rollback().await.expect("transaction rolls back");
+    }
+
+    // 2. Concurrent activation-fence race: hold the exclusive registry lock on
+    // the migration connection, start a guarded runtime transaction that blocks
+    // on the shared lock, commit a successor activation on the migration
+    // connection, and prove the waiting runtime transaction observes the
+    // committed successor identity and refuses.
+    let migration_tx = migration
+        .transaction()
+        .await
+        .expect("migration transaction starts");
+    migration_tx
+        .execute("SELECT pg_advisory_xact_lock($1)", &[&lock_key.get()])
+        .await
+        .expect("migration holds exclusive registry lock");
+
+    let task_pool = pool.clone();
+    let task_identity = identity.clone();
+    let task_context = context.clone();
+    let runtime_task = tokio::spawn(async move {
+        let mut client = task_pool
+            .get_for_test()
+            .await
+            .expect("pool returns a runtime connection");
+        begin_record_transaction(
+            &mut client,
+            lock_key,
+            Duration::from_secs(5),
+            &task_identity,
+            &task_context,
+        )
+        .await
+        .map(|_| ())
+    });
+
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let waiting: bool = database
+            .admin
+            .query_one(
+                "SELECT EXISTS (
+                     SELECT 1
+                       FROM pg_catalog.pg_locks AS lock
+                       JOIN pg_catalog.pg_stat_activity AS activity
+                         ON activity.pid = lock.pid
+                      WHERE lock.locktype = 'advisory'
+                        AND NOT lock.granted
+                        AND activity.usename = $1
+                 )",
+                &[&database.runtime_role.as_str()],
+            )
+            .await
+            .expect("lock waiter check succeeds")
+            .get(0);
+        if waiting {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "runtime transaction never blocked on the shared registry advisory lock"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+
+    let successor_activation = test_activation_id("package-2");
+    let successor_digest = test_package_digest("package-2");
+    migration_tx
+        .execute(
+            "UPDATE registry_internal.registry_state
+                SET active_activation_id = $1::text::uuid,
+                    active_package_digest = $2
+              WHERE singleton",
+            &[&successor_activation, &successor_digest],
+        )
+        .await
+        .expect("migration activates successor package");
+    migration_tx
+        .commit()
+        .await
+        .expect("migration commits and releases exclusive advisory lock");
+
+    let outcome = runtime_task
+        .await
+        .expect("runtime task completes without panicking");
+    assert!(
+        matches!(outcome, Err(PostgresKernelError::RegistryUnavailable)),
+        "post-lock identity check must see committed successor activation instead of stale REPEATABLE READ snapshot: {outcome:?}"
+    );
+
+    drop(pool);
+    migration_task.abort();
+    database.cleanup().await;
+}
