@@ -1959,7 +1959,7 @@ mod tests {
     async fn a_sweep_behind_a_held_table_gives_up_by_its_deadline_and_the_next_one_runs() {
         let schema = Scratch::migrated("sweep_stalled").await;
         let idle = Duration::from_secs(3600);
-        for table in ["sessions", "pending_sign_ins"] {
+        for table in ["sessions", "pending_sign_ins", "review_tokens"] {
             let mut holder = schema.connect().await;
             let held = ok(
                 guarded(holder.transaction(), "open the holding transaction in time").await,
@@ -1976,20 +1976,25 @@ mod tests {
             let mut stalled = schema.connect().await;
             let started = Instant::now();
             let deadline = started + Duration::from_millis(300);
-            let gave_up = if table == "sessions" {
-                guarded(
+            let gave_up = match table {
+                "sessions" => guarded(
                     sweep_sessions(&mut stalled, &keys(), idle, 10, deadline),
                     "a stalled session sweep answers in time",
                 )
                 .await
-                .is_err()
-            } else {
-                guarded(
+                .is_err(),
+                "pending_sign_ins" => guarded(
                     sweep_pending_sign_ins(&mut stalled, &keys(), 10, deadline),
                     "a stalled sign-in sweep answers in time",
                 )
                 .await
-                .is_err()
+                .is_err(),
+                _ => guarded(
+                    sweep_review_bearers(&mut stalled, 10, deadline),
+                    "a stalled review sweep answers in time",
+                )
+                .await
+                .is_err(),
             };
             assert!(gave_up, "{table}: a sweep past its deadline is unavailable");
             assert!(started.elapsed() < Duration::from_secs(2), "{table}");
@@ -2018,20 +2023,25 @@ mod tests {
             );
             let mut fresh = schema.connect().await;
             let deadline = Instant::now() + Duration::from_secs(5);
-            let ran = if table == "sessions" {
-                guarded(
+            let ran = match table {
+                "sessions" => guarded(
                     sweep_sessions(&mut fresh, &keys(), idle, 10, deadline),
                     "a session sweep runs in time",
                 )
                 .await
-                .is_ok()
-            } else {
-                guarded(
+                .is_ok(),
+                "pending_sign_ins" => guarded(
                     sweep_pending_sign_ins(&mut fresh, &keys(), 10, deadline),
                     "a sign-in sweep runs in time",
                 )
                 .await
-                .is_ok()
+                .is_ok(),
+                _ => guarded(
+                    sweep_review_bearers(&mut fresh, 10, deadline),
+                    "a review sweep runs in time",
+                )
+                .await
+                .is_ok(),
             };
             assert!(ran, "{table}: the next sweep runs once the table is free");
         }
