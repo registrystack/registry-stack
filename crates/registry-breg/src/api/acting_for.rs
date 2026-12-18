@@ -486,7 +486,7 @@ async fn audited_parties_refusal(
             target_record: None,
             principal: claims.principal().map(str::to_owned),
             caller_issuer: claims.caller_issuer().map(str::to_owned),
-            requester_client: claims.requester_client().map(str::to_owned),
+            audit_context: crate::audit::RequestAuditContext::from_claims(claims),
             selected_access_profile: None,
             purpose_present: claims.purpose().is_some(),
             acting_for,

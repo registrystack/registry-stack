@@ -465,3 +465,11 @@ invariants:
     refusal: Refuse breg.statistical-dataset.disclosure-minimum-count at the dataset's disclosure.minimumCount, naming the floor of 3.
     negativeId: BREG-NEG-309
     negativeTest: {path: crates/registry-breg/tests/compiler_statistics.rs, name: an_authored_minimum_count_of_two_is_refused_and_three_is_admitted}
+  - id: BREG-SEC-310
+    state: enforced
+    targetWave: W5
+    threat: A verified delegated token whose trusted act names an actor is refused before protected I/O or at read admission, and the journal records the refusal without naming the actor, so the operator cannot say which agent a refused call came from, or names it by its raw subject.
+    enforcementPoint: RecordReadRefusal carries the verified RequestAuditContext of the refused call, and record_read_refusal_audit and every pre-I/O refusal builder project it through RequestAuditContext::fields with outcome denied. extend_pre_io_context derives the outcome from the record kind, so an attempt, which has no decided outcome, carries no authorization member.
+    refusal: Write the refusal record with authorization.actorPseudonym, the activation-scoped keyed actor pseudonym, and outcome denied. No raw actor, principal, or client identifier reaches the journal, and a direct token without grant or actor records no authorization member.
+    negativeId: BREG-NEG-310
+    negativeTest: {path: crates/registry-breg/src/audit.rs, name: refusals_of_a_delegated_caller_name_the_actor_by_pseudonym}

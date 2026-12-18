@@ -625,7 +625,9 @@ pub struct RecordReadRefusal {
     /// The issuer `principal` is recorded under, absent where the registry
     /// has one issuer entry.
     pub caller_issuer: Option<String>,
-    pub requester_client: Option<String>,
+    /// The verified client and authority of the refused call, so the refusal
+    /// names a delegated actor by pseudonym as its terminal record would.
+    pub(crate) audit_context: Option<crate::audit::RequestAuditContext>,
     pub selected_access_profile: Option<String>,
     pub purpose_present: bool,
     pub acting_for: Option<uuid::Uuid>,
