@@ -866,8 +866,8 @@ async fn isolated_store() -> Pool {
     .max_size(2)
     .build()
     .expect("build the Adapter store pool");
-    let client = pool.get().await.expect("an Adapter store client");
-    store::migrate(&client)
+    let mut client = pool.get().await.expect("an Adapter store client");
+    store::migrate(&mut client)
         .await
         .expect("migrate the Adapter store");
     drop(client);

@@ -233,8 +233,8 @@ async fn isolated() -> Pool {
         .max_size(2)
         .build()
         .expect("build the RabbitMQ pass pool");
-    let client = pool.get().await.expect("borrow the migration client");
-    store::migrate(&client)
+    let mut client = pool.get().await.expect("borrow the migration client");
+    store::migrate(&mut client)
         .await
         .expect("migrate the RabbitMQ pass store");
     drop(client);

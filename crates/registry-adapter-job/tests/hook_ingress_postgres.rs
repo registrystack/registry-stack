@@ -350,7 +350,8 @@ impl IsolatedDatabase {
         let pool = deadpool_postgres::Pool::builder(deadpool_postgres::Manager::new(config, NoTls))
             .build()
             .expect("build the fixture migration pool");
-        registry_adapter_job::store::migrate(&pool.get().await.unwrap())
+        let mut client = pool.get().await.unwrap();
+        registry_adapter_job::store::migrate(&mut client)
             .await
             .expect("apply the maintained job migrations");
 

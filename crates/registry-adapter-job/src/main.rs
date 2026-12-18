@@ -1306,11 +1306,11 @@ async fn open_pool(runtime: &JobRuntimeConfig, resolver: &SecretResolver) -> Res
     let store_config = runtime_store(runtime)?;
     let pool = store::build_pool_in_posture(store_config, resolver, runtime.development.as_ref())
         .map_err(|error| error.to_string())?;
-    let client = pool
+    let mut client = pool
         .get()
         .await
         .map_err(|error| format!("the job store migration could not connect: {error}"))?;
-    store::migrate(&client)
+    store::migrate(&mut client)
         .await
         .map_err(|error| format!("the job store migration failed: {error}"))?;
     Ok(pool)
