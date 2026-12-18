@@ -851,7 +851,7 @@ impl Store {
             namespace,
             security,
             tls,
-            registry_platform_postgres::DEFAULT_RUNTIME_POOL_MAX_SIZE,
+            registry_platform_config::DatabasePoolConfig::effective_maximum_connections(None),
         )
         .await
     }

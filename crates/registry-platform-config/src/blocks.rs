@@ -623,18 +623,6 @@ impl fmt::Debug for PooledDatabaseConfig {
     }
 }
 
-impl From<DatabaseConfig> for PooledDatabaseConfig {
-    fn from(config: DatabaseConfig) -> Self {
-        Self {
-            runtime_url_ref: config.runtime_url_ref,
-            migration_url_ref: config.migration_url_ref,
-            ca_bundle_ref: config.ca_bundle_ref,
-            transport: config.transport,
-            pool: None,
-        }
-    }
-}
-
 impl PooledDatabaseConfig {
     /// Every secret reference this block configures, with its field.
     #[must_use]
@@ -952,37 +940,6 @@ impl DatabaseConfig {
         resolve: &HostResolver,
     ) -> Result<PermittedTransport, DatabaseTransportError> {
         permitted_transport_with(self, hosts, witness, resolve)
-    }
-}
-
-impl PooledDatabaseConfig {
-    /// See [`DatabaseConfig::declared_transport`].
-    pub fn declared_transport(
-        &self,
-        witness: Option<&DevelopmentWitness>,
-    ) -> Result<DatabaseTransport, DatabaseTransportError> {
-        self.as_database_config().declared_transport(witness)
-    }
-
-    /// See [`DatabaseConfig::permitted_transport`].
-    pub fn permitted_transport(
-        &self,
-        hosts: &[DatabaseHost],
-        witness: Option<&DevelopmentWitness>,
-    ) -> Result<PermittedTransport, DatabaseTransportError> {
-        self.as_database_config()
-            .permitted_transport(hosts, witness)
-    }
-
-    /// See [`DatabaseConfig::permitted_transport_with_resolver`].
-    pub fn permitted_transport_with_resolver(
-        &self,
-        hosts: &[DatabaseHost],
-        witness: Option<&DevelopmentWitness>,
-        resolve: &HostResolver,
-    ) -> Result<PermittedTransport, DatabaseTransportError> {
-        self.as_database_config()
-            .permitted_transport_with_resolver(hosts, witness, resolve)
     }
 }
 
