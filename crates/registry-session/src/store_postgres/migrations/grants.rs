@@ -1689,7 +1689,7 @@ mod tests {
         .await;
         assert_eq!(
             guarded_ok(
-                sweep_review_bearers(runtime_client, 10),
+                sweep_review_bearers(runtime_client, 10, Instant::now() + Duration::from_secs(10)),
                 "sweep review entries under granted runtime role",
             )
             .await,

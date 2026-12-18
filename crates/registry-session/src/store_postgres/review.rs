@@ -26,6 +26,7 @@
 use std::time::{Duration, SystemTime};
 
 use time::OffsetDateTime;
+use tokio::time::Instant;
 use tokio_postgres::types::Type;
 use tokio_postgres::{Client, Transaction};
 
@@ -33,6 +34,7 @@ use super::sessions::{
     emit_unreadable_session_read, idle_micros, opened_session, read_session_from_row,
     remove_over_sessions, ReadSession, SessionSweepError, SweptSession,
 };
+use super::{by, end_statements_by};
 use crate::store_seal::SealingKeys;
 
 /// The pair was not remembered: the database could not be asked, or the
@@ -72,21 +74,40 @@ pub(crate) async fn remember_review_bearer(
 /// another transaction holds are skipped for the next sweep. Live entries
 /// and `sessions` rows are never touched, so a bearer another session still
 /// holds, or a session's earlier bearer still valid, stays. One statement,
-/// committed on its own.
+/// in an explicit transaction.
+///
+/// The client waits for nothing past `deadline`. Each statement carries a
+/// `statement_timeout` of the time left when the transaction set it, counted
+/// by the database from that statement's own start, so a statement waiting
+/// on a lock ends on the server too. A sweep that runs out of time is
+/// unavailable, and its caller closes the connection.
 pub(crate) async fn sweep_review_bearers(
-    client: &Client,
+    client: &mut Client,
     limit: u32,
+    deadline: Instant,
 ) -> Result<u64, ReviewIndexUnavailable> {
-    client
-        .execute(
+    let transaction = by(deadline, client.transaction())
+        .await
+        .ok_or(ReviewIndexUnavailable)?;
+    end_statements_by(&transaction, deadline)
+        .await
+        .ok_or(ReviewIndexUnavailable)?;
+    let deleted = by(
+        deadline,
+        transaction.execute(
             "DELETE FROM review_tokens WHERE (bearer_digest, session_key) IN ( \
                  SELECT bearer_digest, session_key FROM review_tokens \
                  WHERE expires_at <= statement_timestamp() \
                  LIMIT $1 FOR UPDATE SKIP LOCKED)",
             &[&i64::from(limit)],
-        )
+        ),
+    )
+    .await
+    .ok_or(ReviewIndexUnavailable)?;
+    by(deadline, transaction.commit())
         .await
-        .map_err(|_| ReviewIndexUnavailable)
+        .ok_or(ReviewIndexUnavailable)?;
+    Ok(deleted)
 }
 
 /// Which sessions hold a bearer, by the in-memory index's rules.
@@ -588,9 +609,10 @@ pub(super) mod tests {
         .get(0)
     }
 
-    async fn sweep(client: &Client, limit: u32) -> Result<u64, ReviewIndexUnavailable> {
+    async fn sweep(client: &mut Client, limit: u32) -> Result<u64, ReviewIndexUnavailable> {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
         guarded(
-            sweep_review_bearers(client, limit),
+            sweep_review_bearers(client, limit, deadline),
             "the sweep answers in time",
         )
         .await
@@ -626,10 +648,10 @@ pub(super) mod tests {
         }
 
         // Four expired entries: a batch of three, then one, then nothing.
-        assert_eq!(sweep(&client, 3).await, Ok(3));
+        assert_eq!(sweep(&mut client, 3).await, Ok(3));
         assert_eq!(rows(&client, &named).await.len(), 4);
-        assert_eq!(sweep(&client, 3).await, Ok(1));
-        assert_eq!(sweep(&client, 3).await, Ok(0));
+        assert_eq!(sweep(&mut client, 3).await, Ok(1));
+        assert_eq!(sweep(&mut client, 3).await, Ok(0));
 
         // Live entries stay, a shared bearer's live holder and a session's
         // earlier bearer still valid among them, and every session stays.
@@ -682,14 +704,14 @@ pub(super) mod tests {
             .await,
             "hold the entry",
         );
-        assert_eq!(sweep(&client, 10).await, Ok(1));
+        assert_eq!(sweep(&mut client, 10).await, Ok(1));
         assert_eq!(pairs(&client, &named).await, [("held", "session")]);
 
         ok(
             guarded(holding.commit(), "release the entry in time").await,
             "release the entry",
         );
-        assert_eq!(sweep(&client, 10).await, Ok(1));
+        assert_eq!(sweep(&mut client, 10).await, Ok(1));
         assert_eq!(pairs(&client, &named).await, []);
         assert_eq!(session_count(&client).await, 1);
         schema.drop().await;
@@ -698,7 +720,7 @@ pub(super) mod tests {
     #[tokio::test]
     async fn a_sweep_on_a_lost_connection_is_unavailable_and_leaves_the_entry() {
         let schema = review_schema().await;
-        let (mut other, lost) = (schema.connect().await, schema.connect().await);
+        let (mut other, mut lost) = (schema.connect().await, schema.connect().await);
         let named = Named::new(&["bearer", "session"]);
         add_session(&other, &named.get("session")).await;
         let expires_at = from_database_now(&other, -5).await;
@@ -728,7 +750,7 @@ pub(super) mod tests {
         );
         assert!(ended.get::<_, bool>(0));
 
-        assert_eq!(sweep(&lost, 10).await, Err(ReviewIndexUnavailable));
+        assert_eq!(sweep(&mut lost, 10).await, Err(ReviewIndexUnavailable));
         assert_eq!(pairs(&other, &named).await, [("bearer", "session")]);
         schema.drop().await;
     }

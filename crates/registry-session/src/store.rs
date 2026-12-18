@@ -1916,12 +1916,9 @@ impl Store {
                 break;
             }
         }
-        while postgres::by(
-            within(),
-            postgres::sweep_review_bearers(client, SWEEP_BATCH),
-        )
-        .await
-        .ok_or_else(|| self.unavailable(Vec::new()))?
+        while postgres::sweep_review_bearers(client, SWEEP_BATCH, within())
+            .await
+            .map_err(|_| self.unavailable(Vec::new()))?
             >= u64::from(SWEEP_BATCH)
         {}
         Ok((sign_ins, sessions))
