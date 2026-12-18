@@ -624,8 +624,10 @@ Provision each database before the first apply, as the database owner, with
 `coordinatorctl provision` or `messagingctl provision` and the administrator
 URL, or apply the script `--print-sql` prints. The chart holds no database
 administrator credential. `<product>.operation` then renders one Job:
-`plan`, `apply`, `deployment-status` or `doctor` for Coordinator, and `plan`,
-`apply` or `status` for Messaging. Set `serve: false` while it runs.
+`plan`, `apply`, `apply-initial`, `deployment-status` or `doctor` for
+Coordinator, and `plan`, `apply` or `status` for Messaging. Set
+`serve: false` while it runs. The `apply-initial` Job ignores
+`ttlSecondsAfterFinished` and mounts the migration Secret, like `apply`.
 
 The network policies follow the workflow. When Coordinator is served, BReg,
 Casework and Messaging admit it, Casework may reach Coordinator's completion

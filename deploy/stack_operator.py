@@ -150,6 +150,11 @@ def require_supported_bundle_workloads(values, declared=(), *, coordinator=False
     for product in (("messaging", "documents") if coordinator else ("coordinator", "messaging", "documents")):
         settings = values.get(product)
         if product in declared or (isinstance(settings, dict) and settings.get("enabled")):
+            if product == "coordinator":
+                raise OperationError(
+                    "Reviewed Helm service bundles include coordinator only with its reviewed runtime. "
+                    "Pass --coordinator-runtime with the reviewed Coordinator runtime.yaml to helm_service_bundle.py."
+                )
             raise OperationError(
                 f"Reviewed Helm service bundles do not support {product}. "
                 "Use the ordinary chart deployment procedure for this service."
@@ -700,7 +705,13 @@ class Installation:
             if (existing.get("spec") or {}).get("holderIdentity") == self.holder:
                 self.lease = existing
             else:
-                self.lease = self.take_over(existing, refusal)
+                try:
+                    self.lease = self.take_over(existing, refusal)
+                except OperationError as taken:
+                    # A live holder hides a Role that cannot create Leases. Name it.
+                    if taken is refusal and forbidden(error):
+                        raise self.lease_refusal(refusal, CREATE_VERBS, error) from error
+                    raise
                 sent = self.taken_at
         self.renewed_at = sent
         # Renew once before any change. Fencing and the renewal thread then
@@ -1054,7 +1065,10 @@ class Installation:
         if product == "coordinator" and kind == "apply-initial":
             prior = self.kubectl("get", "job", name, "--ignore-not-found", "-o", "name")
             if prior.strip():
-                raise OperationError(f"Reviewed Coordinator Job {name} already exists. Inspect its outcome and deployment-status before retrying.")
+                raise OperationError(
+                    f"Reviewed Coordinator Job {name} already exists. Inspect its outcome. If deployment-status "
+                    f"shows no activation, delete it with `kubectl delete job {name}` and retry."
+                )
         self.fence()
         policy_uid = None
         if policy:
@@ -1227,8 +1241,9 @@ class Installation:
         coordinator = values.get("coordinator", {})
         if not self.coordinator_database_id and coordinator.get("enabled") and coordinator.get("serve"):
             raise OperationError(
-                "Coordinator requires its reviewed bundle for operator mutations. "
-                "Use the reviewed bundle or the ordinary chart and Coordinator procedure."
+                "The Helm values serve Coordinator outside a reviewed bundle, and the operator changes a serving "
+                "Coordinator only through its reviewed bundle. Set coordinator.serve to false in the applied Helm "
+                "values first, or use the reviewed bundle."
             )
 
     def stop(self):
@@ -1758,8 +1773,6 @@ class Installation:
                 raise OperationError("Coordinator is active outside this Helm release. Use its recovery procedure.")
             if coordinator_initial and recorded.get("coordinator", {}).get("serve"):
                 raise OperationError("The serving Coordinator lost its activation. Inspect deployment-status and recover it explicitly.")
-            if coordinator_initial and not getattr(self.args, "operator_reference", None):
-                raise OperationError("Activating Coordinator needs --operator-reference.")
             if coordinator_initial:
                 receipt = self.kubectl("get", "configmap", self.coordinator_receipt_name(),
                                        "--ignore-not-found", "-o", "name")

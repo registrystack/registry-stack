@@ -513,7 +513,7 @@ class CoordinatorLifecycleTest(unittest.TestCase):
         return installation, attempts
 
     def assert_coordinator_target_refused(self, operation, installation, attempts):
-        with self.assertRaisesRegex(OperationError, "Coordinator.*reviewed bundle"):
+        with self.assertRaisesRegex(OperationError, r"(?s)Coordinator.*reviewed bundle.*coordinator\.serve.*false"):
             operation()
         installation.job.assert_not_called()
         self.assertEqual(attempts, [])
@@ -554,6 +554,25 @@ class CoordinatorLifecycleTest(unittest.TestCase):
                     getattr(installation, operation)()
                 installation.job.assert_not_called()
                 self.assertEqual(attempts, [])
+
+    def test_coordinator_only_activation_needs_no_operator_reference(self):
+        # BReg is already active and reopens. Only Coordinator activates.
+        installation, attempts = self.coordinator_installation(deployed=release_values(self.target, serve=False))
+        installation.args.operator_reference = None
+        report = installation.apply()
+        self.assertEqual(report["coordinator"]["active"]["activationId"], "initial")
+        self.assertIn(("apply-initial", "coordinator"),
+                      [(call.args[0], call.kwargs.get("product", "breg")) for call in installation.job.call_args_list])
+        installation.stop.assert_not_called()
+        self.assertTrue(attempts[-1]["session"]["serve"])
+
+    def test_reviewed_breg_activation_still_needs_operator_reference(self):
+        installation, attempts = self.coordinator_installation()
+        installation.args.operator_reference = None
+        with self.assertRaisesRegex(OperationError, "Activating the package needs --operator-reference"):
+            installation.apply()
+        self.assertEqual([call.args[0] for call in installation.job.call_args_list], ["plan"])
+        self.assertEqual(attempts, [])
 
     def test_reopen_requires_recorded_identity_for_same_digest(self):
         installation, attempts = self.coordinator_installation(deployed=self.target)
@@ -625,7 +644,10 @@ class CoordinatorLifecycleTest(unittest.TestCase):
         installation, _ = self.coordinator_installation()
         installation.render_job = Mock(return_value=({"metadata": {"name": "initial"}}, {}, OTHER_DIGEST))
         installation.kubectl = Mock(return_value="job.batch/initial")
-        with self.assertRaisesRegex(OperationError, "Job initial already exists"):
+        with self.assertRaisesRegex(
+            OperationError,
+            r"(?s)Job initial already exists.*deployment-status.*no activation.*`kubectl delete job initial`",
+        ):
             Installation.job(installation, "apply-initial", OTHER_DIGEST, product="coordinator")
         installation.kubectl.assert_called_once_with("get", "job", "initial", "--ignore-not-found", "-o", "name")
         self.assertIsNone(installation.active_job)
@@ -3785,6 +3807,52 @@ class LeaseTest(unittest.TestCase):
                 with installation.lock():
                     self.fail("The command ran after the Lease was lost.")
         self.assertEqual(self.store.holder(), "later-run")
+
+    def test_a_lease_lost_at_the_acquisition_renewal_names_how_it_was_lost(self):
+        def deleted(body):
+            self.store.lease = None
+            return None
+
+        def taken_over(body):
+            lease = copy.deepcopy(self.store.lease)
+            lease["spec"]["holderIdentity"] = "later-run"
+            self.store.store(lease)
+            return None
+
+        for loss, how in ((deleted, "was lost: it no longer exists"),
+                          (taken_over, "was lost: another operation holds it")):
+            with self.subTest(how=how):
+                installation = self.installation()
+                self.store.fail("get", loss)
+                with redirect_stderr(io.StringIO()):
+                    with self.assertRaises(OperationError) as raised:
+                        with installation.lock():
+                            self.fail("The command ran after the Lease was lost.")
+                self.assertIn(f"Lease directory-operator-lock {how}.", str(raised.exception))
+                self.assertNotIn("was not acquired", str(raised.exception))
+
+    def test_a_create_refused_beside_a_live_holder_names_the_role(self):
+        forbidden = ('Error from server (Forbidden): leases.coordination.k8s.io is forbidden: '
+                     'User "system:serviceaccount:pilot:operator" cannot create resource "leases"')
+        self.stale_lease()
+        self.store.fail("create", CommandFailed(f"kubectl create failed with exit 1.\nLast error output:\n{forbidden}",
+                                                forbidden))
+
+        def renewed_while_waiting(seconds):
+            lease = copy.deepcopy(self.store.lease)
+            lease["spec"]["renewTime"] = "2026-12-10T01:01:00.000000Z"
+            self.store.store(lease)
+
+        clock, _ = clock_with(renewed_while_waiting)
+        installation = self.installation()
+        with patch("stack_operator.time", clock), redirect_stderr(io.StringIO()):
+            with self.assertRaisesRegex(
+                OperationError,
+                r'(?s)^Cannot acquire Lease .*Role needs create, get, update and delete on Leases.*cannot create resource',
+            ):
+                with installation.lock():
+                    self.fail("The command ran without a Lease.")
+        self.assertEqual(self.store.holder(), "crashed-run")
 
     def test_a_takeover_whose_create_and_reread_fail_names_both_errors(self):
         create_error = CommandFailed("kubectl create failed: synthetic create refusal", "synthetic create refusal")
