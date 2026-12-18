@@ -223,11 +223,22 @@ async fn a_list_on_another_origin_is_refused_when_iss_is_not_https() {
     );
 }
 
+/// A salt the issuer generated for one of the credential's own disclosures,
+/// so a forged disclosure is well formed without a salt fixed in the source.
+fn issued_salt(issued: &str) -> String {
+    let (_, disclosures) = split_issued_sd_jwt(issued);
+    let bytes = URL_SAFE_NO_PAD
+        .decode(&disclosures[0])
+        .expect("disclosure decodes");
+    let members: Vec<Value> = serde_json::from_slice(&bytes).expect("disclosure parses");
+    members[0].as_str().expect("salt is a string").to_owned()
+}
+
 #[tokio::test]
 async fn a_disclosed_status_is_refused_under_a_version_2_policy() {
     let evidence = https_evidence();
     let (issued, jwks) = issued_with_status(&evidence, None, None).await;
-    let disclosure = encode_disclosure("c2FsdHNhbHRzYWx0c2FsdA", "status", status_claim(0));
+    let disclosure = encode_disclosure(&issued_salt(&issued), "status", status_claim(0));
     let forged = reissued(&issued, |_| {}, &[disclosure]).await;
     assert_eq!(
         verify_sd_jwt_vc_report(forged.as_bytes(), &jwks, &v2(policy_for(&evidence, now()))).err(),
@@ -237,7 +248,7 @@ async fn a_disclosed_status_is_refused_under_a_version_2_policy() {
     // Signed and disclosed at once is refused too: the disclosure can never
     // stand in for, or shadow, the signed reference.
     let (signed, _) = issued_with_status(&evidence, None, Some(status_claim(0))).await;
-    let disclosure = encode_disclosure("c2FsdHNhbHRzYWx0c2FsdA", "status", status_claim(1));
+    let disclosure = encode_disclosure(&issued_salt(&signed), "status", status_claim(1));
     let both = reissued(&signed, |_| {}, &[disclosure]).await;
     assert!(
         verify_sd_jwt_vc_report(both.as_bytes(), &jwks, &v2(policy_for(&evidence, now()))).is_err()
