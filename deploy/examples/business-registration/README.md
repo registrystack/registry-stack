@@ -545,6 +545,17 @@ including unused declarations:
   ledger table writes nothing and starts. On success, the host logs
   `Connection <name>: migrations at version <NNNN>, <count> applied now.` (or
   `version none` when empty).
+- **No transaction control in a file:** The host opens and commits each file's
+  transaction, so a file must not contain `BEGIN`, `START TRANSACTION`,
+  `COMMIT`, `END`, `ROLLBACK`, `ABORT`, `SAVEPOINT`, `RELEASE`,
+  `PREPARE TRANSACTION`, `COMMIT PREPARED` or `ROLLBACK PREPARED` as a
+  statement. A file's own `COMMIT` would keep the statements before it even
+  when a later statement fails. Before running any unapplied file, the host
+  checks them all and refuses with `migrations.failed`, naming the file and
+  the statement. The words are fine inside comments, quoted strings, quoted
+  identifiers, dollar-quoted function bodies and `BEGIN ATOMIC` bodies. Files
+  already applied are not checked. `rstack dev` refuses such a file when it
+  builds the preview, so you meet the rule locally first.
 
 Migrations run only at host startup, never while serving. To apply new files or
 recover after a fix, export a new bundle (or update the mapping or CA) and
@@ -579,6 +590,9 @@ without opening its listeners:
   - Invalid UTF-8 or a NUL byte stops the named file before its transaction.
     A SQL error rolls back that file. Later files do not run.
     Fix only the unapplied file, re-export, and restart.
+  - A message that a file `contains COMMIT` (or another transaction control
+    statement) means no unapplied file ran. Remove the statement, re-export,
+    and restart.
   - Cleanup can fail after commit. Check the reported cleanup step and the
     ledger, then restart. Committed files stay applied and the host verifies
     and skips them.

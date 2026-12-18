@@ -61,6 +61,74 @@ const INSERT_LEDGER_SQL =
 
 // Value-free refusal or execution failure from the migration runner. Never carries SQL,
 // credentials, raw driver error messages, or database values.
+// The statements that open, end or split a transaction. The runner wraps each file in its own
+// transaction, so a file holding one of these could commit part of itself before failing.
+const transactionControl = [
+  ['START', 'TRANSACTION'], ['PREPARE', 'TRANSACTION'], ['COMMIT', 'PREPARED'], ['ROLLBACK', 'PREPARED'],
+  ['BEGIN'], ['COMMIT'], ['END'], ['ROLLBACK'], ['ABORT'], ['SAVEPOINT'], ['RELEASE'],
+]
+const wordCharacter = /[\p{L}\p{N}_$]/u
+
+// The first transaction control statement in sql, as its keywords ('COMMIT PREPARED'), or null.
+// Only the first words of each statement count: comments, quoted strings, quoted identifiers and
+// dollar-quoted bodies are skipped, and a BEGIN ATOMIC body is part of its statement.
+export function transactionControlStatement(sql) {
+  let words = []
+  let atomic = 0
+  let index = 0
+  const found = () => transactionControl.find(phrase => phrase.every((word, at) => words[at] === word))
+  while (index < sql.length) {
+    const char = sql[index]
+    const next = sql[index + 1]
+    if (char === '-' && next === '-') {
+      const end = sql.indexOf('\n', index)
+      index = end < 0 ? sql.length : end + 1
+    } else if (char === '/' && next === '*') {
+      let depth = 1
+      index += 2
+      while (index < sql.length && depth > 0) {
+        if (sql[index] === '/' && sql[index + 1] === '*') { depth++; index += 2 } else if (sql[index] === '*' && sql[index + 1] === '/') { depth--; index += 2 } else index++
+      }
+    } else if (char === "'" || char === '"') {
+      const escapes = char === "'" && /^[Ee]$/u.test(sql[index - 1] ?? '') && !wordCharacter.test(sql[index - 2] ?? '')
+      index++
+      while (index < sql.length) {
+        if (escapes && sql[index] === '\\') index += 2
+        else if (sql[index] === char && sql[index + 1] === char) index += 2
+        else if (sql[index] === char) { index++; break } else index++
+      }
+      words.push('')
+    } else if (char === '$' && !wordCharacter.test(sql[index - 1] ?? '')) {
+      const tag = /^\$(?:[\p{L}_][\p{L}\p{N}_]*)?\$/u.exec(sql.slice(index))
+      if (tag) {
+        const end = sql.indexOf(tag[0], index + tag[0].length)
+        index = end < 0 ? sql.length : end + tag[0].length
+        words.push('')
+      } else index++
+    } else if (char === ';') {
+      if (atomic === 0) {
+        const phrase = found()
+        if (phrase) return phrase.join(' ')
+        words = []
+      }
+      index++
+    } else if (wordCharacter.test(char)) {
+      const start = index
+      while (index < sql.length && wordCharacter.test(sql[index])) index++
+      const word = sql.slice(start, index).toUpperCase()
+      if (words.at(-1) === 'BEGIN' && word === 'ATOMIC' && words.length > 1) atomic++
+      else if (atomic > 0 && word === 'CASE') atomic++
+      else if (atomic > 0 && word === 'END') atomic--
+      words.push(word)
+    } else {
+      if (!/\s/u.test(char)) words.push('')
+      index++
+    }
+  }
+  const phrase = atomic === 0 && found()
+  return phrase ? phrase.join(' ') : null
+}
+
 export class MigrationError extends Error {
   constructor(code, message, { connection, file, version, cleanupFailures = [] } = {}) {
     super(message)
@@ -558,8 +626,19 @@ async function applyPreparedMigrations(client, prepared, { connection, lockTimeo
     const verified = verifyLedger(ledgerRows, prepared, byVersion, connection)
     skipped = verified.skipped
 
-    for (const entry of prepared) {
-      if (verified.appliedVersions.has(entry.version)) continue
+    const pending = prepared.filter(entry => !verified.appliedVersions.has(entry.version))
+    // Refuse a pending file with its own transaction control before any pending file runs.
+    for (const entry of pending) {
+      const statement = transactionControlStatement(decodeMigrationSql(entry, connection))
+      if (statement !== null) {
+        throw new MigrationError(
+          MIGRATION_ERROR_CODES.failed,
+          `Migration ${entry.name}${target} contains ${statement}. The runner runs each file in one transaction it opens and commits, so leave transaction control out of migration files.`,
+          { connection, file: entry.name, version: entry.version },
+        )
+      }
+    }
+    for (const entry of pending) {
       await applyFile(client, entry, { connection, ensureLedger: !ledgerExists }, cleanup.record)
       ledgerExists = true
       applied.push(entry.name)

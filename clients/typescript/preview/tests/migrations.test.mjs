@@ -12,9 +12,11 @@ import {
   packageConnectionMigrations,
   packagedMigrationsDirectory,
   projectManifestConnections,
+  transactionControlStatement,
   validateManifestConnections,
   writeConnectionMigrations,
 } from '../migrations.mjs'
+import { transactionControlStatement as referenceTransactionControl } from '../../../../deploy/examples/business-registration/migrations.mjs'
 
 const manifestItem = id => ({
   id,
@@ -450,4 +452,59 @@ test('packaging accepts a migration file of exactly 1 MiB and refuses one byte m
     { message: 'Migration file 0002_beyond.sql for connection ledger exceeds 1048576 bytes (1 MiB). Split it into smaller numbered files.' },
   )
   assert.deepEqual(await readdir(refused), [])
+})
+
+// [SQL, the transaction control statement found or null], for this preview and the reference host.
+const transactionControlCases = [
+  ['BEGIN;\nCREATE TABLE t (id int);\nCOMMIT;\n', 'BEGIN'],
+  ['begin work;', 'BEGIN'],
+  ['START TRANSACTION;', 'START TRANSACTION'],
+  ['CREATE TABLE t (id int);\nCOMMIT;\nSELECT missing_column FROM t;\n', 'COMMIT'],
+  ['CREATE TABLE t (id int); END;', 'END'],
+  ['ROLLBACK', 'ROLLBACK'],
+  ['ABORT;', 'ABORT'],
+  ['SAVEPOINT s;', 'SAVEPOINT'],
+  ['RELEASE s;', 'RELEASE'],
+  ["PREPARE TRANSACTION 'seed';", 'PREPARE TRANSACTION'],
+  ["COMMIT PREPARED 'seed';", 'COMMIT PREPARED'],
+  ["ROLLBACK PREPARED 'seed';", 'ROLLBACK PREPARED'],
+  ['/* lead */ -- note\n  commit ;', 'COMMIT'],
+  ["SELECT 'a'';' ; COMMIT", 'COMMIT'],
+  ['SELECT $$;$$; commit;', 'COMMIT'],
+  ['', null],
+  ['-- BEGIN;\nCREATE TABLE t (id int);\n', null],
+  ['/* COMMIT; /* nested */ ROLLBACK; */ SELECT 1;', null],
+  ["INSERT INTO notes VALUES ('COMMIT; BEGIN');", null],
+  ["INSERT INTO notes VALUES (E'it\\'s; COMMIT');", null],
+  ['CREATE TABLE "commit" (id int); SELECT * FROM "x"";commit";', null],
+  ['CREATE FUNCTION f() RETURNS void LANGUAGE plpgsql AS $$ BEGIN PERFORM 1; COMMIT; END $$;', null],
+  ["DO $body$ BEGIN RAISE NOTICE 'x;'; END $body$;", null],
+  ['CREATE FUNCTION g() RETURNS int LANGUAGE sql BEGIN ATOMIC SELECT CASE WHEN true THEN 1 END; SELECT 2; END;', null],
+  ['PREPARE q AS SELECT 1; EXECUTE q; DEALLOCATE q;', null],
+  ['CREATE TABLE t (begin_at date, commit_id int, "end" int);', null],
+  ['SELECT a$b$c FROM t; COMMENT ON TABLE t IS $x$ COMMIT; $x$;', null],
+]
+
+test('the preview finds transaction control exactly where the reference host does', () => {
+  for (const [sql, expected] of transactionControlCases) {
+    assert.equal(transactionControlStatement(sql), expected, JSON.stringify(sql))
+    assert.equal(referenceTransactionControl(sql), expected, JSON.stringify(sql))
+  }
+})
+
+test('packaging refuses a migration file with its own transaction control and stages nothing', async t => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'registry-migrations-control-')))
+  t.after(() => rm(root, { recursive: true }))
+  const workspace = join(root, 'workspace')
+  const ledgerDir = join(workspace, 'migrations', 'ledger')
+  await mkdir(ledgerDir, { recursive: true })
+  await writeFile(join(ledgerDir, '0001_init.sql'), 'CREATE TABLE items (id int);\n')
+  await writeFile(join(ledgerDir, '0002_seed.sql'), 'INSERT INTO items VALUES (1);\nCOMMIT;\n')
+  const bundle = join(root, 'bundle')
+  await mkdir(bundle, { mode: 0o700 })
+  const plan = { ledger: { kind: 'postgres', migrations: { directory: ledgerDir, files: ['0001_init.sql', '0002_seed.sql'] } } }
+  await assert.rejects(packageConnectionMigrations(plan, workspace, bundle), {
+    message: 'Migration file 0002_seed.sql for connection ledger contains COMMIT. Each migration file runs in one transaction the runner opens and commits, so leave transaction control out of migration files.',
+  })
+  assert.deepEqual(await readdir(bundle), [])
 })
