@@ -29,6 +29,7 @@
 - A task the current source refuses or hides for a reviewer is now recorded with `failed_check=source-authority` on the `request refused` log line and the `casework_request_refusals_total` counter, instead of `visibility`, which stays for tasks Casework itself hides. The caller still receives the same `request.not-found` answer (#3135).
 - A Casework commit whose acknowledgment was lost is now answered committed only when its transaction reads back committed and a domain event row it wrote is present, since a server promoted after a failover can report another transaction under the same identifier. An operation that writes no domain event is answered unfinished after a lost acknowledgment even when it took effect: an idempotent replay, a holiday or clock change, an accountability read record, a retention erasure, and a package activation (#1604).
 - When the issuer network policy refuses an issuer or a `jwksSource.uri`, the startup refusal now names the endpoint and the fix instead of only saying the OIDC issuer could not be initialized. A `jwksSource.uri` on a cloud metadata or link-local address now refuses startup instead of the first key fetch (#2138).
+- `caseworkctl doctor` lists each development-only setting in the runtime configuration as a warning, such as `platform.posture.insecure-issuer-http` for `allowInsecureHttp`, as `bregctl doctor` does (#2138).
 
 ## 0.60.0
 

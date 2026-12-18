@@ -11,7 +11,7 @@ use registry_casework_core::{
 use registry_platform_canonical_json::canonicalize_json;
 use registry_platform_config::{
     package::file_destination_available, plan_package, write_package, DeclaredPosture,
-    DevelopmentWitness, LoadedRuntimeConfig, Posture, SecretResolver,
+    DevelopmentWitness, LoadedRuntimeConfig, Posture, PostureReport, SecretResolver,
 };
 use registry_platform_yaml::{Decoded, Diagnostic, Expect, Reader, Report, Severity, Source};
 use serde_json::{json, Value};
@@ -1083,6 +1083,7 @@ pub(super) fn package_dry_run(project: &Path, revision: Option<&str>) -> Result<
 struct ActivationInputs {
     posture: Posture,
     development: Option<DevelopmentWitness>,
+    posture_report: PostureReport,
     config: RuntimeConfig,
     runtime_config: PathBuf,
     package: registry_casework::LoadedCaseworkPackage,
@@ -1111,6 +1112,7 @@ impl ActivationInputs {
         Ok(Self {
             posture: declared.posture,
             development: loaded.development,
+            posture_report: loaded.posture,
             config,
             runtime_config,
             package,
@@ -1399,17 +1401,17 @@ pub(super) fn doctor(path: &Path, declared: DeclaredPosture) -> Result<Value> {
     } else {
         Vec::new()
     };
-    let diagnostics = shortfalls
-        .into_iter()
-        .map(|queue| {
-            Diagnostic::warning(
+    // Production refused every development-only setting at load; in
+    // development each one is listed as a warning, as `bregctl doctor` does.
+    let mut diagnostics = inputs.posture_report.diagnostics(path);
+    diagnostics.extend(shortfalls.into_iter().map(|queue| {
+        Diagnostic::warning(
             "casework.staffing.insufficient-distinct-approvers",
             format!("queues.{queue}"),
             "The serving team has fewer available distinct reviewers than a review stage requires.",
             "Add eligible reviewers to the serving team or review the stage's requiredApprovals.",
         )
-        })
-        .collect::<Vec<_>>();
+    }));
 
     Ok(
         json!({"ok":plan.refusals.is_empty(),"diagnostics":diagnostics,"command":"doctor","runtimeConfig":path,"packageDigest":inputs.package.digest(),"activation":plan,"checks":{"configuration":"ready","package":"ready","database":"ready","audit":"ready"}}),
