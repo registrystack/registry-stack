@@ -32,6 +32,7 @@ use registry_breg::api::{
 };
 use registry_breg::auth::{AuthorityClaimConfig, RegistryAuthenticator};
 use registry_breg::cursor::CursorCodec;
+use registry_breg::model::HttpMethod;
 use registry_breg::runtime_config::PublicOrigin;
 use registry_breg::{compile_project, parse_project_yaml, CompileProfile, CompiledRegistry};
 use registry_platform_canonical_json::parse_json_strict;
@@ -1955,6 +1956,86 @@ fn not_applicable_routes() -> Vec<(Method, String, Option<Value>)> {
             None,
         ),
     ]
+}
+
+/// axum lists no mounted routes, so the Record route kinds come from the
+/// compiled route table the router mounts from. A route kind counts as mounted
+/// when a request without claims reaches a handler rather than the unknown-route
+/// fallback. Every mounted kind must appear in [`not_applicable_routes`], and
+/// every kind that table lists must be mounted, so the probe is not vacuous.
+#[tokio::test]
+async fn every_mounted_record_route_kind_is_in_the_coverage_table() {
+    let coverage = coverage_app();
+    // `/v1/records/<route>[:<verb>]/...`, with any Record route standing for
+    // the facility's and any parameter matching any value.
+    let kind = |path: &str| -> Vec<String> {
+        let path = path.split('?').next().unwrap();
+        path.split('/')
+            .enumerate()
+            .map(|(index, segment)| match (index, segment.split_once(':')) {
+                (3, Some((_, verb))) => format!("*:{verb}"),
+                (3, None) => "*".to_owned(),
+                _ if segment.starts_with('{') || segment == RECORD_UUID || segment == "1" => {
+                    "{}".to_owned()
+                }
+                _ => segment.to_owned(),
+            })
+            .collect()
+    };
+    let listed: BTreeSet<(String, Vec<String>)> = not_applicable_routes()
+        .into_iter()
+        .filter(|(_, path, _)| path.starts_with("/v1/records/"))
+        .map(|(method, path, _)| (method.to_string(), kind(&path)))
+        .collect();
+    let mut mounted = BTreeSet::new();
+    for route in &coverage.registry.routes().routes {
+        let method = match route.method {
+            HttpMethod::Delete => Method::DELETE,
+            HttpMethod::Get => Method::GET,
+            HttpMethod::Patch => Method::PATCH,
+            HttpMethod::Post => Method::POST,
+        };
+        let mut paths = vec![(method, route.path.clone())];
+        if let Some(collection) = route.path.strip_suffix("/{record_id}") {
+            paths.push((Method::POST, format!("{collection}:get")));
+        }
+        for (method, template) in paths {
+            let concrete = template
+                .split('/')
+                .map(|segment| {
+                    if segment.starts_with('{') {
+                        RECORD_UUID
+                    } else {
+                        segment
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join("/");
+            let request = Request::builder()
+                .method(method.clone())
+                .uri(&concrete)
+                .body(Body::empty())
+                .unwrap();
+            let response = send_and_check_echo(&coverage.app, request).await;
+            if response.status() != StatusCode::NOT_FOUND {
+                mounted.insert((method.to_string(), kind(&template)));
+            }
+        }
+    }
+    let unlisted: Vec<_> = mounted.difference(&listed).collect();
+    assert!(
+        unlisted.is_empty(),
+        "mounted Record route kinds missing from not_applicable_routes: {unlisted:?}"
+    );
+    let unmounted: Vec<_> = listed
+        .iter()
+        .filter(|(_, kind)| kind.last().map(String::as_str) != Some("access-log"))
+        .filter(|entry| !mounted.contains(*entry))
+        .collect();
+    assert!(
+        unmounted.is_empty(),
+        "listed Record route kinds the probe did not find mounted: {unmounted:?}"
+    );
 }
 
 /// Complete statements whose actor or run group is malformed. Run headers are
