@@ -28,12 +28,15 @@ use russh_sftp::protocol::StatusCode;
 use tokio::io::AsyncReadExt as _;
 
 /// The short modern algorithm set the client offers, in preference order.
-/// It covers servers under a FIPS-style policy (NIST-curve key exchange,
-/// AES-CTR with encrypt-then-MAC) as well as curve25519 and AES-GCM
-/// servers, and nothing weaker: no SHA-1, CBC, 3DES, or finite-field
-/// Diffie-Hellman. The AEAD ciphers carry their own integrity, so the
-/// MACs apply to the CTR ciphers only.
+/// The hybrid ML-KEM-768 and X25519 key exchange comes first, so a server
+/// that supports it (OpenSSH 9.9 and later) negotiates it. It covers servers
+/// under a FIPS-style policy (NIST-curve key exchange, AES-CTR with
+/// encrypt-then-MAC) as well as curve25519 and AES-GCM servers, and nothing
+/// weaker: no SHA-1, CBC, 3DES, or finite-field Diffie-Hellman. The AEAD
+/// ciphers carry their own integrity, so the MACs apply to the CTR ciphers
+/// only.
 const ACCEPTED_KEX: &[russh::kex::Name] = &[
+    russh::kex::MLKEM768X25519_SHA256,
     russh::kex::CURVE25519,
     russh::kex::ECDH_SHA2_NISTP256,
     russh::kex::ECDH_SHA2_NISTP384,
@@ -1470,6 +1473,37 @@ sJWR7W+cGvJ/vLsw==
                 .unwrap_or_else(|fault| panic!("{kex:?} {cipher:?} {mac:?}: {fault:?}"));
             assert_eq!(read.file.expect("the data file").name, "people.csv");
         }
+    }
+
+    /// A server that offers only the hybrid ML-KEM key exchange is readable,
+    /// so the client offers it.
+    #[tokio::test]
+    async fn a_server_offering_only_hybrid_ml_kem_key_exchange_is_readable() {
+        std::env::set_var("ADAPTER_SFTP_TEST_PASSWORD", "test-password");
+        let harness = server_offering(
+            ready_state(&["people.csv", "people.csv.done"]),
+            offering(
+                russh::kex::MLKEM768X25519_SHA256,
+                russh::cipher::AES_256_GCM,
+                russh::mac::HMAC_SHA256_ETM,
+            ),
+        )
+        .await;
+        let source = test_source(&harness, harness.host_key.clone());
+        let read = source
+            .read(read(Duration::from_secs(2), 1024))
+            .await
+            .expect("the hybrid key exchange negotiates");
+        assert_eq!(read.file.expect("the data file").name, "people.csv");
+    }
+
+    /// The client prefers the hybrid ML-KEM key exchange.
+    #[test]
+    fn the_hybrid_ml_kem_key_exchange_is_offered_first() {
+        assert_eq!(
+            ACCEPTED_KEX.first(),
+            Some(&russh::kex::MLKEM768X25519_SHA256)
+        );
     }
 
     /// A server whose algorithms do not overlap is a negotiation failure
