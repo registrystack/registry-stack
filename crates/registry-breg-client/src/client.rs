@@ -3698,14 +3698,14 @@ fn breg_problem_path(path: &str) -> Option<BRegProblemPath> {
     if matches!(path, "Idempotency-Key" | "If-Match" | "Content-Type") {
         return Some(BRegProblemPath::Header);
     }
-    if BREG_QUERY_PARAMETERS.contains(&path) {
+    if BREG_QUERY_PARAMETERS.contains(&path) || valid_statistics_dimension_parameter(path) {
         return Some(BRegProblemPath::QueryParameter);
     }
     valid_record_request_problem_path(path).then_some(BRegProblemPath::RecordRequest)
 }
 
 /// The fixed query parameters a `query.invalid` refusal may name.
-const BREG_QUERY_PARAMETERS: [&str; 25] = [
+const BREG_QUERY_PARAMETERS: [&str; 27] = [
     "$select",
     "$filter",
     "$orderby",
@@ -3731,7 +3731,16 @@ const BREG_QUERY_PARAMETERS: [&str; 25] = [
     "cursor",
     "inputDigest",
     "query",
+    "measure",
+    "dimension",
 ];
+
+/// `dimension.{field}`, a statistics cell selection on one declared
+/// dimension, for a field id of at most 64 bytes.
+fn valid_statistics_dimension_parameter(path: &str) -> bool {
+    path.strip_prefix("dimension.")
+        .is_some_and(|field| field.len() <= 64 && valid_breg_identifier(field))
+}
 
 fn valid_statistical_dimension_problem_path(path: &str) -> bool {
     let Some(path) = path.strip_prefix("statisticalDatasets[id=") else {
