@@ -8,6 +8,7 @@ import { test } from 'node:test'
 import { configure, prepareRuntimeConfig, versionLine } from '../config.mjs'
 import {
   collectConnectionMigrations,
+  maximumMigrationFileBytes,
   packageConnectionMigrations,
   packagedMigrationsDirectory,
   projectManifestConnections,
@@ -422,4 +423,31 @@ test('config.mjs validates packaged migration destinations and filenames in mani
       label,
     )
   }
+})
+
+test('packaging accepts a migration file of exactly 1 MiB and refuses one byte more before staging', async t => {
+  assert.equal(maximumMigrationFileBytes, 1024 * 1024)
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'registry-migrations-size-')))
+  t.after(() => rm(root, { recursive: true }))
+  const workspace = join(root, 'workspace')
+  const ledgerDir = join(workspace, 'migrations', 'ledger')
+  await mkdir(ledgerDir, { recursive: true })
+  const largest = Buffer.alloc(maximumMigrationFileBytes, ' ')
+  largest.write('SELECT 1;\n')
+  await writeFile(join(ledgerDir, '0001_largest.sql'), largest)
+  const plan = files => ({ ledger: { kind: 'postgres', migrations: { directory: ledgerDir, files } } })
+
+  const accepted = join(root, 'accepted')
+  await mkdir(accepted, { mode: 0o700 })
+  await packageConnectionMigrations(plan(['0001_largest.sql']), workspace, accepted)
+  assert.deepEqual(await readFile(join(accepted, 'migrations', 'ledger', '0001_largest.sql')), largest)
+
+  await writeFile(join(ledgerDir, '0002_beyond.sql'), Buffer.alloc(maximumMigrationFileBytes + 1, ' '))
+  const refused = join(root, 'refused')
+  await mkdir(refused, { mode: 0o700 })
+  await assert.rejects(
+    packageConnectionMigrations(plan(['0001_largest.sql', '0002_beyond.sql']), workspace, refused),
+    { message: 'Migration file 0002_beyond.sql for connection ledger exceeds 1048576 bytes (1 MiB). Split it into smaller numbered files.' },
+  )
+  assert.deepEqual(await readdir(refused), [])
 })

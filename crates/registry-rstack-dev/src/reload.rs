@@ -24,7 +24,10 @@ const MAX_FILES: usize = 8192;
 const MAX_DOCUMENT: u64 = registry_platform_yaml::MAXIMUM_DOCUMENT_BYTES as u64 + 1;
 const INPUT_SCAN_ERROR: &str = "Cannot read watched preview inputs.";
 const DEV_WIRING_RESTART_NEEDED: &str = "restart needed: development preview wiring changed";
-const MIGRATIONS_RESTART_NEEDED: &str = "restart needed: migration files changed";
+// Migrations apply once, when the run starts. Any change to a declared
+// migration directory after that, including a revert, pauses rebuilding until
+// the next start takes the files on disk as its baseline.
+const MIGRATIONS_RESTART_NEEDED: &str = "restart needed: migration files changed. Migrations apply only when the run starts, so rebuilding stays paused until you stop and start the run, even if you revert the edit.";
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 struct BuildDiagnostic {

@@ -655,16 +655,23 @@ A failure after reading `ctx.connections` reports `outcomeUnknown: true` unless 
 #### PostgreSQL migrations
 
 Set `migrations: migrations/ledger` on a `postgres` connection, relative to `service.yaml`.
-Use regular SQL files such as `0001_init.sql` with unique four-digit prefixes. Run `rstack service check` to validate the folder.
+Use regular SQL files such as `0001_init.sql` with unique four-digit prefixes, each at most 1 MiB (1,048,576 bytes). Run `rstack service check` to validate the folder.
+The preview build refuses a larger file and names it. Split it into smaller numbered files.
 Before serving requests, both hosts check the full history against `public.registry_migrations` under a lock and run new files in order, one transaction per file. Leave transaction control to the runner.
 If startup reports a missing or changed migration, restore the exact filename and bytes. Put corrections in a new file above the highest applied version.
 
-In a preview, migration edits require a restart. Stopping destroys the function databases.
+In a preview, migrations apply once, when the run starts.
+After you add, change or remove a file in a declared migrations folder, `rstack dev status` reports `restart needed: migration files changed` and rebuilding pauses: later function and page edits are not built.
+Reverting the edit does not resume rebuilding, because the watcher compares against the files as they were at start, not their contents. Stop the run and start it again to resume.
+Stopping destroys the function databases.
 Save any data you need before stopping, then start again to apply all files to fresh databases. Check `logs/supervisor.log` in the run directory for the applied version.
 
 {/* Evidence: crates/registry-platform-config/src/service_compiler.rs resolve_migrations, migration_version;
     crates/registry-rstack-dev/src/migrations.rs run_connection_migrations;
     crates/registry-rstack-dev/src/reload.rs MIGRATIONS_RESTART_NEEDED;
+    crates/registry-rstack-dev/src/reload/tests.rs a_reverted_migration_edit_keeps_rebuilding_paused_until_a_restart_resumes_it;
+    clients/typescript/preview/migrations.mjs maximumMigrationFileBytes;
+    crates/registry-rstack-dev/src/preview_export.rs MAXIMUM_MIGRATION_FILE_BYTES;
     deploy/examples/business-registration/migrations.mjs runConnectionMigrations. */}
 
 ### Keep state in the service store

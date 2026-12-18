@@ -21,6 +21,9 @@ use std::path::{Component, Path, PathBuf};
 const MANIFEST: &str = "manifest.json";
 const MIGRATIONS_DIR: &str = "migrations";
 const MAXIMUM_MANIFEST_BYTES: u64 = 1024 * 1024;
+/// The largest migration file a preview stages, matching the bound the preview
+/// build applies when it reads the author's migration files.
+const MAXIMUM_MIGRATION_FILE_BYTES: u64 = 1024 * 1024;
 
 pub(super) fn write_access_report(built: &Path, report: AccessReport) -> Result<()> {
     let json = report.into_json(None)?;
@@ -130,10 +133,18 @@ pub(super) fn staged_migrations(built: &Path) -> Result<StagedMigrations> {
         for file in files {
             let relative = format!("{MIGRATIONS_DIR}/{}/{file}", connection.as_str());
             let mut bytes = Vec::new();
+            // Read one byte past the limit so a file that grew after the
+            // inventory check is still refused rather than read whole.
             open_bundle_file(built, &relative)
                 .with_context(|| format!("cannot read {relative}"))?
+                .take(MAXIMUM_MIGRATION_FILE_BYTES + 1)
                 .read_to_end(&mut bytes)
                 .with_context(|| format!("cannot read {relative}"))?;
+            ensure!(
+                bytes.len() as u64 <= MAXIMUM_MIGRATION_FILE_BYTES,
+                "{}",
+                migration_too_large(&relative)
+            );
             entries.push((file.to_owned(), bytes));
         }
         staged.insert(connection, entries);
@@ -357,10 +368,21 @@ fn connection_migrations<'a>(
                 metadata.is_file(),
                 "a preview bundle holds only regular files; {relative} is not one"
             );
+            ensure!(
+                metadata.len() <= MAXIMUM_MIGRATION_FILE_BYTES,
+                "{}",
+                migration_too_large(&relative)
+            );
         }
         staged.insert(connection_id, validated_files);
     }
     Ok(staged)
+}
+
+fn migration_too_large(relative: &str) -> String {
+    format!(
+        "migration file {relative} exceeds {MAXIMUM_MIGRATION_FILE_BYTES} bytes (1 MiB); split it into smaller numbered files"
+    )
 }
 
 fn optional_real_directory(built: &Path, relative: &Path) -> Result<bool> {
@@ -1956,5 +1978,47 @@ mod tests {
             );
             assert!(open_error.contains("regular files"), "{open_error}");
         }
+    }
+
+    #[test]
+    fn staged_migration_reads_accept_one_mebibyte_and_refuse_one_byte_more() {
+        assert_eq!(MAXIMUM_MIGRATION_FILE_BYTES, 1024 * 1024);
+        let scratch = tempfile::tempdir().unwrap();
+        let built = built_preview(scratch.path());
+        let ledger_dir = built.join("migrations/ledger");
+        fs::create_dir_all(&ledger_dir).unwrap();
+        let largest = vec![b' '; MAXIMUM_MIGRATION_FILE_BYTES as usize];
+        fs::write(ledger_dir.join("0001_largest.sql"), &largest).unwrap();
+        manifest(&built, |value| {
+            value["connections"] = serde_json::json!({
+                "ledger": {
+                    "kind": "postgres",
+                    "migrations": {"directory": "migrations/ledger", "files": ["0001_largest.sql"]},
+                },
+            });
+        });
+        let staged = staged_migrations(&built).unwrap();
+        assert_eq!(
+            staged[&LocalId::new("ledger").unwrap()],
+            vec![("0001_largest.sql".to_owned(), largest.clone())]
+        );
+        let output = scratch.path().join("accepted");
+        export_bundle(&built, &output).unwrap();
+        assert_eq!(
+            fs::read(output.join("migrations/ledger/0001_largest.sql")).unwrap(),
+            largest
+        );
+
+        fs::write(
+            ledger_dir.join("0001_largest.sql"),
+            vec![b' '; MAXIMUM_MIGRATION_FILE_BYTES as usize + 1],
+        )
+        .unwrap();
+        let expected = "migration file migrations/ledger/0001_largest.sql exceeds 1048576 bytes (1 MiB); split it into smaller numbered files";
+        let staged_error = format!("{:#}", staged_migrations(&built).unwrap_err());
+        assert!(staged_error.contains(expected), "{staged_error}");
+        let refused = scratch.path().join("refused");
+        assert!(refusal(&built, &refused).contains(expected));
+        assert!(!refused.exists());
     }
 }
