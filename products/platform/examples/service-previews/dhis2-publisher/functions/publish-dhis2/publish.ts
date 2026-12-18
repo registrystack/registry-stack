@@ -213,12 +213,15 @@ class Run {
       ...(Object.keys(carried).length && { carried }),
     } }, entry)
 
-    let refused: ImportResult | undefined
+    // The first import that does not plainly succeed stops the sends: after an
+    // unknown outcome the next import is not sent, and the read below and the
+    // next run decide what DHIS2 holds.
+    let stopped: ImportResult | undefined
     for (const [changes, strategy] of [[upserts, 'CREATE_AND_UPDATE'], [deletes, 'DELETE']] as const) {
       if (changes.size === 0) continue
       const result = await this.#client.importValues(this.#mapping, changes, strategy, false)
-      if (result.kind === 'refused' || (result.kind === 'success' && strategy === 'DELETE' && result.deleted !== changes.size)) {
-        refused = result
+      if (result.kind !== 'success' || (strategy === 'DELETE' && result.deleted !== changes.size)) {
+        stopped = result
         break
       }
     }
@@ -229,8 +232,8 @@ class Run {
       const stored = after.get(key)
       return stored?.value === value && stored.storedBy === this.#user
     }) && [...deletes.keys()].every(key => !after.has(key))
-    if (refused) throw new Attention('import-refused', refusalCodes(refused))
-    if (!matches) throw new Attention('target-mismatch')
+    if (stopped && stopped.kind !== 'unknown') throw new Attention('import-refused', refusalCodes(stopped))
+    if (!matches) throw new Attention(stopped ? 'import-outcome-unknown' : 'target-mismatch')
     if (deletes.size) {
       const removed = await this.#client.values(this.#mapping, pe, true)
       if (![...deletes.keys()].every(key => removed.get(key)?.deleted === true)) throw new Attention('deletion-unverified')

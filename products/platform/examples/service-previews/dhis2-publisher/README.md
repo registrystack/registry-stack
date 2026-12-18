@@ -83,9 +83,12 @@ Each call is one bounded run. The run:
    `importStrategy=CREATE_AND_UPDATE`, then sends it for real. Withheld cells
    it owns are removed with a targeted `importStrategy=DELETE` import of
    exactly those keys. A conflict or an ignored value is a failure, even on
-   HTTP 200.
+   HTTP 200. An import that fails or whose answer is lost stops the period
+   before the next import is sent.
 8. Reads the period back from DHIS2, and confirms soft deletion with
-   `includeDeleted`, before recording success.
+   `includeDeleted`, before recording success. After a lost answer, a
+   period that DHIS2 does not yet hold as intended reports
+   `import-outcome-unknown`, and the next run finishes it.
 
 The answer and the logs name periods, versions and fixed codes, never values.
 `200` with `complete` or `more` is a finished run. `422` with `attention`
