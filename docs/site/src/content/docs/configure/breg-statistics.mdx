@@ -1,6 +1,6 @@
 ---
 title: Publish a statistical series
-description: Declare a statistical dataset, decide who reads live values and who publishes releases, then publish, list, and withdraw released periods.
+description: Declare a statistical dataset, decide who reads live values and who publishes releases, publish, list, and withdraw released periods, and decide which released values a consumer can combine.
 status: current
 owner: registry-docs
 source_repos:
@@ -29,12 +29,14 @@ declare statistical datasets). Each dataset declares:
 
 - `recordType`: the unit Record type.
 - `population`: a typed `$filter` expression using the unit's API field names.
-- `period`: `granularity` (`day`, `month`, `quarter`, or `year` in UTC: `YYYY-MM-DD`, `YYYY-MM`,
-  `YYYY-Qn`, `YYYY`), `firstPeriod`, and either `type: flow` with a date `field` (`[start, end)`)
+- `period`: `granularity` (`day`, `month`, `quarter`, or `year`, coded `YYYY-MM-DD`, `YYYY-MM`,
+  `YYYY-Qn`, `YYYY`), `firstPeriod`, and either `type: flow` with a `date` field (`[start, end)`)
   or `type: stock` with `validity: temporal` or `validity: {from, until}` (`[from, until)`,
-  inclusive on `lastDayField`, evaluated on the ended period's final day or today in
-  `project.timezone` for the current period). Projects with statistical datasets must declare
-  `project.timezone`.
+  inclusive on `lastDayField`, evaluated on the ended period's final day or, for the current
+  period, on today's date). Period bounds are calendar dates compared with `date` fields, with no
+  time of day and no conversion to UTC. Today is the calendar date in `project.timezone`, so the
+  project's time zone decides which period is current and which periods have ended. Projects with
+  statistical datasets must declare `project.timezone`.
 - `dimensions`: up to 12 boolean or closed-vocabulary logical field IDs (`breg.statistical-dataset.dimensions-exceeded`),
   or at most 4 when the dataset includes a non-additive measure (`distinct-count` or `percentile`,
   `breg.statistical-dataset.non-additive-dimensions`) or releases a sum. Encrypted fields,
@@ -50,7 +52,7 @@ declare statistical datasets). Each dataset declares:
 | --- | --- | --- |
 | `count` | At most one per dataset | Yes |
 | `sum` | Unencrypted `int64` or `decimal` `field` | Held for review (see [Release sums](#release-sums)) |
-| `mean` | Unencrypted `int64` or `decimal` `field`, `scale` 0 to 38 | No (read live, exact, or divide released sum by count) |
+| `mean` | Unencrypted `int64` or `decimal` `field`, `scale` 0 to 38 (over the records that have a value) | No (read live or exact, see [Means and missing values](#means-and-missing-values)) |
 | `distinct-count` | Unencrypted `reference` `field` (non-additive, max 4 dimensions, max one per field) | Yes |
 | `ratio` | `numerator` and `denominator` naming distinct `count`, `distinct-count`, or `sum` measures of this dataset, plus `scale` 0 to 38 (totals compute ratio of totals, zero denominator gives `not-applicable`) | No |
 | `percentile` | Unencrypted `int64` or `decimal` `field`, `percentile` 1 to 99, `scale` 0 to 38 (non-additive, max 4 dimensions, Hyndman and Fan definition 2: averages at discontinuities, so small cells can differ from spreadsheet `PERCENTILE`) | No |
@@ -66,6 +68,8 @@ See the [configuration reference](../../reference/breg-configuration/#statistica
 for every key and refusal code.
 
 {/* Evidence: crates/registry-breg/src/contract.rs; crates/registry-breg/src/compiler/statistics.rs;
+    crates/registry-breg/src/api/statistics.rs statistics_today and
+    statistics_count_on_the_registry_local_date;
     crates/registry-breg/src/statistical_artifacts.rs; crates/registry-breg/src/statistics.rs;
     crates/registry-breg/tests/compiler_statistics.rs; crates/registry-breg/tests/statistics.rs;
     crates/registry-breg/tests/postgres_statistics_stock.rs;
@@ -82,8 +86,8 @@ PostgreSQL snapshot (recording an opaque `snapshot` bookmark, or `null` after hi
 rebaselined). A later `final` release can supersede an earlier `final`, while `provisional` is
 refused once a `final` exists. Each release carries a definition digest covering the unit,
 population, period, dimensions, measures (IDs, order, parameters), referenced field/derived SQL
-inputs, publisher visibility, and disclosure settings except `dominancePercent` (grants,
-`exactReads`, `firstPeriod`, and labels do not change it). Changing what a dataset computes starts
+inputs, publisher visibility, and disclosure settings except `dominancePercent` (other profiles'
+grants, `exactReads`, `firstPeriod`, and labels do not change it). Changing what a dataset computes starts
 a new release series and hides versions from prior definitions until that definition is active
 again. When upgrading legacy projects (`unit` -> `recordType`, list measures -> map), `bregctl
 plan` previews any series-hiding digest change under `statisticalReleaseImpacts`.
@@ -324,6 +328,346 @@ Wire and operational rules:
     crates/registry-breg/tests/postgres_statistics_http.rs;
     crates/registry-breg/tests/postgres_statistics_measures.rs;
     crates/registry-bregctl/src/lib.rs. */}
+
+## Read and combine released values
+
+A dashboard that combines released figures has to avoid counting people twice and showing a
+partial count as a complete total. The API states the unit, period, codes, measures, and
+disclosure of every value. It cannot state what a code means on the ground, whether a unit is a
+person, or whether two codes are separate places. This section follows one dataset from its
+metadata to a pinned release. It then sets out what the API establishes and what you must
+confirm locally before you combine anything.
+
+The examples use a synthetic population registry. Each `residence` Record places one person in
+one district from `valid-from` until the exclusive `valid-to`. A `temporal-non-overlap`
+constraint over `person` keeps each person in one place at a time. The registry runs in Sri
+Lanka time:
+
+```yaml
+project:
+  timezone: Asia/Colombo
+statisticalDatasets:
+  residents-by-district:
+    recordType: residence
+    label: Registered residents by district
+    population: "person ne null"
+    period:
+      type: stock
+      validity: temporal
+      granularity: month
+      firstPeriod: 2026-01
+    dimensions: [district]
+    measures:
+      residents:
+        type: count
+    disclosure:
+      type: minimum-count-and-rounding
+      minimumCount: 3
+      roundingBase: 10
+```
+
+`roundingBase: 10` is more than twice `minimumCount`, so `bregctl check` reports
+`breg.statistical-dataset.disclosure-rounding-hides-counts`. The example keeps it to show a
+rounded zero. A consumer cannot assume a publisher avoided that setting.
+
+The JSON below is illustrative: the values are synthetic, digests are shortened to `<...>`, and
+keys are laid out for reading. Field names, nesting, and value types follow the documents BReg
+emits.
+
+### Find a dataset and pin a release
+
+`GET /v1/registry?accessProfile=<profile>` lists, under `statisticalDatasets`, every dataset your
+profile can reach. A reader with `read-releases` only sees this entry and no Record types:
+
+```json
+{
+  "id": "residents-by-district",
+  "unit": "residence",
+  "periodKind": "stock",
+  "granularity": "month",
+  "firstPeriod": "2026-01",
+  "dimensions": [
+    {"field": "district", "vocabulary": "district", "codes": ["north", "central", "south", "east", "_T"]}
+  ],
+  "measures": [{"id": "residents", "type": "count"}],
+  "definitionDigest": "sha256:<...>",
+  "display": {"label": "Registered residents by district"},
+  "operations": ["list-releases", "read-latest-release", "read-release-version", "read-released-series"]
+}
+```
+
+`GET /v1/statistics/residents-by-district/releases/2026-02?accessProfile=<profile>` returns the
+latest release of February, and `.../releases/2026-02/versions/1` returns version 1 at any later
+time:
+
+```json
+{
+  "dataset": {
+    "id": "residents-by-district",
+    "unit": "residence",
+    "measures": [{"id": "residents", "type": "count"}],
+    "periodKind": "stock",
+    "granularity": "month",
+    "population": "person ne null",
+    "definitionDigest": "sha256:<...>"
+  },
+  "periods": [
+    {"code": "2026-02", "start": "2026-02-01", "end": "2026-03-01", "referenceDate": "2026-02-28", "ended": true}
+  ],
+  "dimensions": [
+    {"field": "district", "vocabulary": "district", "codes": ["north", "central", "south", "east", "_T"]}
+  ],
+  "cells": [
+    {"period": "2026-02", "dimensions": {"district": "north"}, "measure": "residents", "value": 20, "status": "rounded"},
+    {"period": "2026-02", "dimensions": {"district": "central"}, "measure": "residents", "value": 0, "status": "rounded"},
+    {"period": "2026-02", "dimensions": {"district": "south"}, "measure": "residents", "value": null, "status": "suppressed"},
+    {"period": "2026-02", "dimensions": {"district": "east"}, "measure": "residents", "value": 0, "status": "exact"},
+    {"period": "2026-02", "dimensions": {"district": "_T"}, "measure": "residents", "value": 30, "status": "rounded"}
+  ],
+  "release": {
+    "period": "2026-02",
+    "version": 1,
+    "status": "final",
+    "snapshot": "<opaque>",
+    "computedAt": "2026-02-28T19:00:04.218331+00:00",
+    "packageDigest": "sha256:<...>"
+  },
+  "disclosure": {
+    "method": "minimum-count-and-rounding",
+    "minimumCount": 3,
+    "roundingBase": 10,
+    "roundingRule": "nearest-multiple-halves-up",
+    "totals": "rounded-independently"
+  }
+}
+```
+
+Read it as follows:
+
+- `periods[0]` gives the period bounds as `[start, end)` and the `referenceDate` a stock is
+  counted on, the period's last day once it has ended. A stock is a count on that one day, not
+  an average over the month.
+- `dataset.population` is the filter every value counts within, and `dataset.unit` names the
+  Record type being counted. The metadata entry omits the population, so read it from a release.
+- `definitionDigest` identifies what the dataset computes: unit, population, period, dimension
+  codes, measures, and disclosure. Adding a district code, changing the population, or changing
+  `minimumCount` gives a new digest and starts a new series. Releases under the old digest are
+  then no longer served. Labels do not change it.
+- `packageDigest` names the registry package that computed the release. `snapshot` is an opaque
+  bookmark, or `null` after history erasure.
+- `contentDigest` identifies the exact bytes. It appears in the release listing and in a series
+  period's `version`, never inside the document itself. A direct read also carries
+  `Repr-Digest: sha-256=:<base64>:` over the same bytes. To pin a release, keep the dataset id,
+  period, version, `definitionDigest`, and `contentDigest`, and check the SHA-256 of the bytes
+  as received, before any reformatting.
+
+### Periods and the registry's today
+
+The registry counts on its own calendar. `2026-02-28T19:00:04Z` is 00:30 on 1 March in
+`Asia/Colombo` (UTC+05:30), so BReg treats 1 March as today. February has `ended: true` and
+can be published, a live read without `from` and `to` returns 2026-03, and a current stock is
+counted on `2026-03-01`. The release above was computed in that minute: its `computedAt` is a
+UTC instant on 28 February, while its period ended on 1 March. Use `ended` and the period
+bounds to decide whether a period is complete, not `computedAt`.
+
+A flow assigns each Record to a period by the calendar date stored in its `date` field. BReg does
+not convert that date. Suppose the system that writes the field derives it from a UTC
+timestamp. An event at 01:30 on 1 March in Colombo is then stored as 28 February and counted in
+February. The API cannot tell you which convention a writer used: confirm it with the registry
+owner.
+
+### Missing periods, zeros, and withheld cells
+
+`GET /v1/statistics/residents-by-district/releases:series?accessProfile=<profile>&from=2026-01&to=2026-03`
+on 10 March returns one entry in `periods` for every requested period and cells only for the
+periods that have a release:
+
+```json
+{
+  "periods": [
+    {"code": "2026-01", "start": "2026-01-01", "end": "2026-02-01", "referenceDate": "2026-01-31", "ended": true},
+    {"code": "2026-02", "start": "2026-02-01", "end": "2026-03-01", "referenceDate": "2026-02-28", "ended": true,
+     "version": {"version": 1, "status": "final", "contentDigest": "sha256:<...>", "snapshot": "<opaque>"}},
+    {"code": "2026-03", "start": "2026-03-01", "end": "2026-04-01", "referenceDate": "2026-03-10", "ended": false}
+  ]
+}
+```
+
+The series also carries `dataset`, `dimensions`, `disclosure`, and the five February cells. It
+has no `release`. A period without `version` has no release you can read under the current
+definition. Perhaps none was published, every version was withdrawn, or the releases belong to
+an older `definitionDigest`. The `status` filter may have excluded them, or the period may not
+have ended. Treat the period as unavailable, never as zero.
+
+| Cell | `value` | `status` | Meaning |
+| --- | --- | --- | --- |
+| east | `0` | `exact` | A true zero: no Record in the cell. |
+| central | `0` | `rounded` | A rounded zero: at least `minimumCount` and below half of `roundingBase` (here 3 or 4). |
+| south | `null` | `suppressed` | Withheld: between 1 and `minimumCount - 1` (here 1 or 2). |
+| north | `20` | `rounded` | Somewhere from 15 to 24. |
+| `_T` | `30` | `rounded` | Rounded on its own, so it need not equal the sum of visible cells. |
+
+A mean, ratio, or percentile with nothing to compute over has `value: null` and
+`status: not-applicable`. In CSV every such value is a blank field, so always read `status`.
+Never recover a suppressed cell by subtracting visible cells from a total.
+
+### Live values for a past date versus a frozen release
+
+A release keeps what the registry held when it was computed. A live or exact read of an ended
+period evaluates the Records as they are now, at that period's reference date. Datasets with a
+derived field calling `registry_context.evaluation_date()` refuse live reads of past periods.
+
+Amaya moved from north to central on 15 February. The registry office recorded the move on 5
+March as an effective-dated change. It set `valid-to: 2026-02-15` on her north residence. It
+created a central residence from `2026-02-15`.
+
+| Read | Taken on | Amaya counted in | North | Central | `_T` |
+| --- | --- | --- | --- | --- | --- |
+| February release, version 1 | 1 March, local | north | 20 (23) | 0 (4) | 30 (29) |
+| Live read of 2026-02 | 10 March | central | 22, exact | 5, exact | 29, exact |
+| February release, version 2 | 10 March | central | 20 (22) | 10 (5) | 30 (29) |
+
+The live read needs a profile with `read-live`, which sees exact values. The figures in brackets
+are the exact counts the releases do not disclose. Version 1 stays
+readable at `.../versions/1` with its `contentDigest`, while the latest February release becomes
+version 2. One person's move turned a rounded zero into a 10. The January release counts Amaya
+in north under either version, because her north residence was in force on 31 January.
+
+The effective dating is what makes the later read of February right. Suppose the office had
+overwritten `district` on a single Record instead. Every later read of February would then place
+Amaya in central. Nothing in the registry would show where she lived in February. The API
+does not say which way a field is maintained: ask the registry owner.
+
+{/* Evidence: crates/registry-breg/src/api/statistics.rs statistics_today;
+    crates/registry-breg/src/model.rs local_date;
+    crates/registry-breg/src/statistics.rs period_for_code, DatasetDocument, PeriodDocument,
+    PeriodVersionHeader, ReleaseDocument, DisclosureDocument, CellStatus, apply_protected_disclosure;
+    crates/registry-breg/src/statistical_artifacts.rs statistical_dataset_metadata_entry;
+    crates/registry-breg/src/compiler/statistics.rs definition_digest, period-field-type;
+    crates/registry-breg/src/postgres/statistics.rs read_series_inner, requested_periods, ended_periods;
+    crates/registry-breg/tests/statistics.rs the_canonical_bytes_of_a_count_only_document_are_pinned,
+    disclosure_threshold_rounding_and_halves_up_are_exact;
+    crates/registry-breg/tests/postgres_statistics_http.rs statistical_http_full_journey_preserves_visibility_release_and_withdrawal_rules;
+    crates/registry-breg/tests/postgres_statistics_stock.rs facility_statistics_match_count_twins_and_release_evaluation_date. */}
+
+### Decide what you can combine
+
+The first table separates what a release states from what you must confirm with the registry
+owner before combining cells.
+
+| Question | The API establishes | Confirm locally |
+| --- | --- | --- |
+| Time or place? | `periodKind`, `granularity`, period bounds, `referenceDate` | Whether a dimension is a place, and at which administrative level |
+| Can flows be added across periods? | Each Record falls in one `[start, end)` period by one `date` field | That the date field records the event you report |
+| Can stocks be added across periods? | Each stock is a count on its `referenceDate` | Nothing: never add stocks through time |
+| Is each unit in one cell? | One Record counts in one code of each dimension, or `_U` when it has no value | Whether one person or organisation can have several Records, such as two residences |
+| Do the codes cover the area? | The codes, including `_U` and `_T`, and that `_T` counts every Record in the population | That the codes are separate areas at one level and together cover the area you report |
+| Is a breakdown complete? | `status` of every cell | Nothing: a `suppressed` cell or a non-zero `_U` leaves the breakdown incomplete |
+
+Then combine only as follows:
+
+- **Flows through time.** Add flow counts of consecutive periods only when every period has a
+  release under the same `definitionDigest` and no added cell is suppressed. Each rounded cell
+  can be off by up to half of `roundingBase`, and the error grows with each period you add. A
+  release at the coarser granularity, when the publisher declares one, is the better source.
+- **Geographic totals.** Use the released `_T` at its own grain. Add district cells into a
+  region only when a local binding confirms the codes are exactly that region's areas at one
+  level. Add them only when no added cell is suppressed. Otherwise leave the regional figure
+  unavailable. Independently rounded cells need not add up to `_T`: report `_T` as published
+  and never rescale cells to fit it.
+- **Withheld cells.** Never derive a suppressed cell by subtracting other cells, totals, earlier
+  versions, or another dataset.
+
+| Measure | In `minimum-count-and-rounding` releases | How to combine |
+| --- | --- | --- |
+| `count` | Yes, transformed on its own value | Add across disjoint cells and flow periods as above |
+| `sum` | Held, see [Release sums](#release-sums) | From live, exact, or `exact-public-values` reads, add across disjoint cells only |
+| `distinct-count` | Yes, transformed on its own value | Never add: `_T` is computed over the Records |
+| `mean` | No | Never average means, see [Means and missing values](#means-and-missing-values) |
+| `ratio` | No | Never average ratios. Recombine from the named operands at the same grain |
+| `percentile` | No | Never combine: read the cell at the grain you need |
+
+`minimumCount` counts Records, not people. A person with Records in two districts appears in
+both district cells. A `distinct-count` over `person` counts that person once in `_T` and once
+in each district. With one shared person, district values of 2 and 2 give a `_T` of 3. Adding
+distinct counts across codes or periods counts people twice.
+
+A ratio names its operands, for example
+`{"id": "visits-per-person", "type": "ratio", "numerator": "visits", "denominator": "people", "scale": 2}`.
+Its `_T` is the ratio of the totals, not the mean of the cell ratios. A zero denominator gives
+`null` with status `not-applicable`. To combine ratios across cells, add the published numerator
+and denominator measures of those cells and divide. That works only when both operands are a
+`count` or a `sum`. A `distinct-count` operand cannot be added, so read the ratio at the grain
+you need.
+
+A percentile follows Hyndman and Fan definition 2 over the Records of each cell. A national
+median is not a function of district medians, so read `_T` rather than combining cells.
+
+### Means and missing values
+
+A `mean` divides the sum of the values by the number of Records that have a value. The dataset's
+`count` counts every Record in the cell, with or without a value. Take a district with four
+Records: three hold 1.00, 2.00, and 6.00, and one has no value. Its mean is 3.00. Sum divided by
+count gives 9.00 / 4 = 2.25. Divide a sum by `count` only when the field is required. Otherwise
+use a denominator that counts only Records with a value. That exists only if the publisher
+declares it, for example as the `count` of a dataset whose population adds `<field> ne null`.
+
+Never average means. Add a second district with two values, 1.00 and 1.00 (mean 1.00). The
+mean of the two means is 2.00. The mean over all five values is 11.00 / 5 = 2.20. BReg computes
+`_T` from the Records and reports 2.20.
+
+{/* Evidence: crates/registry-breg/src/statistics.rs Measure, is_additive;
+    crates/registry-breg/src/compiler/statistics.rs breg.statistical-dataset.sum-release-held;
+    crates/registry-breg/tests/postgres_statistics_measures.rs every_total_of_a_sum_and_mean_is_computed_from_the_records_not_from_the_cells,
+    a_sum_and_mean_are_served_as_decimal_strings_in_json_and_csv,
+    a_distinct_count_total_is_computed_over_the_records_not_added_from_the_cells,
+    a_ratio_rounds_half_away_from_zero_for_every_sign_and_a_total_is_the_ratio_of_the_totals,
+    a_percentile_is_the_averaged_inverse_distribution_over_the_records_of_each_cell;
+    crates/registry-breg/tests/postgres_statistics_stock.rs two_dimension_totals_and_unknown_cells_match_hand_computed_counts. */}
+
+### Bind codes to your own geography and organisations
+
+Each dimension states its `field`, its `vocabulary`, and its `codes`. Two codes are reserved:
+`_T` is the total over every value, and `_U` holds Records with no value. `_U` appears only when
+the field is optional or derived, and its Records count in `_T`.
+
+A reader with `read-releases` only can discover:
+
+- The dataset id and the unit Record type id.
+- The period kind, granularity, and `firstPeriod`.
+- Each dimension's field id, vocabulary id, and codes.
+- The measures with their parameters, the `definitionDigest`, and any label or description.
+
+That reader cannot see the unit's fields or code labels. Nor can it see what a code stands for,
+the administrative level of a dimension, or which identifier scheme organisation codes follow.
+
+A registry may also publish a [Registry Manifest](../../reference/glossary/#registry-manifest).
+Its projection publishes a BReg vocabulary as a
+[codelist](../../products/registry-manifest/reference/#codelistmanifest-keys) with the same id.
+The codelist carries the publisher's `schemeIri`, `version`, and concept IRIs. A project
+derived with `bregctl init --from publicschema` fills these from the PublicSchema code lists it
+used (see [Derive a registry from PublicSchema](../../tutorials/derive-a-registry-from-publicschema/)).
+A codelist identifies a concept scheme. It does not prove that the codes match your boundary
+file or your organisation register.
+
+Before a dashboard combines cells, record an explicit local binding, agreed with the registry
+owner, for each dimension it uses:
+
+- Whether the dimension is a place, and at which administrative level.
+- The official code list and version each code maps to.
+- For organisation codes, the identifier scheme they follow.
+- That the codes it adds are separate areas that together cover what it reports.
+
+Never infer a binding from a code or label that looks familiar, and never ask for Record access
+to work one out. Release readers need no Record permissions, and the binding is a fact the
+registry owner states, not one you derive from Records.
+
+{/* Evidence: crates/registry-breg/src/statistics.rs TOTAL_CODE, UNKNOWN_CODE, DimensionDomain;
+    crates/registry-breg/src/compiler/statistics.rs include_unknown;
+    crates/registry-breg/src/statistical_artifacts.rs statistical_dataset_metadata_entry;
+    crates/registry-breg/src/manifest_adapter.rs project_codelists;
+    crates/registry-bregctl/src/init_from_model/render.rs schemeIri;
+    crates/registry-breg/tests/postgres_statistics_http.rs statistical_http_full_journey_preserves_visibility_release_and_withdrawal_rules. */}
 
 ## Next
 
