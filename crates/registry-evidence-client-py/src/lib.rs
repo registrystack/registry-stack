@@ -40,11 +40,11 @@ use evidence_client_sdk::VerifiedEvidenceRequestBatchItem as RealVerifiedEvidenc
 mod convert;
 
 use convert::{
-    batch_spec_from_json, config_from_parts_with_authorization_durations,
+    batch_spec_from_json, config_from_parts_with_authorization_durations, credential_status_word,
     datetime_from_unix_seconds, evidence_to_json, exchange_from_authorization_json, json_to_python,
     map_client_error, map_config_error, map_conversion_error, progressive_subjects_from_json,
     python_to_json, selector_values_from_json, spec_channel_policy_from_json, spec_from_json,
-    subject_expectations_to_json, ConversionError, MappedError,
+    subject_expectations_to_json, with_status_settings, ConversionError, MappedError,
 };
 use registry_platform_crypto::PrivateJwk;
 
@@ -490,6 +490,13 @@ struct VerifiedEvidence {
     /// acceptance and pass them as `subject_expectations` from then on.
     #[pyo3(get)]
     pinned_subject_expectations: Py<PyAny>,
+    /// The status of a credential that carries a status reference: "valid",
+    /// or "unavailable" when the client accepts an unavailable status.
+    /// Suspended and revoked credentials never verify. `None` for a
+    /// credential without one, and for every request batch member, which is
+    /// a signed JWS.
+    #[pyo3(get)]
+    credential_status: Option<String>,
 }
 
 /// Convert a wrapped [`RealVerifiedEvidence`] into its Python-facing shape.
@@ -507,6 +514,7 @@ fn verified_evidence_to_python(
         evidence,
         trace_id: verified.trace_id().map(str::to_owned),
         pinned_subject_expectations,
+        credential_status: credential_status_word(verified.credential_status()),
     })
 }
 
@@ -907,6 +915,10 @@ impl EvidenceClient {
     /// `maximum_response_bytes` bounds the signed response `send` reads.
     /// `max_metadata_bytes` bounds the documents `discover` and `fetch_jwks`
     /// read, which are neither signed nor verified, and is a separate decision.
+    /// `status_when_unavailable` ("refuse" by default, or "accept") decides a
+    /// credential whose status list could not be obtained, and
+    /// `maximum_status_list_bytes` (1 MiB by default, 4 MiB at most) bounds
+    /// the list `request_and_verify` fetches.
     #[new]
     #[pyo3(signature = (
         base_url,
@@ -921,6 +933,8 @@ impl EvidenceClient {
         max_metadata_bytes=None,
         authorization=None,
         refuse_development_peer=false,
+        status_when_unavailable=None,
+        maximum_status_list_bytes=None,
     ))]
     #[allow(clippy::too_many_arguments)]
     fn new(
@@ -937,9 +951,14 @@ impl EvidenceClient {
         max_metadata_bytes: Option<&Bound<'_, PyAny>>,
         authorization: Option<&Bound<'_, PyAny>>,
         refuse_development_peer: bool,
+        status_when_unavailable: Option<String>,
+        maximum_status_list_bytes: Option<&Bound<'_, PyAny>>,
     ) -> PyResult<Self> {
         let trusted_jwks_json = python_to_json(trusted_jwks)
             .map_err(|error| to_py_err(py, &map_conversion_error(&error)))?;
+        let maximum_status_list_bytes = maximum_status_list_bytes
+            .map(|value| configuration_u64(py, value, "maximum_status_list_bytes"))
+            .transpose()?;
         let token_json = token
             .map(python_to_json)
             .transpose()
@@ -971,6 +990,13 @@ impl EvidenceClient {
                 .transpose()?,
             peer_policy(refuse_development_peer),
         )
+        .and_then(|config| {
+            with_status_settings(
+                config,
+                status_when_unavailable.as_deref(),
+                maximum_status_list_bytes,
+            )
+        })
         .map_err(|error| to_py_err(py, &map_config_error(&error)))?;
         let inner = py
             .detach(|| RealEvidenceClient::new(config))

@@ -59,6 +59,57 @@ function signEvidence(evidence, signingKey) {
 }
 
 /**
+ * Issue `evidence` as a compact SD-JWT VC carrying `status` in its signed
+ * payload, the way `registry-platform-sdjwt` and the Evidence issuance profile
+ * project it: the issuer-owned claims, the always-disclosed public claims, and
+ * one salted disclosure per supported value. Neither crate exposes its issuer
+ * to JS, so this restates the projection rather than reaching into it.
+ */
+function signSdJwtVcWithStatus(evidence, signingKey, status) {
+  const seconds = (instant) => Math.floor(Date.parse(instant) / 1000);
+  const disclosures = evidence.supportedValues.map(({ providesValueFor, value }) =>
+    Buffer.from(
+      JSON.stringify([crypto.randomBytes(16).toString('base64url'), providesValueFor, value]),
+    ).toString('base64url'),
+  );
+  const digests = disclosures
+    .map((disclosure) => crypto.createHash('sha256').update(disclosure).digest('base64url'))
+    .sort();
+  const payload = {
+    iss: evidence.providedBy,
+    sub: evidence.subjects[0].binding,
+    iat: seconds(evidence.issuedAt),
+    exp: seconds(evidence.validUntil),
+    vct: evidence.isConformantTo,
+    id: evidence.id,
+    jti: evidence.id,
+    _sd_alg: 'sha-256',
+    status,
+    issuedBy: evidence.issuedBy,
+    providedBy: evidence.providedBy,
+    supportsRequirement: evidence.supportsRequirement,
+    purpose: evidence.purpose,
+    subjectBinding: evidence.subjectBinding,
+    audience: evidence.audience,
+    assuranceProfile: evidence.assuranceProfile,
+    observedAt: evidence.observedAt,
+    configurationRevision: evidence.configurationRevision,
+    requestNonce: evidence.requestNonce,
+    subjects: evidence.subjects,
+    _sd: digests,
+  };
+  const header = { alg: 'ES256', kid: signingKey.kid, typ: 'dc+sd-jwt' };
+  const signingInput = [header, payload]
+    .map((part) => Buffer.from(JSON.stringify(part)).toString('base64url'))
+    .join('.');
+  const signature = crypto.sign('sha256', Buffer.from(signingInput), {
+    key: signingKey.privateKey,
+    dsaEncoding: 'ieee-p1363',
+  });
+  return `${signingInput}.${signature.toString('base64url')}~${disclosures.join('~')}~`;
+}
+
+/**
  * A request specification whose every policy expectation (but the nonce, and
  * the subject binding, which `subjectExpectations: "acceptFirstUse"` leaves
  * to the response) is fixed and known ahead of the request, so a stub
@@ -150,6 +201,7 @@ function holderPresentedEvidenceFor(spec, nonce, credentialAgeMillis) {
 module.exports = {
   generateSigningKey,
   signEvidence,
+  signSdJwtVcWithStatus,
   requestSpec,
   evidenceFor,
   holderPresentedEvidenceFor,

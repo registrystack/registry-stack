@@ -12,6 +12,27 @@ const evidenceClient = new evidence.EvidenceClient({
   revokedKeyIds: [],
   token: { static: 'placeholder-token' },
 })
+const statusCheckingEvidenceClient = new evidence.EvidenceClient({
+  baseUrl: 'https://evidence.example.invalid/',
+  trustedJwks: { keys: [] },
+  revokedKeyIds: [],
+  token: { static: 'placeholder-token' },
+  statusWhenUnavailable: 'accept',
+  maximumStatusListBytes: 1_048_576,
+})
+void statusCheckingEvidenceClient
+new evidence.EvidenceClient({
+  baseUrl: 'https://evidence.example.invalid/',
+  trustedJwks: { keys: [] },
+  revokedKeyIds: [],
+  token: { static: 'placeholder-token' },
+  // @ts-expect-error an unavailable status is refused or accepted, nothing else
+  statusWhenUnavailable: 'ignore',
+})
+declare const verifiedEvidence: evidence.VerifiedEvidence
+const credentialStatus: 'valid' | 'suspended' | 'revoked' | 'unavailable' | undefined =
+  verifiedEvidence.credentialStatus
+void credentialStatus
 const caseworkClient = new casework.CaseworkClient({
   baseUrl: 'https://casework.example.invalid/', maximumResponseBytes: 1500,
 })

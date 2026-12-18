@@ -53,9 +53,9 @@ use registry_evidence_client::{
 
 use convert::{
     audience_scoped_request_from_json, batch_spec_from_json, config_from_json,
-    datetime_from_unix_millis, evidence_to_json, exchange_from_authorization_json,
-    map_client_error, map_config_error, map_conversion_error, spec_channel_policy_from_json,
-    spec_from_json, subject_expectations_to_json,
+    credential_status_word, datetime_from_unix_millis, evidence_to_json,
+    exchange_from_authorization_json, map_client_error, map_config_error, map_conversion_error,
+    spec_channel_policy_from_json, spec_from_json, subject_expectations_to_json,
 };
 
 /// Every mapped failure (see `convert::map_client_error` and friends) carries
@@ -381,6 +381,13 @@ pub struct VerifiedEvidence {
     /// after a first-use acceptance and pass them back as `subjectExpectations:
     /// { pinned: [...] }` from then on.
     pub pinned_subject_expectations: serde_json::Value,
+    /// The status of a credential that carries a status reference: `valid`,
+    /// or `unavailable` when the client accepts an unavailable status.
+    /// Suspended and revoked credentials never verify. Absent for a
+    /// credential without one, and for every request batch member, which is
+    /// a signed JWS.
+    #[napi(ts_type = "'valid' | 'suspended' | 'revoked' | 'unavailable'")]
+    pub credential_status: Option<String>,
 }
 
 fn verified_evidence_to_napi(verified: &RealVerifiedEvidence) -> Result<VerifiedEvidence> {
@@ -392,6 +399,7 @@ fn verified_evidence_to_napi(verified: &RealVerifiedEvidence) -> Result<Verified
         evidence,
         trace_id: verified.trace_id().map(str::to_owned),
         pinned_subject_expectations,
+        credential_status: credential_status_word(verified.credential_status()),
     })
 }
 
@@ -643,6 +651,10 @@ impl EvidenceClient {
     /// `maximumResponseBytes` bounds the signed response `send` reads.
     /// `maxMetadataBytes` bounds the documents `discover` and `fetchJwks` read,
     /// which are neither signed nor verified, and is a separate decision.
+    /// `statusWhenUnavailable` (`refuse` by default, or `accept`) decides a
+    /// credential whose status list could not be obtained, and
+    /// `maximumStatusListBytes` (1 MiB by default, 4 MiB at most) bounds the
+    /// list `requestAndVerify` fetches.
     #[napi(constructor)]
     pub fn new(config: serde_json::Value) -> Result<Self> {
         catch_panic("constructing the client", || {

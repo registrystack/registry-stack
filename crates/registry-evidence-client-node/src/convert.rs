@@ -15,8 +15,8 @@ use registry_evidence_client::{
     EvidenceClientConfig, EvidenceClientError, EvidenceRequestBatchItemSpec,
     EvidenceRequestBatchSpec, EvidenceRequestSpec, EvidenceResponseFormat, ExpectedOutputDocument,
     ExpectedSubjectDocument, HolderPublicKey, JwksDocument, PrivateKeyJwt, PrivateKeyJwtConfig,
-    SelectorValue, StaticToken, SubjectBindingReceipt, SubjectExpectations, SubjectRequest,
-    TokenError, TokenProvider,
+    SelectorValue, StaticToken, StatusOutcome, SubjectBindingReceipt, SubjectExpectations,
+    SubjectRequest, TokenError, TokenProvider, WhenUnavailable,
 };
 use registry_platform_crypto::{PrivateJwk, PRIVATE_JWK_MEMBERS};
 use registry_platform_httputil::{exchange_authorization_from_json, ExchangeAuthorization};
@@ -995,6 +995,8 @@ pub fn config_from_json(value: &Value) -> Result<EvidenceClientConfig, ConfigErr
             "trustedRootCertificates",
             "maximumResponseBytes",
             "maxMetadataBytes",
+            "statusWhenUnavailable",
+            "maximumStatusListBytes",
             "refuseDevelopmentPeer",
         ],
         "the client configuration",
@@ -1009,6 +1011,8 @@ pub fn config_from_json(value: &Value) -> Result<EvidenceClientConfig, ConfigErr
             "trustedRootCertificates",
             "maximumResponseBytes",
             "maxMetadataBytes",
+            "statusWhenUnavailable",
+            "maximumStatusListBytes",
             "refuseDevelopmentPeer",
         ],
         "client configuration",
@@ -1081,8 +1085,35 @@ pub fn config_from_json(value: &Value) -> Result<EvidenceClientConfig, ConfigErr
     if let Some(max_bytes) = optional_u64(object, "maxMetadataBytes").map_err(ConfigError::Shape)? {
         config = config.with_max_metadata_bytes(max_bytes);
     }
+    if let Some(word) =
+        optional_string(object, "statusWhenUnavailable").map_err(ConfigError::Shape)?
+    {
+        config = config.with_status_when_unavailable(when_unavailable(&word)?);
+    }
+    // The 1 byte to 4 MiB range is the real client's own refusal.
+    if let Some(maximum_bytes) =
+        optional_u64(object, "maximumStatusListBytes").map_err(ConfigError::Shape)?
+    {
+        config = config.with_maximum_status_list_bytes(maximum_bytes);
+    }
 
     Ok(config)
+}
+
+fn when_unavailable(word: &str) -> Result<WhenUnavailable, ConfigError> {
+    match word {
+        "refuse" => Ok(WhenUnavailable::Refuse),
+        "accept" => Ok(WhenUnavailable::Accept),
+        _ => Err(ConfigError::Shape(ConversionError::new(
+            "`statusWhenUnavailable` must be \"refuse\" or \"accept\"",
+        ))),
+    }
+}
+
+/// A verified credential's status as the word the profile names, or `None`
+/// for a credential that carries no status reference.
+pub fn credential_status_word(status: Option<StatusOutcome>) -> Option<String> {
+    status.map(|outcome| outcome.word().to_owned())
 }
 
 /// The verified payload crosses to JS through this, never through `Debug`.
@@ -1199,6 +1230,7 @@ mod tests {
     };
 
     use super::*;
+    use registry_evidence_client::StatusUnavailable;
 
     #[test]
     fn audience_scoped_request_requires_exactly_one_subject_input_shape() {
@@ -1840,6 +1872,65 @@ mod tests {
             config_from_json(&valid_config_json_with_static_token()).expect("the config converts");
         assert_eq!(config.base_url().as_str(), "https://evidence.example.org/");
         assert_eq!(config.trusted_jwks().keys.len(), 1);
+    }
+
+    #[test]
+    fn the_status_settings_default_to_refuse_and_one_mebibyte_and_reach_the_config() {
+        let default =
+            config_from_json(&valid_config_json_with_static_token()).expect("the config converts");
+        assert_eq!(default.status_when_unavailable(), WhenUnavailable::Refuse);
+        assert_eq!(default.maximum_status_list_bytes(), 1_048_576);
+
+        let mut configured = valid_config_json_with_static_token();
+        configured["statusWhenUnavailable"] = serde_json::json!("accept");
+        configured["maximumStatusListBytes"] = serde_json::json!(4_194_304);
+        let configured = config_from_json(&configured).expect("the config converts");
+        assert_eq!(
+            configured.status_when_unavailable(),
+            WhenUnavailable::Accept
+        );
+        assert_eq!(configured.maximum_status_list_bytes(), 4_194_304);
+
+        let mut refusing = valid_config_json_with_static_token();
+        refusing["statusWhenUnavailable"] = serde_json::json!("refuse");
+        assert_eq!(
+            config_from_json(&refusing)
+                .expect("the config converts")
+                .status_when_unavailable(),
+            WhenUnavailable::Refuse
+        );
+    }
+
+    #[test]
+    fn an_unknown_status_word_is_a_shape_failure() {
+        for word in [
+            serde_json::json!("ignore"),
+            serde_json::json!("Accept"),
+            serde_json::json!(true),
+        ] {
+            let mut config = valid_config_json_with_static_token();
+            config["statusWhenUnavailable"] = word;
+            assert!(matches!(
+                config_from_json(&config),
+                Err(ConfigError::Shape(_))
+            ));
+        }
+    }
+
+    #[test]
+    fn a_credential_status_crosses_as_its_word() {
+        assert_eq!(credential_status_word(None), None);
+        for (outcome, word) in [
+            (StatusOutcome::Valid, "valid"),
+            (StatusOutcome::Suspended, "suspended"),
+            (StatusOutcome::Revoked, "revoked"),
+            (
+                StatusOutcome::Unavailable(StatusUnavailable::NotFetched),
+                "unavailable",
+            ),
+        ] {
+            assert_eq!(credential_status_word(Some(outcome)).as_deref(), Some(word));
+        }
     }
 
     #[test]

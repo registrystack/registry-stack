@@ -23,7 +23,7 @@ use evidence_client_sdk::{
     EvidenceClientError, EvidenceRequestBatchItemSpec, EvidenceRequestBatchSpec,
     EvidenceRequestSpec, EvidenceResponseFormat, ExpectedOutputDocument, ExpectedSubjectDocument,
     HolderPublicKey, JwksDocument, PrivateKeyJwt, PrivateKeyJwtConfig, SelectorValue, StaticToken,
-    SubjectExpectations, SubjectRequest, TokenError, TokenProvider,
+    StatusOutcome, SubjectExpectations, SubjectRequest, TokenError, TokenProvider, WhenUnavailable,
 };
 use pyo3::{
     prelude::*,
@@ -1027,6 +1027,37 @@ pub fn config_from_parts_with_authorization_durations(
     Ok(config)
 }
 
+/// Apply the credential status settings. The word is checked here; the 1 byte
+/// to 4 MiB bound is the real client's own refusal.
+pub fn with_status_settings(
+    config: EvidenceClientConfig,
+    status_when_unavailable: Option<&str>,
+    maximum_status_list_bytes: Option<u64>,
+) -> Result<EvidenceClientConfig, ConfigError> {
+    let mut config = config;
+    if let Some(word) = status_when_unavailable {
+        config = config.with_status_when_unavailable(match word {
+            "refuse" => WhenUnavailable::Refuse,
+            "accept" => WhenUnavailable::Accept,
+            _ => {
+                return Err(ConfigError::Shape(ConversionError::new(
+                    "`status_when_unavailable` must be \"refuse\" or \"accept\"",
+                )))
+            }
+        });
+    }
+    if let Some(maximum_bytes) = maximum_status_list_bytes {
+        config = config.with_maximum_status_list_bytes(maximum_bytes);
+    }
+    Ok(config)
+}
+
+/// A verified credential's status as the word the profile names, or `None`
+/// for a credential that carries no status reference.
+pub fn credential_status_word(status: Option<StatusOutcome>) -> Option<String> {
+    status.map(|outcome| outcome.word().to_owned())
+}
+
 pub fn exchange_from_authorization_json(
     authorization: &Value,
     peer_policy: evidence_client_sdk::PeerPolicy,
@@ -1812,6 +1843,66 @@ mod tests {
         )
         .expect("the configuration is well-shaped");
         assert_eq!(config.base_url().as_str(), "https://evidence.example/");
+    }
+
+    fn static_token_config() -> EvidenceClientConfig {
+        config_from_parts(
+            "https://evidence.example/",
+            &serde_json::json!({ "keys": [] }),
+            Vec::new(),
+            &Value::String("a-static-token".to_owned()),
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+        )
+        .expect("the configuration is well-shaped")
+    }
+
+    #[test]
+    fn the_status_settings_default_to_refuse_and_one_mebibyte_and_reach_the_config() {
+        let default = with_status_settings(static_token_config(), None, None)
+            .expect("no setting is well-shaped");
+        assert_eq!(default.status_when_unavailable(), WhenUnavailable::Refuse);
+        assert_eq!(default.maximum_status_list_bytes(), 1_048_576);
+
+        let configured =
+            with_status_settings(static_token_config(), Some("accept"), Some(4_194_304))
+                .expect("the settings are well-shaped");
+        assert_eq!(
+            configured.status_when_unavailable(),
+            WhenUnavailable::Accept
+        );
+        assert_eq!(configured.maximum_status_list_bytes(), 4_194_304);
+
+        let refusing = with_status_settings(static_token_config(), Some("refuse"), None)
+            .expect("the setting is well-shaped");
+        assert_eq!(refusing.status_when_unavailable(), WhenUnavailable::Refuse);
+
+        for word in ["ignore", "Accept", ""] {
+            assert!(matches!(
+                with_status_settings(static_token_config(), Some(word), None),
+                Err(ConfigError::Shape(_))
+            ));
+        }
+    }
+
+    #[test]
+    fn a_credential_status_crosses_as_its_word() {
+        assert_eq!(credential_status_word(None), None);
+        for (outcome, word) in [
+            (StatusOutcome::Valid, "valid"),
+            (StatusOutcome::Suspended, "suspended"),
+            (StatusOutcome::Revoked, "revoked"),
+            (
+                StatusOutcome::Unavailable(evidence_client_sdk::StatusUnavailable::NotFetched),
+                "unavailable",
+            ),
+        ] {
+            assert_eq!(credential_status_word(Some(outcome)).as_deref(), Some(word));
+        }
     }
 
     #[test]
