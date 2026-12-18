@@ -2334,6 +2334,138 @@ async fn second_withdrawal_commits_while_the_first_is_paused_before_the_period_l
     database.cleanup().await;
 }
 
+/// A publisher must be able to withdraw a release whatever definition is
+/// active: a release that cannot be withdrawn keeps its content stored after
+/// the owner has found it wrong or disclosive.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn withdrawal_reaches_a_release_stored_under_an_earlier_definition() {
+    let database = TestDatabase::create(4).await;
+    let (migration, migration_task) = database.connect_migration().await;
+    let compiled = Arc::new(compiled_registry());
+    install_compiled_schema(&migration, &compiled, &database.runtime_role)
+        .await
+        .expect("compiled schema installs");
+    let identity = initialize_compiled_registry_state_for_test(
+        &migration,
+        &database.runtime_role,
+        &compiled,
+        RegistryStateTestIdentity {
+            package_id: PACKAGE_ID,
+            database_id: DATABASE_ID,
+            label: "package-statistics-earlier-definition-withdrawal-1",
+        },
+    )
+    .await
+    .expect("runtime identity initializes");
+    migration_task.abort();
+    let pool = database.runtime_config.build_pool().expect("pool builds");
+    let lock_key = RegistryLockKey::derive(PACKAGE_ID).expect("lock key derives");
+    let audit = database.audit(
+        AuditProfile::production_from_secret_bytes(vec![0x7b; 32].into())
+            .expect("audit profile is keyed"),
+    );
+    let app = statistics_router(
+        pool,
+        compiled,
+        identity,
+        lock_key,
+        audit,
+        Arc::new(std::sync::Mutex::new(Vec::new())),
+        None,
+    );
+    let today = Utc::now().date_naive();
+    let prior = today
+        .with_day(1)
+        .expect("current month has a first day")
+        .checked_sub_days(Days::new(1))
+        .expect("previous month exists");
+    let period = month_code(prior);
+    let release = publish(
+        &app,
+        &period,
+        "earlier-definition-release",
+        "final",
+        claims("publisher", false),
+    )
+    .await;
+    assert_eq!(release.status(), StatusCode::CREATED);
+    let active_definition = body_json(release).await["definitionDigest"].clone();
+    insert_other_definition_release(&database, &period, 1, 2).await;
+    let earlier_definition = format!("sha256:{}", "0".repeat(64));
+    assert_ne!(active_definition, earlier_definition);
+
+    let withdrawn = withdraw(
+        &app,
+        &period,
+        2,
+        "earlier-definition-withdrawal",
+        claims("publisher", false),
+    )
+    .await;
+    assert_eq!(withdrawn.status(), StatusCode::OK);
+    let withdrawn = body_json(withdrawn).await;
+    assert_eq!(withdrawn["version"], 2);
+    assert_eq!(withdrawn["definitionDigest"], earlier_definition);
+    assert_eq!(withdrawn["withdrawal"]["reason"], "source-data-error");
+    assert!(withdrawn.get("contentDigest").is_none());
+
+    let stored_content = database
+        .admin
+        .query(
+            "SELECT release_version
+               FROM registry_internal.registry_statistical_release_contents
+              WHERE dataset_id = 'records-by-category' AND period_code = $1
+              ORDER BY release_version",
+            &[&period],
+        )
+        .await
+        .expect("stored content reads")
+        .iter()
+        .map(|row| row.get::<_, i64>(0))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        stored_content,
+        [1],
+        "only the withdrawn release loses its content"
+    );
+    let headers: i64 = database
+        .admin
+        .query_one(
+            "SELECT count(*) FROM registry_internal.registry_statistical_release_versions
+              WHERE dataset_id = 'records-by-category' AND period_code = $1",
+            &[&period],
+        )
+        .await
+        .expect("release headers read")
+        .get(0);
+    assert_eq!(headers, 2, "a withdrawal keeps the header");
+
+    let still_served = send(
+        &app,
+        Method::GET,
+        &format!(
+            "/v1/statistics/records-by-category/releases/{period}/versions/1?accessProfile=reader"
+        ),
+        Some(claims("reader", false)),
+        &[],
+        Vec::new(),
+    )
+    .await;
+    assert_eq!(still_served.status(), StatusCode::OK);
+
+    let again = withdraw(
+        &app,
+        &period,
+        2,
+        "earlier-definition-withdrawal-again",
+        claims("publisher", false),
+    )
+    .await;
+    assert_eq!(again.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(body_json(again).await["refusalCode"], "already-withdrawn");
+    database.cleanup().await;
+}
+
 /// A COMMIT that fails does not prove the release transaction rolled back, so
 /// the attempt is answered `unfinished`, never refused: a lost acknowledgement
 /// of a durable release or withdrawal must not leave a journal that says it

@@ -87,8 +87,9 @@ population, period, dimensions, measures (IDs, order, parameters), referenced fi
 inputs, publisher visibility, and disclosure settings except `dominancePercent` (other profiles'
 grants, `exactReads`, `firstPeriod`, and labels do not change it). Changing what a dataset computes starts
 a new release series and hides versions from prior definitions until that definition is active
-again. When upgrading legacy projects (`unit` -> `recordType`, list measures -> map), `bregctl
-plan` previews any series-hiding digest change under `statisticalReleaseImpacts`.
+again. A publisher can still withdraw a hidden version. When upgrading legacy projects (`unit` ->
+`recordType`, list measures -> map), `bregctl plan` previews any series-hiding digest change under
+`statisticalReleaseImpacts`.
 
 {/* Evidence: crates/registry-breg/src/postgres/statistics.rs;
     crates/registry-breg/tests/postgres_statistics_http.rs;

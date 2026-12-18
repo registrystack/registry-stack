@@ -1368,14 +1368,12 @@ impl PostgresStatisticsService {
             )
             .await
             .map_err(unavailable)?;
+        // The stored definition is not compared with the active one: a release
+        // must stay withdrawable after its dataset's definition has changed.
         let Some(state) = state else {
             transaction.rollback().await.map_err(unavailable)?;
             return Err(StatisticsServiceError::Concealed);
         };
-        if state.get::<_, String>(5) != dataset.definition_digest {
-            transaction.rollback().await.map_err(unavailable)?;
-            return Err(StatisticsServiceError::Concealed);
-        }
         if state.get::<_, Option<String>>(7).is_some() {
             transaction.rollback().await.map_err(unavailable)?;
             return Err(StatisticsServiceError::ReleaseRefused(
