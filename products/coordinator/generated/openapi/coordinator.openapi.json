@@ -396,9 +396,28 @@
                   "proposalRevision"
                 ],
                 "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "A statistical release, `{datasetId}/{periodCode}`, and its version\nwithin that period.",
+                "properties": {
+                  "releaseReference": {
+                    "type": "string"
+                  },
+                  "releaseVersion": {
+                    "maximum": 9007199254740991,
+                    "minimum": 1,
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "releaseReference",
+                  "releaseVersion"
+                ],
+                "type": "object"
               }
             ],
-            "description": "The product resource the triggering change landed on.\n\nRecord and Proposal subjects are separate closed wire shapes. The enum is\nuntagged because the field names identify the shape without adding a\nshared product-semantic discriminator to the envelope."
+            "description": "The product resource the triggering change landed on.\n\nRecord, Proposal and release subjects are separate closed wire shapes. A\nreceiver that reads a subject as one family refuses the others by name.\nThe enum is\nuntagged because the field names identify the shape without adding a\nshared product-semantic discriminator to the envelope."
           }
         },
         "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -2059,7 +2078,7 @@
     },
     "/v1/events/{workflowId}/{triggerId}": {
       "post": {
-        "description": "Accept at most 1048576 canonical JSON bytes in a HookEnvelope, then hold the admitted event to the 131072-byte structured value profile. Standard Webhooks signs the webhook ID, Unix timestamp and exact body using the key for the trigger in the URL. The signed timestamp must be within 300 seconds in either direction. The webhook ID must equal the envelope ID, and the envelope must match the configured producer URI and authored event type and data schema. The source URI, event ID and trigger bind admission across retries. Every downstream call uses its own product authorization.",
+        "description": "Accept at most 1048576 canonical JSON bytes in a HookEnvelope, then hold the admitted event to the 131072-byte structured value profile. Standard Webhooks signs the webhook ID, Unix timestamp and exact body using the key for the trigger in the URL. The signed timestamp must be within 300 seconds in either direction. The webhook ID must equal the envelope ID, and the envelope must match the configured producer URI and authored event type and data schema. A statistical release subject starts no Run and is refused as event.invalid. The source URI, event ID and trigger bind admission across retries. Every downstream call uses its own product authorization.",
         "operationId": "admitEvent",
         "parameters": [
           {

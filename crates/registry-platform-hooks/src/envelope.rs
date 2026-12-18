@@ -80,7 +80,9 @@ impl Default for EnvelopeLimits {
 
 /// The product resource the triggering change landed on.
 ///
-/// Record and Proposal subjects are separate closed wire shapes. The enum is
+/// Record, Proposal and release subjects are separate closed wire shapes. A
+/// receiver that reads a subject as one family refuses the others by name.
+/// The enum is
 /// untagged because the field names identify the shape without adding a
 /// shared product-semantic discriminator to the envelope.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -98,6 +100,13 @@ pub enum EventSubject {
         proposal_reference: String,
         #[cfg_attr(feature = "schema", schemars(range(min = 1)))]
         proposal_revision: i64,
+    },
+    /// A statistical release, `{datasetId}/{periodCode}`, and its version
+    /// within that period.
+    Release {
+        release_reference: String,
+        #[cfg_attr(feature = "schema", schemars(range(min = 1)))]
+        release_version: i64,
     },
 }
 
@@ -120,6 +129,15 @@ impl EventSubject {
         }
     }
 
+    /// Build a statistical release subject.
+    #[must_use]
+    pub fn release(reference: impl Into<String>, version: i64) -> Self {
+        Self::Release {
+            release_reference: reference.into(),
+            release_version: version,
+        }
+    }
+
     /// The resource reference, independent of the owning product's family.
     #[must_use]
     pub fn reference(&self) -> &str {
@@ -130,6 +148,9 @@ impl EventSubject {
             Self::Proposal {
                 proposal_reference, ..
             } => proposal_reference,
+            Self::Release {
+                release_reference, ..
+            } => release_reference,
         }
     }
 
@@ -144,6 +165,9 @@ impl EventSubject {
             Self::Proposal {
                 proposal_revision, ..
             } => *proposal_revision,
+            Self::Release {
+                release_version, ..
+            } => *release_version,
         }
     }
 }
@@ -713,6 +737,21 @@ mod tests {
         assert_eq!(proposal.reference(), "/v1/proposals/42");
         assert_eq!(proposal.revision(), 5);
         assert!(matches!(proposal, EventSubject::Proposal { .. }));
+
+        let release = EventSubject::release("births/2026-11", 2);
+        assert_eq!(release.reference(), "births/2026-11");
+        assert_eq!(release.revision(), 2);
+        assert!(matches!(release, EventSubject::Release { .. }));
+    }
+
+    #[test]
+    fn decodes_a_closed_release_subject_shape() {
+        let mut value = serde_json::to_value(envelope()).expect("serializes");
+        value["subject"] = json!({"releaseReference": "births/2026-11", "releaseVersion": 3});
+        let raw = canonicalize_json(&value).expect("canonical release fixture");
+        let decoded = HookEnvelope::from_canonical_bytes(&raw, &EnvelopeLimits::default())
+            .expect("the shared envelope admits the closed release subject");
+        assert_eq!(decoded.subject, EventSubject::release("births/2026-11", 3));
     }
 
     #[test]
@@ -731,6 +770,15 @@ mod tests {
                 "recordReference": "hmac-sha256:record",
                 "recordRevision": 1,
                 "extra": true,
+            }),
+            json!({
+                "releaseReference": "births/2026-11",
+                "recordRevision": 1,
+            }),
+            json!({
+                "releaseReference": "births/2026-11",
+                "releaseVersion": 1,
+                "proposalRevision": 1,
             }),
         ] {
             let mut value = serde_json::to_value(envelope()).expect("serializes");
@@ -1219,6 +1267,8 @@ mod tests {
             EventSubject::record("breg/person/42", -1),
             EventSubject::proposal("/v1/proposals/42", 0),
             EventSubject::proposal("/v1/proposals/42", -1),
+            EventSubject::release("births/2026-11", 0),
+            EventSubject::release("births/2026-11", -1),
         ] {
             let mut source = envelope();
             source.subject = subject;
