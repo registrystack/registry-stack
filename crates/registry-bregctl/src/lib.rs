@@ -18,8 +18,8 @@ use std::time::{Duration, Instant};
 use clap::{ArgGroup, Args, CommandFactory, FromArgMatches, Parser, Subcommand, ValueEnum};
 use registry_breg::compiler::module_digest_with_assets;
 use registry_breg::contract::{FieldTypeSource, ModuleAssetSource, ModuleLockSource};
-use registry_breg::migration_plan::in_flight::{
-    classify_in_flight, review_authority_absent_warning, InFlightDecision,
+use registry_breg::migration_plan::open_work::{
+    classify_open_work, review_authority_absent_warning, OpenWorkDecision,
 };
 use registry_breg::migration_plan::{ReviewedMigrationError, ReviewedMigrationRecovery};
 use registry_breg::package::{
@@ -2671,10 +2671,10 @@ struct MigrationDraftSuccessReport {
     directory: String,
     change_class: registry_breg::package::CompiledRegistryChangeClass,
     covers: Vec<registry_breg::migration_plan::ReviewedChangeCover>,
-    /// Proposal Actions whose `inFlight` mode the descriptor leaves for the
+    /// Proposal Actions whose `openWork` mode the descriptor leaves for the
     /// author to choose.
     #[serde(skip_serializing_if = "Vec::is_empty")]
-    in_flight_to_choose: Vec<String>,
+    open_work_to_choose: Vec<String>,
     plan_digest: String,
     prior_package_digest: String,
     final_schema_fingerprint: String,
@@ -7491,7 +7491,7 @@ fn capture_candidate(
             // Authoring sees only the predecessor's review authority, so an
             // absent one is a warning; activation decides on frozen data.
             posture_diagnostics.extend(
-                classify_in_flight(
+                classify_open_work(
                     baseline.migration_baseline(),
                     &compiled,
                     &changes.changes,
@@ -7499,7 +7499,7 @@ fn capture_candidate(
                 )
                 .into_iter()
                 .filter_map(|(action, decision)| match decision {
-                    InFlightDecision::BlockReviewAuthorityAbsent { authority } => {
+                    OpenWorkDecision::BlockReviewAuthorityAbsent { authority } => {
                         Some(review_authority_absent_warning(&action, &authority))
                     }
                     _ => None,
@@ -7637,7 +7637,7 @@ fn reviewed_plan_refusal(error: PackageError, reviewed_changes: &str) -> (&'stat
             "migration.review.blind-index-write-refused"
         }
         // Refusals are ordered by Action; the first names the code.
-        PackageError::ReviewedMigration(ReviewedMigrationError::InFlight { refusals }) => refusals
+        PackageError::ReviewedMigration(ReviewedMigrationError::OpenWork { refusals }) => refusals
             .first()
             .map_or("migration.review.refused", |(_, refusal)| refusal.code()),
         _ => "migration.review.refused",
@@ -7655,7 +7655,7 @@ fn reviewed_plan_refusal(error: PackageError, reviewed_changes: &str) -> (&'stat
                 "no reviewed descriptor claims these changes: {unclaimed}. Add each one to the `covers` list of the descriptor that handles it, or add a descriptor for it. An access or disclosure change runs no SQL and still needs a claim, so the reviewer sees it"
             )
         }
-        PackageError::ReviewedMigration(ReviewedMigrationError::InFlight { refusals }) => refusals
+        PackageError::ReviewedMigration(ReviewedMigrationError::OpenWork { refusals }) => refusals
             .iter()
             .map(|(action, refusal)| refusal.message(action))
             .collect::<Vec<_>>()
@@ -9226,7 +9226,7 @@ fn migration_draft(
         directory: drafted.directory,
         change_class: registry_breg::package::CompiledRegistryChangeClass::AccessOrDisclosureChange,
         covers: drafted.covers,
-        in_flight_to_choose: drafted.in_flight_to_choose,
+        open_work_to_choose: drafted.open_work_to_choose,
         diagnostics: drafted.warnings,
         plan_digest: drafted.plan_digest,
         prior_package_digest: drafted.prior_package_digest,
@@ -16320,11 +16320,11 @@ fn write_migration_draft_human(
             format!("{} at {target}", change_code_name(cover.code)),
         )]);
     }
-    for action in &report.in_flight_to_choose {
+    for action in &report.open_work_to_choose {
         lines.pairs(&[(
-            "choose inFlight",
+            "choose openWork",
             format!(
-                "{action}: replace choose-carry-or-supersede with carry or supersede before test and package"
+                "{action}: replace choose-continue-or-resubmit with continue or resubmit before test and package"
             ),
         )]);
     }
@@ -17697,21 +17697,21 @@ mod tests {
         assert_eq!(code, "migration.review.coverage-refused");
         assert!(message.contains("asset.secret FieldLookupChanged"));
         let (code, message) = reviewed_plan_refusal(
-            PackageError::ReviewedMigration(ReviewedMigrationError::InFlight {
+            PackageError::ReviewedMigration(ReviewedMigrationError::OpenWork {
                 refusals: vec![(
                     "correct-name".to_owned(),
-                    registry_breg::migration_plan::in_flight::InFlightRefusal::StatementRequired {
+                    registry_breg::migration_plan::open_work::OpenWorkRefusal::StatementRequired {
                         changes: vec![
-                            registry_breg::migration_plan::in_flight::InFlightChange::Review,
+                            registry_breg::migration_plan::open_work::OpenWorkChange::Review,
                         ],
                     },
                 )],
             }),
             "correct-name ActionChanged",
         );
-        assert_eq!(code, "breg.migration.in-flight-statement-required");
+        assert_eq!(code, "breg.migration.open-work-statement-required");
         assert!(message.contains("`correct-name`"), "{message}");
-        assert!(message.contains("`inFlight: supersede`"), "{message}");
+        assert!(message.contains("`openWork: resubmit`"), "{message}");
         let (code, message) = reviewed_plan_refusal(
             PackageError::ReviewedMigration(ReviewedMigrationError::Unclaimed {
                 changes: vec![registry_breg::package::CompiledRegistryChange {

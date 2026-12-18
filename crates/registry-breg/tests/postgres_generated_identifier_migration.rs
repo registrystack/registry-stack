@@ -421,7 +421,7 @@ fn reviewed_migration(
         id: id.to_owned(),
         change_class: registry_breg::package::CompiledRegistryChangeClass::DataBackfillRequired,
         covers: vec![ReviewedChangeCover::from(change)],
-        in_flight: Vec::new(),
+        open_work: Vec::new(),
         recovery: ReviewedMigrationRecovery::ExactTargetResume,
         history: None,
         lock_timeout_ms: 1_000,

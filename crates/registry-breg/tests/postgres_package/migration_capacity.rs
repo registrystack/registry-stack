@@ -206,7 +206,7 @@ fn preassertion_review_source(
         id: "capacity-access".to_owned(),
         change_class: CompiledRegistryChangeClass::AccessOrDisclosureChange,
         covers,
-        in_flight: Vec::new(),
+        open_work: Vec::new(),
         recovery: ReviewedMigrationRecovery::ExactTargetResume,
         history: None,
         lock_timeout_ms: 100,

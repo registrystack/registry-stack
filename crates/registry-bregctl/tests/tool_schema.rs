@@ -588,9 +588,9 @@ fn full_descriptor() -> Value {
         "rehearsalReceiptPath": "modules/core/migrations/seal-batch/rehearsal.json",
         "backupBindingPath": "modules/core/migrations/seal-batch/binding.json",
         "history": "erase-and-rebaseline",
-        "inFlight": [{
+        "openWork": [{
             "action": "seal-asset",
-            "mode": "supersede",
+            "mode": "resubmit",
             "revisions": [format!("sha256:{}", "a".repeat(64))],
         }],
     })
@@ -606,7 +606,7 @@ const DESCRIPTOR_WORD_LISTS: &[(&str, &str)] = &[
     ("ReviewedFieldEncryptionHistory", "/history"),
     ("ReviewedMigrationObjectKind", "/steps/0/objects/0/kind"),
     ("ChunkCursorProtocol", "/steps/1/cursor"),
-    ("InFlightMode", "/inFlight/0/mode"),
+    ("OpenWorkMode", "/openWork/0/mode"),
 ];
 
 /// Every word `schema` enumerates directly: an `enum` list, or the `const`
@@ -697,7 +697,7 @@ fn the_reader_accepts_every_word_the_migration_descriptor_schema_enumerates() {
         }
     }
     // 3 change classes, 79 change codes, 16 target kinds, 1 recovery,
-    // 2 history choices, 4 object kinds, 1 cursor protocol, and 3 in-flight
+    // 2 history choices, 4 object kinds, 1 cursor protocol, and 3 open-work
     // modes.
     assert_eq!(checked, 109);
 

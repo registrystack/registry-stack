@@ -42,7 +42,7 @@ use crate::package::{
     CompiledRegistryChangeTarget,
 };
 
-pub mod in_flight;
+pub mod open_work;
 
 #[cfg(feature = "tooling")]
 const MAX_DESCRIPTOR_BYTES: usize = 1024 * 1024;
@@ -446,7 +446,7 @@ pub struct ReviewedMigrationDescriptor {
     /// authority over submitted work changes. Absent when no covered change
     /// needs a statement.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub in_flight: Vec<InFlightStatement>,
+    pub open_work: Vec<OpenWorkStatement>,
     pub recovery: ReviewedMigrationRecovery,
     /// The document member `lockTimeoutMilliseconds`.
     #[serde(
@@ -504,6 +504,17 @@ enveloped_document!(
     MIGRATION_DESCRIPTOR_API_VERSION,
     MIGRATION_DESCRIPTOR_KIND
 );
+
+impl ReviewedMigrationDescriptor {
+    /// The `openWork` statement this descriptor makes for `action`, if any.
+    /// Every check refuses a second statement for one Action.
+    #[must_use]
+    pub fn open_work_for(&self, action: &str) -> Option<&OpenWorkStatement> {
+        self.open_work
+            .iter()
+            .find(|statement| statement.action == action)
+    }
+}
 
 fn migration_id_collision_diagnostics(
     descriptor: &ReviewedMigrationDescriptor,
@@ -590,13 +601,13 @@ impl From<&CompiledRegistryChange> for ReviewedChangeCover {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
-pub struct InFlightStatement {
+pub struct OpenWorkStatement {
     #[serde(deserialize_with = "members::local_id")]
     #[cfg_attr(feature = "schema", schemars(with = "registry_platform_yaml::LocalId"))]
     pub action: String,
-    pub mode: InFlightMode,
-    /// With `supersede`, the frozen Action revisions it ends. Without it,
-    /// `supersede` ends every open Proposal on the Action.
+    pub mode: OpenWorkMode,
+    /// With `resubmit`, the frozen Action revisions it blocks. Without it,
+    /// `resubmit` blocks every open Proposal on the Action.
     #[serde(
         default,
         deserialize_with = "members::optional_unique_digests",
@@ -612,18 +623,18 @@ pub struct InFlightStatement {
 }
 
 /// What a successor does with the open Proposals on an Action.
-/// `choose-carry-or-supersede` is the placeholder `bregctl migration draft`
+/// `choose-continue-or-resubmit` is the placeholder `bregctl migration draft`
 /// writes; every check refuses it until the author picks a mode.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "kebab-case")]
-pub enum InFlightMode {
+pub enum OpenWorkMode {
     /// Keep open Proposals and decide them under the new rule.
-    Carry,
-    /// End open Proposals with the operator cancel.
-    Supersede,
+    Continue,
+    /// Block open Proposals so none is decided under the new rule.
+    Resubmit,
     /// No mode chosen yet.
-    ChooseCarryOrSupersede,
+    ChooseContinueOrResubmit,
 }
 
 /// How an interrupted activation of the reviewed plan is recovered.
@@ -1030,6 +1041,16 @@ impl ValidatedReviewedMigrationPlan {
         &self.migrations
     }
 
+    /// The `openWork` statement any of the plan's descriptors makes for
+    /// `action`. Package construction refuses a second statement for one
+    /// Action across the plan, so at most one exists.
+    #[must_use]
+    pub fn open_work_for(&self, action: &str) -> Option<&OpenWorkStatement> {
+        self.migrations
+            .iter()
+            .find_map(|migration| migration.descriptor.open_work_for(action))
+    }
+
     pub(crate) fn statement_count(&self) -> usize {
         self.migrations
             .iter()
@@ -1105,8 +1126,8 @@ pub(crate) struct PreparedReviewedMigrationPlan {
     pub descriptor_paths: Vec<String>,
     pub files: BTreeMap<String, Vec<u8>>,
     pub statement_count: usize,
-    /// Every descriptor's `inFlight` statements, one per Action.
-    pub in_flight: Vec<InFlightStatement>,
+    /// Every descriptor's `openWork` statements, one per Action.
+    pub open_work: Vec<OpenWorkStatement>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -1146,17 +1167,17 @@ pub enum ReviewedMigrationError {
         "the reviewed migration cannot write the blind-index column of field `{field_id}` on Record type `{entity_id}`; only the engine derives its digests"
     )]
     BlindIndexWrite { entity_id: String, field_id: String },
-    /// The `inFlight` statements do not match the Proposal Actions whose
+    /// The `openWork` statements do not match the Proposal Actions whose
     /// authority over submitted work changes, each refusal keyed by Action.
-    #[error("the reviewed migration's in-flight statements are refused for {} Action(s)", refusals.len())]
-    InFlight {
-        refusals: Vec<(String, in_flight::InFlightRefusal)>,
+    #[error("the reviewed migration's open-work statements are refused for {} Action(s)", refusals.len())]
+    OpenWork {
+        refusals: Vec<(String, open_work::OpenWorkRefusal)>,
     },
 }
 
 /// The `planDigest` a rehearsal receipt binds for a descriptor's JSON. The
 /// receipt binds the canonical JSON, so reformatting the authored file never
-/// invalidates its rehearsal. `inFlight` is left out: it decides what
+/// invalidates its rehearsal. `openWork` is left out: it decides what
 /// activation does with open Proposals, not the plan the rehearsal ran, so
 /// the author can choose it after `bregctl migration draft` measured the
 /// plan.
@@ -1165,7 +1186,7 @@ pub fn rehearsed_plan_digest(
     mut descriptor: serde_json::Value,
 ) -> Result<String, registry_platform_canonical_json::JcsError> {
     if let Some(members) = descriptor.as_object_mut() {
-        members.remove("inFlight");
+        members.remove("openWork");
     }
     Ok(digest(&canonicalize_json(&descriptor)?))
 }
@@ -1214,25 +1235,25 @@ pub(crate) fn prepare_reviewed_migration_plan(
         }
     }
     let validated = validate_reviewed_migration_plan(&descriptor_paths, &files, bindings)?;
-    let mut in_flight = Vec::new();
+    let mut open_work = Vec::new();
     let mut stated = BTreeSet::new();
     for (source, migration) in sources.iter().zip(validated.migrations()) {
         if source.module_id != migration.module_id {
             return Err(ReviewedMigrationError::Descriptor);
         }
-        for statement in &migration.descriptor.in_flight {
+        for statement in &migration.descriptor.open_work {
             // One statement per Action across the whole plan.
             if !stated.insert(statement.action.clone()) {
                 return Err(ReviewedMigrationError::Descriptor);
             }
-            in_flight.push(statement.clone());
+            open_work.push(statement.clone());
         }
     }
     Ok(PreparedReviewedMigrationPlan {
         descriptor_paths,
         files,
         statement_count: validated.statement_count(),
-        in_flight,
+        open_work,
     })
 }
 
@@ -1716,15 +1737,15 @@ pub fn check_migration_descriptor(
             None
         }
     };
-    for (index, statement) in descriptor.in_flight.iter().enumerate() {
-        if statement.mode == InFlightMode::ChooseCarryOrSupersede {
+    for (index, statement) in descriptor.open_work.iter().enumerate() {
+        if statement.mode == OpenWorkMode::ChooseContinueOrResubmit {
             diagnostics.push(document.diagnostic_at_value(
                 Severity::Error,
-                "breg.migration.in-flight-mode-unchosen",
-                &format!("/inFlight/{index}/mode"),
-                "the `inFlight` mode is the placeholder `bregctl migration draft` writes",
-                "Choose `carry` to keep open Proposals under the new rule, or `supersede` to \
-                 end them with the operator cancel.",
+                "breg.migration.open-work-mode-unchosen",
+                &format!("/openWork/{index}/mode"),
+                "the `openWork` mode is the placeholder `bregctl migration draft` writes",
+                "Choose `continue` to keep open Proposals under the new rule, or `resubmit` to \
+                 block them so none is decided under the new rule.",
             ));
         }
     }
@@ -1773,32 +1794,32 @@ struct DescriptorProblem {
     action: &'static str,
 }
 
-/// Every reason the `inFlight` statements are refused on their own: an
+/// Every reason the `openWork` statements are refused on their own: an
 /// empty list, a second statement for one Action, and `revisions` with
-/// anything but `supersede`. The unchosen draft placeholder is refused by
+/// anything but `resubmit`. The unchosen draft placeholder is refused by
 /// [`check_migration_descriptor`] and by the package's classification,
 /// which names the change it must decide.
 #[cfg(feature = "tooling")]
-fn in_flight_shape_problems(statements: &[InFlightStatement]) -> Vec<DescriptorProblem> {
+fn open_work_shape_problems(statements: &[OpenWorkStatement]) -> Vec<DescriptorProblem> {
     let mut problems = Vec::new();
     let mut seen = BTreeSet::new();
     for (index, statement) in statements.iter().enumerate() {
         if !seen.insert(statement.action.as_str()) {
             problems.push(DescriptorProblem {
-                code: "breg.migration.in-flight-duplicate-action",
-                pointer: format!("/inFlight/{index}/action"),
-                message: "`inFlight` already has a statement for this Action".to_owned(),
+                code: "breg.migration.open-work-duplicate-action",
+                pointer: format!("/openWork/{index}/action"),
+                message: "`openWork` already has a statement for this Action".to_owned(),
                 action: "Keep one statement per Action.",
             });
         }
-        if statement.revisions.is_some() && statement.mode != InFlightMode::Supersede {
+        if statement.revisions.is_some() && statement.mode != OpenWorkMode::Resubmit {
             problems.push(DescriptorProblem {
-                code: "breg.migration.in-flight-revisions-without-supersede",
-                pointer: format!("/inFlight/{index}/revisions"),
-                message: "`revisions` names the frozen Action revisions a `supersede` ends, so \
-                          it is accepted with `mode: supersede` only"
+                code: "breg.migration.open-work-revisions-without-resubmit",
+                pointer: format!("/openWork/{index}/revisions"),
+                message: "`revisions` names the frozen Action revisions a `resubmit` blocks, so \
+                          it is accepted with `mode: resubmit` only"
                     .to_owned(),
-                action: "Remove `revisions`, or state `mode: supersede`.",
+                action: "Remove `revisions`, or state `mode: resubmit`.",
             });
         }
         if statement
@@ -1807,11 +1828,11 @@ fn in_flight_shape_problems(statements: &[InFlightStatement]) -> Vec<DescriptorP
             .is_some_and(|revisions| revisions.is_empty())
         {
             problems.push(DescriptorProblem {
-                code: "breg.migration.in-flight-revisions-empty",
-                pointer: format!("/inFlight/{index}/revisions"),
+                code: "breg.migration.open-work-revisions-empty",
+                pointer: format!("/openWork/{index}/revisions"),
                 message: "`revisions` names at least one frozen Action revision".to_owned(),
-                action: "Name the revisions to end, or remove `revisions` to end every open \
-                         Proposal on the Action.",
+                action: "Name the revisions to block, or remove `revisions` to block every \
+                         open Proposal on the Action.",
             });
         }
     }
@@ -1875,7 +1896,7 @@ fn descriptor_problems(
             "Sort the covers by code and then target, and remove repeats.",
         );
     }
-    for problem in in_flight_shape_problems(&descriptor.in_flight) {
+    for problem in open_work_shape_problems(&descriptor.open_work) {
         refuse(
             problem.code,
             problem.pointer,

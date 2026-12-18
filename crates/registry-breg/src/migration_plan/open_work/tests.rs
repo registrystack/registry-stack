@@ -12,7 +12,7 @@ const ACTION: &str = "rename-item";
 fn source() -> Value {
     json!({
         "apiVersion": "id.registrystack.org/formats/breg/project/v1", "kind": "BRegProject",
-        "project": {"id": "in-flight", "version": "1", "defaultLanguage": "en",
+        "project": {"id": "open-work", "version": "1", "defaultLanguage": "en",
             "canonicalBaseIri": "https://authoring.example.test"},
         "datasets": {"test-dataset": {}},
         "recordTypes": {
@@ -106,8 +106,8 @@ fn compile(value: &Value) -> CompiledRegistry {
     .unwrap()
 }
 
-fn statement(mode: InFlightMode) -> InFlightStatement {
-    InFlightStatement {
+fn statement(mode: OpenWorkMode) -> OpenWorkStatement {
+    OpenWorkStatement {
         action: ACTION.to_owned(),
         mode,
         revisions: None,
@@ -117,16 +117,16 @@ fn statement(mode: InFlightMode) -> InFlightStatement {
 fn classify_with(
     before: &Value,
     after: &Value,
-    statements: &[InFlightStatement],
-) -> BTreeMap<String, InFlightDecision> {
+    statements: &[OpenWorkStatement],
+) -> BTreeMap<String, OpenWorkDecision> {
     let before = compile(before);
     let after = compile(after);
     let changes = compiled_registry_change_set(&before, &after, "prior-package").changes;
     let baseline = CompiledRegistryMigrationBaseline::from_compiled("prior-package", &before);
-    classify_in_flight(&baseline, &after, &changes, statements)
+    classify_open_work(&baseline, &after, &changes, statements)
 }
 
-fn decision(before: &Value, after: &Value, statements: &[InFlightStatement]) -> InFlightDecision {
+fn decision(before: &Value, after: &Value, statements: &[OpenWorkStatement]) -> OpenWorkDecision {
     let decisions = classify_with(before, after, statements);
     assert!(
         decisions.keys().all(|id| id == ACTION),
@@ -146,9 +146,9 @@ fn mutate(mutation: impl FnOnce(&mut Value)) -> Value {
 
 /// A change that needs a statement refuses without one, and passes with
 /// either mode.
-fn assert_needs_statement(before: &Value, after: &Value, expected: &InFlightChange, case: &str) {
+fn assert_needs_statement(before: &Value, after: &Value, expected: &OpenWorkChange, case: &str) {
     match decision(before, after, &[]) {
-        InFlightDecision::Refused(InFlightRefusal::StatementRequired { changes }) => {
+        OpenWorkDecision::Refused(OpenWorkRefusal::StatementRequired { changes }) => {
             assert!(changes.contains(expected), "{case}: {changes:?}");
         }
         other => panic!("{case}: {other:?}"),
@@ -157,19 +157,19 @@ fn assert_needs_statement(before: &Value, after: &Value, expected: &InFlightChan
         decision(
             before,
             after,
-            &[statement(InFlightMode::ChooseCarryOrSupersede)]
+            &[statement(OpenWorkMode::ChooseContinueOrResubmit)]
         ),
         decision(before, after, &[]),
         "{case}: the draft placeholder states nothing"
     );
     assert_eq!(
-        decision(before, after, &[statement(InFlightMode::Carry)]),
-        InFlightDecision::Carry,
+        decision(before, after, &[statement(OpenWorkMode::Continue)]),
+        OpenWorkDecision::Continue,
         "{case}"
     );
     assert_eq!(
-        decision(before, after, &[statement(InFlightMode::Supersede)]),
-        InFlightDecision::Supersede { revisions: None },
+        decision(before, after, &[statement(OpenWorkMode::Resubmit)]),
+        OpenWorkDecision::Resubmit { revisions: None },
         "{case}"
     );
 }
@@ -187,7 +187,7 @@ fn every_change_code_has_one_bucket() {
     for code in codes {
         let parsed: CompiledRegistryChangeCode = serde_json::from_value(code.clone()).unwrap();
         buckets
-            .entry(format!("{:?}", in_flight_code_bucket(parsed)))
+            .entry(format!("{:?}", open_work_code_bucket(parsed)))
             .or_default()
             .push(code.as_str().unwrap().to_owned());
     }
@@ -223,7 +223,7 @@ fn plan_input_message_and_display_changes_need_no_statement() {
     for (case, after) in cases {
         assert_eq!(
             decision(&base, &after, &[]),
-            InFlightDecision::NoStatementNeeded,
+            OpenWorkDecision::NoStatementNeeded,
             "{case}"
         );
     }
@@ -265,7 +265,7 @@ fn carried_and_stated_proposal_members_follow_the_rule() {
     for (case, after) in carried {
         assert_eq!(
             decision(&base, &after, &[]),
-            InFlightDecision::NoStatementNeeded,
+            OpenWorkDecision::NoStatementNeeded,
             "{case}"
         );
     }
@@ -276,7 +276,7 @@ fn carried_and_stated_proposal_members_follow_the_rule() {
     assert_needs_statement(
         &base,
         &subject,
-        &InFlightChange::Other("execution.proposal.subject".to_owned()),
+        &OpenWorkChange::Other("execution.proposal.subject".to_owned()),
         "a subject change",
     );
 }
@@ -293,7 +293,7 @@ fn commit_guard_changes_need_a_statement() {
     assert_needs_statement(
         &base,
         &guarded,
-        &InFlightChange::CommitGuards,
+        &OpenWorkChange::CommitGuards,
         "a commit guard",
     );
     let relabelled = {
@@ -320,7 +320,7 @@ fn commit_evidence_rule_changes_need_a_statement() {
     assert_needs_statement(
         &base,
         &changed,
-        &InFlightChange::CommitEvidence,
+        &OpenWorkChange::CommitEvidence,
         "an evidence rule",
     );
 }
@@ -335,7 +335,7 @@ fn review_pin_changes_need_a_statement() {
             "digest": format!("sha256:{}", "1".repeat(64))
         });
     });
-    assert_needs_statement(&base, &pinned, &InFlightChange::Review, "a review pin");
+    assert_needs_statement(&base, &pinned, &OpenWorkChange::Review, "a review pin");
 }
 
 #[test]
@@ -347,7 +347,7 @@ fn application_mode_changes_need_a_statement() {
     assert_needs_statement(
         &base,
         &manual,
-        &InFlightChange::Application,
+        &OpenWorkChange::Application,
         "an application mode",
     );
 }
@@ -362,19 +362,19 @@ fn without_action(mut value: Value) -> Value {
 }
 
 #[test]
-fn action_removal_refuses_carry_and_passes_with_supersede() {
+fn action_removal_refuses_continue_and_passes_with_resubmit() {
     let base = source();
     let removed = without_action(source());
     assert_eq!(
         decision(&base, &removed, &[]),
-        InFlightDecision::Refused(InFlightRefusal::StatementRequired {
-            changes: vec![InFlightChange::ActionRemoved]
+        OpenWorkDecision::Refused(OpenWorkRefusal::StatementRequired {
+            changes: vec![OpenWorkChange::ActionRemoved]
         })
     );
     assert_eq!(
-        decision(&base, &removed, &[statement(InFlightMode::Carry)]),
-        InFlightDecision::Refused(InFlightRefusal::CarryRefused {
-            change: InFlightChange::ActionRemoved
+        decision(&base, &removed, &[statement(OpenWorkMode::Continue)]),
+        OpenWorkDecision::Refused(OpenWorkRefusal::ContinueRefused {
+            change: OpenWorkChange::ActionRemoved
         })
     );
     let revision = format!("sha256:{}", "a".repeat(64));
@@ -382,25 +382,25 @@ fn action_removal_refuses_carry_and_passes_with_supersede() {
         decision(
             &base,
             &removed,
-            &[InFlightStatement {
+            &[OpenWorkStatement {
                 revisions: Some(vec![revision.clone()]),
-                ..statement(InFlightMode::Supersede)
+                ..statement(OpenWorkMode::Resubmit)
             }]
         ),
-        InFlightDecision::Supersede {
+        OpenWorkDecision::Resubmit {
             revisions: Some(vec![revision])
         }
     );
-    let refusal = InFlightRefusal::StatementRequired {
-        changes: vec![InFlightChange::ActionRemoved],
+    let refusal = OpenWorkRefusal::StatementRequired {
+        changes: vec![OpenWorkChange::ActionRemoved],
     };
     let message = refusal.message(ACTION);
-    assert!(message.contains("`inFlight: supersede`"), "{message}");
-    assert!(!message.contains("`inFlight: carry`"), "{message}");
+    assert!(message.contains("`openWork: resubmit`"), "{message}");
+    assert!(!message.contains("`openWork: continue`"), "{message}");
 }
 
 #[test]
-fn leaving_proposal_mode_refuses_carry() {
+fn leaving_proposal_mode_refuses_continue() {
     let base = source();
     let immediate = mutate(|s| {
         s["actions"][ACTION]["execution"] = json!({"mode": "immediate"});
@@ -416,19 +416,19 @@ fn leaving_proposal_mode_refuses_carry() {
             .remove("proposals");
     });
     assert_eq!(
-        decision(&base, &immediate, &[statement(InFlightMode::Carry)]),
-        InFlightDecision::Refused(InFlightRefusal::CarryRefused {
-            change: InFlightChange::ProposalModeRemoved
+        decision(&base, &immediate, &[statement(OpenWorkMode::Continue)]),
+        OpenWorkDecision::Refused(OpenWorkRefusal::ContinueRefused {
+            change: OpenWorkChange::ProposalModeRemoved
         })
     );
     assert_eq!(
-        decision(&base, &immediate, &[statement(InFlightMode::Supersede)]),
-        InFlightDecision::Supersede { revisions: None }
+        decision(&base, &immediate, &[statement(OpenWorkMode::Resubmit)]),
+        OpenWorkDecision::Resubmit { revisions: None }
     );
 }
 
 #[test]
-fn a_removed_record_type_named_by_an_input_target_needs_supersede() {
+fn a_removed_record_type_named_by_an_input_target_needs_resubmit() {
     let with_category_input = mutate(|s| {
         s["actions"][ACTION]["inputs"].as_array_mut().unwrap().push(
             json!({"id": "category", "apiName": "categoryId", "type": "reference",
@@ -451,9 +451,9 @@ fn a_removed_record_type_named_by_an_input_target_needs_supersede() {
             .unwrap()
             .pop();
     });
-    let removed = InFlightChange::TargetRecordTypeRemoved("category".to_owned());
+    let removed = OpenWorkChange::TargetRecordTypeRemoved("category".to_owned());
     match decision(&with_category_input, &without_category, &[]) {
-        InFlightDecision::Refused(InFlightRefusal::StatementRequired { changes }) => {
+        OpenWorkDecision::Refused(OpenWorkRefusal::StatementRequired { changes }) => {
             assert!(changes.contains(&removed), "{changes:?}");
         }
         other => panic!("{other:?}"),
@@ -462,17 +462,17 @@ fn a_removed_record_type_named_by_an_input_target_needs_supersede() {
         decision(
             &with_category_input,
             &without_category,
-            &[statement(InFlightMode::Carry)]
+            &[statement(OpenWorkMode::Continue)]
         ),
-        InFlightDecision::Refused(InFlightRefusal::CarryRefused { change: removed })
+        OpenWorkDecision::Refused(OpenWorkRefusal::ContinueRefused { change: removed })
     );
     assert_eq!(
         decision(
             &with_category_input,
             &without_category,
-            &[statement(InFlightMode::Supersede)]
+            &[statement(OpenWorkMode::Resubmit)]
         ),
-        InFlightDecision::Supersede { revisions: None }
+        OpenWorkDecision::Resubmit { revisions: None }
     );
 }
 
@@ -487,13 +487,13 @@ fn an_absent_review_authority_blocks_whatever_the_statement_says() {
         s["actions"][ACTION]["execution"]["proposal"]["review"]["authority"] =
             json!("secondary-casework");
     });
-    let blocked = InFlightDecision::BlockReviewAuthorityAbsent {
+    let blocked = OpenWorkDecision::BlockReviewAuthorityAbsent {
         authority: "casework".to_owned(),
     };
     for statements in [
         vec![],
-        vec![statement(InFlightMode::Carry)],
-        vec![statement(InFlightMode::Supersede)],
+        vec![statement(OpenWorkMode::Continue)],
+        vec![statement(OpenWorkMode::Resubmit)],
     ] {
         assert_eq!(decision(&base, &moved, &statements), blocked);
     }
@@ -505,31 +505,205 @@ fn a_statement_for_an_action_without_such_a_change_is_unused() {
     let display = mutate(|s| s["actions"][ACTION]["label"] = json!("Rename an item"));
     for after in [base.clone(), display] {
         assert_eq!(
-            decision(&base, &after, &[statement(InFlightMode::Carry)]),
-            InFlightDecision::Refused(InFlightRefusal::StatementUnused)
+            decision(&base, &after, &[statement(OpenWorkMode::Continue)]),
+            OpenWorkDecision::Refused(OpenWorkRefusal::StatementUnused)
         );
     }
-    let unknown = InFlightStatement {
+    let unknown = OpenWorkStatement {
         action: "no-such-action".to_owned(),
-        ..statement(InFlightMode::Supersede)
+        ..statement(OpenWorkMode::Resubmit)
     };
     assert_eq!(
         classify_with(&base, &base, &[unknown]).get("no-such-action"),
-        Some(&InFlightDecision::Refused(InFlightRefusal::StatementUnused))
+        Some(&OpenWorkDecision::Refused(OpenWorkRefusal::StatementUnused))
     );
 }
 
 #[test]
 fn refusals_name_the_action_the_change_and_both_ways_forward() {
-    let refusal = InFlightRefusal::StatementRequired {
-        changes: vec![InFlightChange::Review],
+    let refusal = OpenWorkRefusal::StatementRequired {
+        changes: vec![OpenWorkChange::Review],
     };
     assert_eq!(
         refusal.code(),
-        "breg.migration.in-flight-statement-required"
+        "breg.migration.open-work-statement-required"
     );
     let message = refusal.message(ACTION);
     assert!(message.contains("`rename-item`"), "{message}");
     assert!(message.contains("review requirement"), "{message}");
-    assert!(message.contains(IN_FLIGHT_REMEDY), "{message}");
+    assert!(message.contains(OPEN_WORK_REMEDY), "{message}");
+}
+
+fn compiled_action<'a>(registry: &'a CompiledRegistry, id: &str) -> Option<&'a CompiledAction> {
+    registry
+        .actions()
+        .actions
+        .iter()
+        .find(|action| action.id == id)
+}
+
+/// The per-Action function the activation classifier calls agrees with
+/// the change-list classification: an unchanged Action and a Plan or input
+/// change need no statement, a commit guard change does, and a removed
+/// Action or one that leaves Proposal mode accepts only `resubmit`.
+#[test]
+fn open_work_changes_compares_one_action_pair() {
+    let base = compile(&source());
+    let before = compiled_action(&base, ACTION).expect("the Action compiles");
+    assert!(open_work_changes(before, Some(before)).is_empty());
+
+    let plan_only = compile(&mutate(|s| {
+        s["actions"][ACTION]["plan"]["effects"][0]["id"] = json!("relabelled");
+        s["accessProfiles"]["operator"]["permissions"]["actions"][0]["results"] =
+            json!(["relabelled"]);
+    }));
+    assert!(open_work_changes(before, compiled_action(&plan_only, ACTION)).is_empty());
+
+    let guarded = compile(&mutate(|s| {
+        s["actions"][ACTION]["commitGuards"] = json!({"targets": [{
+            "input": "item", "field": "label", "equals": "draft",
+            "reason": "item-not-draft", "label": "Only draft items can be renamed."
+        }]});
+    }));
+    let changes = open_work_changes(before, compiled_action(&guarded, ACTION));
+    assert_eq!(
+        changes.into_iter().collect::<Vec<_>>(),
+        [OpenWorkChange::CommitGuards]
+    );
+
+    let removed = open_work_changes(before, None);
+    assert_eq!(
+        removed.iter().collect::<Vec<_>>(),
+        [&OpenWorkChange::ActionRemoved]
+    );
+    assert!(!removed.iter().all(OpenWorkChange::allows_continue));
+
+    let immediate = compile(&mutate(|s| {
+        s["actions"][ACTION]["execution"] = json!({"mode": "immediate"});
+        s["recordTypes"]["item"]
+            .as_object_mut()
+            .unwrap()
+            .remove("mutationPolicy");
+        s["accessProfiles"]["operator"]["permissions"]["actions"][0]["operations"] =
+            json!(["invoke"]);
+        s["accessProfiles"]["operator"]["permissions"]
+            .as_object_mut()
+            .unwrap()
+            .remove("proposals");
+    }));
+    let left = open_work_changes(before, compiled_action(&immediate, ACTION));
+    assert_eq!(
+        left.iter().collect::<Vec<_>>(),
+        [&OpenWorkChange::ProposalModeRemoved]
+    );
+    // An Immediate predecessor has no open Proposals to state anything for.
+    let immediate_before = compiled_action(&immediate, ACTION).expect("the Action compiles");
+    assert!(open_work_changes(immediate_before, Some(before)).is_empty());
+}
+
+/// `decide_open_work` turns one Action's changes and its stated value into
+/// the decision; the unchosen draft placeholder states nothing.
+#[test]
+fn decide_open_work_reads_the_stated_value() {
+    let none = BTreeSet::new();
+    assert_eq!(
+        decide_open_work(&none, None),
+        OpenWorkDecision::NoStatementNeeded
+    );
+    assert_eq!(
+        decide_open_work(&none, Some(&statement(OpenWorkMode::Continue))),
+        OpenWorkDecision::Refused(OpenWorkRefusal::StatementUnused)
+    );
+    let review = BTreeSet::from([OpenWorkChange::Review]);
+    assert_eq!(
+        decide_open_work(&review, Some(&statement(OpenWorkMode::Continue))),
+        OpenWorkDecision::Continue
+    );
+    let revisions = vec![format!("sha256:{}", "a".repeat(64))];
+    assert_eq!(
+        decide_open_work(
+            &review,
+            Some(&OpenWorkStatement {
+                revisions: Some(revisions.clone()),
+                ..statement(OpenWorkMode::Resubmit)
+            })
+        ),
+        OpenWorkDecision::Resubmit {
+            revisions: Some(revisions)
+        }
+    );
+    assert_eq!(
+        decide_open_work(
+            &review,
+            Some(&statement(OpenWorkMode::ChooseContinueOrResubmit))
+        ),
+        decide_open_work(&review, None)
+    );
+}
+
+/// A descriptor returns the statement it makes for an Action, and nothing
+/// for an Action it does not name.
+#[test]
+fn a_descriptor_returns_its_statement_for_an_action() {
+    let descriptor = super::super::ReviewedMigrationDescriptor {
+        id: "repin-review".to_owned(),
+        change_class: crate::package::CompiledRegistryChangeClass::AccessOrDisclosureChange,
+        covers: Vec::new(),
+        open_work: vec![statement(OpenWorkMode::Resubmit)],
+        recovery: super::super::ReviewedMigrationRecovery::ExactTargetResume,
+        lock_timeout_ms: 1_000,
+        statement_timeout_ms: 60_000,
+        steps: Vec::new(),
+        pre_assertions: Vec::new(),
+        post_assertions: Vec::new(),
+        rehearsal_receipt_path: "rehearsal.json".to_owned(),
+        backup_binding_path: None,
+        history: None,
+    };
+    assert_eq!(
+        descriptor.open_work_for(ACTION),
+        Some(&statement(OpenWorkMode::Resubmit))
+    );
+    assert_eq!(descriptor.open_work_for("another-action"), None);
+}
+
+/// The automatic executor's grant is derived from what the Plan writes and
+/// the guards read, so a Plan change that writes another field is still a
+/// Plan change, and a guard change is not also an application change.
+#[test]
+fn the_derived_executor_grant_is_no_application_change() {
+    let with_note = |value: &mut Value| {
+        value["recordTypes"]["item"]["fields"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"id": "note", "type": "string", "minimumLength": 3,
+                "maximumLength": 40, "classification": "internal"}));
+    };
+    let base = mutate(with_note);
+    let writes_note = mutate(|s| {
+        with_note(s);
+        s["actions"][ACTION]["plan"]["effects"][0]["set"]["note"] = json!({"fromInput": "label"});
+    });
+    assert_eq!(
+        decision(&base, &writes_note, &[]),
+        OpenWorkDecision::NoStatementNeeded,
+        "a Plan change that writes another field"
+    );
+
+    let before = compile(&source());
+    let guarded = compile(&mutate(|s| {
+        s["actions"][ACTION]["commitGuards"] = json!({"targets": [{
+            "input": "item", "field": "label", "equals": "draft",
+            "reason": "item-not-draft", "label": "Only draft items can be renamed."
+        }]});
+    }));
+    assert_eq!(
+        open_work_changes(
+            compiled_action(&before, ACTION).unwrap(),
+            compiled_action(&guarded, ACTION)
+        )
+        .into_iter()
+        .collect::<Vec<_>>(),
+        [OpenWorkChange::CommitGuards]
+    );
 }

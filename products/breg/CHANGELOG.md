@@ -295,32 +295,25 @@
   a submission.
 - BREAKING: `bregctl test` and `bregctl package` refuse a successor that
   changes a Proposal Action's commit guards, commit evidence rules, review
-  requirement, application policy, subject, promotions or consent issuer,
-  or removes the Action, unless its reviewed migration states what happens
-  to open Proposals. Add `inFlight: [{action: <id>, mode: carry}]` to keep
-  them under the new rule, or `mode: supersede` to end them with the
-  operator cancel (`breg.migration.in-flight-statement-required`). A
-  removed Action, a change out of Proposal mode, or a removed Record type
-  its input targets name accepts only `supersede`
-  (`breg.migration.in-flight-carry-refused`), and a statement for an Action
-  with no such change is refused (`breg.migration.in-flight-statement-unused`).
-  Plan, input, message, display, grant, retention, hook, submit guard,
-  review context and attachment slot changes need no statement. Packages
-  already built are not checked again.
-- Added: `bregctl migration draft` writes an `inFlight` entry with the mode
-  `choose-carry-or-supersede` for each Action whose change needs one, and
-  lists them as `inFlightToChoose`. Every check refuses that placeholder
-  until the author picks a mode. `bregctl check --file descriptor.json`
-  refuses two entries for one Action, `revisions` without `supersede`, and
-  the unchosen placeholder.
-- Added: `bregctl migration draft` and `bregctl package` warn with
-  `breg.migration.in-flight-review-authority-absent` when the candidate no
-  longer declares the review authority a Proposal Action's predecessor
-  used. Activation blocks while Proposals frozen with it are open.
-- Changed: a rehearsal receipt's `planDigest` binds the descriptor without
-  its `inFlight` member, so choosing the statement after the rehearsal
-  keeps the receipt valid. Descriptors without `inFlight` keep their digest.
-
+  requirement, application policy or another member beyond its Plan,
+  inputs, messages, display, grants, retention, hooks, submit guards,
+  review context and attachment slots, or removes the Action, until a
+  reviewed migration states `openWork: [{action: <id>, mode: continue}]`
+  beside `covers` to decide its open Proposals under the new rule, or
+  `mode: resubmit` (optionally with `revisions`) to block them
+  (`breg.migration.open-work-statement-required`). A removed Action, a
+  change out of Proposal mode, or a removed Record type its inputs or
+  targets name accepts only `resubmit`
+  (`breg.migration.open-work-continue-refused`), and a statement for an
+  Action with no such change is refused
+  (`breg.migration.open-work-statement-unused`). `bregctl migration draft`
+  writes the placeholder `choose-continue-or-resubmit`, lists it as
+  `openWorkToChoose`, and warns with
+  `breg.migration.open-work-review-authority-absent` when the predecessor's
+  review authority is gone. `bregctl check --file` refuses the placeholder,
+  two statements for one Action and `revisions` without `resubmit`. A
+  rehearsal receipt's `planDigest` leaves `openWork` out, and the package
+  digest covers it. Packages already built are not checked again.
 - BREAKING: `GET /v1/acting-for/parties` applies field grants. A source
   carries `validFrom` or `validUntil` only when one of the caller's listed
   profiles may read that field on the membership source, so a caller with no

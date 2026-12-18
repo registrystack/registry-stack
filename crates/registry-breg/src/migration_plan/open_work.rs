@@ -6,11 +6,11 @@
 //! revisions, but the commit guards, commit evidence rules, review
 //! requirement and application policy that decide it are read from the
 //! active package. A successor that changes one of those says, in its
-//! reviewed migration, whether open Proposals carry into the new rule or are
-//! superseded. Grants, retention, hooks, submit guards, review context,
-//! messages and display always come from the current package, and a Plan or
-//! input change never reinterprets frozen work, so those carry with no
-//! statement.
+//! reviewed migration's `openWork`, whether open Proposals continue under the
+//! new rule or are blocked. Grants, retention, hooks, submit guards, review
+//! context, messages and display always come from the current package, and a
+//! Plan or input change never reinterprets frozen work, so open Proposals
+//! continue across those with no statement.
 //!
 //! The classification is pure. It reads the change list the package
 //! comparison already produced and refines only `action-changed` by
@@ -20,7 +20,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::Value;
 
-use super::{InFlightMode, InFlightStatement};
+use super::{OpenWorkMode, OpenWorkStatement};
 use crate::contract::FieldTypeSource;
 use crate::model::{CompiledAction, CompiledActionExecution, CompiledProposalReview};
 use crate::package::{
@@ -29,29 +29,29 @@ use crate::package::{
 use crate::CompiledRegistry;
 
 /// The remedy every missing statement names.
-pub const IN_FLIGHT_REMEDY: &str = "state `inFlight: carry` to keep open Proposals under the new rule, or `inFlight: supersede` to end them with the operator cancel";
+pub const OPEN_WORK_REMEDY: &str = "state `openWork: continue` to keep open Proposals under the new rule, or `openWork: resubmit` to block them";
 
 /// What one change code means for the open Proposals of the predecessor.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum InFlightCodeBucket {
+pub enum OpenWorkCodeBucket {
     /// The change never alters what decides submitted work: grants, Record
     /// schema and disclosure are read from the current package, and the
     /// frozen target snapshot fences Record changes.
     Carries,
     /// An Action changed; which of its parts changed decides.
     ActionParts,
-    /// The Action is gone, so only `supersede` can end its open Proposals.
+    /// The Action is gone, so only `resubmit` can decide its open Proposals.
     ActionRemoved,
     /// A Record type is gone, so an Action whose stored input targets name
-    /// it can only supersede.
+    /// it can only resubmit.
     RecordTypeRemoved,
 }
 
 /// The bucket of every change code. The match names each code, so a new
 /// code does not compile until someone decides its bucket.
-pub fn in_flight_code_bucket(code: CompiledRegistryChangeCode) -> InFlightCodeBucket {
+pub fn open_work_code_bucket(code: CompiledRegistryChangeCode) -> OpenWorkCodeBucket {
     use CompiledRegistryChangeCode as Code;
-    use InFlightCodeBucket as Bucket;
+    use OpenWorkCodeBucket as Bucket;
     match code {
         Code::ActionChanged => Bucket::ActionParts,
         Code::ActionRemoved => Bucket::ActionRemoved,
@@ -137,7 +137,7 @@ pub fn in_flight_code_bucket(code: CompiledRegistryChangeCode) -> InFlightCodeBu
 
 /// One change to a Proposal Action that needs a statement.
 #[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
-pub enum InFlightChange {
+pub enum OpenWorkChange {
     CommitGuards,
     CommitEvidence,
     Review,
@@ -151,10 +151,10 @@ pub enum InFlightChange {
     TargetRecordTypeRemoved(String),
 }
 
-impl InFlightChange {
-    /// Whether open Proposals can carry across this change. Nothing carries
-    /// to an Action or Record type that no longer exists.
-    pub fn allows_carry(&self) -> bool {
+impl OpenWorkChange {
+    /// Whether open Proposals can continue across this change. Nothing
+    /// continues on an Action or Record type that no longer exists.
+    pub fn allows_continue(&self) -> bool {
         !matches!(
             self,
             Self::ActionRemoved | Self::ProposalModeRemoved | Self::TargetRecordTypeRemoved(_)
@@ -180,21 +180,21 @@ impl InFlightChange {
 
 /// Why a statement, or its absence, is refused for one Action.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub enum InFlightRefusal {
+pub enum OpenWorkRefusal {
     /// A change needs a statement and none was given.
-    StatementRequired { changes: Vec<InFlightChange> },
-    /// `carry` was stated across a change nothing can carry to.
-    CarryRefused { change: InFlightChange },
+    StatementRequired { changes: Vec<OpenWorkChange> },
+    /// `continue` was stated across a change nothing can continue across.
+    ContinueRefused { change: OpenWorkChange },
     /// A statement names an Action with no change that needs one.
     StatementUnused,
 }
 
-impl InFlightRefusal {
+impl OpenWorkRefusal {
     pub fn code(&self) -> &'static str {
         match self {
-            Self::StatementRequired { .. } => "breg.migration.in-flight-statement-required",
-            Self::CarryRefused { .. } => "breg.migration.in-flight-carry-refused",
-            Self::StatementUnused => "breg.migration.in-flight-statement-unused",
+            Self::StatementRequired { .. } => "breg.migration.open-work-statement-required",
+            Self::ContinueRefused { .. } => "breg.migration.open-work-continue-refused",
+            Self::StatementUnused => "breg.migration.open-work-statement-unused",
         }
     }
 
@@ -204,33 +204,33 @@ impl InFlightRefusal {
             Self::StatementRequired { changes } => {
                 let changes = changes
                     .iter()
-                    .map(InFlightChange::describe)
+                    .map(OpenWorkChange::describe)
                     .collect::<Vec<_>>()
                     .join("; ");
-                let remedy = if changes_allow_carry(self) {
-                    IN_FLIGHT_REMEDY.to_owned()
+                let remedy = if changes_allow_continue(self) {
+                    OPEN_WORK_REMEDY.to_owned()
                 } else {
-                    "state `inFlight: supersede` to end them with the operator cancel; nothing can carry them".to_owned()
+                    "state `openWork: resubmit` to block them; nothing can continue them".to_owned()
                 };
                 format!(
-                    "Proposal Action `{action}` needs an `inFlight` statement for its open Proposals: {changes}. In the reviewed migration that covers the change, {remedy}"
+                    "Proposal Action `{action}` needs an `openWork` statement for its open Proposals: {changes}. In the reviewed migration that covers the change, {remedy}"
                 )
             }
-            Self::CarryRefused { change } => format!(
-                "Proposal Action `{action}` cannot carry its open Proposals: {}. State `inFlight: supersede` for it in the reviewed migration",
+            Self::ContinueRefused { change } => format!(
+                "Proposal Action `{action}` cannot continue its open Proposals: {}. State `openWork: resubmit` for it in the reviewed migration",
                 change.describe()
             ),
             Self::StatementUnused => format!(
-                "the `inFlight` statement for Action `{action}` is unused: the successor makes no change to that Proposal Action that needs one. Remove the statement"
+                "the `openWork` statement for Action `{action}` is unused: the successor makes no change to that Proposal Action that needs one. Remove the statement"
             ),
         }
     }
 }
 
-fn changes_allow_carry(refusal: &InFlightRefusal) -> bool {
+fn changes_allow_continue(refusal: &OpenWorkRefusal) -> bool {
     match refusal {
-        InFlightRefusal::StatementRequired { changes } => {
-            changes.iter().all(InFlightChange::allows_carry)
+        OpenWorkRefusal::StatementRequired { changes } => {
+            changes.iter().all(OpenWorkChange::allows_continue)
         }
         _ => true,
     }
@@ -238,13 +238,14 @@ fn changes_allow_carry(refusal: &InFlightRefusal) -> bool {
 
 /// What activation does with the open Proposals on one Action.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub enum InFlightDecision {
+pub enum OpenWorkDecision {
     /// Only Plan, input, message, display or carried-grant parts changed.
     NoStatementNeeded,
-    Carry,
-    /// End open Proposals with the operator cancel: those frozen with one of
-    /// `revisions`, or every one when absent.
-    Supersede {
+    /// Keep open Proposals and decide them under the new rule.
+    Continue,
+    /// Block open Proposals so none is decided under the new rule: those
+    /// frozen with one of `revisions`, or every one when absent.
+    Resubmit {
         revisions: Option<Vec<String>>,
     },
     /// The review authority the predecessor froze submissions with is absent
@@ -253,7 +254,7 @@ pub enum InFlightDecision {
     BlockReviewAuthorityAbsent {
         authority: String,
     },
-    Refused(InFlightRefusal),
+    Refused(OpenWorkRefusal),
 }
 
 /// The authoring warning for an Action whose predecessor review authority
@@ -264,10 +265,10 @@ pub fn review_authority_absent_warning(
     authority: &str,
 ) -> registry_platform_yaml::Diagnostic {
     registry_platform_yaml::Diagnostic::warning(
-        "breg.migration.in-flight-review-authority-absent",
+        "breg.migration.open-work-review-authority-absent",
         "",
         format!(
-            "Proposal Action `{action}` froze submissions with review authority `{authority}`, which the successor no longer declares; activation blocks while such Proposals are open, whatever `inFlight` says"
+            "Proposal Action `{action}` froze submissions with review authority `{authority}`, which the successor no longer declares; activation blocks while such Proposals are open, whatever `openWork` says"
         ),
         "Keep the review authority declared until its open Proposals are decided, or end them before activation.",
     )
@@ -276,12 +277,12 @@ pub fn review_authority_absent_warning(
 /// Classify every predecessor Proposal Action the change list touches, and
 /// every Action a statement names. Actions absent from the result have no
 /// change and no statement.
-pub fn classify_in_flight(
+pub fn classify_open_work(
     prior: &CompiledRegistryMigrationBaseline,
     candidate: &CompiledRegistry,
     changes: &[CompiledRegistryChange],
-    statements: &[InFlightStatement],
-) -> BTreeMap<String, InFlightDecision> {
+    statements: &[OpenWorkStatement],
+) -> BTreeMap<String, OpenWorkDecision> {
     let prior_proposals = prior
         .actions
         .actions
@@ -296,11 +297,11 @@ pub fn classify_in_flight(
         .map(|action| (action.id.as_str(), action))
         .collect::<BTreeMap<_, _>>();
 
-    let mut touched = BTreeMap::<&str, BTreeSet<InFlightChange>>::new();
+    let mut touched = BTreeMap::<&str, BTreeSet<OpenWorkChange>>::new();
     for change in changes {
-        match in_flight_code_bucket(change.code) {
-            InFlightCodeBucket::Carries => {}
-            InFlightCodeBucket::ActionParts | InFlightCodeBucket::ActionRemoved => {
+        match open_work_code_bucket(change.code) {
+            OpenWorkCodeBucket::Carries => {}
+            OpenWorkCodeBucket::ActionParts | OpenWorkCodeBucket::ActionRemoved => {
                 let Some((id, before)) = change
                     .target
                     .member_id
@@ -309,22 +310,19 @@ pub fn classify_in_flight(
                 else {
                     continue;
                 };
-                let parts = touched.entry(id).or_default();
-                match candidate_actions.get(id) {
-                    None => {
-                        parts.insert(InFlightChange::ActionRemoved);
-                    }
-                    Some(after) => parts.extend(action_changes(before, after)),
-                }
+                touched.entry(id).or_default().extend(open_work_changes(
+                    before,
+                    candidate_actions.get(id).copied(),
+                ));
             }
-            InFlightCodeBucket::RecordTypeRemoved => {
+            OpenWorkCodeBucket::RecordTypeRemoved => {
                 let Some(record_type) = change.target.record_type_id.as_deref() else {
                     continue;
                 };
                 for (id, before) in &prior_proposals {
                     if stored_target_record_types(before).contains(record_type) {
                         touched.entry(id).or_default().insert(
-                            InFlightChange::TargetRecordTypeRemoved(record_type.to_owned()),
+                            OpenWorkChange::TargetRecordTypeRemoved(record_type.to_owned()),
                         );
                     }
                 }
@@ -357,39 +355,46 @@ pub fn classify_in_flight(
                 .get(id)
                 .and_then(|action| absent_authority(action, &candidate_authorities))
             {
-                Some(authority) => InFlightDecision::BlockReviewAuthorityAbsent {
+                Some(authority) => OpenWorkDecision::BlockReviewAuthorityAbsent {
                     authority: authority.to_owned(),
                 },
-                None => decide(&parts, stated.get(id).copied()),
+                None => decide_open_work(&parts, stated.get(id).copied()),
             };
             (id.to_owned(), decision)
         })
         .collect()
 }
 
-fn decide(
-    parts: &BTreeSet<InFlightChange>,
-    statement: Option<&InFlightStatement>,
-) -> InFlightDecision {
+/// The decision for one Action from its [`open_work_changes`] and the
+/// statement its reviewed migration makes, if any (see
+/// [`super::ValidatedReviewedMigrationPlan::open_work_for`]). The unchosen
+/// draft placeholder states nothing. A review authority the candidate no
+/// longer declares blocks whatever this returns; [`classify_open_work`]
+/// checks it from the predecessor, activation from the frozen submissions.
+pub fn decide_open_work(
+    parts: &BTreeSet<OpenWorkChange>,
+    statement: Option<&OpenWorkStatement>,
+) -> OpenWorkDecision {
     if parts.is_empty() {
         return match statement {
-            Some(_) => InFlightDecision::Refused(InFlightRefusal::StatementUnused),
-            None => InFlightDecision::NoStatementNeeded,
+            Some(_) => OpenWorkDecision::Refused(OpenWorkRefusal::StatementUnused),
+            None => OpenWorkDecision::NoStatementNeeded,
         };
     }
     match statement.map(|statement| statement.mode) {
-        Some(InFlightMode::Carry) => match parts.iter().find(|change| !change.allows_carry()) {
-            Some(change) => InFlightDecision::Refused(InFlightRefusal::CarryRefused {
+        Some(OpenWorkMode::Continue) => match parts.iter().find(|change| !change.allows_continue())
+        {
+            Some(change) => OpenWorkDecision::Refused(OpenWorkRefusal::ContinueRefused {
                 change: change.clone(),
             }),
-            None => InFlightDecision::Carry,
+            None => OpenWorkDecision::Continue,
         },
-        Some(InFlightMode::Supersede) => InFlightDecision::Supersede {
+        Some(OpenWorkMode::Resubmit) => OpenWorkDecision::Resubmit {
             revisions: statement.and_then(|statement| statement.revisions.clone()),
         },
         // The draft placeholder states nothing yet.
-        Some(InFlightMode::ChooseCarryOrSupersede) | None => {
-            InFlightDecision::Refused(InFlightRefusal::StatementRequired {
+        Some(OpenWorkMode::ChooseContinueOrResubmit) | None => {
+            OpenWorkDecision::Refused(OpenWorkRefusal::StatementRequired {
                 changes: parts.iter().cloned().collect(),
             })
         }
@@ -432,37 +437,51 @@ fn stored_target_record_types(action: &CompiledAction) -> BTreeSet<&str> {
     record_types
 }
 
-/// The changes between two compiled forms of one predecessor Proposal Action
-/// that need a statement.
-fn action_changes(before: &CompiledAction, after: &CompiledAction) -> BTreeSet<InFlightChange> {
+/// The changes from a predecessor Action to its candidate that need an
+/// `openWork` statement; `after` is `None` when the candidate removes the
+/// Action. Empty when open Proposals continue with no statement, and always
+/// empty for an Immediate predecessor, which has no Proposals. A Record type
+/// the Action's stored inputs or targets name being removed is found from the
+/// package change list by [`classify_open_work`], not here.
+pub fn open_work_changes(
+    before: &CompiledAction,
+    after: Option<&CompiledAction>,
+) -> BTreeSet<OpenWorkChange> {
     let mut changes = BTreeSet::new();
+    if !before.execution.is_proposal() {
+        return changes;
+    }
+    let Some(after) = after else {
+        changes.insert(OpenWorkChange::ActionRemoved);
+        return changes;
+    };
     let (
         CompiledActionExecution::Proposal { proposal: prior },
         CompiledActionExecution::Proposal { proposal: next },
     ) = (&before.execution, &after.execution)
     else {
-        changes.insert(InFlightChange::ProposalModeRemoved);
+        changes.insert(OpenWorkChange::ProposalModeRemoved);
         return changes;
     };
     if commit_guards(before) != commit_guards(after) {
-        changes.insert(InFlightChange::CommitGuards);
+        changes.insert(OpenWorkChange::CommitGuards);
     }
     if commit_evidence(before) != commit_evidence(after) {
-        changes.insert(InFlightChange::CommitEvidence);
+        changes.insert(OpenWorkChange::CommitEvidence);
     }
     if prior.review != next.review {
-        changes.insert(InFlightChange::Review);
+        changes.insert(OpenWorkChange::Review);
     }
     if application(prior) != application(next) {
-        changes.insert(InFlightChange::Application);
+        changes.insert(OpenWorkChange::Application);
     }
     if evidence(before) != evidence(after) {
-        changes.insert(InFlightChange::Other("evidence".to_owned()));
+        changes.insert(OpenWorkChange::Other("evidence".to_owned()));
     }
     changes.extend(
         unnamed_members(before, after)
             .into_iter()
-            .map(InFlightChange::Other),
+            .map(OpenWorkChange::Other),
     );
     changes
 }
@@ -505,13 +524,14 @@ fn evidence(action: &CompiledAction) -> Vec<(&str, &str)> {
         .collect()
 }
 
+/// The application policy: the mode and whether a system executor applies.
+/// The executor grant's targets and revisions are derived from what the Plan
+/// writes and the guards read, so they move with those and are left out.
 fn application(proposal: &crate::model::CompiledProposalPolicy) -> Value {
-    let mut grant = proposal.system_apply_grant.clone();
-    if let Some(grant) = &mut grant {
-        grant.revision.clear();
-        grant.action_revision.clear();
-    }
-    serde_json::json!({ "mode": proposal.application, "executor": grant })
+    serde_json::json!({
+        "mode": proposal.application,
+        "executor": proposal.system_apply_grant.is_some(),
+    })
 }
 
 /// The members of `after` that differ from `before` once every member the

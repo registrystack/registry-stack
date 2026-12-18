@@ -763,7 +763,7 @@ fn reviewed_update_source(
         id: "status-classification".to_owned(),
         change_class: CompiledRegistryChangeClass::AccessOrDisclosureChange,
         covers: vec![ReviewedChangeCover::from(&change)],
-        in_flight: Vec::new(),
+        open_work: Vec::new(),
         recovery: ReviewedMigrationRecovery::ExactTargetResume,
         history: None,
         lock_timeout_ms: 50,

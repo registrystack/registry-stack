@@ -128,74 +128,25 @@ beside the project (covering every non-additive `diff` item, see
 }
 ```
 
+When the change touches a Proposal Action's commit guards, commit evidence rules, review requirement
+or application policy, add `"openWork": [{"action": "<action id>", "mode": "continue"}]` beside
+`covers` to decide its open Proposals under the new rule, or `"mode": "resubmit"` to block them
+(`revisions` limits that to Proposals submitted under those Action revisions). `bregctl test` and
+`bregctl package` refuse a missing or unneeded statement and name the Action and the change, and
+`bregctl migration draft` writes `choose-continue-or-resubmit` for you to replace.
+
 Compute `planDigest` and the candidate schema fingerprint for `rehearsal.json`. The digest leaves
-out `inFlight`, so choosing that statement never invalidates a rehearsal:
+out `openWork`, so choosing it never invalidates a rehearsal:
 
 ```sh test-skip="needs the reader's reviewed migration directory and disposable database"
-jq -jcS 'del(.inFlight)' descriptor.json | shasum -a 256
+jq -jcS 'del(.openWork)' descriptor.json | shasum -a 256
 bregctl test ./directory --fingerprint-only --runtime-config /srv/registry/runtime-test.yaml
 ```
 
-### State what happens to open Proposals
-
-Submitted Proposals keep their frozen inputs, effects and target revisions. Their commit guards,
-commit evidence rules, review requirement and application policy come from the active package,
-though. A successor that changes one of those says what happens to the open Proposals on that
-Action. It does so with an `inFlight` entry in the reviewed migration that covers the change:
-
-```json
-"inFlight": [
-  {"action": "correct-name", "mode": "carry"}
-]
-```
-
-- `carry` keeps open Proposals and decides them under the new rule.
-- `supersede` ends them with the operator cancel. Add `revisions` (a list of frozen Action revision
-  digests) to end only the Proposals frozen with those revisions. Without it, every open Proposal on
-  the Action ends.
-
-Which changes need a statement:
-
-| Change to a Proposal Action | Statement |
-| --- | --- |
-| Plan, inputs, request files, messages, display and labels | None |
-| Proposal grants, retention, hooks, submit guards, review context, attachment slots | None: these always come from the current package |
-| Commit guards, commit evidence rules (by capability and contract fingerprint), the review requirement (presence, authority, source, policy, or a `version` and `digest` pin), the application policy (manual or automatic, its executor), the subject, promotions, the consent issuer, or any other Action member | `carry` or `supersede` |
-| The Action is removed or no longer runs as a Proposal, or a Record type its stored input targets name is removed | `supersede` only |
-
-`bregctl test` and `bregctl package` refuse the successor before opening any database:
-
-- `breg.migration.in-flight-statement-required` names the Action and the change. Add the entry
-  for it to the reviewed migration that covers the change.
-- `breg.migration.in-flight-carry-refused` means nothing can carry the open Proposals. State
-  `supersede`.
-- `breg.migration.in-flight-statement-unused` names an entry for an Action with no such change.
-  Remove it.
-
-`bregctl check --file descriptor.json` refuses two entries for one Action
-(`breg.migration.in-flight-duplicate-action`), `revisions` without `supersede`
-(`breg.migration.in-flight-revisions-without-supersede`), and a mode left unchosen
-(`breg.migration.in-flight-mode-unchosen`).
-
-Every Action change needs a reviewed migration that covers it, even a review policy change with no
-schema change. `bregctl migration draft` writes that migration with no steps. For each Action
-whose change needs a statement, it writes the mode `choose-carry-or-supersede`, which every check
-refuses. Replace it with `carry` or `supersede` before `test` and `package`.
-
-When the predecessor's review authority for an Action is no longer declared, `migration draft` and
-`package` warn with `breg.migration.in-flight-review-authority-absent`. Activation then blocks
-while Proposals frozen with that authority are open, whatever the statement says. Keep the
-authority declared until those Proposals are decided, or end them before activating.
-
-{/* Evidence: crates/registry-breg/src/migration_plan/in_flight.rs, classify_in_flight(),
-    in_flight_code_bucket(); crates/registry-breg/src/migration_plan.rs, InFlightStatement,
-    rehearsed_plan_digest(), in_flight_shape_problems(); crates/registry-breg/src/package.rs,
-    refuse_in_flight_statements(); crates/registry-bregctl/src/migration_draft.rs;
-    crates/registry-bregctl/tests/in_flight.rs. */}
-
 {/* Evidence: crates/registry-bregctl/src/reviewed_migrations.rs;
-    crates/registry-breg/src/migration_plan.rs; crates/registry-bregctl/src/test_lifecycle.rs;
-    crates/registry-bregctl/src/migration_draft.rs; crates/registry-bregctl/tests/migration_draft.rs. */}
+    crates/registry-breg/src/migration_plan.rs; crates/registry-breg/src/migration_plan/open_work.rs;
+    crates/registry-bregctl/src/test_lifecycle.rs; crates/registry-bregctl/src/migration_draft.rs;
+    crates/registry-bregctl/tests/migration_draft.rs; crates/registry-bregctl/tests/open_work.rs. */}
 
 ## Test and package the successor
 
