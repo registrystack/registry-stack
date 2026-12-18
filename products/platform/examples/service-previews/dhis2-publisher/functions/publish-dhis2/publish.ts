@@ -403,6 +403,15 @@ export async function publish(request: Request, ctx: Context, dependencies: Depe
           { query: { limit: budget.pageSize }, signal: ctx.signal }, cursor ?? undefined)
       } catch (error) {
         if (!(error instanceof RegistryError)) throw error
+        // BReg refuses a saved cursor once it expires or the package changes.
+        // The scan starts again from the newest page, once, and receipts keep
+        // that from delivering a period twice.
+        if (page === 0 && cursor !== null && error.code === 'query.cursor-invalid') {
+          cursor = null
+          await runs.delete('progress')
+          page--
+          continue
+        }
         ctx.log.warn('publish-dhis2 stopped code=release-list-unavailable')
         return answer(422, { status: 'attention', code: 'release-list-unavailable', periods: run.outcomes })
       }

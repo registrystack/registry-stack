@@ -123,9 +123,10 @@ function refusal(status, code) {
  * version descending, after the last header of the previous page, with a next
  * cursor only when more follow (list_releases in
  * crates/registry-breg/src/postgres/statistics.rs). BReg's cursor is an opaque
- * signed token; this one is opaque to the function too.
+ * signed token; this one is opaque to the function too, and carries the
+ * double's cursor generation.
  */
-export function releasePage(releases, limit, cursor) {
+export function releasePage(releases, limit, cursor, generation = 0) {
   const after = cursor === undefined || cursor === null ? null : JSON.parse(Buffer.from(cursor, 'base64url').toString())
   const before = (header, mark) => header.period < mark.period || (header.period === mark.period && header.version < mark.version)
   const sorted = [...releases.values()].filter(entry => !entry.lost).map(entry => entry.header)
@@ -134,7 +135,7 @@ export function releasePage(releases, limit, cursor) {
   const items = sorted.slice(0, limit)
   const last = items.at(-1)
   const nextCursor = sorted.length > limit
-    ? Buffer.from(JSON.stringify({ period: last.period, version: last.version })).toString('base64url') : null
+    ? Buffer.from(JSON.stringify({ period: last.period, version: last.version, generation })).toString('base64url') : null
   return { items, nextCursor }
 }
 
@@ -157,6 +158,7 @@ export function bregDouble() {
   const releases = new Map()
   const calls = []
   let unavailable = false
+  let cursorGeneration = 0
   const release = {
     publish(period, version, options = {}) {
       releases.set(period + '/' + version, { header: releaseHeader(period, version, options), document: releaseDocument(period, version, options) })
@@ -173,12 +175,23 @@ export function bregDouble() {
     unavailable(value = true) {
       unavailable = value
     },
+    // Every cursor issued so far is refused from now on, as BReg refuses one
+    // that expired or was issued for an earlier package (crates/registry-breg/src/cursor.rs).
+    expireCursors() {
+      cursorGeneration++
+    },
   }
   const client = {
     async statistics_births_list_releasesPage(options, cursor) {
       calls.push(['list-releases', options.query.limit, cursor ?? null])
       if (unavailable) throw refusal(503, 'service.unavailable')
-      const items = releasePage(releases, options.query.limit, cursor)
+      // BReg answers a cursor it no longer accepts with this refusal (the release
+      // list in crates/registry-breg/src/api/statistics.rs).
+      if (cursor !== undefined && cursor !== null
+        && (JSON.parse(Buffer.from(cursor, 'base64url').toString()).generation ?? 0) !== cursorGeneration) {
+        throw refusal(400, 'query.cursor-invalid')
+      }
+      const items = releasePage(releases, options.query.limit, cursor, cursorGeneration)
       return { items: structuredClone(items.items), nextCursor: items.nextCursor }
     },
     async call(operation, values) {

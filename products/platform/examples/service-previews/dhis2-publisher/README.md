@@ -67,7 +67,8 @@ Each call is one bounded run. The run:
    including withdrawals, and sends to DHIS2 for up to 12 periods. A period
    that only reports, such as one that needs the owner, does not count. It
    saves its position in the store, so the next run resumes there. A full
-   pass starts again from the first page.
+   pass starts again from the first page, and so does a run whose saved
+   position BReg no longer accepts, as once it expires or the package changes.
 5. Before sending, it reads the period's newest final version that BReg has
    not withdrawn. A period's versions can span two pages, so a final that a
    newer one supersedes is reported as `superseded` and not sent. The next
