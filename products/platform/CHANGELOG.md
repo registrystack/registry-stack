@@ -4,11 +4,28 @@
 
 - Update Wasmtime LTS to 48.0.12 in the platform executor and BReg handler SDK
   for RUSTSEC-2026-0691, RUSTSEC-2026-0692 and RUSTSEC-2026-0693.
+- BREAKING: `rstack dev` browser previews always sign people in through
+  Registry Session. The per-actor loopback origins, the gateway's
+  server-held actor credentials, `/_rstack/actor` (now 404) and the
+  `previewActors` and `previewSignInNotice` run report fields are removed,
+  and a preview without the Session executable refuses to start.
+- BREAKING: A function migration file may not contain its own transaction
+  control (`BEGIN`, `COMMIT`, `ROLLBACK`, `SAVEPOINT` and similar). The
+  preview build and the reference host refuse it with `migrations.failed`
+  before any unapplied file runs. Remove the statements: the runner already
+  runs each file in one transaction.
+- BREAKING: A service store value may nest at most 100 levels of arrays and
+  objects. A deeper value is refused with `store.invalid-value` before it is
+  sent, on every store. The reference connection renderer refuses a store
+  with an empty `collections` list, as the host already does.
+- BREAKING: `rstack identity` refuses a repeated value in a list claim, such
+  as `review_districts: [north, north]`, with
+  `identity.deployment.duplicate-claim-value` at the later copy. List each
+  value once before upgrading.
 - The Compose reference host's Casework run follows one signed call across
   Session's journal and the BReg and Casework audit files by its
   `registry-call-id`, and proves that a caller-supplied call id or
   `traceparent` neither replaces the minted id nor joins the call to another.
-
 - `rstack identity generate thunderid` types each `userTypes` attribute from
   the products' identity facts, so an attribute a product declares as
   `string-array` is a list in the generated user type before any user of
@@ -23,7 +40,6 @@
   person when ownership or authority is uncertain.
   `prepare-service-preview-locks.mjs` pins every example that has a
   `package.json`.
-
 - `rstack dev` preview routes read BReg statistics: `{dataset}:live`,
   `:exact`, `/releases`, `/releases:series`, `/releases/{period}` and
   `/releases/{period}/versions/{version}`. Each route is checked against the
@@ -32,42 +48,19 @@
   relays product answers up to BReg's 8 MiB document cap and keeps BReg's
   `Repr-Digest` header, so a page or a machine function reading statistics
   through its service role sees what it would see deployed.
-
 - `rstack identity generate` accepts a function's `store` list, so a
   service that declares a service store can generate its identity.
-
 - The business registration reference explains a webhook timeout (503
   `function.timeout` with `Retry-After: 1`, safe to redeliver under the same
   `webhook-id`), how it differs from a cut stream, and how to read a call's
   `function-end` entry in Session's audit journal, where `ended: deadline`
   means no report reached Session in time.
-
-- BREAKING: `rstack dev` browser previews always sign people in through
-  Registry Session. The per-actor loopback origins, the gateway's
-  server-held actor credentials, `/_rstack/actor` (now 404) and the
-  `previewActors` and `previewSignInNotice` run report fields are removed,
-  and a preview without the Session executable refuses to start.
-
-- BREAKING: A function migration file may not contain its own transaction
-  control (`BEGIN`, `COMMIT`, `ROLLBACK`, `SAVEPOINT` and similar). The
-  preview build and the reference host refuse it with `migrations.failed`
-  before any unapplied file runs. Remove the statements: the runner already
-  runs each file in one transaction.
-- BREAKING: A service store value may nest at most 100 levels of arrays and
-  objects. A deeper value is refused with `store.invalid-value` before it is
-  sent, on every store. The reference connection renderer refuses a store
-  with an empty `collections` list, as the host already does.
 - The reference function host bounds every service store connect, pool wait
   and query by the shortest deadline of a function that uses the store, and
   discards a connection whose query timed out.
 - `rstack dev` explains that a migration edit, even one reverted, pauses
   rebuilding until the run is stopped and started, and the preview build
   refuses a migration file over 1 MiB.
-
-- BREAKING: `rstack identity` refuses a repeated value in a list claim, such
-  as `review_districts: [north, north]`, with
-  `identity.deployment.duplicate-claim-value` at the later copy. List each
-  value once before upgrading.
 - `rstack identity` refusals of a user or machine client claim now name the
   claim (`/users/0/claims/review_districts`) and, for a list value, its
   position. A list given for `ouHandle` or `registry_actor_kind` is refused
@@ -76,7 +69,6 @@
   deployment is checked.
 - Generated ThunderID resources keep numeric-looking claim values such as
   `"01"` and `"true"` as strings, with a regression test.
-
 - Session's readiness check and each store cleanup batch wait at most 5
   seconds for PostgreSQL. A connection that stops answering is closed and
   replaced, and Session recovers without a restart. Checks waiting for the
