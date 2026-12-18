@@ -251,6 +251,7 @@ Each exchange writes a pair of entries under the `adapter-audit/v1` schema, corr
 
 - The request entry holds `exchangeCreated`. With `file` it is synced to disk before any source I/O. With `stdout` it is handed to your collector before any source I/O, and its durability is the collector's. If the destination cannot take it, the call answers `500` and the source is never contacted.
 - The response entry holds every later event and the outcome: `completed`, `failed`, `accepted` or `answered`. Its event kinds are `exchangeSending`, `exchangeSent`, `exchangeRedelivery`, `exchangeFailureHandled`, `breakerRefused`, `breakerFallback`, `exchangeAccepted`, `exchangeCompleted`, `exchangeFailed`, `resumeStepStarted` and `resumeStepCheckpointed`.
+- An exchange whose events outgrow one entry, such as a route with thousands of sends, writes them in order across several response entries. Each part carries `part.index`, `part.count` and the exchange's outcome, and stays within the writer's 1 MiB entry cap.
 - A verified caller's `403` or `404` is one entry with the `callRefused` event and the outcome `refused`, so probing is auditable. A `401` is logged only, because no verified caller exists to name.
 - An exchange that stops before its response, for example on cancellation, is recorded `unfinished`. After a crash, its request entry stands alone. Either way the auditor sees an exchange that did not finish.
 - A write the destination refuses stops the writer. Later calls answer `500` and readiness answers `503` until a restart.
@@ -259,7 +260,7 @@ A write commits its stored response, acceptance or recovery state in PostgreSQL 
 
 Each entry names the operation, the caller as a keyed `hmac-sha256:` reference, the declared posture, and per event the kind, route ID and instant. No request bodies, response bodies, field values, filled query strings, tokens or secrets are ever written.
 
-{/* Evidence: crates/registry-adapter/src/audit.rs tests;
+{/* Evidence: crates/registry-adapter/src/audit.rs tests, an_exchange_at_the_largest_upstream_budget_fits_every_response_part;
     crates/registry-adapter-core/src/checks.rs runtime_refuses_an_audit_destination_serve_would_refuse;
     crates/registry-adapter/tests/read_only_audit_served.rs a_read_only_project_answers_without_a_database_and_pairs_its_audit_entries, an_unwritable_audit_destination_refuses_the_call_before_any_source_io;
     crates/registry-adapter/tests/postgres_served_write.rs an_audit_failure_after_custody_commits_is_replayed_after_restart_without_a_fresh_send, a_custody_commit_failure_records_no_false_completion_and_never_reexecutes;
