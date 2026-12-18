@@ -102,7 +102,7 @@ Optional `authentication.callContext`, set alongside `authentication.oidc`, veri
 `rstack dev` supplies the verifier settings and public keys for the run.
 Use matching runner and Casework versions: older Casework versions reject `callContext`.
 
-- **Your own deployment:** set `trustDomain` to Session's public origin with a lower-case scheme and host, and no default port, trailing slash, path, query or fragment. Mount [Session's public ES256 key set](../../configure/session/#configure-call-context-signing) under `secretProviders.file.root` (keep the private key with Session), then set `jwksSource.type: static` and `jwksSource.documentRef` to the mounted file, for example `secret:file/session-jwks`. Issuer discovery and environment references cannot supply this key set.
+- **Your own deployment:** set `trustDomain` to Session's public origin with a lower-case scheme and host, and no default port, trailing slash, path, query or fragment. Mount [Session's public key set (ES256, or ML-DSA-65 as an opt-in)](../../configure/session/#configure-call-context-signing) under `secretProviders.file.root` (keep the private key with Session), then set `jwksSource.type: static` and `jwksSource.documentRef` to the mounted file, for example `secret:file/session-jwks`. Issuer discovery and environment references cannot supply this key set.
 - **Key loading:** the offline configuration check does not read the file. If startup reports `casework.runtime.unreadable-jwks-secret` at `/authentication/callContext/jwksSource/documentRef`, check the mount, read permissions and public key format. Casework loads the keys once, so restart it after replacing the file.
 
 Casework does not support acting for a party.

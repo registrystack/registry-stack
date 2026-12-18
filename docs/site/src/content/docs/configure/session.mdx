@@ -200,7 +200,7 @@ callContext:
 ```
 
 - Store one private JSON Web Key (JWK) in `call-context-key` under the file provider root, readable only by the Session account.
-  Use `kty: EC`, `crv: P-256`, an explicit `alg: ES256`, and a nonblank `kid` of at most 1024 bytes without control characters.
+  Use `kty: EC`, `crv: P-256` and an explicit `alg: ES256`, or `kty: AKP` with `alg: ML-DSA-65` as an opt-in, and a nonblank `kid` of at most 1024 bytes without control characters.
 - Reserve this key for call contexts. Keep separate keys for sign-in, product token exchange, service identities, and development product signing.
   The offline `check` rejects a shared reference or an environment secret for the context key, and startup refuses the same key in different files by comparing public key thumbprints.
 

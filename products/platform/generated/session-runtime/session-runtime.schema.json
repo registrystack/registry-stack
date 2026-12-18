@@ -123,7 +123,7 @@
       "properties": {
         "signingKeyRef": {
           "$ref": "#/$defs/SecretReference",
-          "description": "File secret reference to a dedicated EC P-256 private signing JWK.",
+          "description": "File secret reference to a dedicated private signing JWK: ES256 on\nEC P-256, or ML-DSA-65 on an AKP key as an opt-in.",
           "pattern": "^secret:file/"
         }
       },

@@ -185,7 +185,7 @@ Reach a private HTTP-only source through a loopback TLS sidecar (such as `stunne
 ### Verify call context from Session
 
 To trace facade exchanges and payment requests to Session, add `authentication.callContext` beside the required top-level `oidc` block in the Adapter runtime file.
-Set `trustDomain` to Session's trust domain, `jwksSource.type` to `static`, and `jwksSource.documentRef` to a reference to Session's public ES256 key set.
+Set `trustDomain` to Session's trust domain, `jwksSource.type` to `static`, and `jwksSource.documentRef` to a reference to Session's public key set (ES256, or ML-DSA-65 as an opt-in).
 If startup fails at `documentRef`, check the file permissions and key set.
 The context grants no access. Calls without a `Txn-Token` still use the bearer alone.
 

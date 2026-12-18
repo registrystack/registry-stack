@@ -77,7 +77,7 @@ For `context` starts, configure `deployment.authentication.callContext` in `runt
 Set `trustDomain` to Registry Session's public origin exactly as signed in `aud`.
 Omit the path, trailing slash and default port.
 Set `jwksSource.type` to `static` and `jwksSource.documentRef` to a `secret:file/` reference
-to Session's public ES256 key set under `secretProviders.file.root`.
+to Session's public key set (ES256, or ML-DSA-65 as an opt-in) under `secretProviders.file.root`.
 Coordinator uses this key set across all bearer issuers.
 
 Within a `context` workflow, give every party connection the same `authorization.resource`.

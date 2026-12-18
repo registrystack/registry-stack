@@ -726,7 +726,8 @@ pub struct ProductTokensConfig {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CallContextConfig {
-    /// File secret reference to a dedicated EC P-256 private signing JWK.
+    /// File secret reference to a dedicated private signing JWK: ES256 on
+    /// EC P-256, or ML-DSA-65 on an AKP key as an opt-in.
     pub signing_key_ref: SecretReference,
 }
 

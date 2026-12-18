@@ -47,7 +47,7 @@ Coordinator checks the bearer first.
 With [call context verification](../../coordinator-configuration/#acting-for-a-party) configured, it then verifies any `Txn-Token` header from Registry Session, even on a status read.
 Without that configuration, Coordinator ignores `Txn-Token`.
 
-Verification checks Session's ES256 signature and the token's validity times, with a signed lifetime of at most 60 seconds.
+Verification checks Session's ES256 signature (or ML-DSA-65, as an opt-in) and the token's validity times, with a signed lifetime of at most 60 seconds.
 `aud` must match the configured `trustDomain`, `tctx.audience` the audience of the issuer entry that verified the bearer, and `ath` the hash of that exact bearer token.
 A repeated `Txn-Token` header or failed verification gives `400 call-context.invalid`.
 
