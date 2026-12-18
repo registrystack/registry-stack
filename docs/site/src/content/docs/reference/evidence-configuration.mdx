@@ -5,7 +5,7 @@ status: current
 owner: registry-docs
 source_repos:
   - registry-stack
-last_reviewed: "2026-12-18"
+last_reviewed: "2026-08-08"
 doc_type: reference
 locale: en
 standards_referenced: []
@@ -88,51 +88,36 @@ key in the bundle and one block in `runtime.yaml`.
   database. `validitySeconds` goes up to ten years (315360000). Above one year (31536000)
   without this key, `evidencectl check` warns and still passes: such a credential cannot be
   suspended or revoked before it expires, short of retiring the signing key.
+- `credentialStatus.sourceChanges` on the same definition lets a source's signed record changes
+  move the status. It names the `publisher`, a `mappingVersion`, the `recordType`, the source
+  `fields` that carry each selector field, the `statusField`, and `statusValues`, which maps each
+  source value to `valid`, `suspended` or `revoked`.
 - `credentialStatus` in `runtime.yaml` turns status on for the deployment. Without it, Evidence
   opens no database connection and serves no status list. It needs three members:
   - `database` is the status ledger's PostgreSQL connection, written like every other product's
-    database block. Both URLs are secret references. A plaintext `transport` is refused unless
-    the bundle uses `assuranceProfile: local`.
+    database block. Both URLs are secret references.
   - `pseudonymKeys` and `holderDigestKeys` are two separate key rings. Each has a `current` key,
-    used for every write, and optional `retained` keys, kept for lookups after a rotation. Each key
-    is a `version` and a `keyRef` secret reference to at least 32 bytes.
-- `listMaximumAgeDays` (default 30), `publicationIntervalSeconds` (default 300) and
-  `listLifetimeSeconds` (default 86400) set how long a list takes entries, how often it is
-  republished, and how long each published list stays valid. `stalenessBoundHours` (default 36)
-  caps how long a list stays valid after the last successful reconciliation. Omit them to use the
-  defaults.
-- `operatorClients` lists the OAuth client identifiers, at most 16, admitted to the operator
-  routes under `/v1/operator/credential-status/`. Each must be declared `human` in the
-  `clientActorKinds` of an issuer that admits it, or check and startup refuse with
-  `evidence.runtime.status-operator-not-human`. Absent or empty, the routes are not mounted.
+    used for every write, and optional `retained` keys, kept for lookups after a rotation.
+  - `operatorClients`, optional, lists the OAuth clients admitted to the operator routes under
+    `/v1/operator/credential-status/`. Each must be declared `human` in the `clientActorKinds` of
+    an issuer that admits it. Absent or empty, the routes are not mounted.
 
-Startup refuses the deployment, naming the member and never a value, when:
-
-- a requirement declares `credentialStatus` and `runtime.yaml` has no `credentialStatus` block
-  (the message names the requirement)
-- the block leaves out `database`, `pseudonymKeys` or `holderDigestKeys`
-- `service.providerId` is not an HTTPS origin
-- `listLifetimeSeconds` is less than twice `publicationIntervalSeconds`
-- a key is shorter than 32 bytes, a ring repeats a version or a key, a retained version is not
-  lower than the current one, or a status key equals a key of the other ring, the audit
-  pseudonymization key, or the subject-binding secret
-
-A `credentialStatus` block with no requirement declaring status is accepted and opens nothing.
+  The [runtime schema](https://github.com/registrystack/registry-stack/blob/main/products/evidence/contracts/runtime.schema.yaml)
+  gives the optional timing members, their defaults and every bound.
 
 When a requirement declares `credentialStatus`, startup connects with the migration URL, creates
-or upgrades the `evidence_status` schema in that database, then serves with the runtime URL. The
-migration role needs `CREATE` on the database. The runtime role needs to read and write the
-tables in `evidence_status`. If the database cannot be reached or migrated, startup stops with
-exit code 3 and `evidence.deployment.credential-status-unavailable`, naming no value. TLS is
-verified by default, against the platform's roots or the optional `caBundleRef`. `rstack dev`
-generates the status keys but starts no status database, so point `credentialStatus.database`
-at a PostgreSQL you run. With status on, the starter's `adult-status-route` journey still asks for
-the signed JWS, so `rstack dev` reports `"request-adult-status" expected HTTP 200, observed 403`
-and exits 1 after ready: remove that step from `dev-journeys.yaml`.
+or upgrades the `evidence_status` schema in that database, then serves with the runtime URL. If
+the database cannot be reached or migrated, startup stops with exit code 3 and
+`evidence.deployment.credential-status-unavailable`, naming no value. `rstack dev` generates the
+status keys and starts no status database.
 
-Evidence then serves each status list at `GET /status/v1/lists/{list-id}` on its main listener,
-with no authentication and its own rate limit. Credentials name that URL on the origin of
-`service.providerId`, so route that origin to Evidence. Nothing else needs a port.
+Keep the status keys as carefully as the signing key. An entry written under a lost pseudonym key
+can no longer be found by subject: hooks and subject selectors miss it, a reconciliation run counts
+it absent and suspends it, and only `--entry` still reaches it.
+
+Evidence serves each status list at `GET /status/v1/lists/{list-id}` on its main listener, with no
+authentication, on the origin of `service.providerId`. On that public origin, route only
+`GET /status/v1/lists/` to Evidence, and rate-limit that route per client address at the ingress.
 
 ## Check commands
 

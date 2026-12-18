@@ -1044,7 +1044,7 @@ has a decommission command, so the steps below are yours.
 
 1. Stop `evidence-oid4vci`, then stop routing requests to Evidence.
 2. Keep the published public keys available. An assertion Evidence issued stays valid for up to
-   `maximumAssertionValiditySeconds` (at most one year), and the JWKS is served only by the running
+   `maximumAssertionValiditySeconds` (at most ten years), and the JWKS is served only by the running
    process, so publish the key set elsewhere or give it to each relying party, and keep it until
    that period and the verifier clock skew have passed since the last issuance.
 3. Ship the final audit files after the process stops, and keep every audit master whose

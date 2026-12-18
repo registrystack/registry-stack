@@ -5,7 +5,7 @@ status: current
 owner: registry-docs
 source_repos:
   - registry-stack
-last_reviewed: "2026-12-18"
+last_reviewed: "2026-11-19"
 doc_type: how-to
 persona:
   - consumer or verifier
@@ -209,25 +209,11 @@ redirect, a list that is too large, expired or signed by another key) leaves the
 unavailable, never valid. An unavailable status is refused unless the policy says
 `whenUnavailable: accept`, and even then the result reports `unavailable`.
 
-The Python, Node.js and Rust clients do this for you when they verify a response they requested.
-They fetch the list once per call and keep no cache. Batch members are signed JWS answers, which
-carry no status. Set the same two choices
-on the client configuration (`statusWhenUnavailable` and `maximumStatusListBytes` in Node.js,
-`status_when_unavailable` and `maximum_status_list_bytes` in Python). A client built from a client
-profile always refuses an unavailable status and reads lists up to 1 MiB. Its results report the
-status as `credentialStatus` (Node.js) or `credential_status` (Python). Offline, `evidence verify` and `evidence verify-presentation` never fetch:
-pass a list you saved with `--status-list <file>`. Without it, a credential with `status` is
-unavailable. The command prints a `status:` line (`valid`, `suspended`, `revoked`, `unavailable`,
-or `none`) for every authentic credential. A status refusal exits 1 even when the credential has
-also expired.
+The Python, Node.js and Rust clients do this for you when they verify a response they requested,
+and offline `evidence verify` and `evidence verify-presentation` read a list you saved with
+`--status-list <file>`.
 
-Not every wallet or verifier reads the list: walt.id wallet-api2 1.3.1 reports valid, suspended and
-revoked from an Evidence list, while Inji Verify and Inji Wallet built on MOSIP vc-verifier 1.10.0
-do not check status on SD-JWT VC, so they keep accepting a suspended or revoked credential until it
-expires.
-
-{/* Evidence: products/evidence/contracts/status-list-profile.yaml, client_fetch and other_verifiers;
-    products/evidence/scripts/compat/waltid-status.sh and README.md;
+{/* Evidence: products/evidence/contracts/status-list-profile.yaml, client_fetch;
     products/evidence/contracts/verification-policy-v2.schema.yaml, credentialStatus;
     crates/registry-evidence-verifier/src/status_list.rs, StatusReference::for_credential,
     CredentialStatusPolicy::evaluate and decide;
