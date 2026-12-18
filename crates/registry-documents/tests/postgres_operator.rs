@@ -117,7 +117,10 @@ async fn a_fresh_database_is_refused_by_serve_until_the_package_is_applied() {
         .await
         .expect("the package applies");
     assert!(applied.recorded);
-    assert_eq!(applied.schema_versions_applied, vec![100, 101, 102, 103]);
+    assert_eq!(
+        applied.schema_versions_applied,
+        vec![100, 101, 102, 103, 104]
+    );
     assert_eq!(applied.activation.plan_kind, PlanKind::Initial);
     assert_eq!(applied.activation.role_mode, RoleMode::Single);
     prepare_with_posture(&deployment.runtime, support::TEST_POSTURE)
@@ -135,7 +138,7 @@ async fn plan_reports_the_change_and_writes_nothing() {
     assert_eq!(plan.change, ActivationChange::Activate);
     assert_eq!(plan.plan_kind, PlanKind::Initial);
     assert_eq!(plan.active_digest, None);
-    assert_eq!(plan.pending_schema_versions, vec![100, 101, 102, 103]);
+    assert_eq!(plan.pending_schema_versions, vec![100, 101, 102, 103, 104]);
     assert_eq!(plan.database_id, DatabaseIdCheck::NotRecorded);
     assert!(plan.refusals.is_empty(), "{:?}", plan.refusals);
     assert!(plan.package_digest.starts_with("sha256:"));
@@ -207,15 +210,15 @@ async fn apply_upgrades_schema_101_for_the_active_package_without_assigning_a_pa
     assert_eq!(plan.active_digest.as_deref(), Some(digest.as_str()));
     assert_eq!(plan.package_digest, digest);
     assert_eq!(plan.change, ActivationChange::Activate);
-    assert_eq!(plan.pending_schema_versions, vec![102, 103]);
+    assert_eq!(plan.pending_schema_versions, vec![102, 103, 104]);
     assert!(plan.refusals.is_empty(), "{:?}", plan.refusals);
 
     let request = ApplyRequest::default();
     let applied = apply_activation(&config, &request).await.unwrap();
     assert!(applied.recorded);
-    assert_eq!(applied.schema_versions_applied, vec![102, 103]);
+    assert_eq!(applied.schema_versions_applied, vec![102, 103, 104]);
     let status = activation_status(&config).await.unwrap();
-    assert_eq!(status.schema_version, Some(103));
+    assert_eq!(status.schema_version, Some(104));
     assert_eq!(status.active.unwrap().package_digest, digest);
     assert!(
         deployment
@@ -229,6 +232,102 @@ async fn apply_upgrades_schema_101_for_the_active_package_without_assigning_a_pa
     let again = apply_activation(&config, &request).await.unwrap();
     assert!(!again.recorded);
     assert!(again.schema_versions_applied.is_empty());
+}
+
+#[tokio::test]
+async fn apply_upgrades_schema_103_and_backfills_each_finalized_versions_job_part() {
+    let deployment = Deployment::new(DATABASE_STORAGE, DISABLED_VERIFIER).await;
+    let config = config(&deployment);
+    let digest = load_package(&config).unwrap().digest;
+    let document = Uuid::new_v4();
+    let finalized = Uuid::new_v4();
+    let reserved = Uuid::new_v4();
+
+    // Reproduce an active schema 103 holding one finalized and one reserved
+    // version, including the hook tables installed with 100.
+    deployment
+        .execute(include_str!("../migrations/0100_documents.sql"))
+        .await;
+    registry_platform_hooks::delivery_schema::install(&deployment.admin, &deployment.schema)
+        .await
+        .unwrap();
+    for migration in [
+        include_str!("../migrations/0101_activation_posture.sql"),
+        include_str!("../migrations/0102_document_party.sql"),
+        include_str!("../migrations/0103_performance_indexes.sql"),
+    ] {
+        deployment.execute(migration).await;
+    }
+    let version_row = |version: Uuid, state: &str, finalized_columns: &str| {
+        format!(
+            "INSERT INTO documents_versions
+                 (version_id, document_id, upload_id, upload_state, verification_state,
+                  eligibility, media_type, expected_digest, length, actor_issuer,
+                  actor_subject, actor_kind, client_id, access_profile_id, reserved_at,
+                  upload_expires_at, computed_digest, finalized_at, storage_backend,
+                  verification_binding_digest)
+             VALUES ('{version}', '{document}', gen_random_uuid(), '{state}', 'pending',
+                     'suspended', 'application/pdf', 'sha256:' || repeat('b', 64), 10,
+                     'issuer', 'service', 'service', 'client', 'profile', now(),
+                     now() + interval '1 hour', {finalized_columns})"
+        )
+    };
+    deployment
+        .execute(&format!(
+            "CREATE TABLE documents_schema_migrations (
+                 version bigint PRIMARY KEY CHECK (version > 0),
+                 applied_at timestamptz NOT NULL);
+             INSERT INTO documents_schema_migrations (version, applied_at)
+             VALUES (100, now()), (101, now()), (102, now()), (103, now());
+             INSERT INTO documents_activations
+                 (activation_id, apply_order, package_digest, database_id, plan_kind,
+                  applied_at, role_mode, posture)
+             VALUES (gen_random_uuid(), 1, '{digest}', 'registry-documents-test', 'initial',
+                     now(), 'single', 'development');
+             INSERT INTO documents_documents
+                 (document_id, policy_id, policy_version, policy_digest, custodian_issuer,
+                  custodian_subject, custodian_kind, represented_principal_subject, created_at)
+             VALUES ('{document}', 'institutional-custody', '1', 'sha256:' || repeat('a', 64),
+                     'issuer', 'service', 'service', gen_random_uuid()::text, now());
+             {};
+             {}",
+            version_row(
+                finalized,
+                "finalized",
+                "'sha256:' || repeat('b', 64), now(), 'database', 'binding-a'"
+            ),
+            version_row(reserved, "reserved", "NULL, NULL, NULL, NULL"),
+        ))
+        .await;
+
+    let plan = activation_plan(&config).await.unwrap();
+    assert_eq!(plan.pending_schema_versions, vec![104]);
+    let applied = apply_activation(&config, &ApplyRequest::default())
+        .await
+        .unwrap();
+    assert_eq!(applied.schema_versions_applied, vec![104]);
+    assert_eq!(
+        activation_status(&config).await.unwrap().schema_version,
+        Some(104)
+    );
+    let part: String = deployment
+        .scalar(&format!(
+            "SELECT current_verification_part FROM documents_versions
+              WHERE version_id = '{finalized}'"
+        ))
+        .await;
+    assert_eq!(
+        part,
+        registry_documents::verification::job_part(finalized, "binding-a")
+    );
+    assert!(
+        deployment
+            .scalar::<bool>(&format!(
+                "SELECT current_verification_part IS NULL FROM documents_versions
+                  WHERE version_id = '{reserved}'"
+            ))
+            .await
+    );
 }
 
 #[tokio::test]
@@ -335,7 +434,7 @@ async fn status_reports_the_active_package_and_its_history() {
     assert_eq!(active.activation_id, second.activation.activation_id);
     assert_eq!(active.package_digest, second.activation.package_digest);
     assert_eq!(active.database_id, "registry-documents-test");
-    assert_eq!(status.schema_version, Some(103));
+    assert_eq!(status.schema_version, Some(104));
     assert_eq!(
         status
             .history

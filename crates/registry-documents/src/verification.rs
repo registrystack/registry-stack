@@ -95,22 +95,28 @@ pub fn verification_policy() -> JobPolicy {
     }
 }
 
-/// The SQL condition that the job `j` is the one under its version `v`'s
-/// current verifier binding, with the job domain bound as `domain`. It
-/// derives the part exactly as [`job_part`] does: the SHA-256 of the
-/// domain, then each part prefixed with its length as an eight-byte
-/// big-endian integer.
-pub(crate) fn current_part_condition(domain: &str) -> String {
+/// The SQL expression of the part [`job_part`] derives for the version id
+/// `version` under the binding `binding`, with the job domain bound as
+/// `domain`: the SHA-256 of the domain, then each part prefixed with its
+/// length as an eight-byte big-endian integer. Migration 0104 backfilled
+/// `documents_versions.current_verification_part` with this expression.
+pub(crate) fn job_part_sql(version: &str, binding: &str, domain: &str) -> String {
     format!(
-        "v.verification_binding_digest IS NOT NULL
-         AND j.part = 'sha256:' || encode(sha256(
+        "'sha256:' || encode(sha256(
                  {domain}::bytea
-                 || int8send(16) || uuid_send(j.version_id)
-                 || int8send(octet_length(v.verification_binding_digest))
-                 || convert_to(v.verification_binding_digest, 'UTF8')
+                 || int8send(16) || uuid_send({version})
+                 || int8send(octet_length({binding}))
+                 || convert_to({binding}, 'UTF8')
              ), 'hex')"
     )
 }
+
+/// The SQL condition that the job `j` is the one under its version `v`'s
+/// current verifier binding. Every statement that writes a version's
+/// `verification_binding_digest` writes its `current_verification_part` with
+/// it, and a version with no binding has no part, so the condition never
+/// matches it.
+pub(crate) const CURRENT_PART_CONDITION: &str = "j.part = v.current_verification_part";
 
 /// The job table the verification jobs live in, under `schema`.
 pub fn job_table(schema: &str) -> Result<JobTable, ConfigError> {
@@ -127,7 +133,7 @@ pub use crate::replay::{
 ///
 /// A job under a binding the version no longer carries is not the one a
 /// replay reaches; the startup sweep gave the version another. The query
-/// drops it before the limit through [`current_part_condition`].
+/// drops it before the limit through [`CURRENT_PART_CONDITION`].
 pub async fn dead_letters(
     store: &PostgresStore,
     limit: u16,
@@ -142,12 +148,11 @@ pub async fn dead_letters(
                    FROM documents_verification_jobs j
                    JOIN documents_versions v ON v.version_id = j.version_id
                   WHERE j.state = 'dead-lettered'
-                    AND {current}
+                    AND {CURRENT_PART_CONDITION}
                   ORDER BY j.dead_lettered_at, j.version_id
-                  LIMIT $1",
-                current = current_part_condition("$2"),
+                  LIMIT $1"
             ),
-            &[&limit, &JOB_DOMAIN],
+            &[&limit],
         )
         .await?;
     rows.iter()
@@ -264,12 +269,11 @@ pub(crate) async fn discard(
                    FROM documents_versions AS v
                   WHERE v.version_id = j.version_id
                     AND j.version_id = $1
-                    AND {current}
-                    AND j.generation = $3
-                    AND j.state = 'dead-lettered'",
-                current = current_part_condition("$2"),
+                    AND {CURRENT_PART_CONDITION}
+                    AND j.generation = $2
+                    AND j.state = 'dead-lettered'"
             ),
-            &[&version_id, &JOB_DOMAIN, &expected_generation],
+            &[&version_id, &expected_generation],
         )
         .await?;
     Ok(changed == 1)
@@ -1110,27 +1114,34 @@ pub async fn sweep_bindings(store: &PostgresStore, binding: &str) -> Result<u64,
         .iter()
         .map(|row| row.try_get(0))
         .collect::<Result<_, _>>()?;
-    let rows = transaction
-        .query(
-            &format!(
-                "UPDATE documents_versions AS v
-                    SET eligibility = 'suspended', verification_binding_digest = $1,
-                        revision = v.revision + 1
-                  WHERE v.version_id = ANY($3) AND {SWEPT_VERSION}
-                    AND NOT EXISTS (
-                        SELECT 1 FROM documents_verification_jobs AS j
-                         WHERE j.version_id = v.version_id AND j.state = 'expired'
-                           AND {current})
-                  RETURNING v.version_id",
-                current = current_part_condition("$2"),
-            ),
-            &[&binding, &JOB_DOMAIN, &candidates],
-        )
-        .await?;
-    for row in &rows {
-        let version_id: Uuid = row.try_get(0)?;
-        let part = job_part(version_id, binding);
-        arm_job(&transaction, version_id, &part).await?;
+    // The NOT EXISTS reads the version's part before this update, so it
+    // finds a job discarded under the binding the version is leaving.
+    let update = format!(
+        "UPDATE documents_versions AS v
+            SET eligibility = 'suspended', verification_binding_digest = $1,
+                current_verification_part = {part},
+                revision = v.revision + 1
+          WHERE v.version_id = ANY($3) AND {SWEPT_VERSION}
+            AND NOT EXISTS (
+                SELECT 1 FROM documents_verification_jobs AS j
+                 WHERE j.version_id = v.version_id AND j.state = 'expired'
+                   AND {CURRENT_PART_CONDITION})
+          RETURNING v.version_id",
+        part = job_part_sql("v.version_id", "$1", "$2"),
+    );
+    let mut suspended = 0;
+    for chunk in candidates.chunks(SWEEP_BATCH) {
+        let swept: Vec<Uuid> = transaction
+            .query(&update, &[&binding, &JOB_DOMAIN, &chunk])
+            .await?
+            .iter()
+            .map(|row| row.try_get(0))
+            .collect::<Result<_, _>>()?;
+        let parts: Vec<String> = swept
+            .iter()
+            .map(|version_id| job_part(*version_id, binding))
+            .collect();
+        arm_jobs(&transaction, &swept, &parts).await?;
         // This is the dispatch cancel transition
         // (`registry_platform_dispatch::postgres::cancel_unattempted`)
         // applied to every pending part except the one just armed, inside
@@ -1139,22 +1150,30 @@ pub async fn sweep_bindings(store: &PostgresStore, binding: &str) -> Result<u64,
         // stored content, so no receiver outside this runtime saw it.
         transaction
             .execute(
-                "UPDATE documents_verification_jobs
+                "UPDATE documents_verification_jobs AS job
                     SET state = 'cancelled', next_attempt_at = NULL,
                         updated_at = transaction_timestamp()
-                  WHERE version_id = $1 AND part <> $2 AND state = 'pending'",
-                &[&version_id, &part],
+                   FROM unnest($1::uuid[], $2::text[]) AS armed(version_id, part)
+                  WHERE job.version_id = armed.version_id AND job.part <> armed.part
+                    AND job.state = 'pending'",
+                &[&swept, &parts],
             )
             .await?;
+        suspended += swept.len() as u64;
     }
     transaction.commit().await?;
-    Ok(rows.len() as u64)
+    Ok(suspended)
 }
 
-/// Make the job of `version_id` under `part` pending now: insert it, or
-/// re-arm it as a new generation when it already finished. A job an
-/// operator discarded (`expired`) is never re-armed, so its version is
-/// never verified or released.
+/// The versions one binding sweep statement moves, so no statement carries
+/// an unbounded array however many versions a binding change touches.
+const SWEEP_BATCH: usize = 500;
+
+/// Make the job of each version in `version_ids` under the part at the same
+/// position in `parts` pending now: insert it, or re-arm it as a new
+/// generation when it already finished. A job an operator discarded
+/// (`expired`) is never re-armed, so its version is never verified or
+/// released. `version_ids` names each version at most once.
 ///
 /// The job is armed one generation past every job the version has had under
 /// any binding, so a version's generations only grow: an operator action
@@ -1162,29 +1181,34 @@ pub async fn sweep_bindings(store: &PostgresStore, binding: &str) -> Result<u64,
 /// against the job that replaced it. The binding sweep arms a job while it
 /// holds the version row, so two arms of one version never read the same
 /// maximum.
-pub(crate) async fn arm_job(
+pub(crate) async fn arm_jobs(
     transaction: &Transaction<'_>,
-    version_id: Uuid,
-    part: &str,
+    version_ids: &[Uuid],
+    parts: &[String],
 ) -> Result<(), tokio_postgres::Error> {
     transaction
         .execute(
             "WITH next AS (
-                 SELECT COALESCE(MAX(generation), 0) + 1 AS generation
-                   FROM documents_verification_jobs WHERE version_id = $1
+                 SELECT armed.version_id, armed.part,
+                        COALESCE((SELECT MAX(job.generation)
+                                    FROM documents_verification_jobs AS job
+                                   WHERE job.version_id = armed.version_id), 0) + 1
+                            AS generation
+                   FROM unnest($1::uuid[], $2::text[]) AS armed(version_id, part)
              )
              INSERT INTO documents_verification_jobs
                  (version_id, part, generation, state, attempt, next_attempt_at)
-             SELECT $1, $2, next.generation, 'pending', 0, transaction_timestamp() FROM next
+             SELECT version_id, part, generation, 'pending', 0, transaction_timestamp()
+               FROM next
              ON CONFLICT (version_id, part) DO UPDATE
-                SET generation = (SELECT generation FROM next),
+                SET generation = EXCLUDED.generation,
                     state = 'pending', attempt = 0,
                     next_attempt_at = transaction_timestamp(),
                     attempt_started_at = NULL, lease_expires_at = NULL, lease_token = NULL,
                     delivered_at = NULL, dead_lettered_at = NULL, expired_at = NULL,
                     updated_at = transaction_timestamp()
               WHERE documents_verification_jobs.state NOT IN ('pending', 'leased', 'expired')",
-            &[&version_id, &part],
+            &[&version_ids, &parts],
         )
         .await?;
     Ok(())
@@ -1201,7 +1225,7 @@ pub async fn arm_job_for_test(
 ) -> Result<(), StoreError> {
     let mut client = store.client().await?;
     let transaction = client.transaction().await?;
-    arm_job(&transaction, version_id, part).await?;
+    arm_jobs(&transaction, &[version_id], &[part.to_owned()]).await?;
     transaction.commit().await?;
     Ok(())
 }

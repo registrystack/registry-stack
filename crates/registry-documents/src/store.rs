@@ -15,7 +15,7 @@ use thiserror::Error;
 use tokio_postgres::Config as PgConfig;
 
 use registry_platform_config::{
-    DatabaseTransport, DatabaseTransportError, DevelopmentWitness, Posture,
+    DatabasePoolConfig, DatabaseTransport, DatabaseTransportError, DevelopmentWitness, Posture,
 };
 
 use crate::config::{describe_secret_failure, DatabaseConfig};
@@ -26,15 +26,18 @@ const ACTIVATION_POSTURE_MIGRATION: &str =
 const DOCUMENT_PARTY_MIGRATION: &str = include_str!("../migrations/0102_document_party.sql");
 const PERFORMANCE_INDEXES_MIGRATION: &str =
     include_str!("../migrations/0103_performance_indexes.sql");
+const VERIFICATION_AND_QUOTA_INDEXES_MIGRATION: &str =
+    include_str!("../migrations/0104_verification_and_quota_indexes.sql");
 
 /// Every schema version, in the order it is applied. Readiness requires the
 /// applied set to be exactly this list. The 1.0 baseline is version
 /// [`BASELINE_SCHEMA_VERSION`]; each later migration takes the next number.
-pub(crate) const MIGRATIONS: [(i64, &str); 4] = [
+pub(crate) const MIGRATIONS: [(i64, &str); 5] = [
     (100, DOCUMENTS_MIGRATION),
     (101, ACTIVATION_POSTURE_MIGRATION),
     (102, DOCUMENT_PARTY_MIGRATION),
     (103, PERFORMANCE_INDEXES_MIGRATION),
+    (104, VERIFICATION_AND_QUOTA_INDEXES_MIGRATION),
 ];
 
 const ACTIVE_PACKAGE_QUERY: &str = "SELECT database_id = $1 AND package_digest = $2 AND posture = $3
@@ -65,8 +68,9 @@ const fn versions_start_at_baseline_and_increase(migrations: &[(i64, &str)]) -> 
 /// spell "document"; each schema gets its own key within that domain.
 pub(crate) const MIGRATION_LOCK_KEY: i64 = 0x646f_6375_6d65_6e74;
 
-/// Default maximum connections per Document Store pool.
-const DEFAULT_POOL_MAX_SIZE: usize = 32;
+/// Maximum connections of the migration pool. `documentsctl apply` holds one
+/// connection for its activation transaction and needs no more.
+const MIGRATION_POOL_MAX_SIZE: usize = 2;
 
 #[derive(Debug, Error)]
 pub enum StoreError {
@@ -114,15 +118,19 @@ impl std::fmt::Debug for PostgresStore {
 }
 
 impl PostgresStore {
+    /// The runtime pool, sized by `pool` (`database.pool.maximumConnections`,
+    /// ten connections when absent).
     pub fn connect_runtime(
         config: &DatabaseConfig,
+        pool: Option<&DatabasePoolConfig>,
         secrets: &SecretResolver,
     ) -> Result<Self, StoreError> {
-        Self::connect_runtime_with_posture(config, secrets, Posture::Production, None)
+        Self::connect_runtime_with_posture(config, pool, secrets, Posture::Production, None)
     }
 
     pub(crate) fn connect_runtime_with_posture(
         config: &DatabaseConfig,
+        pool: Option<&DatabasePoolConfig>,
         secrets: &SecretResolver,
         posture: Posture,
         witness: Option<&DevelopmentWitness>,
@@ -134,7 +142,7 @@ impl PostgresStore {
             &config.runtime_url_ref,
             posture,
             witness,
-            DEFAULT_POOL_MAX_SIZE,
+            DatabasePoolConfig::effective_maximum_connections(pool),
         )
     }
 
@@ -177,7 +185,7 @@ impl PostgresStore {
             &config.migration_url_ref,
             posture,
             witness,
-            DEFAULT_POOL_MAX_SIZE,
+            MIGRATION_POOL_MAX_SIZE,
         )
     }
 
@@ -521,6 +529,26 @@ mod tests {
     }
 
     #[test]
+    fn the_verification_part_backfill_derives_the_part_as_the_runtime_does() {
+        assert_eq!(
+            crate::verification::JOB_DOMAIN,
+            b"documents-content-verification-v1"
+        );
+        let derived = crate::verification::job_part_sql(
+            "version_id",
+            "verification_binding_digest",
+            "'documents-content-verification-v1'",
+        );
+        assert!(
+            normalized(VERIFICATION_AND_QUOTA_INDEXES_MIGRATION).contains(&format!(
+                "SET current_verification_part = {}",
+                normalized(&derived)
+            )),
+            "0104 backfills with the runtime's part expression"
+        );
+    }
+
+    #[test]
     fn the_baseline_is_version_100_and_later_versions_increase() {
         assert_eq!(MIGRATIONS[0].0, 100);
         assert!(versions_start_at_baseline_and_increase(&MIGRATIONS));
@@ -540,6 +568,16 @@ mod tests {
 /// verified TLS. Under a plaintext transport every TCP host is replaced by
 /// the numeric addresses its check accepted, so the driver never resolves a
 /// name again.
+///
+/// Every Document Store pool gets socket bounds only, never the runtime
+/// session timeouts (`statement_timeout`, `idle_in_transaction_session_timeout`).
+/// The migration pool runs `documentsctl apply`, whose index builds and
+/// backfills outlast any request bound. The runtime pool is shared by the
+/// request handlers and the verification, erasure, and hook workers, and
+/// both an S3 upload (`stage_object`) and a worker attempt hold a fenced
+/// transaction open across object storage or verifier I/O sized by the
+/// document ceiling: a short idle-in-transaction bound would cut them off.
+/// Lock waits stay transaction-local (`SET LOCAL lock_timeout`).
 fn driver_config(
     config: &DatabaseConfig,
     url: &str,
@@ -638,5 +676,44 @@ mod driver_config_tests {
             postgres.get_tcp_user_timeout(),
             Some(&Duration::from_secs(30))
         );
+        // No pool carries runtime session timeouts: workers and S3 uploads
+        // hold a fenced transaction across object storage I/O.
+        assert_eq!(postgres.get_options(), None);
+    }
+
+    #[test]
+    fn the_runtime_pool_follows_database_pool_and_the_migration_pool_stays_small() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let directory = tempfile::tempdir().expect("the test secret directory");
+        for name in ["runtime-url", "migration-url"] {
+            let path = directory.path().join(name);
+            std::fs::write(&path, "postgresql://app@127.0.0.1:5433/documents")
+                .expect("write the test database URL");
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))
+                .expect("restrict the test database URL");
+        }
+        let secrets = SecretResolver::new(
+            [registry_platform_config::SecretProvider::File],
+            directory.path(),
+        )
+        .expect("the test secret resolver");
+        let config = DatabaseConfig {
+            runtime_url_ref: "secret:file/runtime-url".to_owned(),
+            migration_url_ref: "secret:file/migration-url".to_owned(),
+            ca_bundle_ref: None,
+            transport: Some(Gated::everywhere(DatabaseTransport::LoopbackPlaintext).unwrap()),
+        };
+        let max_size = |store: PostgresStore| store.pool.status().max_size;
+
+        let default = PostgresStore::connect_runtime(&config, None, &secrets).unwrap();
+        assert_eq!(max_size(default), 10);
+        let sized = DatabasePoolConfig {
+            maximum_connections: 3,
+        };
+        let configured = PostgresStore::connect_runtime(&config, Some(&sized), &secrets).unwrap();
+        assert_eq!(max_size(configured), 3);
+        let migration = PostgresStore::connect_migration(&config, &secrets).unwrap();
+        assert_eq!(max_size(migration), MIGRATION_POOL_MAX_SIZE);
     }
 }

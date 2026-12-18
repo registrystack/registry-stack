@@ -156,15 +156,18 @@ const JOB_COLUMNS: &str = "j.version_id, d.document_id, d.policy_id, j.state, j.
      j.attempt, j.updated_at, j.next_attempt_at, j.dead_lettered_at, v.reserved_at";
 
 /// Build a sargable job query with no `$param IS NULL OR` disjunctions:
-/// `$1` is `scope.policies` and `$2` is the family's own parameter (`JOB_DOMAIN`
-/// or `JOB_PART`). Item lookups bind `j.version_id = $3` directly with `LIMIT 1`
+/// `$1` is `scope.policies` and the next `family_params` placeholders are the
+/// family's own parameters (none for verification jobs, `JOB_PART` for
+/// erasure jobs). Item lookups bind `j.version_id` directly with `LIMIT 1`
 /// and no sort; page queries append only the active state and cursor clauses.
 fn job_query_sql(
     columns: &str,
     table: &str,
     family_condition: &str,
+    family_params: usize,
     selection: &Selection<'_, Uuid>,
 ) -> String {
+    let mut next = 2 + family_params;
     let mut sql = format!(
         "SELECT {columns}
            FROM {table} AS j
@@ -175,10 +178,11 @@ fn job_query_sql(
     );
     match selection {
         Selection::Item(_) => {
-            sql.push_str("\n            AND j.version_id = $3\n          LIMIT 1");
+            sql.push_str(&format!(
+                "\n            AND j.version_id = ${next}\n          LIMIT 1"
+            ));
         }
         Selection::Page { state, page } => {
-            let mut next = 3_usize;
             if state.is_some() {
                 sql.push_str(&format!("\n            AND j.state = ${next}"));
                 next += 1;
@@ -279,10 +283,11 @@ impl DocumentService {
         stage: &'static str,
         sql: &str,
         scope: &OperatorScope,
-        family_param: &(dyn ToSql + Sync),
+        family_params: &[&(dyn ToSql + Sync)],
         selection: &Selection<'_, Uuid>,
     ) -> Result<Vec<Row>, ServiceError> {
-        let mut values: Vec<&(dyn ToSql + Sync)> = vec![&scope.policies, family_param];
+        let mut values: Vec<&(dyn ToSql + Sync)> = vec![&scope.policies];
+        values.extend_from_slice(family_params);
         let state_str;
         let cursor_at;
         let cursor_id;
@@ -321,17 +326,12 @@ impl DocumentService {
         let sql = job_query_sql(
             JOB_COLUMNS,
             "documents_verification_jobs",
-            &crate::verification::current_part_condition("$2"),
+            crate::verification::CURRENT_PART_CONDITION,
+            0,
             selection,
         );
         let rows = self
-            .job_rows(
-                "verification job read",
-                &sql,
-                scope,
-                &crate::verification::JOB_DOMAIN,
-                selection,
-            )
+            .job_rows("verification job read", &sql, scope, &[], selection)
             .await?;
         rows.iter()
             .map(JobRow::from_row)
@@ -386,6 +386,7 @@ impl DocumentService {
             &format!("{JOB_COLUMNS}, v.erasure_due_at"),
             "documents_erasure_jobs",
             "j.part = $2",
+            1,
             selection,
         );
         let rows = self
@@ -393,7 +394,7 @@ impl DocumentService {
                 "erasure job read",
                 &sql,
                 scope,
-                &crate::erasure::JOB_PART,
+                &[&crate::erasure::JOB_PART],
                 selection,
             )
             .await?;
@@ -672,6 +673,7 @@ mod tests {
             JOB_COLUMNS,
             "documents_erasure_jobs",
             "j.part = $2",
+            1,
             &Selection::Item(Uuid::nil()),
         );
         assert!(!job_item.contains("IS NULL"));
@@ -684,6 +686,7 @@ mod tests {
             JOB_COLUMNS,
             "documents_erasure_jobs",
             "j.part = $2",
+            1,
             &Selection::Page {
                 state: None,
                 page: &empty_page,
@@ -698,6 +701,7 @@ mod tests {
             JOB_COLUMNS,
             "documents_erasure_jobs",
             "j.part = $2",
+            1,
             &Selection::Page {
                 state: Some(WorkState::DeadLettered),
                 page: &cursor_page,
@@ -707,6 +711,31 @@ mod tests {
         assert!(job_state_and_cursor.contains("j.state = $3"));
         assert!(job_state_and_cursor.contains("(v.reserved_at, v.version_id) > ($4, $5)"));
         assert!(job_state_and_cursor.ends_with("LIMIT $6"));
+
+        // The verification family binds no parameter of its own, so its
+        // placeholders start right after the policies.
+        let verification_item = job_query_sql(
+            JOB_COLUMNS,
+            "documents_verification_jobs",
+            crate::verification::CURRENT_PART_CONDITION,
+            0,
+            &Selection::Item(Uuid::nil()),
+        );
+        assert!(verification_item.contains("j.version_id = $2"));
+        assert!(!verification_item.contains("sha256("));
+        let verification_page = job_query_sql(
+            JOB_COLUMNS,
+            "documents_verification_jobs",
+            crate::verification::CURRENT_PART_CONDITION,
+            0,
+            &Selection::Page {
+                state: Some(WorkState::DeadLettered),
+                page: &cursor_page,
+            },
+        );
+        assert!(verification_page.contains("j.state = $2"));
+        assert!(verification_page.contains("(v.reserved_at, v.version_id) > ($3, $4)"));
+        assert!(verification_page.ends_with("LIMIT $5"));
 
         // Hook item lookup hits primary key directly with no sort or IS NULL OR.
         let hook_item = hook_query_sql(&Selection::Item((

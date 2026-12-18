@@ -562,6 +562,7 @@ fn runtime_store(
 ) -> Result<PostgresStore, RuntimeError> {
     PostgresStore::connect_runtime_with_posture(
         &config.database,
+        None,
         secrets,
         config.declared_posture().posture,
         config.development.as_ref(),

@@ -603,7 +603,7 @@ async fn plan_reports_the_initial_activation_on_a_database_provisioned_as_the_op
     assert_eq!(plan["activeDigest"], Value::Null);
     assert_eq!(
         plan["pendingSchemaVersions"],
-        serde_json::json!([100, 101, 102, 103])
+        serde_json::json!([100, 101, 102, 103, 104])
     );
     assert_eq!(plan["runtimeRoleMode"], Value::Null);
     assert_eq!(plan["refusals"], serde_json::json!([]));

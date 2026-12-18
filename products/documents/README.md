@@ -144,9 +144,11 @@ The version moves to `erased` only once erasure is confirmed:
 
 - PostgreSQL `bytea`: the content row is deleted in the same transaction that
   records `erased`. No query reaches the bytes after that commit, but they
-  stay on disk: vacuum only marks the space reusable, so the bytes remain
-  until PostgreSQL overwrites those pages or `VACUUM FULL` rewrites the
-  table, and WAL archives and replicas keep their own copies.
+  stay on disk as dead tuples of the content table's TOAST table until
+  `VACUUM` (or autovacuum) reclaims them. Vacuum only marks the space
+  reusable, so the bytes remain until PostgreSQL overwrites those pages or
+  `VACUUM FULL` rewrites the table, and WAL archives and replicas keep their
+  own copies.
 - S3: the object is deleted and a following read must answer 404. A delete
   the store accepts but does not honour leaves the version pending and is
   retried.
