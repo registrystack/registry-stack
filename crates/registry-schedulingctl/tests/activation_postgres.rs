@@ -2297,7 +2297,7 @@ async fn rotating_the_runtime_role_reapplies_the_active_package() {
 }
 
 #[tokio::test]
-async fn plan_as_a_rotated_runtime_role_that_cannot_read_the_ledger_names_apply() {
+async fn plan_and_status_as_a_rotated_runtime_role_that_cannot_read_the_ledger_name_apply() {
     let mut deployment = Deployment::split("activation_plan_rotated").await;
     let package = deployment.package("package", POLICY);
     let config = deployment.config("runtime.yaml", &package, ConfigOptions::default());
@@ -2324,6 +2324,20 @@ async fn plan_as_a_rotated_runtime_role_that_cannot_read_the_ledger_names_apply(
         let config = config.to_path_buf();
         ctl(move || activation::plan(&config, registry_scheduling::config::DEFAULT_POSTURE))
     };
+    // Status must not read an activated database as empty either.
+    let status_refusal = |config: &Path| {
+        let config = config.to_path_buf();
+        let error =
+            ctl(move || activation::status(&config, registry_scheduling::config::DEFAULT_POSTURE))
+                .expect_err("status refuses an unreadable ledger");
+        assert!(
+            error
+                .chain()
+                .any(|cause| cause.downcast_ref::<activation::Refusal>().is_some()),
+            "{error:#}"
+        );
+        format!("{error:#}")
+    };
     let expected = format!(
         "the Scheduling runtime role cannot read the activation ledger in schema {}; run `schedulingctl apply --runtime-config FILE` to grant the runtime role its privileges, then rerun `schedulingctl plan --runtime-config FILE`",
         deployment.schema
@@ -2346,6 +2360,8 @@ async fn plan_as_a_rotated_runtime_role_that_cannot_read_the_ledger_names_apply(
     .await
     .expect_err("startup refuses the unreadable ledger before listening");
     assert!(startup.to_string().ends_with(&expected), "{startup}");
+    let refused = status_refusal(&config);
+    assert!(refused.ends_with(&expected), "{refused}");
 
     // With USAGE but without SELECT on the ledger tables.
     deployment
@@ -2365,9 +2381,12 @@ async fn plan_as_a_rotated_runtime_role_that_cannot_read_the_ledger_names_apply(
     .await
     .expect_err("startup refuses the unreadable ledger before listening");
     assert!(startup.to_string().ends_with(&expected), "{startup}");
+    let refused = status_refusal(&config);
+    assert!(refused.ends_with(&expected), "{refused}");
 
     apply(&config).expect("the active package applies for the rotated role");
     assert_eq!(plan(&config)["changesPending"], false);
+    assert!(status(&config)["activePackage"].is_object());
     let repaired = RuntimeConfig::load(&config, registry_scheduling::config::DEFAULT_POSTURE)
         .expect("the repaired runtime configuration loads");
     let resolver = SecretResolver::new([SecretProvider::Environment], "")

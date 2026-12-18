@@ -276,9 +276,13 @@ impl PostgresStore {
         check_active_package_in(&**client, expected).await
     }
 
-    /// Every accepted package, oldest first.
+    /// Every accepted package, oldest first. A credential that cannot read
+    /// the ledger is refused, because the ledger would read as empty.
     pub async fn activation_history(&self) -> Result<Vec<Activation>, StoreError> {
         let client = self.client().await?;
+        if let Some(schema) = unreadable_ledger_in(&**client).await? {
+            return Err(StoreError::LedgerUnreadable { schema });
+        }
         platform_activation::activation_history(&**client, &activation_layout())
             .await
             .map_err(platform_error)

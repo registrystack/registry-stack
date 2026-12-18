@@ -1432,7 +1432,7 @@ async fn a_single_role_activation_rotated_to_a_role_without_its_grants_is_refuse
 }
 
 #[tokio::test]
-async fn plan_as_a_rotated_runtime_role_that_cannot_read_the_ledger_names_apply() {
+async fn plan_and_status_as_a_rotated_runtime_role_that_cannot_read_the_ledger_name_apply() {
     let fixture = Fixture::single("plan_rotated").await;
     let project = project();
     let first = digest('a');
@@ -1467,6 +1467,15 @@ async fn plan_as_a_rotated_runtime_role_that_cannot_read_the_ledger_names_apply(
         "{startup:?}"
     );
     assert_eq!(startup.to_string(), expected);
+    let status = two_store
+        .activation_status()
+        .await
+        .expect_err("status refuses the invisible ledger rather than report an empty database");
+    assert!(
+        matches!(status, StoreError::LedgerUnreadable { .. }),
+        "{status:?}"
+    );
+    assert_eq!(status.to_string(), expected);
 
     // With USAGE but without SELECT on the ledger tables.
     fixture
@@ -1491,6 +1500,11 @@ async fn plan_as_a_rotated_runtime_role_that_cannot_read_the_ledger_names_apply(
         "{startup:?}"
     );
     assert_eq!(startup.to_string(), expected);
+    let status = two_store
+        .activation_status()
+        .await
+        .expect_err("status refuses the unreadable ledger");
+    assert_eq!(status.to_string(), expected);
 
     fixture
         .apply_as(&two, &candidate(&project, &first, &[]))
@@ -1501,6 +1515,14 @@ async fn plan_as_a_rotated_runtime_role_that_cannot_read_the_ledger_names_apply(
         .await
         .expect("the rotated runtime role plans after apply");
     assert!(!plan.changes_pending, "{:?}", plan.refusals);
+    let status = two_store
+        .activation_status()
+        .await
+        .expect("status reads the ledger after apply");
+    assert!(
+        status.active.is_some(),
+        "the activated database reads as active"
+    );
     two_store
         .ready()
         .await

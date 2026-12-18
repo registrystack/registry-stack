@@ -649,6 +649,11 @@ impl PostgresStore {
     pub async fn activation_status(&self) -> Result<ActivationStatus, StoreError> {
         let mut client = self.client().await?;
         let transaction = client.build_transaction().read_only(true).start().await?;
+        // A role that cannot read the ledger would read an activated
+        // database as empty, so status refuses as plan does.
+        if let Some(schema) = unreadable_ledger(&*transaction).await? {
+            return Err(StoreError::LedgerUnreadable { schema });
+        }
         let schema_version = schema_version(&transaction).await?;
         let history = activation_history(&transaction).await?;
         let role_mode = observe_role(&transaction, None)
