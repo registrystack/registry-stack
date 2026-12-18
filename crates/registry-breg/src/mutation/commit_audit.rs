@@ -205,13 +205,7 @@ async fn settle_canceled_commit(
     witness: CommitWitness,
 ) {
     let deadline = tokio::time::Instant::now() + SETTLE_TIMEOUT;
-    let outcome = loop {
-        let outcome = read_back(&pool, &transaction_id, &witness).await;
-        if outcome != ReadBack::Unresolved || tokio::time::Instant::now() >= deadline {
-            break outcome;
-        }
-        tokio::time::sleep(SETTLE_POLL_INTERVAL).await;
-    };
+    let outcome = settle_until(deadline, || read_back(&pool, &transaction_id, &witness)).await;
     match outcome {
         ReadBack::Committed => {
             if answer.publish().await.is_err() {
@@ -226,6 +220,25 @@ async fn settle_canceled_commit(
         ReadBack::Unresolved => tracing::error!(
             "a BReg commit whose caller was canceled could not be read back; its attempt is answered unfinished"
         ),
+    }
+}
+
+/// Read back until the outcome resolves or `deadline` passes. The deadline
+/// also bounds each read: one that never returns, as when PostgreSQL stops
+/// answering or the witness query waits on a lock, ends unresolved instead
+/// of holding its pooled connection past the settlement.
+async fn settle_until<Read: std::future::Future<Output = ReadBack>>(
+    deadline: tokio::time::Instant,
+    mut read: impl FnMut() -> Read,
+) -> ReadBack {
+    loop {
+        let outcome = tokio::time::timeout_at(deadline, read())
+            .await
+            .unwrap_or(ReadBack::Unresolved);
+        if outcome != ReadBack::Unresolved || tokio::time::Instant::now() >= deadline {
+            return outcome;
+        }
+        tokio::time::sleep(SETTLE_POLL_INTERVAL).await;
     }
 }
 
@@ -265,5 +278,40 @@ async fn read_back(
         // A status that reports committed without the row it wrote, or an
         // unreadable row, proves nothing yet.
         Ok(None) | Err(_) => ReadBack::Unresolved,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use super::{settle_until, ReadBack};
+
+    #[tokio::test]
+    async fn a_read_back_that_never_returns_ends_unresolved_at_the_deadline() {
+        let deadline = tokio::time::Instant::now() + Duration::from_millis(50);
+        let outcome = tokio::time::timeout(
+            Duration::from_secs(5),
+            settle_until(deadline, std::future::pending),
+        )
+        .await
+        .expect("the settlement ends at its deadline");
+        assert_eq!(outcome, ReadBack::Unresolved);
+    }
+
+    #[tokio::test]
+    async fn a_resolved_read_back_ends_the_settlement() {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        let mut reads = 0;
+        let outcome = settle_until(deadline, || {
+            reads += 1;
+            std::future::ready(if reads < 3 {
+                ReadBack::Unresolved
+            } else {
+                ReadBack::Committed
+            })
+        })
+        .await;
+        assert_eq!((outcome, reads), (ReadBack::Committed, 3));
     }
 }
