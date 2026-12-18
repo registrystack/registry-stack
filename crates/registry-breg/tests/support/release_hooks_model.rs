@@ -20,7 +20,8 @@ pub fn source(hooks: Value) -> Value {
         }],"datasets":[{"dataset":"births","operations":["publish","read-releases"]}]}}},
         "statisticalDatasets":{"births": {"recordType":"record","population":"active eq true",
             "period":{"type":"flow","field":"event-date","granularity":"month","firstPeriod":"2025-01"},
-            "dimensions":["category"],"disclosure":{"type":"minimum-count-and-rounding","minimumCount":5,"roundingBase":5},
+            "dimensions":["category"],"disclosure":{"type":"minimum-count-and-rounding","minimumCount":5,"roundingBase":5,
+                "contributor":{"type":"each-record"}},
             "hooks":hooks}}})
 }
 

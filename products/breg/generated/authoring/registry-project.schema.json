@@ -5493,14 +5493,14 @@
       "type": "object"
     },
     "StatisticalContributorSource": {
-      "description": "Who a summed value belongs to, for the contributor minimum and the\ndominance rule of a minimum-count-and-rounding release.",
+      "description": "Who stands behind a cell of a minimum-count-and-rounding dataset, for its\nminimum count and the dominance rule of a released sum.",
       "oneOf": [
         {
           "additionalProperties": false,
-          "description": "A value belongs to the Record its `reference` field names, so one\ncontributor may own many unit Records.",
+          "description": "A cell's contributors are the Records its `reference` field names, so\none contributor may own many unit Records.",
           "properties": {
             "field": {
-              "description": "The unit Record `reference` field naming the contributor. The\npublisher must be able to read it.",
+              "description": "The unit Record `reference` field naming the contributor. The\npublisher, or without a publisher every profile that computes the\ndataset's cells, must be able to read it.",
               "type": "string"
             },
             "type": {
@@ -5516,7 +5516,7 @@
         },
         {
           "additionalProperties": false,
-          "description": "Each unit Record is its own contributor.",
+          "description": "Each unit Record is its own contributor: the owner's statement that\none Record is one person or organisation.",
           "properties": {
             "type": {
               "const": "each-record",
@@ -5535,11 +5535,11 @@
       "oneOf": [
         {
           "additionalProperties": false,
-          "description": "Count and distinct-count cells below `minimumCount` are suppressed and\ncounts are rounded to a multiple of `roundingBase`. A sum cell is\nsuppressed when fewer than `minimumCount` contributors stand behind it\nor when the p% rule finds it dominated; an `int64` sum is rounded like\na count and a decimal sum is exact. A release carries counts and\ndistinct counts; a sum is held until its disclosure rules are reviewed,\nand a mean, ratio or percentile is read live or released exactly. A\ndataset that declares a sum and grants `publish` also names who a value\nbelongs to (`contributor`) and the p of the p% rule\n(`dominancePercent`); every other dataset omits both.",
+          "description": "Count and distinct-count cells below `minimumCount` are suppressed and\ncounts are rounded to a multiple of `roundingBase`. `minimumCount`\ncounts the distinct contributors of a cell (`contributor`), for every\nmeasure, while a published count still counts Records. A sum cell is\nalso suppressed when the p% rule finds it dominated; an `int64` sum is\nrounded like a count and a decimal sum is exact. A release carries\ncounts and distinct counts; a sum is held until its disclosure rules\nare reviewed, and a mean, ratio or percentile is read live or released\nexactly. A dataset that declares a sum and grants `publish` also names\nthe p of the p% rule (`dominancePercent`); every other dataset omits\nit.",
           "properties": {
             "contributor": {
               "$ref": "#/$defs/StatisticalContributorSource",
-              "description": "Who a summed value belongs to. A cell is withheld when fewer than\n`minimumCount` contributors stand behind it. Required when the\ndataset declares a sum and grants `publish`, and refused otherwise."
+              "description": "Who stands behind a cell: a cell is withheld when fewer than\n`minimumCount` contributors stand behind it. Required, with no\ndefault: `each-record` states that each Record is a different\nperson or organisation, and `field` names the reference field to\nthe person or organisation when one may own several Records."
             },
             "dominancePercent": {
               "description": "The p of the p% rule, 1 to 100: a sum cell is withheld when the\nvalues outside its two largest contributors total less than p% of\nthe largest. Required when the dataset declares a sum and grants\n`publish`, and refused otherwise.",

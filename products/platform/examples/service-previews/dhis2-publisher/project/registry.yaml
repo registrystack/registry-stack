@@ -59,6 +59,8 @@ statisticalDatasets:
       type: minimum-count-and-rounding
       minimumCount: 5
       roundingBase: 5
+      contributor:
+        type: each-record
 
 accessProfiles:
   # The officer reviews and publishes each monthly release.

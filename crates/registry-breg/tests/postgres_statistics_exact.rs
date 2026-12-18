@@ -107,7 +107,7 @@ fn registry_source(dimension: &str) -> Value {
                 "amount-mean": {"type":"mean","field":"amount","scale":2}
             },
             "exactReads":{"accessProfile":"analyst"},
-            "disclosure":{"type":"minimum-count-and-rounding","minimumCount":5,"roundingBase":5}
+            "disclosure":{"type":"minimum-count-and-rounding","minimumCount":5,"roundingBase":5,"contributor":{"type":"each-record"}}
         }}
     })
 }

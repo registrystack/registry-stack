@@ -37,12 +37,16 @@ declare statistical datasets). Each dataset declares:
   the date in `project.timezone`, which projects with statistical datasets must declare.
 - `dimensions`: up to 12 boolean or closed-vocabulary logical field IDs (`breg.statistical-dataset.dimensions-exceeded`),
   or at most 4 when the dataset includes a non-additive measure (`distinct-count` or `percentile`,
-  `breg.statistical-dataset.non-additive-dimensions`) or releases a sum. Encrypted fields,
+  `breg.statistical-dataset.non-additive-dimensions`), releases a sum, or releases under a
+  contributor field. Encrypted fields,
   consent-gated sources, vocabulary codes starting with `_` (`_T` = total, `_U` = null), and
   dimension IDs `period`, `measure`, `value`, or `status` are refused.
 - `measures`: optional map keyed by measure ID (defaults to one `count` measure).
-- `disclosure`: either `type: minimum-count-and-rounding` (`minimumCount >= 3`, `roundingBase >= 2`)
-  or `type: exact-public-values`.
+- `disclosure`: either `type: minimum-count-and-rounding` (`minimumCount >= 3`, `roundingBase >= 2`,
+  and a `contributor`) or `type: exact-public-values`. `contributor` says what the minimum count
+  counts in a release: `type: each-record` counts Records, and `type: field` names a readable
+  `reference` field and counts its distinct values (unset values group together as one
+  contributor). It has no default (`breg.statistical-dataset.disclosure-contributor-missing`).
 - Optional `label` and `description` on the dataset or any measure (served in metadata without
   changing the definition digest).
 
@@ -104,10 +108,8 @@ refuses `publish` or `read-releases` on any dataset declaring a sum under that m
 aggregation to fit the 30-second statement budget at large scale. Until then, serve sums via
 `read-live`, `read-exact`, or `exact-public-values`.
 
-When enabled, protected sums require `contributor` (`type: field` naming a readable `reference`
-field, or `type: each-record`, unset contributor values group together as one contributor) and
-`dominancePercent` (1 to 100, omitted from the release document and definition digest) in
-`disclosure`:
+When enabled, protected sums also require `dominancePercent` (1 to 100, omitted from the release
+document and definition digest) in `disclosure`:
 
 ```yaml
 disclosure:
@@ -204,6 +206,8 @@ statisticalDatasets:
       type: minimum-count-and-rounding
       minimumCount: 5
       roundingBase: 5
+      contributor:
+        type: each-record
     exactReads:
       accessProfile: statistics-scope
 accessProfiles:
@@ -402,6 +406,8 @@ statisticalDatasets:
       type: minimum-count-and-rounding
       minimumCount: 3
       roundingBase: 10
+      contributor:
+        type: each-record
 ```
 
 `roundingBase: 10` is more than twice `minimumCount`, so `bregctl check` reports

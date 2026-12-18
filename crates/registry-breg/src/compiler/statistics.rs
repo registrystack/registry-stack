@@ -315,12 +315,30 @@ pub(super) fn compile(
         };
         let declares_sum = measures.iter().any(Measure::is_sum);
         let sum_release = rounding.is_some() && declares_sum && !grants.publish.is_empty();
-        let sum_contributor =
-            compile_sum_disclosure_rules(source, unit, &grants, sum_release, &root, &mut errors);
+        // Without a publisher no release counts contributors; the profiles
+        // that compute the dataset's cells must still read the field.
+        let cell_computers = if grants.publish.is_empty() {
+            let computers = live_profiles
+                .iter()
+                .chain(exact_reads.iter().map(|exact| &exact.access_profile))
+                .cloned()
+                .collect();
+            ("access profile", computers)
+        } else {
+            ("publisher", grants.publish.clone())
+        };
+        let contributor = compile_disclosure_contributor(
+            source,
+            unit,
+            (cell_computers.0, &cell_computers.1),
+            &root,
+            &mut errors,
+        );
+        if let Some(Contributor::Field { field: contributor }) = &contributor {
+            referenced_fields.insert(contributor.clone());
+        }
+        compile_sum_disclosure_rules(source, unit, sum_release, &root, &mut errors);
         if sum_release {
-            if let Some(Contributor::Field { field: contributor }) = &sum_contributor {
-                referenced_fields.insert(contributor.clone());
-            }
             let sum_fields: BTreeSet<String> = source
                 .measures
                 .iter()
@@ -400,14 +418,19 @@ pub(super) fn compile(
             ));
         }
         if source.dimensions.len() > MAX_NON_ADDITIVE_DIMENSIONS
-            && uses_row_cube(&measures, sum_release)
+            && uses_row_cube(
+                &measures,
+                sum_release
+                    || (releases.is_some()
+                        && matches!(contributor, Some(Contributor::Field { .. }))),
+            )
         {
             errors.push(error(
                 "breg.statistical-dataset.non-additive-dimensions",
                 &format!("{root}.dimensions"),
                 &source.id,
                 &format!(
-                    "a dataset with a distinct count, a percentile or a released sum declares at most {MAX_NON_ADDITIVE_DIMENSIONS} dimensions, because its totals are computed over the records, not the base cells"
+                    "a dataset with a distinct count, a percentile, a released sum or a contributor field declares at most {MAX_NON_ADDITIVE_DIMENSIONS} dimensions, because its totals are computed over the records, not the base cells"
                 ),
             ));
         }
@@ -505,14 +528,18 @@ pub(super) fn compile(
                 Some(StatisticalDisclosureSource::ExactPublicValues {}) => {
                     DisclosureMethod::ExactPublicValues
                 }
-                _ => match rounding.filter(|(minimum_count, rounding_base)| {
-                    (minimum_count_floor..=MAX_EXACT_JSON_INTEGER).contains(minimum_count)
-                        && (2..=MAX_EXACT_JSON_INTEGER).contains(rounding_base)
-                }) {
-                    Some((minimum_count, rounding_base)) => {
+                _ => match rounding
+                    .filter(|(minimum_count, rounding_base)| {
+                        (minimum_count_floor..=MAX_EXACT_JSON_INTEGER).contains(minimum_count)
+                            && (2..=MAX_EXACT_JSON_INTEGER).contains(rounding_base)
+                    })
+                    .zip(contributor.clone())
+                {
+                    Some(((minimum_count, rounding_base), contributor)) => {
                         DisclosureMethod::MinimumCountAndRounding {
                             minimum_count,
                             rounding_base,
+                            contributor,
                         }
                     }
                     None => break 'compile,
@@ -527,25 +554,22 @@ pub(super) fn compile(
                         }) => *dominance_percent,
                         _ => None,
                     };
-                    sum_contributor.clone().zip(dominance_percent).map(
-                        |(contributor, dominance_percent)| SumDisclosure {
-                            contributor,
-                            dominance_percent,
-                            integer_sums: measures
-                                .iter()
-                                .filter(|measure| match measure {
-                                    Measure::Sum {
-                                        field: field_id, ..
-                                    } => matches!(
-                                        field(unit, field_id),
-                                        Some((FieldTypeSource::Int64, _))
-                                    ),
-                                    _ => false,
-                                })
-                                .map(|measure| measure.id().to_owned())
-                                .collect(),
-                        },
-                    )
+                    dominance_percent.map(|dominance_percent| SumDisclosure {
+                        dominance_percent,
+                        integer_sums: measures
+                            .iter()
+                            .filter(|measure| match measure {
+                                Measure::Sum {
+                                    field: field_id, ..
+                                } => matches!(
+                                    field(unit, field_id),
+                                    Some((FieldTypeSource::Int64, _))
+                                ),
+                                _ => false,
+                            })
+                            .map(|measure| measure.id().to_owned())
+                            .collect(),
+                    })
                 })
                 .flatten();
             let field_type =
@@ -559,7 +583,6 @@ pub(super) fn compile(
                 &measures,
                 &disclosure,
                 DefinitionDependencies {
-                    sums: sum_disclosure.as_ref(),
                     entities,
                     entity_ids: &dependency_entities,
                     relation_ids: &used_relations,
@@ -575,7 +598,7 @@ pub(super) fn compile(
                         &period,
                         &dimensions,
                         &measures,
-                        disclosure,
+                        &disclosure,
                         sum_disclosure.as_ref(),
                         &definition_digest,
                         cells,
@@ -668,7 +691,7 @@ fn maximum_release_document_bytes(
     period: &CompiledStatisticalPeriod,
     dimensions: &[CompiledStatisticalDimension],
     measures: &[Measure],
-    disclosure: DisclosureMethod,
+    disclosure: &DisclosureMethod,
     sums: Option<&SumDisclosure>,
     definition_digest: &str,
     cell_count: usize,
@@ -1718,7 +1741,6 @@ fn dependencies(
 }
 
 struct DefinitionDependencies<'a> {
-    sums: Option<&'a SumDisclosure>,
     entities: &'a BTreeMap<String, CompiledEntity>,
     entity_ids: &'a BTreeSet<String>,
     relation_ids: &'a BTreeSet<String>,
@@ -1847,7 +1869,7 @@ fn definition_digest(
             ..
         } => json!({"kind": "stock", "granularity": granularity, "validity": validity}),
     };
-    let mut value = json!({
+    let value = json!({
         "unit": source.record_type,
         "population": source.population,
         "populationFieldBindings": dependencies.population_field_bindings,
@@ -1855,13 +1877,12 @@ fn definition_digest(
         "period": period_definition,
         "dimensions": dimensions,
         "measures": measures,
+        // Carries the contributor of a minimum-count-and-rounding dataset, so
+        // `each-record` and a contributor field key different releases.
         "disclosure": disclosure,
         "derived": derived,
         "publisherVisibility": visibility,
     });
-    if let Some(contributor) = sum_definition(dependencies.sums) {
-        value["contributor"] = contributor;
-    }
     let bytes = canonicalize_json(&value).expect("statistical dataset definition canonicalizes");
     super::sha256_hex(&bytes)
 }
@@ -2293,13 +2314,6 @@ fn error(code: &str, path: &str, dataset: &str, fix: &str) -> Diagnostic {
     )
 }
 
-/// What a released sum adds to the definition digest: who a value belongs to.
-/// The dominance percentage is the publisher's secret and stays out, so
-/// changing it never re-keys a release.
-fn sum_definition(sums: Option<&SumDisclosure>) -> Option<serde_json::Value> {
-    sums.map(|sums| json!(sums.contributor))
-}
-
 /// A dataset that releases sums: its unit and the fields it sums.
 struct SumRelease {
     id: String,
@@ -2307,59 +2321,40 @@ struct SumRelease {
     sum_fields: BTreeSet<String>,
 }
 
-/// The contributor and dominance rules of a dataset that releases sums under
-/// minimum-count-and-rounding: members present exactly when it does, a
-/// contributor field the publisher reads, sums that cannot go negative, and no
-/// day periods. Returns the compiled contributor when one is declared.
-fn compile_sum_disclosure_rules(
+/// The contributor of a minimum-count-and-rounding dataset: declared, with no
+/// default, and when it is a field, a reference field of the unit that every
+/// profile in `cell_computers` reads (`role` names them in a refusal).
+/// Returns the compiled contributor when one is declared, and `None` for any
+/// other disclosure.
+fn compile_disclosure_contributor(
     source: &crate::contract::StatisticalDatasetSource,
     unit: &CompiledEntity,
-    grants: &DatasetGrants,
-    sum_release: bool,
+    (role, cell_computers): (&str, &BTreeSet<String>),
     root: &str,
     errors: &mut Vec<Diagnostic>,
 ) -> Option<Contributor> {
-    let Some(StatisticalDisclosureSource::MinimumCountAndRounding {
-        contributor,
-        dominance_percent,
-        ..
-    }) = source.disclosure.as_ref()
+    let Some(StatisticalDisclosureSource::MinimumCountAndRounding { contributor, .. }) =
+        source.disclosure.as_ref()
     else {
         return None;
     };
     let path = format!("{root}.disclosure");
-    for (present, member, name) in [
-        (contributor.is_some(), "contributor", "contributor"),
-        (dominance_percent.is_some(), "dominancePercent", "dominance"),
-    ] {
-        if sum_release && !present {
-            errors.push(error(
-                &format!("breg.statistical-dataset.disclosure-{name}-missing"),
-                &path,
-                &source.id,
-                &format!("declare {member}: a release of sums needs it, and it has no default"),
-            ));
-        } else if !sum_release && present {
-            errors.push(error(
-                &format!("breg.statistical-dataset.disclosure-{name}-unused"),
-                &path,
-                &source.id,
-                &format!(
-                    "remove {member}: it applies to a dataset that declares a sum and has a publisher"
-                ),
-            ));
-        }
-    }
-    if !sum_release {
+    let Some(contributor) = contributor else {
+        errors.push(error(
+            "breg.statistical-dataset.disclosure-contributor-missing",
+            &path,
+            &source.id,
+            "declare contributor, which says who stands behind a cell and has no default: write type: each-record when each Record is a different person or organisation, or type: field with the reference field that names the person or organisation when one may own several Records",
+        ));
         return None;
-    }
-    let compiled = contributor.as_ref().map(|contributor| match contributor {
+    };
+    let compiled = match contributor {
         StatisticalContributorSource::Field { field } => Contributor::Field {
             field: field.clone(),
         },
         StatisticalContributorSource::EachRecord {} => Contributor::EachRecord,
-    });
-    if let Some(Contributor::Field { field: field_id }) = &compiled {
+    };
+    if let Contributor::Field { field: field_id } = &compiled {
         let field_path = format!("{path}.contributor.field");
         match field(unit, field_id) {
             None => errors.push(error(
@@ -2372,13 +2367,13 @@ fn compile_sum_disclosure_rules(
                 ),
             )),
             Some((FieldTypeSource::Reference { .. }, _)) => {
-                for publisher in &grants.publish {
-                    // A publisher with no record grant on the unit is reported
+                for computer in cell_computers {
+                    // A profile with no record grant on the unit is reported
                     // by the count grant check; this rule names only a grant
                     // that leaves the contributor field unreadable.
                     let readable = unit
                         .access_profiles
-                        .get(publisher)
+                        .get(computer)
                         .is_none_or(|grant| grant.readable_fields.contains(field_id));
                     if !readable {
                         errors.push(error(
@@ -2386,7 +2381,7 @@ fn compile_sum_disclosure_rules(
                             &field_path,
                             &source.id,
                             &format!(
-                                "add contributor field `{field_id}` to readableFields for publisher `{publisher}` on `{}`, which counts contributors without exposing them",
+                                "add contributor field `{field_id}` to readableFields for {role} `{computer}` on `{}`, which counts contributors without exposing them",
                                 unit.id
                             ),
                         ));
@@ -2402,6 +2397,44 @@ fn compile_sum_disclosure_rules(
                 ),
             )),
         }
+    }
+    Some(compiled)
+}
+
+/// The dominance rule of a dataset that releases sums under
+/// minimum-count-and-rounding: `dominancePercent` present exactly when it
+/// does, sums that cannot go negative, and no day periods.
+fn compile_sum_disclosure_rules(
+    source: &crate::contract::StatisticalDatasetSource,
+    unit: &CompiledEntity,
+    sum_release: bool,
+    root: &str,
+    errors: &mut Vec<Diagnostic>,
+) {
+    let Some(StatisticalDisclosureSource::MinimumCountAndRounding {
+        dominance_percent, ..
+    }) = source.disclosure.as_ref()
+    else {
+        return;
+    };
+    let path = format!("{root}.disclosure");
+    if sum_release && dominance_percent.is_none() {
+        errors.push(error(
+            "breg.statistical-dataset.disclosure-dominance-missing",
+            &path,
+            &source.id,
+            "declare dominancePercent: a release of sums needs it, and it has no default",
+        ));
+    } else if !sum_release && dominance_percent.is_some() {
+        errors.push(error(
+            "breg.statistical-dataset.disclosure-dominance-unused",
+            &path,
+            &source.id,
+            "remove dominancePercent: it applies to a dataset that declares a sum and has a publisher",
+        ));
+    }
+    if !sum_release {
+        return;
     }
     for measure in &source.measures {
         let StatisticalMeasureSource::Sum {
@@ -2438,20 +2471,11 @@ fn compile_sum_disclosure_rules(
             "release sums by month, quarter or year: a day holds too few contributors to protect",
         ));
     }
-    compiled
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn sums(contributor: Contributor, dominance_percent: u8) -> SumDisclosure {
-        SumDisclosure {
-            contributor,
-            dominance_percent,
-            integer_sums: BTreeSet::new(),
-        }
-    }
 
     fn field(name: &str) -> Contributor {
         Contributor::Field {
@@ -2459,15 +2483,28 @@ mod tests {
         }
     }
 
+    /// The definition digest hashes the disclosure method, which carries the
+    /// contributor; the dominance percentage lives in `SumDisclosure`, which
+    /// the digest never reads, so changing it never re-keys a release.
     #[test]
-    fn the_contributor_joins_the_definition_and_the_dominance_percent_does_not() {
-        assert_eq!(sum_definition(None), None);
-        let owner = sum_definition(Some(&sums(field("owner"), 15)));
-        assert_eq!(owner, sum_definition(Some(&sums(field("owner"), 90))));
-        assert_ne!(owner, sum_definition(Some(&sums(field("agent"), 15))));
-        assert_ne!(
-            owner,
-            sum_definition(Some(&sums(Contributor::EachRecord, 15)))
+    fn the_contributor_joins_the_hashed_disclosure_method() {
+        let method = |contributor: Contributor| {
+            json!(DisclosureMethod::MinimumCountAndRounding {
+                minimum_count: 5,
+                rounding_base: 5,
+                contributor,
+            })
+        };
+        let owner = method(field("owner"));
+        assert_eq!(
+            owner["contributor"],
+            json!({"type":"field","field":"owner"})
+        );
+        assert_ne!(owner, method(field("agent")));
+        assert_ne!(owner, method(Contributor::EachRecord));
+        assert_eq!(
+            json!(DisclosureMethod::ExactPublicValues),
+            json!({"method":"exact-public-values"})
         );
     }
 
@@ -2507,7 +2544,6 @@ mod tests {
             exact
         );
         let integer = SumDisclosure {
-            contributor: Contributor::EachRecord,
             dominance_percent: 50,
             integer_sums: BTreeSet::from(["units-sum".to_owned()]),
         };

@@ -33,18 +33,28 @@ pub enum PeriodKind {
 }
 
 /// How a release protects the values it states.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(
     tag = "method",
     rename_all = "kebab-case",
     rename_all_fields = "camelCase"
 )]
 pub enum DisclosureMethod {
+    /// `minimum_count` applies to the distinct contributors of a cell, as
+    /// `contributor` defines them, for every measure.
     MinimumCountAndRounding {
         minimum_count: u64,
         rounding_base: u64,
+        /// A model sealed before the contributor was required carries
+        /// none. It counted Records, which is what `each-record` states.
+        #[serde(default = "sealed_without_a_contributor")]
+        contributor: Contributor,
     },
     ExactPublicValues,
+}
+
+fn sealed_without_a_contributor() -> Contributor {
+    Contributor::EachRecord
 }
 
 impl DisclosureMethod {
@@ -567,24 +577,26 @@ pub const SUM_TOTALS_RULE: &str = "suppressed-when-containing-a-suppressed-sum";
 
 impl From<DisclosureMethod> for DisclosureDocument {
     fn from(method: DisclosureMethod) -> Self {
-        Self::for_release(method, None)
+        Self::for_release(&method, None)
     }
 }
 
 impl DisclosureDocument {
     /// The disclosure a release document states: `sums` is present when the
-    /// dataset releases a sum under minimum-count-and-rounding.
-    pub fn for_release(method: DisclosureMethod, sums: Option<&SumDisclosure>) -> Self {
+    /// dataset releases a sum under minimum-count-and-rounding, and only then
+    /// does the document state the contributor.
+    pub fn for_release(method: &DisclosureMethod, sums: Option<&SumDisclosure>) -> Self {
         match method {
             DisclosureMethod::MinimumCountAndRounding {
                 minimum_count,
                 rounding_base,
+                contributor,
             } => Self::MinimumCountAndRounding {
-                minimum_count,
-                rounding_base,
+                minimum_count: *minimum_count,
+                rounding_base: *rounding_base,
                 rounding_rule: "nearest-multiple-halves-up".to_owned(),
                 totals: "rounded-independently".to_owned(),
-                contributor: sums.map(|sums| sums.contributor.clone()),
+                contributor: sums.map(|_| contributor.clone()),
                 dominance_rule: sums.map(|_| DOMINANCE_RULE.to_owned()),
                 sum_totals: sums.map(|_| SUM_TOTALS_RULE.to_owned()),
             },
@@ -593,9 +605,9 @@ impl DisclosureDocument {
     }
 }
 
-/// Who a value belongs to when the dominance and contributor rules count
-/// contributors.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// Who stands behind a cell when minimum-count-and-rounding counts
+/// contributors, and who a summed value belongs to for the dominance rule.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(
     deny_unknown_fields,
     tag = "type",
@@ -610,14 +622,13 @@ pub enum Contributor {
 }
 
 /// What a minimum-count-and-rounding release of sums needs beyond
-/// `DisclosureMethod`: the contributor, the percentage of the dominance rule,
-/// and which sums are over an `int64` field (rounded) rather than a `decimal`
-/// field (exact). The percentage is a secret of the publisher: it appears in
-/// no release document.
+/// `DisclosureMethod`: the percentage of the dominance rule, and which sums
+/// are over an `int64` field (rounded) rather than a `decimal` field (exact).
+/// The percentage is a secret of the publisher: it appears in no release
+/// document.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct SumDisclosure {
-    pub contributor: Contributor,
     /// p of the p% rule, 1 to 100.
     pub dominance_percent: u8,
     /// The ids of the sum measures over an `int64` field.
@@ -626,10 +637,11 @@ pub struct SumDisclosure {
 }
 
 /// True when the dataset computes its totals over the records rather than from
-/// its base cells: a measure that is not additive, or a released sum, whose
-/// contributor counts and largest contributions are not additive either.
-pub fn uses_row_cube(measures: &[Measure], releases_sums: bool) -> bool {
-    releases_sums || measures.iter().any(|measure| !measure.is_additive())
+/// its base cells: a measure that is not additive, or a release that counts
+/// contributors (a released sum or a contributor field), since contributor
+/// counts and largest contributions are not additive either.
+pub fn uses_row_cube(measures: &[Measure], releases_contributor_counts: bool) -> bool {
+    releases_contributor_counts || measures.iter().any(|measure| !measure.is_additive())
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1062,11 +1074,11 @@ pub fn build_exact_cells(
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct CellDisclosureInput {
     /// The distinct contributors in the cell (for a sum cell, among the
-    /// records with a value for the summed field); `None` when the dataset
-    /// declares no contributor.
+    /// records with a value for the summed field); `None` when the release
+    /// counts records, that is under `each-record` with no sum.
     pub contributors: Option<u64>,
     /// The distinct contributors among all of the cell's records, whatever the
-    /// summed field holds; `None` when the dataset declares no contributor.
+    /// summed field holds; `None` when the release counts records.
     pub cell_contributors: Option<u64>,
     /// For a sum cell, whether the p% rule holds, from
     /// `dominance_predicate_sql`. False for every other measure.
@@ -1114,13 +1126,14 @@ pub fn dominance_predicate_sql(total: &str, largest: &str, second: &str, percent
 pub fn apply_protected_disclosure(
     cells: &mut [Cell],
     inputs: &[CellDisclosureInput],
-    method: DisclosureMethod,
+    method: &DisclosureMethod,
     measures: &[Measure],
     integer_sums: &BTreeSet<String>,
 ) -> Result<Vec<CellSuppression>, StatisticsError> {
-    let DisclosureMethod::MinimumCountAndRounding {
+    let &DisclosureMethod::MinimumCountAndRounding {
         minimum_count,
         rounding_base,
+        ..
     } = method
     else {
         return Ok(Vec::new());

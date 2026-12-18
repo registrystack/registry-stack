@@ -4466,7 +4466,7 @@ statisticalDatasets:
     population: "active eq true"
     period: {type: flow, field: valid-from, granularity: month, firstPeriod: "2025-01"}
     dimensions: [bucket]
-    disclosure: {type: minimum-count-and-rounding, minimumCount: 5, roundingBase: 5}
+    disclosure: {type: minimum-count-and-rounding, minimumCount: 5, roundingBase: 5, contributor: {type: each-record}}
 accessProfiles:
   record-reader:
     principalClaim: registry_principal

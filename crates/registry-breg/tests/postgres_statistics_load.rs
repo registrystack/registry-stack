@@ -26,7 +26,7 @@ use registry_breg::{
     },
     statistics::{
         apply_protected_disclosure, canonical_document, CellDisclosureInput, CellValue,
-        DisclosureMethod, StatisticsDocument,
+        Contributor, DisclosureMethod, StatisticsDocument,
     },
 };
 use registry_platform_audit::AuditProfile;
@@ -64,7 +64,7 @@ async fn million_unit_three_dimension_statistics_measurement() {
         "statisticalDatasets":{"units-by-category": {"recordType":"unit","population":"active ne null",
             "period":{"type":"flow","field":"event-date","granularity":"month","firstPeriod":"2025-01"},
             "dimensions":["active","category","region"],
-            "disclosure":{"type":"minimum-count-and-rounding","minimumCount":5,"roundingBase":5}}}
+            "disclosure":{"type":"minimum-count-and-rounding","minimumCount":5,"roundingBase":5,"contributor":{"type":"each-record"}}}}
     });
     let project = parse_project_json(&serde_json::to_vec(&source).unwrap()).unwrap();
     let compiled = Arc::new(compile_project(&project, &[], CompileProfile::Authoring).unwrap());
@@ -188,9 +188,10 @@ async fn million_unit_three_dimension_statistics_measurement() {
     apply_protected_disclosure(
         &mut disclosed.cells,
         &inputs,
-        DisclosureMethod::MinimumCountAndRounding {
+        &DisclosureMethod::MinimumCountAndRounding {
             minimum_count: 5,
             rounding_base: 5,
+            contributor: Contributor::EachRecord,
         },
         &[],
         &std::collections::BTreeSet::new(),

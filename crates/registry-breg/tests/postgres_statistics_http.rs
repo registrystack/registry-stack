@@ -5363,8 +5363,10 @@ fn threshold_seed_rows(_today: NaiveDate, prior: NaiveDate) -> Vec<SeedRow> {
 async fn a_minimum_count_of_three_publishes_the_threshold_and_marks_a_rounded_zero() {
     let mut source = statistics_registry_source();
     source["vocabularies"]["category"]["values"] = json!(["a", "b", "c"]);
-    source["statisticalDatasets"]["records-by-category"]["disclosure"] =
-        json!({"type":"minimum-count-and-rounding","minimumCount":3,"roundingBase":7});
+    source["statisticalDatasets"]["records-by-category"]["disclosure"] = json!({
+        "type":"minimum-count-and-rounding","minimumCount":3,"roundingBase":7,
+        "contributor":{"type":"each-record"}
+    });
     let compiled = compile_statistics_registry(source.clone());
     assert!(
         compiled
@@ -5536,7 +5538,7 @@ fn statistics_registry_source() -> Value {
         "vocabularies":{"category": {"values":["a","b"]}, "jurisdiction": {"values":["north","south"]}},
         "statisticalDatasets":{"records-by-category": {"recordType":"record","population":"active eq true",
             "period":{"type":"flow","field":"event-date","granularity":"month","firstPeriod":"2025-01"},
-            "dimensions":["category"],"disclosure":{"type":"minimum-count-and-rounding","minimumCount":5,"roundingBase":5}
+            "dimensions":["category"],"disclosure":{"type":"minimum-count-and-rounding","minimumCount":5,"roundingBase":5,"contributor":{"type":"each-record"}}
         }}
     })
 }
@@ -5580,7 +5582,7 @@ fn cap_registry() -> registry_breg::CompiledRegistry {
         "vocabularies":{"category": {"values":codes}},
         "statisticalDatasets":{"daily-by-category": {"recordType":"record","population":"active eq true",
             "period":{"type":"flow","field":"event-date","granularity":"day","firstPeriod":"2025-01-01"},
-            "dimensions":["category"],"disclosure":{"type":"minimum-count-and-rounding","minimumCount":5,"roundingBase":5}
+            "dimensions":["category"],"disclosure":{"type":"minimum-count-and-rounding","minimumCount":5,"roundingBase":5,"contributor":{"type":"each-record"}}
         }}
     });
     let bytes = serde_json::to_vec(&source).expect("cap fixture serializes");
@@ -6258,9 +6260,11 @@ fn a_v060_seal_with_a_minimum_count_of_two_still_loads_as_a_predecessor() {
     }
     let predecessor = read.expect("v0.61.0 reads the v0.60.0 seal");
     assert_eq!(predecessor.compiler_release(), Some("0.60.0"));
+    // The seal declares no contributor: it counted Records.
     let sealed = DisclosureMethod::MinimumCountAndRounding {
         minimum_count: 2,
         rounding_base: 2,
+        contributor: registry_breg::statistics::Contributor::EachRecord,
     };
     assert_eq!(
         predecessor.migration_baseline().statistical_datasets["entry-counts"].disclosure,

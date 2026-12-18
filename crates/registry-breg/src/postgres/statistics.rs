@@ -637,7 +637,7 @@ impl PostgresStatisticsService {
             .checked_add(1)
             .ok_or(StatisticsServiceError::Unavailable)?;
         let mut cells = computation.cells;
-        let suppressions = match dataset.disclosure {
+        let suppressions = match &dataset.disclosure {
             method @ DisclosureMethod::MinimumCountAndRounding { .. } => {
                 let inputs = computation
                     .inputs
@@ -672,7 +672,7 @@ impl PostgresStatisticsService {
             }),
             None,
             Some(DisclosureDocument::for_release(
-                dataset.disclosure,
+                &dataset.disclosure,
                 dataset.sum_disclosure.as_ref(),
             )),
             None,
@@ -712,7 +712,7 @@ impl PostgresStatisticsService {
                 period.reference_date,
                 request.deadline,
                 true,
-                dataset.sum_disclosure.is_some(),
+                dataset.releases_contributor_counts(),
             )
             .await?;
         let mut client = self.pool.get().await.map_err(unavailable)?;
@@ -1260,7 +1260,7 @@ impl PostgresStatisticsService {
                 period.reference_date,
                 request.deadline,
                 true,
-                dataset.sum_disclosure.is_some(),
+                dataset.releases_contributor_counts(),
             )
             .await?;
         self.trace_for_test("publish.computed");
@@ -1750,7 +1750,7 @@ impl PostgresStatisticsService {
             cells,
             None,
             None,
-            Some(DisclosureDocument::from(dataset.disclosure)),
+            Some(DisclosureDocument::for_release(&dataset.disclosure, None)),
             None,
         )?;
         for period in &mut document.periods {
@@ -2476,7 +2476,7 @@ fn document_for(
 }
 
 /// What one result row says about its cell: the inputs of the disclosure rules
-/// (`columns` is where `released` begins, see `ProtectedSums`) and whether any
+/// (`columns` is where `released` begins, see `ContributorInputs`) and whether any
 /// summed value is negative.
 fn protected_row_inputs(
     row: &tokio_postgres::Row,
@@ -2626,9 +2626,9 @@ fn grouped_sql(
     // A dataset with a non-additive measure computes every total over the unit
     // rows, which costs more per dimension than a cube over base cells.
     //
-    // A protected release (see `ProtectedSums`) does too, since the contributor
-    // counts and largest contributions of a cell are not recoverable from the
-    // base cells.
+    // A release that counts contributors (see `ContributorInputs`) does too,
+    // since the contributor counts and largest contributions of a cell are not
+    // recoverable from the base cells.
     let non_additive = protected
         || dataset
             .measures
@@ -2694,8 +2694,8 @@ fn grouped_sql(
             .position(|(known, _)| *known == field)
             .expect("every measure field was collected")
     };
-    let protected_sums = protected
-        .then(|| ProtectedSums::new(dataset, entity, relations, &field_index))
+    let protected_inputs = protected
+        .then(|| ContributorInputs::new(dataset, entity, relations, &field_index))
         .transpose()?;
     let mut base_select = vec!["periods.code AS period_code".to_owned()];
     base_select.extend(dimension_select);
@@ -2732,8 +2732,8 @@ fn grouped_sql(
         for (index, (_, expression)) in measure_fields.iter().enumerate() {
             base_select.push(format!("({expression}) AS field_{index}"));
         }
-        if let Some(sums) = &protected_sums {
-            base_select.push(format!("({}) AS contributor", sums.contributor));
+        if let Some(inputs) = &protected_inputs {
+            base_select.push(format!("({}) AS contributor", inputs.contributor));
         }
     } else {
         base_select.push("count(*)::bigint AS cell_count".to_owned());
@@ -2904,11 +2904,11 @@ fn grouped_sql(
         )
     };
     // A protected release adds, per cell, the inputs of its disclosure rules.
-    let (grouped, source_cte, input_columns) = match &protected_sums {
-        Some(sums) => (
-            format!("{grouped},\n{}", sums.ctes(dimension_count)),
+    let (grouped, source_cte, input_columns) = match &protected_inputs {
+        Some(inputs) => (
+            format!("{grouped},\n{}", inputs.ctes(dimension_count)),
             "released",
-            sums.result_columns(),
+            inputs.result_columns(),
         ),
         None => (grouped, "grouped", String::new()),
     };
@@ -2941,6 +2941,8 @@ fn grouped_sql(
              SELECT marker.latest_position, marker.snapshot_reference, {result_columns}
                FROM marker LEFT JOIN {source_cte} AS grouped ON true
            ORDER BY grouped.period_code, {order_dimensions}",
+            grouped = grouped,
+            source_cte = source_cte,
             order_dimensions = if dataset.dimensions.is_empty() {
                 "grouped.period_code".to_owned()
             } else {
@@ -2955,6 +2957,8 @@ fn grouped_sql(
             "WITH {grouped}
              SELECT {result_columns} FROM {source_cte} AS grouped
              ORDER BY grouped.period_code, {order_dimensions}",
+            grouped = grouped,
+            source_cte = source_cte,
             order_dimensions = if dataset.dimensions.is_empty() {
                 "grouped.period_code".to_owned()
             } else {
@@ -2967,8 +2971,11 @@ fn grouped_sql(
     }
 }
 
-/// The SQL of a protected release's disclosure inputs: for every cell, how many
-/// distinct contributors it has and, for each sum, whether the p% rule holds.
+/// The SQL of a protected release's disclosure inputs, for a release that
+/// counts contributors (`CompiledStatisticalDataset::releases_contributor_counts`):
+/// for every cell, how many distinct contributors it has and, for each sum,
+/// whether the p% rule holds. A dataset with no sum has no summed field, and
+/// its inputs are the contributor counts alone.
 ///
 /// The rows are grouped to one row per period, dimension codes and contributor
 /// (`contrib_fine`), whose sums add up across totals; a cube over those rows
@@ -2983,27 +2990,28 @@ fn grouped_sql(
 ///
 /// Only the publish and dry-run paths generate this. The percentage is part of
 /// the statement text sent to PostgreSQL and is returned in no row.
-struct ProtectedSums {
+struct ContributorInputs {
     contributor: String,
-    percent: u8,
+    /// p of the p% rule; `None` exactly when the dataset releases no sum.
+    percent: Option<u8>,
     /// The distinct summed fields, by position in the measure fields.
     fields: Vec<usize>,
     /// For each sum measure: its position among the measures and its field.
     sums: Vec<(usize, usize)>,
 }
 
-impl ProtectedSums {
+impl ContributorInputs {
     fn new(
         dataset: &CompiledStatisticalDataset,
         entity: &CompiledEntity,
         relations: &ReadRelations,
         field_index: &dyn Fn(&str) -> usize,
     ) -> Result<Self, StatisticsServiceError> {
-        let disclosure = dataset
-            .sum_disclosure
-            .as_ref()
-            .ok_or(StatisticsServiceError::Unavailable)?;
-        let contributor = match &disclosure.contributor {
+        let DisclosureMethod::MinimumCountAndRounding { contributor, .. } = &dataset.disclosure
+        else {
+            return Err(StatisticsServiceError::Unavailable);
+        };
+        let contributor = match contributor {
             Contributor::EachRecord => format!("({})::text", relations.id_expression),
             Contributor::Field { field } => {
                 let expression = relations
@@ -3026,12 +3034,18 @@ impl ProtectedSums {
                 sums.push((position, index));
             }
         }
-        if fields.is_empty() {
+        let percent = dataset
+            .sum_disclosure
+            .as_ref()
+            .map(|sums| sums.dominance_percent);
+        // A sum is released with its dominance rule, and a dominance rule
+        // only with a sum.
+        if fields.is_empty() != percent.is_none() {
             return Err(StatisticsServiceError::Unavailable);
         }
         Ok(Self {
             contributor,
-            percent: disclosure.dominance_percent,
+            percent,
             fields,
             sums,
         })
@@ -3053,22 +3067,23 @@ impl ProtectedSums {
                 .collect::<Vec<_>>()
                 .join(", ")
         };
-        let fine_fields = self
-            .fields
+        let fine_keys = std::iter::once("base.period_code".to_owned())
+            .chain(list("base"))
+            .chain(std::iter::once("base.contributor".to_owned()))
+            .collect::<Vec<_>>();
+        let fine_select = fine_keys
             .iter()
-            .map(|field| {
+            .cloned()
+            .chain(self.fields.iter().map(|field| {
                 format!(
                     "sum((base.field_{field})::numeric) AS sum_{field},
                      count(base.field_{field}) AS n_{field},
                      min((base.field_{field})::numeric) AS min_{field}"
                 )
-            })
-            .collect::<Vec<_>>();
-        let fine_keys = std::iter::once("base.period_code".to_owned())
-            .chain(list("base"))
-            .chain(std::iter::once("base.contributor".to_owned()))
+            }))
             .collect::<Vec<_>>()
             .join(", ");
+        let fine_keys = fine_keys.join(", ");
         let cube_dimensions = (0..dimension_count)
             .map(|index| {
                 format!(
@@ -3121,15 +3136,18 @@ impl ProtectedSums {
             )
             .collect::<Vec<_>>()
             .join(" AND ");
+        // `new` admits sums only with a percentage, so a dataset with no sum
+        // adds no column here.
         let sum_columns = self
-            .sums
-            .iter()
-            .map(|(position, field)| {
+            .percent
+            .into_iter()
+            .flat_map(|percent| self.sums.iter().map(move |sum| (percent, sum)))
+            .map(|(percent, (position, field))| {
                 let predicate = dominance_predicate_sql(
                     &format!("inputs.total_{field}"),
                     &format!("COALESCE(inputs.ranked_{field}[1], 0)"),
                     &format!("COALESCE(inputs.ranked_{field}[2], 0)"),
-                    &self.percent.to_string(),
+                    &percent.to_string(),
                 );
                 format!(
                     "inputs.contributors_{field} AS input_contributors_{position},
@@ -3158,7 +3176,7 @@ impl ProtectedSums {
             .join(", ");
         format!(
             "contrib_fine AS (
-                 SELECT {fine_keys}, {fine_fields}
+                 SELECT {fine_select}
                    FROM base
                GROUP BY {fine_keys}
              ),
@@ -3177,7 +3195,6 @@ impl ProtectedSums {
                    FROM grouped
               LEFT JOIN disclosure_inputs AS inputs ON {join}
              )",
-            fine_fields = fine_fields.join(", "),
             group_keys = select_list("cc"),
         )
     }

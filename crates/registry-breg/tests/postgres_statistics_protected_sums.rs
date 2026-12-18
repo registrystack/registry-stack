@@ -504,6 +504,158 @@ async fn a_dataset_without_dimensions_releases_its_grand_total_through_the_dry_r
     database.cleanup().await;
 }
 
+/// Parcels of March 2025 for a count-only release with a minimum of 3: whole
+/// cells whose records and contributors disagree.
+fn counted_parcels() -> Vec<Parcel> {
+    let mut parcels: Vec<Parcel> = Vec::new();
+    let mut push = |district, category, owners: &[Option<usize>]| {
+        for owner in owners {
+            parcels.push((district, category, *owner, "10.00", "10"));
+        }
+    };
+    // Five parcels of five owners.
+    push("d1", "a", &[Some(0), Some(1), Some(2), Some(3), Some(4)]);
+    // Five parcels of two owners.
+    push("d1", "b", &[Some(5), Some(5), Some(5), Some(6), Some(6)]);
+    // Four parcels with no owner are one contributor together.
+    push("d1", "c", &[None, None, None, None]);
+    // Owner 0, also in d1/a, holds two of three parcels: two contributors.
+    push("d2", "a", &[Some(0), Some(0), Some(7)]);
+    // Owners 0 and 7 again, with owner 8: three contributors, each counted
+    // once here as in d2/a.
+    push("d2", "b", &[Some(0), Some(7), Some(8)]);
+    // Two parcels: below the minimum by their count.
+    push("d2", "c", &[Some(9), Some(10)]);
+    parcels
+}
+
+/// The count-only project: the parcels dataset with no sum, protected by a
+/// minimum of 3 contributors as `contributor` defines them. It compiles: no
+/// sum is held.
+fn counted_compiled(contributor: Value) -> registry_breg::CompiledRegistry {
+    let mut value = source();
+    let dataset = &mut value["statisticalDatasets"][DATASET];
+    dataset["measures"] = json!({"parcels": {"type":"count"}});
+    dataset["disclosure"] = json!({
+        "type":"minimum-count-and-rounding","minimumCount":3,"roundingBase":5,
+        "contributor": contributor
+    });
+    compiled_from(&value)
+}
+
+/// `(district, category, value, status, reason)` of every parcels cell.
+type CountExpected = (
+    &'static str,
+    &'static str,
+    Value,
+    &'static str,
+    Option<&'static str>,
+);
+
+async fn assert_counted_release(contributor: Value, expected: Vec<CountExpected>) {
+    let (database, task, app) =
+        fixture(counted_compiled(contributor.clone()), &counted_parcels()).await;
+    let dry = dry_run(&app, "publisher", "2025-03").await;
+    let dry_status = dry.status();
+    let body = body_json(dry).await;
+    assert_eq!(dry_status, StatusCode::OK, "{body}");
+    let mut document = body["document"].clone();
+    assert_eq!(document["cells"].as_array().unwrap().len(), expected.len());
+    for (district, category, value, status, reason) in expected {
+        let found = cell_of(&document, district, category, "parcels");
+        assert_eq!(
+            json!([found["value"], found["status"]]),
+            json!([value, status]),
+            "{contributor} {district}/{category}"
+        );
+        assert_eq!(
+            reason_of(&body, district, category, "parcels"),
+            reason,
+            "{contributor} {district}/{category}"
+        );
+    }
+    // The release document keeps its count-only disclosure members.
+    assert_eq!(
+        document["disclosure"],
+        json!({
+            "method":"minimum-count-and-rounding","minimumCount":3,"roundingBase":5,
+            "roundingRule":"nearest-multiple-halves-up","totals":"rounded-independently"
+        })
+    );
+    assert_no_protected_input(&serde_json::to_vec(&document).unwrap());
+
+    // Publication stores the dry run's document.
+    let published = publish(&app, "counted-release").await;
+    assert_eq!(published.status(), StatusCode::CREATED);
+    let read = read_version(&app, "reader", 1).await;
+    assert_eq!(read.status(), StatusCode::OK);
+    let mut stored = body_json(read).await;
+    for value in [&mut stored, &mut document] {
+        value["release"]
+            .as_object_mut()
+            .expect("release member")
+            .remove("computedAt");
+    }
+    assert_eq!(stored, document);
+    task.abort();
+    database.cleanup().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_contributor_field_withholds_a_count_cell_of_too_few_contributors() {
+    let mc = Some("minimum-contributors");
+    let none = Value::Null;
+    assert_counted_release(
+        json!({"type":"field","field":"owner"}),
+        vec![
+            // Five parcels of five owners are published.
+            ("d1", "a", json!(5), "rounded", None),
+            // Five parcels of two owners are withheld.
+            ("d1", "b", none.clone(), "suppressed", mc),
+            // Four unowned parcels are one contributor.
+            ("d1", "c", none.clone(), "suppressed", mc),
+            // 14 parcels of eight contributors (seven owners and the unowned).
+            ("d1", "_T", json!(15), "rounded", None),
+            // Owner 0 counts once in d2/a and once in d2/b.
+            ("d2", "a", none.clone(), "suppressed", mc),
+            ("d2", "b", json!(5), "rounded", None),
+            // The count rule comes first.
+            ("d2", "c", none.clone(), "suppressed", Some("minimum-count")),
+            ("d2", "_T", json!(10), "rounded", None),
+            ("_T", "a", json!(10), "rounded", None),
+            ("_T", "b", json!(10), "rounded", None),
+            // Two owners and the unowned parcels: three contributors.
+            ("_T", "c", json!(5), "rounded", None),
+            ("_T", "_T", json!(20), "rounded", None),
+        ],
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn each_record_counts_records_and_withholds_only_by_the_count() {
+    // The cells a count release gave before a contributor was declared: a
+    // cell is withheld only when it holds 1 to 2 records.
+    assert_counted_release(
+        json!({"type":"each-record"}),
+        vec![
+            ("d1", "a", json!(5), "rounded", None),
+            ("d1", "b", json!(5), "rounded", None),
+            ("d1", "c", json!(5), "rounded", None),
+            ("d1", "_T", json!(15), "rounded", None),
+            ("d2", "a", json!(5), "rounded", None),
+            ("d2", "b", json!(5), "rounded", None),
+            ("d2", "c", Value::Null, "suppressed", Some("minimum-count")),
+            ("d2", "_T", json!(10), "rounded", None),
+            ("_T", "a", json!(10), "rounded", None),
+            ("_T", "b", json!(10), "rounded", None),
+            ("_T", "c", json!(5), "rounded", None),
+            ("_T", "_T", json!(20), "rounded", None),
+        ],
+    )
+    .await;
+}
+
 /// The reason the dry run gives for one cell, if it withheld it.
 fn reason_of<'a>(
     body: &'a Value,
@@ -629,10 +781,11 @@ fn protected(
 ) -> registry_breg::CompiledRegistry {
     let mut value = serde_json::to_value(&compiled).expect("compiled registry serializes");
     let dataset = &mut value["statisticalDatasets"][DATASET];
-    dataset["disclosure"] =
-        json!({"method":"minimum-count-and-rounding","minimumCount":3,"roundingBase":5});
+    dataset["disclosure"] = json!({
+        "method":"minimum-count-and-rounding","minimumCount":3,"roundingBase":5,
+        "contributor": contributor
+    });
     dataset["sumDisclosure"] = json!({
-        "contributor": contributor,
         "dominancePercent": 50,
         "integerSums": ["units-sum"]
     });

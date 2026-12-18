@@ -29,6 +29,14 @@
   `operationalTimeouts.migrationStatementMilliseconds` (60 seconds by default)
   above it, because an activation that times out stays in maintenance until
   the apply is retried. Fixes #3423.
+- BREAKING: a statistical dataset under `minimum-count-and-rounding` must
+  declare `disclosure.contributor`. Write `type: each-record` when each Record
+  is a different person or organisation, or `type: field` with the reference
+  field to that person or organisation, and `minimumCount` then counts the
+  distinct contributors of a cell instead of its Records. A package sealed by
+  an earlier release still loads as the predecessor of an upgrade, and its
+  datasets read as `each-record`, which is what they computed.
+
 - Fixed: a statistical release stored under an earlier dataset definition can be
   withdrawn. Withdrawal answered `404` once the definition had changed, so the
   release content stayed stored until the earlier definition was active again.
