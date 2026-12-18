@@ -512,6 +512,24 @@ cargo test --locked -p registry-casework --features postgres-test --lib \
   -- --ignored
 ```
 
+The private-network issuer proof is a second ignored test, and no CI lane runs it. It starts
+the pinned ThunderID image on a test-owned Docker network and checks that a runtime
+configuration with `allowInsecureHttp: true` discovers that issuer at a private address.
+The maintainer runs it on Linux before a release. The probe image is the release images'
+pinned runtime base, which carries the probe's dynamic libraries:
+
+```sh
+cargo build --locked -p registry-breg --features runtime --example oidc-runtime-config-probe
+export BREG_OIDC_NETWORK_PROBE_BIN="$PWD/target/debug/examples/oidc-runtime-config-probe"
+export BREG_OIDC_NETWORK_PROBE_IMAGE="$(sed -n 's/^FROM \(gcr.io[^ ]*\) AS runtime$/\1/p' release/docker/Dockerfile.casework)"
+docker pull "$BREG_OIDC_NETWORK_PROBE_IMAGE"
+cargo test --locked -p registry-casework --features postgres-test --lib \
+  configured_private_thunderid_is_discovered_on_an_owned_docker_network -- --ignored
+```
+
+The test removes its container and network. Use the default `target` directory, or point
+`BREG_OIDC_NETWORK_PROBE_BIN` at your `CARGO_TARGET_DIR`.
+
 For an explicitly declared synthetic browser run, `rstack dev` binds the run
 issuer itself. It checks that the existing producer's exact issuer, profile and
 subject match the plan's declared development identity and grant, writes the
