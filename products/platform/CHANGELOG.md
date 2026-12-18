@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Update Wasmtime LTS to 48.0.12 in the platform executor and BReg handler SDK
+  for RUSTSEC-2026-0691, RUSTSEC-2026-0692 and RUSTSEC-2026-0693.
+
 ## 0.60.0
 
 - BREAKING: Before upgrading, [configure `session.store`](../../docs/site/src/content/docs/configure/session.mdx#set-up-the-session-database)
