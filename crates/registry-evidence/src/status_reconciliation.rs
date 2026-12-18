@@ -461,7 +461,7 @@ impl ReconcileReport {
     pub const fn exit_code(&self) -> u8 {
         match self.outcome {
             RunOutcome::Applied => 0,
-            RunOutcome::GuardStopped => 3,
+            RunOutcome::GuardStopped => 4,
             RunOutcome::Refused | RunOutcome::Failed => 1,
         }
     }

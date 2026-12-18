@@ -147,6 +147,9 @@ impl StatusLedger {
     /// registration instant unless it is already running. A deployment whose
     /// reconciliation never runs therefore goes stale once the staleness
     /// bound passes, instead of keeping no cap.
+    /// When `version` is the highest, the clocks of requirements not in
+    /// `clock_blocks` stop, so a requirement that no longer maps source
+    /// changes keeps no cap.
     pub async fn register_mapping_version(
         &self,
         pool: &ReservedPool,
@@ -170,6 +173,15 @@ impl StatusLedger {
             )
             .await
             .map_err(|error| failed(&error))?;
+        let highest = MappingVersion::from_column(row.get(0))?;
+        // Only the current mapping version decides which clocks run: a
+        // process still on a superseded version leaves them alone.
+        if highest == version {
+            transaction
+                .execute(&self.statements.stop_staleness_clocks, &[&clock_blocks])
+                .await
+                .map_err(|error| failed(&error))?;
+        }
         if !clock_blocks.is_empty() {
             transaction
                 .execute(&self.statements.start_staleness_clocks, &[&clock_blocks])
@@ -177,7 +189,6 @@ impl StatusLedger {
                 .map_err(|error| failed(&error))?;
         }
         transaction.commit().await.map_err(|error| failed(&error))?;
-        let highest = MappingVersion::from_column(row.get(0))?;
         if highest == version {
             Ok(MappingRegistration::Current)
         } else {

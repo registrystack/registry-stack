@@ -686,7 +686,7 @@ async fn the_guard_stops_a_run_until_an_operator_accepts_that_extract() {
 
     let stopped = test.run(&mapping(50), &deliver(), None).await;
     assert_eq!(stopped.outcome, RunOutcome::GuardStopped);
-    assert_eq!(stopped.exit_code(), 3);
+    assert_eq!(stopped.exit_code(), 4);
     assert_eq!(stopped.guard.live_entries, 4);
     assert_eq!(stopped.guard.would_suspend, 4);
     assert_eq!(test.ledger_rows().await, before);

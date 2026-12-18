@@ -9777,7 +9777,7 @@ mod credential_status_commands {
 
         // Two of two live entries is past the default 5 percent guard.
         let (code, stopped) = reconcile(&mut run, None);
-        assert_eq!(code, Some(3), "{stopped}");
+        assert_eq!(code, Some(4), "{stopped}");
         assert_eq!(stopped["outcome"], "guard-stopped");
         assert_eq!(stopped["guard"]["wouldSuspend"], 2);
         let digest = stopped["digest"].as_str().unwrap().to_owned();
