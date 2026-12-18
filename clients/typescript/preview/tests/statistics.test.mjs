@@ -93,14 +93,15 @@ const reprDigest = body => 'sha-256=:' + createHash('sha256').update(body).diges
 // headers BReg's statistics answers carry (`bytes_response` in
 // crates/registry-breg/src/api/statistics.rs). The gateway relays the body
 // unread, so the double sends opaque bytes rather than imitate BReg's
-// document, with an answer of the requested size for `?size=`.
-async function statisticsBreg(t) {
+// document. Each test builds the documents it serves, by path, before the
+// double starts: a path it did not build gets a small document.
+async function statisticsBreg(t, documents = new Map()) {
   const seen = []
+  const small = statisticalDocument(smallDocument)
   const origin = await listen(t, (request, response) => {
     const url = new URL(request.url, 'http://127.0.0.1')
     seen.push([url.pathname, url.searchParams.get('accessProfile'), request.headers.authorization])
-    const size = Number(url.searchParams.get('size') ?? 0)
-    const body = statisticalDocument(size || smallDocument)
+    const body = documents.get(url.pathname) ?? small
     response.writeHead(200, {
       'content-type': 'application/json', 'cache-control': 'no-store', vary: 'authorization, accept',
       'repr-digest': reprDigest(body), 'content-length': String(body.length),
@@ -170,15 +171,21 @@ test('a page reads live statistics and a release through the preview gateway und
 })
 
 test('a page reads a statistics answer up to BReg 8 MiB document cap and the gateway refuses a larger one', async t => {
-  const breg = await statisticsBreg(t)
+  const version = number => '/v1/statistics/births/releases/2026-Q1/versions/' + number
+  const documents = new Map([
+    [version(1), statisticalDocument(5 * mebibyte)],
+    [version(2), statisticalDocument(8 * mebibyte)],
+    [version(3), statisticalDocument(8 * mebibyte + 1)],
+  ])
+  const breg = await statisticsBreg(t, documents)
   const reader = await gatewayFor(t, 'reader', 'release-reader', breg)
-  for (const size of [5 * mebibyte, 8 * mebibyte]) {
-    const answer = await reader('/v1/statistics/births/releases/2026-Q1?size=' + size)
+  for (const number of [1, 2]) {
+    const answer = await reader(version(number))
     assert.equal(answer.status, 200)
-    assert.ok(statisticalDocument(size).equals(Buffer.from(await answer.arrayBuffer())), String(size))
+    assert.ok(documents.get(version(number)).equals(Buffer.from(await answer.arrayBuffer())), String(number))
   }
   const errors = t.mock.method(console, 'error', () => {})
-  const over = await reader('/v1/statistics/births/releases/2026-Q1?size=' + (8 * mebibyte + 1))
+  const over = await reader(version(3))
   assert.equal(over.status, 502)
   assert.deepEqual(await over.json(), { message: 'Preview service unavailable' })
   assert.deepEqual(errors.mock.calls.map(call => call.arguments), [['The preview could not complete a request.']])
