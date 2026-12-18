@@ -66,6 +66,15 @@ cells (`periods * dimension combinations * measures`), ranges span at most 366 p
 `registry_context.evaluation_date()` limits live reads to the current period and evaluates releases
 against present rows at the period's reference date (it does not reconstruct historical rows).
 
+A release reads a stored dimension from the current Record whatever the period, so a correction of
+an earlier period uses today's value. To report geography as it was on the reference date, make the
+dimension a derived `vocabulary-code` field that resolves effective-dated assignment rows at
+`registry_context.evaluation_date()`, and put a `temporal-non-overlap` constraint on the assignment
+Record type so a unit has one match on any date (a unit with none lands in `_U`). The derived field
+can name a project vocabulary without repeating its values. `bregctl check` reports
+`breg.statistical-dataset.dimension-mutable-stored-field` for a released dimension that a profile or
+an Action can patch.
+
 See the [configuration reference](../../reference/breg-configuration/#statistical-dataset-declarations)
 for every key and refusal code.
 
@@ -74,6 +83,7 @@ for every key and refusal code.
     statistics_count_on_the_registry_local_date;
     crates/registry-breg/src/statistical_artifacts.rs; crates/registry-breg/src/statistics.rs;
     crates/registry-breg/tests/compiler_statistics.rs; crates/registry-breg/tests/statistics.rs;
+    crates/registry-breg/tests/postgres_statistics_geography.rs;
     crates/registry-breg/tests/postgres_statistics_stock.rs;
     crates/registry-breg/tests/postgres_statistics_byte_limits.rs. */}
 
