@@ -75,6 +75,19 @@ proof.recordId = recordId
 proof.proposalId = proposalId
 check('operator-submitted-correction')
 
+// The reviewer's sign-in covers BReg and Casework. The operator holds a BReg
+// role and no Casework role, yet signs in there: the issuer leaves out the
+// scopes they do not hold instead of refusing. Casework itself refuses the
+// call, and its answer reaches the page unchanged.
+const outsider = new Browser()
+await outsider.signIn('/review/', 'reference-operator', password('OPERATOR_PASSWORD'))
+const outsiderList = await outsider.app('/casework/v1/review-tasks?queue=reviews&accessProfile=staff')
+assert.equal(outsiderList.status, 403, 'Casework did not refuse a person without a Casework role: HTTP ' + outsiderList.status)
+assert.ok(!marked(outsiderList), 'Session, not Casework, answered the call of a person without a Casework role.')
+check('casework-refuses-signed-in-person-without-casework-role', {
+  status: outsiderList.status, code: json(outsiderList).code,
+})
+
 // The reviewer signs in once. Session holds both audience tokens.
 const reviewer = new Browser()
 await reviewer.signIn('/review/', 'reference-reviewer', password('REVIEWER_PASSWORD'))
@@ -165,7 +178,7 @@ proof.reviewDoor = await proveReviewDoor(host, reviewer, proposalId)
 
 // No answer any browser received holds a token value, in a header or the
 // body. Only the count of answers is reported.
-const received = [operator, reviewer, administrator].flatMap(browser => browser.received)
+const received = [operator, outsider, reviewer, administrator].flatMap(browser => browser.received)
 const leaking = received.filter(response => holdsToken(JSON.stringify(response.headers)) || holdsToken(response.body.toString('latin1')))
 assert.equal(leaking.length, 0, leaking.length + ' browser answer(s) held a token value.')
 check('browser-answers-hold-no-token', { answers: received.length })
