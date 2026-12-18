@@ -28,6 +28,73 @@
         ],
         "type": "object"
       },
+      "CredentialStatusChangeRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "caseReference": {
+            "description": "The case this change belongs to: 1 to 256 bytes with no control characters. Only its keyed reference is stored.",
+            "maxLength": 256,
+            "minLength": 1,
+            "type": "string"
+          },
+          "entry": {
+            "description": "The list identifier at the end of the credential's status list URI, a slash, and the credential's idx.",
+            "pattern": "^[A-Za-z0-9_-]{22}/(0|[1-9][0-9]{0,9})$",
+            "type": "string"
+          },
+          "reason": {
+            "description": "The closed reason category.",
+            "pattern": "^[a-z][a-z0-9-]{0,63}$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "entry",
+          "caseReference",
+          "reason"
+        ],
+        "type": "object"
+      },
+      "CredentialStatusOperatorReport": {
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "enum": [
+              "suspend",
+              "revoke",
+              "reinstate"
+            ],
+            "type": "string"
+          },
+          "changed": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "matched": {
+            "description": "Entries the change named.",
+            "minimum": 1,
+            "type": "integer"
+          },
+          "refused": {
+            "description": "Refused entries counted by closed reason; empty in a 200 answer.",
+            "maxProperties": 0,
+            "type": "object"
+          },
+          "unchanged": {
+            "description": "Entries that already held the requested status.",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "action",
+          "matched",
+          "changed",
+          "unchanged",
+          "refused"
+        ],
+        "type": "object"
+      },
       "DisplayColor": {
         "pattern": "^#[0-9A-Fa-f]{6}$",
         "type": "string"
@@ -1468,6 +1535,53 @@
         ],
         "type": "object"
       },
+      "PendingReinstatementPage": {
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "entry": {
+                  "description": "The entry to reinstate, as `<list-id>/<index>`.",
+                  "type": "string"
+                },
+                "observedAt": {
+                  "description": "The source's capture time of that change.",
+                  "format": "date-time",
+                  "type": "string"
+                },
+                "requirement": {
+                  "description": "The requirement the entry was issued for.",
+                  "type": "string"
+                },
+                "sourceRevision": {
+                  "description": "The observed source revision that maps to valid.",
+                  "minimum": 1,
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "entry",
+                "requirement",
+                "sourceRevision",
+                "observedAt"
+              ],
+              "type": "object"
+            },
+            "maxItems": 100,
+            "type": "array"
+          },
+          "nextCursor": {
+            "description": "The cursor of the next page; absent on the last page.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "type": "object"
+      },
       "PresentedCredential": {
         "additionalProperties": false,
         "properties": {
@@ -2013,6 +2127,111 @@
                 "type": "string"
               }
             }
+          },
+          {
+            "properties": {
+              "code": {
+                "enum": [
+                  "idempotency.key-reused"
+                ],
+                "type": "string"
+              },
+              "detail": {
+                "enum": [
+                  "the idempotency key names another request"
+                ],
+                "type": "string"
+              },
+              "failedCheck": false,
+              "status": {
+                "enum": [
+                  409
+                ],
+                "type": "integer"
+              },
+              "title": {
+                "enum": [
+                  "Idempotency key was reused"
+                ],
+                "type": "string"
+              },
+              "type": {
+                "enum": [
+                  "https://id.registrystack.org/problems/registry-evidence/idempotency/key-reused"
+                ],
+                "type": "string"
+              }
+            }
+          },
+          {
+            "properties": {
+              "code": {
+                "enum": [
+                  "idempotency.in-progress"
+                ],
+                "type": "string"
+              },
+              "detail": {
+                "enum": [
+                  "a request under this idempotency key has not finished; repeat it later"
+                ],
+                "type": "string"
+              },
+              "failedCheck": false,
+              "status": {
+                "enum": [
+                  409
+                ],
+                "type": "integer"
+              },
+              "title": {
+                "enum": [
+                  "Idempotent request is in progress"
+                ],
+                "type": "string"
+              },
+              "type": {
+                "enum": [
+                  "https://id.registrystack.org/problems/registry-evidence/idempotency/in-progress"
+                ],
+                "type": "string"
+              }
+            }
+          },
+          {
+            "properties": {
+              "code": {
+                "enum": [
+                  "credential-status.transition-refused"
+                ],
+                "type": "string"
+              },
+              "detail": {
+                "enum": [
+                  "the entry's status does not allow this change; revocation is final"
+                ],
+                "type": "string"
+              },
+              "failedCheck": false,
+              "status": {
+                "enum": [
+                  409
+                ],
+                "type": "integer"
+              },
+              "title": {
+                "enum": [
+                  "Credential status change refused"
+                ],
+                "type": "string"
+              },
+              "type": {
+                "enum": [
+                  "https://id.registrystack.org/problems/registry-evidence/credential-status/transition-refused"
+                ],
+                "type": "string"
+              }
+            }
           }
         ],
         "properties": {
@@ -2031,7 +2250,10 @@
               "evidence.rate-limited",
               "source.unavailable",
               "service.unavailable",
-              "resource.not-found"
+              "resource.not-found",
+              "idempotency.key-reused",
+              "idempotency.in-progress",
+              "credential-status.transition-refused"
             ],
             "type": "string"
           },
@@ -2050,7 +2272,10 @@
               "the Evidence request rate is exhausted",
               "the authoritative source is unavailable",
               "the request could not be served",
-              "the requested resource was not found"
+              "the requested resource was not found",
+              "the idempotency key names another request",
+              "a request under this idempotency key has not finished; repeat it later",
+              "the entry's status does not allow this change; revocation is final"
             ],
             "type": "string"
           },
@@ -2065,6 +2290,7 @@
               403,
               404,
               406,
+              409,
               422,
               429,
               503
@@ -2086,7 +2312,10 @@
               "Evidence request rate is exhausted",
               "Authoritative source is unavailable",
               "Service is unavailable",
-              "Requested resource was not found"
+              "Requested resource was not found",
+              "Idempotency key was reused",
+              "Idempotent request is in progress",
+              "Credential status change refused"
             ],
             "type": "string"
           },
@@ -2109,7 +2338,10 @@
               "https://id.registrystack.org/problems/registry-evidence/evidence/rate-limited",
               "https://id.registrystack.org/problems/registry-evidence/source/unavailable",
               "https://id.registrystack.org/problems/registry-evidence/service/unavailable",
-              "https://id.registrystack.org/problems/registry-evidence/resource/not-found"
+              "https://id.registrystack.org/problems/registry-evidence/resource/not-found",
+              "https://id.registrystack.org/problems/registry-evidence/idempotency/key-reused",
+              "https://id.registrystack.org/problems/registry-evidence/idempotency/in-progress",
+              "https://id.registrystack.org/problems/registry-evidence/credential-status/transition-refused"
             ],
             "type": "string"
           }
@@ -5861,6 +6093,1538 @@
           }
         ],
         "summary": "Produce ordered evidence outcomes for several subjects"
+      }
+    },
+    "/v1/operator/credential-status/pending": {
+      "get": {
+        "description": "Operator surface: present only when credential status is configured, and answering only a caller the operator admission admits; the caller's verified subject is the operator the ledger and the status audit record, keyed under the audit key. This is the HTTP form of the `evidence credential-status` subcommands and runs the same operator change. A page lists entries in list and index order; reinstating an entry approves it. No item carries a selector value.",
+        "operationId": "listPendingReinstatements",
+        "parameters": [
+          {
+            "description": "The nextCursor of the previous page.",
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "maxLength": 256,
+              "type": "string"
+            }
+          },
+          {
+            "description": "At most this many items, 1 to 100; 50 when absent.",
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "maximum": 100,
+              "minimum": 1,
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PendingReinstatementPage"
+                }
+              }
+            },
+            "description": "One page of pending reinstatements",
+            "headers": {
+              "Cache-Control": {
+                "description": "Evidence responses are never cacheable.",
+                "schema": {
+                  "enum": [
+                    "no-store"
+                  ],
+                  "type": "string"
+                }
+              },
+              "traceparent": {
+                "description": "Effective W3C trace context. One valid inbound traceparent is retained; missing, invalid, or duplicate values are replaced and tracestate is never reflected.",
+                "schema": {
+                  "pattern": "^00-(?!0{32}-)[0-9a-f]{32}-(?!0{16}-)[0-9a-f]{16}-[0-9a-f]{2}$",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Problem"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "evidence.invalid-request"
+                          ],
+                          "type": "string"
+                        },
+                        "detail": {
+                          "enum": [
+                            "the Evidence request is invalid"
+                          ],
+                          "type": "string"
+                        },
+                        "status": {
+                          "enum": [
+                            400
+                          ],
+                          "type": "integer"
+                        },
+                        "title": {
+                          "enum": [
+                            "Evidence request is invalid"
+                          ],
+                          "type": "string"
+                        },
+                        "type": {
+                          "enum": [
+                            "https://id.registrystack.org/problems/registry-evidence/evidence/invalid-request"
+                          ],
+                          "type": "string"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "The query names anything but a cursor this route handed out and a limit from 1 to 100",
+            "headers": {
+              "Cache-Control": {
+                "description": "Evidence responses are never cacheable.",
+                "schema": {
+                  "enum": [
+                    "no-store"
+                  ],
+                  "type": "string"
+                }
+              },
+              "traceparent": {
+                "description": "Effective W3C trace context. One valid inbound traceparent is retained; missing, invalid, or duplicate values are replaced and tracestate is never reflected.",
+                "schema": {
+                  "pattern": "^00-(?!0{32}-)[0-9a-f]{32}-(?!0{16}-)[0-9a-f]{16}-[0-9a-f]{2}$",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Problem"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "resource.not-found"
+                          ],
+                          "type": "string"
+                        },
+                        "detail": {
+                          "enum": [
+                            "the requested resource was not found"
+                          ],
+                          "type": "string"
+                        },
+                        "status": {
+                          "enum": [
+                            404
+                          ],
+                          "type": "integer"
+                        },
+                        "title": {
+                          "enum": [
+                            "Requested resource was not found"
+                          ],
+                          "type": "string"
+                        },
+                        "type": {
+                          "enum": [
+                            "https://id.registrystack.org/problems/registry-evidence/resource/not-found"
+                          ],
+                          "type": "string"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Credential status is not configured",
+            "headers": {
+              "Cache-Control": {
+                "description": "Evidence responses are never cacheable.",
+                "schema": {
+                  "enum": [
+                    "no-store"
+                  ],
+                  "type": "string"
+                }
+              },
+              "traceparent": {
+                "description": "Effective W3C trace context. One valid inbound traceparent is retained; missing, invalid, or duplicate values are replaced and tracestate is never reflected.",
+                "schema": {
+                  "pattern": "^00-(?!0{32}-)[0-9a-f]{32}-(?!0{16}-)[0-9a-f]{16}-[0-9a-f]{2}$",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Problem"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "service.unavailable"
+                          ],
+                          "type": "string"
+                        },
+                        "detail": {
+                          "enum": [
+                            "the request could not be served"
+                          ],
+                          "type": "string"
+                        },
+                        "status": {
+                          "enum": [
+                            503
+                          ],
+                          "type": "integer"
+                        },
+                        "title": {
+                          "enum": [
+                            "Service is unavailable"
+                          ],
+                          "type": "string"
+                        },
+                        "type": {
+                          "enum": [
+                            "https://id.registrystack.org/problems/registry-evidence/service/unavailable"
+                          ],
+                          "type": "string"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "The status ledger could not be read",
+            "headers": {
+              "Cache-Control": {
+                "description": "Evidence responses are never cacheable.",
+                "schema": {
+                  "enum": [
+                    "no-store"
+                  ],
+                  "type": "string"
+                }
+              },
+              "traceparent": {
+                "description": "Effective W3C trace context. One valid inbound traceparent is retained; missing, invalid, or duplicate values are replaced and tracestate is never reflected.",
+                "schema": {
+                  "pattern": "^00-(?!0{32}-)[0-9a-f]{32}-(?!0{16}-)[0-9a-f]{16}-[0-9a-f]{2}$",
+                  "type": "string"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "summary": "List suspended entries whose source now says valid"
+      }
+    },
+    "/v1/operator/credential-status/reinstatements": {
+      "post": {
+        "description": "Operator surface: present only when credential status is configured, and answering only a caller the operator admission admits; the caller's verified subject is the operator the ledger and the status audit record, keyed under the audit key. This is the HTTP form of the `evidence credential-status` subcommands and runs the same operator change. The body names one entry as `<list-id>/<index>`, never a selector value. A repeat under the same `Idempotency-Key` and body answers the first answer and changes nothing; another body under the key answers `idempotency.key-reused`, and a key whose first request has not finished answers `idempotency.in-progress`. A key is scoped to the caller and the action. A refusal of the request itself claims no key. This also approves a pending reinstatement. A revoked entry answers `credential-status.transition-refused`.",
+        "operationId": "reinstateCredentialStatus",
+        "parameters": [
+          {
+            "description": "The caller's key for this request. A retry with the same key and body answers the first outcome; another body under the key is refused.",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": true,
+            "schema": {
+              "maxLength": 128,
+              "minLength": 1,
+              "pattern": "^[!-~]+$",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CredentialStatusChangeRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CredentialStatusOperatorReport"
+                }
+              }
+            },
+            "description": "The entry holds the requested status: changed now, or already",
+            "headers": {
+              "Cache-Control": {
+                "description": "Evidence responses are never cacheable.",
+                "schema": {
+                  "enum": [
+                    "no-store"
+                  ],
+                  "type": "string"
+                }
+              },
+              "traceparent": {
+                "description": "Effective W3C trace context. One valid inbound traceparent is retained; missing, invalid, or duplicate values are replaced and tracestate is never reflected.",
+                "schema": {
+                  "pattern": "^00-(?!0{32}-)[0-9a-f]{32}-(?!0{16}-)[0-9a-f]{16}-[0-9a-f]{2}$",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Problem"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "evidence.invalid-request"
+                          ],
+                          "type": "string"
+                        },
+                        "detail": {
+                          "enum": [
+                            "the Evidence request is invalid"
+                          ],
+                          "type": "string"
+                        },
+                        "status": {
+                          "enum": [
+                            400
+                          ],
+                          "type": "integer"
+                        },
+                        "title": {
+                          "enum": [
+                            "Evidence request is invalid"
+                          ],
+                          "type": "string"
+                        },
+                        "type": {
+                          "enum": [
+                            "https://id.registrystack.org/problems/registry-evidence/evidence/invalid-request"
+                          ],
+                          "type": "string"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "The idempotency key, the media type or the body is invalid",
+            "headers": {
+              "Cache-Control": {
+                "description": "Evidence responses are never cacheable.",
+                "schema": {
+                  "enum": [
+                    "no-store"
+                  ],
+                  "type": "string"
+                }
+              },
+              "traceparent": {
+                "description": "Effective W3C trace context. One valid inbound traceparent is retained; missing, invalid, or duplicate values are replaced and tracestate is never reflected.",
+                "schema": {
+                  "pattern": "^00-(?!0{32}-)[0-9a-f]{32}-(?!0{16}-)[0-9a-f]{16}-[0-9a-f]{2}$",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Problem"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "resource.not-found"
+                          ],
+                          "type": "string"
+                        },
+                        "detail": {
+                          "enum": [
+                            "the requested resource was not found"
+                          ],
+                          "type": "string"
+                        },
+                        "status": {
+                          "enum": [
+                            404
+                          ],
+                          "type": "integer"
+                        },
+                        "title": {
+                          "enum": [
+                            "Requested resource was not found"
+                          ],
+                          "type": "string"
+                        },
+                        "type": {
+                          "enum": [
+                            "https://id.registrystack.org/problems/registry-evidence/resource/not-found"
+                          ],
+                          "type": "string"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "No such entry, or credential status is not configured",
+            "headers": {
+              "Cache-Control": {
+                "description": "Evidence responses are never cacheable.",
+                "schema": {
+                  "enum": [
+                    "no-store"
+                  ],
+                  "type": "string"
+                }
+              },
+              "traceparent": {
+                "description": "Effective W3C trace context. One valid inbound traceparent is retained; missing, invalid, or duplicate values are replaced and tracestate is never reflected.",
+                "schema": {
+                  "pattern": "^00-(?!0{32}-)[0-9a-f]{32}-(?!0{16}-)[0-9a-f]{16}-[0-9a-f]{2}$",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "allOf": [
+                        {
+                          "$ref": "#/components/schemas/Problem"
+                        },
+                        {
+                          "properties": {
+                            "code": {
+                              "enum": [
+                                "idempotency.key-reused"
+                              ],
+                              "type": "string"
+                            },
+                            "detail": {
+                              "enum": [
+                                "the idempotency key names another request"
+                              ],
+                              "type": "string"
+                            },
+                            "status": {
+                              "enum": [
+                                409
+                              ],
+                              "type": "integer"
+                            },
+                            "title": {
+                              "enum": [
+                                "Idempotency key was reused"
+                              ],
+                              "type": "string"
+                            },
+                            "type": {
+                              "enum": [
+                                "https://id.registrystack.org/problems/registry-evidence/idempotency/key-reused"
+                              ],
+                              "type": "string"
+                            }
+                          },
+                          "type": "object"
+                        }
+                      ]
+                    },
+                    {
+                      "allOf": [
+                        {
+                          "$ref": "#/components/schemas/Problem"
+                        },
+                        {
+                          "properties": {
+                            "code": {
+                              "enum": [
+                                "idempotency.in-progress"
+                              ],
+                              "type": "string"
+                            },
+                            "detail": {
+                              "enum": [
+                                "a request under this idempotency key has not finished; repeat it later"
+                              ],
+                              "type": "string"
+                            },
+                            "status": {
+                              "enum": [
+                                409
+                              ],
+                              "type": "integer"
+                            },
+                            "title": {
+                              "enum": [
+                                "Idempotent request is in progress"
+                              ],
+                              "type": "string"
+                            },
+                            "type": {
+                              "enum": [
+                                "https://id.registrystack.org/problems/registry-evidence/idempotency/in-progress"
+                              ],
+                              "type": "string"
+                            }
+                          },
+                          "type": "object"
+                        }
+                      ]
+                    },
+                    {
+                      "allOf": [
+                        {
+                          "$ref": "#/components/schemas/Problem"
+                        },
+                        {
+                          "properties": {
+                            "code": {
+                              "enum": [
+                                "credential-status.transition-refused"
+                              ],
+                              "type": "string"
+                            },
+                            "detail": {
+                              "enum": [
+                                "the entry's status does not allow this change; revocation is final"
+                              ],
+                              "type": "string"
+                            },
+                            "status": {
+                              "enum": [
+                                409
+                              ],
+                              "type": "integer"
+                            },
+                            "title": {
+                              "enum": [
+                                "Credential status change refused"
+                              ],
+                              "type": "string"
+                            },
+                            "type": {
+                              "enum": [
+                                "https://id.registrystack.org/problems/registry-evidence/credential-status/transition-refused"
+                              ],
+                              "type": "string"
+                            }
+                          },
+                          "type": "object"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "The key names another request or has not finished, or the entry's status does not allow the change",
+            "headers": {
+              "Cache-Control": {
+                "description": "Evidence responses are never cacheable.",
+                "schema": {
+                  "enum": [
+                    "no-store"
+                  ],
+                  "type": "string"
+                }
+              },
+              "traceparent": {
+                "description": "Effective W3C trace context. One valid inbound traceparent is retained; missing, invalid, or duplicate values are replaced and tracestate is never reflected.",
+                "schema": {
+                  "pattern": "^00-(?!0{32}-)[0-9a-f]{32}-(?!0{16}-)[0-9a-f]{16}-[0-9a-f]{2}$",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Problem"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "service.unavailable"
+                          ],
+                          "type": "string"
+                        },
+                        "detail": {
+                          "enum": [
+                            "the request could not be served"
+                          ],
+                          "type": "string"
+                        },
+                        "status": {
+                          "enum": [
+                            503
+                          ],
+                          "type": "integer"
+                        },
+                        "title": {
+                          "enum": [
+                            "Service is unavailable"
+                          ],
+                          "type": "string"
+                        },
+                        "type": {
+                          "enum": [
+                            "https://id.registrystack.org/problems/registry-evidence/service/unavailable"
+                          ],
+                          "type": "string"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "The status ledger or the audit could not take the change; nothing changed, and a repeat under the key runs it",
+            "headers": {
+              "Cache-Control": {
+                "description": "Evidence responses are never cacheable.",
+                "schema": {
+                  "enum": [
+                    "no-store"
+                  ],
+                  "type": "string"
+                }
+              },
+              "traceparent": {
+                "description": "Effective W3C trace context. One valid inbound traceparent is retained; missing, invalid, or duplicate values are replaced and tracestate is never reflected.",
+                "schema": {
+                  "pattern": "^00-(?!0{32}-)[0-9a-f]{32}-(?!0{16}-)[0-9a-f]{16}-[0-9a-f]{2}$",
+                  "type": "string"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "summary": "Move one suspended status entry back to valid"
+      }
+    },
+    "/v1/operator/credential-status/revocations": {
+      "post": {
+        "description": "Operator surface: present only when credential status is configured, and answering only a caller the operator admission admits; the caller's verified subject is the operator the ledger and the status audit record, keyed under the audit key. This is the HTTP form of the `evidence credential-status` subcommands and runs the same operator change. The body names one entry as `<list-id>/<index>`, never a selector value. A repeat under the same `Idempotency-Key` and body answers the first answer and changes nothing; another body under the key answers `idempotency.key-reused`, and a key whose first request has not finished answers `idempotency.in-progress`. A key is scoped to the caller and the action. A refusal of the request itself claims no key. Revocation is final: no later change moves the entry.",
+        "operationId": "revokeCredentialStatus",
+        "parameters": [
+          {
+            "description": "The caller's key for this request. A retry with the same key and body answers the first outcome; another body under the key is refused.",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": true,
+            "schema": {
+              "maxLength": 128,
+              "minLength": 1,
+              "pattern": "^[!-~]+$",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CredentialStatusChangeRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CredentialStatusOperatorReport"
+                }
+              }
+            },
+            "description": "The entry holds the requested status: changed now, or already",
+            "headers": {
+              "Cache-Control": {
+                "description": "Evidence responses are never cacheable.",
+                "schema": {
+                  "enum": [
+                    "no-store"
+                  ],
+                  "type": "string"
+                }
+              },
+              "traceparent": {
+                "description": "Effective W3C trace context. One valid inbound traceparent is retained; missing, invalid, or duplicate values are replaced and tracestate is never reflected.",
+                "schema": {
+                  "pattern": "^00-(?!0{32}-)[0-9a-f]{32}-(?!0{16}-)[0-9a-f]{16}-[0-9a-f]{2}$",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Problem"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "evidence.invalid-request"
+                          ],
+                          "type": "string"
+                        },
+                        "detail": {
+                          "enum": [
+                            "the Evidence request is invalid"
+                          ],
+                          "type": "string"
+                        },
+                        "status": {
+                          "enum": [
+                            400
+                          ],
+                          "type": "integer"
+                        },
+                        "title": {
+                          "enum": [
+                            "Evidence request is invalid"
+                          ],
+                          "type": "string"
+                        },
+                        "type": {
+                          "enum": [
+                            "https://id.registrystack.org/problems/registry-evidence/evidence/invalid-request"
+                          ],
+                          "type": "string"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "The idempotency key, the media type or the body is invalid",
+            "headers": {
+              "Cache-Control": {
+                "description": "Evidence responses are never cacheable.",
+                "schema": {
+                  "enum": [
+                    "no-store"
+                  ],
+                  "type": "string"
+                }
+              },
+              "traceparent": {
+                "description": "Effective W3C trace context. One valid inbound traceparent is retained; missing, invalid, or duplicate values are replaced and tracestate is never reflected.",
+                "schema": {
+                  "pattern": "^00-(?!0{32}-)[0-9a-f]{32}-(?!0{16}-)[0-9a-f]{16}-[0-9a-f]{2}$",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Problem"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "resource.not-found"
+                          ],
+                          "type": "string"
+                        },
+                        "detail": {
+                          "enum": [
+                            "the requested resource was not found"
+                          ],
+                          "type": "string"
+                        },
+                        "status": {
+                          "enum": [
+                            404
+                          ],
+                          "type": "integer"
+                        },
+                        "title": {
+                          "enum": [
+                            "Requested resource was not found"
+                          ],
+                          "type": "string"
+                        },
+                        "type": {
+                          "enum": [
+                            "https://id.registrystack.org/problems/registry-evidence/resource/not-found"
+                          ],
+                          "type": "string"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "No such entry, or credential status is not configured",
+            "headers": {
+              "Cache-Control": {
+                "description": "Evidence responses are never cacheable.",
+                "schema": {
+                  "enum": [
+                    "no-store"
+                  ],
+                  "type": "string"
+                }
+              },
+              "traceparent": {
+                "description": "Effective W3C trace context. One valid inbound traceparent is retained; missing, invalid, or duplicate values are replaced and tracestate is never reflected.",
+                "schema": {
+                  "pattern": "^00-(?!0{32}-)[0-9a-f]{32}-(?!0{16}-)[0-9a-f]{16}-[0-9a-f]{2}$",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "allOf": [
+                        {
+                          "$ref": "#/components/schemas/Problem"
+                        },
+                        {
+                          "properties": {
+                            "code": {
+                              "enum": [
+                                "idempotency.key-reused"
+                              ],
+                              "type": "string"
+                            },
+                            "detail": {
+                              "enum": [
+                                "the idempotency key names another request"
+                              ],
+                              "type": "string"
+                            },
+                            "status": {
+                              "enum": [
+                                409
+                              ],
+                              "type": "integer"
+                            },
+                            "title": {
+                              "enum": [
+                                "Idempotency key was reused"
+                              ],
+                              "type": "string"
+                            },
+                            "type": {
+                              "enum": [
+                                "https://id.registrystack.org/problems/registry-evidence/idempotency/key-reused"
+                              ],
+                              "type": "string"
+                            }
+                          },
+                          "type": "object"
+                        }
+                      ]
+                    },
+                    {
+                      "allOf": [
+                        {
+                          "$ref": "#/components/schemas/Problem"
+                        },
+                        {
+                          "properties": {
+                            "code": {
+                              "enum": [
+                                "idempotency.in-progress"
+                              ],
+                              "type": "string"
+                            },
+                            "detail": {
+                              "enum": [
+                                "a request under this idempotency key has not finished; repeat it later"
+                              ],
+                              "type": "string"
+                            },
+                            "status": {
+                              "enum": [
+                                409
+                              ],
+                              "type": "integer"
+                            },
+                            "title": {
+                              "enum": [
+                                "Idempotent request is in progress"
+                              ],
+                              "type": "string"
+                            },
+                            "type": {
+                              "enum": [
+                                "https://id.registrystack.org/problems/registry-evidence/idempotency/in-progress"
+                              ],
+                              "type": "string"
+                            }
+                          },
+                          "type": "object"
+                        }
+                      ]
+                    },
+                    {
+                      "allOf": [
+                        {
+                          "$ref": "#/components/schemas/Problem"
+                        },
+                        {
+                          "properties": {
+                            "code": {
+                              "enum": [
+                                "credential-status.transition-refused"
+                              ],
+                              "type": "string"
+                            },
+                            "detail": {
+                              "enum": [
+                                "the entry's status does not allow this change; revocation is final"
+                              ],
+                              "type": "string"
+                            },
+                            "status": {
+                              "enum": [
+                                409
+                              ],
+                              "type": "integer"
+                            },
+                            "title": {
+                              "enum": [
+                                "Credential status change refused"
+                              ],
+                              "type": "string"
+                            },
+                            "type": {
+                              "enum": [
+                                "https://id.registrystack.org/problems/registry-evidence/credential-status/transition-refused"
+                              ],
+                              "type": "string"
+                            }
+                          },
+                          "type": "object"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "The key names another request or has not finished, or the entry's status does not allow the change",
+            "headers": {
+              "Cache-Control": {
+                "description": "Evidence responses are never cacheable.",
+                "schema": {
+                  "enum": [
+                    "no-store"
+                  ],
+                  "type": "string"
+                }
+              },
+              "traceparent": {
+                "description": "Effective W3C trace context. One valid inbound traceparent is retained; missing, invalid, or duplicate values are replaced and tracestate is never reflected.",
+                "schema": {
+                  "pattern": "^00-(?!0{32}-)[0-9a-f]{32}-(?!0{16}-)[0-9a-f]{16}-[0-9a-f]{2}$",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Problem"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "service.unavailable"
+                          ],
+                          "type": "string"
+                        },
+                        "detail": {
+                          "enum": [
+                            "the request could not be served"
+                          ],
+                          "type": "string"
+                        },
+                        "status": {
+                          "enum": [
+                            503
+                          ],
+                          "type": "integer"
+                        },
+                        "title": {
+                          "enum": [
+                            "Service is unavailable"
+                          ],
+                          "type": "string"
+                        },
+                        "type": {
+                          "enum": [
+                            "https://id.registrystack.org/problems/registry-evidence/service/unavailable"
+                          ],
+                          "type": "string"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "The status ledger or the audit could not take the change; nothing changed, and a repeat under the key runs it",
+            "headers": {
+              "Cache-Control": {
+                "description": "Evidence responses are never cacheable.",
+                "schema": {
+                  "enum": [
+                    "no-store"
+                  ],
+                  "type": "string"
+                }
+              },
+              "traceparent": {
+                "description": "Effective W3C trace context. One valid inbound traceparent is retained; missing, invalid, or duplicate values are replaced and tracestate is never reflected.",
+                "schema": {
+                  "pattern": "^00-(?!0{32}-)[0-9a-f]{32}-(?!0{16}-)[0-9a-f]{16}-[0-9a-f]{2}$",
+                  "type": "string"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "summary": "Revoke one status entry"
+      }
+    },
+    "/v1/operator/credential-status/suspensions": {
+      "post": {
+        "description": "Operator surface: present only when credential status is configured, and answering only a caller the operator admission admits; the caller's verified subject is the operator the ledger and the status audit record, keyed under the audit key. This is the HTTP form of the `evidence credential-status` subcommands and runs the same operator change. The body names one entry as `<list-id>/<index>`, never a selector value. A repeat under the same `Idempotency-Key` and body answers the first answer and changes nothing; another body under the key answers `idempotency.key-reused`, and a key whose first request has not finished answers `idempotency.in-progress`. A key is scoped to the caller and the action. A refusal of the request itself claims no key. A revoked entry answers `credential-status.transition-refused`.",
+        "operationId": "suspendCredentialStatus",
+        "parameters": [
+          {
+            "description": "The caller's key for this request. A retry with the same key and body answers the first outcome; another body under the key is refused.",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": true,
+            "schema": {
+              "maxLength": 128,
+              "minLength": 1,
+              "pattern": "^[!-~]+$",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CredentialStatusChangeRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CredentialStatusOperatorReport"
+                }
+              }
+            },
+            "description": "The entry holds the requested status: changed now, or already",
+            "headers": {
+              "Cache-Control": {
+                "description": "Evidence responses are never cacheable.",
+                "schema": {
+                  "enum": [
+                    "no-store"
+                  ],
+                  "type": "string"
+                }
+              },
+              "traceparent": {
+                "description": "Effective W3C trace context. One valid inbound traceparent is retained; missing, invalid, or duplicate values are replaced and tracestate is never reflected.",
+                "schema": {
+                  "pattern": "^00-(?!0{32}-)[0-9a-f]{32}-(?!0{16}-)[0-9a-f]{16}-[0-9a-f]{2}$",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Problem"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "evidence.invalid-request"
+                          ],
+                          "type": "string"
+                        },
+                        "detail": {
+                          "enum": [
+                            "the Evidence request is invalid"
+                          ],
+                          "type": "string"
+                        },
+                        "status": {
+                          "enum": [
+                            400
+                          ],
+                          "type": "integer"
+                        },
+                        "title": {
+                          "enum": [
+                            "Evidence request is invalid"
+                          ],
+                          "type": "string"
+                        },
+                        "type": {
+                          "enum": [
+                            "https://id.registrystack.org/problems/registry-evidence/evidence/invalid-request"
+                          ],
+                          "type": "string"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "The idempotency key, the media type or the body is invalid",
+            "headers": {
+              "Cache-Control": {
+                "description": "Evidence responses are never cacheable.",
+                "schema": {
+                  "enum": [
+                    "no-store"
+                  ],
+                  "type": "string"
+                }
+              },
+              "traceparent": {
+                "description": "Effective W3C trace context. One valid inbound traceparent is retained; missing, invalid, or duplicate values are replaced and tracestate is never reflected.",
+                "schema": {
+                  "pattern": "^00-(?!0{32}-)[0-9a-f]{32}-(?!0{16}-)[0-9a-f]{16}-[0-9a-f]{2}$",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Problem"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "resource.not-found"
+                          ],
+                          "type": "string"
+                        },
+                        "detail": {
+                          "enum": [
+                            "the requested resource was not found"
+                          ],
+                          "type": "string"
+                        },
+                        "status": {
+                          "enum": [
+                            404
+                          ],
+                          "type": "integer"
+                        },
+                        "title": {
+                          "enum": [
+                            "Requested resource was not found"
+                          ],
+                          "type": "string"
+                        },
+                        "type": {
+                          "enum": [
+                            "https://id.registrystack.org/problems/registry-evidence/resource/not-found"
+                          ],
+                          "type": "string"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "No such entry, or credential status is not configured",
+            "headers": {
+              "Cache-Control": {
+                "description": "Evidence responses are never cacheable.",
+                "schema": {
+                  "enum": [
+                    "no-store"
+                  ],
+                  "type": "string"
+                }
+              },
+              "traceparent": {
+                "description": "Effective W3C trace context. One valid inbound traceparent is retained; missing, invalid, or duplicate values are replaced and tracestate is never reflected.",
+                "schema": {
+                  "pattern": "^00-(?!0{32}-)[0-9a-f]{32}-(?!0{16}-)[0-9a-f]{16}-[0-9a-f]{2}$",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "allOf": [
+                        {
+                          "$ref": "#/components/schemas/Problem"
+                        },
+                        {
+                          "properties": {
+                            "code": {
+                              "enum": [
+                                "idempotency.key-reused"
+                              ],
+                              "type": "string"
+                            },
+                            "detail": {
+                              "enum": [
+                                "the idempotency key names another request"
+                              ],
+                              "type": "string"
+                            },
+                            "status": {
+                              "enum": [
+                                409
+                              ],
+                              "type": "integer"
+                            },
+                            "title": {
+                              "enum": [
+                                "Idempotency key was reused"
+                              ],
+                              "type": "string"
+                            },
+                            "type": {
+                              "enum": [
+                                "https://id.registrystack.org/problems/registry-evidence/idempotency/key-reused"
+                              ],
+                              "type": "string"
+                            }
+                          },
+                          "type": "object"
+                        }
+                      ]
+                    },
+                    {
+                      "allOf": [
+                        {
+                          "$ref": "#/components/schemas/Problem"
+                        },
+                        {
+                          "properties": {
+                            "code": {
+                              "enum": [
+                                "idempotency.in-progress"
+                              ],
+                              "type": "string"
+                            },
+                            "detail": {
+                              "enum": [
+                                "a request under this idempotency key has not finished; repeat it later"
+                              ],
+                              "type": "string"
+                            },
+                            "status": {
+                              "enum": [
+                                409
+                              ],
+                              "type": "integer"
+                            },
+                            "title": {
+                              "enum": [
+                                "Idempotent request is in progress"
+                              ],
+                              "type": "string"
+                            },
+                            "type": {
+                              "enum": [
+                                "https://id.registrystack.org/problems/registry-evidence/idempotency/in-progress"
+                              ],
+                              "type": "string"
+                            }
+                          },
+                          "type": "object"
+                        }
+                      ]
+                    },
+                    {
+                      "allOf": [
+                        {
+                          "$ref": "#/components/schemas/Problem"
+                        },
+                        {
+                          "properties": {
+                            "code": {
+                              "enum": [
+                                "credential-status.transition-refused"
+                              ],
+                              "type": "string"
+                            },
+                            "detail": {
+                              "enum": [
+                                "the entry's status does not allow this change; revocation is final"
+                              ],
+                              "type": "string"
+                            },
+                            "status": {
+                              "enum": [
+                                409
+                              ],
+                              "type": "integer"
+                            },
+                            "title": {
+                              "enum": [
+                                "Credential status change refused"
+                              ],
+                              "type": "string"
+                            },
+                            "type": {
+                              "enum": [
+                                "https://id.registrystack.org/problems/registry-evidence/credential-status/transition-refused"
+                              ],
+                              "type": "string"
+                            }
+                          },
+                          "type": "object"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "The key names another request or has not finished, or the entry's status does not allow the change",
+            "headers": {
+              "Cache-Control": {
+                "description": "Evidence responses are never cacheable.",
+                "schema": {
+                  "enum": [
+                    "no-store"
+                  ],
+                  "type": "string"
+                }
+              },
+              "traceparent": {
+                "description": "Effective W3C trace context. One valid inbound traceparent is retained; missing, invalid, or duplicate values are replaced and tracestate is never reflected.",
+                "schema": {
+                  "pattern": "^00-(?!0{32}-)[0-9a-f]{32}-(?!0{16}-)[0-9a-f]{16}-[0-9a-f]{2}$",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Problem"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "service.unavailable"
+                          ],
+                          "type": "string"
+                        },
+                        "detail": {
+                          "enum": [
+                            "the request could not be served"
+                          ],
+                          "type": "string"
+                        },
+                        "status": {
+                          "enum": [
+                            503
+                          ],
+                          "type": "integer"
+                        },
+                        "title": {
+                          "enum": [
+                            "Service is unavailable"
+                          ],
+                          "type": "string"
+                        },
+                        "type": {
+                          "enum": [
+                            "https://id.registrystack.org/problems/registry-evidence/service/unavailable"
+                          ],
+                          "type": "string"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "The status ledger or the audit could not take the change; nothing changed, and a repeat under the key runs it",
+            "headers": {
+              "Cache-Control": {
+                "description": "Evidence responses are never cacheable.",
+                "schema": {
+                  "enum": [
+                    "no-store"
+                  ],
+                  "type": "string"
+                }
+              },
+              "traceparent": {
+                "description": "Effective W3C trace context. One valid inbound traceparent is retained; missing, invalid, or duplicate values are replaced and tracestate is never reflected.",
+                "schema": {
+                  "pattern": "^00-(?!0{32}-)[0-9a-f]{32}-(?!0{16}-)[0-9a-f]{16}-[0-9a-f]{2}$",
+                  "type": "string"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "summary": "Suspend one status entry"
       }
     },
     "/v1/public-check": {
