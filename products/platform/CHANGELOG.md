@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- The webhook `DeliveryWorker` now drains back-to-back deliverable hooks
+  without sleeping `WORKER_POLL_INTERVAL` between deliveries, keeping the
+  100 ms sleep on idle polls and errors.
+- Dispatch and webhook retention pruning use set-based `unnest` / `ANY($1)`
+  deletes instead of per-row loops, and Dispatch returns `attempt_started_at`
+  and `transaction_timestamp()` inline from lease and claim queries.
+- Product PostgreSQL pools now apply `registry_platform_postgres::set_socket_defaults`
+  uniformly for TCP keepalive intervals and `tcp_user_timeout`.
 - Update Wasmtime LTS to 48.0.12 in the platform executor and BReg handler SDK
   for RUSTSEC-2026-0691, RUSTSEC-2026-0692 and RUSTSEC-2026-0693.
 - BREAKING: `rstack dev` browser previews always sign people in through

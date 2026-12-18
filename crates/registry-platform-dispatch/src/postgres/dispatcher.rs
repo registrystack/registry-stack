@@ -439,8 +439,8 @@ impl<S: DispatchStore> Dispatcher<S> {
         let attempt_timeout_ms = milliseconds(decoded.policy.attempt_timeout)?;
         let allowance_ms = milliseconds(LEASE_FINALIZATION_ALLOWANCE)?;
         let lease_token = Uuid::new_v4();
-        let changed = transaction
-            .execute(
+        let leased_row = transaction
+            .query_opt(
                 &self.inner.statements.lease,
                 &[
                     &key.id(),
@@ -458,10 +458,10 @@ impl<S: DispatchStore> Dispatcher<S> {
                 self.refused(TransitionCode::ClaimUpdateFailed);
                 DispatchError::Unavailable
             })?;
-        if changed != 1 {
+        let Some(leased_row) = leased_row else {
             return Err(DispatchError::Unavailable);
-        }
-        let attempt_started_at = database_now(&transaction).await?;
+        };
+        let attempt_started_at = leased_row.try_get::<_, SystemTime>(0)?;
         let job = LeasedJob {
             key,
             generation,
@@ -539,13 +539,13 @@ impl<S: DispatchStore> Dispatcher<S> {
             refusal: None,
         };
         let decoded = store
-            .decode_claim(row, 4)
+            .decode_claim(row, 5)
             .map_err(|refusal| match refusal {
                 ClaimRefusal::Unavailable => unreadable,
                 ClaimRefusal::PolicyRefused => refused,
             })?;
         if let Some(expires_at) = decoded.policy.expires_at {
-            let now = database_now(transaction).await.map_err(|_| expiry_failed)?;
+            let now = row.try_get::<_, SystemTime>(4).map_err(|_| expiry_failed)?;
             if expires_at <= now {
                 let record = store.claim_record(&decoded.job);
                 let disposition = self
@@ -1931,7 +1931,8 @@ fn render_statements(table: &JobTable, sql: &DispatchSql) -> Result<Statements, 
     };
     Ok(Statements {
         claim: format!(
-            "SELECT state.{id}, state.{part}, state.generation, state.attempt{columns}
+            "SELECT state.{id}, state.{part}, state.generation, state.attempt,
+                    transaction_timestamp(){columns}
                FROM {qualified} AS state
                {joins}
               WHERE state.state = 'pending'
@@ -1958,7 +1959,8 @@ fn render_statements(table: &JobTable, sql: &DispatchSql) -> Result<Statements, 
                 AND {part} = $2
                 AND generation = $3
                 AND state = 'pending'
-                AND attempt = $4"
+                AND attempt = $4
+          RETURNING attempt_started_at"
         ),
         expire_claimed: format!(
             "UPDATE {qualified}
@@ -2029,4 +2031,53 @@ fn render_statements(table: &JobTable, sql: &DispatchSql) -> Result<Statements, 
             ]),
         ),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{render_statements, DispatchSql, JobTable, SelectSql};
+
+    #[test]
+    fn claim_and_lease_statements_return_transaction_timestamps_inline() {
+        let table = JobTable::new("product", "jobs", "job_id", "part").expect("valid table");
+        let select = SelectSql {
+            columns: "extra.payload",
+            joins: "JOIN {schema}.extra AS extra ON extra.job_id = state.job_id",
+            predicate: "TRUE",
+        };
+        let sql = DispatchSql {
+            claim: select,
+            lapsed: select,
+            expiry: None,
+            target: select,
+        };
+        let statements = render_statements(&table, &sql).expect("valid statements");
+        let claim_select = statements
+            .claim
+            .split_once("FROM")
+            .expect("claim has FROM clause")
+            .0;
+        let columns: Vec<&str> = claim_select
+            .trim()
+            .strip_prefix("SELECT")
+            .expect("claim starts with SELECT")
+            .split(',')
+            .map(str::trim)
+            .collect();
+        assert_eq!(
+            columns,
+            vec![
+                "state.job_id",
+                "state.part",
+                "state.generation",
+                "state.attempt",
+                "transaction_timestamp()",
+                "extra.payload",
+            ]
+        );
+        assert!(statements
+            .lease
+            .trim_end()
+            .ends_with("RETURNING attempt_started_at"));
+    }
 }

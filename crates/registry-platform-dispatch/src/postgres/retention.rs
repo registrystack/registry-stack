@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! Bounded terminal metadata deletion within the consumer's transaction.
+use std::collections::HashSet;
 use std::time::SystemTime;
 
 use tokio_postgres::Transaction;
+use uuid::Uuid;
 
 use super::{JobKey, JobTable};
 
@@ -67,6 +69,33 @@ impl From<tokio_postgres::Error> for RetentionError {
 /// # Errors
 /// Returns [`RetentionError::BatchBound`] for more than [`MAX_PRUNE_BATCH`]
 /// candidates, and the value-free database cause for a failed statement.
+fn prune_terminal_sql(table: &JobTable) -> String {
+    format!(
+        "DELETE FROM {table} AS t
+         USING unnest($1::uuid[], $2::text[]) AS c(id, part)
+         WHERE t.{id} = c.id AND t.{part} = c.part
+           AND ((t.updated_at <= $3
+                 AND ((t.state='delivered' AND t.delivered_at <= $3)
+                   OR (t.state='expired' AND t.expired_at <= $3)
+                   OR t.state='cancelled'))
+             OR (t.state='dead-lettered' AND t.dead_lettered_at <= $3 AND t.expired_at IS NOT NULL))
+         RETURNING t.{id}, t.{part}",
+        table = table.qualified(),
+        id = table.id_column(),
+        part = table.part_column(),
+    )
+}
+
+fn order_deleted_keys(candidates: &[JobKey], mut returned: HashSet<(Uuid, String)>) -> Vec<JobKey> {
+    let mut deleted = Vec::with_capacity(returned.len());
+    for key in candidates {
+        if returned.remove(&(key.id(), key.part().to_owned())) {
+            deleted.push(key.clone());
+        }
+    }
+    deleted
+}
+
 pub async fn prune_terminal(
     transaction: &Transaction<'_>,
     table: &JobTable,
@@ -76,35 +105,30 @@ pub async fn prune_terminal(
     if candidates.len() > MAX_PRUNE_BATCH {
         return Err(RetentionError::BatchBound);
     }
-    let statement = transaction
-        .prepare(&format!(
-            "DELETE FROM {table} WHERE {id}=$1 AND {part}=$2
-         AND ((updated_at <= $3
-               AND ((state='delivered' AND delivered_at <= $3)
-                 OR (state='expired' AND expired_at <= $3)
-                 OR state='cancelled'))
-           OR (state='dead-lettered' AND dead_lettered_at <= $3 AND expired_at IS NOT NULL))",
-            table = table.qualified(),
-            id = table.id_column(),
-            part = table.part_column(),
-        ))
-        .await?;
-    let mut deleted = Vec::new();
-    for key in candidates {
-        if transaction
-            .execute(&statement, &[&key.id(), &key.part(), &before])
-            .await?
-            == 1
-        {
-            deleted.push(key.clone());
-        }
+    if candidates.is_empty() {
+        return Ok(Vec::new());
     }
-    Ok(deleted)
+    let ids: Vec<Uuid> = candidates.iter().map(JobKey::id).collect();
+    let parts: Vec<&str> = candidates.iter().map(JobKey::part).collect();
+    let rows = transaction
+        .query(&prune_terminal_sql(table), &[&ids, &parts, &before])
+        .await?;
+    let mut returned = HashSet::with_capacity(rows.len());
+    for row in rows {
+        let id: Uuid = row.try_get(0)?;
+        let part: String = row.try_get(1)?;
+        returned.insert((id, part));
+    }
+    Ok(order_deleted_keys(candidates, returned))
 }
 
 #[cfg(test)]
 mod tests {
-    use super::RetentionError;
+    use std::collections::HashSet;
+
+    use uuid::Uuid;
+
+    use super::{order_deleted_keys, prune_terminal_sql, JobKey, JobTable, RetentionError};
 
     #[test]
     fn a_retention_failure_names_its_cause_and_only_its_sqlstate() {
@@ -116,5 +140,38 @@ mod tests {
         );
         assert_eq!(RetentionError::Client.sqlstate(), None);
         assert!(RetentionError::BatchBound.to_string().contains("256"));
+    }
+
+    #[test]
+    fn prune_terminal_sql_uses_set_based_unnest_with_qualified_columns() {
+        let table = JobTable::new("product", "jobs", "id", "part").expect("valid table");
+        let sql = prune_terminal_sql(&table);
+        assert!(sql.contains("DELETE FROM product.jobs AS t"));
+        assert!(sql.contains("USING unnest($1::uuid[], $2::text[]) AS c(id, part)"));
+        assert!(sql.contains("WHERE t.id = c.id AND t.part = c.part"));
+        assert!(sql.contains("t.updated_at <= $3"));
+        assert!(sql.contains("t.state='delivered' AND t.delivered_at <= $3"));
+        assert!(sql.contains("t.state='expired' AND t.expired_at <= $3"));
+        assert!(sql.contains("t.state='cancelled'"));
+        assert!(sql.contains(
+            "t.state='dead-lettered' AND t.dead_lettered_at <= $3 AND t.expired_at IS NOT NULL"
+        ));
+        assert!(sql.contains("RETURNING t.id, t.part"));
+    }
+
+    #[test]
+    fn order_deleted_keys_preserves_candidate_order_and_deduplicates() {
+        let first = JobKey::new(Uuid::from_u128(1), "alpha").expect("key");
+        let second = JobKey::new(Uuid::from_u128(2), "beta").expect("key");
+        let third = JobKey::new(Uuid::from_u128(3), "gamma").expect("key");
+        let candidates = vec![first.clone(), second.clone(), third.clone(), first.clone()];
+        let returned = HashSet::from([
+            (third.id(), third.part().to_owned()),
+            (first.id(), first.part().to_owned()),
+        ]);
+        assert_eq!(
+            order_deleted_keys(&candidates, returned),
+            vec![first, third]
+        );
     }
 }
