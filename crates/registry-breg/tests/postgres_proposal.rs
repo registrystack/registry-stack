@@ -1727,12 +1727,14 @@ async fn known_proposal_http_authorization_refusals_are_value_free_and_audit_gat
     );
     for suffix in ["review-context", "review-status"] {
         let before = fixture.audit_capture.entries().len();
-        let response = registry_platform_httputil::reqwest_client().get(format!(
-            "{}/v1/proposals/{id}/{suffix}?accessProfile=reviewer",
-            fixture.http.base_url
-        )).send()
-        .await
-        .unwrap();
+        let response = registry_platform_httputil::reqwest_client()
+            .get(format!(
+                "{}/v1/proposals/{id}/{suffix}?accessProfile=reviewer",
+                fixture.http.base_url
+            ))
+            .send()
+            .await
+            .unwrap();
         assert_eq!(response.status(), reqwest::StatusCode::OK, "{suffix}");
         let entries = fixture.audit_capture.entries();
         assert_eq!(
@@ -1761,12 +1763,14 @@ async fn known_proposal_http_authorization_refusals_are_value_free_and_audit_gat
         ),
     ] {
         let before = fixture.audit_capture.entries().len();
-        let response = registry_platform_httputil::reqwest_client().get(format!(
-            "{}/v1/proposals/{unknown}/{suffix}",
-            fixture.http.base_url
-        )).send()
-        .await
-        .unwrap();
+        let response = registry_platform_httputil::reqwest_client()
+            .get(format!(
+                "{}/v1/proposals/{unknown}/{suffix}",
+                fixture.http.base_url
+            ))
+            .send()
+            .await
+            .unwrap();
         assert_eq!(response.status(), expected_status, "{suffix}");
         let entries = fixture.audit_capture.entries();
         assert_eq!(entries.len(), before + 1, "{suffix}");
@@ -1832,13 +1836,15 @@ async fn proposal_review_reads_release_no_values_when_either_audit_append_fails(
             .value;
         let before = fixture.audit_capture.entries().len();
         fixture.audit_capture.fail_after(accepted);
-        let response = registry_platform_httputil::reqwest_client().get(format!(
-            "{}/v1/proposals/{}/{suffix}?accessProfile=clerk",
-            fixture.http.base_url,
-            submitted.id()
-        )).send()
-        .await
-        .unwrap();
+        let response = registry_platform_httputil::reqwest_client()
+            .get(format!(
+                "{}/v1/proposals/{}/{suffix}?accessProfile=clerk",
+                fixture.http.base_url,
+                submitted.id()
+            ))
+            .send()
+            .await
+            .unwrap();
         assert_eq!(
             response.status(),
             reqwest::StatusCode::SERVICE_UNAVAILABLE,
@@ -1966,7 +1972,11 @@ async fn proposal_list_pages_valid_large_inputs_without_losing_later_proposals()
         let path = cursor
             .as_ref()
             .map_or_else(|| path.clone(), |cursor| format!("{path}&cursor={cursor}"));
-        let response = registry_platform_httputil::reqwest_client().get(path).send().await.unwrap();
+        let response = registry_platform_httputil::reqwest_client()
+            .get(path)
+            .send()
+            .await
+            .unwrap();
         let status = response.status();
         let bytes = response.bytes().await.unwrap();
         assert_eq!(status, reqwest::StatusCode::OK);
@@ -2434,12 +2444,14 @@ async fn proposal_list_pages_by_limit_and_refuses_top_naming_limit() {
         .value;
     assert_eq!(page.items.len(), 1);
     assert!(page.next_cursor.is_some());
-    let response = registry_platform_httputil::reqwest_client().get(format!(
-        "{}/v1/proposals?accessProfile=clerk&top=1",
-        fixture.http.base_url
-    )).send()
-    .await
-    .unwrap();
+    let response = registry_platform_httputil::reqwest_client()
+        .get(format!(
+            "{}/v1/proposals?accessProfile=clerk&top=1",
+            fixture.http.base_url
+        ))
+        .send()
+        .await
+        .unwrap();
     assert_eq!(response.status(), reqwest::StatusCode::BAD_REQUEST);
     let problem: Value = response.json().await.unwrap();
     assert_eq!(problem["code"], "query.invalid", "{problem}");
@@ -2587,12 +2599,14 @@ async fn proposal_list_query_refusals_follow_authority_and_audit_concealment() {
         ("top=1", "query"),
         ("limit=1&%74op=2", "query"),
     ] {
-        let response = registry_platform_httputil::reqwest_client().get(format!(
-            "{}/v1/proposals?accessProfile=clerk&{query}",
-            fixture.http.base_url
-        )).send()
-        .await
-        .unwrap();
+        let response = registry_platform_httputil::reqwest_client()
+            .get(format!(
+                "{}/v1/proposals?accessProfile=clerk&{query}",
+                fixture.http.base_url
+            ))
+            .send()
+            .await
+            .unwrap();
         assert_eq!(
             response.status(),
             reqwest::StatusCode::BAD_REQUEST,
@@ -2612,12 +2626,14 @@ async fn proposal_list_query_refusals_follow_authority_and_audit_concealment() {
 
     let mut unknown_problems = Vec::new();
     for name in ["unknownCanary", "otherSecretName"] {
-        let response = registry_platform_httputil::reqwest_client().get(format!(
-            "{}/v1/proposals?accessProfile=clerk&{name}=1",
-            fixture.http.base_url
-        )).send()
-        .await
-        .unwrap();
+        let response = registry_platform_httputil::reqwest_client()
+            .get(format!(
+                "{}/v1/proposals?accessProfile=clerk&{name}=1",
+                fixture.http.base_url
+            ))
+            .send()
+            .await
+            .unwrap();
         assert_eq!(response.status(), reqwest::StatusCode::BAD_REQUEST);
         let mut problem: Value = response.json().await.unwrap();
         assert_eq!(problem["code"], "query.invalid", "{problem}");
@@ -2636,7 +2652,9 @@ async fn proposal_list_query_refusals_follow_authority_and_audit_concealment() {
         "accessProfile=clerk&accessProfile=clerk&limit=0",
     ] {
         let before = fixture.audit_capture.entries().len();
-        let response = registry_platform_httputil::reqwest_client().get(format!("{}/v1/proposals?{query}", fixture.http.base_url)).send()
+        let response = registry_platform_httputil::reqwest_client()
+            .get(format!("{}/v1/proposals?{query}", fixture.http.base_url))
+            .send()
             .await
             .unwrap();
         assert_eq!(response.status(), reqwest::StatusCode::FORBIDDEN, "{query}");
@@ -2695,7 +2713,9 @@ async fn proposal_list_query_refusals_follow_authority_and_audit_concealment() {
         "unknownCanary=1",
     ] {
         let before = fixture.audit_capture.entries().len();
-        let response = registry_platform_httputil::reqwest_client().get(format!("{}/v1/proposals?{query}", unauthorized.base_url)).send()
+        let response = registry_platform_httputil::reqwest_client()
+            .get(format!("{}/v1/proposals?{query}", unauthorized.base_url))
+            .send()
             .await
             .unwrap();
         assert_eq!(response.status(), reqwest::StatusCode::FORBIDDEN, "{query}");
@@ -2913,7 +2933,11 @@ async fn proposal_id_filter_returns_readable_ids_and_conceals_the_rest() {
         readable[0]
     );
     let before = fixture.audit_capture.entries().len();
-    let response = registry_platform_httputil::reqwest_client().get(format!("{path}&{params}")).send().await.unwrap();
+    let response = registry_platform_httputil::reqwest_client()
+        .get(format!("{path}&{params}"))
+        .send()
+        .await
+        .unwrap();
     let status = response.status();
     let page: Value = response.json().await.unwrap();
     assert_eq!(status, reqwest::StatusCode::OK, "{page}");
@@ -2943,12 +2967,14 @@ async fn proposal_id_filter_returns_readable_ids_and_conceals_the_rest() {
     let references = terminal["recordReferences"].as_array().unwrap().clone();
     assert_eq!(references.len(), 2);
     for id in readable {
-        let response = registry_platform_httputil::reqwest_client().get(format!(
-            "{}/v1/proposals/{id}?accessProfile=clerk",
-            fixture.http.base_url
-        )).send()
-        .await
-        .unwrap();
+        let response = registry_platform_httputil::reqwest_client()
+            .get(format!(
+                "{}/v1/proposals/{id}?accessProfile=clerk",
+                fixture.http.base_url
+            ))
+            .send()
+            .await
+            .unwrap();
         assert_eq!(response.status(), reqwest::StatusCode::OK);
     }
     let entries = fixture.audit_capture.entries();
@@ -2971,7 +2997,11 @@ async fn proposal_id_filter_returns_readable_ids_and_conceals_the_rest() {
         format!("id={0}&id={0}", first.id()),
         "id=".to_owned(),
     ] {
-        let response = registry_platform_httputil::reqwest_client().get(format!("{path}&{invalid}")).send().await.unwrap();
+        let response = registry_platform_httputil::reqwest_client()
+            .get(format!("{path}&{invalid}"))
+            .send()
+            .await
+            .unwrap();
         assert_eq!(response.status(), reqwest::StatusCode::BAD_REQUEST);
         let problem: Value = response.json().await.unwrap();
         assert_eq!(problem["code"], "query.invalid");
@@ -3068,12 +3098,14 @@ async fn proposal_target_titles_require_the_selected_record_get_grant() {
         ("outside", false),
         ("clerk", true),
     ] {
-        let response = registry_platform_httputil::reqwest_client().get(format!(
-            "{}/v1/proposals?accessProfile={profile}&include=targets",
-            fixture.http.base_url
-        )).send()
-        .await
-        .unwrap();
+        let response = registry_platform_httputil::reqwest_client()
+            .get(format!(
+                "{}/v1/proposals?accessProfile={profile}&include=targets",
+                fixture.http.base_url
+            ))
+            .send()
+            .await
+            .unwrap();
         let status = response.status();
         let page: Value = response.json().await.unwrap();
         assert_eq!(status, reqwest::StatusCode::OK, "{page}");
@@ -3132,12 +3164,14 @@ async fn proposal_target_titles_require_the_selected_record_get_grant() {
         &format!("UPDATE registry_data.\"{table}\" SET record_lifecycle='tombstoned' WHERE record_id=$1"),
         &[&tombstoned],
     ).await.unwrap();
-    let response = registry_platform_httputil::reqwest_client().get(format!(
-        "{}/v1/proposals?accessProfile=clerk&include=targets",
-        fixture.http.base_url
-    )).send()
-    .await
-    .unwrap();
+    let response = registry_platform_httputil::reqwest_client()
+        .get(format!(
+            "{}/v1/proposals?accessProfile=clerk&include=targets",
+            fixture.http.base_url
+        ))
+        .send()
+        .await
+        .unwrap();
     assert_eq!(response.status(), reqwest::StatusCode::OK);
     let page: Value = response.json().await.unwrap();
     assert_eq!(
@@ -6082,13 +6116,15 @@ async fn command_response_withholds_the_decision_from_a_profile_without_get() {
     inject_review_decision(&fixture, &review, policy, "changes-requested").await;
 
     // The decision exists: the clerk, who holds Get, reads it.
-    let clerk_read = registry_platform_httputil::reqwest_client().get(format!(
-        "{}/v1/proposals/{}?accessProfile=clerk",
-        fixture.http.base_url,
-        submitted["id"].as_str().unwrap()
-    )).send()
-    .await
-    .unwrap();
+    let clerk_read = registry_platform_httputil::reqwest_client()
+        .get(format!(
+            "{}/v1/proposals/{}?accessProfile=clerk",
+            fixture.http.base_url,
+            submitted["id"].as_str().unwrap()
+        ))
+        .send()
+        .await
+        .unwrap();
     let clerk_view: Value = clerk_read.json().await.unwrap();
     assert_eq!(
         clerk_view["decision"]["publicReason"],
@@ -6117,17 +6153,19 @@ async fn command_response_withholds_the_decision_from_a_profile_without_get() {
             .any(|entry| entry["record"]["fieldSetReference"] == "proposal-review-public-reason"),
         "no public reason was served, so none is marked"
     );
-    let filer_openapi: Value = registry_platform_httputil::reqwest_client().get(format!(
-        "{}/openapi.json?accessProfile=filer",
-        fixture.http.base_url
-    )).send()
-    .await
-    .unwrap()
-    .error_for_status()
-    .unwrap()
-    .json()
-    .await
-    .unwrap();
+    let filer_openapi: Value = registry_platform_httputil::reqwest_client()
+        .get(format!(
+            "{}/openapi.json?accessProfile=filer",
+            fixture.http.base_url
+        ))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
     let filer_ops = proposal_openapi::assert_proposal_openapi_security(&filer_openapi);
     assert_eq!(
         filer_ops,
@@ -6141,17 +6179,19 @@ async fn command_response_withholds_the_decision_from_a_profile_without_get() {
         .get("/v1/review-completions")
         .is_none());
 
-    let clerk_openapi: Value = registry_platform_httputil::reqwest_client().get(format!(
-        "{}/openapi.json?accessProfile=clerk",
-        fixture.http.base_url
-    )).send()
-    .await
-    .unwrap()
-    .error_for_status()
-    .unwrap()
-    .json()
-    .await
-    .unwrap();
+    let clerk_openapi: Value = registry_platform_httputil::reqwest_client()
+        .get(format!(
+            "{}/openapi.json?accessProfile=clerk",
+            fixture.http.base_url
+        ))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
     let clerk_ops = proposal_openapi::assert_proposal_openapi_security(&clerk_openapi);
     assert!(clerk_ops.contains(&("get".into(), "/v1/proposals/{proposal_id}".into())));
     assert!(clerk_ops.contains(&(
@@ -6201,7 +6241,11 @@ async fn submission_read_reports_each_version_separately_and_is_gone_after_its_w
             fixture.http.base_url
         );
         async move {
-            let response = registry_platform_httputil::reqwest_client().get(url).send().await.unwrap();
+            let response = registry_platform_httputil::reqwest_client()
+                .get(url)
+                .send()
+                .await
+                .unwrap();
             let status = response.status();
             (
                 status,
@@ -6448,7 +6492,9 @@ async fn application_actor_requires_its_dedicated_get_grant_and_is_issuer_scoped
                 submitted.id()
             );
             async move {
-                registry_platform_httputil::reqwest_client().get(url).send()
+                registry_platform_httputil::reqwest_client()
+                    .get(url)
+                    .send()
                     .await
                     .unwrap()
                     .json::<Value>()
@@ -6463,7 +6509,9 @@ async fn application_actor_requires_its_dedicated_get_grant_and_is_issuer_scoped
                 submitted.id()
             );
             async move {
-                registry_platform_httputil::reqwest_client().get(url).send()
+                registry_platform_httputil::reqwest_client()
+                    .get(url)
+                    .send()
                     .await
                     .unwrap()
                     .json::<Value>()
@@ -6501,15 +6549,17 @@ async fn application_actor_requires_its_dedicated_get_grant_and_is_issuer_scoped
             );
         }
         for profile in ["clerk", "observer"] {
-            let listed = registry_platform_httputil::reqwest_client().get(format!(
-                "{}/v1/proposals?accessProfile={profile}",
-                fixture.http.base_url
-            )).send()
-            .await
-            .unwrap()
-            .json::<Value>()
-            .await
-            .unwrap();
+            let listed = registry_platform_httputil::reqwest_client()
+                .get(format!(
+                    "{}/v1/proposals?accessProfile={profile}",
+                    fixture.http.base_url
+                ))
+                .send()
+                .await
+                .unwrap()
+                .json::<Value>()
+                .await
+                .unwrap();
             let item = listed["items"]
                 .as_array()
                 .unwrap()
@@ -6727,13 +6777,15 @@ async fn proposal_inputs_require_an_explicit_selected_profile_allowlist() {
     assert!(!serde_json::to_string(&value)
         .unwrap()
         .contains("input-secret-canary"));
-    let blind = registry_platform_httputil::reqwest_client().get(format!(
-        "{}/v1/proposals/{}?accessProfile=blind-reader",
-        fixture.http.base_url,
-        draft.id()
-    )).send()
-    .await
-    .unwrap();
+    let blind = registry_platform_httputil::reqwest_client()
+        .get(format!(
+            "{}/v1/proposals/{}?accessProfile=blind-reader",
+            fixture.http.base_url,
+            draft.id()
+        ))
+        .send()
+        .await
+        .unwrap();
     assert_eq!(blind.status(), reqwest::StatusCode::OK);
     let blind: Value = blind.json().await.unwrap();
     assert_eq!(blind["state"], "draft", "{blind}");
@@ -7780,13 +7832,15 @@ async fn a_proposal_owned_under_one_issuer_is_not_owned_by_the_same_subject_unde
             .collect()
     }
     assert!(listed(&second.client).await.is_empty());
-    let read = registry_platform_httputil::reqwest_client().get(format!(
-        "{}/v1/proposals/{}?accessProfile=clerk",
-        second.base_url,
-        first_draft.id()
-    )).send()
-    .await
-    .unwrap();
+    let read = registry_platform_httputil::reqwest_client()
+        .get(format!(
+            "{}/v1/proposals/{}?accessProfile=clerk",
+            second.base_url,
+            first_draft.id()
+        ))
+        .send()
+        .await
+        .unwrap();
     assert_eq!(read.status(), reqwest::StatusCode::NOT_FOUND);
 
     let second_draft = start_action_as(
@@ -8194,13 +8248,15 @@ async fn narrowed_input_disclosure_refuses_the_old_exact_receipt() {
         client_http::ClientFixture::start(compile(source.clone()), claims("author", "zone-a"))
             .await;
     let draft = start(&fixture, "Narrowed input canary", "narrow-input-start").await;
-    let read = registry_platform_httputil::reqwest_client().get(format!(
-        "{}/v1/proposals/{}?accessProfile=canceller",
-        fixture.http.base_url,
-        draft.id()
-    )).send()
-    .await
-    .unwrap();
+    let read = registry_platform_httputil::reqwest_client()
+        .get(format!(
+            "{}/v1/proposals/{}?accessProfile=canceller",
+            fixture.http.base_url,
+            draft.id()
+        ))
+        .send()
+        .await
+        .unwrap();
     assert_eq!(read.status(), reqwest::StatusCode::OK);
     let view: Value = read.json().await.unwrap();
     let link = view["links"]["cancel"].clone();
@@ -8314,7 +8370,9 @@ async fn review_context_refuses_active_action_mapping_for_a_retained_submission(
         "/v1/proposals/{}/review-context?accessProfile=clerk",
         submitted.id()
     );
-    let response = registry_platform_httputil::reqwest_client().get(format!("{}{path}", fixture.http.base_url)).send()
+    let response = registry_platform_httputil::reqwest_client()
+        .get(format!("{}{path}", fixture.http.base_url))
+        .send()
         .await
         .unwrap();
     assert_eq!(response.status(), reqwest::StatusCode::OK);
@@ -8349,7 +8407,9 @@ async fn review_context_refuses_active_action_mapping_for_a_retained_submission(
     .unwrap()
     .unwrap();
     let current = successor_client(&fixture, registry, identity).await;
-    let response = registry_platform_httputil::reqwest_client().get(format!("{}{path}", current.base_url)).send()
+    let response = registry_platform_httputil::reqwest_client()
+        .get(format!("{}{path}", current.base_url))
+        .send()
         .await
         .unwrap();
     let status = response.status();
@@ -8363,13 +8423,15 @@ async fn review_context_refuses_active_action_mapping_for_a_retained_submission(
     ] {
         assert!(!refused.contains(hidden), "refusal disclosed {hidden}");
     }
-    let status = registry_platform_httputil::reqwest_client().get(format!(
-        "{}/v1/proposals/{}/review-status?accessProfile=clerk",
-        current.base_url,
-        submitted.id(),
-    )).send()
-    .await
-    .unwrap();
+    let status = registry_platform_httputil::reqwest_client()
+        .get(format!(
+            "{}/v1/proposals/{}/review-status?accessProfile=clerk",
+            current.base_url,
+            submitted.id(),
+        ))
+        .send()
+        .await
+        .unwrap();
     assert_eq!(status.status(), reqwest::StatusCode::OK);
     let status: Value = status.json().await.unwrap();
     assert_eq!(status["actionRevision"], original["actionRevision"]);
@@ -8444,13 +8506,15 @@ async fn review_context_projects_an_omitted_optional_input_as_null() {
         .await
         .unwrap()
         .value;
-    let response = registry_platform_httputil::reqwest_client().get(format!(
-        "{}/v1/proposals/{}/review-context?accessProfile=clerk",
-        fixture.http.base_url,
-        submitted.id()
-    )).send()
-    .await
-    .unwrap();
+    let response = registry_platform_httputil::reqwest_client()
+        .get(format!(
+            "{}/v1/proposals/{}/review-context?accessProfile=clerk",
+            fixture.http.base_url,
+            submitted.id()
+        ))
+        .send()
+        .await
+        .unwrap();
     let status = response.status();
     let body = response.text().await.unwrap();
     assert_eq!(status, reqwest::StatusCode::OK, "{body}");
@@ -8730,13 +8794,15 @@ async fn retained_attachment_download_survives_tighter_current_upload_policy() {
         value["attachments"]["support"]["value"]["contentType"],
         "text/plain"
     );
-    let raw = registry_platform_httputil::reqwest_client().get(format!(
-        "{}/v1/proposals/{}/attachments/support?accessProfile=clerk&submissionVersion=1",
-        current.base_url,
-        retained.id()
-    )).send()
-    .await
-    .unwrap();
+    let raw = registry_platform_httputil::reqwest_client()
+        .get(format!(
+            "{}/v1/proposals/{}/attachments/support?accessProfile=clerk&submissionVersion=1",
+            current.base_url,
+            retained.id()
+        ))
+        .send()
+        .await
+        .unwrap();
     assert_eq!(raw.status(), reqwest::StatusCode::OK);
     assert_eq!(raw.headers()["content-type"], "text/plain");
     assert_eq!(raw.bytes().await.unwrap().as_ref(), bytes);
@@ -8775,7 +8841,9 @@ async fn retained_attachment_download_survives_tighter_current_upload_policy() {
         &current_schema.digest.replace(':', "%3A"),
     );
     for path in [saved_path, current_schema_path.as_str()] {
-        let response = registry_platform_httputil::reqwest_client().get(format!("{}{path}&accessProfile=clerk", current.base_url)).send()
+        let response = registry_platform_httputil::reqwest_client()
+            .get(format!("{}{path}&accessProfile=clerk", current.base_url))
+            .send()
             .await
             .unwrap();
         assert_eq!(
@@ -11061,13 +11129,19 @@ async fn target_title_page_counts_only_returned_titles() {
         "{}/v1/proposals?accessProfile=clerk&include=targets&{ids}",
         fixture.http.base_url
     );
-    let first = registry_platform_httputil::reqwest_client().get(&path).send().await.unwrap();
+    let first = registry_platform_httputil::reqwest_client()
+        .get(&path)
+        .send()
+        .await
+        .unwrap();
     assert_eq!(first.status(), reqwest::StatusCode::OK);
     let first: Value = first.json().await.unwrap();
     let first_items = first["items"].as_array().unwrap().len();
     let first_reads = count().await - before;
     let cursor = first["nextCursor"].as_str().unwrap();
-    let second = registry_platform_httputil::reqwest_client().get(format!("{path}&cursor={cursor}")).send()
+    let second = registry_platform_httputil::reqwest_client()
+        .get(format!("{path}&cursor={cursor}"))
+        .send()
         .await
         .unwrap();
     assert_eq!(second.status(), reqwest::StatusCode::OK);
@@ -11097,7 +11171,11 @@ async fn target_title_page_counts_only_returned_titles() {
         ))
         .await
         .unwrap();
-    let refused = registry_platform_httputil::reqwest_client().get(&path).send().await.unwrap();
+    let refused = registry_platform_httputil::reqwest_client()
+        .get(&path)
+        .send()
+        .await
+        .unwrap();
     assert_eq!(refused.status(), reqwest::StatusCode::SERVICE_UNAVAILABLE);
     let refused: Value = refused.json().await.unwrap();
     assert_eq!(refused["code"], "service.unavailable");

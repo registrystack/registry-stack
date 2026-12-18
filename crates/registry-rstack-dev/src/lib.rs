@@ -6451,7 +6451,9 @@ exit {exit}
             .build()
             .unwrap();
         let jwks: Value = runtime.block_on(async {
-            registry_platform_httputil::reqwest_client().get(report["jwks_uri"].as_str().unwrap()).send()
+            registry_platform_httputil::reqwest_client()
+                .get(report["jwks_uri"].as_str().unwrap())
+                .send()
                 .await
                 .unwrap()
                 .json()

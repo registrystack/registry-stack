@@ -169,13 +169,15 @@ async fn verified_slot(required: bool, verdict: &str, readable: bool) {
              ON CONFLICT (sha256,policy_digest,content_type) DO UPDATE SET verdict=EXCLUDED.verdict",
             &[&policy,&verdict]).await.unwrap();
     }
-    let current = registry_platform_httputil::reqwest_client().get(format!(
-        "{}/v1/proposals/{}?accessProfile=clerk",
-        fixture.http.base_url,
-        uploaded.id()
-    )).send()
-    .await
-    .unwrap();
+    let current = registry_platform_httputil::reqwest_client()
+        .get(format!(
+            "{}/v1/proposals/{}?accessProfile=clerk",
+            fixture.http.base_url,
+            uploaded.id()
+        ))
+        .send()
+        .await
+        .unwrap();
     let etag = current.headers()["etag"].to_str().unwrap().to_owned();
     let current: Value = current.json().await.unwrap();
     let response = registry_platform_httputil::reqwest_client()
@@ -500,13 +502,15 @@ async fn a_retired_slot_reference_refuses_submit_without_concealing_the_proposal
          FROM registry_internal.registry_proposal_attachments WHERE slot_id='support'",
         &[],
     ).await.unwrap();
-    let response = registry_platform_httputil::reqwest_client().get(format!(
-        "{}/v1/proposals/{}?accessProfile=clerk",
-        fixture.http.base_url,
-        uploaded.id()
-    )).send()
-    .await
-    .unwrap();
+    let response = registry_platform_httputil::reqwest_client()
+        .get(format!(
+            "{}/v1/proposals/{}?accessProfile=clerk",
+            fixture.http.base_url,
+            uploaded.id()
+        ))
+        .send()
+        .await
+        .unwrap();
     assert_eq!(response.status(), 200);
     let current: Value = response.json().await.unwrap();
     assert_eq!(

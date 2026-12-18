@@ -307,7 +307,9 @@ impl Breg {
             &service.root.join("cursor-key"),
             b"synthetic-cursor-key-of-at-least-32-bytes",
         );
-        let jwks = registry_platform_httputil::reqwest_client().get(issuer.jwks_uri()).send()
+        let jwks = registry_platform_httputil::reqwest_client()
+            .get(issuer.jwks_uri())
+            .send()
             .await
             .unwrap()
             .bytes()

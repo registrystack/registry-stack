@@ -270,10 +270,13 @@ async fn spawn_private_ca_server(
         .signed_by(&server_key, &Issuer::from_params(&ca_parameters, &ca_key))
         .unwrap();
     let private_key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(server_key.serialize_der()));
-    let server_config = ServerConfig::builder()
-        .with_no_client_auth()
-        .with_single_cert(vec![server_certificate.der().clone()], private_key)
-        .unwrap();
+    let server_config =
+        ServerConfig::builder_with_provider(registry_platform_crypto::tls::provider())
+            .with_safe_default_protocol_versions()
+            .expect("TLS protocol versions")
+            .with_no_client_auth()
+            .with_single_cert(vec![server_certificate.der().clone()], private_key)
+            .unwrap();
     let acceptor = TlsAcceptor::from(Arc::new(server_config));
     let listener = TcpListener::bind(SocketAddr::new(IpAddr::V4(bind_ip), 0))
         .await

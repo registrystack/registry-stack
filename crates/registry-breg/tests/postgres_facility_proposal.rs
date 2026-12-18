@@ -576,7 +576,11 @@ async fn canonical_rhai_correction_freezes_reviews_applies_and_recovers_locally(
         applier.base_url,
         submitted.id()
     );
-    let response = registry_platform_httputil::reqwest_client().get(&pending_url).send().await.unwrap();
+    let response = registry_platform_httputil::reqwest_client()
+        .get(&pending_url)
+        .send()
+        .await
+        .unwrap();
     assert_eq!(response.status(), reqwest::StatusCode::OK);
     let pending: Value = response.json().await.unwrap();
     assert_eq!(pending["submissionVersion"], submitted.submission_version());
@@ -600,7 +604,9 @@ async fn canonical_rhai_correction_freezes_reviews_applies_and_recovers_locally(
         !problem.to_string().contains("pending-review"),
         "the mutation problem stays concealed; current availability owns the explanation"
     );
-    let reread: Value = registry_platform_httputil::reqwest_client().get(&pending_url).send()
+    let reread: Value = registry_platform_httputil::reqwest_client()
+        .get(&pending_url)
+        .send()
         .await
         .unwrap()
         .json()

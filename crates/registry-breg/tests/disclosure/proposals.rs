@@ -322,13 +322,15 @@ async fn review(
     proposal: &BRegProposal,
     profile: &str,
 ) -> (u16, String) {
-    let response = registry_platform_httputil::reqwest_client().get(format!(
-        "{}/v1/proposals/{}/review-context?accessProfile={profile}",
-        fixture.http.base_url,
-        proposal.id()
-    )).send()
-    .await
-    .unwrap();
+    let response = registry_platform_httputil::reqwest_client()
+        .get(format!(
+            "{}/v1/proposals/{}/review-context?accessProfile={profile}",
+            fixture.http.base_url,
+            proposal.id()
+        ))
+        .send()
+        .await
+        .unwrap();
     let status = response.status().as_u16();
     (status, response.text().await.unwrap())
 }

@@ -94,7 +94,9 @@ impl Breg {
                 "bindings":[{"journeyId":"native-staff-package","stepId":"empty-facility-list","credential":{"type":"bearer","tokenRef":"secret:file/fixture-token"}}]
             }),
         );
-        let jwks = registry_platform_httputil::reqwest_client().get(issuer.jwks_uri()).send()
+        let jwks = registry_platform_httputil::reqwest_client()
+            .get(issuer.jwks_uri())
+            .send()
             .await
             .expect("read synthetic issuer JWKS")
             .bytes()

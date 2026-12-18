@@ -266,13 +266,17 @@ impl TlsDouble {
                 &rcgen::Issuer::from_params(&authority, &authority_key),
             )
             .expect("the private CA signs the server certificate");
-        let config = tokio_rustls::rustls::ServerConfig::builder()
-            .with_no_client_auth()
-            .with_single_cert(
-                vec![server.der().clone()],
-                PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(server_key.serialize_der())),
-            )
-            .expect("TLS server configuration");
+        let config = tokio_rustls::rustls::ServerConfig::builder_with_provider(
+            registry_platform_crypto::tls::provider(),
+        )
+        .with_safe_default_protocol_versions()
+        .expect("TLS protocol versions")
+        .with_no_client_auth()
+        .with_single_cert(
+            vec![server.der().clone()],
+            PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(server_key.serialize_der())),
+        )
+        .expect("TLS server configuration");
         let listener = TcpListener::bind("127.0.0.1:0").expect("the TLS double binds");
         let port = listener.local_addr().expect("the TLS address").port();
         let recorded = Arc::new(Mutex::new(Vec::new()));

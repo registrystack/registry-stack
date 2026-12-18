@@ -101,10 +101,13 @@ impl TlsDouble {
         let certificate_pem = pem_certificate(cert.der().as_ref());
         let private_key =
             PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(signing_key.serialize_der()));
-        let server_config = ServerConfig::builder()
-            .with_no_client_auth()
-            .with_single_cert(vec![certificate_der], private_key)
-            .expect("build the test TLS configuration");
+        let server_config =
+            ServerConfig::builder_with_provider(registry_platform_crypto::tls::provider())
+                .with_safe_default_protocol_versions()
+                .expect("TLS protocol versions")
+                .with_no_client_auth()
+                .with_single_cert(vec![certificate_der], private_key)
+                .expect("build the test TLS configuration");
         let acceptor = TlsAcceptor::from(Arc::new(server_config));
         let listener = TcpListener::bind("127.0.0.1:0")
             .await

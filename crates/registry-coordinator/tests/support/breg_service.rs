@@ -261,7 +261,9 @@ impl Breg {
                 "bindings":[{"journeyId":"fixture-empty", "stepId":"list", "credential":{"type":"bearer", "tokenRef":"secret:file/fixture-token"}}]
             }),
         );
-        let jwks = registry_platform_httputil::reqwest_client().get(issuer.jwks_uri()).send()
+        let jwks = registry_platform_httputil::reqwest_client()
+            .get(issuer.jwks_uri())
+            .send()
             .await
             .unwrap()
             .bytes()

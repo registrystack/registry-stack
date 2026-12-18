@@ -64,7 +64,11 @@ async fn an_unauthenticated_request_is_pointed_at_the_resource_metadata() {
     let suffixed = format!("{root}/mcp");
     let mut documents = Vec::new();
     for url in [metadata_url.to_owned(), root, suffixed] {
-        let response = registry_platform_httputil::reqwest_client().get(&url).send().await.expect("metadata answers");
+        let response = registry_platform_httputil::reqwest_client()
+            .get(&url)
+            .send()
+            .await
+            .expect("metadata answers");
         assert_eq!(response.status(), StatusCode::OK, "{url}");
         documents.push(response.json::<Value>().await.expect("metadata is JSON"));
     }
@@ -458,7 +462,9 @@ async fn each_citizen_and_each_client_is_rate_limited() {
 #[tokio::test]
 async fn health_readiness_and_unknown_routes() {
     let harness = Harness::start(Limits::default()).await;
-    let health = registry_platform_httputil::reqwest_client().get(format!("{}/health", harness.origin)).send()
+    let health = registry_platform_httputil::reqwest_client()
+        .get(format!("{}/health", harness.origin))
+        .send()
         .await
         .expect("health answers");
     assert_eq!(health.status(), StatusCode::OK);
@@ -479,7 +485,9 @@ async fn health_readiness_and_unknown_routes() {
         json!({"status": "alive"})
     );
 
-    let ready = registry_platform_httputil::reqwest_client().get(format!("{}/ready", harness.origin)).send()
+    let ready = registry_platform_httputil::reqwest_client()
+        .get(format!("{}/ready", harness.origin))
+        .send()
         .await
         .expect("ready answers");
     assert_eq!(ready.status(), StatusCode::OK);
@@ -493,7 +501,9 @@ async fn health_readiness_and_unknown_routes() {
         .iter()
         .any(|setting| setting["pointer"] == "/resourceServer/resource"));
 
-    let missing = registry_platform_httputil::reqwest_client().get(format!("{}/admin", harness.origin)).send()
+    let missing = registry_platform_httputil::reqwest_client()
+        .get(format!("{}/admin", harness.origin))
+        .send()
         .await
         .expect("unknown route answers");
     assert_eq!(missing.status(), StatusCode::NOT_FOUND);
@@ -531,7 +541,9 @@ async fn readiness_reports_not_ready_when_the_audit_journal_is_not_writable() {
     std::fs::set_permissions(&audit_file, std::fs::Permissions::from_mode(0o644))
         .expect("audit file permissions widen");
 
-    let ready = registry_platform_httputil::reqwest_client().get(format!("{}/ready", harness.origin)).send()
+    let ready = registry_platform_httputil::reqwest_client()
+        .get(format!("{}/ready", harness.origin))
+        .send()
         .await
         .expect("ready answers");
     assert_eq!(ready.status(), StatusCode::SERVICE_UNAVAILABLE);
@@ -975,7 +987,9 @@ async fn built_gateway_reports_and_audits_its_posture_behind_a_loopback_proxy() 
         .await
         .unwrap();
         let task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-        let ready = registry_platform_httputil::reqwest_client().get(format!("http://{address}/ready")).send()
+        let ready = registry_platform_httputil::reqwest_client()
+            .get(format!("http://{address}/ready"))
+            .send()
             .await
             .unwrap();
         assert_eq!(ready.status(), StatusCode::OK);

@@ -211,13 +211,16 @@ impl TlsSourceProxy {
                 &Issuer::from_params(&authority_parameters, &authority_key),
             )
             .expect("source CA signs the TLS certificate");
-        let server_config = ServerConfig::builder()
-            .with_no_client_auth()
-            .with_single_cert(
-                vec![server_certificate.der().clone()],
-                PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(server_key.serialize_der())),
-            )
-            .expect("source TLS configuration");
+        let server_config =
+            ServerConfig::builder_with_provider(registry_platform_crypto::tls::provider())
+                .with_safe_default_protocol_versions()
+                .expect("TLS protocol versions")
+                .with_no_client_auth()
+                .with_single_cert(
+                    vec![server_certificate.der().clone()],
+                    PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(server_key.serialize_der())),
+                )
+                .expect("source TLS configuration");
         let acceptor = TlsAcceptor::from(Arc::new(server_config));
         let listener = TcpListener::bind((source_address, 0))
             .await

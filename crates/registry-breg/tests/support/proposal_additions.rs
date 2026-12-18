@@ -115,13 +115,15 @@ async fn additions_remain_readable_after_the_operator_lowers_the_count_limit() {
         json!(1);
     let (registry, identity) = proposal_activation::activate_successor(&fixture, &next).await;
     let current = successor_client(&fixture, registry, identity).await;
-    let raw = registry_platform_httputil::reqwest_client().get(format!(
-        "{}/v1/proposals/{}?accessProfile=clerk",
-        current.base_url,
-        proposal.id()
-    )).send()
-    .await
-    .unwrap();
+    let raw = registry_platform_httputil::reqwest_client()
+        .get(format!(
+            "{}/v1/proposals/{}?accessProfile=clerk",
+            current.base_url,
+            proposal.id()
+        ))
+        .send()
+        .await
+        .unwrap();
     assert_eq!(raw.status(), 200);
     let value: Value = raw.json().await.unwrap();
     assert_eq!(value["additions"]["other"]["maximumCount"], 1);
@@ -313,13 +315,15 @@ async fn additions_keep_the_submission_and_digest_but_fence_tabs_and_replay() {
         assert_eq!(refusal.json::<Value>().await.unwrap()["code"], code);
     }
     let download = &added["additions"]["other"]["items"][0]["links"]["download"];
-    let response = registry_platform_httputil::reqwest_client().get(format!(
-        "{}{}&accessProfile=clerk",
-        fixture.http.base_url,
-        download["path"].as_str().unwrap()
-    )).send()
-    .await
-    .unwrap();
+    let response = registry_platform_httputil::reqwest_client()
+        .get(format!(
+            "{}{}&accessProfile=clerk",
+            fixture.http.base_url,
+            download["path"].as_str().unwrap()
+        ))
+        .send()
+        .await
+        .unwrap();
     assert_eq!(response.status(), 200);
     assert_eq!(response.headers()["x-content-type-options"], "nosniff");
     assert_eq!(response.headers()["cache-control"], "no-store");
@@ -414,12 +418,14 @@ async fn additions_keep_shared_blobs_live_until_their_retention_erases_them() {
     let path = added["additions"]["other"]["items"][0]["links"]["download"]["path"]
         .as_str()
         .unwrap();
-    let response = registry_platform_httputil::reqwest_client().get(format!(
-        "{}{}&accessProfile=clerk",
-        fixture.http.base_url, path
-    )).send()
-    .await
-    .unwrap();
+    let response = registry_platform_httputil::reqwest_client()
+        .get(format!(
+            "{}{}&accessProfile=clerk",
+            fixture.http.base_url, path
+        ))
+        .send()
+        .await
+        .unwrap();
     assert_eq!(
         response.status(),
         200,
@@ -526,13 +532,15 @@ async fn additions_reviewer_reads_live_files_under_the_exact_context_binding() {
     .await;
     assert_eq!(added.status(), 200);
     let added: Value = added.json().await.unwrap();
-    let context = registry_platform_httputil::reqwest_client().get(format!(
-        "{}/v1/proposals/{}/review-context?accessProfile=reviewer",
-        reviewer_http.base_url,
-        submitted.id()
-    )).send()
-    .await
-    .unwrap();
+    let context = registry_platform_httputil::reqwest_client()
+        .get(format!(
+            "{}/v1/proposals/{}/review-context?accessProfile=reviewer",
+            reviewer_http.base_url,
+            submitted.id()
+        ))
+        .send()
+        .await
+        .unwrap();
     assert_eq!(context.status(), 200);
     let context: Value = context.json().await.unwrap();
     assert_eq!(context["effectDigest"], added["effectDigest"]);
@@ -542,23 +550,27 @@ async fn additions_reviewer_reads_live_files_under_the_exact_context_binding() {
     assert_eq!(documents.len(), 1);
     let path = documents[0]["download"]["path"].as_str().unwrap();
     assert!(path.contains("/additions/"));
-    let downloaded = registry_platform_httputil::reqwest_client().get(format!(
-        "{}{}&accessProfile=reviewer",
-        reviewer_http.base_url, path
-    )).send()
-    .await
-    .unwrap();
+    let downloaded = registry_platform_httputil::reqwest_client()
+        .get(format!(
+            "{}{}&accessProfile=reviewer",
+            reviewer_http.base_url, path
+        ))
+        .send()
+        .await
+        .unwrap();
     assert_eq!(downloaded.status(), 200);
     assert_eq!(downloaded.bytes().await.unwrap(), b"review-file".as_slice());
     let wrong = path.replace("submissionVersion=1", "submissionVersion=2");
     assert_eq!(
-        registry_platform_httputil::reqwest_client().get(format!(
-            "{}{}&accessProfile=reviewer",
-            reviewer_http.base_url, wrong
-        )).send()
-        .await
-        .unwrap()
-        .status(),
+        registry_platform_httputil::reqwest_client()
+            .get(format!(
+                "{}{}&accessProfile=reviewer",
+                reviewer_http.base_url, wrong
+            ))
+            .send()
+            .await
+            .unwrap()
+            .status(),
         404
     );
     let wrong = path.replace(
@@ -566,13 +578,15 @@ async fn additions_reviewer_reads_live_files_under_the_exact_context_binding() {
         "reviewContextField=missing",
     );
     assert_eq!(
-        registry_platform_httputil::reqwest_client().get(format!(
-            "{}{}&accessProfile=reviewer",
-            reviewer_http.base_url, wrong
-        )).send()
-        .await
-        .unwrap()
-        .status(),
+        registry_platform_httputil::reqwest_client()
+            .get(format!(
+                "{}{}&accessProfile=reviewer",
+                reviewer_http.base_url, wrong
+            ))
+            .send()
+            .await
+            .unwrap()
+            .status(),
         404
     );
     for digest in [
@@ -586,23 +600,27 @@ async fn additions_reviewer_reads_live_files_under_the_exact_context_binding() {
             &format!("sha256%3A{}", "f".repeat(64)),
         );
         assert_eq!(
-            registry_platform_httputil::reqwest_client().get(format!(
-                "{}{}&accessProfile=reviewer",
-                reviewer_http.base_url, wrong
-            )).send()
-            .await
-            .unwrap()
-            .status(),
+            registry_platform_httputil::reqwest_client()
+                .get(format!(
+                    "{}{}&accessProfile=reviewer",
+                    reviewer_http.base_url, wrong
+                ))
+                .send()
+                .await
+                .unwrap()
+                .status(),
             404
         );
     }
-    let hidden = registry_platform_httputil::reqwest_client().get(format!(
-        "{}/v1/proposals/{}?accessProfile=no-files",
-        fixture.http.base_url,
-        submitted.id()
-    )).send()
-    .await
-    .unwrap();
+    let hidden = registry_platform_httputil::reqwest_client()
+        .get(format!(
+            "{}/v1/proposals/{}?accessProfile=no-files",
+            fixture.http.base_url,
+            submitted.id()
+        ))
+        .send()
+        .await
+        .unwrap();
     assert_eq!(hidden.status(), 200);
     assert!(hidden
         .json::<Value>()
@@ -614,13 +632,15 @@ async fn additions_reviewer_reads_live_files_under_the_exact_context_binding() {
         .as_str()
         .unwrap();
     assert_eq!(
-        registry_platform_httputil::reqwest_client().get(format!(
-            "{}{}&accessProfile=no-files",
-            fixture.http.base_url, download
-        )).send()
-        .await
-        .unwrap()
-        .status(),
+        registry_platform_httputil::reqwest_client()
+            .get(format!(
+                "{}{}&accessProfile=no-files",
+                fixture.http.base_url, download
+            ))
+            .send()
+            .await
+            .unwrap()
+            .status(),
         404
     );
     let current = client.read_proposal(&submitted).await.unwrap().value;
@@ -640,13 +660,15 @@ async fn additions_reviewer_reads_live_files_under_the_exact_context_binding() {
         .unwrap()
         .is_empty());
     assert_eq!(
-        registry_platform_httputil::reqwest_client().get(format!(
-            "{}{}&accessProfile=reviewer",
-            reviewer_http.base_url, path
-        )).send()
-        .await
-        .unwrap()
-        .status(),
+        registry_platform_httputil::reqwest_client()
+            .get(format!(
+                "{}{}&accessProfile=reviewer",
+                reviewer_http.base_url, path
+            ))
+            .send()
+            .await
+            .unwrap()
+            .status(),
         404
     );
     drop(reviewer_http);
