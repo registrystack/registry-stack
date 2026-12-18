@@ -179,7 +179,7 @@ impl Harness {
         &self,
         mapping: &RequirementMapping,
         extract: &Path,
-        accept_guard: Option<[u8; 32]>,
+        accept_guard: Option<u64>,
     ) -> ReconcileReport {
         let report = reconcile(
             &self.ledger.ledger,
@@ -666,56 +666,59 @@ async fn sec_status_extract_absence_never_unrevokes() {
 }
 
 #[tokio::test]
-async fn the_guard_stops_a_run_until_an_operator_accepts_that_extract() {
+async fn the_guard_stops_a_run_until_an_operator_accepts_its_count() {
     let test = Harness::new().await;
     let mut entries = Vec::new();
     for person in ["person-1", "person-2", "person-3", "person-4"] {
         entries.push(test.allocate(person).await);
     }
     let before = test.ledger_rows().await;
-    let extract = Extract::new(vec![(2, record("person-1", "paused"))]);
-    let text = extract.text();
-    let deliver = || {
-        let path = test
-            .directory
-            .path()
-            .join(format!("{}.jsonl", Uuid::new_v4()));
-        std::fs::write(&path, &text).unwrap();
-        path
-    };
+    // Each delivery is a fresh extract of the same source state: its own
+    // extract identifier, so its own digest.
+    let deliver =
+        || Extract::new(vec![(2, record("person-1", "paused"))]).write(test.directory.path());
 
     let stopped = test.run(&mapping(50), &deliver(), None).await;
     assert_eq!(stopped.outcome, RunOutcome::GuardStopped);
     assert_eq!(stopped.exit_code(), 4);
     assert_eq!(stopped.guard.live_entries, 4);
     assert_eq!(stopped.guard.would_suspend, 4);
-    assert_eq!(test.ledger_rows().await, before);
-    let digest = stopped
-        .digest
-        .clone()
-        .expect("a guard stop prints the digest");
-
-    let other = parse_digest(&format!("sha256:{}", "0".repeat(64))).unwrap();
-    let refused = test.run(&mapping(50), &deliver(), Some(other)).await;
-    assert_eq!(refused.refusal, Some("guard-digest-mismatch"));
+    assert_eq!(stopped.rerun_with.as_deref(), Some("--accept-guard 4"));
     assert_eq!(test.ledger_rows().await, before);
 
-    let applied = test
-        .run(&mapping(50), &deliver(), parse_digest(&digest))
-        .await;
+    // A run that would suspend more than the accepted count stops as before.
+    let under = test.run(&mapping(50), &deliver(), Some(3)).await;
+    assert_eq!(under.outcome, RunOutcome::GuardStopped);
+    assert_eq!(under.exit_code(), 4);
+    assert_eq!(under.guard.accepted, Some(3));
+    assert_eq!(test.ledger_rows().await, before);
+
+    let applied = test.run(&mapping(50), &deliver(), Some(4)).await;
     assert_eq!(applied.outcome, RunOutcome::Applied);
     assert_eq!(applied.suspended, 4);
+    assert_eq!(applied.rerun_with, None);
     for entry in &entries {
         assert_eq!(test.status_of(entry).await, EntryStatus::Suspended);
     }
-    let outcomes: Vec<Value> = test
+    let guards: Vec<(Value, Value)> = test
         .audit_records(STATUS_RUN_AUDIT_SCHEMA)
         .into_iter()
-        .map(|record| record["outcome"].clone())
+        .map(|record| (record["outcome"].clone(), record["guard"].clone()))
         .collect();
+    let guard = |accepted: Option<u64>| {
+        let mut guard = json!({"liveEntries": 4, "wouldSuspend": 4, "maximumChangePercent": 50});
+        if let Some(accepted) = accepted {
+            guard["acceptedBound"] = json!(accepted);
+        }
+        guard
+    };
     assert_eq!(
-        outcomes,
-        vec![json!("guard-stopped"), json!("refused"), json!("applied")]
+        guards,
+        vec![
+            (json!("guard-stopped"), guard(None)),
+            (json!("guard-stopped"), guard(Some(3))),
+            (json!("applied"), guard(Some(4))),
+        ]
     );
 }
 

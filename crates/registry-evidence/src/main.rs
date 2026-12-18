@@ -935,7 +935,7 @@ enum StatusCommandRequest {
     Reconcile {
         requirement: String,
         extract: std::path::PathBuf,
-        accept_guard: Option<[u8; 32]>,
+        accept_guard: Option<u64>,
     },
     Run(
         registry_evidence::status_reconciliation::RunDecision,
@@ -956,7 +956,7 @@ enum StatusPlan {
         mapping: registry_evidence::status_source_changes::RequirementMapping,
         mapping_version: registry_evidence::status::MappingVersion,
         extract: std::path::PathBuf,
-        accept_guard: Option<[u8; 32]>,
+        accept_guard: Option<u64>,
     },
     Run(
         registry_evidence::status_reconciliation::RunDecision,
@@ -1005,7 +1005,7 @@ fn credential_status_request(
 ) -> Result<(std::path::PathBuf, StatusCommandRequest), String> {
     use registry_evidence::cli::CredentialStatusCommand;
     use registry_evidence::status::OperatorAction;
-    use registry_evidence::status_reconciliation::{parse_digest, RunDecision};
+    use registry_evidence::status_reconciliation::RunDecision;
     let (action, args) = match command {
         CredentialStatusCommand::Pending {
             runtime_config,
@@ -1026,9 +1026,13 @@ fn credential_status_request(
         } => {
             let accept_guard = accept_guard
                 .map(|value| {
-                    parse_digest(&value).ok_or_else(|| {
-                        "--accept-guard must be sha256: and 64 lower-case hex".to_owned()
-                    })
+                    value
+                        .parse::<u64>()
+                        .ok()
+                        .filter(|count| *count > 0)
+                        .ok_or_else(|| {
+                            "--accept-guard must be a whole number of entries, 1 or more".to_owned()
+                        })
                 })
                 .transpose()?;
             return Ok((

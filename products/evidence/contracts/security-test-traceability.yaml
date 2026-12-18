@@ -1023,7 +1023,7 @@ entries:
   - id: sec-status-extract-incomplete-refused
     tests:
       - {file: crates/registry-evidence/tests/status_reconciliation.rs, name: sec_status_extract_incomplete_refused}
-      - {file: crates/registry-evidence/tests/status_reconciliation.rs, name: the_guard_stops_a_run_until_an_operator_accepts_that_extract}
+      - {file: crates/registry-evidence/tests/status_reconciliation.rs, name: the_guard_stops_a_run_until_an_operator_accepts_its_count}
       - {file: crates/registry-evidence/tests/status_reconciliation.rs, name: a_run_under_a_superseded_mapping_version_changes_nothing}
   - id: sec-status-extract-no-values-retained
     tests:

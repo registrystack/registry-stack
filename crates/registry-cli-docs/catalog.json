@@ -20497,7 +20497,7 @@
               "name": "reconcile",
               "invocation": "evidence credential-status reconcile",
               "about": "Reconcile one requirement's entries with a complete source extract",
-              "long_about": "Reconcile one requirement's entries with a complete source extract. The extract is read and checked whole before anything changes. A record mapped to suspended or revoked suspends the subject's valid entries; an entry whose subject has no record is suspended; a record mapped to valid lifts nothing. A run never revokes and never reinstates. If the run would suspend more than the mapping's `maximumChangePercent` of live entries, it changes nothing, prints the extract digest and exits 4; rerun with `--accept-guard` and that digest to apply. The extract file is removed when the command ends, whatever the outcome. Exits 0 when applied, 1 when refused or failed, 2 on a usage error, 3 when a dependency is unavailable, 4 on a guard stop.",
+              "long_about": "Reconcile one requirement's entries with a complete source extract. The extract is read and checked whole before anything changes. A record mapped to suspended or revoked suspends the subject's valid entries; an entry whose subject has no record is suspended; a record mapped to valid lifts nothing. A run never revokes and never reinstates. If the run would suspend more than the mapping's `maximumChangePercent` of live entries, it changes nothing, reports how many it would suspend and exits 4. A person who accepts that count reruns with `--accept-guard <count>`, against a fresh extract if need be. The extract file is removed when the command ends, whatever the outcome. Exits 0 when applied, 1 when refused or failed, 2 on a usage error, 3 when a dependency is unavailable, 4 on a guard stop.",
               "usage": "evidence credential-status reconcile [OPTIONS] --runtime-config <FILE> --requirement <HANDLE> --extract <FILE>",
               "arguments": [],
               "options": [
@@ -20538,8 +20538,8 @@
                   "environment": null
                 },
                 {
-                  "display": "--accept-guard <DIGEST>",
-                  "description": "The digest a guard stop printed, as `sha256:<64 lower-case hex>`, to apply that same extract",
+                  "display": "--accept-guard <COUNT>",
+                  "description": "The most entries this one run may suspend past the guard, as a guard stop reported them. A run that would suspend more stops again. The count is not kept",
                   "always_required": false,
                   "repeatable": false,
                   "default_values": [],

@@ -215,9 +215,10 @@ pub enum CredentialStatusCommand {
     /// entries; an entry whose subject has no record is suspended; a record
     /// mapped to valid lifts nothing. A run never revokes and never
     /// reinstates. If the run would suspend more than the mapping's
-    /// `maximumChangePercent` of live entries, it changes nothing, prints the
-    /// extract digest and exits 4; rerun with `--accept-guard` and that
-    /// digest to apply. The extract file is removed when the command ends,
+    /// `maximumChangePercent` of live entries, it changes nothing, reports
+    /// how many it would suspend and exits 4. A person who accepts that
+    /// count reruns with `--accept-guard <count>`, against a fresh extract
+    /// if need be. The extract file is removed when the command ends,
     /// whatever the outcome. Exits 0 when applied, 1 when refused or
     /// failed, 2 on a usage error, 3 when a dependency is unavailable, 4 on
     /// a guard stop.
@@ -239,9 +240,10 @@ pub enum CredentialStatusCommand {
         /// ends.
         #[arg(long, value_name = "FILE")]
         extract: PathBuf,
-        /// The digest a guard stop printed, as `sha256:<64 lower-case hex>`,
-        /// to apply that same extract.
-        #[arg(long = "accept-guard", value_name = "DIGEST")]
+        /// The most entries this one run may suspend past the guard, as a
+        /// guard stop reported them. A run that would suspend more stops
+        /// again. The count is not kept.
+        #[arg(long = "accept-guard", value_name = "COUNT")]
         accept_guard: Option<String>,
     },
     /// Revoke the entries one reconciliation run suspended because their

@@ -3,8 +3,9 @@
 //! reinstating.
 //!
 //! This is the one operator write path. The `evidence credential-status`
-//! subcommands use it, and authenticated HTTP routes will use it later; both
-//! name their actor through [`OperatorActor`]. Every change is the ledger
+//! subcommands use it, and the authenticated HTTP routes use it under an
+//! idempotency key ([`StatusLedger::apply_operator_request`]); both name
+//! their actor through [`OperatorActor`]. Every change is the ledger
 //! step a hook takes, a transition with operator provenance, and each writes
 //! its status audit record before it commits.
 //!

@@ -38,7 +38,8 @@
   with a complete source extract
   (`products/evidence/contracts/status-reconciliation-extract.yaml`). A run
   only suspends, stops with exit 4 when it would suspend more than the
-  mapping's `maximumChangePercent` until rerun with `--accept-guard`, removes
+  mapping's `maximumChangePercent` until a person reruns it with
+  `--accept-guard <count>` for that one run, removes
   the extract on every exit and writes one run audit record.
   `confirm-revoked-run` and `reinstate-run` record a person's decision on
   what a run suspended.
