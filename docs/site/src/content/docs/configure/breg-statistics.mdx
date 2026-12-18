@@ -669,6 +669,31 @@ registry owner states, not one you derive from Records.
     crates/registry-bregctl/src/init_from_model/render.rs schemeIri;
     crates/registry-breg/tests/postgres_statistics_http.rs statistical_http_full_journey_preserves_visibility_release_and_withdrawal_rules. */}
 
+## Select cells and read several datasets
+
+Add `measure=` and `dimension.<field>=` to any document read to keep only the cells you need. A
+cell stays when its measure is listed (or none is) and its code is listed for every dimension you
+name; a dimension you do not name keeps every code, `_T` included. Values and statuses are those of
+the full read, so a suppressed cell stays suppressed, and the answer echoes your normalised
+selection as `selection`:
+
+```sh test-skip="needs a live registry"
+bregctl api \
+  '/v1/statistics/monthly-discharge-reports/releases:series?accessProfile=statistics-reader&from=2025-01&to=2025-03&measure=count&dimension.administrative-boundary=_T' \
+  --url "$BREG_URL" --token-file "$READER_TOKEN_FILE"
+```
+
+To read up to 10 datasets or periods in one request, post them to `/v1/statistics:batch-read`.
+Each item is authorised, audited, and answered as its own read, so one refused item does not
+refuse the others. The request is refused whole when the items together would return more than
+10,000 cells; narrow them with `measure` and `dimension`. It is also refused whole, before any
+item is read, when it carries `Registry-Acting-For`, because statistics are never read on a party's
+behalf.
+
+{/* Evidence: crates/registry-breg/src/api/statistics.rs, batch_read(), serve();
+    crates/registry-breg/src/statistics.rs, CellFilter;
+    crates/registry-breg/tests/postgres_statistics_http.rs. */}
+
 ## Next
 
 - [Control access](../breg-access/)

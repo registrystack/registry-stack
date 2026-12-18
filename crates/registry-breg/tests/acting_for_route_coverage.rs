@@ -2242,7 +2242,8 @@ fn every_registered_api_route_has_an_explicit_acting_for_policy() {
     // - gis.rs: 6 (all 6 via refuse_not_applicable_layer)
     // - ingestion.rs: 5 (admit_ingestion -> bind_record_acting_for / Import refuses)
     // - record_attachments.rs: 1 (bind_record_acting_for)
-    // - statistics.rs: 3 (dispatch refuses Registry-Acting-For on every statistics route)
+    // - statistics.rs: 4 (dispatch refuses Registry-Acting-For on every statistics route;
+    //   batch-read passes the header to each item, which refuses it as its GET does)
     let expected: BTreeMap<String, usize> = [
         ("access_log.rs", 1),
         ("attachments.rs", 2),
@@ -2251,7 +2252,7 @@ fn every_registered_api_route_has_an_explicit_acting_for_policy() {
         ("ingestion.rs", 5),
         ("mod.rs", 32),
         ("record_attachments.rs", 1),
-        ("statistics.rs", 3),
+        ("statistics.rs", 4),
     ]
     .into_iter()
     .map(|(k, v)| (k.to_owned(), v))

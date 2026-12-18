@@ -22,20 +22,19 @@ use crate::idempotency::{
     StoredResultMetadata,
 };
 use crate::model::{
-    CompiledEntity, CompiledRegistry, CompiledStatisticalDataset,
-    CompiledStatisticalDimensionDomain, CompiledStatisticalPeriod, CompiledStatisticalValidity,
-    HttpMethod,
+    CompiledEntity, CompiledRegistry, CompiledStatisticalDataset, CompiledStatisticalPeriod,
+    CompiledStatisticalValidity, HttpMethod,
 };
 use crate::mutation::BoundValue;
 use crate::statistics::{
     apply_protected_disclosure, build_exact_cells, canonical_document,
     canonical_document_and_digest, current_period, dominance_predicate_sql,
     maximum_measure_characters, period_for_code, period_range, Cell, CellDisclosureInput,
-    CellSuppression, CellValue, Contributor, DatasetDocument, DimensionDomain, DisclosureDocument,
-    DisclosureMethod, ExactDocument, GroupedCell, LiveDocument, Measure, Period, PeriodDocument,
-    PeriodGranularity, PeriodKind, PeriodVersionHeader, ReleaseDocument, ReleaseStatus,
-    ReleaseVersionHeader, StatisticsDocument, StatisticsError, WithdrawalDocument,
-    WithdrawalReason, MAX_CELLS_PER_RESPONSE,
+    CellFilter, CellSuppression, CellValue, Contributor, DatasetDocument, DimensionDomain,
+    DisclosureDocument, DisclosureMethod, ExactDocument, GroupedCell, LiveDocument, Measure,
+    Period, PeriodDocument, PeriodGranularity, PeriodKind, PeriodVersionHeader, ReadPeriods,
+    ReleaseDocument, ReleaseStatus, ReleaseVersionHeader, StatisticsDocument, StatisticsError,
+    WithdrawalDocument, WithdrawalReason, MAX_CELLS_PER_RESPONSE,
 };
 
 use super::read::{
@@ -1680,6 +1679,45 @@ impl PostgresStatisticsService {
         Ok(document)
     }
 
+    /// The cells one read of `dataset_id` would return under `filter`,
+    /// counted before any statement runs: its periods times the cells per
+    /// period the selection keeps. The single read's work bounds are
+    /// unchanged by a selection. A read this count cannot be made for, an
+    /// unknown dataset or an invalid period range, is refused by the read
+    /// itself and predicts no cells.
+    pub fn predicted_cells(
+        &self,
+        dataset_id: &str,
+        periods: ReadPeriods<'_>,
+        filter: &CellFilter,
+        today: NaiveDate,
+    ) -> usize {
+        let Ok(dataset) = self.dataset(dataset_id) else {
+            return 0;
+        };
+        let period_count = match periods {
+            ReadPeriods::Live { from, to } => requested_periods(dataset, from, to, today)
+                .map(|periods| periods.len())
+                .unwrap_or(0),
+            ReadPeriods::Exact {
+                from: Some(from),
+                to: Some(to),
+            } => ended_periods(dataset, from, to, today)
+                .map(|periods| periods.len())
+                .unwrap_or(0),
+            ReadPeriods::Series {
+                from: Some(from),
+                to: Some(to),
+            } => period_range(granularity(dataset), from, to, today)
+                .map(|periods| periods.len())
+                .unwrap_or(0),
+            ReadPeriods::Exact { .. } | ReadPeriods::Series { .. } => 0,
+            ReadPeriods::Release => 1,
+        };
+        period_count
+            .saturating_mul(filter.cells_per_period(&dataset.measures, &dimensions(dataset)))
+    }
+
     fn dataset(&self, id: &str) -> Result<&CompiledStatisticalDataset, StatisticsServiceError> {
         self.registry
             .statistical_datasets()
@@ -2316,19 +2354,7 @@ fn release_period(
 }
 
 fn dimensions(dataset: &CompiledStatisticalDataset) -> Vec<DimensionDomain> {
-    dataset
-        .dimensions
-        .iter()
-        .map(|dimension| DimensionDomain {
-            field: dimension.field.clone(),
-            vocabulary: match &dimension.domain {
-                CompiledStatisticalDimensionDomain::Boolean => "boolean".to_owned(),
-                CompiledStatisticalDimensionDomain::Vocabulary { vocabulary } => vocabulary.clone(),
-            },
-            codes: dimension.codes.clone(),
-            include_unknown: dimension.include_unknown,
-        })
-        .collect()
+    crate::statistics::dimension_domains(dataset)
 }
 
 fn period_kind(dataset: &CompiledStatisticalDataset) -> PeriodKind {
@@ -2365,6 +2391,7 @@ fn document_for(
         live,
         exact,
         disclosure,
+        selection: None,
     })
 }
 

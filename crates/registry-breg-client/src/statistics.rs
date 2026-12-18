@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Bounded statistical-dataset exchanges.
 
+use std::collections::BTreeMap;
+
 use reqwest::StatusCode;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use time::{Date, Month};
 
 use crate::client::{access_profile_query, validate_breg_identifier};
@@ -17,6 +19,11 @@ const MAX_PERIOD_CODE_BYTES: usize = 10;
 // nonce, at most 8 KiB of plaintext, and a 16-byte authentication tag.
 const MAX_SKIP_TOKEN_BYTES: usize = ((1_usize + 24 + 8 * 1024 + 16) * 4).div_ceil(3);
 const MAX_RELEASE_PAGE_SIZE: u16 = 100;
+/// The most ids or codes one `measure` or `dimension.{field}` list names.
+pub const MAX_STATISTICS_SELECTED_CODES: usize = 32;
+/// The most reads one statistics batch carries.
+pub const MAX_STATISTICS_BATCH_READS: usize = 10;
+const MAX_SELECTED_CODE_BYTES: usize = 256;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum BRegStatisticsFormat {
@@ -54,6 +61,155 @@ pub enum BRegWithdrawalReason {
     ComputationError,
     SourceDataError,
     DisclosureRisk,
+}
+
+/// The statistics read a [`BRegStatisticsRead`] names, by its operation name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum BRegStatisticsOperation {
+    ReadLive,
+    ReadExact,
+    ReadReleasedSeries,
+    ReadLatestRelease,
+    ReadReleaseVersion,
+}
+
+/// `status=final` on a released series or latest-release read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BRegReleaseStatusFilter {
+    Final,
+}
+
+/// One statistics document read with an optional cell selection. It is the
+/// item of a batch read as the wire carries it, and is sent alone as the GET
+/// its operation names. `measure` and `dimension` keep only the matching
+/// cells; each list names 1 to 32 entries.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct BRegStatisticsRead {
+    pub dataset: String,
+    pub operation: BRegStatisticsOperation,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub access_profile: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<BRegReleaseStatusFilter>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub period: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<u64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub measure: Vec<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub dimension: BTreeMap<String, Vec<String>>,
+}
+
+impl BRegStatisticsRead {
+    /// A read of `dataset` by `operation` with no range, period, profile or
+    /// selection yet.
+    #[must_use]
+    pub fn new(dataset: impl Into<String>, operation: BRegStatisticsOperation) -> Self {
+        Self {
+            dataset: dataset.into(),
+            operation,
+            access_profile: None,
+            from: None,
+            to: None,
+            status: None,
+            period: None,
+            version: None,
+            measure: Vec::new(),
+            dimension: BTreeMap::new(),
+        }
+    }
+
+    /// Check every member the operation takes, and refuse one it does not.
+    fn validate(&self) -> Result<(), BaseRegistryClientError> {
+        use BRegStatisticsOperation as Operation;
+        validate_dataset(&self.dataset)?;
+        let (range, status, period, version, range_required) = match self.operation {
+            Operation::ReadLive => (true, false, false, false, false),
+            Operation::ReadExact => (true, false, false, false, true),
+            Operation::ReadReleasedSeries => (true, true, false, false, true),
+            Operation::ReadLatestRelease => (false, true, true, false, false),
+            Operation::ReadReleaseVersion => (false, false, true, true, false),
+        };
+        let shape = (range || (self.from.is_none() && self.to.is_none()))
+            && (!range_required || (self.from.is_some() && self.to.is_some()))
+            && (status || self.status.is_none())
+            && (period == self.period.is_some())
+            && (version == self.version.is_some());
+        if !shape {
+            return Err(invalid(
+                "the statistics read names members its operation does not take",
+            ));
+        }
+        range_query(self.from.as_deref(), self.to.as_deref())?;
+        if let Some(period) = &self.period {
+            validate_period(period)?;
+        }
+        if let Some(version) = self.version {
+            validate_version(version)?;
+        }
+        access_profile_query(self.access_profile.as_deref())?;
+        validate_selected(&self.measure, true)?;
+        for (field, codes) in &self.dimension {
+            validate_breg_identifier(field, "the statistics dimension identifier is invalid")?;
+            if codes.is_empty() {
+                return Err(invalid("the statistics cell selection is invalid"));
+            }
+            validate_selected(codes, false)?;
+        }
+        Ok(())
+    }
+
+    fn segments(&self) -> Vec<String> {
+        let dataset = self.dataset.as_str();
+        let period = self.period.clone().unwrap_or_default();
+        let mut segments = vec!["v1".to_owned(), "statistics".to_owned()];
+        match self.operation {
+            BRegStatisticsOperation::ReadLive => segments.push(format!("{dataset}:live")),
+            BRegStatisticsOperation::ReadExact => segments.push(format!("{dataset}:exact")),
+            BRegStatisticsOperation::ReadReleasedSeries => {
+                segments.extend([dataset.to_owned(), "releases:series".to_owned()]);
+            }
+            BRegStatisticsOperation::ReadLatestRelease => {
+                segments.extend([dataset.to_owned(), "releases".to_owned(), period]);
+            }
+            BRegStatisticsOperation::ReadReleaseVersion => segments.extend([
+                dataset.to_owned(),
+                "releases".to_owned(),
+                period,
+                "versions".to_owned(),
+                self.version.unwrap_or_default().to_string(),
+            ]),
+        }
+        segments
+    }
+
+    fn query(&self) -> Result<Vec<(String, String)>, BaseRegistryClientError> {
+        let mut pairs = range_query(self.from.as_deref(), self.to.as_deref())?;
+        if self.status == Some(BRegReleaseStatusFilter::Final) {
+            pairs.push(("status".to_owned(), "final".to_owned()));
+        }
+        if !self.measure.is_empty() {
+            pairs.push(("measure".to_owned(), self.measure.join(",")));
+        }
+        for (field, codes) in &self.dimension {
+            pairs.push((format!("dimension.{field}"), codes.join(",")));
+        }
+        pairs.extend(access_profile_query(self.access_profile.as_deref())?);
+        Ok(pairs)
+    }
+}
+
+#[derive(Serialize)]
+struct BatchReadBody<'a> {
+    reads: &'a [BRegStatisticsRead],
 }
 
 #[derive(Serialize)]
@@ -222,6 +378,42 @@ impl BaseRegistryClient {
         .await
     }
 
+    /// Read one statistics document, keeping only the cells `read` selects,
+    /// as the GET its operation names. The document echoes the normalised
+    /// selection as `selection`.
+    pub async fn statistics_read(
+        &self,
+        read: &BRegStatisticsRead,
+        format: BRegStatisticsFormat,
+    ) -> Result<BRegComplete<BRegRawDocument>, BaseRegistryClientError> {
+        read.validate()?;
+        let pairs = read.query()?;
+        let segments = read.segments();
+        let segments = segments.iter().map(String::as_str).collect::<Vec<_>>();
+        self.statistics_get_raw(&segments, &pairs, format.media_type(), true)
+            .await
+    }
+
+    /// Run 1 to 10 statistics reads in one request. The answer is
+    /// `{"results": [...]}` in request order; each result holds the read's
+    /// own status and either its `document` or its `problem`. It changes no
+    /// state, so it is sent once and never resent.
+    pub async fn statistics_batch_read(
+        &self,
+        reads: &[BRegStatisticsRead],
+    ) -> Result<BRegComplete<BRegRawDocument>, BaseRegistryClientError> {
+        if reads.is_empty() || reads.len() > MAX_STATISTICS_BATCH_READS {
+            return Err(invalid("a statistics batch carries 1 to 10 reads"));
+        }
+        for read in reads {
+            read.validate()?;
+        }
+        let body = serde_json::to_vec(&BatchReadBody { reads })
+            .map_err(|_| invalid("the statistics batch request is invalid"))?;
+        self.statistics_post_unkeyed_json(&["v1", "statistics:batch-read"], &[], body)
+            .await
+    }
+
     /// Explicitly compute and persist one release version. A publication whose
     /// outcome is unknown is resent identically under the same idempotency
     /// key, at most as many times as the configured mutation retry count.
@@ -333,6 +525,37 @@ fn range_query(
         pairs.push(("to".to_owned(), to.to_owned()));
     }
     Ok(pairs)
+}
+
+fn validate_version(version: u64) -> Result<(), BaseRegistryClientError> {
+    if version == 0 || version > i64::MAX as u64 {
+        return Err(invalid("the statistics release version is invalid"));
+    }
+    Ok(())
+}
+
+/// A `measure` list names identifiers; a `dimension.{field}` list names codes,
+/// which the server checks against the declared domain. Neither may repeat an
+/// entry or carry the comma the query uses to join them; an empty `measure`
+/// list selects no measure.
+fn validate_selected(entries: &[String], identifiers: bool) -> Result<(), BaseRegistryClientError> {
+    let distinct = entries.iter().collect::<std::collections::BTreeSet<_>>();
+    let valid = entries.len() <= MAX_STATISTICS_SELECTED_CODES
+        && distinct.len() == entries.len()
+        && entries.iter().all(|entry| {
+            if identifiers {
+                crate::client::valid_breg_identifier(entry)
+            } else {
+                !entry.is_empty()
+                    && entry.len() <= MAX_SELECTED_CODE_BYTES
+                    && !entry.contains(',')
+                    && !entry.chars().any(char::is_control)
+            }
+        });
+    if !valid {
+        return Err(invalid("the statistics cell selection is invalid"));
+    }
+    Ok(())
 }
 
 fn validate_dataset(dataset: &str) -> Result<(), BaseRegistryClientError> {

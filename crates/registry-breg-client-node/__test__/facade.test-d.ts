@@ -309,6 +309,10 @@ client.statisticsExact('population', '2025-01', '2025-03')
 // @ts-expect-error Both period bounds are required.
 client.statisticsExact('population', '2025-01')
 client.statisticsReleaseDryRun('population', '2025-01', 'provisional', 'publisher').then((raw) => raw.reprDigest?.toUpperCase())
+client.statisticsRead({ dataset: 'population', operation: 'read-live', dimension: { region: ['north', '_T'] } }, 'csv')
+client.statisticsBatchRead([{ dataset: 'population', operation: 'read-release-version', period: '2025-01', version: 2, measure: ['count'] }])
+// @ts-expect-error an operation outside the closed set is refused
+client.statisticsRead({ dataset: 'population', operation: 'read-everything' })
 // @ts-expect-error The dry run takes no idempotency key.
 client.statisticsReleaseDryRun('population', '2025-01', 'final', 'publisher', 'key')
 // @ts-expect-error The release status is a closed vocabulary.

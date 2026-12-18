@@ -6,6 +6,24 @@ RecordFormat = Literal["json", "json-ld"]
 StatisticsFormat = Literal["json", "csv"]
 StatisticsReleaseStatus = Literal["provisional", "final"]
 StatisticsReleaseSelection = Literal["any", "final"]
+StatisticsOperation = Literal[
+    "read-live", "read-exact", "read-released-series", "read-latest-release",
+    "read-release-version",
+]
+# One statistics read with an optional cell selection, keyed as the batch item
+# wire carries it (`from` is a keyword, hence the functional form).
+StatisticsRead = TypedDict("StatisticsRead", {
+    "dataset": str,
+    "operation": StatisticsOperation,
+    "accessProfile": NotRequired[str | None],
+    "from": NotRequired[str | None],
+    "to": NotRequired[str | None],
+    "status": NotRequired[Literal["final"] | None],
+    "period": NotRequired[str | None],
+    "version": NotRequired[int | None],
+    "measure": NotRequired[list[str]],
+    "dimension": NotRequired[dict[str, list[str]]],
+})
 StatisticsWithdrawalReason = Literal["computation-error", "source-data-error", "disclosure-risk"]
 GeoJsonPosition = list[float | int]
 
@@ -646,6 +664,10 @@ class BaseRegistryClient:
         selection: StatisticsReleaseSelection, *, access_profile: str | None = None,
         format: StatisticsFormat = "json",
     ) -> dict[str, Any]: ...
+    def statistics_read(
+        self, read: StatisticsRead, *, format: StatisticsFormat = "json",
+    ) -> dict[str, Any]: ...
+    def statistics_batch_read(self, reads: list[StatisticsRead]) -> dict[str, Any]: ...
     def statistics_publish(
         self, dataset: str, period: str, status: StatisticsReleaseStatus,
         access_profile: str, idempotency_key: str,

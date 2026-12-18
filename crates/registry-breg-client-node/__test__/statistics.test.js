@@ -271,3 +271,57 @@ test('statistics methods preserve route, representation, status and caller key',
     await new Promise(resolve => server.close(resolve));
   }
 });
+
+test('statistics reads send their cell selection and batch the reads once', async () => {
+  const requests = [];
+  const server = http.createServer((request, response) => {
+    const chunks = [];
+    request.on('data', chunk => chunks.push(chunk));
+    request.on('end', () => {
+      requests.push({ method: request.method, url: request.url, accept: request.headers.accept, body: Buffer.concat(chunks).toString('utf8') });
+      const body = '{"ok":true}';
+      response.statusCode = 200;
+      response.setHeader('content-type', 'application/json');
+      response.setHeader('traceparent', traceparent);
+      response.setHeader('cache-control', 'no-store');
+      response.setHeader('vary', 'authorization, accept');
+      response.setHeader('repr-digest', `sha-256=:${createHash('sha256').update(body).digest('base64')}:`);
+      response.end(body);
+    });
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  try {
+    const client = new BaseRegistryClient({ baseUrl: `http://127.0.0.1:${server.address().port}` });
+    const read = await client.statisticsRead({
+      dataset: 'enrolments', operation: 'read-release-version', period: '2025-01', version: 3,
+      accessProfile: 'reader', measure: ['count'], dimension: { region: ['north', '_T'] },
+    });
+    assert.match(read.reprDigest, /^sha-256=:/);
+    assert.equal(requests[0].url, '/v1/statistics/enrolments/releases/2025-01/versions/3?measure=count&dimension.region=north%2C_T&accessProfile=reader');
+    assert.equal(requests[0].accept, 'application/json');
+    await client.statisticsBatchRead([
+      { dataset: 'enrolments', operation: 'read-live', from: '2025-01' },
+      { dataset: 'arrivals', operation: 'read-latest-release', period: '2025-02', status: 'final' },
+    ]);
+    assert.equal(requests[1].method, 'POST');
+    assert.equal(requests[1].url, '/v1/statistics:batch-read');
+    assert.deepEqual(JSON.parse(requests[1].body), { reads: [
+      { dataset: 'enrolments', operation: 'read-live', from: '2025-01' },
+      { dataset: 'arrivals', operation: 'read-latest-release', status: 'final', period: '2025-02' },
+    ] });
+    const count = requests.length;
+    for (const bad of [
+      () => client.statisticsRead({ dataset: 'enrolments', operation: 'read-live', period: '2025-01' }),
+      () => client.statisticsRead({ dataset: 'enrolments', operation: 'read-live', dimension: { region: [] } }),
+      () => client.statisticsRead({ dataset: 'enrolments', operation: 'read-live', unknown: true }),
+      () => client.statisticsRead({ dataset: 'enrolments', operation: 'read-release-version', period: '2025-01', version: 1.5 }),
+      () => client.statisticsBatchRead([]),
+      () => client.statisticsBatchRead(Array.from({ length: 11 }, () => ({ dataset: 'enrolments', operation: 'read-live' }))),
+    ]) {
+      await assert.rejects(async () => bad(), error => error.kind === 'invalid-request');
+    }
+    assert.equal(requests.length, count);
+  } finally {
+    server.close();
+  }
+});

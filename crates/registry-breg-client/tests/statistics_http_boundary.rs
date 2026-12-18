@@ -10,8 +10,9 @@ use axum::Router;
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use registry_breg_client::{
     BRegIdempotencyKey, BRegProblemCode, BRegProblemFieldPath, BRegProtocolFailure,
-    BRegReleaseSelection, BRegReleaseStatus, BRegStatisticsFormat, BRegWithdrawalReason,
-    BaseRegistryClient, BaseRegistryClientConfig, BaseRegistryClientError, StaticToken,
+    BRegReleaseSelection, BRegReleaseStatus, BRegReleaseStatusFilter, BRegStatisticsFormat,
+    BRegStatisticsOperation, BRegStatisticsRead, BRegWithdrawalReason, BaseRegistryClient,
+    BaseRegistryClientConfig, BaseRegistryClientError, StaticToken,
 };
 use registry_platform_httputil::client::{BearerToken, TokenError, TokenProvider};
 use serde_json::json;
@@ -1179,5 +1180,141 @@ async fn invalid_statistics_arguments_fail_before_token_or_io() {
         .await
         .is_err());
     assert_eq!(token.0.load(Ordering::SeqCst), 0);
+    assert!(captured.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn statistics_read_sends_the_selection_as_query_parameters_of_its_get() {
+    let (client, captured) = client().await;
+    let mut live = BRegStatisticsRead::new("enrolments", BRegStatisticsOperation::ReadLive);
+    live.from = Some("2025-01".to_owned());
+    live.measure = vec!["count".to_owned()];
+    live.dimension.insert(
+        "region".to_owned(),
+        vec!["north".to_owned(), "_T".to_owned()],
+    );
+    live.dimension
+        .insert("active".to_owned(), vec!["true".to_owned()]);
+    live.access_profile = Some("analyst".to_owned());
+    client
+        .statistics_read(&live, BRegStatisticsFormat::Csv)
+        .await
+        .unwrap();
+    let mut version =
+        BRegStatisticsRead::new("enrolments", BRegStatisticsOperation::ReadReleaseVersion);
+    version.period = Some("2025-01".to_owned());
+    version.version = Some(3);
+    client
+        .statistics_read(&version, BRegStatisticsFormat::Json)
+        .await
+        .unwrap();
+    let mut series =
+        BRegStatisticsRead::new("enrolments", BRegStatisticsOperation::ReadReleasedSeries);
+    series.from = Some("2025-01".to_owned());
+    series.to = Some("2025-02".to_owned());
+    series.status = Some(BRegReleaseStatusFilter::Final);
+    client
+        .statistics_read(&series, BRegStatisticsFormat::Json)
+        .await
+        .unwrap();
+
+    let requests = captured.lock().unwrap();
+    assert_eq!(
+        requests[0].uri,
+        "/tenant/v1/statistics/enrolments:live?from=2025-01&measure=count&dimension.active=true&dimension.region=north%2C_T&accessProfile=analyst"
+    );
+    assert_eq!(requests[0].accept, "text/csv");
+    assert_eq!(
+        requests[1].uri,
+        "/tenant/v1/statistics/enrolments/releases/2025-01/versions/3"
+    );
+    assert_eq!(
+        requests[2].uri,
+        "/tenant/v1/statistics/enrolments/releases:series?from=2025-01&to=2025-02&status=final"
+    );
+}
+
+#[tokio::test]
+async fn statistics_batch_read_posts_the_reads_once_as_json() {
+    let (client, captured) = client().await;
+    let mut first =
+        BRegStatisticsRead::new("enrolments", BRegStatisticsOperation::ReadLatestRelease);
+    first.period = Some("2025-01".to_owned());
+    first
+        .dimension
+        .insert("region".to_owned(), vec!["north".to_owned()]);
+    let second = BRegStatisticsRead::new("arrivals", BRegStatisticsOperation::ReadLive);
+    client
+        .statistics_batch_read(&[first, second])
+        .await
+        .unwrap();
+    let requests = captured.lock().unwrap();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0].method, "POST");
+    assert_eq!(requests[0].uri, "/tenant/v1/statistics:batch-read");
+    assert_eq!(requests[0].idempotency_key, None);
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&requests[0].body).unwrap(),
+        json!({"reads":[
+            {"dataset":"enrolments","operation":"read-latest-release","period":"2025-01",
+                "dimension":{"region":["north"]}},
+            {"dataset":"arrivals","operation":"read-live"}
+        ]})
+    );
+}
+
+#[tokio::test]
+async fn statistics_reads_refuse_a_malformed_selection_before_any_request() {
+    let (client, captured) = client().await;
+    let base = || BRegStatisticsRead::new("enrolments", BRegStatisticsOperation::ReadLive);
+    let mut cases = Vec::new();
+    let mut read = base();
+    read.measure = vec!["Count".to_owned()];
+    cases.push(read);
+    let mut read = base();
+    read.dimension
+        .insert("region".to_owned(), vec!["a,b".to_owned()]);
+    cases.push(read);
+    let mut read = base();
+    read.dimension.insert("region".to_owned(), Vec::new());
+    cases.push(read);
+    let mut read = base();
+    read.dimension
+        .insert("region".to_owned(), vec!["a".to_owned(), "a".to_owned()]);
+    cases.push(read);
+    let mut read = base();
+    read.dimension.insert(
+        "region".to_owned(),
+        (0..33).map(|code| format!("c{code}")).collect(),
+    );
+    cases.push(read);
+    let mut read = base();
+    read.period = Some("2025-01".to_owned());
+    cases.push(read);
+    let mut read = BRegStatisticsRead::new("enrolments", BRegStatisticsOperation::ReadExact);
+    read.from = Some("2025-01".to_owned());
+    cases.push(read);
+    let mut read =
+        BRegStatisticsRead::new("enrolments", BRegStatisticsOperation::ReadReleaseVersion);
+    read.period = Some("2025-01".to_owned());
+    cases.push(read);
+    for read in &cases {
+        assert!(
+            client
+                .statistics_read(read, BRegStatisticsFormat::Json)
+                .await
+                .is_err(),
+            "{read:?}"
+        );
+        assert!(client
+            .statistics_batch_read(std::slice::from_ref(read))
+            .await
+            .is_err());
+    }
+    assert!(client.statistics_batch_read(&[]).await.is_err());
+    assert!(client
+        .statistics_batch_read(&vec![base(); 11])
+        .await
+        .is_err());
     assert!(captured.lock().unwrap().is_empty());
 }

@@ -451,6 +451,48 @@ pub struct DimensionDocument {
     pub codes: Vec<String>,
 }
 
+/// The declared dimensions of a compiled dataset, in declaration order.
+pub fn dimension_domains(
+    dataset: &crate::model::CompiledStatisticalDataset,
+) -> Vec<DimensionDomain> {
+    use crate::model::CompiledStatisticalDimensionDomain;
+    dataset
+        .dimensions
+        .iter()
+        .map(|dimension| DimensionDomain {
+            field: dimension.field.clone(),
+            vocabulary: match &dimension.domain {
+                CompiledStatisticalDimensionDomain::Boolean => "boolean".to_owned(),
+                CompiledStatisticalDimensionDomain::Vocabulary { vocabulary } => vocabulary.clone(),
+            },
+            codes: dimension.codes.clone(),
+            include_unknown: dimension.include_unknown,
+        })
+        .collect()
+}
+
+/// The periods a read names, as far as the cells it returns depend on them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReadPeriods<'a> {
+    /// A live read; an absent bound is the current period.
+    Live {
+        from: Option<&'a str>,
+        to: Option<&'a str>,
+    },
+    /// An exact read over ended periods.
+    Exact {
+        from: Option<&'a str>,
+        to: Option<&'a str>,
+    },
+    /// A released series.
+    Series {
+        from: Option<&'a str>,
+        to: Option<&'a str>,
+    },
+    /// One release version.
+    Release,
+}
+
 impl DimensionDomain {
     pub fn document(&self) -> DimensionDocument {
         let mut codes = self.codes.clone();
@@ -605,6 +647,154 @@ pub struct StatisticsDocument {
     pub exact: Option<ExactDocument>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub disclosure: Option<DisclosureDocument>,
+    /// The cell selection a read applied, normalized. Absent from a stored
+    /// release and from any read that names no selection.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub selection: Option<CellFilter>,
+}
+
+/// The most ids or codes one `measure` or `dimension.{field}` parameter lists.
+pub const MAX_SELECTED_CODES: usize = 32;
+
+/// A projection over the cells one statistics read already returns, asked for
+/// with `measure=` and `dimension.{field}=`. A cell is kept when its measure is
+/// listed, or no measure is, and its code is listed for every named
+/// dimension; an unnamed dimension keeps every code, `_T` included. The
+/// projection never recomputes a value or forms a total, so every kept cell
+/// is byte-equal to a cell of the full answer and a release keeps its
+/// disclosure decision. It is echoed as the document's `selection` member,
+/// each list in declaration order without repeats.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CellFilter {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub measure: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub dimension: BTreeMap<String, Vec<String>>,
+}
+
+/// The query parameter a refused cell selection names.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CellFilterRefusal {
+    Measure,
+    /// A declared dimension, named by its field id.
+    Dimension(String),
+    /// A dimension the dataset does not declare. Its name is caller input and
+    /// is not echoed.
+    UnknownDimension,
+}
+
+impl CellFilterRefusal {
+    pub fn parameter(&self) -> String {
+        match self {
+            Self::Measure => "measure".to_owned(),
+            Self::Dimension(field) => format!("dimension.{field}"),
+            Self::UnknownDimension => "dimension".to_owned(),
+        }
+    }
+}
+
+impl CellFilter {
+    /// Read a selection against a compiled dataset's measures and dimensions.
+    pub fn for_dataset<'a>(
+        dataset: &crate::model::CompiledStatisticalDataset,
+        measure: Option<&str>,
+        dimensions: impl IntoIterator<Item = (&'a str, &'a str)>,
+    ) -> Result<Self, CellFilterRefusal> {
+        Self::parse(
+            measure,
+            dimensions,
+            &dataset.measures,
+            &dimension_domains(dataset),
+        )
+    }
+
+    /// Read the comma-separated `measure` value and each `dimension.{field}`
+    /// value against the dataset's declared measures and dimensions. A
+    /// dimension named twice is refused.
+    pub fn parse<'a>(
+        measure: Option<&str>,
+        dimensions: impl IntoIterator<Item = (&'a str, &'a str)>,
+        measures: &[Measure],
+        domains: &[DimensionDomain],
+    ) -> Result<Self, CellFilterRefusal> {
+        let measure = measure
+            .map(|value| {
+                let declared = measures.iter().map(Measure::id).collect::<Vec<_>>();
+                select_listed(value, &declared).ok_or(CellFilterRefusal::Measure)
+            })
+            .transpose()?;
+        let mut dimension = BTreeMap::new();
+        for (field, value) in dimensions {
+            let domain = domains
+                .iter()
+                .find(|domain| domain.field == field)
+                .ok_or(CellFilterRefusal::UnknownDimension)?;
+            let codes = domain.document().codes;
+            let declared = codes.iter().map(String::as_str).collect::<Vec<_>>();
+            let refused = || CellFilterRefusal::Dimension(domain.field.clone());
+            let selected = select_listed(value, &declared).ok_or_else(refused)?;
+            if dimension.insert(domain.field.clone(), selected).is_some() {
+                return Err(refused());
+            }
+        }
+        Ok(Self { measure, dimension })
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.measure.is_none() && self.dimension.is_empty()
+    }
+
+    pub fn keeps(&self, cell: &Cell) -> bool {
+        self.measure
+            .as_ref()
+            .is_none_or(|ids| ids.contains(&cell.measure))
+            && self.dimension.iter().all(|(field, codes)| {
+                cell.dimensions
+                    .get(field)
+                    .is_some_and(|code| codes.contains(code))
+            })
+    }
+
+    /// The cells this selection keeps from one period of the dataset. An
+    /// empty selection keeps every published cell.
+    pub fn cells_per_period(&self, measures: &[Measure], domains: &[DimensionDomain]) -> usize {
+        let measures = self.measure.as_ref().map_or(measures.len(), Vec::len);
+        domains.iter().fold(measures, |count, domain| {
+            let codes = self.dimension.get(&domain.field).map_or_else(
+                || domain.codes.len() + usize::from(domain.include_unknown) + 1,
+                Vec::len,
+            );
+            count.saturating_mul(codes)
+        })
+    }
+
+    /// Keep the selected cells and echo the selection. An empty selection
+    /// leaves the document unchanged.
+    pub fn apply(&self, document: &mut StatisticsDocument) {
+        if self.is_empty() {
+            return;
+        }
+        document.cells.retain(|cell| self.keeps(cell));
+        document.selection = Some(self.clone());
+    }
+}
+
+/// The values of one comma-separated parameter in declaration order without
+/// repeats, or `None` when one is empty or undeclared or the list is longer
+/// than `MAX_SELECTED_CODES`.
+fn select_listed(value: &str, declared: &[&str]) -> Option<Vec<String>> {
+    let listed = value.split(',').collect::<Vec<_>>();
+    if listed.len() > MAX_SELECTED_CODES || listed.iter().any(|item| !declared.contains(item)) {
+        return None;
+    }
+    Some(
+        declared
+            .iter()
+            .filter(|code| listed.contains(code))
+            .map(|code| (*code).to_owned())
+            .collect(),
+    )
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
