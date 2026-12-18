@@ -4608,7 +4608,10 @@ jobs:
 
       # The store suite wants an empty database, so it runs before the Session journeys use it.
       # The live migration cases create and drop their own databases on the same server.
-      # Without a database the live tests skip, so a skip fails the step.
+      # The function parity suite then runs one store function on the built client's memory store
+      # and on the host's PostgreSQL store. It runs after the store suite, whose cleanup case counts
+      # expired entries that the parity host's first removal would take.
+      # Without a database or the built client the live tests skip, so a skip fails the step.
       - name: Test the reference host store against PostgreSQL
         env:
           REGISTRY_STORE_TEST_DATABASE_URL: postgresql://session:session_test@localhost:${{ job.services.postgres.ports['5432'] }}/session
@@ -4617,14 +4620,21 @@ jobs:
           set -euo pipefail
           recipe="$GITHUB_WORKSPACE/deploy/examples/business-registration"
           report="$RUNNER_TEMP/store-postgres.tap"
+          parity="$RUNNER_TEMP/store-parity.tap"
           npm --prefix "$recipe" ci --ignore-scripts --no-audit --no-fund
           node --test --test-reporter=spec --test-reporter-destination=stdout \
             --test-reporter=tap --test-reporter-destination="$report" \
             "$recipe/tests/store-postgres.test.mjs" "$recipe/tests/migrations.test.mjs"
-          if ! grep -qx '# skipped 0' "$report"; then
-            echo "::error::A PostgreSQL store or migration test skipped, so it proved nothing."
-            exit 1
-          fi
+          REFERENCE_CLIENT_PACKAGE="$GITHUB_WORKSPACE/clients/typescript" \
+            node --test --test-reporter=spec --test-reporter-destination=stdout \
+            --test-reporter=tap --test-reporter-destination="$parity" \
+            "$recipe/tests/function-parity.test.mjs"
+          for tap in "$report" "$parity"; do
+            if ! grep -qx '# skipped 0' "$tap"; then
+              echo "::error::A PostgreSQL store, migration or store parity test skipped, so it proved nothing."
+              exit 1
+            fi
+          done
 
       - name: Setup Deno
         uses: denoland/setup-deno@22d081ff2d3a40755e97629de92e3bcbfa7cf2ed # v2.0.5
