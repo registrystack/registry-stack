@@ -43,6 +43,10 @@ pub struct CaseworkAudit {
     /// whose acknowledgment never arrived.
     #[cfg(any(test, feature = "postgres-test"))]
     lose_acknowledgment: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// A test statement run, on the read-back connection, just before the
+    /// next read-back.
+    #[cfg(any(test, feature = "postgres-test"))]
+    before_read_back: std::sync::Arc<std::sync::Mutex<Option<String>>>,
 }
 
 impl std::fmt::Debug for CaseworkAudit {
@@ -62,6 +66,8 @@ impl CaseworkAudit {
             identifiers,
             #[cfg(any(test, feature = "postgres-test"))]
             lose_acknowledgment: std::sync::Arc::default(),
+            #[cfg(any(test, feature = "postgres-test"))]
+            before_read_back: std::sync::Arc::default(),
         }
     }
 
@@ -145,6 +151,15 @@ impl CaseworkAudit {
             return Err(StoreError::Unavailable);
         }
         Ok(())
+    }
+
+    /// Take the test statement set for the next read-back.
+    #[cfg(any(test, feature = "postgres-test"))]
+    fn take_before_read_back(&self) -> Option<String> {
+        self.before_read_back
+            .lock()
+            .expect("the read-back statement is never held across a panic")
+            .take()
     }
 }
 
@@ -253,10 +268,21 @@ pub(crate) struct AuditOperation {
 /// What reading back an unacknowledged commit found.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ReadBack {
+    /// Committed, confirmed by a stored event the operation recorded.
     Committed,
     RolledBack,
     InProgress,
     Unknown,
+}
+
+/// Whether a `COMMIT` that returned `error` is known to have rolled back.
+/// Only an error the server reported at `ERROR` severity proves it. A
+/// session that ended while it committed, with a `FATAL` report or none,
+/// may have committed first.
+fn rolled_back(error: &tokio_postgres::Error) -> bool {
+    error.as_db_error().is_some_and(|error| {
+        error.parsed_severity() == Some(tokio_postgres::error::Severity::Error)
+    })
 }
 
 /// How long a commit whose caller was canceled is read back before its
@@ -416,11 +442,12 @@ impl AuditOperation {
     /// neither is refused before `transaction` commits.
     ///
     /// A commit that fails may still have taken effect, as when the
-    /// connection is lost after `COMMIT` reached the database. The
-    /// transaction's status is then read back on another connection: a
-    /// committed change is answered and appended like any other, and one
-    /// that rolled back or whose status cannot be read returns the commit
-    /// error, so the dropped operation appends its unfinished response.
+    /// connection is lost after `COMMIT` reached the database. One the
+    /// server refused at `ERROR` severity rolled back. Otherwise the
+    /// transaction's status is read back on another connection: a committed
+    /// change is answered and appended like any other, and one that rolled
+    /// back or whose outcome cannot be established returns the commit error,
+    /// so the dropped operation appends its unfinished response.
     ///
     /// A caller canceled once `COMMIT` was sent does not take the operation
     /// with it: a task of its own reads the transaction's status back and
@@ -445,6 +472,10 @@ impl AuditOperation {
         #[cfg(any(test, feature = "postgres-test"))]
         let committed = committed.and_then(|()| settling.operation().audit.acknowledged());
         if let Err(error) = committed {
+            if matches!(&error, StoreError::Postgres(error) if rolled_back(error)) {
+                drop(settling.disarm());
+                return Err(error);
+            }
             let read_back = settling
                 .operation()
                 .read_back(&settling.transaction_id)
@@ -552,6 +583,13 @@ impl AuditOperation {
 
     /// Read whether the transaction `transaction_id` committed, on a
     /// connection outside any transaction. It writes nothing.
+    ///
+    /// The transaction id alone proves only a rollback. After a failover to
+    /// a standby that never received the `COMMIT`, the promoted server can
+    /// hand the same id to another transaction and report it committed, so
+    /// a committed status counts only with a domain event row this operation
+    /// wrote. An operation that recorded no event has no such row and its
+    /// committed status stays unknown.
     async fn read_back(&self, transaction_id: &str) -> ReadBack {
         let Some(pool) = &self.read_back else {
             return ReadBack::Unknown;
@@ -559,15 +597,45 @@ impl AuditOperation {
         let Ok(client) = pool.get().await else {
             return ReadBack::Unknown;
         };
+        #[cfg(any(test, feature = "postgres-test"))]
+        if let Some(statement) = self.audit.take_before_read_back() {
+            client
+                .batch_execute(&statement)
+                .await
+                .expect("the test statement before a read-back runs");
+        }
         let status = client
             .query_one("SELECT pg_xact_status($1::text::xid8)", &[&transaction_id])
             .await
             .map(|row| row.get::<_, Option<String>>(0));
         match status.as_ref().map(|status| status.as_deref()) {
-            Ok(Some("committed")) => ReadBack::Committed,
+            Ok(Some("committed")) => self.witnessed(&client).await,
             Ok(Some("aborted")) => ReadBack::RolledBack,
             Ok(Some("in progress")) => ReadBack::InProgress,
             // Too old to report, or unreadable.
+            _ => ReadBack::Unknown,
+        }
+    }
+
+    /// Whether a domain event this operation recorded is stored, which
+    /// confirms a committed status for its transaction.
+    async fn witnessed(&self, client: &deadpool_postgres::Object) -> ReadBack {
+        let events: Vec<Uuid> = self.responses.iter().map(|(event, _)| *event).collect();
+        if events.is_empty() {
+            return ReadBack::Unknown;
+        }
+        let stored = client
+            .query_one(
+                "SELECT EXISTS (SELECT 1 FROM casework_review_history WHERE event_id = ANY($1))
+                     OR EXISTS (SELECT 1 FROM casework_directory_events WHERE event_id = ANY($1))
+                     OR EXISTS (SELECT 1 FROM casework_review_terminal_events WHERE event_id = ANY($1))
+                     OR EXISTS (SELECT 1 FROM casework_review_ask_events WHERE event_id = ANY($1))",
+                &[&events],
+            )
+            .await
+            .map(|row| row.get::<_, bool>(0));
+        match stored {
+            Ok(true) => ReadBack::Committed,
             _ => ReadBack::Unknown,
         }
     }
@@ -768,6 +836,9 @@ mod capture {
         /// The switch the audit recording here reads before it treats a
         /// commit as acknowledged.
         lose_acknowledgment: Arc<std::sync::atomic::AtomicBool>,
+        /// The statement the audit recording here runs before its next
+        /// read-back.
+        before_read_back: Arc<Mutex<Option<String>>>,
     }
 
     /// A switch that holds the write of one line until it is released, kept
@@ -869,6 +940,18 @@ mod capture {
                 .store(true, std::sync::atomic::Ordering::SeqCst);
         }
 
+        /// Run `statement` on the read-back connection just before the next
+        /// read-back of an unacknowledged commit.
+        pub fn run_before_next_read_back(&self, statement: &str) {
+            *self
+                .0
+                .lock()
+                .expect("audit capture")
+                .before_read_back
+                .lock()
+                .expect("audit read-back statement") = Some(statement.to_owned());
+        }
+
         /// Let a held write proceed.
         pub fn release(&self) {
             let mut state = self.1.state.lock().expect("audit gate");
@@ -948,6 +1031,7 @@ mod capture {
                 let mut state = capture.0.lock().expect("audit capture");
                 state.writer = Some(writer);
                 state.lose_acknowledgment = Arc::clone(&audit.lose_acknowledgment);
+                state.before_read_back = Arc::clone(&audit.before_read_back);
             }
             (audit, capture)
         }
