@@ -642,13 +642,14 @@ impl BuildPlan {
             && person_products(self) == person_products(candidate)
     }
 
+    /// The service authorities the function host holds itself: those of the
+    /// functions a machine caller reaches. Session holds the rest.
     pub(super) fn local_service_authorities(
         &self,
-        session: bool,
     ) -> impl Iterator<Item = &FunctionServiceProducts> {
         self.function_service_products
             .iter()
-            .filter(move |(function, _)| !session || self.machine_callers.contains_key(*function))
+            .filter(|(function, _)| self.machine_callers.contains_key(*function))
             .map(|(_, authority)| authority)
     }
 
@@ -1980,7 +1981,7 @@ pub(super) fn authorization(
             let mut files = BTreeMap::new();
             for product in build
                 .plan
-                .local_service_authorities(input.session_binary.is_some())
+                .local_service_authorities()
                 .filter(|identity| identity.role.as_str() == role)
                 .flat_map(|identity| &identity.products)
                 .collect::<BTreeSet<_>>()
@@ -3942,7 +3943,7 @@ functions:
         // Session holds the service authority of every function it admits.
         // The host holds a credential only for the explicit machine caller.
         assert_eq!(built.page_service_authorities().count(), 2);
-        assert_eq!(built.local_service_authorities(true).count(), 1);
+        assert_eq!(built.local_service_authorities().count(), 1);
 
         let functions = built
             .session_functions(&native(actors()), &SessionServiceKeyRefs::new())
@@ -4190,7 +4191,19 @@ functions:
             "auditor".to_owned(),
             serde_json::from_value(service).unwrap(),
         );
-        let mut plan = BuildPlan::serving(&["review"], &[]);
+        // The function host holds a service credential only for a function a
+        // machine caller reaches: Session holds the rest.
+        let mut plan = BuildPlan::serving(&[], &["review"]);
+        plan.machine_callers.insert(
+            LocalId::new("review").unwrap(),
+            BTreeMap::from([(
+                "registry-functions-caller-auditor".to_owned(),
+                MachineCaller {
+                    kind: "machine".to_owned(),
+                    role: Some(LocalId::new("auditor").unwrap()),
+                },
+            )]),
+        );
         plan.function_service_products.insert(
             LocalId::new("review").unwrap(),
             FunctionServiceProducts {

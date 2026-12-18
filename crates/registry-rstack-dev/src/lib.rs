@@ -2532,7 +2532,7 @@ fn worker(root: &Path, output: &mut dyn Write) -> Result<()> {
             if input
                 .preview
                 .as_ref()
-                .is_some_and(|build| build.plan.local_service_authorities(true).next().is_some())
+                .is_some_and(|build| build.plan.local_service_authorities().next().is_some())
             {
                 preview_signer = Some(issuer);
             }

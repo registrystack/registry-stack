@@ -1463,10 +1463,7 @@ fn prepare_preview_service_clients(
     let Some(preview) = &input.preview else {
         return Ok(keys);
     };
-    for service in preview
-        .plan
-        .local_service_authorities(input.session_binary.is_some())
-    {
+    for service in preview.plan.local_service_authorities() {
         let role = service.role.as_str();
         let identity = input
             .plan
@@ -2647,7 +2644,7 @@ mod tests {
     use super::*;
     use crate::{
         plan::{Grant, ProductPlan},
-        preview::{Build, BuildPlan, RouteProduct},
+        preview::{Build, BuildPlan, MachineCaller, RouteProduct},
         BregAuthority,
     };
     use registry_platform_crypto::{jws::sign_compact_jws, LocalJwkSigner, PrivateJwk};
@@ -2805,7 +2802,19 @@ mod tests {
             },
         );
         let mut run = input(plan);
-        let mut preview = BuildPlan::serving(&["claim"], &[]);
+        // The function host holds a service credential only for a function a
+        // machine caller reaches: Session holds the rest.
+        let mut preview = BuildPlan::serving(&[], &["claim"]);
+        preview.machine_callers.insert(
+            LocalId::new("claim").unwrap(),
+            BTreeMap::from([(
+                "registry-functions-caller-claim-service".to_owned(),
+                MachineCaller {
+                    kind: "machine".to_owned(),
+                    role: Some(LocalId::new("claim-service").unwrap()),
+                },
+            )]),
+        );
         preview.function_service_products.insert(
             LocalId::new("claim").unwrap(),
             FunctionServiceProducts {
