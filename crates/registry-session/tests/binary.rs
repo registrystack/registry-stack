@@ -2093,6 +2093,23 @@ async fn pinned_envoy_hands_real_session_each_webhook_delivery_byte_for_byte() {
     .await;
     assert_eq!(answer.status, StatusCode::PAYLOAD_TOO_LARGE);
     assert_eq!(answer.json()["code"], "function.body-too-large");
+    // An oversized delivery with another method gets the size refusal: the
+    // gateway buffers the body for the check before the check reads the
+    // method. Session's own check and the rstack dev gateway answer 405
+    // first; function-parity.test.mjs records the difference.
+    let answer = support::page(
+        harness
+            .http
+            .put(format!("{origin}/api/webhooks/functions/receive"))
+            .body(vec![b'a'; 1_048_577])
+            .send()
+            .await
+            .expect("an answer"),
+    )
+    .await;
+    assert_eq!(answer.status, StatusCode::PAYLOAD_TOO_LARGE);
+    assert_eq!(answer.json()["code"], "function.body-too-large");
+    assert_eq!(answer.header("allow"), None);
     let limit = vec![b'a'; 1_048_576];
     let answer = deliver(
         "/api/webhooks/functions/receive",
@@ -2137,7 +2154,7 @@ async fn pinned_envoy_hands_real_session_each_webhook_delivery_byte_for_byte() {
             .iter()
             .filter(|line| line["door"] == "webhook")
             .count()
-            >= 18
+            >= 19
         {
             break;
         }
@@ -2155,11 +2172,22 @@ async fn pinned_envoy_hands_real_session_each_webhook_delivery_byte_for_byte() {
             "no 200 line for {route}: {webhook_lines:#?}"
         );
     }
-    assert!(webhook_lines.iter().any(|line| line["status"] == 413));
+    // Both refusals for size name the function's route.
+    let too_large: Vec<_> = webhook_lines
+        .iter()
+        .filter(|line| line["status"] == 413)
+        .map(|line| line["route"].clone())
+        .collect();
+    assert_eq!(
+        too_large,
+        [json!("/receive"), json!("/receive")],
+        "{webhook_lines:#?}"
+    );
     // Each webhook call is logged once, under its own door: the readiness
-    // probe, 3 admitted, 4 refused, 1 by token, and 9 of the parity checks
-    // (the bare prefix names no function and is the host's to log).
-    assert_eq!(webhook_lines.len(), 18, "{webhook_lines:#?}");
+    // probe, 3 admitted, 4 refused, 1 by token, 9 of the parity checks
+    // (the bare prefix names no function and is the host's to log) and the
+    // oversized PUT.
+    assert_eq!(webhook_lines.len(), 19, "{webhook_lines:#?}");
     assert!(
         !lines.iter().any(|line| line["door"] != "webhook"
             && ["/receive", "/notify"].contains(&line["route"].as_str().unwrap_or(""))),

@@ -6,15 +6,18 @@
 
 mod support;
 
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use axum::http::StatusCode;
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use registry_platform_crypto::delivery_signature::{self, DeliveryKey, DeliveryKeys};
 use registry_platform_oidc::call_context::{CallVia, WebhookDelivery, TXN_TOKEN_HEADER};
+use registry_session::clock::Clock;
 use registry_session::wire::{CALL_HEADERS, CALL_WEBHOOK_HEADERS};
 use serde_json::{json, Value};
-use support::{page, AuditSink, Harness, Options, Page, WEBHOOK_KEY, WEBHOOK_PATH_TOKEN};
+use support::{
+    page, AuditSink, Harness, Options, Page, TestClock, WEBHOOK_KEY, WEBHOOK_PATH_TOKEN,
+};
 
 const DECLARATION_HEX: &str = "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd";
 
@@ -518,4 +521,123 @@ async fn a_webhook_pass_swaps_only_as_the_service_and_signs_the_inline_delivery(
         assert_eq!(record["via"], "webhook", "{record}");
         assert_eq!(record["webhookEvent"], "msg_swap", "{record}");
     }
+}
+
+/// The `function-end` records once `count` of them are written: an end is
+/// written in its own task.
+async fn ends(sink: &AuditSink, count: usize) -> Vec<Value> {
+    for _ in 0..500 {
+        let ends = answered(sink, "function-end");
+        if ends.len() >= count {
+            return ends;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("{count} function ends were not written: {}", sink.text());
+}
+
+/// A deadline in the journal means no release reached Session in time. The
+/// host's release just inside `receive`'s 120 seconds ends the call
+/// `released` with the status and answer end the host sent. The same release
+/// just past it arrives after the call already ended at its `deadline`, so
+/// Session answers it alike and records none of what it sent. The clock
+/// moves only when the test moves it, so each side of the deadline is one
+/// millisecond wide and no wait can make it flaky.
+#[tokio::test]
+async fn a_webhook_release_on_either_side_of_the_deadline_names_how_the_call_ended() {
+    let sink = AuditSink::default();
+    let clock = TestClock::new();
+    let harness = Harness::start_with(Options {
+        functions: true,
+        webhook: true,
+        audit_sink: Some(sink.clone()),
+        clock: Some(clock.clone()),
+        ..Options::default()
+    })
+    .await;
+    let base = harness.pass.as_deref().expect("a pass listener");
+    let deadline = Duration::from_secs(120);
+    let millisecond = Duration::from_millis(1);
+    let mut calls = Vec::new();
+    for (event, released_after) in [
+        ("msg_inside", deadline - millisecond),
+        ("msg_past", deadline + millisecond),
+    ] {
+        let signed_at = u64::try_from(clock.wall_now().unix_timestamp()).expect("after the epoch");
+        let admitted = receive(&harness, &signed(event, signed_at, BODY), BODY).await;
+        assert_eq!(
+            admitted.status,
+            StatusCode::OK,
+            "{event}: {}",
+            admitted.body
+        );
+        let pass = admitted.header("registry-call-pass").expect("a pass");
+        calls.push(
+            admitted
+                .header("registry-call-id")
+                .expect("a call id")
+                .to_owned(),
+        );
+        clock.advance(released_after);
+        let released = harness
+            .http
+            .delete(format!("{base}/pass/registry-call-pass"))
+            .bearer_auth(pass)
+            .header("registry-function-status", "200")
+            .header("registry-function-answer-ended", "completed")
+            .send()
+            .await
+            .expect("the release");
+        // Session answers a release the same way on both sides of the deadline.
+        assert_eq!(released.status(), StatusCode::NO_CONTENT, "{event}");
+    }
+    // A released pass stays known until its deadline, then the sweep lets it go.
+    clock.advance(deadline);
+    harness.store.reap().await;
+    let ends = ends(&sink, 2).await;
+    let end = |call_id: &str| {
+        let found: Vec<_> = ends.iter().filter(|end| end["callId"] == call_id).collect();
+        assert_eq!(found.len(), 1, "{call_id}: {ends:#?}");
+        found[0].clone()
+    };
+    let facts = |end: &Value| {
+        [
+            "function",
+            "door",
+            "callerKind",
+            "ended",
+            "swaps",
+            "status",
+            "answerEnded",
+        ]
+        .into_iter()
+        .filter_map(|key| end.get(key).map(|value| (key, value.clone())))
+        .collect::<Vec<_>>()
+    };
+    let inside = end(&calls[0]);
+    assert_eq!(
+        facts(&inside),
+        [
+            ("function", json!("receive")),
+            ("door", json!("webhook")),
+            ("callerKind", json!("service")),
+            ("ended", json!("released")),
+            ("swaps", json!({})),
+            ("status", json!(200)),
+            ("answerEnded", json!("completed")),
+        ],
+        "{inside}"
+    );
+    let past = end(&calls[1]);
+    assert_eq!(
+        facts(&past),
+        [
+            ("function", json!("receive")),
+            ("door", json!("webhook")),
+            ("callerKind", json!("service")),
+            ("ended", json!("deadline")),
+            ("swaps", json!({})),
+        ],
+        "{past}"
+    );
 }
