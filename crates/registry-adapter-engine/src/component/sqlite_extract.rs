@@ -391,6 +391,11 @@ impl SqliteExtractSource {
         })
     }
 
+    /// When the captured extract says it was published.
+    pub fn published_at(&self) -> DateTime<Utc> {
+        self.published_at
+    }
+
     /// Apply inclusive bounds on publisher clock lead and publication age.
     pub fn validate_age(
         &self,
