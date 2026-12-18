@@ -66,8 +66,8 @@ async fn connect(url: &str) -> tokio_postgres::Client {
 /// An isolated schema with the job store migrated.
 async fn isolated() -> Isolated {
     let isolated = unmigrated().await;
-    let client = isolated.pool.get().await.expect("a pooled client");
-    store::migrate(&client)
+    let mut client = isolated.pool.get().await.expect("a pooled client");
+    store::migrate(&mut client)
         .await
         .expect("the job store migration applies");
     drop(client);
@@ -3122,7 +3122,7 @@ async fn migration_keeps_a_legacy_pending_receiver_identity_unknown() {
         )
         .await
         .expect("the legacy pending row inserts");
-    store::migrate(&client)
+    store::migrate(&mut client)
         .await
         .expect("schema 103 migrates the legacy row");
     store::ensure_state(&client, "case-daily")
@@ -3237,7 +3237,7 @@ async fn migration_keeps_a_legacy_refused_revision_fenced_to_its_frozen_receiver
             .await
             .expect("the legacy row inserts");
     }
-    store::migrate(&client)
+    store::migrate(&mut client)
         .await
         .expect("schema 104 migrates the legacy rows");
     let marked: Vec<String> = client
@@ -3343,13 +3343,14 @@ async fn a_refused_store_query_names_its_sqlstate() {
     assert_eq!(store::StoreError::from(error).cause(), "sqlstate-22012");
 }
 
-/// A migration and its version row commit together: a failure after the
-/// migration's own statements leaves neither, and the next run applies
-/// the whole migration again.
+/// Pending migrations and their version rows commit together in one
+/// transaction under a transaction-scoped advisory lock: a failure rolls back
+/// the whole migration transaction, leaves no version or column behind, holds
+/// no advisory lock on the pooled connection, and retries whole.
 #[tokio::test]
 async fn a_failed_migration_records_no_version_and_retries_whole() {
     let isolated = unmigrated().await;
-    let client = isolated.pool.get().await.expect("a pooled client");
+    let mut client = isolated.pool.get().await.expect("a pooled client");
     client
         .batch_execute(
             "CREATE TABLE adapter_job_schema_migrations (\
@@ -3363,10 +3364,23 @@ async fn a_failed_migration_records_no_version_and_retries_whole() {
         )
         .await
         .expect("the refusing trigger installs");
-    store::migrate(&client)
+    store::migrate(&mut client)
         .await
         .expect_err("the version insert of 101 refuses");
-    assert_eq!(applied_versions(&client).await, vec![100]);
+    assert_eq!(applied_versions(&client).await, Vec::<i64>::new());
+    let held_locks: i64 = client
+        .query_one(
+            "SELECT count(*)::bigint FROM pg_locks \
+             WHERE pid = pg_backend_pid() AND locktype = 'advisory'",
+            &[],
+        )
+        .await
+        .expect("inspect advisory locks after failed migration")
+        .get(0);
+    assert_eq!(
+        held_locks, 0,
+        "a failed migration must leave no advisory lock held on the pooled connection"
+    );
     let rescan_column: bool = client
         .query_one(
             "SELECT EXISTS (SELECT 1 FROM information_schema.columns \
@@ -3385,11 +3399,136 @@ async fn a_failed_migration_records_no_version_and_retries_whole() {
         .batch_execute("DROP TRIGGER refuse_101 ON adapter_job_schema_migrations")
         .await
         .expect("the trigger drops");
-    store::migrate(&client)
+    store::migrate(&mut client)
         .await
         .expect("the retried migration applies whole");
     assert_eq!(
         applied_versions(&client).await,
+        vec![100, 101, 102, 103, 104, 105]
+    );
+}
+
+/// Migrating through a pooled connection uses a transaction-scoped advisory
+/// lock (`pg_advisory_xact_lock`), so even when a migration future is dropped
+/// mid-flight while the lock is held, the recycled pooled connection holds no
+/// dangling session-level advisory lock and another connection can migrate.
+#[tokio::test]
+async fn cancelled_migration_leaves_no_advisory_lock_on_pooled_connection() {
+    let isolated = unmigrated().await;
+    let config = PgConfig::from_str(&isolated.url).expect("scoped test URL parses");
+    let single_pool = Pool::builder(Manager::from_config(
+        config,
+        NoTls,
+        ManagerConfig {
+            recycling_method: RecyclingMethod::Verified,
+        },
+    ))
+    .max_size(1)
+    .build()
+    .expect("build a one-connection runtime pool");
+
+    let observer = connect(&isolated.url).await;
+    observer
+        .batch_execute(
+            "CREATE TABLE adapter_job_schema_migrations (\
+             version bigint PRIMARY KEY CHECK (version > 0),\
+             applied_at timestamptz NOT NULL);\
+             CREATE FUNCTION pause_100() RETURNS trigger LANGUAGE plpgsql AS $$\
+             BEGIN IF NEW.version = 100 THEN PERFORM pg_sleep(0.25); END IF; \
+             RETURN NEW; END $$;\
+             CREATE TRIGGER pause_100 BEFORE INSERT ON adapter_job_schema_migrations \
+             FOR EACH ROW EXECUTE FUNCTION pause_100();",
+        )
+        .await
+        .expect("install the pausing trigger");
+
+    // Pin the single backend's PID before starting the migration task.
+    let pooled_pid: i32 = {
+        let client = single_pool
+            .get()
+            .await
+            .expect("borrow single pooled client");
+        client
+            .query_one("SELECT pg_backend_pid()", &[])
+            .await
+            .expect("read pooled backend pid")
+            .get(0)
+    };
+
+    let migrate_pool = single_pool.clone();
+    let migration = tokio::spawn(async move {
+        let mut client = migrate_pool.get().await.expect("borrow pooled client");
+        store::migrate(&mut client).await
+    });
+
+    // Wait until the migration transaction holds its advisory lock and reaches
+    // the trigger pause, then cancel the task mid-flight.
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        let locked: i64 = observer
+            .query_one(
+                "SELECT count(*)::bigint FROM pg_locks \
+                 WHERE pid = $1 AND locktype = 'advisory' AND granted",
+                &[&pooled_pid],
+            )
+            .await
+            .expect("observe migration advisory lock")
+            .get(0);
+        if locked > 0 {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "migration task never acquired its advisory lock on pid {pooled_pid}"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+
+    migration.abort();
+    assert!(migration
+        .await
+        .expect_err("cancelled migration task aborts")
+        .is_cancelled());
+
+    // Borrowing from the single-connection pool recycles or replaces the
+    // backend after rollback; it must hold zero advisory locks.
+    let recycled = single_pool
+        .get()
+        .await
+        .expect("pool remains usable after cancelled migration");
+    let held_locks: i64 = recycled
+        .query_one(
+            "SELECT count(*)::bigint FROM pg_locks \
+             WHERE pid = pg_backend_pid() AND locktype = 'advisory'",
+            &[],
+        )
+        .await
+        .expect("check advisory locks on recycled pooled connection")
+        .get(0);
+    assert_eq!(
+        held_locks, 0,
+        "recycled pooled connection must hold no advisory lock after cancelled migration"
+    );
+    drop(recycled);
+
+    observer
+        .batch_execute("DROP TRIGGER pause_100 ON adapter_job_schema_migrations")
+        .await
+        .expect("remove pausing trigger");
+
+    // A separate connection can now migrate cleanly without blocking on a
+    // leaked lock from `single_pool`.
+    let mut second = isolated
+        .pool
+        .get()
+        .await
+        .expect("borrow a separate connection");
+    tokio::time::timeout(Duration::from_secs(5), store::migrate(&mut second))
+        .await
+        .expect("second connection must not block on a leaked migration lock")
+        .expect("subsequent migration succeeds");
+    assert_eq!(
+        applied_versions(&second).await,
         vec![100, 101, 102, 103, 104, 105]
     );
 }
@@ -4838,7 +4977,7 @@ async fn actual_cli_interval_loop_finishes_the_running_pass_on_sigterm() {
 async fn migration_preserves_completed_passes_and_allows_new_jobs_without_a_pass() {
     let isolated = unmigrated().await;
     install_schema_103(&isolated.pool).await;
-    let client = isolated.pool.get().await.unwrap();
+    let mut client = isolated.pool.get().await.unwrap();
     client
         .batch_execute(include_str!(
             "../src/store/migrations/0104_revision_possibly_admitted.sql"
@@ -4853,7 +4992,7 @@ async fn migration_preserves_completed_passes_and_allows_new_jobs_without_a_pass
         .await
         .unwrap();
 
-    store::migrate(&client).await.unwrap();
+    store::migrate(&mut client).await.unwrap();
     let legacy = state(&isolated.pool, "case-daily").await;
     assert!(legacy.last_pass_at.is_some());
     assert_eq!(legacy.last_pass_posture, None);

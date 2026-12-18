@@ -151,8 +151,8 @@ async fn isolated_store() -> Pool {
         .max_size(2)
         .build()
         .expect("build the scoped adapter job pool");
-    let client = pool.get().await.expect("a pooled client");
-    store::migrate(&client)
+    let mut client = pool.get().await.expect("a pooled client");
+    store::migrate(&mut client)
         .await
         .expect("the job store migration applies");
     drop(client);

@@ -368,23 +368,39 @@ fn validate_preamble(statements: &[String]) -> Result<(), PostgresReadFault> {
     Ok(())
 }
 
-async fn fetch_rows(
-    transaction: &tokio_postgres::Transaction<'_>,
+fn bounded_read_sql_and_params(
     read: &PostgresRead,
-) -> Result<PostgresRows, PostgresReadFault> {
-    let parameters = read
+) -> Result<(String, Vec<NativeParameter>, i32), PostgresReadFault> {
+    let mut parameters = read
         .parameters
         .iter()
         .map(NativeParameter::from_scalar)
         .collect::<Result<Vec<_>, _>>()?;
-    // Execute through a portal that returns at most one row past the page
-    // bound, which is enough to tell a full page from a complete result. The
-    // engine pages with OFFSET and no LIMIT, so an unbounded execution would
-    // drain the rest of the result until the statement timeout.
-    let fetch_limit = i32::try_from(read.maximum_rows.saturating_add(1))
-        .map_err(|_| PostgresReadFault::TooLarge)?;
+    let limit_rows = i64::from(read.maximum_rows)
+        .checked_add(1)
+        .ok_or(PostgresReadFault::TooLarge)?;
+    let fetch_limit = i32::try_from(limit_rows).map_err(|_| PostgresReadFault::TooLarge)?;
+    let limit_position = parameters
+        .len()
+        .checked_add(1)
+        .ok_or(PostgresReadFault::TooLarge)?;
+    // The engine appends OFFSET $(n+1) to its reviewed statement and forbids
+    // any root LIMIT. Appending LIMIT $(n+2) bound to maximum_rows + 1 tells
+    // PostgreSQL's planner the exact window plus one sentinel row immediately
+    // (enabling Top-N heapsorts and bounded index scans), while keeping the
+    // portal row bound as defense in depth.
+    let sql = format!("{}\nLIMIT ${limit_position}", read.sql.trim_end());
+    parameters.push(NativeParameter::Integer(limit_rows));
+    Ok((sql, parameters, fetch_limit))
+}
+
+async fn fetch_rows(
+    transaction: &tokio_postgres::Transaction<'_>,
+    read: &PostgresRead,
+) -> Result<PostgresRows, PostgresReadFault> {
+    let (sql, parameters, fetch_limit) = bounded_read_sql_and_params(read)?;
     let portal = transaction
-        .bind_raw(read.sql.as_str(), parameters.iter())
+        .bind_raw(sql.as_str(), parameters.iter())
         .await
         .map_err(statement_fault)?;
     let stream = transaction
@@ -812,6 +828,68 @@ mod activation_tests {
             "{refused}"
         );
     }
+
+    #[test]
+    fn bounded_read_appends_limit_n_plus_two_after_offset() {
+        use registry_adapter_engine::component::postgres::PostgresReadBounds;
+        let bounds = PostgresReadBounds {
+            maximum_response_bytes: 4_096,
+            maximum_row_bytes: 2_048,
+            maximum_field_bytes: 256,
+        };
+        let zero_user_params = PostgresRead {
+            statements: vec![
+                "BEGIN TRANSACTION READ ONLY".to_owned(),
+                "SET LOCAL statement_timeout = 1000".to_owned(),
+            ],
+            sql: "SELECT id FROM submissions ORDER BY id\nOFFSET $1".to_owned(),
+            parameters: vec![SourceScalar::Integer(20)],
+            maximum_rows: 10,
+            bounds,
+        };
+        let (sql, params, fetch_limit) =
+            bounded_read_sql_and_params(&zero_user_params).expect("0 user params + offset");
+        assert_eq!(
+            sql,
+            "SELECT id FROM submissions ORDER BY id\nOFFSET $1\nLIMIT $2"
+        );
+        assert_eq!(params.len(), 2);
+        assert!(matches!(params[0], NativeParameter::Integer(20)));
+        assert!(matches!(params[1], NativeParameter::Integer(11)));
+        assert_eq!(fetch_limit, 11);
+
+        let two_user_params = PostgresRead {
+            statements: zero_user_params.statements.clone(),
+            sql: "SELECT id FROM submissions WHERE status = $1 AND active = $2 ORDER BY id\nOFFSET $3  "
+                .to_owned(),
+            parameters: vec![
+                SourceScalar::Text("ready".to_owned()),
+                SourceScalar::Boolean(true),
+                SourceScalar::Integer(50),
+            ],
+            maximum_rows: 25,
+            bounds,
+        };
+        let (sql, params, fetch_limit) =
+            bounded_read_sql_and_params(&two_user_params).expect("2 user params + offset");
+        assert_eq!(
+            sql,
+            "SELECT id FROM submissions WHERE status = $1 AND active = $2 ORDER BY id\nOFFSET $3\nLIMIT $4"
+        );
+        assert_eq!(params.len(), 4);
+        assert!(matches!(params[2], NativeParameter::Integer(50)));
+        assert!(matches!(params[3], NativeParameter::Integer(26)));
+        assert_eq!(fetch_limit, 26);
+
+        let overflow = PostgresRead {
+            maximum_rows: i32::MAX as u32,
+            ..zero_user_params
+        };
+        assert_eq!(
+            bounded_read_sql_and_params(&overflow).unwrap_err(),
+            PostgresReadFault::TooLarge
+        );
+    }
 }
 
 #[cfg(all(test, feature = "postgres-test"))]
@@ -1127,9 +1205,9 @@ mod tests {
             .expect("the verified TLS cancellation observer task joins");
     }
 
-    /// A page stops at its row bound. The engine pages with OFFSET and no
-    /// LIMIT, so a read that drained the rest of the result would hold its
-    /// connection until the statement timeout instead of returning the page.
+    /// A page stops at its row bound. Appending `LIMIT $(n+2)` alongside the
+    /// portal bound keeps both the planner and the fetch bounded so a large
+    /// result returns immediately instead of scanning to the statement timeout.
     #[tokio::test]
     async fn page_read_stops_at_its_row_bound_without_draining_the_result() {
         let suffix = SystemTime::now()
@@ -1164,6 +1242,97 @@ mod tests {
         assert!(
             elapsed < Duration::from_secs(5),
             "the page returns without draining the result, took {elapsed:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn offset_limit_pagination_preserves_exact_boundary_last_page_and_empty_page() {
+        let suffix = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("the test clock is after the Unix epoch")
+            .as_nanos();
+        let application_name = format!("adapter-source-pages-{}-{suffix}", std::process::id());
+        let pool =
+            store::build_verified_pool(test_config(&application_name), tokio_postgres::NoTls, 1)
+                .expect("build the one-connection source pool");
+        let source = PooledPostgresSource {
+            pool: pool.clone(),
+            cancellation: PostgresCancellation::Plaintext,
+        };
+
+        let page_read = |total: i64, offset: i64, maximum_rows: u32| {
+            PostgresRead {
+            statements: vec![
+                "BEGIN TRANSACTION READ ONLY".to_owned(),
+                "SET LOCAL statement_timeout = 5000".to_owned(),
+            ],
+            sql: "SELECT gs::bigint AS n FROM generate_series(1, $1::bigint) AS gs ORDER BY gs\nOFFSET $2"
+                .to_owned(),
+            parameters: vec![SourceScalar::Integer(total), SourceScalar::Integer(offset)],
+            maximum_rows,
+            bounds: PostgresReadBounds {
+                maximum_response_bytes: 4_096,
+                maximum_row_bytes: 2_048,
+                maximum_field_bytes: 256,
+            },
+        }
+        };
+        let ids = |rows: &PostgresRows| -> Vec<i64> {
+            rows.rows
+                .iter()
+                .map(|row| match row.columns.as_slice() {
+                    [(name, SourceScalar::Integer(value))] if name == "n" => *value,
+                    other => panic!("unexpected row shape: {other:?}"),
+                })
+                .collect()
+        };
+
+        // Five rows with page size 2: full, full, partial last, empty.
+        let p1 = source.read(page_read(5, 0, 2)).await.expect("page 1");
+        assert_eq!(ids(&p1), vec![1, 2]);
+        assert!(!p1.complete);
+
+        let p2 = source.read(page_read(5, 2, 2)).await.expect("page 2");
+        assert_eq!(ids(&p2), vec![3, 4]);
+        assert!(!p2.complete);
+
+        let p3 = source.read(page_read(5, 4, 2)).await.expect("last page");
+        assert_eq!(ids(&p3), vec![5]);
+        assert!(p3.complete);
+
+        let p4 = source.read(page_read(5, 5, 2)).await.expect("empty page");
+        assert!(ids(&p4).is_empty());
+        assert!(p4.complete);
+
+        // Exact boundary: four rows with page size 2 -> page 2 returns 2 rows and complete=true.
+        let exact1 = source.read(page_read(4, 0, 2)).await.expect("exact page 1");
+        assert_eq!(ids(&exact1), vec![1, 2]);
+        assert!(!exact1.complete);
+
+        let exact2 = source.read(page_read(4, 2, 2)).await.expect("exact page 2");
+        assert_eq!(ids(&exact2), vec![3, 4]);
+        assert!(exact2.complete);
+
+        // Verify PostgreSQL plans a top-level Limit node for the generated SQL.
+        let (bounded_sql, bounded_params, _) =
+            bounded_read_sql_and_params(&page_read(1_000, 10, 2)).expect("bounded sql");
+        let explain_sql = format!("EXPLAIN (FORMAT JSON) {bounded_sql}");
+        let client = pool.get().await.expect("explain client");
+        let explain_stream = client
+            .query_raw(explain_sql.as_str(), bounded_params.iter())
+            .await
+            .expect("explain bounded query");
+        futures::pin_mut!(explain_stream);
+        let plan: serde_json::Value = explain_stream
+            .next()
+            .await
+            .expect("explain row")
+            .expect("explain row ok")
+            .get(0);
+        assert_eq!(
+            plan[0]["Plan"]["Node Type"],
+            serde_json::json!("Limit"),
+            "planner must see a top-level Limit node: {plan}"
         );
     }
 }

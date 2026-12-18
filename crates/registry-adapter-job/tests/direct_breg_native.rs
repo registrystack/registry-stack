@@ -87,8 +87,8 @@ async fn isolated_store_binding() -> IsolatedStore {
 
 async fn isolated_store() -> Pool {
     let isolated = isolated_store_binding().await;
-    let client = isolated.pool.get().await.expect("a pooled client");
-    store::migrate(&client)
+    let mut client = isolated.pool.get().await.expect("a pooled client");
+    store::migrate(&mut client)
         .await
         .expect("the job store migration applies");
     drop(client);

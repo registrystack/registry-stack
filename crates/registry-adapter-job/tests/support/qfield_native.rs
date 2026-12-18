@@ -337,8 +337,8 @@ async fn run_example_job(
 }
 
 async fn migrate_store(pool: &deadpool_postgres::Pool) {
-    let client = pool.get().await.expect("the QField item store connects");
-    store::migrate(&client)
+    let mut client = pool.get().await.expect("the QField item store connects");
+    store::migrate(&mut client)
         .await
         .expect("the QField item store migration applies");
 }

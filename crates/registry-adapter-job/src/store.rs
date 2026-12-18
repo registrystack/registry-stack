@@ -297,29 +297,30 @@ impl From<PgError> for StoreError {
     }
 }
 
-/// Apply every pending job-store migration under the shared advisory
-/// lock, refusing a database this release cannot serve. Running it
-/// again, or twice at once, applies nothing twice. The migration table
-/// is this crate's own, so the job host's schema versions move beside,
-/// never against, the facade journal's.
+/// Apply every pending job-store migration in one transaction under the
+/// shared transaction-scoped advisory lock, refusing a database this release
+/// cannot serve. Running it again, or twice at once, applies nothing twice,
+/// and PostgreSQL releases the lock automatically on commit, rollback, or
+/// connection drop so a pooled runtime connection can never return to its
+/// pool still holding the migration lock. The migration table is this crate's
+/// own, so the job host's schema versions move beside, never against, the
+/// facade journal's.
 ///
 /// # Errors
 ///
-/// A newer schema, a failed migration, or a lost lock refuses.
-pub async fn migrate(client: &impl GenericClient) -> Result<(), StoreError> {
-    client
-        .query_one("SELECT pg_advisory_lock($1)", &[&MIGRATION_LOCK_KEY])
+/// A newer schema or a failed migration refuses and rolls back the
+/// transaction without leaking the advisory lock.
+pub async fn migrate(client: &mut Object) -> Result<(), StoreError> {
+    let transaction = client.transaction().await?;
+    transaction
+        .query_one(
+            "SELECT pg_catalog.pg_advisory_xact_lock($1)",
+            &[&MIGRATION_LOCK_KEY],
+        )
         .await?;
-    let applied = apply_migrations(client).await;
-    let released = client
-        .query_one("SELECT pg_advisory_unlock($1)", &[&MIGRATION_LOCK_KEY])
-        .await;
-    applied?;
-    if released?.get::<_, bool>(0) {
-        Ok(())
-    } else {
-        Err(StoreError::MigrationLock)
-    }
+    apply_migrations(&transaction).await?;
+    transaction.commit().await?;
+    Ok(())
 }
 
 /// Apply the schema and its runtime grants in one transaction. Use the same
