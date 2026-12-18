@@ -23,6 +23,12 @@
   Rust client fetches the list once from the origin of the credential's `iss`,
   with no access token, no redirect and no cache. A version 1 policy still
   refuses any credential that carries `status`.
+- BREAKING: A refused `evidence serve` start now prints the diagnostic
+  `check --require-runtime-dependencies` gives the same failure, with its
+  code and fix, after the unchanged class line. A start refused for an
+  unavailable dependency (the audit destination, secrets, sources, the
+  signer, the call-context keys, rate limits or the status database) exits 3
+  instead of 1. Other start refusals still exit 1.
 - BREAKING: In `registry-evidence-verifier`, `StatusUnknown` is now
   `StatusUnavailable`, `StatusOutcome::Invalid` is `Revoked` and
   `StatusOutcome::Unknown` is `Unavailable`. Both verification policy

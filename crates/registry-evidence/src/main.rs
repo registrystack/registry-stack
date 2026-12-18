@@ -801,11 +801,15 @@ async fn run(cli: Cli, declared: DeclaredPosture) -> Result<ExitCode, CommandErr
             let deployment =
                 DeploymentInputs::load(&runtime_config, declared).map_err(deployment_load_error)?;
             deployment.runtime().posture.log_startup();
-            let runtime = Arc::new(
-                EvidenceRuntime::initialize_from(deployment)
-                    .await
-                    .map_err(runtime_initialization_error)?,
-            );
+            let runtime = match EvidenceRuntime::initialize_from(deployment).await {
+                Ok(runtime) => Arc::new(runtime),
+                Err(error) => {
+                    return Ok(refuse_start(
+                        &runtime_config,
+                        runtime_initialization_error(error),
+                    ))
+                }
+            };
             // The startup announcement belongs to the server, which makes it
             // after both listeners are held. Nothing is reported here, because
             // a start reported before the bind describes a service that may
@@ -1962,6 +1966,7 @@ const SECRETS_UNAVAILABLE: &str = "runtime secret initialization failed";
 const SOURCES_UNAVAILABLE: &str = "runtime source initialization failed";
 const RATE_LIMIT_UNAVAILABLE: &str = "runtime rate-limit initialization failed";
 const STATUS_DATABASE_UNAVAILABLE: &str = "the credential status database is unavailable";
+const STATUS_INITIALIZATION_FAILED: &str = "runtime credential status initialization failed";
 
 /// Report a failure of the offline check's compilation step as one
 /// diagnostic under `code`.
@@ -1988,6 +1993,12 @@ fn push_dependency_error(check: &mut OfflineCheck, error: CommandError) {
                 "evidence.deployment.not-immutable",
                 &fault,
                 "Make the file read-only for every user, or mount it on a read-only filesystem.",
+            ),
+        CommandError::Deployment(message, fault) if message == STATUS_INITIALIZATION_FAILED => check
+            .push_artifact_fault(
+                "evidence.deployment.invalid-input",
+                &fault,
+                "Provision the secret the credentialStatus member's reference names, readable by this user and by no other, or correct the member, then run the check again.",
             ),
         CommandError::Deployment(_, fault) => check.push_artifact_fault(
             "evidence.deployment.invalid-input",
@@ -2115,7 +2126,7 @@ fn push_dependency_error(check: &mut OfflineCheck, error: CommandError) {
                     check,
                     "evidence.deployment.credential-status-unavailable",
                     message,
-                    "Make the credentialStatus database reachable from this host with the configured URLs and trust, then run the check again.",
+                    "Point credentialStatus.database at a PostgreSQL this host can reach with the configured URLs and trust, then run the check again.",
                 ),
                 DEPENDENCY_UNAVAILABLE => unavailable(
                     check,
@@ -2207,6 +2218,22 @@ fn kernel_compile_error(message: &'static str, error: KernelError) -> CommandErr
     }
 }
 
+/// Report a refused start as `check --require-runtime-dependencies` reports
+/// the same failure: the class line first, unchanged, then the diagnostic
+/// with its code and fix. The unavailable class exits 3, as `check` does, and
+/// any other refusal exits 1.
+fn refuse_start(runtime_config: &Path, error: CommandError) -> ExitCode {
+    eprintln!("evidence: {error}");
+    let mut check = OfflineCheck::new(runtime_config.display().to_string());
+    push_dependency_error(&mut check, error);
+    eprint!("{}", check.report().render_human());
+    if check.is_unavailable() {
+        ExitCode::from(3)
+    } else {
+        ExitCode::FAILURE
+    }
+}
+
 fn runtime_initialization_error(error: RuntimeInitializationError) -> CommandError {
     match error {
         RuntimeInitializationError::Bundle => {
@@ -2224,10 +2251,9 @@ fn runtime_initialization_error(error: RuntimeInitializationError) -> CommandErr
             CliError(SOURCES_UNAVAILABLE).into()
         }
         RuntimeInitializationError::RateLimit => CliError(RATE_LIMIT_UNAVAILABLE).into(),
-        RuntimeInitializationError::CredentialStatus(fault) => CommandError::Deployment(
-            "runtime credential status initialization failed",
-            fault.artifact_fault(),
-        ),
+        RuntimeInitializationError::CredentialStatus(fault) => {
+            CommandError::Deployment(STATUS_INITIALIZATION_FAILED, fault.artifact_fault())
+        }
         RuntimeInitializationError::CredentialStatusUnavailable(cause) => {
             tracing::error!(cause, "the credential status database is unavailable");
             CliError(STATUS_DATABASE_UNAVAILABLE).into()
