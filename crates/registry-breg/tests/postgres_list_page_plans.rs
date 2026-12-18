@@ -2,9 +2,12 @@
 
 //! List page plans on real PostgreSQL: a filtered page reaches the declared
 //! index that leads with its filter and continues with its order, on the
-//! first page and on a continuation deep into the filtered set. The assertions
-//! are on plan shape, never on timing: the index the page seeks, the absence
-//! of a sort, and how many rows each plan node reads to serve one page.
+//! first page and on a continuation deep into the filtered set. A caller held
+//! to a row boundary reaches the index the compiler emits for that boundary,
+//! on its pages, its count and its lookups, even on a table whose Proposal
+//! policies the planner cannot see through. The assertions are on plan shape,
+//! never on timing: the index the page seeks, the absence of a sort, and how
+//! many rows each plan node reads to serve one page.
 
 #![cfg(feature = "postgres-test")]
 
@@ -18,10 +21,11 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use axum::body::{to_bytes, Body};
-use axum::http::{Method, Request, StatusCode};
+use axum::http::{header, Method, Request, StatusCode};
 use postgres_harness::TestDatabase;
 use registry_breg::api::{
-    router, HttpService, ReadRuntimeIdentity, ReadinessProbe, ServiceFuture, VerifiedRequestClaims,
+    router, HttpService, ReadRuntimeIdentity, ReadinessProbe, ServiceFuture, VerifiedClaimValue,
+    VerifiedRequestClaims,
 };
 use registry_breg::compiler::{compile_project, module_digest, CompileProfile};
 use registry_breg::contract::{parse_module_yaml, parse_project_yaml};
@@ -40,7 +44,7 @@ use registry_breg::postgres::{
 };
 use registry_breg::CompiledRegistry;
 use registry_platform_audit::AuditProfile;
-use serde_json::Value;
+use serde_json::{json, Value};
 use tower::Service as _;
 use zeroize::Zeroizing;
 
@@ -60,6 +64,29 @@ journeys:
         expect: {outcome: success, status: 200, count: 0}
 "#;
 
+const SITE_JOURNEYS: &[u8] = br#"apiVersion: id.registrystack.org/formats/breg/journeys/v1
+kind: BRegJourneys
+journeys:
+  - id: site-list
+    steps:
+      - id: list-sites
+        entity: site
+        accessProfile: regional-reader
+        claims: {principal: package-reader, region: region-000}
+        request: {type: list}
+        expect: {outcome: success, status: 200, count: 0}
+"#;
+
+/// Sites seeded in total, spread evenly over the regions, so one region holds
+/// three pages of sites and a fraction of a percent of the table.
+const SITES: usize = 45_000;
+const REGIONS: usize = 150;
+const SITES_PER_REGION: usize = SITES / REGIONS;
+/// The region the bounded reader's claim names.
+const CALLER_REGION: usize = 7;
+/// The compiler-owned index for the bounded reader's `region` boundary.
+const ROW_BOUNDARY_INDEX: &str = "row-boundary:region";
+
 /// Rows seeded in total. Each of the three kinds holds a third of them, and
 /// each status holds a third of a kind.
 const ASSETS: usize = 45_000;
@@ -75,7 +102,7 @@ const ROWS_PER_PAGE_BOUND: f64 = 4.0 * PAGE as f64;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_filtered_page_sorted_by_a_near_unique_field_seeks_its_declared_index() {
-    let fixture = Fixture::activate().await;
+    let fixture = Fixture::activate(&ASSET_SOURCES).await;
     fixture
         .assert_first_and_deep_pages_seek(Some("code"), "by-kind-code")
         .await;
@@ -84,7 +111,7 @@ async fn a_filtered_page_sorted_by_a_near_unique_field_seeks_its_declared_index(
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_filtered_page_sorted_by_a_low_cardinality_field_seeks_its_declared_index() {
-    let fixture = Fixture::activate().await;
+    let fixture = Fixture::activate(&ASSET_SOURCES).await;
     fixture
         .assert_first_and_deep_pages_seek(Some("status"), "by-kind-status")
         .await;
@@ -93,12 +120,50 @@ async fn a_filtered_page_sorted_by_a_low_cardinality_field_seeks_its_declared_in
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_filtered_page_in_id_order_seeks_its_declared_index() {
-    let fixture = Fixture::activate().await;
+    let fixture = Fixture::activate(&ASSET_SOURCES).await;
     fixture
         .assert_first_and_deep_pages_seek(None, "by-kind")
         .await;
     fixture.cleanup().await;
 }
+
+/// The bounded reader's pages and count read only the rows of the caller's
+/// region, through the index the compiler emits for its row boundary, and a
+/// lookup seeks an index. Row-level security still decides: the walk returns
+/// exactly the rows of the caller's region, and a lookup of a record outside
+/// it finds nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_bounded_page_count_and_lookup_read_only_the_callers_rows() {
+    let fixture = Fixture::activate(&SITE_SOURCES).await;
+    fixture.assert_bounded_reads_seek().await;
+    fixture.cleanup().await;
+}
+
+/// What one fixture compiles and seeds: the module and project sources, and
+/// the synthetic rows its table holds.
+struct Sources {
+    module: &'static [u8],
+    project: fn(&str) -> Vec<u8>,
+    seed: Seed,
+}
+
+#[derive(Clone, Copy)]
+enum Seed {
+    Assets,
+    Sites,
+}
+
+const ASSET_SOURCES: Sources = Sources {
+    module: MODULE,
+    project: project_bytes,
+    seed: Seed::Assets,
+};
+
+const SITE_SOURCES: Sources = Sources {
+    module: SITE_MODULE,
+    project: site_project_bytes,
+    seed: Seed::Sites,
+};
 
 struct Fixture {
     database: TestDatabase,
@@ -109,11 +174,12 @@ struct Fixture {
 }
 
 impl Fixture {
-    async fn activate() -> Self {
+    async fn activate(sources: &Sources) -> Self {
         let database = TestDatabase::create(2).await;
-        let registry = Arc::new(compile_registry());
+        let registry = Arc::new(compile_registry(sources));
         let fingerprint = rehearsed_fingerprint(&database, &registry).await;
-        let prepared = prepare_package(build_request(&fingerprint)).expect("package prepares");
+        let prepared =
+            prepare_package(build_request(sources, &fingerprint)).expect("package prepares");
         let root = tempfile::Builder::new()
             .prefix("registry-list-page-plan-package-")
             .tempdir_in(
@@ -145,7 +211,10 @@ impl Fixture {
         ))
         .await
         .expect("package activates");
-        seed_assets(&database, &registry, &active).await;
+        match sources.seed {
+            Seed::Assets => seed_assets(&database, &registry, &active).await,
+            Seed::Sites => seed_sites(&database, &registry, &active).await,
+        }
 
         let pool = database.runtime_config.build_pool().expect("bounded pool");
         let cursors = Arc::new(
@@ -244,6 +313,86 @@ impl Fixture {
         );
     }
 
+    /// Walk the bounded reader's region page by page with its count, hold
+    /// the first page, a continuation and a lookup to the row-boundary index,
+    /// and check that row-level security still returns exactly the region.
+    async fn assert_bounded_reads_seek(&self) {
+        let index = self.registry.physical_names().entities["site"]
+            .indexes
+            .get(ROW_BOUNDARY_INDEX)
+            .cloned()
+            .expect("the compiler emits an index for the reader's row boundary");
+        self.take_plan();
+        let (status, mut body) = send(
+            &self.app,
+            &format!("/v1/records/sites?accessProfile=regional-reader&$count=true&limit={PAGE}"),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["count"], json!(SITES_PER_REGION), "{body}");
+        assert_eq!(body["items"].as_array().map(Vec::len), Some(PAGE), "{body}");
+        assert_reads_only_the_callers_rows(
+            &self.take_plan(),
+            &index,
+            "the first page and its count",
+        );
+        let mut codes = region_codes(&body);
+
+        let cursor = body["pageInfo"]["nextCursor"]
+            .as_str()
+            .unwrap_or_else(|| panic!("the first page continues: {body}"))
+            .to_owned();
+        let (status, next) = send(
+            &self.app,
+            &format!("/v1/records/sites?accessProfile=regional-reader&cursor={cursor}"),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{next}");
+        assert_eq!(next["items"].as_array().map(Vec::len), Some(PAGE), "{next}");
+        assert_reads_only_the_callers_rows(&self.take_plan(), &index, "the continuation page");
+        codes.extend(region_codes(&next));
+        body = next;
+
+        while let Some(cursor) = body["pageInfo"]["nextCursor"].as_str().map(str::to_owned) {
+            let (status, next) = send(
+                &self.app,
+                &format!("/v1/records/sites?accessProfile=regional-reader&cursor={cursor}"),
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK, "{next}");
+            codes.extend(region_codes(&next));
+            body = next;
+        }
+        self.take_plan();
+        let expected = (0..SITES)
+            .filter(|n| n % REGIONS == CALLER_REGION)
+            .map(site_code)
+            .collect::<BTreeSet<_>>();
+        assert_eq!(
+            codes.iter().cloned().collect::<BTreeSet<_>>(),
+            expected,
+            "the walk returns every site of the caller's region and no other"
+        );
+        assert_eq!(
+            codes.len(),
+            expected.len(),
+            "the walk returns each site once"
+        );
+
+        let inside = site_code(CALLER_REGION);
+        let (status, found) = lookup(&self.app, &inside).await;
+        assert_eq!(status, StatusCode::OK, "{found}");
+        assert_eq!(
+            found["data"]["domainData"]["code"],
+            json!(inside),
+            "{found}"
+        );
+        assert_lookup_plan(&self.take_plan(), "a lookup inside the region");
+        let (status, outside) = lookup(&self.app, &site_code(CALLER_REGION + 1)).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{outside}");
+        self.take_plan();
+    }
+
     fn take_plan(&self) -> Vec<Value> {
         std::mem::take(&mut *self.plans.lock().expect("plan lock"))
     }
@@ -308,10 +457,78 @@ fn assert_page_seeks(nodes: &[Value], index: &str, page: &str) {
     }
 }
 
-fn compile_registry() -> CompiledRegistry {
-    let module = parse_module_yaml(MODULE).expect("test module parses");
-    let project =
-        parse_project_yaml(&project_bytes(&module_digest(&module))).expect("test project parses");
+/// The bounded reader's pages and count read the caller's rows through the
+/// index the compiler emits for its row boundary, which the policies' own
+/// boundary comparisons reach: no plan node reads more than the caller's
+/// region or discards a row. Without that index, PostgreSQL scans the whole
+/// table and the policies discard every row outside the region.
+fn assert_reads_only_the_callers_rows(nodes: &[Value], index: &str, page: &str) {
+    assert!(!nodes.is_empty(), "{page} records its plan");
+    assert!(
+        nodes
+            .iter()
+            .any(|node| node["indexName"].as_str() == Some(index)),
+        "{page} reads the row-boundary index {index}: {nodes:?}"
+    );
+    for node in nodes {
+        let loops = node["actualLoops"].as_f64().unwrap_or(1.0);
+        let rows = node["actualRows"].as_f64().unwrap_or(0.0) * loops;
+        let discarded = node["rowsRemovedByFilter"].as_f64().unwrap_or(0.0) * loops;
+        assert!(
+            rows <= SITES_PER_REGION as f64 && discarded == 0.0,
+            "{page} reads only the caller's rows at every plan node: {nodes:?}"
+        );
+    }
+}
+
+/// A lookup seeks an index and reads about one row at every node.
+fn assert_lookup_plan(nodes: &[Value], page: &str) {
+    assert_rows_per_node(nodes, page);
+    assert!(
+        nodes.iter().any(|node| node["nodeType"]
+            .as_str()
+            .is_some_and(|node_type| node_type.contains("Index"))),
+        "{page} seeks an index: {nodes:?}"
+    );
+}
+
+fn assert_rows_per_node(nodes: &[Value], page: &str) {
+    assert!(!nodes.is_empty(), "{page} records its plan");
+    for node in nodes {
+        let rows = node["actualRows"].as_f64().unwrap_or(0.0)
+            * node["actualLoops"].as_f64().unwrap_or(1.0);
+        let discarded = node["rowsRemovedByFilter"].as_f64().unwrap_or(0.0)
+            * node["actualLoops"].as_f64().unwrap_or(1.0);
+        assert!(
+            rows <= ROWS_PER_PAGE_BOUND && discarded <= ROWS_PER_PAGE_BOUND,
+            "{page} reads about one page of rows at every plan node: {nodes:?}"
+        );
+    }
+}
+
+fn region_codes(body: &Value) -> Vec<String> {
+    body["items"]
+        .as_array()
+        .expect("response carries items")
+        .iter()
+        .map(|item| {
+            assert_eq!(
+                item["domainData"]["region"],
+                json!(region(CALLER_REGION)),
+                "every item is in the caller's region: {item}"
+            );
+            item["domainData"]["code"]
+                .as_str()
+                .expect("item code")
+                .to_owned()
+        })
+        .collect()
+}
+
+fn compile_registry(sources: &Sources) -> CompiledRegistry {
+    let module = parse_module_yaml(sources.module).expect("test module parses");
+    let project = parse_project_yaml(&(sources.project)(&module_digest(&module)))
+        .expect("test project parses");
     compile_project(&project, &[module], CompileProfile::Production)
         .expect("test Registry compiles")
 }
@@ -327,6 +544,115 @@ const MODULE: &[u8] = br#"{"apiVersion":"id.registrystack.org/formats/breg/modul
    "accessProfiles":{"reader": {"requiredScopes":"unrestricted","rowBoundaries":"unrestricted","principalClaim":"principal","operations":["get","list"],
      "readableFields":["kind","code","status"],"filterableFields":["kind"],"sortableFields":["code","status"]}}}}}"#;
 
+/// One site table read by a reader held to its region. The Proposal Action
+/// on the same table gives it the Proposal policies a list read cannot match
+/// but PostgreSQL combines with the reader's own on every row.
+const SITE_MODULE: &[u8] = br#"{"apiVersion":"id.registrystack.org/formats/breg/module/v1","kind":"BRegModule","id":"core","version":"1"}"#;
+
+const SITE_PROJECT: &str = r#"apiVersion: id.registrystack.org/formats/breg/project/v1
+kind: BRegProject
+project:
+  id: list-page-plan-registry
+  canonicalBaseIri: https://list-page-plan.example.test
+  version: "1"
+  defaultLanguage: en
+package:
+  sourceRevision: list-page-plan-source-revision
+datasets:
+  list-page-plan-registry: {}
+manifestProjection:
+  accessProfile: regional-reader
+  classificationCeiling: internal
+  catalog:
+    baseUrl: https://list-page-plan.example.test
+    title: List Page Plan Registry
+    publisher: {id: list-page-plan-registry-authority, name: List Page Plan Publisher}
+  authorities: [{id: list-page-plan-registry-authority, name: List Page Plan Publisher}]
+  publicServices: [{id: list-page-plan-registry-service, title: List Page Plan Registry, competentAuthority: list-page-plan-registry-authority}]
+  datasets:
+    - {id: list-page-plan-registry, title: List Page Plan Dataset, owner: List Page Plan Publisher, status: active}
+  dataServices:
+    - {id: list-page-plan-registry-data-service, title: List Page Plan Registry, endpointUrl: https://list-page-plan.example.test, servesDatasets: [list-page-plan-registry]}
+modules:
+  core: {version: "1", digest: MODULE_DIGEST}
+recordTypes:
+  site:
+    primaryDataset: list-page-plan-registry
+    route: sites
+    mutationMode: mutable
+    classification: internal
+    lookups:
+      - {id: by-code, fields: [code]}
+    fields:
+      - {id: region, type: string, maximumLength: 16, required: true, classification: internal}
+      - {id: code, type: string, maximumLength: 24, required: true, classification: internal}
+      - {id: label, type: string, maximumLength: 64, required: true, classification: internal}
+    constraints:
+      - {type: unique, fields: [code]}
+actions:
+  relabel-site:
+    execution:
+      mode: proposal
+      proposal:
+        review: {type: none}
+        application: {mode: manual}
+        retention: {mode: retain}
+    inputs:
+      - {id: site, type: reference, target: site, required: true, classification: internal}
+      - {id: label, type: string, maximumLength: 64, required: true, classification: internal}
+    plan:
+      type: fixed
+      effects:
+        - id: relabel
+          target: {fromInput: site}
+          operation: patch
+          set:
+            label: {fromInput: label}
+accessProfiles:
+  regional-reader:
+    default: true
+    principalClaim: principal
+    requiredScopes: [registry:sites:read]
+    permissions:
+      records:
+        - recordType: site
+          operations: [get, list, lookup]
+          allowCount: true
+          readableFields: [region, code, label]
+          lookups:
+            - {selector: by-code, valueOrigin: request}
+          rowBoundaries:
+            - {field: region, claim: region, operator: equals}
+      actions:
+        - action: relabel-site
+          operations: [start]
+          targets:
+            - recordType: site
+              rowBoundaries:
+                - {field: region, claim: region, operator: equals}
+      proposals:
+        - action: relabel-site
+          operations: [get, edit, submit, apply]
+          party: owner
+          readableInputs: [site, label]
+          targets:
+            - recordType: site
+              rowBoundaries:
+                - {field: region, claim: region, operator: equals}
+"#;
+
+fn site_project_bytes(digest: &str) -> Vec<u8> {
+    SITE_PROJECT.replace("MODULE_DIGEST", digest).into_bytes()
+}
+
+fn region(n: usize) -> String {
+    format!("region-{n:03}")
+}
+
+fn site_code(n: usize) -> String {
+    format!("site-{n:06}")
+}
+
 fn project_bytes(digest: &str) -> Vec<u8> {
     format!(
         r#"{{"datasets":{{"list-page-plan-registry": {{}}}},"apiVersion":"id.registrystack.org/formats/breg/project/v1","kind":"BRegProject","project":{{"id":"list-page-plan-registry","version":"1","defaultLanguage":"en","canonicalBaseIri":"https://list-page-plan.example.test"}},"package":{{"sourceRevision":"{SOURCE_REVISION}"}},"manifestProjection":{{"accessProfile":"reader","classificationCeiling":"internal","catalog":{{"baseUrl":"https://list-page-plan.example.test","title":"List Page Plan Registry","publisher":{{"id":"list-page-plan-registry-authority","name":"List Page Plan Publisher"}}}},"authorities":[{{"id":"list-page-plan-registry-authority","name":"List Page Plan Publisher"}}],"publicServices":[{{"id":"list-page-plan-registry-service","title":"List Page Plan Registry","competentAuthority":"list-page-plan-registry-authority"}}],"datasets":[{{"id":"list-page-plan-registry","title":"List Page Plan Dataset","owner":"List Page Plan Publisher","status":"active"}}],"dataServices":[{{"id":"list-page-plan-registry-data-service","title":"List Page Plan Registry","endpointUrl":"https://list-page-plan.example.test","servesDatasets":["list-page-plan-registry"]}}]}},"modules":{{"core":{{"version":"1","digest":"{digest}"}}}}}}"#
@@ -334,25 +660,28 @@ fn project_bytes(digest: &str) -> Vec<u8> {
     .into_bytes()
 }
 
-fn build_request(schema_fingerprint: &str) -> PackageBuildRequest {
-    let module = parse_module_yaml(MODULE).expect("package module parses");
+fn build_request(sources: &Sources, schema_fingerprint: &str) -> PackageBuildRequest {
+    let module = parse_module_yaml(sources.module).expect("package module parses");
     PackageBuildRequest {
         from_package_digest: None,
         compiler_source_revision: SOURCE_REVISION.to_owned(),
         schema_fingerprint: schema_fingerprint.to_owned(),
         project: PackageSourceFile {
             path: "source/registry.yaml".to_owned(),
-            bytes: project_bytes(&module_digest(&module)),
+            bytes: (sources.project)(&module_digest(&module)),
         },
         modules: vec![PackageModuleSource {
             id: "core".to_owned(),
             path: "source/modules/core/module.yaml".to_owned(),
-            bytes: MODULE.to_vec(),
+            bytes: sources.module.to_vec(),
             assets: Vec::new(),
         }],
         fixture_journeys: PackageSourceFile {
             path: "tests/journeys.yaml".to_owned(),
-            bytes: FIXTURE_JOURNEYS.to_vec(),
+            bytes: match sources.seed {
+                Seed::Assets => FIXTURE_JOURNEYS.to_vec(),
+                Seed::Sites => SITE_JOURNEYS.to_vec(),
+            },
         },
         migration_plan: PackageMigrationPlanInput::InitialCompiledDdl,
     }
@@ -415,19 +744,72 @@ async fn seed_assets(
         .expect("synthetic assets seed");
 }
 
+/// Site `n` lies in region `n % REGIONS`, so each region holds every
+/// hundred-and-fiftieth site of the table.
+async fn seed_sites(
+    database: &TestDatabase,
+    registry: &CompiledRegistry,
+    active: &ExpectedRegistryIdentity,
+) {
+    let site = &registry.entities()["site"];
+    let table = &site.physical_table;
+    let region = &site.fields["region"].physical_name;
+    let code = &site.fields["code"].physical_name;
+    let label = &site.fields["label"].physical_name;
+    let revision = &active.activation_id;
+    // The superuser session bypasses row security for bulk synthetic rows.
+    database
+        .admin
+        .batch_execute(&format!(
+            "SET registry.active_package_revision = '{revision}';
+             INSERT INTO registry_data.\"{table}\" (record_id, \"{region}\", \"{code}\", \"{label}\")
+             SELECT gen_random_uuid(),
+                    'region-' || lpad((n % {REGIONS})::text, 3, '0'),
+                    'site-' || lpad(n::text, 6, '0'),
+                    'label-' || n
+             FROM generate_series(0, {SITES} - 1) AS n;
+             RESET registry.active_package_revision;
+             ANALYZE registry_data.\"{table}\";"
+        ))
+        .await
+        .expect("synthetic sites seed");
+}
+
 async fn send(app: &axum::Router, uri: &str) -> (StatusCode, Value) {
-    let mut request = Request::builder()
+    let request = Request::builder()
         .method(Method::GET)
         .uri(uri)
         .body(Body::empty())
         .expect("bounded synthetic request");
+    respond(app, request).await
+}
+
+async fn lookup(app: &axum::Router, code: &str) -> (StatusCode, Value) {
+    let request = Request::builder()
+        .method(Method::POST)
+        .uri("/v1/records/sites:lookup?accessProfile=regional-reader")
+        .header(header::CONTENT_TYPE, "application/json")
+        .header("idempotency-key", format!("lookup-{code}"))
+        .body(Body::from(
+            json!({"selector": "by-code", "values": {"code": code}}).to_string(),
+        ))
+        .expect("bounded synthetic lookup");
+    respond(app, request).await
+}
+
+/// Answer one request as a caller in the bounded reader's region. The asset
+/// reader is unrestricted and ignores the region claim.
+async fn respond(app: &axum::Router, mut request: Request<Body>) -> (StatusCode, Value) {
     request.extensions_mut().insert(
         VerifiedRequestClaims::authenticated(
             "principal",
             "test-principal",
-            BTreeSet::new(),
+            BTreeSet::from(["registry:sites:read".to_owned()]),
             None,
-            BTreeMap::new(),
+            BTreeMap::from([(
+                "region".to_owned(),
+                VerifiedClaimValue::direct_string(region(CALLER_REGION)).expect("region claim"),
+            )]),
         )
         .expect("verified request claims"),
     );

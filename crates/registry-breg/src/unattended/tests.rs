@@ -263,21 +263,38 @@ fn an_optional_field_that_scans_or_indexes_the_table_needs_a_person() {
 
 #[test]
 fn an_added_index_locks_a_table_and_needs_a_person() {
-    let parent = tempfile::tempdir().unwrap();
-    let successor = MINIMAL.replace(
-        LAST_CONTACT_FIELD,
-        "        maximumLength: 40\n        classification: internal\n    indexes:\n      - id: by-jurisdiction\n        fields: [jurisdiction]\n\nactions:",
-    );
-    let (active, candidate) =
-        active_and_candidate(parent.path(), &successor, OTHER_FINGERPRINT, None);
-    let reasons = unattended_reasons(
-        &plan(PlannedActivation::Successor),
-        &candidate,
-        Some(&active),
-    );
+    let with_index = |fields: &str| {
+        let parent = tempfile::tempdir().unwrap();
+        let successor = MINIMAL.replace(
+            LAST_CONTACT_FIELD,
+            &format!("        maximumLength: 40\n        classification: internal\n    indexes:\n      - id: by-field\n        fields: [{fields}]\n\nactions:"),
+        );
+        let (active, candidate) =
+            active_and_candidate(parent.path(), &successor, OTHER_FINGERPRINT, None);
+        unattended_reasons(
+            &plan(PlannedActivation::Successor),
+            &candidate,
+            Some(&active),
+        )
+    };
+    let reasons = with_index("name");
     assert_eq!(codes(&reasons), [LOCK_OR_REWRITE_RISK]);
     assert_eq!(reasons[0].path, "migration.changeCounts.compatibleAdditive");
     assert!(reasons[0].message.contains("`index-added`"), "{reasons:?}");
+
+    // An index on exactly the row-boundary field takes over the
+    // compiler-owned row-boundary index, whose removal is not decided as
+    // safe either: dropping an index locks the table against reads too.
+    let reasons = with_index("jurisdiction");
+    assert_eq!(
+        codes(&reasons),
+        [LOCK_OR_REWRITE_RISK, UNCLASSIFIED_CHANGE],
+        "{reasons:?}"
+    );
+    assert!(
+        reasons[1].message.contains("`index-removed`"),
+        "{reasons:?}"
+    );
 }
 
 #[test]

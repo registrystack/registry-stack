@@ -40,6 +40,7 @@ use crate::logical_names::{
 };
 use crate::model::{
     leading_field_indexed, leading_field_indexed_for_list_finding, REFERENCE_INDEX_PREFIX,
+    ROW_BOUNDARY_INDEX_PREFIX,
 };
 use crate::model::{
     CompiledAccessEntry, CompiledAccessInventory, CompiledBboxQueryCapability, CompiledBlindIndex,
@@ -8611,11 +8612,57 @@ fn compile_entities(
                 );
             }
         }
+        // The set of boundary fields of each profile that lists carries a
+        // compiler-owned index that ends with the record id. The policies'
+        // own boundary comparisons read the caller's rows through it, so a
+        // bounded list or count reads those rows instead of scanning the
+        // table; a page still sorts them. Other reads seek their own index,
+        // so other profiles add no index to every write. A boundary on the
+        // record id itself is served by the primary key, and an authored
+        // index on exactly these fields already has this shape. It is
+        // emitted before reference indexes, so a boundary on a reference
+        // field needs no second index on that column.
+        let boundary_field_sets = source
+            .access_profiles
+            .iter()
+            .filter(|access| access.operations.contains(&Operation::List))
+            .map(|access| {
+                let mut fields = Vec::new();
+                for boundary in &access.row_boundaries {
+                    if !fields.contains(&boundary.field) {
+                        fields.push(boundary.field.clone());
+                    }
+                }
+                fields
+            })
+            .filter(|fields| {
+                !fields.is_empty()
+                    && fields
+                        .iter()
+                        .all(|field| source.fields.iter().any(|stored| &stored.id == field))
+            })
+            .collect::<BTreeSet<_>>();
+        for fields in boundary_field_sets {
+            if source.indexes.iter().any(|index| index.fields == fields) {
+                continue;
+            }
+            let key = fields.join(",");
+            let physical = builder
+                .derive(
+                    "bi",
+                    &format!("{}.{key}", source.id),
+                    "accessProfiles[].permissions.records[].rowBoundaries",
+                )
+                .map_err(CompileFailure::from_one)?;
+            let id = format!("{ROW_BOUNDARY_INDEX_PREFIX}{key}");
+            index_names.insert(id.clone(), physical);
+            indexes.insert(id, fields);
+        }
         for field in &source.fields {
             // A reference column is where the foreign key's delete check and
             // read-path joins look rows up, so it carries a compiler-owned
-            // btree index unless an authored index or a whole-table unique
-            // constraint already leads with it. The reserved member id cannot
+            // btree index unless an authored or row-boundary index or a
+            // whole-table unique constraint already leads with it. The reserved member id cannot
             // collide with an authored index id.
             if !matches!(field.field_type, FieldTypeSource::Reference { .. })
                 || leading_field_indexed(&field.id, &indexes, &constraints)

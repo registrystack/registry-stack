@@ -267,7 +267,8 @@ async fn exercise_read_dependencies(case: &str, invalid_population: bool, active
         } else {
             assert_eq!(status, StatusCode::OK, "{case}: {body}");
             assert_eq!(body["items"][0]["domainData"], json!({"code": "code-01"}));
-            take_plan(&plans, 1);
+            // A `$count` statement reaches the filter's derived relation too.
+            take_plan(&plans, if query.contains("$count") { 2 } else { 1 });
         }
     }
     drop(app);
@@ -310,7 +311,8 @@ async fn exercise_combined_dependencies(app: &axum::Router, plans: &Mutex<Vec<Va
                 "filter and order inputs remain outside the response projection"
             );
         }
-        take_plan(plans, 3);
+        // The page and its `$count` statement each reach the three relations.
+        take_plan(plans, 6);
         if expected_indices == [1] {
             assert!(
                 body["pageInfo"]["nextCursor"].is_null(),

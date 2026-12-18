@@ -66,10 +66,10 @@ use crate::migration_plan::{
 };
 use crate::model::CompiledStatisticalDataset;
 use crate::model::{
-    CompiledAccessInventory, CompiledActionInventory, CompiledDerivedField, CompiledEntity,
-    CompiledFieldEncryption, CompiledQueryInventory, CompiledQueryOperation,
+    compiler_owned_index, CompiledAccessInventory, CompiledActionInventory, CompiledDerivedField,
+    CompiledEntity, CompiledFieldEncryption, CompiledQueryInventory, CompiledQueryOperation,
     CompiledQueryTemporalValueKind, CompiledRecipients, CompiledRouteInventory,
-    GENERATED_IDENTIFIER_CONSTRAINT_PREFIX, REFERENCE_INDEX_PREFIX,
+    GENERATED_IDENTIFIER_CONSTRAINT_PREFIX,
 };
 use crate::physical_names::PhysicalNameInventory;
 use crate::CompileFailure;
@@ -1715,13 +1715,14 @@ fn compare_entities(
             changes,
         );
         // A compiler-owned reference index leaves when an authored index or
-        // unique constraint takes over its column, or with its column. Its
-        // removal drops no data, so it needs no reviewed SQL.
+        // unique constraint takes over its column, or with its column, and a
+        // row-boundary index with the boundary that needs it. Their removal
+        // drops no data, so it needs no reviewed SQL.
         for compiler_owned in [false, true] {
             let select = |indexes: &BTreeMap<String, Vec<String>>| {
                 indexes
                     .iter()
-                    .filter(|(id, _)| id.starts_with(REFERENCE_INDEX_PREFIX) == compiler_owned)
+                    .filter(|(id, _)| compiler_owned_index(id) == compiler_owned)
                     .map(|(id, fields)| (id.clone(), fields.clone()))
                     .collect::<BTreeMap<_, _>>()
             };
@@ -3002,12 +3003,13 @@ fn additive_migration_plan(
             // An authored index carries compiler-owned key columns after its
             // declared fields, so it is dropped and built again; each build
             // reads the entity table once. A reference index has no
-            // compiler-owned key column and stays in place. An authored index
-            // whose declared fields or columns changed belongs to the
-            // reviewed change that moves them.
+            // compiler-owned key column, and no compiler has built a
+            // row-boundary index in another shape, so both stay in place. An
+            // authored index whose declared fields or columns changed belongs
+            // to the reviewed change that moves them.
             for index_id in candidate_entity.indexes.keys() {
                 let index_statement_id = format!("entity.{entity_id}.index.{index_id}");
-                if index_id.starts_with(REFERENCE_INDEX_PREFIX)
+                if compiler_owned_index(index_id)
                     || !previous_entity.indexes.contains_key(index_id)
                     || statement_sql(&previous_ddl, &index_statement_id)
                         != statement_sql(candidate.ddl(), &index_statement_id)
@@ -3218,9 +3220,7 @@ fn additive_migration_plan(
             }
         }
         for index_id in previous_entity.indexes.keys() {
-            if index_id.starts_with(REFERENCE_INDEX_PREFIX)
-                && !candidate_entity.indexes.contains_key(index_id)
-            {
+            if compiler_owned_index(index_id) && !candidate_entity.indexes.contains_key(index_id) {
                 removed_dependency_statements.push(DdlStatement {
                     id: format!("entity.{entity_id}.index.{index_id}.drop"),
                     kind: DdlStatementKind::Index,

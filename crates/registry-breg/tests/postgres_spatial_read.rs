@@ -256,6 +256,12 @@ const SERVICE_ZONE_B: &str = "00000000-0000-4000-8000-000000000032";
 const SERVICE_REGION_A: &str = "00000000-0000-4000-8000-000000000033";
 const SERVICE_REGION_B: &str = "00000000-0000-4000-8000-000000000034";
 const PLAIN_POINT: &str = "10000000-0000-4000-8000-000000000001";
+/// Zone A sites far from every bbox the bbox test reads. Without them the
+/// caller's zone holds a handful of rows, and reading them all through the
+/// row-boundary index costs less than the GiST index the test proves.
+const DISTANT_ZONE_A_SITES: i64 = 2_000;
+/// The zone A site count derived from the rows `seed_spatial_rows` writes.
+const SEEDED_ZONE_A_SITES: i64 = 13;
 const LARGE_NOTE_BYTES: usize = 1_080_000;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -497,6 +503,7 @@ fn compiled_polygon_registry() -> registry_breg::CompiledRegistry {
 async fn real_postgres_spatial_bbox_reads_preserve_authority_and_geojson_audit() {
     let harness = SpatialHarness::create(compiled_spatial_registry()).await;
     seed_spatial_rows(&harness).await;
+    seed_distant_zone_a_sites(&harness).await;
 
     let query_plan = Arc::new(Mutex::new(Vec::new()));
     let app = harness.router_with_query_plan(None, cursor_codec(), Arc::clone(&query_plan));
@@ -572,7 +579,8 @@ async fn real_postgres_spatial_bbox_reads_preserve_authority_and_geojson_audit()
     assert_ids(&derived_dependencies, &[EDGE_WEST]);
     let dependency_data = &derived_dependencies["items"][0]["domainData"];
     assert_eq!(
-        dependency_data["zoneSiteCount"], 13,
+        dependency_data["zoneSiteCount"],
+        SEEDED_ZONE_A_SITES + DISTANT_ZONE_A_SITES,
         "same-entity derived aggregate includes authorized service-site rows outside the root bbox"
     );
     assert_eq!(
@@ -819,7 +827,7 @@ async fn real_postgres_spatial_bbox_reads_preserve_authority_and_geojson_audit()
                     "mapLabel":"zero-area",
                     "regionLabel":"Remote Zone A Region",
                     "zoneLabel":"Authorized Zone A",
-                    "zoneSiteCount":13
+                    "zoneSiteCount": SEEDED_ZONE_A_SITES + DISTANT_ZONE_A_SITES
                 })
             )
         ],
@@ -1848,6 +1856,61 @@ async fn seed_spatial_rows(harness: &SpatialHarness) {
     }
     mark_spatial_row_tombstoned(harness, TOMBSTONED_INSIDE).await;
     seed_spatial_dependency_rows(harness).await;
+}
+
+/// Write `DISTANT_ZONE_A_SITES` zone A points near (-60, -30), outside every
+/// bbox the bbox test reads, and analyse the table so its plans follow the
+/// real row counts.
+async fn seed_distant_zone_a_sites(harness: &SpatialHarness) {
+    let entity = &harness.compiled.entities()["service-site"];
+    let table = quote_identifier(&entity.physical_table);
+    let jurisdiction = quote_identifier(&entity.fields["jurisdiction"].physical_name);
+    let code = quote_identifier(&entity.fields["code"].physical_name);
+    let label = quote_identifier(&entity.fields["label"].physical_name);
+    let secret = quote_identifier(&entity.fields["secret"].physical_name);
+    let location = quote_identifier(&entity.fields["location"].physical_name);
+    let mut client = harness
+        .pool
+        .get_for_test()
+        .await
+        .expect("runtime connection is available");
+    let claims = seed_claims(&harness.compiled, "zone-a");
+    let transaction = begin_record_transaction(
+        &mut client,
+        harness.lock_key,
+        Duration::from_secs(2),
+        &harness.identity,
+        &claims,
+    )
+    .await
+    .expect("distant seed transaction installs RLS-safe context");
+    transaction
+        .transaction_for_test()
+        .execute(
+            &format!(
+                "INSERT INTO registry_data.{table}
+                     (record_id, record_revision, record_lifecycle,
+                      {jurisdiction}, {code}, {label}, {secret}, {location})
+                 SELECT gen_random_uuid(), 1, 'active', 'zone-a',
+                        'distant-' || n, 'Distant ' || n, $2 || '-distant-' || n,
+                        jsonb_build_object('type', 'Point', 'coordinates',
+                            jsonb_build_array(-60 - n * 0.001, -30))
+                 FROM generate_series(1, $1::bigint) AS n"
+            ),
+            &[&DISTANT_ZONE_A_SITES, &SECRET_CANARY],
+        )
+        .await
+        .expect("RLS-safe distant spatial rows are accepted");
+    transaction
+        .commit()
+        .await
+        .expect("distant seed transaction commits through the guarded context");
+    harness
+        .database
+        .admin
+        .batch_execute(&format!("ANALYZE registry_data.{table}"))
+        .await
+        .expect("spatial table analyses");
 }
 
 async fn seed_spatial_budget_rows(harness: &SpatialHarness) {
