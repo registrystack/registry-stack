@@ -13,12 +13,16 @@ workflow model, run API, and `coordinator` client namespace. Before 1.0, use one
 binaries, packages, configuration, and state layout together. The current protected state schema
 is version 8, with no in-place migration from earlier layouts.
 
-Build the Coordinator service, operator CLI, client, and client bindings from source using
-the [deployment guide](https://docs.registrystack.org/operate/coordinator/#install-and-package) and the client crate instructions. Release packaging includes the
-`coordinator` and `coordinatorctl` binaries and their installer, and the `coordinator` namespace of
-the unified Node.js and Python client packages, from v0.44.0. The container image joins numbered releases from v0.52.0.
+Numbered releases publish the `coordinator` and `coordinatorctl` binaries for Linux amd64, Linux
+arm64 and macOS arm64 with their installer, and the `coordinator` namespace of the unified Node.js
+and Python client packages, from v0.44.0. The container image joins numbered releases from v0.52.0.
+Install the verified release assets as the
+[deployment guide](https://docs.registrystack.org/operate/coordinator/#install-and-package)
+describes. To build the service, operator CLI, client, and bindings from source instead, follow the
+same guide and the client crate instructions.
 The [archive-based tutorial](https://docs.registrystack.org/dev/tutorials/review-an-application-and-send-a-notice/)
-uses those release assets.
+runs from those release assets and the unified Python client, without a Rust toolchain. It also
+needs the matching source archive, extracted, for its helper scripts and example project.
 
 Coordinator is optional. A direct application can prepare a BReg Proposal, obtain Casework review
 of its exact version and effects, and ask BReg to apply it without running Coordinator. Every
@@ -47,17 +51,18 @@ rstack dev stop "$RUN"
 
 ## Author a project for a deployment you operate
 
-From the maintained Registry Stack checkout:
+With `coordinatorctl` installed from the verified release assets:
 
 ```sh
-cargo run --locked -p registry-coordinator --bin coordinatorctl -- init ./my-follow-up
-cargo run --locked -p registry-coordinator --bin coordinatorctl -- check ./my-follow-up --explain
+coordinatorctl init ./my-follow-up
+coordinatorctl check ./my-follow-up --explain
 coordinatorctl test ./my-follow-up
 ```
 
-For subsequent commands, install the executable as the
-[deployment guide](https://docs.registrystack.org/operate/coordinator/#install-and-package) describes, or use
-that `cargo run` prefix followed by `--`. Init accepts a new or empty directory. The starter
+From a Registry Stack source checkout, run each command through
+`cargo run --locked -p registry-coordinator --bin coordinatorctl --` instead, for example
+`cargo run --locked -p registry-coordinator --bin coordinatorctl -- init ./my-follow-up`.
+Init accepts a new or empty directory. The starter
 contains `workflow.yaml`, `functions.rhai`, `runtime.yaml`, starter fixtures under `fixtures/`, and a `.gitignore`
 for local `.coordinator/` state.
 [Author a Coordinator workflow](https://docs.registrystack.org/configure/coordinator/) covers the
