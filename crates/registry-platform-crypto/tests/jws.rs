@@ -262,7 +262,8 @@ fn bounds_sizes_before_decoding() {
         parse_compact_jws(&garbage, &small).unwrap_err(),
         JwsError::TooLarge
     );
-    let long_sig = format!("e30.e30.{}", "A".repeat(2000));
+    // Longer than an ML-DSA-87 signature, the largest supported, encodes to.
+    let long_sig = format!("e30.e30.{}", "A".repeat(6176));
     assert_eq!(
         parse_compact_jws(&long_sig, &limits()).unwrap_err(),
         JwsError::TooLarge

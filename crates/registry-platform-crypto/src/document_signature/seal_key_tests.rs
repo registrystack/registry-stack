@@ -389,7 +389,10 @@ fn check_request(request: &CertificateRequest, jwk: &PublicJwk, algorithm: Signi
                     (oid::SHA384_WITH_RSA, &RSA_PKCS1_2048_8192_SHA384)
                 }
             }
-            SigningAlgorithm::EdDsa => unreachable!("not a seal algorithm"),
+            SigningAlgorithm::EdDsa
+            | SigningAlgorithm::MlDsa44
+            | SigningAlgorithm::MlDsa65
+            | SigningAlgorithm::MlDsa87 => unreachable!("not a seal algorithm"),
         };
     assert_eq!(decoded.algorithm.oid, signature_oid);
     UnparsedPublicKey::new(verification, key_bits)

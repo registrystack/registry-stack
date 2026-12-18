@@ -123,7 +123,10 @@ pub fn generate_seal_key(algorithm: SigningAlgorithm) -> Result<PrivateJwk, Seal
         SigningAlgorithm::Es384 => GeneratedKeyAlgorithm::Es384,
         // The thumbprint `kid` covers `kty`, `n` and `e`, not `alg`.
         SigningAlgorithm::Rs256 | SigningAlgorithm::Rs384 => GeneratedKeyAlgorithm::Rs384,
-        SigningAlgorithm::EdDsa => return Err(SealKeyError::UnsupportedAlgorithm(algorithm)),
+        SigningAlgorithm::EdDsa
+        | SigningAlgorithm::MlDsa44
+        | SigningAlgorithm::MlDsa65
+        | SigningAlgorithm::MlDsa87 => return Err(SealKeyError::UnsupportedAlgorithm(algorithm)),
     };
     let mut jwk = generate_private_jwk(generated)?;
     jwk.alg = Some(algorithm.jwa_name().to_owned());

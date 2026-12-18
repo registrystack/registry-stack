@@ -11,15 +11,18 @@
 //! Errors are a closed set of categories. They never contain the token, its
 //! segments, or key material.
 
-use crate::{parse_json_strict, verify, PublicJwk, SigningAlgorithm, SigningProvider};
+use crate::{
+    parse_json_strict, verify, PublicJwk, SigningAlgorithm, SigningProvider, MAX_SIGNATURE_BYTES,
+};
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
 use serde_json::{Map, Value};
 use std::fmt;
 use thiserror::Error;
 
-/// Longest encoded signature accepted: 1024 bytes (RSA-8192) in base64url.
-const MAX_SIGNATURE_SEGMENT_BYTES: usize = 1366;
+/// Longest encoded signature accepted: an ML-DSA-87 signature (4,627 bytes,
+/// the largest any supported algorithm produces) in base64url.
+const MAX_SIGNATURE_SEGMENT_BYTES: usize = encoded_bound(MAX_SIGNATURE_BYTES);
 
 /// Size bounds applied while parsing a compact JWS.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -83,7 +86,7 @@ impl fmt::Debug for CompactJws<'_> {
     }
 }
 
-fn encoded_bound(decoded: usize) -> usize {
+const fn encoded_bound(decoded: usize) -> usize {
     decoded.div_ceil(3) * 4
 }
 
@@ -169,6 +172,9 @@ impl CompactJws<'_> {
             SigningAlgorithm::Es384,
             SigningAlgorithm::Rs256,
             SigningAlgorithm::Rs384,
+            SigningAlgorithm::MlDsa44,
+            SigningAlgorithm::MlDsa65,
+            SigningAlgorithm::MlDsa87,
         ]
         .into_iter()
         .find(|algorithm| algorithm.jwa_name() == name)
