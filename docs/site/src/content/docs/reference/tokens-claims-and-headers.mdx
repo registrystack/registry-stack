@@ -1,0 +1,201 @@
+---
+title: Tokens, claims and headers
+description: Look up each token type, claim, grant and identity header the Registry Stack products read, what it means, which product reads it and which standard defines it.
+status: current
+owner: registry-docs
+source_repos:
+  - registry-stack
+last_reviewed: unreviewed
+doc_type: reference
+locale: en
+standards_referenced:
+  - rfc-6749
+  - rfc-7519
+  - rfc-7523
+  - rfc-10070
+  - rfc-7636
+  - rfc-7800
+  - rfc-8693
+  - rfc-8707
+  - rfc-9068
+  - oidc-core
+  - oidc-discovery
+wide: true
+---
+
+import IdentitySurfaceTable from '../../../components/IdentitySurfaceTable.astro';
+
+Use this page when you connect an [issuer](../glossary/#issuer) or read a refused call.
+It lists the [tokens](../glossary/#token), claims, grants and headers the products read, and what each one may decide.
+To configure an issuer, see [Bring your own issuer](../../operate/advanced/connect-an-oidc-issuer/).
+
+{/* The header, grant, token-type and claim-name tables are generated from the scanned Rust sources and the
+    meanings in src/data/identity-surface.yaml. check:identity-surface fails on a scanned name without a meaning.
+    A name declared outside the scanned sources is not checked, and the meanings are kept by hand. */}
+{/* Evidence: docs/site/scripts/generate-identity-surface.mjs, scans, joinSurface; docs/site/src/data/identity-surface.yaml. */}
+
+## The rule of authority
+
+Your identity provider says who the caller is. The product decides what the caller may do.
+A product reads a verified token for the issuer, the [audience](../glossary/#audience), the client, the scopes and a few named claims.
+Four things decide what the caller may do: scopes, the actor kind, a complete task grant, and the claims an access profile names, such as a row boundary.
+They act only within the access profile the product configures.
+In Base Registry Engine (BReg), the claims an access profile reads are set under `authentication.authorityClaims`.
+Every other claim identifies or limits the caller and grants nothing.
+A header never grants authority. Session sets the identity headers on an allowed call, and refuses any value a caller sends.
+
+{/* Evidence: crates/registry-platform-oidc/src/issuer_set.rs, IssuerSet, verify_with_delegation;
+    crates/registry-platform-oidc/src/authorization_claims.rs, grant_claims, actor_kind;
+    crates/registry-breg/src/auth.rs, AuthorityClaimConfig, direct_claims;
+    crates/registry-session/src/wire.rs, CALL_CONTEXT_HEADERS, CALL_HEADER_PREFIX;
+    crates/registry-platform-oidc/src/call_context/verification.rs, CallContextVerifier. */}
+
+## Token profile
+
+Every product verifies access tokens through the same issuer entry.
+The entry names the exact `iss`, the `audience` the token must carry and the clients it admits.
+
+Signatures must use `EdDSA`, `ES256`, `ES384`, `RS256` or `RS384`, and symmetric `HS*` algorithms are refused.
+BReg takes one algorithm per entry, the other products a list.
+`accessTokenType: JWT` admits untyped access tokens and still refuses an ID token.
+
+{/* Evidence: crates/registry-platform-config/src/caller_issuers.rs, AccessTokenType;
+    crates/registry-platform-config/src/blocks.rs, OidcIssuerConfig;
+    crates/registry-platform-oidc/src/access_token_algorithm.rs, AccessTokenAlgorithm;
+    crates/registry-breg/src/runtime_config.rs, allowed_algorithm;
+    crates/registry-platform-oidc/src/lib.rs, access_token_typ_set. */}
+
+When an entry sets `maximumTokenLifetimeSeconds`, a token must carry `iat` and `exp` no further apart than that.
+The range and default differ by product, as each [configuration reference](../configuration-files/#formats-by-product) lists.
+The OID4VCI and OID4VP services default to 900 seconds and the MCP edge to 3600 seconds.
+BReg task-grant tokens live at most 900 seconds, whatever the entry sets.
+
+{/* Evidence: crates/registry-platform-oidc/src/lib.rs, enforce_max_token_lifetime;
+    crates/registry-breg/src/auth.rs, MAX_TASK_GRANT_TOKEN_LIFETIME_SECONDS;
+    crates/registry-evidence-oid4vci/src/config.rs, default_maximum_token_lifetime_seconds;
+    crates/registry-evidence-oid4vp/src/config.rs, default_maximum_token_lifetime_seconds;
+    crates/registry-mcp-edge/src/config.rs, default_maximum_token_lifetime. */}
+
+A signed call context in the `Txn-Token` header has its own profile.
+It is typed `txntoken+jwt`, signed with ES256 against keys the operator pins, and lives at most 60 seconds from `iat` to `exp`, with 30 seconds of clock leeway.
+
+{/* Evidence: crates/registry-platform-oidc/src/call_context.rs, MAX_CALL_CONTEXT_LIFETIME_SECS, CALL_CONTEXT_CLOCK_LEEWAY_SECS;
+    crates/registry-platform-oidc/src/call_context/verification.rs, CALL_CONTEXT_TOKEN_TYPE, CallContextVerifier. */}
+
+## Claims
+
+<IdentitySurfaceTable section="claims" />
+
+These are the claim names the products declare in source:
+
+<IdentitySurfaceTable section="claim-names" />
+
+### Task-grant claim names
+
+BReg, Evidence and the OID4VCI service let you rename the task-grant and contextual claims.
+Scheduling, Casework, Documents, Render, Adapter, Coordinator and the MCP edge read only the default names.
+The Casework task-grant signer always writes the default names.
+A renamed claim therefore matches only tokens from an issuer that writes the renamed claim, such as an exchange that maps the attributes itself.
+
+{/* Evidence: crates/registry-breg/src/runtime_config.rs, RawContextualClaimNames;
+    crates/registry-evidence/src/config.rs, OidcAuthenticationConfig;
+    crates/registry-evidence-oid4vci/src/config.rs, OfferAuthorizationConfig;
+    crates/registry-scheduling/src/auth.rs, crates/registry-documents/src/auth.rs, crates/registry-render/src/auth.rs,
+    crates/registry-adapter/src/serve.rs, crates/registry-coordinator/src/access.rs, crates/registry-mcp-edge/src/inbound.rs, ClaimNames;
+    crates/registry-casework/src/task_grants.rs, registry_grant_id;
+    crates/registry-thunderid-tooling/src/description.rs, GRANT_ATTRIBUTES. */}
+
+### Two purpose settings in BReg
+
+BReg has two settings that name a purpose claim. They do different jobs.
+
+- `authentication.authorityClaims.purpose` names the claim BReg reads as the caller's purpose on an ordinary token.
+  It is optional, and BReg refuses to start when it is set and the registry project declares no purpose requirement, or the reverse.
+- `authentication.authorityClaims.contextual.purpose` names the purpose claim inside a task grant.
+  It defaults to `registry_purpose` and is read only when a grant is present.
+
+{/* Evidence: crates/registry-breg/src/runtime_config.rs, AuthorityClaimsConfig, RawAuthorityClaimsConfig, RawContextualClaimNames;
+    crates/registry-breg/src/auth.rs, AuthorityClaimConfig, purpose_claim, PurposeClaimMismatch. */}
+
+## Reserved claim names
+
+Several lists reserve claim names. Each list protects a different thing, so they differ.
+The last two Evidence lists cover claims inside a verifiable credential, not access-token claims.
+
+<IdentitySurfaceTable section="reserved-lists" />
+
+## Grants and client authentication
+
+Products act as OAuth clients. None of them runs an authorization server.
+A service authenticates to the token endpoint with a signed client assertion as RFC 7523 section 2.2 defines it.
+The assertion follows RFC 10070 section 4, which updates RFC 7523: its only audience is the authorization server's issuer identifier, and it is typed `client-authentication+jwt`.
+
+{/* Evidence: crates/registry-platform-httputil/src/client/private_key_jwt.rs, CLIENT_ASSERTION_TYPE, with_audience;
+    crates/registry-platform-authcommon/src/client_assertion.rs, CLIENT_ASSERTION_TYP, sign_client_assertion. */}
+
+<IdentitySurfaceTable section="grants" />
+
+A token exchange sends one absolute `resource` URI, as RFC 8707 defines it, and may add the service's own client-credentials token as `actor_token`.
+
+{/* Evidence: crates/registry-platform-httputil/src/client/exchange_authorization.rs, ExchangeContext;
+    crates/registry-platform-httputil/src/client/private_key_jwt.rs, SubjectTokenType, TOKEN_EXCHANGE_GRANT_TYPE, ACCESS_TOKEN_TYPE, valid_resource_uri. */}
+
+<IdentitySurfaceTable section="token-types" />
+
+Session signs a person in with the authorization code grant, a PKCE `S256` challenge, `state` and `nonce`.
+
+{/* Evidence: crates/registry-session/src/signin.rs, code_challenge_method. */}
+
+### The act claim
+
+A product accepts a delegated token only as [Bring your own issuer](../../operate/advanced/connect-an-oidc-issuer/) describes.
+It treats the caller as an [actor](../glossary/#actor) of kind agent, acting for the person in `sub`.
+
+{/* Evidence: crates/registry-platform-oidc/src/issuer_set.rs, refuse_delegated_token, verify_with_delegation, is_valid_single_act;
+    crates/registry-breg/src/runtime_config.rs, RawAuthorityClaimsConfig, trusted_actors. */}
+
+## Headers
+
+The Session gateway sets identity headers on an allowed call. A function's host never receives a person's token.
+It receives a short-lived [pass](../glossary/#pass) in `registry-call-pass` and exchanges it for one product at a time.
+
+<IdentitySurfaceTable section="headers" />
+
+The represented party travels in `Registry-Acting-For`, and inside a signed call context as `tctx.actingFor`.
+A route that requires both checks that they name the same party.
+
+{/* Evidence: crates/registry-platform-oidc/src/call_context.rs, ACTING_FOR_HEADER, ActingForContext;
+    crates/registry-platform-oidc/src/call_context/verification.rs, match_acting_for_header;
+    crates/registry-platform-oidc/src/call_context/validation.rs, tctx.actingFor. */}
+
+## Keys and discovery
+
+Unless an issuer entry names its keys directly, a product reads the issuer's `/.well-known/openid-configuration` document to find its JWKS.
+The shared key fetcher keeps keys for 600 seconds, remembers an unknown key ID for 60 seconds, refetches at most once every 30 seconds and keeps serving held keys for 900 seconds while the issuer cannot be reached.
+BReg lets you change them under `jwksCache` on each issuer entry.
+
+{/* Evidence: crates/registry-platform-oidc/src/lib.rs, JwksFetcherConfig, fetch_discovery_for_issuer;
+    crates/registry-breg/src/runtime_config.rs, DEFAULT_JWKS_CACHE_TTL_SECONDS, DEFAULT_JWKS_NEGATIVE_CACHE_TTL_SECONDS,
+    DEFAULT_JWKS_REFRESH_COOLDOWN_SECONDS, DEFAULT_JWKS_OUTAGE_TOLERANCE_SECONDS. */}
+
+The outage allowance is also the window in which a key the issuer has withdrawn stays trusted.
+To stop trusting a key at once, list its key ID under `revokedKeyIds` on the issuer entry in BReg, Casework or Evidence.
+The product then refuses tokens signed with it, even while the issuer still publishes it.
+
+{/* Evidence: crates/registry-platform-oidc/src/lib.rs, JwksFetcherConfig, denied_kids;
+    crates/registry-breg/src/runtime_config.rs, revoked_key_ids; crates/registry-casework/src/config/issuers.rs, revoked_key_ids;
+    crates/registry-evidence/src/auth.rs, revoked_key_ids. */}
+
+## Not supported
+
+- **DPoP and mutual-TLS-bound tokens.** No product checks a proof of possession. A token that carries `cnf` is refused.
+- **Rich authorization requests.** `authorization_details` is a reserved name and no product reads it.
+- **Token introspection.** Products verify signed tokens locally and never call an introspection endpoint.
+- **Pushed authorization requests.** No product sends them.
+- **`acr`, `amr` and `auth_time`.** They are reserved, so a deployment cannot project its own attribute under them. No product reads them, so none checks how or when the person signed in.
+
+{/* Evidence: crates/registry-platform-oidc/src/issuer_set.rs, refuse_sender_constrained, CONFIRMATION_CLAIM;
+    crates/registry-platform-config/src/identity_facts.rs, RESERVED_CLAIM_NAMES.
+    No reader of acr, amr or auth_time: a search result over crates/, not a symbol.
+    Introspection and pushed authorization requests: no client code under crates/ sends either; the only
+    mention is crates/registry-evidence-oid4vci/src/metadata.rs, which lists the metadata members it omits. */}

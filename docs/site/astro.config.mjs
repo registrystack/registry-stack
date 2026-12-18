@@ -1093,6 +1093,7 @@ export default defineConfig({
             { label: 'Product APIs and reference', slug: 'reference' },
             { label: 'Errors and status codes', slug: 'reference/errors' },
             { label: 'Posture diagnostic codes', slug: 'reference/posture-diagnostics' },
+            { label: 'Tokens, claims and headers', slug: 'reference/tokens-claims-and-headers' },
             { label: 'Receive signed deliveries', slug: 'reference/delivery-signing' },
             { label: 'TypeScript clients', slug: 'reference/typescript-clients' },
             { label: 'Environment variables', slug: 'reference/environment-variables' },

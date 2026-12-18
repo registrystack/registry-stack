@@ -5111,6 +5111,16 @@ on:
                 self.assertTrue(selected["docs"])
                 self.assertTrue(selected["rust"])
 
+    def test_identity_surface_sources_run_docs(self) -> None:
+        data = Path("docs/site/src/data/identity-surface.json")
+        sources = json.loads(data.read_text(encoding="utf-8"))["sources"]
+        self.assertIn("crates/registry-session/src/wire.rs", sources)
+        for path in sources:
+            with self.subTest(path=path):
+                self.assertTrue(Path(path).is_file())
+                selected = classify(self.workspace, (path,), pull_request=True)
+                self.assertTrue(selected["docs"])
+
     def test_unrelated_rust_source_does_not_run_posture_diagnostic_drift(self) -> None:
         path = "crates/registry-breg/src/compiler/timezone.rs"
         self.assertTrue(Path(path).is_file())
@@ -5126,6 +5136,8 @@ on:
             root = Path(directory)
             (root / lookup).parent.mkdir(parents=True)
             (root / lookup).write_bytes(lookup.read_bytes())
+            identity = Path("docs/site/src/data/identity-surface.json")
+            (root / identity).write_bytes(identity.read_bytes())
             for path, expected in (
                 (source, True),
                 ("crates/registry-breg/src/compiler/tests/posture_example.rs", False),
@@ -5148,6 +5160,8 @@ on:
             root = Path(directory)
             (root / lookup).parent.mkdir(parents=True)
             (root / lookup).write_bytes(lookup.read_bytes())
+            identity = Path("docs/site/src/data/identity-surface.json")
+            (root / identity).write_bytes(identity.read_bytes())
             file = root / source
             file.parent.mkdir(parents=True)
             file.write_text(

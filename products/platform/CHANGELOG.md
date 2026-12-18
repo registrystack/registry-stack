@@ -121,6 +121,10 @@
 - The Session guide gives sizing guidance for `session.maximumSessions` and
   `session.maximumPendingSignIns`, measured by hand at 10,000 and 1,000,000
   stored rows. No query or index changed.
+- [Tokens, claims and headers](../../docs/site/src/content/docs/reference/tokens-claims-and-headers.mdx)
+  lists each token type, claim, grant and identity header the products read,
+  what it may decide and the key that renames it. A drift check generates its
+  tables from the Rust source.
 
 ## 0.60.0
 

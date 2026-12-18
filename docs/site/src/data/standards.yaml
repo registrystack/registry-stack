@@ -667,3 +667,242 @@
     contexts. It never negotiates contracts, initiates transfers, accepts
     authenticated catalog endpoints, or republishes ODRL offers or policies.
     No Dataspace Protocol conformance certification is claimed.
+- id: rfc-6749
+  name: The OAuth 2.0 Authorization Framework (RFC 6749)
+  standards_body: IETF
+  official_url: https://www.rfc-editor.org/rfc/rfc6749
+  version_or_profile: RFC 6749 token endpoint client for the client credentials and authorization code grants, with scope-tokens
+  status: used
+  claim_level: implements
+  adoption_mode: profiled
+  used_by:
+    - registry-platform
+    - registry-session
+  surfaces:
+    - service token requests
+    - authorization code redemption at sign-in
+    - scope parsing in access tokens
+  evidence_docs:
+    - label: Token endpoint client
+      url: https://github.com/registrystack/registry-stack/blob/v0.60.0/crates/registry-platform-httputil/src/client/private_key_jwt.rs
+  last_checked: 2026-12-18
+  notes: >-
+    Products request tokens as OAuth clients. They do not run an
+    authorization server. A service authenticates to the token endpoint with a
+    signed client assertion. Scopes are read as RFC 6749 scope-tokens.
+- id: rfc-7519
+  name: JSON Web Token (RFC 7519)
+  standards_body: IETF
+  official_url: https://www.rfc-editor.org/rfc/rfc7519
+  version_or_profile: RFC 7519 registered claims in signed access tokens, assertions and call contexts
+  status: used
+  claim_level: implements
+  adoption_mode: profiled
+  used_by:
+    - registry-platform
+  surfaces:
+    - access token verification
+    - client assertions and exchange assertions
+  evidence_docs:
+    - label: Shared token verifier
+      url: https://github.com/registrystack/registry-stack/blob/v0.60.0/crates/registry-platform-oidc/src/lib.rs
+  last_checked: 2026-12-18
+  notes: >-
+    Every product verifies signed JWTs with an asymmetric algorithm from a
+    closed list. Unsigned and symmetric tokens are refused. The registered
+    claims iss, sub, aud, exp, iat, nbf and jti keep their RFC 7519 meaning.
+- id: rfc-7523
+  name: JWT Profile for OAuth 2.0 Client Authentication and Authorization Grants (RFC 7523)
+  standards_body: IETF
+  official_url: https://www.rfc-editor.org/rfc/rfc7523
+  version_or_profile: RFC 7523 section 2.2 client authentication, with the RFC 10070 audience and type rules
+  status: used
+  claim_level: implements
+  adoption_mode: profiled
+  used_by:
+    - registry-platform
+  surfaces:
+    - private_key_jwt client authentication at the token endpoint
+  evidence_docs:
+    - label: Token endpoint client
+      url: https://github.com/registrystack/registry-stack/blob/v0.60.0/crates/registry-platform-httputil/src/client/private_key_jwt.rs
+    - label: Client assertion signer
+      url: https://github.com/registrystack/registry-stack/blob/v0.60.0/crates/registry-platform-authcommon/src/client_assertion.rs
+  last_checked: 2026-12-18
+  notes: >-
+    Services authenticate with a signed client assertion as RFC 7523 section
+    2.2 defines it. The audience and type follow RFC 10070, which updates RFC
+    7523. The JWT authorization grant of RFC 7523 section 2.1 is not used.
+- id: rfc-10070
+  name: Updates to OAuth 2.0 JWT Client Authentication and Assertion-Based Authorization Grants (RFC 10070)
+  standards_body: IETF
+  official_url: https://www.rfc-editor.org/rfc/rfc10070
+  version_or_profile: RFC 10070 section 4, issuer identifier as the sole assertion audience and an explicit client-authentication+jwt type
+  status: used
+  claim_level: implements
+  adoption_mode: profiled
+  used_by:
+    - registry-platform
+  surfaces:
+    - client assertion audience and type
+  evidence_docs:
+    - label: Client assertion signer
+      url: https://github.com/registrystack/registry-stack/blob/v0.60.0/crates/registry-platform-authcommon/src/client_assertion.rs
+    - label: Token endpoint client
+      url: https://github.com/registrystack/registry-stack/blob/v0.60.0/crates/registry-platform-httputil/src/client/private_key_jwt.rs
+  last_checked: 2026-12-18
+  notes: >-
+    RFC 10070 updates RFC 7521, 7522, 7523 and 9126. The stack follows its
+    section 4: a client assertion names the authorization server's issuer
+    identifier as its only audience and is typed client-authentication+jwt.
+- id: rfc-7636
+  name: Proof Key for Code Exchange (RFC 7636)
+  standards_body: IETF
+  official_url: https://www.rfc-editor.org/rfc/rfc7636
+  version_or_profile: RFC 7636 with the S256 challenge method only
+  status: used
+  claim_level: implements
+  adoption_mode: profiled
+  used_by:
+    - registry-session
+  surfaces:
+    - authorization code sign-in
+  evidence_docs:
+    - label: Session sign-in
+      url: https://github.com/registrystack/registry-stack/blob/v0.60.0/crates/registry-session/src/signin.rs
+  last_checked: 2026-12-18
+  notes: >-
+    The session service signs a person in with the authorization code grant,
+    a PKCE S256 challenge, state and nonce.
+- id: rfc-8693
+  name: OAuth 2.0 Token Exchange (RFC 8693)
+  standards_body: IETF
+  official_url: https://www.rfc-editor.org/rfc/rfc8693
+  version_or_profile: RFC 8693 token exchange client, with subject and optional actor tokens, and the act claim on received tokens
+  status: used
+  claim_level: implements
+  adoption_mode: profiled
+  used_by:
+    - registry-platform
+    - registry-breg
+    - registry-casework
+  surfaces:
+    - token exchange calls
+    - act and may_act handling in received tokens
+  evidence_docs:
+    - label: Context-bound exchange client
+      url: https://github.com/registrystack/registry-stack/blob/v0.60.0/crates/registry-platform-httputil/src/client/exchange_authorization.rs
+    - label: Issuer set delegation checks
+      url: https://github.com/registrystack/registry-stack/blob/v0.60.0/crates/registry-platform-oidc/src/issuer_set.rs
+  last_checked: 2026-12-18
+  notes: >-
+    A service exchanges a verified subject token, and optionally its own token
+    as the actor, for a token bound to one resource and scope set. A received
+    token with may_act or a nested act is refused. A single act is accepted
+    only by a product that configures delegation.
+- id: rfc-8707
+  name: Resource Indicators for OAuth 2.0 (RFC 8707)
+  standards_body: IETF
+  official_url: https://www.rfc-editor.org/rfc/rfc8707
+  version_or_profile: RFC 8707 resource parameter on token requests
+  status: used
+  claim_level: implements
+  adoption_mode: profiled
+  used_by:
+    - registry-platform
+  surfaces:
+    - resource indicator on service token and token exchange calls
+  evidence_docs:
+    - label: Token endpoint client
+      url: https://github.com/registrystack/registry-stack/blob/v0.60.0/crates/registry-platform-httputil/src/client/private_key_jwt.rs
+  last_checked: 2026-12-18
+  notes: >-
+    A product client sends one bounded absolute URI as the resource parameter
+    when its configuration names one. The resource server checks the issued
+    token's audience.
+- id: rfc-9068
+  name: JWT Profile for OAuth 2.0 Access Tokens (RFC 9068)
+  standards_body: IETF
+  official_url: https://www.rfc-editor.org/rfc/rfc9068
+  version_or_profile: RFC 9068 at+jwt access tokens by default, with an explicit JWT-typed fallback per issuer
+  status: used
+  claim_level: implements
+  adoption_mode: profiled
+  used_by:
+    - registry-platform
+  surfaces:
+    - access token type and claim checks in every product
+  evidence_docs:
+    - label: Shared token verifier
+      url: https://github.com/registrystack/registry-stack/blob/v0.60.0/crates/registry-platform-oidc/src/lib.rs
+    - label: Caller issuer configuration
+      url: https://github.com/registrystack/registry-stack/blob/v0.60.0/crates/registry-platform-config/src/caller_issuers.rs
+  last_checked: 2026-12-18
+  notes: >-
+    An issuer entry admits tokens typed at+jwt or application/at+jwt unless
+    accessTokenType is JWT. With JWT, an ID token is still refused.
+- id: rfc-7800
+  name: Proof-of-Possession Key Semantics for JWTs (RFC 7800)
+  standards_body: IETF
+  official_url: https://www.rfc-editor.org/rfc/rfc7800
+  version_or_profile: RFC 7800 cnf claim, recognised in order to refuse it
+  status: referenced
+  claim_level: compares_against
+  adoption_mode: not adopted
+  used_by:
+    - registry-platform
+  surfaces:
+    - refusal of sender-constrained access tokens
+  evidence_docs:
+    - label: Issuer set sender-constraint refusal
+      url: https://github.com/registrystack/registry-stack/blob/v0.60.0/crates/registry-platform-oidc/src/issuer_set.rs
+  last_checked: 2026-12-18
+  notes: >-
+    No product checks a proof of possession, so a token that carries cnf is
+    refused rather than treated as an ordinary bearer token.
+- id: oidc-core
+  name: OpenID Connect Core 1.0
+  standards_body: OpenID Foundation
+  official_url: https://openid.net/specs/openid-connect-core-1_0.html
+  version_or_profile: OpenID Connect Core 1.0 authorization code sign-in with a nonce
+  status: used
+  claim_level: implements
+  adoption_mode: profiled
+  used_by:
+    - registry-session
+    - registry-platform
+  surfaces:
+    - person sign-in
+    - ID token type checks
+  evidence_docs:
+    - label: Session sign-in
+      url: https://github.com/registrystack/registry-stack/blob/v0.60.0/crates/registry-session/src/signin.rs
+    - label: Shared token verifier
+      url: https://github.com/registrystack/registry-stack/blob/v0.60.0/crates/registry-platform-oidc/src/lib.rs
+  last_checked: 2026-12-18
+  notes: >-
+    The session service signs a person in with an authorization code request
+    that carries a nonce, and redeems the code for the person's identity when
+    an identity provider is configured. The shared verifier accepts ID tokens
+    typed JWT or id_token. acr, amr and auth_time are not read or enforced by
+    any product.
+- id: oidc-discovery
+  name: OpenID Connect Discovery 1.0
+  standards_body: OpenID Foundation
+  official_url: https://openid.net/specs/openid-connect-discovery-1_0.html
+  version_or_profile: OpenID Connect Discovery 1.0 issuer metadata for the jwks_uri
+  status: used
+  claim_level: implements
+  adoption_mode: profiled
+  used_by:
+    - registry-platform
+  surfaces:
+    - signing key discovery for each issuer entry
+  evidence_docs:
+    - label: Shared token verifier
+      url: https://github.com/registrystack/registry-stack/blob/v0.60.0/crates/registry-platform-oidc/src/lib.rs
+  last_checked: 2026-12-18
+  notes: >-
+    Unless an issuer entry configures its keys directly, a product reads the
+    issuer's /.well-known/openid-configuration document to find its JWKS. The
+    fetch checks the URL policy before any request.
