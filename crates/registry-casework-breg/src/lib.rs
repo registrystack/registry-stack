@@ -24,11 +24,11 @@ use std::{
 use url::Url;
 
 /// Bounded lifetime for cached service-identity BReg metadata bindings
-/// (`service_status` and `task_grant_context`). Any error on a cached-binding
-/// read evicts the entry immediately so the next call re-checks `/v1/registry`
-/// and `Registry-Engine-Version`, and if a proposal response carries
-/// `Registry-Engine-Version` it is verified immediately. Caller-scoped
-/// human/delegated display reads never use this cache.
+/// (`service_status` and `task_grant_context`). BReg advertises
+/// `Registry-Engine-Version` on `/v1/registry`, so cached service calls re-check
+/// peer version on cache refresh (at most every 10 s) or immediately after any
+/// error or validation refusal evicts the entry. Caller-scoped human/delegated
+/// display reads never use this cache.
 const SERVICE_BINDING_CACHE_TTL: Duration = Duration::from_secs(10);
 
 /// Maximum distinct compiled task-projection schemas retained per provider.
