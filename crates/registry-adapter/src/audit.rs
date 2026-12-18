@@ -51,9 +51,15 @@ pub const EXCHANGE_CREATED: &str = "exchangeCreated";
 
 /// The serialized event bytes one `response` entry holds before the next
 /// event opens another part. The writer refuses an entry over 1 MiB; this
-/// leaves room for the envelope, the record's own members and one more
-/// event, each of whose identifiers is bounded to 512 characters.
+/// leaves 256 KiB for the envelope, the record's own members and one more
+/// event. One event is bounded well under that: its route id holds at most
+/// 512 characters (2 KiB) and its detail at most [`MAX_EVENT_DETAIL_BYTES`].
 const RESPONSE_PART_EVENT_BYTES: usize = 768 * 1024;
+
+/// The largest serialized `detail` one event records, the bound the
+/// journal's detail column held. A larger detail is recorded as a
+/// value-free omission marker and logged, so one event always fits a part.
+const MAX_EVENT_DETAIL_BYTES: usize = 16 * 1024;
 
 /// One value-free audit event of an exchange. It carries identifiers,
 /// classes and codes only: never a request payload, a response payload, a
@@ -327,12 +333,20 @@ fn event_value(event: &AuditEvent, at: SystemTime) -> Value {
     value.insert("kind".to_owned(), json!(event.event_kind));
     value.insert("at".to_owned(), json!(instant(at)));
     value.insert("routeId".to_owned(), json!(event.route_id));
-    if let Some(detail) = event
-        .detail
-        .as_deref()
-        .and_then(|text| serde_json::from_str::<Value>(text).ok())
-    {
-        value.insert("detail".to_owned(), detail);
+    if let Some(text) = event.detail.as_deref() {
+        if text.len() > MAX_EVENT_DETAIL_BYTES {
+            tracing::error!(
+                event_kind = event.event_kind,
+                bytes = text.len(),
+                "an audit event detail exceeds its bound and is recorded as omitted"
+            );
+            value.insert(
+                "detail".to_owned(),
+                json!({"omitted": "over-limit", "bytes": text.len()}),
+            );
+        } else if let Ok(detail) = serde_json::from_str::<Value>(text) {
+            value.insert("detail".to_owned(), detail);
+        }
     }
     Value::Object(value)
 }
@@ -637,6 +651,59 @@ mod tests {
         assert_eq!(entries.len(), 2, "{entries:#?}");
         assert!(entries[1]["record"].get("part").is_none());
         assert_eq!(entries[1]["record"]["events"].as_array().unwrap().len(), 7);
+    }
+
+    /// A destination that takes `lines` lines and refuses every write after.
+    #[derive(Clone)]
+    struct FailsAfter {
+        taken: Lines,
+        lines: Arc<Mutex<usize>>,
+    }
+
+    impl Write for FailsAfter {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            let mut left = self.lines.lock().unwrap();
+            if *left == 0 {
+                return Err(std::io::Error::other("the destination is full"));
+            }
+            *left -= bytes.iter().filter(|byte| **byte == b'\n').count();
+            self.taken.write(bytes)
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn a_refused_later_part_leaves_fewer_parts_than_its_count_and_refuses_the_exchange() {
+        let taken = Lines::default();
+        // The request entry and the first response part only.
+        let audit = audit(FailsAfter {
+            taken: taken.clone(),
+            lines: Arc::new(Mutex::new(2)),
+        });
+        let refused = audit
+            .record(long_exchange(100_000, "fetch-cases-page"))
+            .await;
+        assert!(refused.is_err(), "the caller is answered with the refusal");
+        audit.writer.wait_for_detached_entries();
+        let entries = taken.entries();
+        assert_eq!(entries.len(), 2, "no unfinished entry follows a part");
+        assert_eq!(entries[0]["phase"], "request");
+        assert_eq!(entries[1]["record"]["part"]["index"], 1);
+        assert!(entries[1]["record"]["part"]["count"].as_u64().unwrap() > 1);
+        assert!(!audit.ready().await);
+    }
+
+    #[test]
+    fn an_event_detail_over_its_bound_is_recorded_as_omitted() {
+        let (mut large, at) = event("exchangeSent", None);
+        large.detail = Some(json!({"endpoint": "e".repeat(MAX_EVENT_DETAIL_BYTES)}).to_string());
+        let value = event_value(&large, at);
+        assert_eq!(value["detail"]["omitted"], "over-limit");
+        assert!(!value.to_string().contains(&"e".repeat(64)));
+        let (bounded, at) = event("exchangeSent", Some(json!({"status": 200})));
+        assert_eq!(event_value(&bounded, at)["detail"]["status"], 200);
     }
 
     #[derive(Clone, Default)]
