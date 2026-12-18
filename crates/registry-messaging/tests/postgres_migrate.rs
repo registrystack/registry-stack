@@ -480,10 +480,10 @@ async fn apply_migrates_a_version_100_database_forward_and_keeps_its_queue() {
     assert!(again.schema_versions_applied.is_empty());
     assert!(!again.recorded);
     PostgresStore::connect_runtime(
-        &config.database,
+        &config.database.as_database_config(),
         &secrets(),
         config.development_witness(),
-        None,
+        config.database.pool.as_ref(),
     )
     .expect("a runtime store")
     .ready()

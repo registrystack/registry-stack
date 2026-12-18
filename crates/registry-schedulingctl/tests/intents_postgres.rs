@@ -221,9 +221,12 @@ async fn intents_lists_local_and_failed_oldest_due_first_and_respects_limit() {
         .expect("the runtime configuration loads");
     let resolver = SecretResolver::new([SecretProvider::Environment], "")
         .expect("the environment secret provider configures");
-    let store =
-        PostgresStore::connect_migration(&config.database, &resolver, config.development_witness())
-            .unwrap();
+    let store = PostgresStore::connect_migration(
+        &config.database.as_database_config(),
+        &resolver,
+        config.development_witness(),
+    )
+    .unwrap();
     store.migrate().await.expect("the schema migrates");
 
     let seed = tokio_postgres::connect(&scoped_url(&base, &schema), tokio_postgres::NoTls)

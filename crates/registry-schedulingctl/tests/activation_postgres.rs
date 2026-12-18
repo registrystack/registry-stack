@@ -283,8 +283,12 @@ impl Deployment {
             .expect("the runtime configuration loads");
         let resolver = SecretResolver::new([SecretProvider::Environment], "")
             .expect("the environment secret provider configures");
-        PostgresStore::connect_migration(&config.database, &resolver, config.development_witness())
-            .unwrap()
+        PostgresStore::connect_migration(
+            &config.database.as_database_config(),
+            &resolver,
+            config.development_witness(),
+        )
+        .unwrap()
     }
 
     async fn scalar_i64(&self, sql: &str) -> i64 {
@@ -2391,10 +2395,11 @@ async fn plan_and_status_as_a_rotated_runtime_role_that_cannot_read_the_ledger_n
         .expect("the repaired runtime configuration loads");
     let resolver = SecretResolver::new([SecretProvider::Environment], "")
         .expect("the environment secret provider configures");
-    let store = PostgresStore::connect_runtime(
-        &repaired.database,
+    let store = PostgresStore::connect_runtime_pooled(
+        &repaired.database.as_database_config(),
         &resolver,
         repaired.development_witness(),
+        repaired.database.pool.as_ref(),
     )
     .unwrap();
     store
