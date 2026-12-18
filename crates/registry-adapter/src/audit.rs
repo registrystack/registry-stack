@@ -198,6 +198,12 @@ impl FacadeAudit {
         &self,
         mut events: Vec<(AuditEvent, SystemTime)>,
     ) -> Result<(), AuditUnavailable> {
+        // An empty batch would leave an exchange's held request to record
+        // `unfinished` though the caller was answered.
+        debug_assert!(
+            !events.is_empty(),
+            "an audit batch holds at least one event"
+        );
         let Some((first, _)) = events.first() else {
             return Ok(());
         };
