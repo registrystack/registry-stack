@@ -1166,6 +1166,10 @@ fn check_runtime_file(
                 "https://deferred.invalid"
             } else if pointer == "/authentication/callContext/jwksSource/type" {
                 "static"
+            } else if pointer == "/audit/path" {
+                // The audit path rules need the substituted text; a deferred
+                // path stands in as one they accept.
+                "/deferred/audit.jsonl"
             } else {
                 DEFAULT_STAND_IN
             }
