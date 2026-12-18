@@ -70,7 +70,9 @@ mod disclosure;
 pub mod review_context;
 mod statistics;
 #[cfg(feature = "runtime")]
-pub(crate) use statistics::{MAX_NON_ADDITIVE_DIMENSIONS, MAX_STATISTICAL_DIMENSIONS};
+pub(crate) use statistics::{
+    AUTHORED_MINIMUM_COUNT_FLOOR, MAX_NON_ADDITIVE_DIMENSIONS, MAX_STATISTICAL_DIMENSIONS,
+};
 mod timezone;
 
 pub const AUTHORING_API_VERSION: &str = "id.registrystack.org/formats/breg/project/v1";

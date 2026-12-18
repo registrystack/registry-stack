@@ -285,10 +285,10 @@ pub(crate) use schema::{rehearse_schema_fingerprint_with_connection, SchemaRehea
 pub use statistics::{
     PostgresStatisticsService, StatisticsDryRunOutcome, StatisticsDryRunRequest,
     StatisticsExactRequest, StatisticsLiveRequest, StatisticsMutationOutcome,
-    StatisticsPublishRequest, StatisticsReleaseListCursor, StatisticsReleaseListRequest,
-    StatisticsReleasePage, StatisticsReleaseRefusal, StatisticsReleaseSelection,
-    StatisticsSeriesRequest, StatisticsServiceError, StatisticsStoredDocument,
-    StatisticsVersionReadRequest, StatisticsWithdrawalRequest,
+    StatisticsPublishRequest, StatisticsReleaseDefinitionsRequest, StatisticsReleaseListCursor,
+    StatisticsReleaseListRequest, StatisticsReleasePage, StatisticsReleaseRefusal,
+    StatisticsReleaseSelection, StatisticsSeriesRequest, StatisticsServiceError,
+    StatisticsStoredDocument, StatisticsVersionReadRequest, StatisticsWithdrawalRequest,
 };
 #[cfg(feature = "postgres-test")]
 #[doc(hidden)]

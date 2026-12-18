@@ -127,6 +127,7 @@ pub(crate) fn statistical_dataset_operations(
         if can_read {
             operations.extend([
                 "list-releases",
+                "list-release-definitions",
                 "read-released-series",
                 "read-latest-release",
                 "read-release-version",
@@ -190,6 +191,35 @@ pub(crate) fn append_statistics_openapi(
         }),
     );
     component_schemas.insert(
+        "StatisticalReleaseDefinition".to_owned(),
+        json!({
+            "type":"object","additionalProperties":false,
+            "required":["definitionDigest","active","firstPeriod","lastPeriod","releases","withdrawn"],
+            "properties":{
+                "definitionDigest":{"type":"string","pattern":"^sha256:[0-9a-f]{64}$"},
+                "active":{"type":"boolean"},
+                "firstPeriod":{"type":"string","maxLength":10},
+                "lastPeriod":{"type":"string","maxLength":10},
+                "releases":{"type":"integer","format":"int64","minimum":1},
+                "withdrawn":{"type":"integer","format":"int64","minimum":0}
+            }
+        }),
+    );
+    component_schemas.insert(
+        "StatisticalReleaseDefinitions".to_owned(),
+        json!({
+            "type":"object","additionalProperties":false,
+            "required":["definitions"],
+            "properties":{
+                "definitions":{
+                    "type":"array",
+                    "maxItems":100,
+                    "items":{"$ref":"#/components/schemas/StatisticalReleaseDefinition"}
+                }
+            }
+        }),
+    );
+    component_schemas.insert(
         "StatisticalReleaseRequest".to_owned(),
         json!({
             "type":"object","additionalProperties":false,"required":["status"],
@@ -241,7 +271,7 @@ pub(crate) fn append_statistics_openapi(
                     &dataset.live_profiles,
                     &admission_dataset.live_profiles,
                     with_selection(
-                        read_parameters(RangeParameters::Optional, false, false, false),
+                        read_parameters(RangeParameters::Optional, false, false, false, false),
                         dataset,
                     ),
                     success_document_response(),
@@ -274,7 +304,7 @@ pub(crate) fn append_statistics_openapi(
                     &exact_reads.readers,
                     &admission_readers,
                     with_selection(
-                        read_parameters(RangeParameters::Required, false, false, false),
+                        read_parameters(RangeParameters::Required, false, false, false, false),
                         dataset,
                     ),
                     responses,
@@ -303,6 +333,23 @@ pub(crate) fn append_statistics_openapi(
                     None,
                 ),
             );
+            let mut definitions_op = operation(
+                dataset,
+                selected,
+                "list-release-definitions",
+                &readers,
+                &admission_readers,
+                vec![access_profile_parameter(), trace_parameter()],
+                json!({"200": json_response("StatisticalReleaseDefinitions", false), "400": ambiguous_or_invalid_response("The query is invalid or accessProfile selection is ambiguous."), "401": bearer_refusal_response(), "403": forbidden_response(), "404": problem_response(), "503": problem_response(), "504": problem_response()}),
+                None,
+            );
+            definitions_op["description"] = json!("List up to 100 dataset definitions that have stored releases, active definition first when it has releases and then by most recent release created_at descending.");
+            insert_operation(
+                paths,
+                &format!("{base}/releases:definitions"),
+                "get",
+                definitions_op,
+            );
             insert_operation(
                 paths,
                 &format!("{base}/releases:series"),
@@ -314,7 +361,7 @@ pub(crate) fn append_statistics_openapi(
                     &readers,
                     &admission_readers,
                     with_selection(
-                        read_parameters(RangeParameters::Required, true, false, false),
+                        read_parameters(RangeParameters::Required, true, false, false, true),
                         dataset,
                     ),
                     success_document_response(),
@@ -332,7 +379,7 @@ pub(crate) fn append_statistics_openapi(
                     &readers,
                     &admission_readers,
                     with_selection(
-                        read_parameters(RangeParameters::None, true, true, false),
+                        read_parameters(RangeParameters::None, true, true, false, true),
                         dataset,
                     ),
                     success_document_response(),
@@ -350,7 +397,7 @@ pub(crate) fn append_statistics_openapi(
                     &readers,
                     &admission_readers,
                     with_selection(
-                        read_parameters(RangeParameters::None, false, true, true),
+                        read_parameters(RangeParameters::None, false, true, true, true),
                         dataset,
                     ),
                     success_document_response(),
@@ -435,6 +482,7 @@ fn append_batch_read_openapi(
                         "dataset":{"type":"string","enum":datasets.keys().collect::<Vec<_>>()},
                         "operation":{"type":"string","enum":["read-live","read-exact","read-released-series","read-latest-release","read-release-version"]},
                         "accessProfile":{"type":"string","maxLength":128},
+                        "definitionDigest":{"type":"string","pattern":"^sha256:[0-9a-f]{64}$"},
                         "from":{"type":"string","maxLength":10},
                         "to":{"type":"string","maxLength":10},
                         "status":{"type":"string","enum":["final"]},
@@ -632,6 +680,7 @@ fn read_parameters(
     status: bool,
     period: bool,
     version: bool,
+    definition_digest: bool,
 ) -> Vec<Value> {
     let mut parameters = vec![access_profile_parameter(), trace_parameter()];
     if period {
@@ -650,8 +699,21 @@ fn read_parameters(
     if status {
         parameters.push(json!({"in":"query","name":"status","required":false,"schema":{"type":"string","enum":["final"]}}));
     }
+    if definition_digest {
+        parameters.push(definition_digest_parameter());
+    }
     parameters.push(json!({"in":"header","name":"Accept","required":false,"schema":{"type":"string","enum":["application/json","text/csv"]}}));
     parameters
+}
+
+fn definition_digest_parameter() -> Value {
+    json!({
+        "in":"query",
+        "name":"definitionDigest",
+        "required":false,
+        "description":"Read stored releases under this dataset definition digest instead of the active definition.",
+        "schema":{"type":"string","pattern":"^sha256:[0-9a-f]{64}$"}
+    })
 }
 
 /// The cell selection a read takes: `table`, `measure`, and one
@@ -694,6 +756,7 @@ fn release_list_parameters() -> Vec<Value> {
         trace_parameter(),
         json!({"in":"query","name":"limit","required":false,"schema":{"type":"integer","minimum":1,"maximum":100,"default":50}}),
         json!({"in":"query","name":"cursor","description":"Opaque continuation cursor for the next page.","required":false,"schema":{"type":"string"}}),
+        definition_digest_parameter(),
     ]
 }
 

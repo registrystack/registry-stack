@@ -32,11 +32,12 @@ use crate::statistics::{
     apply_protected_disclosure, build_exact_cells, canonical_document,
     canonical_document_and_digest, code_list_digest, code_lists_for_dataset, cube_table_specs,
     current_period, decode_and_verify_stored_document, dominance_predicate_sql, group_cube_cells,
-    group_cube_cells_with_suppressions, maximum_measure_characters, period_for_code, period_range,
-    Cell, CellDisclosureInput, CellFilter, CellSuppression, CellValue, Contributor,
-    DatasetDocument, DimensionDomain, DisclosureDocument, DisclosureMethod, ExactDocument,
-    GroupedCell, LiveDocument, Measure, Period, PeriodDocument, PeriodGranularity, PeriodKind,
-    PeriodVersionHeader, ReadPeriods, ReleaseCodeList, ReleaseDocument, ReleaseStatus,
+    group_cube_cells_with_suppressions, is_valid_sha256_digest, maximum_measure_characters,
+    period_for_code, period_range, Cell, CellDisclosureInput, CellFilter, CellSuppression,
+    CellValue, Contributor, DatasetDocument, DimensionDocument, DimensionDomain,
+    DisclosureDocument, DisclosureMethod, ExactDocument, GroupedCell, LiveDocument, Measure,
+    Period, PeriodDocument, PeriodGranularity, PeriodKind, PeriodVersionHeader, ReadPeriods,
+    ReleaseCodeList, ReleaseDefinitionSummary, ReleaseDocument, ReleaseStatus,
     ReleaseVersionHeader, StatisticsDocument, StatisticsError, StatisticsTable, WithdrawalDocument,
     WithdrawalReason, MAX_CELLS_PER_RESPONSE, STATISTICS_DOCUMENT_FORMAT_V2,
 };
@@ -192,12 +193,14 @@ pub struct StatisticsVersionReadRequest<'a> {
     pub period_code: &'a str,
     pub version: Option<i64>,
     pub selection: StatisticsReleaseSelection,
+    pub definition_digest: Option<&'a str>,
     pub deadline: tokio::time::Instant,
 }
 
 pub struct StatisticsReleaseListRequest<'a> {
     pub context: &'a AuthorizedRequestContext,
     pub dataset_id: &'a str,
+    pub definition_digest: Option<&'a str>,
     pub after: Option<StatisticsReleaseListCursor>,
     pub limit: u16,
     pub deadline: tokio::time::Instant,
@@ -216,12 +219,19 @@ pub struct StatisticsReleasePage {
     pub next: Option<StatisticsReleaseListCursor>,
 }
 
+pub struct StatisticsReleaseDefinitionsRequest<'a> {
+    pub context: &'a AuthorizedRequestContext,
+    pub dataset_id: &'a str,
+    pub deadline: tokio::time::Instant,
+}
+
 pub struct StatisticsSeriesRequest<'a> {
     pub context: &'a AuthorizedRequestContext,
     pub dataset_id: &'a str,
     pub from: &'a str,
     pub to: &'a str,
     pub selection: StatisticsReleaseSelection,
+    pub definition_digest: Option<&'a str>,
     pub today: NaiveDate,
     pub deadline: tokio::time::Instant,
 }
@@ -389,6 +399,7 @@ impl PostgresStatisticsService {
             stored.response,
             dataset,
             request.period_code,
+            Some(&dataset.definition_digest),
             published_cell_count(dataset)?,
         )?))
     }
@@ -468,6 +479,7 @@ impl PostgresStatisticsService {
                     stored.response,
                     dataset,
                     &period.code,
+                    Some(&dataset.definition_digest),
                     published_cell_count(dataset)?,
                 )
             } else {
@@ -1389,16 +1401,12 @@ impl PostgresStatisticsService {
                 return Err(StatisticsServiceError::IdempotencyConflict);
             }
             transaction.commit().await.map_err(unavailable)?;
-            return replayed_outcome(stored.response, dataset, request.period_code, 0);
+            return replayed_outcome(stored.response, dataset, request.period_code, None, 0);
         }
-        let _period = release_period(dataset, request.period_code, NaiveDate::MAX)?;
-        if request.period_code < first_period(dataset).as_str() {
-            transaction.rollback().await.map_err(unavailable)?;
-            return Err(StatisticsServiceError::ReleaseRefused(
-                StatisticsReleaseRefusal::BeforeFirstPeriod,
-            ));
-        }
-        if request.version <= 0 {
+        // A withdrawal reaches every stored release. The period code is not
+        // read against the active granularity or first period: an earlier
+        // definition can have used another, and its releases stay readable.
+        if infer_period_granularity(request.period_code).is_none() || request.version <= 0 {
             transaction.rollback().await.map_err(unavailable)?;
             return Err(StatisticsServiceError::Concealed);
         }
@@ -1516,8 +1524,24 @@ impl PostgresStatisticsService {
         request: StatisticsVersionReadRequest<'_>,
     ) -> Result<StatisticsStoredDocument, StatisticsServiceError> {
         let dataset = self.reader_dataset(request.dataset_id, request.context)?;
-        let _period = release_period(dataset, request.period_code, NaiveDate::MAX)?;
-        if request.period_code < first_period(dataset).as_str() {
+        if request
+            .definition_digest
+            .is_some_and(|digest| !is_valid_sha256_digest(digest))
+        {
+            return Err(StatisticsServiceError::QueryInvalid {
+                field_path: "definitionDigest",
+            });
+        }
+        let target_digest = request
+            .definition_digest
+            .unwrap_or(dataset.definition_digest.as_str());
+        let is_active = target_digest == dataset.definition_digest;
+        if is_active {
+            let _period = release_period(dataset, request.period_code, NaiveDate::MAX)?;
+            if request.period_code < first_period(dataset).as_str() {
+                return Err(StatisticsServiceError::Concealed);
+            }
+        } else if infer_period_granularity(request.period_code).is_none() {
             return Err(StatisticsServiceError::Concealed);
         }
         if request.version.is_some_and(|version| version <= 0) {
@@ -1536,7 +1560,7 @@ impl PostgresStatisticsService {
         let parameters: [&(dyn ToSql + Sync); 5] = [
             &dataset.id,
             &request.period_code,
-            &dataset.definition_digest,
+            &target_digest,
             &request.version,
             &status,
         ];
@@ -1581,12 +1605,16 @@ impl PostgresStatisticsService {
             .ok_or(StatisticsServiceError::Unavailable)?;
         let verified = decode_and_verify_stored_document(&bytes, expected_digest)
             .map_err(map_statistics_error)?;
-        if verified.document.dataset.id != dataset.id
-            || verified.document.dataset.definition_digest != dataset.definition_digest
+        if header.definition_digest != target_digest
+            || verified.document.dataset.id != dataset.id
+            || verified.document.dataset.definition_digest != target_digest
             || verified.document.periods.len() != 1
             || verified.document.periods[0].code != request.period_code
         {
             return Err(StatisticsServiceError::Unavailable);
+        }
+        if below_minimum_count_floor(&verified.document) {
+            return Err(StatisticsServiceError::Concealed);
         }
         let response_bytes = if verified.is_current_format {
             bytes
@@ -1612,11 +1640,24 @@ impl PostgresStatisticsService {
         request: StatisticsReleaseListRequest<'_>,
     ) -> Result<StatisticsReleasePage, StatisticsServiceError> {
         let dataset = self.reader_dataset(request.dataset_id, request.context)?;
+        if request
+            .definition_digest
+            .is_some_and(|digest| !is_valid_sha256_digest(digest))
+        {
+            return Err(StatisticsServiceError::QueryInvalid {
+                field_path: "definitionDigest",
+            });
+        }
         if request.limit == 0 || request.limit > 100 {
             return Err(StatisticsServiceError::QueryInvalid {
                 field_path: "limit",
             });
         }
+        let target_digest = request
+            .definition_digest
+            .unwrap_or(dataset.definition_digest.as_str());
+        let min_period =
+            (target_digest == dataset.definition_digest).then_some(first_period(dataset).as_str());
         let (after_period, after_version) = if let Some(after) = &request.after {
             let version =
                 i64::try_from(after.version).map_err(|_| StatisticsServiceError::QueryInvalid {
@@ -1638,11 +1679,11 @@ impl PostgresStatisticsService {
         let fetch = i64::from(request.limit) + 1;
         let parameters: [&(dyn ToSql + Sync); 6] = [
             &dataset.id,
-            &dataset.definition_digest,
+            &target_digest,
             &after_period,
             &after_version,
             &fetch,
-            first_period(dataset),
+            &min_period,
         ];
         let rows = transaction
             .query(
@@ -1655,7 +1696,7 @@ impl PostgresStatisticsService {
               LEFT JOIN registry_internal.registry_statistical_release_withdrawals AS withdrawal
                      USING (dataset_id, period_code, release_version)
                   WHERE version.dataset_id = $1 AND version.definition_digest = $2
-                    AND version.period_code >= $6
+                    AND ($6::text IS NULL OR version.period_code >= $6)
                     AND ($3::text IS NULL OR
                          (version.period_code, version.release_version)
                            < ($3::text, $4::bigint))
@@ -1701,6 +1742,75 @@ impl PostgresStatisticsService {
         })
     }
 
+    pub async fn list_release_definitions(
+        &self,
+        request: StatisticsReleaseDefinitionsRequest<'_>,
+    ) -> Result<Vec<ReleaseDefinitionSummary>, StatisticsServiceError> {
+        within_deadline(
+            request.deadline,
+            self.list_release_definitions_inner(request),
+        )
+        .await
+    }
+
+    async fn list_release_definitions_inner(
+        &self,
+        request: StatisticsReleaseDefinitionsRequest<'_>,
+    ) -> Result<Vec<ReleaseDefinitionSummary>, StatisticsServiceError> {
+        let dataset = self.reader_dataset(request.dataset_id, request.context)?;
+        let mut client = self.pool.get().await.map_err(unavailable)?;
+        let transaction = begin_release_transaction(
+            &mut client,
+            self.lock_key,
+            self.lock_timeout,
+            &self.expected,
+            request.deadline,
+        )
+        .await?;
+        let rows = transaction
+            .query(
+                "SELECT version.definition_digest,
+                        min(version.period_code),
+                        max(version.period_code),
+                        count(*)::bigint,
+                        count(withdrawal.dataset_id)::bigint
+                   FROM registry_internal.registry_statistical_release_versions AS version
+              LEFT JOIN registry_internal.registry_statistical_release_withdrawals AS withdrawal
+                     USING (dataset_id, period_code, release_version)
+                  WHERE version.dataset_id = $1
+                    AND (version.definition_digest <> $2 OR version.period_code >= $3)
+               GROUP BY version.definition_digest
+               ORDER BY (version.definition_digest = $2) DESC,
+                        max(version.created_at) DESC,
+                        version.definition_digest ASC
+                  LIMIT 100",
+                &[
+                    &dataset.id,
+                    &dataset.definition_digest,
+                    first_period(dataset),
+                ],
+            )
+            .await
+            .map_err(unavailable)?;
+        let mut definitions = Vec::with_capacity(rows.len());
+        for row in rows {
+            let definition_digest: String = row.get(0);
+            let active = definition_digest == dataset.definition_digest;
+            definitions.push(ReleaseDefinitionSummary {
+                definition_digest,
+                active,
+                first_period: row.get(1),
+                last_period: row.get(2),
+                releases: u64::try_from(row.get::<_, i64>(3))
+                    .map_err(|_| StatisticsServiceError::Unavailable)?,
+                withdrawn: u64::try_from(row.get::<_, i64>(4))
+                    .map_err(|_| StatisticsServiceError::Unavailable)?,
+            });
+        }
+        transaction.commit().await.map_err(unavailable)?;
+        Ok(definitions)
+    }
+
     pub async fn read_series(
         &self,
         request: StatisticsSeriesRequest<'_>,
@@ -1713,14 +1823,29 @@ impl PostgresStatisticsService {
         request: StatisticsSeriesRequest<'_>,
     ) -> Result<StatisticsDocument, StatisticsServiceError> {
         let dataset = self.reader_dataset(request.dataset_id, request.context)?;
-        let periods = period_range(
-            granularity(dataset),
-            request.from,
-            request.to,
-            request.today,
-        )
-        .map_err(|error| map_period_range_error(error, request.from, request.to))?;
-        enforce_first_period(dataset, &periods)?;
+        if request
+            .definition_digest
+            .is_some_and(|digest| !is_valid_sha256_digest(digest))
+        {
+            return Err(StatisticsServiceError::QueryInvalid {
+                field_path: "definitionDigest",
+            });
+        }
+        let target_digest = request
+            .definition_digest
+            .unwrap_or(dataset.definition_digest.as_str());
+        let is_active = target_digest == dataset.definition_digest;
+        let target_granularity = if is_active {
+            granularity(dataset)
+        } else {
+            infer_period_granularity(request.from)
+                .ok_or(StatisticsServiceError::QueryInvalid { field_path: "from" })?
+        };
+        let periods = period_range(target_granularity, request.from, request.to, request.today)
+            .map_err(|error| map_period_range_error(error, request.from, request.to))?;
+        if is_active {
+            enforce_first_period(dataset, &periods)?;
+        }
         let period_codes = periods
             .iter()
             .map(|period| period.code.clone())
@@ -1735,50 +1860,100 @@ impl PostgresStatisticsService {
         )
         .await?;
         let status = selection_status(request.selection);
-        let fetch_limit = i64::try_from(series_release_fetch_limit(dataset)?)
+        let fetch_limit = if is_active {
+            i64::try_from(series_release_fetch_limit(dataset)?)
+                .map_err(|_| StatisticsServiceError::Unavailable)?
+        } else {
+            i64::try_from(periods.len()).map_err(|_| StatisticsServiceError::Unavailable)?
+        };
+        // The active dataset says how many cells a release holds, which bounds
+        // the releases fetched. An earlier definition's size is known only from
+        // its stored documents, so their stored bytes bound the fetch: the
+        // database returns releases until the document byte limit is passed.
+        let stored_byte_limit = (!is_active)
+            .then(|| i64::try_from(crate::compiler::MAX_STATISTICAL_RELEASE_DOCUMENT_BYTES))
+            .transpose()
             .map_err(|_| StatisticsServiceError::Unavailable)?;
-        let parameters: [&(dyn ToSql + Sync); 5] = [
+        let parameters: [&(dyn ToSql + Sync); 6] = [
             &dataset.id,
-            &dataset.definition_digest,
+            &target_digest,
             &period_codes,
             &status,
             &fetch_limit,
+            &stored_byte_limit,
         ];
         let rows = transaction
             .query(
-                "SELECT DISTINCT ON (version.period_code)
-                        version.period_code, version.release_version,
-                        version.release_status, version.snapshot_reference::text,
-                        version.content_digest, content.document
-                   FROM registry_internal.registry_statistical_release_versions AS version
-                   JOIN registry_internal.registry_statistical_release_contents AS content
-                     USING (dataset_id, period_code, release_version)
-              LEFT JOIN registry_internal.registry_statistical_release_withdrawals AS withdrawal
-                     USING (dataset_id, period_code, release_version)
-                  WHERE version.dataset_id = $1 AND version.definition_digest = $2
-                    AND version.period_code = ANY($3)
-                    AND ($4::text IS NULL OR version.release_status = $4)
-                    AND withdrawal.dataset_id IS NULL
-               ORDER BY version.period_code, version.release_version DESC
+                "SELECT period_code, release_version, release_status, snapshot_reference,
+                        content_digest, document
+                   FROM (
+                     SELECT latest.*,
+                            coalesce(sum(octet_length(latest.document)) OVER (
+                                ORDER BY latest.period_code
+                                ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING
+                            ), 0) AS stored_bytes_before
+                       FROM (
+                         SELECT DISTINCT ON (version.period_code)
+                                version.period_code, version.release_version,
+                                version.release_status,
+                                version.snapshot_reference::text AS snapshot_reference,
+                                version.content_digest, content.document
+                           FROM registry_internal.registry_statistical_release_versions AS version
+                           JOIN registry_internal.registry_statistical_release_contents AS content
+                             USING (dataset_id, period_code, release_version)
+                      LEFT JOIN registry_internal.registry_statistical_release_withdrawals
+                                AS withdrawal
+                             USING (dataset_id, period_code, release_version)
+                          WHERE version.dataset_id = $1 AND version.definition_digest = $2
+                            AND version.period_code = ANY($3)
+                            AND ($4::text IS NULL OR version.release_status = $4)
+                            AND withdrawal.dataset_id IS NULL
+                       ORDER BY version.period_code, version.release_version DESC
+                       ) AS latest
+                   ) AS bounded
+                  WHERE $6::bigint IS NULL OR stored_bytes_before <= $6
+               ORDER BY period_code
                   LIMIT $5",
                 &parameters,
             )
             .await
             .map_err(unavailable)?;
+        if !is_active {
+            if rows.is_empty() {
+                transaction.rollback().await.map_err(unavailable)?;
+                return Err(StatisticsServiceError::Concealed);
+            }
+            let stored_bytes = rows.iter().try_fold(0_usize, |sum, row| {
+                sum.checked_add(row.get::<_, &[u8]>(5).len())
+            });
+            if stored_bytes
+                .is_none_or(|bytes| bytes > crate::compiler::MAX_STATISTICAL_RELEASE_DOCUMENT_BYTES)
+            {
+                transaction.rollback().await.map_err(unavailable)?;
+                return Err(StatisticsServiceError::QueryInvalid {
+                    field_path: "period",
+                });
+            }
+        }
         let mut versions = BTreeMap::new();
-        let dim_ids: Vec<String> = dataset
-            .dimensions
-            .iter()
-            .map(|dimension| dimension.field.clone())
-            .collect();
-        let mut merged_tables: Vec<StatisticsTable> = cube_table_specs(&dim_ids)
-            .into_iter()
-            .map(|(id, dimensions)| StatisticsTable {
-                id,
-                dimensions,
-                cells: Vec::new(),
-            })
-            .collect();
+        let mut merged_tables: Option<Vec<StatisticsTable>> = is_active.then(|| {
+            let dim_ids: Vec<String> = dataset
+                .dimensions
+                .iter()
+                .map(|dimension| dimension.field.clone())
+                .collect();
+            cube_table_specs(&dim_ids)
+                .into_iter()
+                .map(|(id, dimensions)| StatisticsTable {
+                    id,
+                    dimensions,
+                    cells: Vec::new(),
+                })
+                .collect()
+        });
+        let mut stored_dataset: Option<DatasetDocument> = None;
+        let mut stored_disclosure: Option<DisclosureDocument> = None;
+        let mut latest_dimensions: Option<Vec<DimensionDocument>> = None;
         let mut total_cells = 0_usize;
         for row in rows {
             let period_code = row.get::<_, String>(0);
@@ -1790,15 +1965,52 @@ impl PostgresStatisticsService {
             let verified = decode_and_verify_stored_document(&bytes, &content_digest)
                 .map_err(map_statistics_error)?;
             let document = verified.document;
-            if document.dataset.definition_digest != dataset.definition_digest
+            if below_minimum_count_floor(&document) {
+                return Err(StatisticsServiceError::Concealed);
+            }
+            if document.dataset.definition_digest != target_digest
                 || document.dataset.id != dataset.id
+                || document.dataset.granularity != target_granularity
                 || document.periods.len() != 1
                 || document.periods[0].code != period_code
-                || document.tables.len() != merged_tables.len()
             {
                 return Err(StatisticsServiceError::Unavailable);
             }
-            for (target, source) in merged_tables.iter_mut().zip(document.tables) {
+            if !is_active {
+                let Some(disclosure) = document.disclosure else {
+                    return Err(StatisticsServiceError::Unavailable);
+                };
+                match &stored_dataset {
+                    Some(expected) if *expected != document.dataset => {
+                        return Err(StatisticsServiceError::Unavailable);
+                    }
+                    None => stored_dataset = Some(document.dataset),
+                    _ => {}
+                }
+                match &stored_disclosure {
+                    Some(expected) if *expected != disclosure => {
+                        return Err(StatisticsServiceError::Unavailable);
+                    }
+                    None => stored_disclosure = Some(disclosure),
+                    _ => {}
+                }
+                latest_dimensions = Some(document.dimensions);
+            }
+            let tables = merged_tables.get_or_insert_with(|| {
+                document
+                    .tables
+                    .iter()
+                    .map(|table| StatisticsTable {
+                        id: table.id.clone(),
+                        dimensions: table.dimensions.clone(),
+                        cells: Vec::new(),
+                    })
+                    .collect()
+            });
+            if document.tables.len() != tables.len() {
+                return Err(StatisticsServiceError::Unavailable);
+            }
+            for (target, source) in tables.iter_mut().zip(document.tables) {
                 if target.id != source.id || target.dimensions != source.dimensions {
                     return Err(StatisticsServiceError::Unavailable);
                 }
@@ -1824,18 +2036,34 @@ impl PostgresStatisticsService {
             );
         }
         transaction.commit().await.map_err(unavailable)?;
-        let mut document = document_for_tables(
-            dataset,
-            periods,
-            merged_tables,
-            None,
-            None,
-            Some(DisclosureDocument::for_release(
-                &dataset.disclosure,
-                dataset.sum_disclosure.as_ref(),
-            )),
-            None,
-        )?;
+        let merged_tables = merged_tables.ok_or(StatisticsServiceError::Unavailable)?;
+        let mut document = if is_active {
+            document_for_tables(
+                dataset,
+                periods,
+                merged_tables,
+                None,
+                None,
+                Some(DisclosureDocument::for_release(
+                    &dataset.disclosure,
+                    dataset.sum_disclosure.as_ref(),
+                )),
+                None,
+            )?
+        } else {
+            StatisticsDocument {
+                format: STATISTICS_DOCUMENT_FORMAT_V2.to_owned(),
+                dataset: stored_dataset.ok_or(StatisticsServiceError::Unavailable)?,
+                periods: periods.iter().map(PeriodDocument::from).collect(),
+                dimensions: latest_dimensions.ok_or(StatisticsServiceError::Unavailable)?,
+                tables: merged_tables,
+                release: None,
+                live: None,
+                exact: None,
+                disclosure: stored_disclosure,
+                selection: None,
+            }
+        };
         for period in &mut document.periods {
             period.version = versions.remove(&period.code);
         }
@@ -2547,10 +2775,26 @@ fn held_json_response(
     .map_err(map_idempotency)
 }
 
+/// A minimum count below the authored floor lets a suppressed cell identify
+/// one unit. No active dataset declares one, and a release stored under an
+/// earlier definition that did is not served. It stays listed among the
+/// definitions and can be withdrawn.
+fn below_minimum_count_floor(document: &StatisticsDocument) -> bool {
+    matches!(
+        &document.disclosure,
+        Some(DisclosureDocument::MinimumCountAndRounding { minimum_count, .. })
+            if *minimum_count < crate::compiler::AUTHORED_MINIMUM_COUNT_FLOOR
+    )
+}
+
+/// A replayed publication carries the definition it was published under,
+/// which is the active one. A replayed withdrawal carries the definition of
+/// the release it withdrew, which can be an earlier one, so it names none.
 fn replayed_outcome(
     response: HeldResponse,
     dataset: &CompiledStatisticalDataset,
     period_code: &str,
+    published_under: Option<&str>,
     result_count: usize,
 ) -> Result<StatisticsMutationOutcome, StatisticsServiceError> {
     let header: ReleaseVersionHeader =
@@ -2558,7 +2802,7 @@ fn replayed_outcome(
     if header.dataset != dataset.id
         || header.period != period_code
         || header.version == 0
-        || header.definition_digest != dataset.definition_digest
+        || published_under.is_some_and(|digest| header.definition_digest != digest)
     {
         return Err(StatisticsServiceError::Unavailable);
     }
@@ -2757,6 +3001,17 @@ fn release_period(
 ) -> Result<Period, StatisticsServiceError> {
     period_for_code(granularity(dataset), code, today)
         .map_err(|_| StatisticsServiceError::Concealed)
+}
+
+fn infer_period_granularity(code: &str) -> Option<PeriodGranularity> {
+    [
+        PeriodGranularity::Day,
+        PeriodGranularity::Month,
+        PeriodGranularity::Quarter,
+        PeriodGranularity::Year,
+    ]
+    .into_iter()
+    .find(|&candidate| period_for_code(candidate, code, NaiveDate::MAX).is_ok())
 }
 
 fn dimensions(dataset: &CompiledStatisticalDataset) -> Vec<DimensionDomain> {

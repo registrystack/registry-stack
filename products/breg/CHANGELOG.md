@@ -30,6 +30,18 @@
   above it, because an activation that times out stays in maintenance until
   the apply is retried. Fixes #3423.
 - Added: `bregctl check` reports an advisory finding (`breg.statistical-dataset.dimension-mutable-stored-field`) when a released statistical dataset uses a stored dimension field that can be overwritten on a mutable Record type, warning that a late publication or correction uses today's value instead of the value on the reference date.
+- Added: readers with `read-releases` can list up to 100 dataset definitions
+  that have stored releases through
+  `GET /v1/statistics/{dataset}/releases:definitions` and pass optional
+  `definitionDigest` on the release list, latest release, release version,
+  series read, and release items of `POST /v1/statistics:batch-read` to read
+  releases stored under earlier definitions, validating cell selections against
+  the stored document and assembling earlier series from stored documents alone.
+  `firstPeriod` bounds the active definition only. A series read of an earlier
+  definition loads stored documents up to 8 MiB and refuses a longer range. A
+  release stored under a minimum count below 3 is listed and can be withdrawn,
+  and is not served. Refs #3373.
+
 - BREAKING: every statistics document now carries `format`
   (`id.registrystack.org/formats/breg/statistics/v2`), groups cells into
   `tables` without `_T` total rows (the grand total is table `_total`), renames
@@ -79,9 +91,13 @@
   an earlier release still loads as the predecessor of an upgrade, and its
   datasets read as `each-record`, which is what they computed.
 
-- Fixed: a statistical release stored under an earlier dataset definition can be
-  withdrawn. Withdrawal answered `404` once the definition had changed, so the
-  release content stayed stored until the earlier definition was active again.
+- Fixed: a withdrawal reaches every stored statistical release. It answered
+  `404` once the dataset's definition had changed, so the release content
+  stayed stored until the earlier definition was active again. It also reaches
+  a release whose period lies before a moved `firstPeriod`, which answered
+  `before-first-period`, a release of a definition with another granularity,
+  and a release stored under a minimum count of 2. The same withdrawal request
+  sent again answers with its stored outcome.
 - Added: a statistical dataset can declare `hooks` that notify a url
   destination when one of its releases is published or withdrawn. The event
   is captured in the release transaction, so a refused, rolled-back or
@@ -178,7 +194,6 @@
   `$p::uuid IS NULL OR ...`) and add JSONB `@>` containment predicates for
   non-Decimal, non-null exact filters.
 
-||||||| parent of fbdcd42501 (fix(breg): withdraw a statistical release stored under an earlier definition)
 ## 0.60.0
 
 - Added: `bregctl test --format junit` writes a JUnit XML report.

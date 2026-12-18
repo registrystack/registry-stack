@@ -96,6 +96,7 @@ test('BReg generates the typed mutation for submitting a Proposal additional for
 
 test('BReg accepts the route families emitted by the native fixture set', () => {
   for (const path of [
+    '/v1/statistics/entry-counts/releases:definitions',
     '/v1/statistics/entry-counts/releases/{period}/versions',
     '/v1/external-refresh-plans/{plan}/source-changes',
     '/v1/external-views/licence-holder-indexed/holder/records',

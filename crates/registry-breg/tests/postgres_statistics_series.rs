@@ -1140,3 +1140,1288 @@ async fn exact_public_values_dataset_publishes_period_even_when_earlier_series_s
 
     fixture.finish().await;
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn list_release_definitions_orders_active_first_counts_withdrawals_and_enforces_access() {
+    let mut fixture = SeriesFixture::start(&["north", "south"], 5).await;
+
+    // Empty dataset with no stored releases returns an empty definitions list.
+    let empty = fixture
+        .get(&format!(
+            "/v1/statistics/{PROTECTED_DATASET}/releases:definitions?accessProfile=reader"
+        ))
+        .await;
+    assert_eq!(empty.status(), StatusCode::OK);
+    assert_eq!(
+        empty
+            .headers()
+            .get("cache-control")
+            .and_then(|v| v.to_str().ok()),
+        Some("no-store")
+    );
+    assert!(empty.headers().get("repr-digest").is_none());
+    assert_eq!(body_json(empty).await, json!({"definitions": []}));
+
+    // Caller without read-releases is refused on the definition list as on the release list.
+    for path in [
+        format!("/v1/statistics/{PROTECTED_DATASET}/releases:definitions"),
+        format!("/v1/statistics/{PROTECTED_DATASET}/releases"),
+    ] {
+        let refused = send(
+            &fixture.app,
+            Method::GET,
+            &path,
+            claims("operator-1", "series:operate"),
+            &[],
+            Vec::new(),
+        )
+        .await;
+        assert_eq!(refused.status(), StatusCode::FORBIDDEN, "{path}");
+    }
+
+    for index in 0..5 {
+        fixture
+            .create_unit(&format!("d1-p1-{index}"), "north", "2025-01-10")
+            .await;
+        fixture
+            .create_unit(&format!("d1-p2-{index}"), "south", "2025-02-10")
+            .await;
+    }
+
+    // Definition 1: publish 2025-01 v1 (provisional), 2025-01 v2 (final), 2025-02 v1 (final).
+    let d1_p1_v1 = fixture
+        .publish(PROTECTED_DATASET, "2025-01", "provisional", "d1-p1-v1")
+        .await;
+    assert_eq!(d1_p1_v1.status(), StatusCode::CREATED);
+    let d1_digest = body_json(d1_p1_v1).await["definitionDigest"]
+        .as_str()
+        .expect("d1 digest")
+        .to_owned();
+    let d1_p1_v2 = fixture
+        .publish(PROTECTED_DATASET, "2025-01", "final", "d1-p1-v2")
+        .await;
+    assert_eq!(d1_p1_v2.status(), StatusCode::CREATED);
+    let d1_p2_v1 = fixture
+        .publish(PROTECTED_DATASET, "2025-02", "final", "d1-p2-v1")
+        .await;
+    assert_eq!(d1_p2_v1.status(), StatusCode::CREATED);
+
+    // Definition 2 (different population): publish 2025-03 v1 (final).
+    let mut source_d2 = registry_source(&["north", "south"], 5);
+    source_d2["statisticalDatasets"][PROTECTED_DATASET]["population"] =
+        json!("district eq 'north'");
+    fixture
+        .switch_project(source_d2, &["north", "south"], None)
+        .await;
+    let d2_digest = fixture.registry.statistical_datasets()[PROTECTED_DATASET]
+        .definition_digest
+        .clone();
+    assert_ne!(d1_digest, d2_digest);
+    let d2_p3_v1 = fixture
+        .publish(PROTECTED_DATASET, "2025-03", "final", "d2-p3-v1")
+        .await;
+    assert_eq!(d2_p3_v1.status(), StatusCode::CREATED);
+
+    // Definition 3 (different population again): no releases yet; active has no releases,
+    // so d2 (newer created_at) comes before d1.
+    let mut source_d3 = registry_source(&["north", "south"], 5);
+    source_d3["statisticalDatasets"][PROTECTED_DATASET]["population"] =
+        json!("district eq 'south'");
+    fixture
+        .switch_project(source_d3, &["north", "south"], None)
+        .await;
+    let d3_digest = fixture.registry.statistical_datasets()[PROTECTED_DATASET]
+        .definition_digest
+        .clone();
+    assert_ne!(d3_digest, d1_digest);
+    assert_ne!(d3_digest, d2_digest);
+
+    // Withdraw 2025-01 v1 under d1; definition list counts it as withdrawn.
+    let w = fixture
+        .withdraw(PROTECTED_DATASET, "2025-01", 1, "d1-p1-w1")
+        .await;
+    assert_eq!(w.status(), StatusCode::OK);
+
+    let before_active_release = fixture
+        .get(&format!(
+            "/v1/statistics/{PROTECTED_DATASET}/releases:definitions?accessProfile=reader"
+        ))
+        .await;
+    assert_eq!(before_active_release.status(), StatusCode::OK);
+    let body = body_json(before_active_release).await;
+    assert_eq!(
+        body,
+        json!({
+            "definitions": [
+                {
+                    "definitionDigest": d2_digest,
+                    "active": false,
+                    "firstPeriod": "2025-03",
+                    "lastPeriod": "2025-03",
+                    "releases": 1,
+                    "withdrawn": 0,
+                },
+                {
+                    "definitionDigest": d1_digest,
+                    "active": false,
+                    "firstPeriod": "2025-01",
+                    "lastPeriod": "2025-02",
+                    "releases": 3,
+                    "withdrawn": 1,
+                },
+            ]
+        })
+    );
+
+    // Publish a release under the active definition d3: active definition appears first.
+    let d3_p4_v1 = fixture
+        .publish(PROTECTED_DATASET, "2025-04", "final", "d3-p4-v1")
+        .await;
+    assert_eq!(d3_p4_v1.status(), StatusCode::CREATED);
+
+    let with_active = fixture
+        .get(&format!(
+            "/v1/statistics/{PROTECTED_DATASET}/releases:definitions?accessProfile=reader"
+        ))
+        .await;
+    assert_eq!(with_active.status(), StatusCode::OK);
+    let with_active_json = body_json(with_active).await;
+    assert_eq!(
+        with_active_json,
+        json!({
+            "definitions": [
+                {
+                    "definitionDigest": d3_digest,
+                    "active": true,
+                    "firstPeriod": "2025-04",
+                    "lastPeriod": "2025-04",
+                    "releases": 1,
+                    "withdrawn": 0,
+                },
+                {
+                    "definitionDigest": d2_digest,
+                    "active": false,
+                    "firstPeriod": "2025-03",
+                    "lastPeriod": "2025-03",
+                    "releases": 1,
+                    "withdrawn": 0,
+                },
+                {
+                    "definitionDigest": d1_digest,
+                    "active": false,
+                    "firstPeriod": "2025-01",
+                    "lastPeriod": "2025-02",
+                    "releases": 3,
+                    "withdrawn": 1,
+                },
+            ]
+        })
+    );
+    // The definition list never contains cell values, code lists, or content digests.
+    let rendered = with_active_json.to_string();
+    for forbidden in ["contentDigest", "north", "south", "tables", "cells"] {
+        assert!(
+            !rendered.contains(forbidden),
+            "leaked {forbidden}: {rendered}"
+        );
+    }
+
+    fixture.finish().await;
+}
+
+fn source_with_owner_and_measures(
+    districts: &[&str],
+    population: &str,
+    contributor_field: Option<&str>,
+    dimension: &str,
+    include_amount_sum: bool,
+) -> Value {
+    let unit_fields = json!([
+        "code",
+        "district",
+        "region",
+        "amount",
+        "owner",
+        "reported-on"
+    ]);
+    let contributor = match contributor_field {
+        Some(field) => json!({"type": "field", "field": field}),
+        None => json!({"type": "each-record"}),
+    };
+    let exact_measures = if include_amount_sum {
+        json!({
+            "count": {"type": "count"},
+            "total-amount": {"type": "sum", "field": "amount"}
+        })
+    } else {
+        json!({"count": {"type": "count"}})
+    };
+    json!({
+        "apiVersion": "id.registrystack.org/formats/breg/project/v1",
+        "kind": "BRegProject",
+        "project": {
+            "id": PACKAGE_ID,
+            "version": "1",
+            "defaultLanguage": "en",
+            "canonicalBaseIri": "https://statistics-series.example.test",
+            "timezone": "UTC"
+        },
+        "datasets": {"series": {}},
+        "vocabularies": {
+            "districts": {"values": districts},
+            "regions": {"values": ["coastal", "inland"]}
+        },
+        "recordTypes": {
+            "person": {
+                "primaryDataset": "series",
+                "route": "people",
+                "mutationMode": "mutable",
+                "classification": "public",
+                "fields": [
+                    {"id": "name", "type": "string", "maximumLength": 64, "required": true, "classification": "public"}
+                ]
+            },
+            "unit": {
+                "primaryDataset": "series",
+                "route": "units",
+                "mutationMode": "mutable",
+                "classification": "public",
+                "fields": [
+                    {"id": "code", "type": "string", "maximumLength": 64, "required": true, "classification": "public"},
+                    {"id": "district", "type": "vocabulary-code", "vocabulary": "districts", "required": true, "classification": "public"},
+                    {"id": "region", "type": "vocabulary-code", "vocabulary": "regions", "required": true, "classification": "public"},
+                    {"id": "amount", "type": "int64", "required": true, "classification": "public"},
+                    {"id": "owner", "type": "reference", "target": "person", "required": false, "classification": "public"},
+                    {"id": "reported-on", "type": "date", "required": true, "classification": "public"}
+                ]
+            }
+        },
+        "accessProfiles": {
+            "operator": {
+                "principalClaim": "principal",
+                "requiredScopes": ["series:operate"],
+                "permissions": {
+                    "records": [
+                        {
+                            "recordType": "person",
+                            "operations": ["create", "get", "list"],
+                            "readableFields": ["name"],
+                            "writableFields": ["name"],
+                            "filterableFields": ["name"],
+                            "allowCount": true,
+                            "rowBoundaries": "unrestricted"
+                        },
+                        {
+                            "recordType": "unit",
+                            "operations": ["create", "get", "list", "patch"],
+                            "readableFields": unit_fields,
+                            "writableFields": unit_fields,
+                            "filterableFields": unit_fields,
+                            "allowCount": true,
+                            "rowBoundaries": "unrestricted"
+                        }
+                    ]
+                }
+            },
+            "publisher": {
+                "principalClaim": "principal",
+                "requiredScopes": ["series:publish"],
+                "permissions": {
+                    "records": [{
+                        "recordType": "unit",
+                        "operations": ["list"],
+                        "readableFields": unit_fields,
+                        "filterableFields": unit_fields,
+                        "allowCount": true,
+                        "rowBoundaries": "unrestricted"
+                    }],
+                    "datasets": [
+                        {"dataset": PROTECTED_DATASET, "operations": ["read-live", "read-exact", "publish", "read-releases"]},
+                        {"dataset": EXACT_DATASET, "operations": ["read-live", "publish", "read-releases"]}
+                    ]
+                }
+            },
+            "reader": {
+                "principalClaim": "principal",
+                "requiredScopes": ["series:read"],
+                "permissions": {
+                    "datasets": [
+                        {"dataset": PROTECTED_DATASET, "operations": ["read-releases"]},
+                        {"dataset": EXACT_DATASET, "operations": ["read-releases"]}
+                    ]
+                }
+            }
+        },
+        "statisticalDatasets": {
+            (PROTECTED_DATASET): {
+                "recordType": "unit",
+                "population": population,
+                "period": {
+                    "type": "flow",
+                    "field": "reported-on",
+                    "granularity": "month",
+                    "firstPeriod": "2025-01"
+                },
+                "dimensions": ["district"],
+                "exactReads": {"accessProfile": "publisher"},
+                "disclosure": {
+                    "type": "minimum-count-and-rounding",
+                    "minimumCount": 3,
+                    "roundingBase": 5,
+                    "contributor": contributor
+                }
+            },
+            (EXACT_DATASET): {
+                "recordType": "unit",
+                "population": population,
+                "period": {
+                    "type": "flow",
+                    "field": "reported-on",
+                    "granularity": "month",
+                    "firstPeriod": "2025-01"
+                },
+                "dimensions": [dimension],
+                "measures": exact_measures,
+                "disclosure": {"type": "exact-public-values"}
+            }
+        }
+    })
+}
+
+async fn start_rich_fixture(source: Value) -> SeriesFixture {
+    let compiled = compile_source(&source);
+    let database = TestDatabase::create(4).await;
+    let (migration, migration_task) = database.connect_migration().await;
+    install_compiled_schema(&migration, &compiled, &database.runtime_role)
+        .await
+        .expect("compiled schema installs");
+    let identity = initialize_compiled_registry_state_for_test(
+        &migration,
+        &database.runtime_role,
+        &compiled,
+        RegistryStateTestIdentity {
+            package_id: PACKAGE_ID,
+            database_id: DATABASE_ID,
+            label: "package-statistics-series-rich-1",
+        },
+    )
+    .await
+    .expect("runtime identity initializes");
+    let app = build_router(&database, compiled.clone(), identity.clone(), None);
+    SeriesFixture {
+        database,
+        migration,
+        migration_task,
+        identity,
+        registry: compiled,
+        app,
+    }
+}
+
+async fn create_rich_unit(
+    fixture: &SeriesFixture,
+    code: &str,
+    district: &str,
+    region: &str,
+    amount: i64,
+    reported_on: &str,
+) {
+    let response = send(
+        &fixture.app,
+        Method::POST,
+        "/v1/records/units?accessProfile=operator",
+        claims("operator-1", "series:operate"),
+        &[
+            ("content-type", "application/json"),
+            ("idempotency-key", &format!("create-rich-unit-{code}")),
+        ],
+        serde_json::to_vec(&json!({
+            "data": {
+                "code": code,
+                "district": district,
+                "region": region,
+                "amount": amount,
+                "reportedOn": reported_on,
+            }
+        }))
+        .unwrap(),
+    )
+    .await;
+    assert_eq!(
+        response.status(),
+        StatusCode::CREATED,
+        "create rich unit {code}: {}",
+        body_text(response).await
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn reading_earlier_definition_serves_stored_bytes_legacy_flat_upgrades_and_series_from_stored_documents(
+) {
+    let mut fixture = start_rich_fixture(source_with_owner_and_measures(
+        &["north", "south"],
+        "code ne null",
+        None,
+        "district",
+        true,
+    ))
+    .await;
+
+    for index in 0..5 {
+        create_rich_unit(
+            &fixture,
+            &format!("p1-n-{index}"),
+            "north",
+            "coastal",
+            10,
+            "2025-01-10",
+        )
+        .await;
+    }
+    create_rich_unit(&fixture, "p1-s-0", "south", "inland", 5, "2025-01-12").await;
+
+    // Publish 2025-01 v1 (provisional) and v2 (final) under definition D1.
+    let d1_p1_v1 = fixture
+        .publish(PROTECTED_DATASET, "2025-01", "provisional", "d1-p1-v1")
+        .await;
+    assert_eq!(d1_p1_v1.status(), StatusCode::CREATED);
+    let d1_digest = body_json(d1_p1_v1).await["definitionDigest"]
+        .as_str()
+        .expect("d1 digest")
+        .to_owned();
+    let d1_p1_v2 = fixture
+        .publish(PROTECTED_DATASET, "2025-01", "final", "d1-p1-v2")
+        .await;
+    assert_eq!(d1_p1_v2.status(), StatusCode::CREATED);
+
+    // Grow vocabulary inside D1 (same definitionDigest), publish 2025-02 v1.
+    fixture
+        .switch_project(
+            source_with_owner_and_measures(
+                &["north", "south", "east"],
+                "code ne null",
+                None,
+                "district",
+                true,
+            ),
+            &["north", "south", "east"],
+            None,
+        )
+        .await;
+    assert_eq!(
+        fixture.registry.statistical_datasets()[PROTECTED_DATASET].definition_digest,
+        d1_digest
+    );
+    for index in 0..4 {
+        create_rich_unit(
+            &fixture,
+            &format!("p2-e-{index}"),
+            "east",
+            "coastal",
+            20,
+            "2025-02-05",
+        )
+        .await;
+    }
+    let d1_p2_v1 = fixture
+        .publish(PROTECTED_DATASET, "2025-02", "final", "d1-p2-v1")
+        .await;
+    assert_eq!(d1_p2_v1.status(), StatusCode::CREATED);
+    let d1_p2_header = body_json(d1_p2_v1).await;
+    let d1_p2_content_digest = d1_p2_header["contentDigest"]
+        .as_str()
+        .expect("d1 p2 contentDigest")
+        .to_owned();
+
+    // Insert a legacy flat-cells stored release for 2025-03 v1 under D1 (no `format`,
+    // `dataset.unit`, `_T`, and no `contributor` in `disclosure`).
+    let legacy_value = json!({
+        "dataset": {
+            "id": PROTECTED_DATASET,
+            "unit": "unit",
+            "measures": [{"id": "count", "type": "count"}],
+            "periodKind": "flow",
+            "granularity": "month",
+            "population": "code ne null",
+            "definitionDigest": d1_digest,
+        },
+        "periods": [{
+            "code": "2025-03",
+            "start": "2025-03-01",
+            "end": "2025-04-01",
+            "referenceDate": "2025-03-31",
+            "ended": true
+        }],
+        "dimensions": [
+            {"field": "district", "vocabulary": "districts", "codes": ["north", "south", "east", "_T"]}
+        ],
+        "cells": [
+            {"period": "2025-03", "dimensions": {"district": "north"}, "measure": "count", "value": 5, "status": "rounded"},
+            {"period": "2025-03", "dimensions": {"district": "south"}, "measure": "count", "value": null, "status": "suppressed"},
+            {"period": "2025-03", "dimensions": {"district": "east"}, "measure": "count", "value": 0, "status": "exact"},
+            {"period": "2025-03", "dimensions": {"district": "_T"}, "measure": "count", "value": 5, "status": "rounded"}
+        ],
+        "release": {
+            "period": "2025-03",
+            "version": 1,
+            "status": "final",
+            "snapshot": null,
+            "computedAt": "2025-04-01T00:00:00Z",
+            "packageDigest": fixture.identity.package_digest,
+        },
+        "disclosure": {
+            "method": "minimum-count-and-rounding",
+            "minimumCount": 3,
+            "roundingBase": 5,
+            "roundingRule": "nearest-multiple-halves-up",
+            "totals": "rounded-independently"
+        }
+    });
+    let legacy_bytes = registry_platform_canonical_json::canonicalize_json(&legacy_value)
+        .expect("legacy flat document canonicalizes");
+    let legacy_digest = format!(
+        "sha256:{}",
+        registry_breg::statistics::sha256_hex(&legacy_bytes)
+    );
+    fixture
+        .database
+        .admin
+        .execute(
+            "INSERT INTO registry_internal.registry_statistical_release_versions
+                 (dataset_id, period_code, release_version, release_status,
+                  history_head_position, snapshot_reference, computed_at,
+                  package_digest, definition_digest, content_digest, code_lists)
+             VALUES ($1, '2025-03', 1, 'final', 0, NULL, '2025-04-01T00:00:00Z'::timestamptz,
+                     $2, $3, $4, NULL)",
+            &[
+                &PROTECTED_DATASET,
+                &fixture.identity.package_digest,
+                &d1_digest,
+                &legacy_digest,
+            ],
+        )
+        .await
+        .expect("legacy header inserts");
+    fixture
+        .database
+        .admin
+        .execute(
+            "INSERT INTO registry_internal.registry_statistical_release_contents
+                 (dataset_id, period_code, release_version, document)
+             VALUES ($1, '2025-03', 1, $2)",
+            &[&PROTECTED_DATASET, &legacy_bytes],
+        )
+        .await
+        .expect("legacy content inserts");
+
+    // Also publish a release on EXACT_DATASET so we can prove another dataset's digest
+    // is never revealed on PROTECTED_DATASET.
+    let other_ds = fixture
+        .publish(EXACT_DATASET, "2025-01", "final", "other-ds-p1-v1")
+        .await;
+    assert_eq!(other_ds.status(), StatusCode::CREATED);
+    let other_dataset_digest = body_json(other_ds).await["definitionDigest"]
+        .as_str()
+        .expect("other dataset digest")
+        .to_owned();
+
+    // Switch to successor definition D2: changed population AND contributor field = "owner".
+    fixture
+        .switch_project(
+            source_with_owner_and_measures(
+                &["north", "south", "east"],
+                "district eq 'north'",
+                Some("owner"),
+                "region",
+                false,
+            ),
+            &["north", "south", "east"],
+            None,
+        )
+        .await;
+    let d2_digest = fixture.registry.statistical_datasets()[PROTECTED_DATASET]
+        .definition_digest
+        .clone();
+    assert_ne!(d1_digest, d2_digest);
+
+    // Publish 2025-04 under active D2, and withdraw 2025-01 v1 under D1.
+    for index in 0..5 {
+        create_rich_unit(
+            &fixture,
+            &format!("p4-n-{index}"),
+            "north",
+            "coastal",
+            30,
+            "2025-04-10",
+        )
+        .await;
+    }
+    let d2_p4_v1 = fixture
+        .publish(PROTECTED_DATASET, "2025-04", "final", "d2-p4-v1")
+        .await;
+    assert_eq!(d2_p4_v1.status(), StatusCode::CREATED);
+    let w_d1 = fixture
+        .withdraw(PROTECTED_DATASET, "2025-01", 1, "w-d1-p1-v1")
+        .await;
+    assert_eq!(w_d1.status(), StatusCode::OK);
+
+    // 1. Definition list shows active D2 first, then D1 with exact counts (4 releases, 1 withdrawn).
+    let defs = body_json(
+        fixture
+            .get(&format!(
+                "/v1/statistics/{PROTECTED_DATASET}/releases:definitions?accessProfile=reader"
+            ))
+            .await,
+    )
+    .await;
+    assert_eq!(
+        defs,
+        json!({
+            "definitions": [
+                {
+                    "definitionDigest": d2_digest,
+                    "active": true,
+                    "firstPeriod": "2025-04",
+                    "lastPeriod": "2025-04",
+                    "releases": 1,
+                    "withdrawn": 0,
+                },
+                {
+                    "definitionDigest": d1_digest,
+                    "active": false,
+                    "firstPeriod": "2025-01",
+                    "lastPeriod": "2025-03",
+                    "releases": 4,
+                    "withdrawn": 1,
+                }
+            ]
+        })
+    );
+
+    // 2. Without definitionDigest, release list, release reads and series read serve active D2 only.
+    let active_list = body_json(
+        fixture
+            .get(&format!(
+                "/v1/statistics/{PROTECTED_DATASET}/releases?accessProfile=reader"
+            ))
+            .await,
+    )
+    .await;
+    assert_eq!(active_list["items"].as_array().unwrap().len(), 1);
+    assert_eq!(active_list["items"][0]["period"], "2025-04");
+    assert_eq!(active_list["items"][0]["definitionDigest"], d2_digest);
+    assert_eq!(
+        fixture
+            .get(&format!(
+                "/v1/statistics/{PROTECTED_DATASET}/releases/2025-02?accessProfile=reader"
+            ))
+            .await
+            .status(),
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        fixture
+            .get(&format!(
+                "/v1/statistics/{PROTECTED_DATASET}/releases/2025-02/versions/1?accessProfile=reader"
+            ))
+            .await
+            .status(),
+        StatusCode::NOT_FOUND
+    );
+    let active_series = body_json(
+        fixture
+            .get(&format!(
+                "/v1/statistics/{PROTECTED_DATASET}/releases:series?accessProfile=reader&from=2025-01&to=2025-04"
+            ))
+            .await,
+    )
+    .await;
+    assert_eq!(active_series["dataset"]["definitionDigest"], d2_digest);
+    assert!(active_series["periods"][0].get("version").is_none());
+    assert!(active_series["periods"][1].get("version").is_none());
+    assert!(active_series["periods"][2].get("version").is_none());
+    assert_eq!(active_series["periods"][3]["version"]["version"], 1);
+
+    // 3. With definitionDigest=D1, release list serves D1 releases with pagination bound to D1.
+    let d1_page1 = body_json(
+        fixture
+            .get(&format!(
+                "/v1/statistics/{PROTECTED_DATASET}/releases?accessProfile=reader&definitionDigest={d1_digest}&limit=2"
+            ))
+            .await,
+    )
+    .await;
+    assert_eq!(d1_page1["items"].as_array().unwrap().len(), 2);
+    assert_eq!(d1_page1["items"][0]["period"], "2025-03");
+    assert_eq!(d1_page1["items"][1]["period"], "2025-02");
+    assert_eq!(d1_page1["pageInfo"]["hasMore"], true);
+    let cursor = d1_page1["pageInfo"]["nextCursor"].as_str().unwrap();
+
+    // Cursor bound to D1 is rejected on active definition.
+    let wrong_cursor = fixture
+        .get(&format!(
+            "/v1/statistics/{PROTECTED_DATASET}/releases?accessProfile=reader&limit=2&cursor={cursor}"
+        ))
+        .await;
+    assert_eq!(wrong_cursor.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(
+        body_json(wrong_cursor).await["code"],
+        "query.cursor-invalid"
+    );
+
+    // Cursor works on page 2 of D1 and includes the withdrawn release without contentDigest.
+    let d1_page2 = body_json(
+        fixture
+            .get(&format!(
+                "/v1/statistics/{PROTECTED_DATASET}/releases?accessProfile=reader&definitionDigest={d1_digest}&limit=2&cursor={cursor}"
+            ))
+            .await,
+    )
+    .await;
+    assert_eq!(d1_page2["items"].as_array().unwrap().len(), 2);
+    assert_eq!(d1_page2["items"][0]["period"], "2025-01");
+    assert_eq!(d1_page2["items"][0]["version"], 2);
+    assert_eq!(d1_page2["items"][1]["period"], "2025-01");
+    assert_eq!(d1_page2["items"][1]["version"], 1);
+    assert!(d1_page2["items"][1].get("contentDigest").is_none());
+    assert_eq!(
+        d1_page2["items"][1]["withdrawal"]["reason"],
+        "source-data-error"
+    );
+    assert_eq!(d1_page2["pageInfo"]["hasMore"], false);
+
+    // 4. Latest and version reads with definitionDigest=D1 return byte-for-byte what was stored.
+    for uri in [
+        format!("/v1/statistics/{PROTECTED_DATASET}/releases/2025-02?accessProfile=reader&definitionDigest={d1_digest}"),
+        format!("/v1/statistics/{PROTECTED_DATASET}/releases/2025-02/versions/1?accessProfile=reader&definitionDigest={d1_digest}"),
+    ] {
+        let resp = fixture.get(&uri).await;
+        assert_eq!(resp.status(), StatusCode::OK, "{uri}");
+        let bytes = to_bytes(resp.into_body(), 1024 * 1024).await.unwrap();
+        let actual_digest = format!("sha256:{}", registry_breg::statistics::sha256_hex(&bytes));
+        assert_eq!(actual_digest, d1_p2_content_digest, "byte-for-byte match for {uri}");
+        let doc: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(doc["dataset"]["definitionDigest"], d1_digest);
+        assert_eq!(doc["dataset"]["population"], "code ne null");
+        assert_eq!(doc["disclosure"]["contributor"], json!({"type": "each-record"}));
+    }
+
+    // 5. Withdrawn release of earlier definition answers 410 statistical-dataset.version-withdrawn.
+    let withdrawn_resp = fixture
+        .get(&format!(
+            "/v1/statistics/{PROTECTED_DATASET}/releases/2025-01/versions/1?accessProfile=reader&definitionDigest={d1_digest}"
+        ))
+        .await;
+    assert_eq!(withdrawn_resp.status(), StatusCode::GONE);
+    let withdrawn_problem = body_json(withdrawn_resp).await;
+    assert_eq!(
+        withdrawn_problem["code"],
+        "statistical-dataset.version-withdrawn"
+    );
+    assert_eq!(withdrawn_problem["reasonCode"], "source-data-error");
+
+    // 6. Legacy flat stored release under D1 is served as v2 tables stating each-record,
+    // even though active D2 declares contributor: field(owner).
+    let legacy_resp = fixture
+        .get(&format!(
+            "/v1/statistics/{PROTECTED_DATASET}/releases/2025-03/versions/1?accessProfile=reader&definitionDigest={d1_digest}"
+        ))
+        .await;
+    assert_eq!(legacy_resp.status(), StatusCode::OK);
+    let legacy_doc = body_json(legacy_resp).await;
+    assert_eq!(
+        legacy_doc["format"],
+        "id.registrystack.org/formats/breg/statistics/v2"
+    );
+    assert_eq!(legacy_doc["dataset"]["unitType"], "unit");
+    assert!(legacy_doc["dataset"].get("unit").is_none());
+    assert_eq!(
+        statistics_tables::table_ids(&legacy_doc),
+        vec!["district", "_total"]
+    );
+    assert_eq!(
+        legacy_doc["disclosure"]["contributor"],
+        json!({"type": "each-record"})
+    );
+
+    // 7. Series read of D1 is built purely from stored documents: dataset & disclosure come
+    // from D1 (not active D2), dimensions come from the latest period read (2025-02 with east).
+    let d1_series_resp = fixture
+        .get(&format!(
+            "/v1/statistics/{PROTECTED_DATASET}/releases:series?accessProfile=reader&from=2025-01&to=2025-02&definitionDigest={d1_digest}"
+        ))
+        .await;
+    assert_eq!(d1_series_resp.status(), StatusCode::OK);
+    let d1_series = body_json(d1_series_resp).await;
+    assert_eq!(d1_series["dataset"]["definitionDigest"], d1_digest);
+    assert_eq!(d1_series["dataset"]["population"], "code ne null");
+    assert_eq!(
+        d1_series["disclosure"]["contributor"],
+        json!({"type": "each-record"})
+    );
+    assert_eq!(
+        d1_series["dimensions"],
+        json!([{"field": "district", "vocabulary": "districts", "codes": ["north", "south", "east"]}])
+    );
+    assert_eq!(d1_series["periods"][0]["code"], "2025-01");
+    assert_eq!(d1_series["periods"][0]["version"]["version"], 2);
+    assert_eq!(d1_series["periods"][1]["code"], "2025-02");
+    assert_eq!(d1_series["periods"][1]["version"]["version"], 1);
+
+    // 8. Unknown digest and a digest from another dataset answer as missing releases.
+    let unknown_digest = format!("sha256:{}", "0".repeat(64));
+    for missing_digest in [&unknown_digest, &other_dataset_digest] {
+        let missing_list = body_json(
+            fixture
+                .get(&format!(
+                    "/v1/statistics/{PROTECTED_DATASET}/releases?accessProfile=reader&definitionDigest={missing_digest}"
+                ))
+                .await,
+        )
+        .await;
+        assert_eq!(missing_list["items"], json!([]));
+        for uri in [
+            format!("/v1/statistics/{PROTECTED_DATASET}/releases/2025-01?accessProfile=reader&definitionDigest={missing_digest}"),
+            format!("/v1/statistics/{PROTECTED_DATASET}/releases/2025-01/versions/1?accessProfile=reader&definitionDigest={missing_digest}"),
+            format!("/v1/statistics/{PROTECTED_DATASET}/releases:series?accessProfile=reader&from=2025-01&to=2025-02&definitionDigest={missing_digest}"),
+        ] {
+            let missing = fixture.get(&uri).await;
+            assert_eq!(missing.status(), StatusCode::NOT_FOUND, "{uri}");
+            assert_eq!(body_json(missing).await["code"], "resource.not-found");
+        }
+    }
+
+    // 9. Malformed definitionDigest answers 400 query.invalid naming definitionDigest.
+    for bad in [
+        "not-a-digest",
+        "sha256:short",
+        &format!("sha256:{}", "A".repeat(64)),
+    ] {
+        let resp = fixture
+            .get(&format!(
+                "/v1/statistics/{PROTECTED_DATASET}/releases?accessProfile=reader&definitionDigest={bad}"
+            ))
+            .await;
+        assert_eq!(resp.status(), StatusCode::BAD_REQUEST, "{bad}");
+        let problem = body_json(resp).await;
+        assert_eq!(problem["code"], "query.invalid");
+        assert_eq!(problem["fieldPath"], "definitionDigest");
+    }
+
+    // 10. Live and exact reads take no definitionDigest.
+    for uri in [
+        format!("/v1/statistics/{PROTECTED_DATASET}:live?accessProfile=publisher&definitionDigest={d1_digest}"),
+        format!("/v1/statistics/{PROTECTED_DATASET}:exact?accessProfile=publisher&from=2025-01&to=2025-01&definitionDigest={d1_digest}"),
+    ] {
+        let resp = send(
+            &fixture.app,
+            Method::GET,
+            &uri,
+            claims("publisher-1", "series:publish"),
+            &[],
+            Vec::new(),
+        )
+        .await;
+        assert_eq!(resp.status(), StatusCode::BAD_REQUEST, "{uri}");
+        let problem = body_json(resp).await;
+        assert_eq!(problem["code"], "query.invalid");
+        assert_eq!(problem["fieldPath"], "definitionDigest");
+    }
+
+    fixture.finish().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn earlier_definition_selection_and_batch_read_validate_against_stored_document() {
+    // Definition D1 on EXACT_DATASET: dimension=district, measures=[count, total-amount].
+    let mut fixture = start_rich_fixture(source_with_owner_and_measures(
+        &["north", "south"],
+        "code ne null",
+        None,
+        "district",
+        true,
+    ))
+    .await;
+
+    for index in 0..3 {
+        create_rich_unit(
+            &fixture,
+            &format!("m1-n-{index}"),
+            "north",
+            "coastal",
+            100,
+            "2025-01-10",
+        )
+        .await;
+    }
+    create_rich_unit(&fixture, "m1-s-0", "south", "inland", 50, "2025-01-12").await;
+
+    let d1_pub = fixture
+        .publish(EXACT_DATASET, "2025-01", "final", "exact-d1-p1")
+        .await;
+    assert_eq!(d1_pub.status(), StatusCode::CREATED);
+    let d1_digest = body_json(d1_pub).await["definitionDigest"]
+        .as_str()
+        .expect("d1 digest")
+        .to_owned();
+
+    // Switch to active definition D2 on EXACT_DATASET: dimension=region, measures=[count] only.
+    fixture
+        .switch_project(
+            source_with_owner_and_measures(
+                &["north", "south"],
+                "code ne null",
+                None,
+                "region",
+                false,
+            ),
+            &["north", "south"],
+            None,
+        )
+        .await;
+    let d2_digest = fixture.registry.statistical_datasets()[EXACT_DATASET]
+        .definition_digest
+        .clone();
+    assert_ne!(d1_digest, d2_digest);
+
+    create_rich_unit(&fixture, "m2-c-0", "north", "coastal", 75, "2025-02-10").await;
+    let d2_pub = fixture
+        .publish(EXACT_DATASET, "2025-02", "final", "exact-d2-p2")
+        .await;
+    assert_eq!(d2_pub.status(), StatusCode::CREATED);
+
+    // Selection on D1 naming measure `total-amount` (removed in D2) and table/dimension `district` (removed in D2) is served.
+    for uri in [
+        format!("/v1/statistics/{EXACT_DATASET}/releases/2025-01?accessProfile=reader&definitionDigest={d1_digest}&table=district&measure=total-amount&dimension.district=north"),
+        format!("/v1/statistics/{EXACT_DATASET}/releases/2025-01/versions/1?accessProfile=reader&definitionDigest={d1_digest}&table=district&measure=total-amount&dimension.district=north"),
+        format!("/v1/statistics/{EXACT_DATASET}/releases:series?accessProfile=reader&from=2025-01&to=2025-01&definitionDigest={d1_digest}&table=district&measure=total-amount&dimension.district=north"),
+    ] {
+        let resp = fixture.get(&uri).await;
+        assert_eq!(resp.status(), StatusCode::OK, "{uri}");
+        let doc = body_json(resp).await;
+        assert_eq!(doc["dataset"]["definitionDigest"], d1_digest);
+        assert_eq!(
+            doc["selection"],
+            json!({
+                "table": "district",
+                "measure": ["total-amount"],
+                "dimension": {"district": ["north"]},
+            })
+        );
+        let cells = statistics_tables::table_cells(&doc, "district");
+        assert_eq!(cells.len(), 1);
+        assert_eq!(cells[0]["measure"], "total-amount");
+        assert_eq!(cells[0]["dimensions"], json!({"district": "north"}));
+        assert_eq!(cells[0]["value"], "300");
+    }
+
+    // CSV on D1 with its own table works, and without table is refused.
+    let csv_ok = send(
+        &fixture.app,
+        Method::GET,
+        &format!("/v1/statistics/{EXACT_DATASET}/releases/2025-01?accessProfile=reader&definitionDigest={d1_digest}&table=district&measure=total-amount"),
+        claims("reader-1", "series:read"),
+        &[("accept", "text/csv")],
+        Vec::new(),
+    )
+    .await;
+    assert_eq!(csv_ok.status(), StatusCode::OK);
+    let csv_body = body_text(csv_ok).await;
+    assert!(csv_body.starts_with("period,periodStart,periodEnd,district,measure,value,status\r\n"));
+    assert!(csv_body.contains("2025-01,2025-01-01,2025-02-01,north,total-amount,300,exact"));
+
+    let csv_no_table = send(
+        &fixture.app,
+        Method::GET,
+        &format!("/v1/statistics/{EXACT_DATASET}/releases/2025-01?accessProfile=reader&definitionDigest={d1_digest}"),
+        claims("reader-1", "series:read"),
+        &[("accept", "text/csv")],
+        Vec::new(),
+    )
+    .await;
+    assert_eq!(csv_no_table.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(body_json(csv_no_table).await["fieldPath"], "table");
+
+    // Measure neither definition has is refused with 400 query.invalid naming measure.
+    let bad_measure = fixture
+        .get(&format!(
+            "/v1/statistics/{EXACT_DATASET}/releases/2025-01?accessProfile=reader&definitionDigest={d1_digest}&measure=no-such-measure"
+        ))
+        .await;
+    assert_eq!(bad_measure.status(), StatusCode::BAD_REQUEST);
+    let bad_measure_json = body_json(bad_measure).await;
+    assert_eq!(bad_measure_json["code"], "query.invalid");
+    assert_eq!(bad_measure_json["fieldPath"], "measure");
+
+    // Table from active D2 (`region`) that D1 does not have returns 404 statistics.table-not-published.
+    let bad_table = fixture
+        .get(&format!(
+            "/v1/statistics/{EXACT_DATASET}/releases/2025-01?accessProfile=reader&definitionDigest={d1_digest}&table=region"
+        ))
+        .await;
+    assert_eq!(bad_table.status(), StatusCode::NOT_FOUND);
+    assert_eq!(
+        body_json(bad_table).await["code"],
+        "statistics.table-not-published"
+    );
+
+    // Selected-code limit (>32) still applies on earlier definitions.
+    let too_many = vec!["total-amount"; 33].join(",");
+    let limit_resp = fixture
+        .get(&format!(
+            "/v1/statistics/{EXACT_DATASET}/releases/2025-01?accessProfile=reader&definitionDigest={d1_digest}&measure={too_many}"
+        ))
+        .await;
+    assert_eq!(limit_resp.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(body_json(limit_resp).await["fieldPath"], "measure");
+
+    // Batch read mixes one item on active D2 and one on earlier D1 (selecting D1's measure/table).
+    let batch_resp = send(
+        &fixture.app,
+        Method::POST,
+        "/v1/statistics:batch-read",
+        claims("reader-1", "series:read"),
+        &[("content-type", "application/json")],
+        serde_json::to_vec(&json!({
+            "reads": [
+                {
+                    "dataset": EXACT_DATASET,
+                    "operation": "read-latest-release",
+                    "accessProfile": "reader",
+                    "period": "2025-02",
+                    "table": "region",
+                    "dimension": {"region": ["coastal"]}
+                },
+                {
+                    "dataset": EXACT_DATASET,
+                    "operation": "read-latest-release",
+                    "accessProfile": "reader",
+                    "definitionDigest": d1_digest,
+                    "period": "2025-01",
+                    "table": "district",
+                    "measure": ["total-amount"],
+                    "dimension": {"district": ["north"]}
+                },
+                {
+                    "dataset": EXACT_DATASET,
+                    "operation": "read-released-series",
+                    "accessProfile": "reader",
+                    "definitionDigest": d1_digest,
+                    "from": "2025-01",
+                    "to": "2025-01",
+                    "table": "_total",
+                    "measure": ["total-amount"]
+                }
+            ]
+        }))
+        .unwrap(),
+    )
+    .await;
+    assert_eq!(batch_resp.status(), StatusCode::OK);
+    let batch = body_json(batch_resp).await;
+    let results = batch["results"].as_array().expect("batch results");
+    assert_eq!(results.len(), 3);
+    assert_eq!(results[0]["status"], 200);
+    assert_eq!(
+        results[0]["document"]["dataset"]["definitionDigest"],
+        d2_digest
+    );
+    assert_eq!(
+        statistics_tables::table_cells(&results[0]["document"], "region")[0]["value"],
+        1
+    );
+    assert_eq!(results[1]["status"], 200);
+    assert_eq!(
+        results[1]["document"]["dataset"]["definitionDigest"],
+        d1_digest
+    );
+    assert_eq!(
+        statistics_tables::table_cells(&results[1]["document"], "district")[0]["value"],
+        "300"
+    );
+    assert_eq!(results[2]["status"], 200);
+    assert_eq!(
+        results[2]["document"]["dataset"]["definitionDigest"],
+        d1_digest
+    );
+    assert_eq!(
+        statistics_tables::total_cells(&results[2]["document"])[0]["value"],
+        "350"
+    );
+
+    // Batch read rejects definitionDigest on read-live and read-exact.
+    for op in ["read-live", "read-exact"] {
+        let bad_batch = send(
+            &fixture.app,
+            Method::POST,
+            "/v1/statistics:batch-read",
+            claims("publisher-1", "series:publish"),
+            &[("content-type", "application/json")],
+            serde_json::to_vec(&json!({
+                "reads": [{
+                    "dataset": PROTECTED_DATASET,
+                    "operation": op,
+                    "accessProfile": "publisher",
+                    "definitionDigest": d1_digest,
+                    "from": "2025-01",
+                    "to": "2025-01"
+                }]
+            }))
+            .unwrap(),
+        )
+        .await;
+        assert_eq!(bad_batch.status(), StatusCode::BAD_REQUEST, "{op}");
+        assert_eq!(body_json(bad_batch).await["code"], "request.invalid");
+    }
+
+    fixture.finish().await;
+}
+
+/// A series read of an earlier definition cannot size its work from the active
+/// dataset. It loads stored documents up to the document byte limit and
+/// refuses a longer range, instead of loading every release in the range.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn earlier_definition_series_refuses_a_range_above_the_document_byte_limit() {
+    let fixture = SeriesFixture::start(&["north", "south"], 5).await;
+    let earlier_digest = format!("sha256:{}", "3".repeat(64));
+    for period in ["2025-01", "2025-02", "2025-03"] {
+        fixture
+            .database
+            .admin
+            .execute(
+                "INSERT INTO registry_internal.registry_statistical_release_versions
+                     (dataset_id, period_code, release_version, release_status,
+                      history_head_position, snapshot_reference, computed_at,
+                      package_digest, definition_digest, content_digest, code_lists)
+                 VALUES ($1, $2, 1, 'final', 0, NULL, '2025-04-01T00:00:00Z'::timestamptz,
+                         $3, $4, $4, NULL)",
+                &[
+                    &PROTECTED_DATASET,
+                    &period,
+                    &fixture.identity.package_digest,
+                    &earlier_digest,
+                ],
+            )
+            .await
+            .expect("header inserts");
+        // Three documents of 3 MiB are 9 MiB, above the 8 MiB limit. The
+        // refusal comes before any of them is decoded.
+        fixture
+            .database
+            .admin
+            .execute(
+                "INSERT INTO registry_internal.registry_statistical_release_contents
+                     (dataset_id, period_code, release_version, document)
+                 VALUES ($1, $2, 1, convert_to(repeat('x', 3 * 1024 * 1024), 'UTF8'))",
+                &[&PROTECTED_DATASET, &period],
+            )
+            .await
+            .expect("content inserts");
+    }
+
+    let response = fixture
+        .get(&format!(
+            "/v1/statistics/{PROTECTED_DATASET}/releases:series?accessProfile=reader&from=2025-01&to=2025-03&definitionDigest={earlier_digest}"
+        ))
+        .await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let problem = body_json(response).await;
+    assert_eq!(problem["code"], "query.invalid");
+    // As for a range of the active definition that is too large, the answer
+    // names no single parameter.
+    assert!(problem.get("fieldPath").is_none());
+
+    fixture.finish().await;
+}
+
+/// A minimum count below 3 lets a suppressed cell identify one unit, which is
+/// why no dataset can declare it any more. A release stored under such a
+/// definition stays unserved when a reader names that definition. Its
+/// publisher can still see that it exists and withdraw it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn earlier_definition_release_below_the_minimum_count_floor_is_not_served() {
+    let fixture = SeriesFixture::start(&["north", "south"], 5).await;
+    let published = fixture
+        .publish(PROTECTED_DATASET, "2025-01", "final", "floor-p1-v1")
+        .await;
+    assert_eq!(published.status(), StatusCode::CREATED);
+    let stored = fixture
+        .get(&format!(
+            "/v1/statistics/{PROTECTED_DATASET}/releases/2025-01/versions/1?accessProfile=reader"
+        ))
+        .await;
+    assert_eq!(stored.status(), StatusCode::OK);
+    let mut document = body_json(stored).await;
+    let earlier_digest = format!("sha256:{}", "4".repeat(64));
+    document["dataset"]["definitionDigest"] = json!(earlier_digest);
+    document["disclosure"]["minimumCount"] = json!(2);
+    document["release"]["version"] = json!(2);
+    let bytes = registry_platform_canonical_json::canonicalize_json(&document)
+        .expect("document canonicalizes");
+    let content_digest = format!("sha256:{}", registry_breg::statistics::sha256_hex(&bytes));
+    fixture
+        .database
+        .admin
+        .execute(
+            "INSERT INTO registry_internal.registry_statistical_release_versions
+                 (dataset_id, period_code, release_version, release_status,
+                  history_head_position, snapshot_reference, computed_at,
+                  package_digest, definition_digest, content_digest, code_lists)
+             VALUES ($1, '2025-01', 2, 'final', 0, NULL, '2025-02-01T00:00:00Z'::timestamptz,
+                     $2, $3, $4, NULL)",
+            &[
+                &PROTECTED_DATASET,
+                &fixture.identity.package_digest,
+                &earlier_digest,
+                &content_digest,
+            ],
+        )
+        .await
+        .expect("header inserts");
+    fixture
+        .database
+        .admin
+        .execute(
+            "INSERT INTO registry_internal.registry_statistical_release_contents
+                 (dataset_id, period_code, release_version, document)
+             VALUES ($1, '2025-01', 2, $2)",
+            &[&PROTECTED_DATASET, &bytes],
+        )
+        .await
+        .expect("content inserts");
+
+    for suffix in [
+        "/2025-01",
+        "/2025-01/versions/2",
+        ":series?from=2025-01&to=2025-01",
+    ] {
+        let separator = if suffix.contains('?') { "&" } else { "?" };
+        let response = fixture
+            .get(&format!(
+                "/v1/statistics/{PROTECTED_DATASET}/releases{suffix}{separator}accessProfile=reader&definitionDigest={earlier_digest}"
+            ))
+            .await;
+        assert_eq!(response.status(), StatusCode::NOT_FOUND, "{suffix}");
+        assert_eq!(body_json(response).await["code"], "resource.not-found");
+    }
+
+    let definitions = fixture
+        .get(&format!(
+            "/v1/statistics/{PROTECTED_DATASET}/releases:definitions?accessProfile=reader"
+        ))
+        .await;
+    assert_eq!(definitions.status(), StatusCode::OK);
+    let definitions = body_json(definitions).await;
+    assert!(definitions["definitions"]
+        .as_array()
+        .expect("definitions")
+        .iter()
+        .any(|definition| definition["definitionDigest"] == earlier_digest.as_str()));
+
+    let withdrawn = fixture
+        .withdraw(PROTECTED_DATASET, "2025-01", 2, "floor-withdrawal")
+        .await;
+    assert_eq!(withdrawn.status(), StatusCode::OK);
+
+    fixture.finish().await;
+}

@@ -1262,7 +1262,8 @@ pub struct ActivationPlan {
     pub checks: &'static [&'static str],
 }
 
-/// A retained statistical release series hidden by activating a new definition.
+/// A retained statistical release series whose definition digest changes on
+/// activation. Its releases stay readable by naming their digest.
 #[derive(Clone, Debug, Eq, PartialEq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StatisticalReleaseImpact {

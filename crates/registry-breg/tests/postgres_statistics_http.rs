@@ -2484,6 +2484,21 @@ async fn withdrawal_reaches_a_release_stored_under_an_earlier_definition() {
     .await;
     assert_eq!(still_served.status(), StatusCode::OK);
 
+    // The same request sent again answers with the stored outcome.
+    let retried = withdraw(
+        &app,
+        &period,
+        2,
+        "earlier-definition-withdrawal",
+        claims("publisher", false),
+    )
+    .await;
+    assert_eq!(retried.status(), StatusCode::OK);
+    let retried = body_json(retried).await;
+    assert_eq!(retried["version"], 2);
+    assert_eq!(retried["definitionDigest"], earlier_definition);
+    assert_eq!(retried["withdrawal"]["reason"], "source-data-error");
+
     let again = withdraw(
         &app,
         &period,
@@ -2494,6 +2509,47 @@ async fn withdrawal_reaches_a_release_stored_under_an_earlier_definition() {
     .await;
     assert_eq!(again.status(), StatusCode::UNPROCESSABLE_ENTITY);
     assert_eq!(body_json(again).await["refusalCode"], "already-withdrawn");
+
+    // An earlier definition can have had another granularity. Its releases
+    // carry period codes the active definition does not use.
+    for (table, columns, values) in [
+        (
+            "registry_statistical_release_versions",
+            "dataset_id, period_code, release_version, release_status, history_head_position,
+             snapshot_reference, computed_at, package_digest, definition_digest, content_digest",
+            "dataset_id, '2020-Q1', release_version, release_status, history_head_position,
+             snapshot_reference, computed_at, package_digest, definition_digest, content_digest",
+        ),
+        (
+            "registry_statistical_release_contents",
+            "dataset_id, period_code, release_version, document",
+            "dataset_id, '2020-Q1', release_version, document",
+        ),
+    ] {
+        database
+            .admin
+            .execute(
+                &format!(
+                    "INSERT INTO registry_internal.{table} ({columns})
+                     SELECT {values} FROM registry_internal.{table}
+                      WHERE dataset_id = 'records-by-category' AND period_code = $1
+                        AND release_version = 1"
+                ),
+                &[&period],
+            )
+            .await
+            .expect("fixture stores a release of a quarterly definition");
+    }
+    let quarterly = withdraw(
+        &app,
+        "2020-Q1",
+        1,
+        "other-granularity-withdrawal",
+        claims("publisher", false),
+    )
+    .await;
+    assert_eq!(quarterly.status(), StatusCode::OK);
+    assert_eq!(body_json(quarterly).await["period"], "2020-Q1");
     database.cleanup().await;
 }
 
@@ -3345,6 +3401,7 @@ async fn generated_openapi_validates_the_actual_statistical_http_wire_contract()
     let publisher_openapi = openapi_for(&app, "publisher", false).await;
     let live_path = "/v1/statistics/records-by-category:live";
     let list_path = "/v1/statistics/records-by-category/releases";
+    let definitions_path = "/v1/statistics/records-by-category/releases:definitions";
     let series_path = "/v1/statistics/records-by-category/releases:series";
     let latest_path = "/v1/statistics/records-by-category/releases/{period}";
     let publish_path = "/v1/statistics/records-by-category/releases/{period}/versions";
@@ -3377,7 +3434,17 @@ async fn generated_openapi_validates_the_actual_statistical_http_wire_contract()
         "get",
         &[
             ("query", "cursor", false),
+            ("query", "definitionDigest", false),
             ("query", "limit", false),
+            ("query", "accessProfile", false),
+            ("header", "traceparent", false),
+        ],
+    );
+    assert_operation_parameters(
+        &reader_openapi,
+        definitions_path,
+        "get",
+        &[
             ("query", "accessProfile", false),
             ("header", "traceparent", false),
         ],
@@ -3388,6 +3455,7 @@ async fn generated_openapi_validates_the_actual_statistical_http_wire_contract()
         "get",
         &[
             ("query", "accessProfile", false),
+            ("query", "definitionDigest", false),
             ("query", "from", true),
             ("query", "status", false),
             ("query", "to", true),
@@ -3405,6 +3473,7 @@ async fn generated_openapi_validates_the_actual_statistical_http_wire_contract()
         &[
             ("path", "period", true),
             ("query", "accessProfile", false),
+            ("query", "definitionDigest", false),
             ("query", "status", false),
             ("query", "table", false),
             ("query", "measure", false),
@@ -3421,6 +3490,7 @@ async fn generated_openapi_validates_the_actual_statistical_http_wire_contract()
             ("path", "period", true),
             ("path", "version", true),
             ("query", "accessProfile", false),
+            ("query", "definitionDigest", false),
             ("query", "table", false),
             ("query", "measure", false),
             ("query", "dimension.category", false),
@@ -3471,6 +3541,13 @@ async fn generated_openapi_validates_the_actual_statistical_http_wire_contract()
     assert_operation_media(
         &reader_openapi,
         list_path,
+        "get",
+        "200",
+        &["application/json"],
+    );
+    assert_operation_media(
+        &reader_openapi,
+        definitions_path,
         "get",
         "200",
         &["application/json"],
