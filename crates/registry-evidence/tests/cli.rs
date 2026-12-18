@@ -8487,3 +8487,176 @@ fn standalone_check_reports_explicit_settings_when_accepted_and_refused() {
         "operational failure must omit explicitProductionSettings: {unavailable_report}"
     );
 }
+
+/// The adult-status deployment without its publication block and discovery
+/// description, which is a projection of the bundle these tests edit.
+fn stage_adult_status_without_discovery() -> Deployment {
+    let deployment = Deployment::stage("adult-status");
+    deployment.replace(
+        "bundle/evidence.yaml",
+        "publication:\n  serviceId: urn:example:fixture:service:evidence\n  title: Synthetic Evidence service\n  description: Synthetic minimum-disclosure assertions for acceptance testing\n  endpointUrl: https://evidence.example.invalid\n  jurisdictions:\n    - urn:example:jurisdiction:acceptance\n",
+        "",
+    );
+    deployment.remove("bundle/catalog.jsonld");
+    deployment
+}
+
+/// Declare `credentialStatus` on the adult-status requirement, offering the
+/// SD-JWT VC representation it requires.
+fn declare_credential_status(deployment: &Deployment) {
+    deployment.replace(
+        "bundle/evidence.yaml",
+        "responseFormats:\n  - signed-jws\n",
+        "responseFormats:\n  - signed-jws\n  - sd-jwt-vc\n",
+    );
+    deployment.replace(
+        "bundle/evidence.yaml",
+        "    validitySeconds: 300\n",
+        "    validitySeconds: 300\n    credentialStatus: {}\n",
+    );
+}
+
+/// A deployment with a `credentialStatus` runtime block whose two status keys
+/// are staged as distinct 32-byte secrets.
+fn stage_credential_status_deployment() -> Deployment {
+    let deployment = stage_adult_status_without_discovery();
+    deployment.stage_acceptance_secrets();
+    deployment.replace(
+        "bundle/evidence.yaml",
+        "providerId: urn:example:fixture:provider:evidence",
+        "providerId: https://evidence.invalid",
+    );
+    deployment.append(
+        "runtime.yaml",
+        "credentialStatus:
+  database:
+    runtimeUrlRef: secret:file/status-runtime-url
+    migrationUrlRef: secret:file/status-migration-url
+  pseudonymKeys:
+    current:
+      version: 1
+      keyRef: secret:file/status-pseudonym-key
+  holderDigestKeys:
+    current:
+      version: 1
+      keyRef: secret:file/status-holder-digest-key
+",
+    );
+    deployment.write_secret(
+        "status-pseudonym-key",
+        "status-pseudonym-key-32-bytes-minimum-value",
+    );
+    deployment.write_secret(
+        "status-holder-digest-key",
+        "status-holder-digest-key-32-bytes-minimum-value",
+    );
+    deployment
+}
+
+#[test]
+fn startup_refuses_a_status_key_equal_to_the_audit_key_naming_the_member_and_rule() {
+    let deployment = stage_credential_status_deployment();
+    deployment.write_secret(
+        "status-holder-digest-key",
+        "audit-hash-secret-32-bytes-minimum-value",
+    );
+    let output = deployment.check_with_runtime_dependencies();
+    let stderr = legacy_diagnostics(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "{stderr}");
+    assert!(
+        stderr.contains("/credentialStatus/holderDigestKeys"),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains("a holder-key digest key equals the audit pseudonymization key"),
+        "{stderr}"
+    );
+    assert!(!stderr.contains("audit-hash-secret"), "{stderr}");
+}
+
+#[test]
+fn startup_refuses_a_short_status_key_naming_its_reference() {
+    let deployment = stage_credential_status_deployment();
+    deployment.write_secret("status-pseudonym-key", "short");
+    let output = deployment.check_with_runtime_dependencies();
+    let stderr = legacy_diagnostics(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "{stderr}");
+    assert!(
+        stderr.contains("/credentialStatus/pseudonymKeys/current/keyRef"),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains("a status key must hold at least 32 bytes"),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn startup_refuses_a_requirement_declaring_credential_status_until_issuing_ships() {
+    let deployment = stage_credential_status_deployment();
+    declare_credential_status(&deployment);
+    let output = deployment.check_with_runtime_dependencies();
+    let stderr = legacy_diagnostics(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "{stderr}");
+    assert!(stderr.contains("requirements/adult-status"), "{stderr}");
+    assert!(
+        stderr.contains("credential status issuing is not available in this release"),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn a_status_block_with_no_declaring_requirement_loads_and_is_otherwise_ignored() {
+    let deployment = stage_credential_status_deployment();
+    // The database URL secrets are never staged: nothing reads them, and no
+    // connection is opened.
+    assert_success(
+        &deployment.check(),
+        "Evidence package ",
+        " passed check (1 requirements)\n",
+    );
+    let output = deployment.check_with_runtime_dependencies();
+    let stderr = legacy_diagnostics(&output.stderr);
+    assert!(!stderr.contains("credentialStatus"), "{stderr}");
+    assert!(!stderr.contains("credential status"), "{stderr}");
+    assert!(!stderr.contains("bundle"), "{stderr}");
+}
+
+#[test]
+fn a_requirement_declaring_credential_status_needs_the_runtime_block() {
+    let deployment = stage_adult_status_without_discovery();
+    declare_credential_status(&deployment);
+    let output = deployment.check();
+    let stderr = legacy_diagnostics(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "{stderr}");
+    assert!(
+        stderr.contains("evidence.runtime.credential-status-unbound"),
+        "{stderr}"
+    );
+    assert!(stderr.contains("requirements/adult-status"), "{stderr}");
+}
+
+#[test]
+fn startup_refuses_a_ring_holding_one_key_under_two_versions() {
+    let deployment = stage_credential_status_deployment();
+    deployment.replace(
+        "runtime.yaml",
+        "  pseudonymKeys:\n    current:\n      version: 1\n",
+        "  pseudonymKeys:\n    retained:\n      - version: 1\n        keyRef: secret:file/status-pseudonym-key-copy\n    current:\n      version: 2\n",
+    );
+    deployment.write_secret(
+        "status-pseudonym-key-copy",
+        "status-pseudonym-key-32-bytes-minimum-value",
+    );
+    let output = deployment.check_with_runtime_dependencies();
+    let stderr = legacy_diagnostics(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "{stderr}");
+    assert!(
+        stderr.contains("/credentialStatus/pseudonymKeys"),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains("a status key ring holds the same key material under two versions"),
+        "{stderr}"
+    );
+}

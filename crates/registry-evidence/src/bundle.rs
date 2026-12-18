@@ -4118,7 +4118,67 @@ fn config_runtime_binding_findings(
             "Remove the runtime source connection, or declare its reviewed policy in the bundle.",
         );
     }
+    credential_status_binding_findings(bundle, runtime, &mut find);
     findings
+}
+
+/// The artifact name of a fault that concerns one bundle requirement, followed
+/// by the requirement's handle. A runtime-file diagnostic keeps the name, so
+/// the operator learns which requirement to look at.
+pub(crate) const REQUIREMENT_ARTIFACT_PREFIX: &str = "requirements/";
+
+/// How the runtime `credentialStatus` block binds the bundle. A requirement
+/// that declares `credentialStatus` needs the block; a block with no
+/// declaring requirement is allowed and opens nothing.
+fn credential_status_binding_findings(
+    bundle: &EvidenceConfig,
+    runtime: &RuntimeConfig,
+    find: &mut impl FnMut(&'static str, String, BundleError, &'static str),
+) {
+    let Some(status) = &runtime.credential_status else {
+        if let Some(requirement) = bundle
+            .requirements
+            .iter()
+            .find(|requirement| requirement.credential_status.is_some())
+        {
+            // The handle is a reviewed local identifier, so naming the
+            // requirement by it stays value-free.
+            find(
+                "evidence.runtime.credential-status-unbound",
+                "/credentialStatus".to_owned(),
+                BundleError::InvalidArtifact(ArtifactFault::new(
+                    format!("{REQUIREMENT_ARTIFACT_PREFIX}{}", requirement.handle),
+                    SchemaFault::because(
+                        "the requirement declares credentialStatus and the runtime configuration has no credentialStatus block",
+                    ),
+                )),
+                "Add a credentialStatus block with database, pseudonymKeys, and holderDigestKeys to the runtime file, or remove credentialStatus from the requirement.",
+            );
+        }
+        return;
+    };
+    if crate::config::validate_https_origin(&bundle.service.provider_id).is_err() {
+        find(
+            "evidence.runtime.credential-status-provider-origin",
+            "/credentialStatus".to_owned(),
+            invalid_artifact(
+                "credentialStatus requires the bundle's service.providerId to be an HTTPS origin",
+            ),
+            "Set service.providerId in the bundle to an https origin with no path, query, or trailing slash, or remove credentialStatus.",
+        );
+    }
+    if bundle.assurance_profile != crate::config::AssuranceProfile::Local
+        && status.plaintext_database()
+    {
+        find(
+            "evidence.runtime.credential-status-plaintext-database",
+            "/credentialStatus/database/transport".to_owned(),
+            invalid_artifact(
+                "a plaintext credentialStatus database transport is refused outside the local assurance profile",
+            ),
+            "Write transport: verified-tls, or remove transport, and give the status database a certificate the runtime trusts.",
+        );
+    }
 }
 
 /// Prove the configured file provider's root before opening runtime secrets.
@@ -6987,6 +7047,63 @@ sourceConnections:
         maximumResponseBytes: 65536
     allowedPrivateCidrs: []
 ";
+
+    /// The runtime `credentialStatus` block binds the bundle's provider
+    /// origin and assurance profile.
+    #[test]
+    fn a_status_block_needs_an_https_provider_and_tls_outside_local_assurance() {
+        const ACCEPTANCE: &str = include_str!(
+            "../../../products/evidence/fixtures/acceptance/adult-status/evidence.yaml"
+        );
+        const STATUS: &str = "credentialStatus:
+  database:
+    runtimeUrlRef: secret:file/status-runtime-url
+    migrationUrlRef: secret:file/status-migration-url
+    transport: loopback-plaintext
+  pseudonymKeys:
+    current: {version: 1, keyRef: secret:file/status-pseudonym-key}
+  holderDigestKeys:
+    current: {version: 1, keyRef: secret:file/status-holder-digest-key}
+";
+        let codes = |bundle: &str, runtime: &str| {
+            let bundle = EvidenceConfig::parse_yaml(bundle.as_bytes()).expect("bundle validates");
+            let runtime = RuntimeConfig::parse_yaml(runtime.as_bytes()).expect("runtime parses");
+            // Only the status findings: a local bundle beside this runtime's
+            // Transit signer is also a signer mismatch.
+            config_runtime_binding_findings(&bundle, &runtime)
+                .into_iter()
+                .filter(|finding| finding.code.contains("credential-status"))
+                .map(|finding| (finding.code, finding.pointer))
+                .collect::<Vec<_>>()
+        };
+        let plaintext = format!("{OPERATOR_RUNTIME_DOCUMENT}{STATUS}");
+        assert_eq!(
+            codes(ACCEPTANCE, &plaintext),
+            [
+                (
+                    "evidence.runtime.credential-status-provider-origin",
+                    "/credentialStatus".to_owned()
+                ),
+                (
+                    "evidence.runtime.credential-status-plaintext-database",
+                    "/credentialStatus/database/transport".to_owned()
+                ),
+            ]
+        );
+        let https = ACCEPTANCE.replace(
+            "providerId: urn:example:fixture:provider:evidence",
+            "providerId: https://evidence.invalid",
+        );
+        let local = https.replace(
+            "assuranceProfile: evidence-grade",
+            "assuranceProfile: local",
+        );
+        assert!(codes(&local, &plaintext).is_empty());
+        let verified = plaintext.replace("    transport: loopback-plaintext\n", "");
+        assert!(codes(&https, &verified).is_empty());
+        // A requirement-free block is allowed and binds nothing else.
+        assert!(codes(&https, OPERATOR_RUNTIME_DOCUMENT).is_empty());
+    }
 
     /// A governed source trust profile must be present under the matching
     /// runtime connection. Global trust profiles are issuer authority, so an

@@ -16,7 +16,11 @@ use crate::{
     formats::{finding_action, finding_code, finding_diagnostic, AuthoredExpressions},
 };
 
+/// The longest validity window an assertion definition may declare: one year.
 pub const MAX_VALIDITY_SECONDS: u64 = 31_536_000;
+/// The longest validity window a definition may declare without
+/// `credentialStatus`. A credential valid for longer must be revocable.
+pub const LONG_VALIDITY_THRESHOLD_SECONDS: u64 = 31_536_000;
 pub const MAX_OUTPUTS_PER_ASSERTION: usize = 16;
 
 pub const PROJECT_FILE: &str = "evidence.yaml";
@@ -242,6 +246,27 @@ pub struct AssertionDefinition {
     /// activates it. Declaring it grants nothing by itself.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub public_check: Option<PublicCheck>,
+    /// Declares that every SD-JWT VC issued for this definition carries a
+    /// status list reference, so its issuer can suspend or revoke it. Written
+    /// `{}`. Requires `sd-jwt-vc` or `sd-jwt-vc-batch` in `representations`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub credential_status: Option<CredentialStatus>,
+}
+
+/// An assertion definition's `credentialStatus` declaration. It has no
+/// members yet.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct CredentialStatus {}
+
+/// Whether a definition valid for `validity_seconds` needs `credentialStatus`
+/// under `threshold`: a credential valid longer than the threshold must be
+/// one its issuer can suspend or revoke. Checks apply it with
+/// [`LONG_VALIDITY_THRESHOLD_SECONDS`].
+#[must_use]
+pub fn validity_requires_credential_status(validity_seconds: u64, threshold: u64) -> bool {
+    validity_seconds > threshold
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -1193,6 +1218,32 @@ fn validate_project_without_id_collisions(project: &EvidenceProject) -> Vec<Find
                 || definition.grant_ceiling.audiences.len() > 32
             {
                 push(at.clone().key("grantCeiling"),"grant-ceiling-bounds","keep each complete ceiling within the retained authority, actor, value-origin and audience bounds");
+            }
+            if definition.credential_status.is_some()
+                && !definition.representations.iter().any(|representation| {
+                    matches!(
+                        representation,
+                        Representation::SdJwtVc | Representation::SdJwtVcBatch
+                    )
+                })
+            {
+                push(
+                    at.clone().key("credentialStatus"),
+                    "credential-status-representation",
+                    "credentialStatus requires an SD-JWT VC representation: add sd-jwt-vc or sd-jwt-vc-batch to representations, or remove credentialStatus",
+                );
+            }
+            if definition.credential_status.is_none()
+                && validity_requires_credential_status(
+                    definition.validity_seconds.get(),
+                    LONG_VALIDITY_THRESHOLD_SECONDS,
+                )
+            {
+                push(
+                    at.clone().key("validitySeconds"),
+                    "credential-status-long-validity",
+                    "a validitySeconds above the long-validity threshold requires credentialStatus: declare credentialStatus: {} on the definition, or lower validitySeconds",
+                );
             }
             for (index, audience) in definition.grant_ceiling.audiences.iter().enumerate() {
                 if audience.is_empty()

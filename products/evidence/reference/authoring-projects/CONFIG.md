@@ -726,6 +726,7 @@ assertionDefinitions.*.acquisition.holderPresented.lookups[]
 assertionDefinitions.*.acquisition.holderPresented.normalisationProfile
 assertionDefinitions.*.acquisition.holderPresented.source
 assertionDefinitions.*.acquisition.source
+assertionDefinitions.*.credentialStatus
 assertionDefinitions.*.derive
 assertionDefinitions.*.derive.derivation
 assertionDefinitions.*.derive.parameters

@@ -675,6 +675,9 @@ pub fn compile_with_pack_routes(
             }
             requirement["publicCheck"] = json!(public_check);
         }
+        if definition.credential_status.is_some() {
+            requirement["credentialStatus"] = json!({});
+        }
         requirements.push(requirement);
     }
     let mut model = json!({"project":project.project.id,"maximumHolderBoundBatchSize":project.maximum_holder_bound_batch_size,"lookups":project.selector_profiles.iter().map(|(id,profile)|(id.to_string(),json!({"fields":profile.fields.iter().map(|(name,value)|(name.to_string(),crate::selector::compiled(value))).collect::<Map<_,_>>(),"maximumAggregateBytes":profile.maximum_aggregate_bytes}))).collect::<Map<_,_>>(),"sources":sources,"requirements":requirements});
