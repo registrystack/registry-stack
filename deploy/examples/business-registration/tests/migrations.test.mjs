@@ -4,6 +4,7 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
+import pg from 'pg'
 import {
   DEFAULT_LOCK_TIMEOUT_MS,
   MIGRATION_ERROR_CODES,
@@ -13,6 +14,7 @@ import {
   applyMigrations,
   parseManifestConnections,
   runConnectionMigrations,
+  transactionControlStatement,
 } from '../migrations.mjs'
 
 const sharedConnectionMigrations = JSON.parse(
@@ -2285,4 +2287,161 @@ test('runConnectionMigrations validates manifest, needed bundle bytes, and optio
     )
     assert.equal(forgedDb.ledger.get(1).sha256, sha256(singleBytes))
   }
+})
+
+// Each case is [SQL, the transaction control statement found or null].
+const transactionControlCases = [
+  ['BEGIN;\nCREATE TABLE t (id int);\nCOMMIT;\n', 'BEGIN'],
+  ['begin transaction isolation level serializable;', 'BEGIN'],
+  ['START TRANSACTION;', 'START TRANSACTION'],
+  ['CREATE TABLE t (id int);\nCOMMIT;\nSELECT missing_column FROM t;\n', 'COMMIT'],
+  ['CREATE TABLE t (id int); END;', 'END'],
+  ['ROLLBACK', 'ROLLBACK'],
+  ['ABORT;', 'ABORT'],
+  ['SAVEPOINT before_seed;', 'SAVEPOINT'],
+  ['RELEASE SAVEPOINT before_seed;', 'RELEASE'],
+  ["PREPARE TRANSACTION 'seed';", 'PREPARE TRANSACTION'],
+  ["COMMIT PREPARED 'seed';", 'COMMIT PREPARED'],
+  ["ROLLBACK PREPARED 'seed';", 'ROLLBACK PREPARED'],
+  ['/* lead */ -- note\n  commit ;', 'COMMIT'],
+  ['SELECT 1;;COMMIT', 'COMMIT'],
+  ["SELECT 'a'';' ; COMMIT", 'COMMIT'],
+  ['SELECT $$;$$; commit;', 'COMMIT'],
+  ['', null],
+  ['-- BEGIN;\nCREATE TABLE t (id int);\n', null],
+  ['/* COMMIT; /* nested */ ROLLBACK; */ SELECT 1;', null],
+  ["INSERT INTO notes VALUES ('COMMIT; BEGIN');", null],
+  ["INSERT INTO notes VALUES (E'it\\'s; COMMIT');", null],
+  ['CREATE TABLE "commit" (id int); SELECT * FROM "x"";commit";', null],
+  ['CREATE FUNCTION f() RETURNS void LANGUAGE plpgsql AS $$ BEGIN PERFORM 1; COMMIT; END $$;', null],
+  ["DO $body$ BEGIN RAISE NOTICE 'x;'; END $body$;", null],
+  ['CREATE FUNCTION g() RETURNS int LANGUAGE sql BEGIN ATOMIC SELECT CASE WHEN true THEN 1 END; SELECT 2; END;', null],
+  ['PREPARE q AS SELECT 1; EXECUTE q; DEALLOCATE q;', null],
+  ['CREATE TABLE t (begin_at date, commit_id int, "end" int);', null],
+  ['SELECT a$b$c FROM t; COMMENT ON TABLE t IS $x$ COMMIT; $x$;', null],
+]
+
+test('transaction control is found only as a statement, never in comments, strings, identifiers or bodies', () => {
+  for (const [sql, expected] of transactionControlCases) {
+    assert.equal(transactionControlStatement(sql), expected, JSON.stringify(sql))
+  }
+})
+
+test('a pending file with its own transaction control is refused before any pending file runs', async t => {
+  const { db } = await appliedDatabase(t, [['0001_init.sql', 'CREATE TABLE items (id int);\n']])
+  const migrations = await localFixtures(t, [
+    ['0001_init.sql', 'CREATE TABLE items (id int);\n'],
+    ['0002_seed.sql', "INSERT INTO items VALUES (1);\n"],
+    ['0003_wrapped.sql', 'BEGIN;\nINSERT INTO items VALUES (2);\nCOMMIT;\n'],
+  ])
+  const client = db.connect()
+  await assertMigrationError(applyMigrations(client, migrations, { connection: 'ledger' }), {
+    code: 'migrations.failed',
+    file: '0003_wrapped.sql',
+    version: 3,
+    connection: 'ledger',
+    match: [
+      /^Migration 0003_wrapped\.sql for connection ledger contains BEGIN\./u,
+      /runs each file in one transaction it opens and commits/u,
+    ],
+  })
+  assert.deepEqual([...db.ledger.keys()], [1])
+  assert.equal(client.queries.some(q => q.text.includes('INSERT INTO items')), false)
+  assert.equal(db.locks.size, 0)
+})
+
+test('an applied file with transaction control is verified, not run, so a later file still applies', async t => {
+  const legacy = 'BEGIN;\nCREATE TABLE items (id int);\nCOMMIT;\n'
+  const db = new FakePgDatabase()
+  db.tableExists = true
+  db.ledger.set(1, { version: 1, name: '0001_legacy.sql', sha256: sha256(Buffer.from(legacy)) })
+  const migrations = await localFixtures(t, [['0001_legacy.sql', legacy], ['0002_more.sql', 'CREATE TABLE more (id int);\n']])
+  assert.deepEqual(await applyMigrations(db.connect(), migrations, { connection: 'ledger' }),
+    { applied: ['0002_more.sql'], skipped: ['0001_legacy.sql'] })
+})
+
+// Live cases against a disposable PostgreSQL server: each creates its own database and drops it.
+// REGISTRY_MIGRATIONS_TEST_DATABASE_URL names a role that may create databases.
+const liveUrl = process.env.REGISTRY_MIGRATIONS_TEST_DATABASE_URL
+const live = liveUrl ? false : 'REGISTRY_MIGRATIONS_TEST_DATABASE_URL names no disposable PostgreSQL server'
+
+async function liveDatabase(t) {
+  const name = 'migrations_' + createHash('sha256').update(String(Math.random()) + Date.now()).digest('hex').slice(0, 16)
+  const admin = new pg.Client({ connectionString: liveUrl })
+  await admin.connect()
+  await admin.query(`CREATE DATABASE ${name}`)
+  t.after(async () => {
+    await admin.query(`DROP DATABASE ${name} WITH (FORCE)`)
+    await admin.end()
+  })
+  const url = new URL(liveUrl)
+  url.pathname = '/' + name
+  const connect = async () => {
+    const client = new pg.Client({ connectionString: url.href })
+    await client.connect()
+    return client
+  }
+  // The schema and the migration history, read together.
+  const state = async () => {
+    const client = await connect()
+    try {
+      const { rows: tables } = await client.query(
+        "SELECT table_name FROM information_schema.tables WHERE table_schema = 'public' ORDER BY table_name")
+      const { rows: [{ ledger }] } = await client.query("SELECT to_regclass('public.registry_migrations') IS NOT NULL AS ledger")
+      const history = ledger
+        ? (await client.query('SELECT version, name FROM public.registry_migrations ORDER BY version')).rows
+        : null
+      const items = tables.some(table => table.table_name === 'items')
+        ? (await client.query('SELECT id FROM public.items ORDER BY id')).rows.map(row => row.id)
+        : null
+      return { tables: tables.map(table => table.table_name), history, items }
+    } finally {
+      await client.end()
+    }
+  }
+  const apply = async migrations => {
+    const client = await connect()
+    try {
+      return await applyMigrations(client, migrations, { connection: 'ledger' })
+    } finally {
+      await client.end()
+    }
+  }
+  return { state, apply }
+}
+
+test('live: a file with its own COMMIT before a failing statement is refused and changes neither schema nor history', { skip: live }, async t => {
+  const db = await liveDatabase(t)
+  const first = await localFixtures(t, [['0001_init.sql', 'CREATE TABLE items (id int);\n']])
+  await db.apply(first)
+  const before = await db.state()
+  assert.deepEqual(before, { tables: ['items', 'registry_migrations'], history: [{ version: 1, name: '0001_init.sql' }], items: [] })
+
+  const migrations = await localFixtures(t, [
+    ['0001_init.sql', 'CREATE TABLE items (id int);\n'],
+    ['0002_committed.sql', 'INSERT INTO items VALUES (1);\nCREATE TABLE partial (id int);\nCOMMIT;\nSELECT missing_column FROM items;\n'],
+  ])
+  for (const attempt of ['first', 'retry']) {
+    await assertMigrationError(db.apply(migrations), {
+      code: 'migrations.failed', file: '0002_committed.sql', match: /contains COMMIT/u,
+    })
+    assert.deepEqual(await db.state(), before, attempt)
+  }
+})
+
+test('live: a file that fails mid-way leaves schema and history unchanged, and a retry fails the same way', { skip: live }, async t => {
+  const db = await liveDatabase(t)
+  const migrations = await localFixtures(t, [
+    ['0001_init.sql', 'CREATE TABLE items (id int);\n'],
+    ['0002_half.sql', 'INSERT INTO items VALUES (1);\nCREATE TABLE half (id int);\nSELECT missing_column FROM items;\nINSERT INTO items VALUES (2);\n'],
+  ])
+  const outcomes = []
+  for (const attempt of ['first', 'retry']) {
+    await assertMigrationError(db.apply(migrations), {
+      code: 'migrations.failed', file: '0002_half.sql', version: 2, match: /^Migration 0002_half\.sql for connection ledger failed\.$/u,
+    })
+    outcomes.push(await db.state())
+  }
+  const expected = { tables: ['items', 'registry_migrations'], history: [{ version: 1, name: '0001_init.sql' }], items: [] }
+  assert.deepEqual(outcomes, [expected, expected])
 })

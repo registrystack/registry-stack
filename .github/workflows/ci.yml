@@ -4607,10 +4607,12 @@ jobs:
         run: npm --prefix clients/typescript test
 
       # The store suite wants an empty database, so it runs before the Session journeys use it.
-      # Without a database every test in the file skips, so a skip fails the step.
+      # The live migration cases create and drop their own databases on the same server.
+      # Without a database the live tests skip, so a skip fails the step.
       - name: Test the reference host store against PostgreSQL
         env:
           REGISTRY_STORE_TEST_DATABASE_URL: postgresql://session:session_test@localhost:${{ job.services.postgres.ports['5432'] }}/session
+          REGISTRY_MIGRATIONS_TEST_DATABASE_URL: postgresql://session:session_test@localhost:${{ job.services.postgres.ports['5432'] }}/session
         run: |
           set -euo pipefail
           recipe="$GITHUB_WORKSPACE/deploy/examples/business-registration"
@@ -4618,9 +4620,9 @@ jobs:
           npm --prefix "$recipe" ci --ignore-scripts --no-audit --no-fund
           node --test --test-reporter=spec --test-reporter-destination=stdout \
             --test-reporter=tap --test-reporter-destination="$report" \
-            "$recipe/tests/store-postgres.test.mjs"
+            "$recipe/tests/store-postgres.test.mjs" "$recipe/tests/migrations.test.mjs"
           if ! grep -qx '# skipped 0' "$report"; then
-            echo "::error::A PostgreSQL store test skipped, so it proved nothing."
+            echo "::error::A PostgreSQL store or migration test skipped, so it proved nothing."
             exit 1
           fi
 
