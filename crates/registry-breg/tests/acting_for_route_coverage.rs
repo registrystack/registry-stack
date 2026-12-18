@@ -357,7 +357,7 @@ fn route_coverage_project() -> Value {
                 "population": "active eq true",
                 "period": {"type": "flow", "field": "event-date", "granularity": "month", "firstPeriod": "2025-01"},
                 "dimensions": ["category"],
-                "disclosure": {"type": "minimum-count-and-rounding", "minimumCount": 5, "roundingBase": 5}
+                "disclosure": {"type": "minimum-count-and-rounding", "minimumCount": 5, "roundingBase": 5,"contributor":{"type":"each-record"}}
             }
         },
         "accessProfiles": {

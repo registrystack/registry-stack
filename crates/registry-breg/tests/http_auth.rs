@@ -4134,7 +4134,7 @@ fn dataset_only_claim_source() -> Value {
         },
         "statisticalDatasets":{"counts": {"recordType":"record", "population":"active eq true",
             "period":{"type":"flow", "field":"occurred-on", "granularity":"month", "firstPeriod":"2025-01"},
-            "dimensions":["active"], "disclosure":{"type":"minimum-count-and-rounding","minimumCount":5,"roundingBase":5}}}
+            "dimensions":["active"], "disclosure":{"type":"minimum-count-and-rounding","minimumCount":5,"roundingBase":5,"contributor":{"type":"each-record"}}}}
     })
 }
 

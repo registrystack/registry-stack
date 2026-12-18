@@ -230,8 +230,8 @@ pub struct CompiledStatisticalDataset {
     /// The declared measures, or the one `count` measure when none is declared.
     pub measures: Vec<crate::statistics::Measure>,
     pub disclosure: crate::statistics::DisclosureMethod,
-    /// The contributor, dominance percentage and integer sums of a dataset that
-    /// releases sums under minimum-count-and-rounding.
+    /// The dominance percentage and integer sums of a dataset that releases
+    /// sums under minimum-count-and-rounding.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sum_disclosure: Option<crate::statistics::SumDisclosure>,
     /// Authentication requirements for every dataset grant, including
@@ -2682,9 +2682,26 @@ pub(crate) fn display_is_empty(display: &crate::contract::DisplaySource) -> bool
 
 impl CompiledStatisticalDataset {
     /// True when the dataset computes its totals over the records, not its base
-    /// cells: it declares a measure that is not additive or releases a sum.
+    /// cells: it declares a measure that is not additive or its releases count
+    /// contributors.
     pub fn uses_row_cube(&self) -> bool {
-        crate::statistics::uses_row_cube(&self.measures, self.sum_disclosure.is_some())
+        crate::statistics::uses_row_cube(&self.measures, self.releases_contributor_counts())
+    }
+
+    /// True when a release of the dataset counts the distinct contributors of
+    /// each cell: it releases a sum, or its contributor is a field. Under
+    /// `each-record` with no sum a cell's contributors are its records, so the
+    /// release counts records and pays no extra aggregation.
+    pub fn releases_contributor_counts(&self) -> bool {
+        self.sum_disclosure.is_some()
+            || (self.releases.is_some()
+                && matches!(
+                    self.disclosure,
+                    crate::statistics::DisclosureMethod::MinimumCountAndRounding {
+                        contributor: crate::statistics::Contributor::Field { .. },
+                        ..
+                    }
+                ))
     }
 }
 

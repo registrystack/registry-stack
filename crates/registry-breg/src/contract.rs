@@ -1943,15 +1943,16 @@ pub struct StatisticalValidityFieldsSource {
 #[cfg_attr(feature = "schema", schemars(!remote, tag = "type"))]
 pub enum StatisticalDisclosureSource {
     /// Count and distinct-count cells below `minimumCount` are suppressed and
-    /// counts are rounded to a multiple of `roundingBase`. A sum cell is
-    /// suppressed when fewer than `minimumCount` contributors stand behind it
-    /// or when the p% rule finds it dominated; an `int64` sum is rounded like
-    /// a count and a decimal sum is exact. A release carries counts and
-    /// distinct counts; a sum is held until its disclosure rules are reviewed,
-    /// and a mean, ratio or percentile is read live or released exactly. A
-    /// dataset that declares a sum and grants `publish` also names who a value
-    /// belongs to (`contributor`) and the p of the p% rule
-    /// (`dominancePercent`); every other dataset omits both.
+    /// counts are rounded to a multiple of `roundingBase`. `minimumCount`
+    /// counts the distinct contributors of a cell (`contributor`), for every
+    /// measure, while a published count still counts Records. A sum cell is
+    /// also suppressed when the p% rule finds it dominated; an `int64` sum is
+    /// rounded like a count and a decimal sum is exact. A release carries
+    /// counts and distinct counts; a sum is held until its disclosure rules
+    /// are reviewed, and a mean, ratio or percentile is read live or released
+    /// exactly. A dataset that declares a sum and grants `publish` also names
+    /// the p of the p% rule (`dominancePercent`); every other dataset omits
+    /// it.
     MinimumCountAndRounding {
         /// At least 3: at 2, a suppressed positive count identifies exactly
         /// one unit. Changing it gives the dataset a new definition digest,
@@ -1972,9 +1973,11 @@ pub enum StatisticalDisclosureSource {
             schemars(with = "BoundedU64<2, MAX_EXACT_JSON_INTEGER>")
         )]
         rounding_base: u64,
-        /// Who a summed value belongs to. A cell is withheld when fewer than
-        /// `minimumCount` contributors stand behind it. Required when the
-        /// dataset declares a sum and grants `publish`, and refused otherwise.
+        /// Who stands behind a cell: a cell is withheld when fewer than
+        /// `minimumCount` contributors stand behind it. Required, with no
+        /// default: `each-record` states that each Record is a different
+        /// person or organisation, and `field` names the reference field to
+        /// the person or organisation when one may own several Records.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         contributor: Option<StatisticalContributorSource>,
         /// The p of the p% rule, 1 to 100: a sum cell is withheld when the
@@ -1997,8 +2000,8 @@ pub enum StatisticalDisclosureSource {
 registry_platform_yaml::tagged_union!(StatisticalDisclosureSource, tag = "type");
 serialize_tagged_union!(StatisticalDisclosureSource, tag = "type");
 
-/// Who a summed value belongs to, for the contributor minimum and the
-/// dominance rule of a minimum-count-and-rounding release.
+/// Who stands behind a cell of a minimum-count-and-rounding dataset, for its
+/// minimum count and the dominance rule of a released sum.
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(
@@ -2009,14 +2012,16 @@ serialize_tagged_union!(StatisticalDisclosureSource, tag = "type");
 )]
 #[cfg_attr(feature = "schema", schemars(!remote, tag = "type"))]
 pub enum StatisticalContributorSource {
-    /// A value belongs to the Record its `reference` field names, so one
-    /// contributor may own many unit Records.
+    /// A cell's contributors are the Records its `reference` field names, so
+    /// one contributor may own many unit Records.
     Field {
         /// The unit Record `reference` field naming the contributor. The
-        /// publisher must be able to read it.
+        /// publisher, or without a publisher every profile that computes the
+        /// dataset's cells, must be able to read it.
         field: String,
     },
-    /// Each unit Record is its own contributor.
+    /// Each unit Record is its own contributor: the owner's statement that
+    /// one Record is one person or organisation.
     EachRecord {},
 }
 registry_platform_yaml::tagged_union!(StatisticalContributorSource, tag = "type");

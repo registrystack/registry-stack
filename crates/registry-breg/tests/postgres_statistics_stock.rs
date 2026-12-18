@@ -621,12 +621,12 @@ fn last_day_registry() -> registry_breg::CompiledRegistry {
         "statisticalDatasets":{"permits-in-force-temporal": {"recordType":"permit","population":"validFrom ne null",
                 "period":{"type":"stock","granularity":"month","firstPeriod":"2025-01","validity":"temporal"},
                 "dimensions":["administrative-boundary"],
-                "disclosure":{"type":"minimum-count-and-rounding","minimumCount":3,"roundingBase":2}
+                "disclosure":{"type":"minimum-count-and-rounding","minimumCount":3,"roundingBase":2,"contributor":{"type":"each-record"}}
             }, "permits-in-force-fields": {"recordType":"permit","population":"validFrom ne null",
                 "period":{"type":"stock","granularity":"month","firstPeriod":"2025-01",
                     "validity":{"from":"valid-from","until":"valid-through"}},
                 "dimensions":["administrative-boundary"],
-                "disclosure":{"type":"minimum-count-and-rounding","minimumCount":3,"roundingBase":2}
+                "disclosure":{"type":"minimum-count-and-rounding","minimumCount":3,"roundingBase":2,"contributor":{"type":"each-record"}}
             }}
     });
     let bytes = serde_json::to_vec(&source).expect("last-day fixture serializes");
@@ -673,7 +673,7 @@ fn twelve_dimension_registry() -> registry_breg::CompiledRegistry {
         "statisticalDatasets":{"permits-by-twelve-dimensions": {"recordType":"permit","population":"validFrom ne null",
             "period":{"type":"flow","field":"valid-from","granularity":"month","firstPeriod":"2025-01"},
             "dimensions":dimension_ids,
-            "disclosure":{"type":"minimum-count-and-rounding","minimumCount":3,"roundingBase":2}
+            "disclosure":{"type":"minimum-count-and-rounding","minimumCount":3,"roundingBase":2,"contributor":{"type":"each-record"}}
         }}
     });
     let bytes = serde_json::to_vec(&source).expect("twelve-dimension fixture serializes");
@@ -709,7 +709,7 @@ fn cube_registry() -> registry_breg::CompiledRegistry {
         "statisticalDatasets":{"permits-by-type-and-region": {"recordType":"permit","population":"validFrom ne null",
             "period":{"type":"flow","field":"valid-from","granularity":"month","firstPeriod":"2025-01"},
             "dimensions":["permit-type","region"],
-            "disclosure":{"type":"minimum-count-and-rounding","minimumCount":3,"roundingBase":2}
+            "disclosure":{"type":"minimum-count-and-rounding","minimumCount":3,"roundingBase":2,"contributor":{"type":"each-record"}}
         }}
     });
     let bytes = serde_json::to_vec(&source).expect("cube fixture serializes");
@@ -745,7 +745,7 @@ fn partial_text_registry() -> registry_breg::CompiledRegistry {
         "statisticalDatasets":{"monthly-air-permits": {"recordType":"permit","population":"startswith(permitType,'a')",
             "period":{"type":"flow","field":"valid-from","granularity":"month","firstPeriod":"2025-01"},
             "dimensions":["administrative-boundary"],
-            "disclosure":{"type":"minimum-count-and-rounding","minimumCount":3,"roundingBase":2}
+            "disclosure":{"type":"minimum-count-and-rounding","minimumCount":3,"roundingBase":2,"contributor":{"type":"each-record"}}
         }}
     });
     let bytes = serde_json::to_vec(&source).expect("partial-text fixture serializes");

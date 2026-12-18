@@ -344,7 +344,7 @@
   ],
   "registryId": "labelled-directory",
   "reviewAuthorities": [],
-  "revision": "sha256:fc1404bb2bdc35affdcdfee76060606048c4381cfb6fb0ae05ef0440999527ab",
+  "revision": "sha256:c467621fa3d97647a8095d170b506c062ed4bfe4001200fda85325a12636f8a8",
   "statisticalDatasets": [
     {
       "accessProfiles": {
@@ -368,7 +368,7 @@
           "writableFields": []
         }
       },
-      "definitionDigest": "sha256:7207fef3c6e7d92e282b5015cbb95cb67670bb124fcd06ea533d4f4fb0c25a9c",
+      "definitionDigest": "sha256:6f44e07301116f7842bb0cb6097008157634598978baf3635c947b945d9f1b68",
       "dependencyEntities": [
         "entry"
       ],
@@ -387,6 +387,9 @@
         }
       ],
       "disclosure": {
+        "contributor": {
+          "type": "each-record"
+        },
         "method": "minimum-count-and-rounding",
         "minimumCount": 5,
         "roundingBase": 5

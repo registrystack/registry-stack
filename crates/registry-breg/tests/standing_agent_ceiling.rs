@@ -453,7 +453,7 @@ fn with_dataset(clerk: &[&str], assistant: &[&str]) -> Value {
     value["statisticalDatasets"] = json!({"notes-by-status": {"recordType": "note", "population": "open eq true",
         "period": {"type": "flow", "field": "filed", "granularity": "month", "firstPeriod": "2025-01"},
         "dimensions": ["open"],
-        "disclosure": {"type":"minimum-count-and-rounding","minimumCount": 5, "roundingBase": 5}
+        "disclosure": {"type":"minimum-count-and-rounding","minimumCount": 5, "roundingBase": 5,"contributor":{"type":"each-record"}}
     }});
     for (profile, operations) in [("clerk", clerk), ("assistant", assistant)] {
         let permissions = &mut value["accessProfiles"][profile]["permissions"];

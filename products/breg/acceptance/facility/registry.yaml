@@ -505,6 +505,8 @@ statisticalDatasets:
       type: minimum-count-and-rounding
       minimumCount: 5
       roundingBase: 5
+      contributor:
+        type: each-record
   monthly-valid-permits-temporal:
     recordType: permit
     population: permitType ne null
@@ -520,6 +522,8 @@ statisticalDatasets:
       type: minimum-count-and-rounding
       minimumCount: 5
       roundingBase: 5
+      contributor:
+        type: each-record
   monthly-valid-permits-fields:
     recordType: permit
     population: permitType ne null
@@ -537,6 +541,8 @@ statisticalDatasets:
       type: minimum-count-and-rounding
       minimumCount: 5
       roundingBase: 5
+      contributor:
+        type: each-record
 vocabularies:
   administrative-boundary:
     values:

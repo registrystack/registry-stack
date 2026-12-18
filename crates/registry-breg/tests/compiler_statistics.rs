@@ -85,7 +85,7 @@ fn source() -> Value {
             "population":"active eq true",
             "period":{"type":"flow","field":"event-date","granularity":"month","firstPeriod":"2025-01"},
             "dimensions":["category"],
-            "disclosure":{"type":"minimum-count-and-rounding","minimumCount":5,"roundingBase":5}
+            "disclosure":{"type":"minimum-count-and-rounding","minimumCount":5,"roundingBase":5,"contributor":{"type":"each-record"}}
         }}
     }))
     .expect("fixture is JSON")
@@ -877,7 +877,8 @@ fn with_disclosure(minimum_count: u64, rounding_base: u64) -> Value {
     value["statisticalDatasets"]["records-by-category"]["disclosure"] = json!({
         "type":"minimum-count-and-rounding",
         "minimumCount":minimum_count,
-        "roundingBase":rounding_base
+        "roundingBase":rounding_base,
+        "contributor":{"type":"each-record"}
     });
     value
 }
@@ -917,6 +918,7 @@ fn an_authored_minimum_count_of_two_is_refused_and_three_is_admitted() {
         registry_breg::statistics::DisclosureMethod::MinimumCountAndRounding {
             minimum_count: 3,
             rounding_base: 5,
+            contributor: registry_breg::statistics::Contributor::EachRecord,
         }
     );
 }
@@ -2829,7 +2831,7 @@ fn an_all_public_dataset_compiles_with_exact_values_and_releases() {
     let dataset = &compiled.statistical_datasets()["records-by-category"];
     assert!(dataset.releases.is_some());
     assert_eq!(
-        serde_json::to_value(dataset.disclosure).unwrap(),
+        serde_json::to_value(&dataset.disclosure).unwrap(),
         json!({"method":"exact-public-values"})
     );
     assert_eq!(measures_of(&compiled).as_array().unwrap().len(), 3);
@@ -2991,8 +2993,7 @@ fn the_publisher_must_read_the_measure_fields_of_an_exact_release() {
 #[test]
 fn minimum_count_and_rounding_still_refuses_a_released_sum_and_names_the_exact_alternative() {
     let mut value = public_register_source(public_register_measures());
-    value["statisticalDatasets"]["records-by-category"]["disclosure"] =
-        json!({"type":"minimum-count-and-rounding","minimumCount":5,"roundingBase":5});
+    value["statisticalDatasets"]["records-by-category"]["disclosure"] = json!({"type":"minimum-count-and-rounding","minimumCount":5,"roundingBase":5,"contributor":{"type":"each-record"}});
     let failure = compile(&value).expect_err("a sum cannot be released with rounding");
     let refusal = failure
         .diagnostics()
@@ -3035,10 +3036,12 @@ fn the_definition_digest_differs_between_disclosure_methods() {
             .clone()
     };
     let exact = digest(json!({"type":"exact-public-values"}));
-    let rounded =
-        digest(json!({"type":"minimum-count-and-rounding","minimumCount":5,"roundingBase":5}));
-    let other =
-        digest(json!({"type":"minimum-count-and-rounding","minimumCount":5,"roundingBase":10}));
+    let rounded = digest(
+        json!({"type":"minimum-count-and-rounding","minimumCount":5,"roundingBase":5,"contributor":{"type":"each-record"}}),
+    );
+    let other = digest(
+        json!({"type":"minimum-count-and-rounding","minimumCount":5,"roundingBase":10,"contributor":{"type":"each-record"}}),
+    );
     assert_eq!(
         BTreeSet::from([exact, rounded, other]).len(),
         3,
@@ -3501,7 +3504,7 @@ fn a_distinct_count_limits_the_dataset_to_four_dimensions() {
         .path
         .ends_with("statisticalDatasets[id=records-by-category].dimensions"));
     assert!(refusal.message.contains(
-        "a dataset with a distinct count, a percentile or a released sum declares at most 4 dimensions, because its totals are computed over the records, not the base cells"
+        "a dataset with a distinct count, a percentile, a released sum or a contributor field declares at most 4 dimensions, because its totals are computed over the records, not the base cells"
     ));
     compile(&with_dimensions(
         json!([{"id":"parcels","type":"count"},{"id":"total","type":"sum","field":"amount"}]),
@@ -3892,7 +3895,7 @@ fn a_percentile_limits_the_dataset_to_four_dimensions_and_a_ratio_does_not() {
     assert!(
         refusal
             .message
-            .contains("a distinct count, a percentile or a released sum"),
+            .contains("a distinct count, a percentile, a released sum or a contributor field"),
         "{}",
         refusal.message
     );
@@ -4092,8 +4095,10 @@ fn a_sum_release_that_meets_every_rule_is_refused_only_by_the_hold() {
 #[test]
 fn every_release_grant_on_a_dataset_with_a_sum_is_held_even_without_a_publisher() {
     let mut read_releases = sum_release_source();
-    read_releases["statisticalDatasets"]["records-by-category"]["disclosure"] =
-        json!({"type":"minimum-count-and-rounding","minimumCount":5,"roundingBase":5});
+    read_releases["statisticalDatasets"]["records-by-category"]["disclosure"] = json!({
+        "type":"minimum-count-and-rounding","minimumCount":5,"roundingBase":5,
+        "contributor":{"type":"each-record"}
+    });
     grant(&mut read_releases, PUBLISHER, &[]);
     grant(&mut read_releases, ANALYST, &["read-live", "read-releases"]);
     let codes = codes_of(&read_releases);
@@ -4101,14 +4106,16 @@ fn every_release_grant_on_a_dataset_with_a_sum_is_held_even_without_a_publisher(
     assert_eq!(codes.last().unwrap(), HELD);
     // no sum-release rule other than the hold needs a publisher
     assert!(
-        !codes.contains(&code("disclosure-contributor-missing")),
+        !codes.contains(&code("disclosure-dominance-missing")),
         "{codes:?}"
     );
 
     // read-live alone keeps compiling
     let mut live = sum_release_source();
-    live["statisticalDatasets"]["records-by-category"]["disclosure"] =
-        json!({"type":"minimum-count-and-rounding","minimumCount":5,"roundingBase":5});
+    live["statisticalDatasets"]["records-by-category"]["disclosure"] = json!({
+        "type":"minimum-count-and-rounding","minimumCount":5,"roundingBase":5,
+        "contributor":{"type":"each-record"}
+    });
     grant(&mut live, PUBLISHER, &[]);
     grant(&mut live, ANALYST, &["read-live"]);
     compile(&live).expect("a live sum compiles");
@@ -4148,7 +4155,7 @@ fn a_missing_contributor_or_dominance_is_refused_on_the_disclosure() {
 }
 
 #[test]
-fn a_contributor_or_dominance_without_a_sum_or_a_publisher_is_refused() {
+fn a_dominance_percent_without_a_sum_or_a_publisher_is_refused() {
     let counts = || {
         let mut value = sum_release_source();
         value["statisticalDatasets"]["records-by-category"]["measures"] =
@@ -4161,34 +4168,191 @@ fn a_contributor_or_dominance_without_a_sum_or_a_publisher_is_refused() {
         grant(&mut value, ANALYST, &["read-live"]);
         value
     };
-    for (member, name) in [
-        ("contributor", "disclosure-contributor-unused"),
-        ("dominancePercent", "disclosure-dominance-unused"),
-    ] {
-        for build in [counts as fn() -> Value, unpublished as fn() -> Value] {
-            let mut value = build();
-            let disclosure = value["statisticalDatasets"]["records-by-category"]["disclosure"]
-                .as_object_mut()
-                .unwrap();
-            for other in ["contributor", "dominancePercent"] {
-                if other != member {
-                    disclosure.remove(other);
-                }
-            }
-            let refusal = diagnostic_for(&value, name);
-            assert!(refusal
-                .path
-                .ends_with("statisticalDatasets[id=records-by-category].disclosure"));
-        }
+    for build in [counts as fn() -> Value, unpublished as fn() -> Value] {
+        let value = build();
+        let refusal = diagnostic_for(&value, "disclosure-dominance-unused");
+        assert!(refusal
+            .path
+            .ends_with("statisticalDatasets[id=records-by-category].disclosure"));
+        let codes = codes_of(&value);
+        assert_eq!(
+            codes,
+            vec![code("disclosure-dominance-unused")],
+            "{codes:?}"
+        );
     }
-    // a count-only dataset with neither member compiles
-    compile(&{
-        let mut value = counts();
-        value["statisticalDatasets"]["records-by-category"]["disclosure"] =
-            json!({"type":"minimum-count-and-rounding","minimumCount":5,"roundingBase":5});
+}
+
+/// A count-only dataset under minimum-count-and-rounding whose publisher reads
+/// the `owner` reference, declaring `contributor` and no dominance rule.
+fn counted_contributors_source(contributor: Value) -> Value {
+    let mut value = sum_release_source();
+    value["statisticalDatasets"]["records-by-category"]["measures"] =
+        json!({"parcels": {"type":"count"}});
+    value["statisticalDatasets"]["records-by-category"]["disclosure"] = json!({
+        "type":"minimum-count-and-rounding","minimumCount":5,"roundingBase":5,
+        "contributor":contributor
+    });
+    value
+}
+
+#[test]
+fn a_protected_dataset_without_a_contributor_is_refused_and_told_both_types() {
+    let mut value = counted_contributors_source(json!({"type":"each-record"}));
+    value["statisticalDatasets"]["records-by-category"]["disclosure"]
+        .as_object_mut()
+        .unwrap()
+        .remove("contributor");
+    let failure = compile(&value).expect_err("a protected dataset names its contributor");
+    let all = errors(&failure);
+    assert_eq!(all.len(), 1, "{all:?}");
+    let refusal = all[0];
+    assert_eq!(refusal.code, code("disclosure-contributor-missing"));
+    assert!(refusal
+        .path
+        .ends_with("statisticalDatasets[id=records-by-category].disclosure"));
+    for named in ["each-record", "field", "reference field"] {
+        assert!(refusal.message.contains(named), "{}", refusal.message);
+    }
+    // the base fixture with no publisher and no sum is refused the same way
+    let mut live = source();
+    grant(&mut live, PUBLISHER, &[]);
+    grant(&mut live, READER, &[]);
+    grant(&mut live, ANALYST, &["read-live"]);
+    live["statisticalDatasets"]["records-by-category"]["disclosure"] =
+        json!({"type":"minimum-count-and-rounding","minimumCount":5,"roundingBase":5});
+    assert_eq!(
+        codes_of(&live),
+        vec![code("disclosure-contributor-missing")]
+    );
+    // exact-public-values counts no contributors and takes none
+    let mut exact = public_register_source(json!([{"id":"count","type":"count"}]));
+    exact["statisticalDatasets"]["records-by-category"]["disclosure"] =
+        json!({"type":"exact-public-values"});
+    compile(&exact).expect("an exact release needs no contributor");
+}
+
+#[test]
+fn a_contributor_without_a_sum_compiles_and_counts_contributors_only_for_a_field() {
+    for (contributor, counts) in [
+        (json!({"type":"field","field":"owner"}), true),
+        (json!({"type":"each-record"}), false),
+    ] {
+        let compiled = compile(&counted_contributors_source(contributor.clone()))
+            .unwrap_or_else(|failure| panic!("{contributor}: {:?}", failure.diagnostics()));
+        let dataset = &compiled.statistical_datasets()["records-by-category"];
+        assert!(dataset.sum_disclosure.is_none());
+        assert_eq!(
+            serde_json::to_value(&dataset.disclosure).unwrap()["contributor"],
+            contributor
+        );
+        // each-record keeps the release query a count of rows
+        assert_eq!(
+            dataset.releases_contributor_counts(),
+            counts,
+            "{contributor}"
+        );
+    }
+    // no publisher: the profile that computes the live cells reads the field
+    let mut live = counted_contributors_source(json!({"type":"field","field":"owner"}));
+    grant(&mut live, PUBLISHER, &[]);
+    grant(&mut live, ANALYST, &["read-live"]);
+    let compiled = compile(&live).expect("a live dataset with a contributor field compiles");
+    assert!(!compiled.statistical_datasets()["records-by-category"].releases_contributor_counts());
+}
+
+#[test]
+fn the_definition_digest_differs_between_each_record_and_a_contributor_field() {
+    let digest = |contributor: Value| {
+        compile(&counted_contributors_source(contributor))
+            .expect("compiles")
+            .statistical_datasets()["records-by-category"]
+            .definition_digest
+            .clone()
+    };
+    assert_ne!(
+        digest(json!({"type":"each-record"})),
+        digest(json!({"type":"field","field":"owner"}))
+    );
+}
+
+#[test]
+fn a_contributor_field_of_a_count_release_is_checked_like_the_one_of_a_sum() {
+    let path = "statisticalDatasets[id=records-by-category].disclosure.contributor.field";
+    let field = |name: &str| json!({"type":"field","field":name});
+    for (contributor, expected) in [
+        (field("missing"), "does not exist"),
+        (field("category"), "reference"),
+    ] {
+        let refusal = diagnostic_for(
+            &counted_contributors_source(contributor),
+            "disclosure-contributor-field",
+        );
+        assert!(refusal.path.ends_with(path), "{}", refusal.path);
+        assert!(refusal.message.contains(expected), "{}", refusal.message);
+    }
+    // the publisher cannot read the field
+    let mut unreadable = counted_contributors_source(field("owner"));
+    unreadable["accessProfiles"][PUBLISHER]["permissions"]["records"][0]["readableFields"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|field| field != "owner");
+    let refusal = diagnostic_for(&unreadable, "disclosure-contributor-field");
+    assert!(
+        refusal.message.contains("publisher `publisher`"),
+        "{}",
+        refusal.message
+    );
+    // no publisher: the live reader that computes the cells cannot read it
+    let mut live = counted_contributors_source(field("owner"));
+    grant(&mut live, PUBLISHER, &[]);
+    grant(&mut live, ANALYST, &["read-live"]);
+    live["accessProfiles"][ANALYST]["permissions"]["records"][0]["readableFields"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|field| field != "owner");
+    let refusal = diagnostic_for(&live, "disclosure-contributor-field");
+    assert!(refusal.path.ends_with(path), "{}", refusal.path);
+    assert!(refusal.message.contains("`analyst`"), "{}", refusal.message);
+}
+
+#[test]
+fn a_released_contributor_field_limits_a_count_release_to_four_dimensions() {
+    let with_five = |contributor: Value| {
+        let mut value = counted_contributors_source(contributor);
+        let fields = value["recordTypes"]["record"]["fields"]
+            .as_array_mut()
+            .unwrap();
+        let mut names = vec![json!("category")];
+        for index in 1..5 {
+            let id = format!("flag-{index}");
+            fields.push(
+                json!({"id":id,"type":"boolean","required":true,"classification":"internal"}),
+            );
+            names.push(json!(id));
+        }
+        for profile in [ANALYST, PUBLISHER] {
+            for member in ["readableFields", "filterableFields"] {
+                value["accessProfiles"][profile]["permissions"]["records"][0][member]
+                    .as_array_mut()
+                    .unwrap()
+                    .extend(names.iter().skip(1).cloned());
+            }
+        }
+        value["statisticalDatasets"]["records-by-category"]["dimensions"] = json!(names);
         value
-    })
-    .expect("a count-only release needs neither member");
+    };
+    compile(&with_five(json!({"type":"each-record"})))
+        .expect("each-record counts rows over any number of dimensions");
+    let refusal = diagnostic_for(
+        &with_five(json!({"type":"field","field":"owner"})),
+        "non-additive-dimensions",
+    );
+    assert!(
+        refusal.message.contains("a contributor field"),
+        "{}",
+        refusal.message
+    );
 }
 
 #[test]
@@ -4473,8 +4637,7 @@ fn means_ratios_and_percentiles_are_still_refused_for_release_and_name_what_is_c
                 {"id":"owners","type":"distinct-count","field":"owner"},
                 measure
             ]));
-        value["statisticalDatasets"]["records-by-category"]["disclosure"] =
-            json!({"type":"minimum-count-and-rounding","minimumCount":5,"roundingBase":5});
+        value["statisticalDatasets"]["records-by-category"]["disclosure"] = json!({"type":"minimum-count-and-rounding","minimumCount":5,"roundingBase":5,"contributor":{"type":"each-record"}});
         let refusal = diagnostic_for(&value, "measure-release-unsupported");
         assert!(
             refusal.message.contains("counts, distinct counts"),

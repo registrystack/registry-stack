@@ -19,7 +19,7 @@ use registry_breg::statistics::{CellFilter, CellFilterRefusal, MAX_SELECTED_CODE
 /// without sums does.
 fn apply_count_disclosure(
     cells: &mut [Cell],
-    method: DisclosureMethod,
+    method: &DisclosureMethod,
 ) -> Result<(), StatisticsError> {
     let inputs = vec![CellDisclosureInput::default(); cells.len()];
     apply_protected_disclosure(cells, &inputs, method, &[], &BTreeSet::new()).map(|_| ())
@@ -405,9 +405,10 @@ fn disclosure_threshold_rounding_and_halves_up_are_exact() {
     let mut cells = cells_with_values(&[0, 1, 4, 5, 7, 8]);
     apply_count_disclosure(
         &mut cells,
-        DisclosureMethod::MinimumCountAndRounding {
+        &DisclosureMethod::MinimumCountAndRounding {
             minimum_count: 5,
             rounding_base: 5,
+            contributor: Contributor::EachRecord,
         },
     )
     .unwrap();
@@ -429,9 +430,10 @@ fn disclosure_threshold_rounding_and_halves_up_are_exact() {
     let mut exact_half = cells_with_values(&[6]);
     apply_count_disclosure(
         &mut exact_half,
-        DisclosureMethod::MinimumCountAndRounding {
+        &DisclosureMethod::MinimumCountAndRounding {
             minimum_count: 2,
             rounding_base: 4,
+            contributor: Contributor::EachRecord,
         },
     )
     .unwrap();
@@ -443,9 +445,10 @@ fn disclosure_threshold_rounding_and_halves_up_are_exact() {
     let mut rounded_to_zero = cells_with_values(&[2]);
     apply_count_disclosure(
         &mut rounded_to_zero,
-        DisclosureMethod::MinimumCountAndRounding {
+        &DisclosureMethod::MinimumCountAndRounding {
             minimum_count: 2,
             rounding_base: 10,
+            contributor: Contributor::EachRecord,
         },
     )
     .unwrap();
@@ -462,9 +465,10 @@ fn disclosure_property_values_are_null_zero_or_a_rounding_multiple() {
             let mut cells = cells_with_values(&(0..=200).collect::<Vec<_>>());
             apply_count_disclosure(
                 &mut cells,
-                DisclosureMethod::MinimumCountAndRounding {
+                &DisclosureMethod::MinimumCountAndRounding {
                     minimum_count,
                     rounding_base,
+                    contributor: Contributor::EachRecord,
                 },
             )
             .unwrap();
@@ -486,9 +490,10 @@ fn rounded_zero_exists_only_below_half_of_the_rounding_base() {
             let mut cells = cells_with_values(&(0..=200).collect::<Vec<_>>());
             apply_count_disclosure(
                 &mut cells,
-                DisclosureMethod::MinimumCountAndRounding {
+                &DisclosureMethod::MinimumCountAndRounding {
                     minimum_count,
                     rounding_base,
+                    contributor: Contributor::EachRecord,
                 },
             )
             .unwrap();
@@ -517,10 +522,11 @@ fn accepted_suppression_residual_is_pinned_for_four_plus_four_and_seven_ones() {
     let parameters = DisclosureMethod::MinimumCountAndRounding {
         minimum_count: 5,
         rounding_base: 5,
+        contributor: Contributor::EachRecord,
     };
-    let recovered_two = candidates_consistent_with_published_total(2, parameters, 10);
+    let recovered_two = candidates_consistent_with_published_total(2, &parameters, 10);
     assert_eq!(recovered_two, vec![vec![4, 4]]);
-    let recovered_seven = candidates_consistent_with_published_total(7, parameters, 5);
+    let recovered_seven = candidates_consistent_with_published_total(7, &parameters, 5);
     assert_eq!(recovered_seven, vec![vec![1, 1, 1, 1, 1, 1, 1]]);
 }
 
@@ -646,13 +652,13 @@ fn cells_with_values(values: &[u64]) -> Vec<Cell> {
 
 fn candidates_consistent_with_published_total(
     cell_count: usize,
-    parameters: DisclosureMethod,
+    parameters: &DisclosureMethod,
     published_total: u64,
 ) -> Vec<Vec<u64>> {
     fn recurse(
         current: &mut Vec<u64>,
         cell_count: usize,
-        parameters: DisclosureMethod,
+        parameters: &DisclosureMethod,
         published_total: u64,
         found: &mut Vec<Vec<u64>>,
     ) {
@@ -665,7 +671,7 @@ fn candidates_consistent_with_published_total(
             }
             return;
         }
-        let DisclosureMethod::MinimumCountAndRounding { minimum_count, .. } = parameters else {
+        let &DisclosureMethod::MinimumCountAndRounding { minimum_count, .. } = parameters else {
             unreachable!("the candidate search runs under minimum-count-and-rounding");
         };
         for value in 1..minimum_count {
@@ -728,6 +734,7 @@ fn release_document() -> StatisticsDocument {
             DisclosureMethod::MinimumCountAndRounding {
                 minimum_count: 5,
                 rounding_base: 5,
+                contributor: Contributor::EachRecord,
             },
         )),
         selection: None,
@@ -1358,6 +1365,7 @@ fn disclosure_control_refuses_a_cell_that_is_not_a_count() {
     let parameters = DisclosureMethod::MinimumCountAndRounding {
         minimum_count: 5,
         rounding_base: 5,
+        contributor: Contributor::EachRecord,
     };
     for cell in [
         measure_cell("total", decimal("12.50"), CellStatus::Exact),
@@ -1369,7 +1377,7 @@ fn disclosure_control_refuses_a_cell_that_is_not_a_count() {
         ];
         assert!(
             matches!(
-                apply_count_disclosure(&mut cells, parameters),
+                apply_count_disclosure(&mut cells, &parameters),
                 Err(StatisticsError::InvalidDocument(_))
             ),
             "{cell:?}"
@@ -1470,7 +1478,7 @@ fn exact_public_values_leave_every_cell_as_computed() {
         measure_cell("average", decimal("3.25"), CellStatus::Exact),
     ];
     let computed = cells.clone();
-    apply_count_disclosure(&mut cells, DisclosureMethod::ExactPublicValues).unwrap();
+    apply_count_disclosure(&mut cells, &DisclosureMethod::ExactPublicValues).unwrap();
     assert_eq!(cells, computed);
 }
 
@@ -1479,6 +1487,7 @@ fn both_disclosure_documents_serialize_to_their_exact_bytes() {
     let minimum = DisclosureDocument::from(DisclosureMethod::MinimumCountAndRounding {
         minimum_count: 5,
         rounding_base: 10,
+        contributor: Contributor::EachRecord,
     });
     assert_eq!(
         serde_json::to_string(&minimum).unwrap(),
@@ -1756,9 +1765,10 @@ fn disclosure_suppresses_and_rounds_a_distinct_count_on_its_own_value() {
     let mut cells = vec![cell("count", 8), cell("owners", 2), cell("owners", 7)];
     apply_count_disclosure(
         &mut cells,
-        DisclosureMethod::MinimumCountAndRounding {
+        &DisclosureMethod::MinimumCountAndRounding {
             minimum_count: 5,
             rounding_base: 5,
+            contributor: Contributor::EachRecord,
         },
     )
     .unwrap();
@@ -2013,10 +2023,19 @@ fn the_widest_ratio_and_percentile_follow_their_operands_and_field() {
 
 // ---- protected release of sums ----
 
-const SUM_MINIMUM: DisclosureMethod = DisclosureMethod::MinimumCountAndRounding {
-    minimum_count: 5,
-    rounding_base: 5,
-};
+fn sum_minimum() -> DisclosureMethod {
+    sum_minimum_with(Contributor::Field {
+        field: "owner".to_owned(),
+    })
+}
+
+fn sum_minimum_with(contributor: Contributor) -> DisclosureMethod {
+    DisclosureMethod::MinimumCountAndRounding {
+        minimum_count: 5,
+        rounding_base: 5,
+        contributor,
+    }
+}
 
 fn sum_measures() -> Vec<Measure> {
     vec![
@@ -2065,7 +2084,13 @@ fn protect(
     cells: &mut [Cell],
     inputs: &[CellDisclosureInput],
 ) -> Result<Vec<CellSuppression>, StatisticsError> {
-    apply_protected_disclosure(cells, inputs, SUM_MINIMUM, &sum_measures(), &integer_sums())
+    apply_protected_disclosure(
+        cells,
+        inputs,
+        &sum_minimum(),
+        &sum_measures(),
+        &integer_sums(),
+    )
 }
 
 fn reasons(suppressions: &[CellSuppression]) -> Vec<(usize, SuppressionReason)> {
@@ -2309,9 +2334,6 @@ fn a_negative_or_malformed_int64_sum_and_a_short_input_list_are_errors() {
 
 fn sum_disclosure() -> SumDisclosure {
     SumDisclosure {
-        contributor: Contributor::Field {
-            field: "owner".to_owned(),
-        },
         dominance_percent: 15,
         integer_sums: integer_sums(),
     }
@@ -2339,18 +2361,18 @@ fn sum_document_cells() -> Vec<Cell> {
 
 #[test]
 fn the_release_document_of_a_sum_names_the_contributor_and_the_rules_but_never_p() {
-    let disclosure = DisclosureDocument::for_release(SUM_MINIMUM, Some(&sum_disclosure()));
+    let disclosure = DisclosureDocument::for_release(&sum_minimum(), Some(&sum_disclosure()));
     let text = serde_json::to_string(&disclosure).unwrap();
     assert_eq!(
         text,
         r#"{"method":"minimum-count-and-rounding","minimumCount":5,"roundingBase":5,"roundingRule":"nearest-multiple-halves-up","totals":"rounded-independently","contributor":{"type":"field","field":"owner"},"dominanceRule":"p-percent","sumTotals":"suppressed-when-containing-a-suppressed-sum"}"#
     );
-    let each = SumDisclosure {
-        contributor: Contributor::EachRecord,
-        ..sum_disclosure()
-    };
-    let text =
-        serde_json::to_string(&DisclosureDocument::for_release(SUM_MINIMUM, Some(&each))).unwrap();
+    let each = sum_minimum_with(Contributor::EachRecord);
+    let text = serde_json::to_string(&DisclosureDocument::for_release(
+        &each,
+        Some(&sum_disclosure()),
+    ))
+    .unwrap();
     assert!(
         text.contains(r#""contributor":{"type":"each-record"}"#),
         "{text}"
@@ -2369,13 +2391,19 @@ fn the_release_document_of_a_sum_names_the_contributor_and_the_rules_but_never_p
         assert!(!canonical.contains(forbidden), "{forbidden} in {canonical}");
     }
     // A count-only release states nothing about sums.
-    let count_only = DisclosureDocument::for_release(SUM_MINIMUM, None);
-    assert_eq!(count_only, DisclosureDocument::from(SUM_MINIMUM));
+    let count_only = DisclosureDocument::for_release(&sum_minimum(), None);
+    assert_eq!(count_only, DisclosureDocument::from(sum_minimum()));
+    assert!(
+        !serde_json::to_string(&count_only)
+            .unwrap()
+            .contains("contributor"),
+        "a count-only release states no contributor"
+    );
 }
 
 #[test]
 fn validate_document_admits_sums_only_with_the_sum_members_and_a_fitting_status() {
-    let with_sum = DisclosureDocument::for_release(SUM_MINIMUM, Some(&sum_disclosure()));
+    let with_sum = DisclosureDocument::for_release(&sum_minimum(), Some(&sum_disclosure()));
     canonical_document_and_digest(&sum_release_document(
         with_sum.clone(),
         sum_document_cells(),
@@ -2388,7 +2416,7 @@ fn validate_document_admits_sums_only_with_the_sum_members_and_a_fitting_status(
     canonical_document_and_digest(&sum_release_document(with_sum.clone(), suppressed)).unwrap();
 
     // a sum without the three members
-    let bare = DisclosureDocument::from(SUM_MINIMUM);
+    let bare = DisclosureDocument::from(sum_minimum());
     assert!(
         canonical_document_and_digest(&sum_release_document(bare, sum_document_cells())).is_err()
     );

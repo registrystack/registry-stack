@@ -501,7 +501,7 @@ fn dataset_inventory_includes_dataset_only_profile_authentication() {
     source["project"]["timezone"] = json!("UTC");
     source["statisticalDatasets"] = json!({"directory-counts": {"label":"Directory counts", "recordType":"directory-entry", "population":"active eq true",
         "period":{"type":"flow", "field":"event-date", "granularity":"month", "firstPeriod":"2025-01"},
-        "dimensions":["active"], "disclosure":{"type":"minimum-count-and-rounding","minimumCount":5, "roundingBase":5}}});
+        "dimensions":["active"], "disclosure":{"type":"minimum-count-and-rounding","minimumCount":5, "roundingBase":5,"contributor":{"type":"each-record"}}}});
     source["accessProfiles"].as_object_mut().unwrap().extend([
         ("statistics-publisher".to_owned(), json!({"principalClaim":"registry_principal", "requiredScopes":["statistics:publish"],
             "permissions":{"records":[{"recordType":"directory-entry", "operations":["list"], "readableFields":["active","event-date"],

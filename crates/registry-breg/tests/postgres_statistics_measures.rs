@@ -665,7 +665,7 @@ fn registry_source(dimensions: &[&str], measures: Value) -> Value {
         "statisticalDatasets":{"records-by-category": {"recordType":"record","population":"active eq true",
             "period":{"type":"flow","field":"event-date","granularity":"month","firstPeriod":"2025-01"},
             "dimensions":dimensions,"measures":source_bytes::keyed_measures(measures),
-            "disclosure":{"type":"minimum-count-and-rounding","minimumCount":5,"roundingBase":5}
+            "disclosure":{"type":"minimum-count-and-rounding","minimumCount":5,"roundingBase":5,"contributor":{"type":"each-record"}}
         }}
     })
 }
