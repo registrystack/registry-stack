@@ -87,6 +87,8 @@ fn fixture_signer() -> LocalJwkSigner {
     let signing_key = SigningKey::generate();
     let public = signing_key.verifying_key().to_sec1_point(false);
     let mut private_jwk = PrivateJwk {
+        pub_key: None,
+        priv_key: None,
         kty: "EC".to_owned(),
         kid: None,
         alg: Some("ES256".to_owned()),

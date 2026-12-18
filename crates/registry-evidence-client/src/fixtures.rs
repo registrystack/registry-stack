@@ -80,6 +80,8 @@ pub(crate) fn signed_evidence() -> SignedEvidenceFixture {
     let signing_key = SigningKey::generate();
     let public = signing_key.verifying_key().to_sec1_point(false);
     let mut signing_key = PrivateJwk {
+        pub_key: None,
+        priv_key: None,
         kty: "EC".to_owned(),
         kid: None,
         alg: Some("ES256".to_owned()),

@@ -230,6 +230,7 @@ pub fn holder_jwk(key: &HolderPublicKey) -> Result<PublicJwk, SdJwtVcMappingErro
         return Err(SdJwtVcMappingError::HolderKey);
     }
     Ok(PublicJwk {
+        pub_key: None,
         kty: key.kty.clone(),
         kid: key.kid.clone(),
         alg: Some(SigningAlgorithm::Es256.jwa_name().to_string()),
