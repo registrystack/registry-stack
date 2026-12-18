@@ -1239,20 +1239,26 @@ pub(crate) async fn append_run_audit(
     audit: &RegistryAudit,
     record: Value,
 ) -> Result<(), IngestionStoreError> {
+    audit
+        .append(run_audit_entry(record)?)
+        .await
+        .map_err(|_| IngestionStoreError::Unavailable)
+}
+
+/// The audit entry of one run record, under the request correlation it
+/// names or else its run.
+pub(crate) fn run_audit_entry(record: Value) -> Result<AuditEntry, IngestionStoreError> {
     let correlation = record
         .get("correlation")
         .or_else(|| record.get("runId"))
         .and_then(Value::as_str)
         .ok_or(IngestionStoreError::InvalidInput)?
         .to_owned();
-    audit
-        .append(AuditEntry::response(
-            INGESTION_AUDIT_SCHEMA,
-            correlation,
-            record,
-        ))
-        .await
-        .map_err(|_| IngestionStoreError::Unavailable)
+    Ok(AuditEntry::response(
+        INGESTION_AUDIT_SCHEMA,
+        correlation,
+        record,
+    ))
 }
 
 /// The party and its basis belong to the current request, including when

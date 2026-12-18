@@ -48,6 +48,14 @@
   Rust and Python clients add `statistics_read` and `statistics_batch_read`,
   and the Node client `statisticsRead` and `statisticsBatchRead`. Fixes
   #3050. Fixes #3049.
+- Fixed: a Record mutation, Batch, or immediate Action whose caller is canceled
+  after its COMMIT was sent, as when a deadline passes during a deferred
+  trigger, no longer answers its audit attempt `unfinished` when the change
+  committed. A task outside the caller reads the transaction's status back and
+  appends the committed terminal entry once that status is committed and the
+  change's stored idempotency result is present. A change that rolled back, or
+  whose outcome cannot be read back within 30 seconds, still answers
+  `unfinished`. Fixes #1611.
 
 ## 0.60.0
 

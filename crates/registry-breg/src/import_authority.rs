@@ -368,18 +368,31 @@ pub(crate) async fn append_transitions(
     audit: &crate::audit::RegistryAudit,
     records: Vec<Value>,
 ) -> Result<(), ImportAuthorityError> {
-    for record in records {
-        let correlation = record
-            .get("authorityId")
-            .and_then(Value::as_str)
-            .ok_or(ImportAuthorityError::Unavailable)?
-            .to_owned();
+    for entry in transition_entries(records)? {
         audit
-            .append(AuditEntry::response(AUDIT_SCHEMA, correlation, record))
+            .append(entry)
             .await
             .map_err(|_| ImportAuthorityError::Unavailable)?;
     }
     Ok(())
+}
+
+/// The audit entry of each transition record, under the correlation of the
+/// authority it moved.
+pub(crate) fn transition_entries(
+    records: Vec<Value>,
+) -> Result<Vec<AuditEntry>, ImportAuthorityError> {
+    records
+        .into_iter()
+        .map(|record| {
+            let correlation = record
+                .get("authorityId")
+                .and_then(Value::as_str)
+                .ok_or(ImportAuthorityError::Unavailable)?
+                .to_owned();
+            Ok(AuditEntry::response(AUDIT_SCHEMA, correlation, record))
+        })
+        .collect()
 }
 
 /// Move one open authority to a terminal status and collect its transition

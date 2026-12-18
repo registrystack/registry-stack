@@ -1204,6 +1204,78 @@ async fn real_postgres_mutation_commit_failure_is_answered_unfinished_not_refuse
     database.cleanup().await;
 }
 
+/// A caller canceled once its COMMIT was sent does not take the mutation's
+/// audit with it. The change commits during a deferred trigger the caller
+/// stopped waiting on, and its attempt is answered once, by the committed
+/// terminal entry, never `unfinished`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn real_postgres_mutation_canceled_during_commit_is_answered_by_its_committed_terminal() {
+    let database = TestDatabase::create(4).await;
+    let (compiled, identity, pool) = prepared_mutation_registry(&database).await;
+    let create_plan = MutationPlan::from_compiled(&compiled, "records.widget.create")
+        .expect("create plan comes from the compiled inventory");
+    let claims = mutation_claims(&compiled, PRINCIPAL_CANARY, "zone-a");
+    let table = &compiled.entities()["widget"].physical_table;
+    database.slow_commits_inserting_into(table).await;
+
+    let before = durable_counts(&database, table).await;
+    let coordinator = audited_coordinator(&database, &identity);
+    let caller = tokio::spawn({
+        let pool = pool.clone();
+        async move {
+            let mut client = pool
+                .get_for_test()
+                .await
+                .expect("runtime connection is available");
+            coordinator
+                .execute(
+                    &mut client,
+                    create_request(
+                        &create_plan,
+                        "canceled-during-commit",
+                        &claims,
+                        RECORD_RECOVERY,
+                        "canceled-during-commit-label",
+                        Some(6),
+                    ),
+                )
+                .await
+        }
+    });
+    database.wait_for_slowed_commit().await;
+    caller.abort();
+    assert!(caller
+        .await
+        .expect_err("the caller is canceled while its COMMIT is in flight")
+        .is_cancelled());
+
+    let entries = database.wait_for_audit_entries(2).await;
+    let after = durable_counts(&database, table).await;
+    assert_eq!(after.current, before.current + 1, "the change committed");
+    assert_eq!(after.revisions, before.revisions + 1);
+    assert_eq!(after.idempotency, before.idempotency + 1);
+    let journal = entries
+        .iter()
+        .map(|entry| {
+            (
+                entry["phase"].as_str().unwrap_or_default(),
+                entry["record"]["phase"].as_str().unwrap_or_default(),
+            )
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        journal,
+        [("request", "attempt"), ("response", "terminal")],
+        "the canceled caller's committed change is answered by its terminal entry"
+    );
+    assert_eq!(entries[1]["record"]["outcome"], "committed");
+    assert_eq!(entries[0]["correlation"], entries[1]["correlation"]);
+    database.assert_every_audit_request_answered_once();
+
+    drop(pool);
+    database.cleanup().await;
+}
+
 /// Two runtimes over one database each own their audit writer. Their
 /// concurrent mutations commit independently, and every request entry is
 /// answered by exactly one response entry carrying its correlation.

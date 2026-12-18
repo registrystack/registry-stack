@@ -702,6 +702,104 @@ async fn real_postgres_batch_is_bounded_authorized_atomic_and_exactly_replayable
     database.cleanup().await;
 }
 
+/// A batch caller canceled once its COMMIT was sent does not take the batch's
+/// audit with it. The batch commits during a deferred trigger the caller
+/// stopped waiting on, and its attempt is answered once, by the committed
+/// terminal entry, never `unfinished`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn real_postgres_batch_canceled_during_commit_is_answered_by_its_committed_terminal() {
+    let database = TestDatabase::create(8).await;
+    let (migration, migration_task) = database.connect_migration().await;
+    let registry = Arc::new(compiled_registry());
+    install_compiled_schema(&migration, &registry, &database.runtime_role)
+        .await
+        .expect("migration installs the compiler-owned schema");
+    let identity = initialize_compiled_registry_state_for_test(
+        &migration,
+        &database.runtime_role,
+        &registry,
+        RegistryStateTestIdentity {
+            package_id: "batch-registry",
+            database_id: "batch-database",
+            label: "package-batch-1",
+        },
+    )
+    .await
+    .expect("active package identity is initialized");
+    migration_task.abort();
+    let pool = database
+        .runtime_config
+        .build_pool()
+        .expect("bounded runtime pool builds");
+    let lock_key = RegistryLockKey::derive("batch-registry").expect("lock key is valid");
+    let audit = database.audit(
+        AuditProfile::production_from_secret_bytes(vec![0x6b; 32].into())
+            .expect("test audit profile is keyed"),
+    );
+    let app = mutation_router(pool, registry.clone(), identity, lock_key, audit, None);
+    let table = &registry.entities()["widget"].physical_table;
+    database.slow_commits_inserting_into(table).await;
+
+    let before = effect_counts(&database, table).await;
+    let journal_before = database.audit_entries().len();
+    let caller = tokio::spawn({
+        let app = app.clone();
+        async move {
+            send_json(
+                &app,
+                "/v1/records/widgets:batch",
+                Some(claims(PRINCIPAL, "case-management", "zone-a")),
+                "canceled-during-commit-batch",
+                json!({"items": [{"operation":"create", "data": {
+                    "jurisdiction":"zone-a", "label":"canceled-during-commit",
+                    "secret":"not-disclosed", "quantity":7
+                }}]}),
+            )
+            .await
+            .status()
+        }
+    });
+    database.wait_for_slowed_commit().await;
+    caller.abort();
+    assert!(caller
+        .await
+        .expect_err("the caller is canceled while its COMMIT is in flight")
+        .is_cancelled());
+
+    let entries = database.wait_for_audit_entries(journal_before + 2).await;
+    let after = effect_counts(&database, table).await;
+    assert_eq!(after.current, before.current + 1, "the batch committed");
+    assert_eq!(after.revisions, before.revisions + 1);
+    assert_eq!(after.idempotency, before.idempotency + 1);
+    let batch_entries = &entries[journal_before..];
+    let journal = batch_entries
+        .iter()
+        .map(|entry| {
+            (
+                entry["phase"].as_str().unwrap_or_default(),
+                entry["record"]["phase"].as_str().unwrap_or_default(),
+            )
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        journal,
+        [("request", "attempt"), ("response", "terminal")],
+        "the canceled caller's committed batch is answered by its terminal entry"
+    );
+    assert_eq!(
+        batch_entries[1]["record"]["operationId"],
+        "records.widget.batch"
+    );
+    assert_eq!(batch_entries[1]["record"]["outcome"], "committed");
+    assert_eq!(
+        batch_entries[0]["correlation"],
+        batch_entries[1]["correlation"]
+    );
+    database.assert_every_audit_request_answered_once();
+
+    database.cleanup().await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn timer_batch_stages_once_in_canonical_order_and_rolls_back_after_staging() {
     let database = TestDatabase::create(8).await;
