@@ -80,8 +80,18 @@ struct TestControls {
     refuse_identity: AtomicBool,
     refused_connections: Mutex<BTreeSet<usize>>,
     interleave: Mutex<BTreeMap<usize, String>>,
+    /// Before connection N opens, another session runs the statement in an
+    /// open transaction, holding its row locks, and ends it after the delay:
+    /// a commit still in flight when the dispatcher reads.
+    in_flight: Mutex<BTreeMap<usize, InFlight>>,
     attempt_hold: Mutex<Option<Arc<AuditHold>>>,
     terminal_hold: Mutex<Option<Arc<AuditHold>>>,
+}
+
+struct InFlight {
+    statement: String,
+    hold: Duration,
+    commit: bool,
 }
 
 #[derive(Default)]
@@ -252,6 +262,33 @@ impl DispatchStore for TestStore {
             .remove(&number);
         if let Some(statement) = interleave {
             client.batch_execute(&statement).await?;
+        }
+        let in_flight = self
+            .controls
+            .in_flight
+            .lock()
+            .expect("in-flight lock")
+            .remove(&number);
+        if let Some(in_flight) = in_flight {
+            let (other, connection) = tokio_postgres::connect(&self.url, NoTls).await?;
+            tokio::spawn(async move {
+                let _closed = connection.await;
+            });
+            other
+                .batch_execute(&format!("BEGIN; {}", in_flight.statement))
+                .await?;
+            tokio::spawn(async move {
+                tokio::time::sleep(in_flight.hold).await;
+                let end = if in_flight.commit {
+                    "COMMIT"
+                } else {
+                    "ROLLBACK"
+                };
+                other
+                    .batch_execute(end)
+                    .await
+                    .expect("the other session ends");
+            });
         }
         Ok(Box::new(Box::new(client)))
     }
@@ -2754,6 +2791,95 @@ async fn a_claim_with_unreadable_commit_fate_answers_unknown_and_never_sends() {
             "attempt_interrupted:unknown:g1:a1"
         ]
     );
+}
+
+/// A claim whose expiry commit the server refuses, read back while another
+/// session holds the job row in an open transaction that writes `expired`.
+async fn read_back_beside_an_open_transaction(
+    commit: bool,
+    hold: Duration,
+) -> (String, Vec<String>) {
+    let harness = harness().await;
+    let expiring = enqueue_message(
+        &harness,
+        &Message {
+            expires_in_ms: -1_000,
+            ..Message::default()
+        },
+    )
+    .await;
+    // Only the claim's session sets the flag, so the other session commits.
+    harness
+        .admin
+        .batch_execute(&format!(
+            "CREATE FUNCTION {0}.refuse_claim_expiry() RETURNS trigger LANGUAGE plpgsql AS $$
+             BEGIN
+               IF current_setting('dispatch_test.refuse_expiry', true) = 'on' THEN
+                 RAISE EXCEPTION 'expiry commit refused';
+               END IF;
+               RETURN NULL;
+             END $$;
+             CREATE CONSTRAINT TRIGGER refuse_claim_expiry
+             AFTER UPDATE ON {0}.{JOB_TABLE} DEFERRABLE INITIALLY DEFERRED
+             FOR EACH ROW WHEN (NEW.state = 'expired')
+             EXECUTE FUNCTION {0}.refuse_claim_expiry();",
+            harness.schema
+        ))
+        .await
+        .expect("the claim's expiry commit is refused");
+    harness.controls.connections.store(0, Ordering::SeqCst);
+    harness
+        .controls
+        .interleave
+        .lock()
+        .expect("interleave lock")
+        .insert(1, "SET dispatch_test.refuse_expiry = 'on'".to_owned());
+    harness
+        .controls
+        .in_flight
+        .lock()
+        .expect("in-flight lock")
+        .insert(
+            2,
+            InFlight {
+                statement: format!(
+                    "UPDATE {}.{JOB_TABLE}
+                    SET state = 'expired', next_attempt_at = NULL,
+                        expired_at = transaction_timestamp()
+                  WHERE message_id = '{}'",
+                    harness.schema,
+                    expiring.id()
+                ),
+                hold,
+                commit,
+            },
+        );
+
+    assert!(dispatcher(&harness).claim().await.is_err());
+    tokio::time::sleep(hold + Duration::from_millis(200)).await;
+    (
+        state_row(&harness, &expiring).await.state,
+        audit_trail(&harness, &expiring).await,
+    )
+}
+
+/// A commit still in flight when the dispatcher reads back is waited for, so
+/// an expiry that lands after the read is never journaled refused.
+#[tokio::test]
+async fn a_claim_read_back_waits_for_a_commit_still_in_flight() {
+    let (state, trail) =
+        read_back_beside_an_open_transaction(true, Duration::from_millis(300)).await;
+    assert_eq!(state, "expired");
+    assert_eq!(trail, vec!["expired_unfinished:unknown:g1:a0"]);
+}
+
+/// A row lock held past the read-back's lock wait leaves the outcome
+/// unknown, even though the other transaction later rolls back.
+#[tokio::test]
+async fn a_claim_read_back_that_cannot_take_the_row_lock_is_unfinished() {
+    let (state, trail) = read_back_beside_an_open_transaction(false, Duration::from_secs(3)).await;
+    assert_eq!(state, "pending");
+    assert_eq!(trail, vec!["expired_unfinished:unknown:g1:a0"]);
 }
 
 #[tokio::test]
