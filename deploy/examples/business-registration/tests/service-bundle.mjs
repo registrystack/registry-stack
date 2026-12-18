@@ -527,7 +527,7 @@ export async function stubBreg() {
 export const webhookCaller = Object.freeze({ kind: 'service', via: 'webhook', role: null, clientId: 'webhook' })
 
 // The request headers Session's check has Envoy remove from a machine or webhook call before
-// it reaches the function host, as crates/registry-session/src/wire.rs names them.
+// it reaches the function host, as the wire module of the registry-session crate names them.
 const serviceCallRemoves = [
   'authorization', 'cookie', 'registry-run-id', 'registry-run-step', 'registry-run-attempt', 'registry-run-timeout',
   'registry-acting-for', 'registry-acting-for-actor', 'txn-token',
@@ -654,7 +654,7 @@ export async function startSession({ manifest, breg, credential, person, passes 
   // Session's webhook check and pass release listener, as rstack dev's Session gateway reaches
   // them: each delivery to a function is admitted under its webhook-id as its event, received at
   // receivedAt, with the call headers prepareCall sets and the removals Session's check names.
-  // Its signature is not checked: crates/registry-session/tests/webhook.rs covers verification.
+  // Its signature is not checked: the registry-session crate's webhook tests cover verification.
   const webhookChecks = new Set()
   async function startWebhookCheck({ receivedAt }) {
     const server = createServer(async (request, response) => {
