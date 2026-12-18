@@ -7,8 +7,10 @@
   PostgreSQL. The runtime `audit` block takes the shared members:
   `hashKeyRef` (required), `destination` (`file`, the default, or `stdout`),
   `path` (required with `file`), `rotateBytes` and `retentionDays`.
-  Each exchange writes a durable request entry before any source I/O and a
-  response entry when it answers. Callers appear as keyed `hmac-sha256:`
+  Each exchange writes a request entry before any source I/O and a response
+  entry when it answers. With `file` the request entry is synced to disk
+  first. With `stdout` it is handed to the collector first, and its
+  durability is the collector's. Callers appear as keyed `hmac-sha256:`
   references, never a subject. `adapterctl check --runtime-config` refuses an
   `audit` block that `adapter serve` would refuse, such as a file destination
   without `path`, with `adapter.runtime.invalid-audit`.
@@ -53,6 +55,19 @@
   `adapter_journal_events` if you must keep its history, then drop both
   tables yourself. The `adapter_retention_sweep_failures_total` metric no
   longer has a `journal` store.
+- Migration for containers and replicas: with `file`, a container needs a
+  writable, persistent, owner-only directory mounted at the directory of
+  `audit.path`, or `audit.destination: stdout`. The release image carries no
+  writable directory, so without the mount the facade refuses to start, and
+  scratch storage loses the journal on every restart. Two replicas cannot
+  share one `audit.path`: the file destination takes a single-writer lock.
+  Give each replica its own path, or use `stdout`, and collect the journal
+  from every replica. Caller references match across replicas only with the
+  same `audit.hashKeyRef` key and runtime `id`.
+- The runtime format requires the `audit` block, and a facade uses it only
+  when it serves a project. A payment-only host
+  (`adapter serve --payments-config` without `--project`) never opens it, and
+  payment audit rows stay in PostgreSQL.
 
 ## 0.60.0
 

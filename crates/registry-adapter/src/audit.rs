@@ -5,8 +5,10 @@
 //!
 //! Each exchange is one `request` entry and its `response` entries, both
 //! correlated by the exchange id. The `request` entry carries the
-//! `exchangeCreated` event and is durable before the source is called: a
-//! refused `request` entry refuses the call, and no source I/O happens. The
+//! `exchangeCreated` event and is accepted by the destination before the
+//! source is called (synced to disk with `file`, handed to the collector
+//! with `stdout`): a refused `request` entry refuses the call, and no source
+//! I/O happens. The
 //! `response` entry carries the events that followed (sends, redeliveries,
 //! handled failures, breaker events, resume steps and recovery checks) and
 //! the outcome. A refusal that calls no source is one `response` entry. An

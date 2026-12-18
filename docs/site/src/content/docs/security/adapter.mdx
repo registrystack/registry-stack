@@ -59,8 +59,10 @@ TLS certificate.
 
 The facade's audit journal records exchanges through the platform audit writer, with operation
 metadata and keyed caller references. It excludes request and response bodies, field values,
-filled query strings, tokens and secrets. Each exchange writes a durable request entry before any source
-I/O. When the journal cannot take an entry, the call is refused and the source is never contacted.
+filled query strings, tokens and secrets. Each exchange writes a request entry before any source
+I/O. With the `file` destination that entry is synced to disk first. With `stdout` it is handed to
+the collector first, and its durability is the collector's. When the journal cannot take an entry,
+the call is refused and the source is never contacted.
 A write commits its custody in PostgreSQL before its final entry, so a crash between the two leaves
 the exchange with no `completed` entry. The journal never records a write custody did not commit.
 Monitor `adapter_audit_write_failures_total` and readiness.

@@ -427,6 +427,20 @@ accept, or release command: resolve outcomes in BReg or Coordinator directly.
     crates/registry-adapter-job/tests/job_file_host.rs;
     crates/registry-adapter-core/src/job.rs. */}
 
+## Keep the facade audit journal
+
+The facade's audit journal is the `audit` block of the runtime file, as [Audit and data minimisation](../../configure/adapter/#audit-and-data-minimisation) describes.
+
+- **Containers.** With the `file` destination, mount a writable, persistent, owner-only directory at the directory of `audit.path` for the runtime user (uid 65532 in the release image). The image carries no writable directory of its own, so without the mount the facade refuses to start. Scratch storage loses the journal on every restart. With `destination: stdout` no directory is needed.
+- **Replicas.** The file destination takes a single-writer lock beside `audit.path`, so two replicas configured with the same path on one volume cannot both start. Give each replica its own `audit.path`, or use `stdout`. The journal is then one file per replica: collect it from every replica, because a replay answered by one replica may have its original exchange in another replica's file. Caller references match across replicas only when they share the same `audit.hashKeyRef` key and runtime `id`.
+- **Durability.** With `file`, each request entry is synced to disk before any source I/O. With `stdout`, the entry is handed to your collector before source I/O, and its durability is the collector's.
+- **Payment-only hosts.** `adapter serve --payments-config` without `--project` serves no facade and never opens the audit journal. The runtime format still requires the `audit` block. Payment audit rows stay in PostgreSQL.
+
+{/* Evidence: release/docker/Dockerfile.adapter;
+    crates/registry-adapter/src/audit.rs FacadeAudit::open;
+    crates/registry-platform-audit/src/writer.rs AuditWriter::open;
+    crates/registry-adapter/src/payments/http.rs run_only. */}
+
 ## Probe health and readiness
 
 Unauthenticated `GET` and `HEAD` probes serve `/health` (`200 {"status":"ok"}`, no DB query) and

@@ -18,8 +18,11 @@ ADD --checksum=sha256:ab5ad90f986b315bfa12be50f438aa3453e32da3b29540844d2d847800
 # inputs. The image carries the runtime binary, the adapterctl author and
 # operator tool, and their licenses. The runtime stays the entrypoint. An
 # operator runs adapterctl by overriding it.
-# Adapter keeps its journal and idempotency state in PostgreSQL, so the image
-# needs no writable persistent directory.
+# Adapter keeps write custody and payment state in PostgreSQL. The file audit
+# destination needs an operator-mounted writable, persistent, owner-only
+# directory at the configured audit.path; the image carries no writable
+# directory of its own, so without the mount the runtime refuses to start.
+# audit.destination stdout needs no directory.
 # Every release that carries the Adapter image stages adapterctl beside the
 # runtime, and the candidate refuses a build whose staged copy is missing.
 RUN --mount=type=bind,source=dist/image-bin,target=/workspace/image-bin \

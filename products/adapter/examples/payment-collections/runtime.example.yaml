@@ -16,7 +16,9 @@ oidc:
       allowedClients: [coordinator-payments]
 allowedPrivateCidrs: [127.0.0.0/8]
 audit:
-  # The audit journal: the key its keyed caller references use and the
-  # owner-only directory the durable, rotated JSON Lines file lives in.
+  # The runtime format requires the facade audit journal block. This
+  # payment-only host serves no project and never opens it: payment audit
+  # rows stay in PostgreSQL. A host that also serves a project writes its
+  # facade journal here.
   hashKeyRef: secret:env/ADAPTER_AUDIT_HASH_KEY
   path: /var/lib/registry-adapter/audit/audit.jsonl

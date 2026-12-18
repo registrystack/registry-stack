@@ -131,7 +131,7 @@ Keys are namespaced by verified issuer, subject, acting client, stable logical d
 - There is no compensation or rollback across upstream calls. Partial batch acceptance maps to a bounded `409` carrying counts alone.
 
 For multi-step writes, a closed linear write-resume subset is supported: one outer `idempotentConsumer` wrapping 2+ flat non-safe HTTP `to` steps over operations declaring the reviewed `idempotentUpstream` assumption, with optional `resumeBindings` storing only bounded source-native IDs (`AdapterResume.<name>`) for later steps (no branches, loops, scripts, or `requestHeaders`).
-The configured response-retention window must not exceed the provider's documented idempotency window, and replicas sharing one store must synchronise clocks (NTP) because lease expiry uses replica clocks.
+The configured response-retention window must not exceed the provider's documented idempotency window, and replicas sharing one store must synchronise clocks (NTP) because lease expiry uses replica clocks. Replicas share the PostgreSQL store, not the audit journal: each replica needs its own `audit.path` or `stdout`, as [Keep the facade audit journal](../../operate/adapter/#keep-the-facade-audit-journal) describes.
 
 For fixed GovStack synchronous Create (`create-one`) and conditional Update (`conditional-update-one`), see [GovStack Consultation and Write](../adapter-consultation/).
 
@@ -249,7 +249,7 @@ audit:
 
 Each exchange writes a pair of entries under the `adapter-audit/v1` schema, correlated by the exchange ID:
 
-- The request entry holds `exchangeCreated`. It is made durable before any source I/O. If the destination cannot take it, the call answers `500` and the source is never contacted.
+- The request entry holds `exchangeCreated`. With `file` it is synced to disk before any source I/O. With `stdout` it is handed to your collector before any source I/O, and its durability is the collector's. If the destination cannot take it, the call answers `500` and the source is never contacted.
 - The response entry holds every later event and the outcome: `completed`, `failed`, `accepted` or `answered`. Its event kinds are `exchangeSending`, `exchangeSent`, `exchangeRedelivery`, `exchangeFailureHandled`, `breakerRefused`, `breakerFallback`, `exchangeAccepted`, `exchangeCompleted`, `exchangeFailed`, `resumeStepStarted` and `resumeStepCheckpointed`.
 - A verified caller's `403` or `404` is one entry with the `callRefused` event and the outcome `refused`, so probing is auditable. A `401` is logged only, because no verified caller exists to name.
 - An exchange that stops before its response, for example on cancellation, is recorded `unfinished`. After a crash, its request entry stands alone. Either way the auditor sees an exchange that did not finish.
