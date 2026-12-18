@@ -3305,7 +3305,7 @@ impl DynamicRuntimeReadiness {
         .await
         .map_err(|_| StartupError::DatabaseUnready)?;
         verify_instance_claim(&*transaction).await?;
-        let timer_protocol = crate::postgres::read_timer_protocol(&*transaction)
+        let timer_protocol = crate::postgres::read_timer_protocol(&transaction)
             .await
             .map_err(|_| StartupError::DatabaseUnready)?;
         if timer_protocol.protocol_version != crate::postgres::SUPPORTED_TIMER_PROTOCOL_VERSION

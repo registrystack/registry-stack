@@ -54,6 +54,30 @@ fn name_session(postgres: &mut Config) {
     }
 }
 
+/// Append one PostgreSQL startup option after any options already configured
+/// on the connection, so it overrides earlier values for the same setting.
+fn append_option(postgres: &mut Config, option: &str) {
+    let options = match postgres.get_options() {
+        Some(existing) if !existing.trim().is_empty() => format!("{existing} {option}"),
+        _ => option.to_owned(),
+    };
+    postgres.options(&options);
+}
+
+/// Apply BReg's session defaults: process name, bounded TCP keepalive/timeout
+/// defaults, and UTC session time zone.
+///
+/// Pinning `TimeZone=UTC` as a connection-start option after any operator URL
+/// options guarantees that every session (pooled or direct) starts in UTC
+/// regardless of database, role, or URL defaults, and keeps UTC across
+/// `RESET ALL` or `DISCARD ALL` without a per-transaction `set_config`
+/// round trip.
+fn configure_session(postgres: &mut Config) {
+    name_session(postgres);
+    registry_platform_postgres::set_socket_defaults(postgres);
+    append_option(postgres, "-c TimeZone=UTC");
+}
+
 /// Explicit PostgreSQL TLS policy.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum TlsPolicy {
@@ -145,7 +169,7 @@ impl ConnectionConfig {
 
     pub fn require_tls_config(mut postgres: Config, pool_bounds: PoolBounds) -> Result<Self> {
         postgres.ssl_mode(SslMode::Require);
-        name_session(&mut postgres);
+        configure_session(&mut postgres);
         if postgres.get_user().is_none() || postgres.get_dbname().is_none() {
             return Err(PostgresKernelError::Configuration(
                 "database configuration requires an explicit user and database",
@@ -173,7 +197,7 @@ impl ConnectionConfig {
     ) -> Result<Self> {
         let mut postgres = parse_connection(url, true)?;
         postgres.ssl_mode(SslMode::Require);
-        name_session(&mut postgres);
+        configure_session(&mut postgres);
         if postgres.get_user().is_none() || postgres.get_dbname().is_none() {
             return Err(PostgresKernelError::Configuration(
                 "database configuration requires an explicit user and database",
@@ -201,7 +225,7 @@ impl ConnectionConfig {
         pool_bounds: PoolBounds,
     ) -> Result<Self> {
         postgres.ssl_mode(SslMode::Require);
-        name_session(&mut postgres);
+        configure_session(&mut postgres);
         if postgres.get_user().is_none() || postgres.get_dbname().is_none() {
             return Err(PostgresKernelError::Configuration(
                 "database configuration requires an explicit user and database",
@@ -245,7 +269,7 @@ impl ConnectionConfig {
         policy: TlsPolicy,
     ) -> Result<Self> {
         postgres.ssl_mode(SslMode::Disable);
-        name_session(&mut postgres);
+        configure_session(&mut postgres);
         if postgres.get_user().is_none() || postgres.get_dbname().is_none() {
             return Err(PostgresKernelError::Configuration(
                 "database configuration requires an explicit user and database",
@@ -279,11 +303,7 @@ impl ConnectionConfig {
             ));
         }
         let bound = format!("-c idle_in_transaction_session_timeout={milliseconds}");
-        let options = match self.postgres.get_options() {
-            Some(existing) if !existing.trim().is_empty() => format!("{existing} {bound}"),
-            _ => bound,
-        };
-        self.postgres.options(&options);
+        append_option(&mut self.postgres, &bound);
         Ok(self)
     }
 
@@ -422,7 +442,8 @@ fn connector_from_roots(roots: rustls::RootCertStore) -> Result<MakeRustlsConnec
     Ok(MakeRustlsConnect::new(client))
 }
 
-/// Runtime pool configured with verified recycling and finite acquisition bounds.
+/// Runtime pool configured with verified recycling, bounded socket defaults, and
+/// finite acquisition bounds.
 #[derive(Clone)]
 pub struct RuntimePool {
     pool: Pool,
@@ -827,7 +848,7 @@ mod tests {
         .expect("the bound is valid");
         assert_eq!(
             config.postgres().get_options(),
-            Some("-c work_mem=8MB -c idle_in_transaction_session_timeout=120000")
+            Some("-c work_mem=8MB -c TimeZone=UTC -c idle_in_transaction_session_timeout=120000")
         );
         let bare = ConnectionConfig::require_tls(
             "postgresql://registry_runtime@registry.example/registry",
@@ -838,7 +859,7 @@ mod tests {
         .expect("the bound is valid");
         assert_eq!(
             bare.postgres().get_options(),
-            Some("-c idle_in_transaction_session_timeout=1500")
+            Some("-c TimeZone=UTC -c idle_in_transaction_session_timeout=1500")
         );
     }
 
@@ -854,7 +875,7 @@ mod tests {
         .expect("the bound is valid");
         assert_eq!(
             config.postgres().get_options(),
-            Some("-c jit=off -c jit=on -c idle_in_transaction_session_timeout=120000")
+            Some("-c jit=off -c jit=on -c TimeZone=UTC -c idle_in_transaction_session_timeout=120000")
         );
         let bare = ConnectionConfig::require_tls(
             "postgresql://registry_runtime@registry.example/registry",
@@ -862,7 +883,56 @@ mod tests {
         )
         .expect("configuration parses")
         .with_jit_disabled();
-        assert_eq!(bare.postgres().get_options(), Some("-c jit=off"));
+        assert_eq!(
+            bare.postgres().get_options(),
+            Some("-c jit=off -c TimeZone=UTC")
+        );
+    }
+
+    #[test]
+    fn sessions_pin_utc_timezone_and_socket_defaults() {
+        let config = ConnectionConfig::require_tls(
+            "postgresql://registry_runtime@registry.example/registry?options=-c%20TimeZone%3DAsia/Bangkok",
+            valid_bounds(),
+        )
+        .expect("configuration parses");
+        let postgres = config.postgres();
+        assert_eq!(
+            postgres.get_options(),
+            Some("-c TimeZone=Asia/Bangkok -c TimeZone=UTC")
+        );
+        assert_eq!(postgres.get_keepalives_idle(), Duration::from_secs(15));
+        assert_eq!(
+            postgres.get_keepalives_interval(),
+            Some(Duration::from_secs(5))
+        );
+        assert_eq!(postgres.get_keepalives_retries(), Some(3));
+        assert_eq!(
+            postgres.get_tcp_user_timeout(),
+            Some(&Duration::from_secs(30))
+        );
+
+        let plaintext = ConnectionConfig::plaintext_config(
+            parse_connection(
+                "postgresql://registry_runtime@127.0.0.1/registry?keepalives_idle=45&keepalives_interval=10&keepalives_retries=5",
+                false,
+            )
+            .expect("plaintext url parses"),
+            valid_bounds(),
+        )
+        .expect("plaintext config builds");
+        let plaintext_pg = plaintext.postgres();
+        assert_eq!(plaintext_pg.get_options(), Some("-c TimeZone=UTC"));
+        assert_eq!(plaintext_pg.get_keepalives_idle(), Duration::from_secs(45));
+        assert_eq!(
+            plaintext_pg.get_keepalives_interval(),
+            Some(Duration::from_secs(10))
+        );
+        assert_eq!(plaintext_pg.get_keepalives_retries(), Some(5));
+        assert_eq!(
+            plaintext_pg.get_tcp_user_timeout(),
+            Some(&Duration::from_secs(30))
+        );
     }
 
     #[test]

@@ -423,6 +423,64 @@ pub(crate) async fn put(
     })
 }
 
+/// Insert or verify live blob bytes under the caller's hash lock.
+///
+/// When a fresh database blob row is inserted, its backend, byte size, exact
+/// content, `state = 'live'`, and `deletion_checked_at IS NULL` are already
+/// established by the `INSERT`, avoiding a second full-blob transfer and a
+/// redundant `UPDATE`. On conflict or external-backend reuse, verify backend
+/// and content integrity and only revive rows that are not already live and
+/// unchecked.
+async fn store_live_blob(
+    client: &Transaction<'_>,
+    hash: &str,
+    bytes: &[u8],
+    backend: &str,
+) -> Result<(), MutationError> {
+    let size = bytes.len() as i64;
+    let inserted = if backend == "database" {
+        client
+            .execute(
+                "INSERT INTO registry_internal.registry_attachment_blobs
+             (sha256,byte_size,backend_id,content,state) VALUES ($1,$2,'database',$3,'live') ON
+             CONFLICT DO NOTHING",
+                &[&hash, &size, &bytes],
+            )
+            .await
+            .map_err(unavailable)?
+            == 1
+    } else {
+        false
+    };
+    if inserted {
+        return Ok(());
+    }
+    require_backend(client, hash, backend, bytes.len() as u64).await?;
+    if backend == "database" {
+        let intact: bool = client
+            .query_one(
+                "SELECT content=$2 FROM registry_internal.registry_attachment_blobs WHERE sha256=$1",
+                &[&hash, &bytes],
+            )
+            .await
+            .map_err(unavailable)?
+            .get(0);
+        if !intact {
+            return Err(MutationError::Unavailable);
+        }
+    }
+    client
+        .execute(
+            "UPDATE registry_internal.registry_attachment_blobs
+             SET state='live', deletion_checked_at=NULL
+             WHERE sha256=$1 AND (state <> 'live' OR deletion_checked_at IS NOT NULL)",
+            &[&hash],
+        )
+        .await
+        .map_err(unavailable)?;
+    Ok(())
+}
+
 /// Store exact bytes and enqueue verification under the caller's hash lock.
 async fn put_blob(
     client: &Transaction<'_>,
@@ -432,36 +490,7 @@ async fn put_blob(
     backend: &str,
     verification_policy: &str,
 ) -> Result<(), MutationError> {
-    let size = bytes.len() as i64;
-    if backend == "database" {
-        client
-            .execute(
-                "INSERT INTO registry_internal.registry_attachment_blobs
-             (sha256,byte_size,backend_id,content,state) VALUES ($1,$2,'database',$3,'live') ON
-             CONFLICT DO NOTHING",
-                &[&hash, &size, &bytes],
-            )
-            .await
-            .map_err(unavailable)?;
-    }
-    require_backend(client, hash, backend, bytes.len() as u64).await?;
-    if backend == "database" {
-        let intact: bool = client.query_one(
-            "SELECT content=$2 FROM registry_internal.registry_attachment_blobs WHERE sha256=$1",
-            &[&hash,&bytes],
-        ).await.map_err(unavailable)?.get(0);
-        if !intact {
-            return Err(MutationError::Unavailable);
-        }
-    }
-
-    client
-        .execute(
-            "UPDATE registry_internal.registry_attachment_blobs SET state='live', deletion_checked_at=NULL WHERE sha256=$1",
-            &[&hash],
-        )
-        .await
-        .map_err(unavailable)?;
+    store_live_blob(client, hash, bytes, backend).await?;
     request_verification(client, hash, content_type, verification_policy).await?;
     Ok(())
 }
@@ -941,40 +970,7 @@ pub(crate) async fn put_record_attachment(
     }
     pin_backend(client, backend, verification_policy).await?;
     lock_hash(client, reference.sha256).await?;
-    let size = bytes.len() as i64;
-    if backend == "database" {
-        client
-            .execute(
-                "INSERT INTO registry_internal.registry_attachment_blobs
-                 (sha256,byte_size,backend_id,content,state) VALUES ($1,$2,'database',$3,'live')
-                 ON CONFLICT DO NOTHING",
-                &[&reference.sha256, &size, &bytes],
-            )
-            .await
-            .map_err(unavailable)?;
-    }
-    require_backend(client, reference.sha256, backend, reference.byte_size).await?;
-    if backend == "database" {
-        let intact: bool = client
-            .query_one(
-                "SELECT content=$2 FROM registry_internal.registry_attachment_blobs WHERE sha256=$1",
-                &[&reference.sha256, &bytes],
-            )
-            .await
-            .map_err(unavailable)?
-            .get(0);
-        if !intact {
-            return Err(MutationError::Unavailable);
-        }
-    }
-    client
-        .execute(
-            "UPDATE registry_internal.registry_attachment_blobs SET state='live',
-             deletion_checked_at=NULL WHERE sha256=$1",
-            &[&reference.sha256],
-        )
-        .await
-        .map_err(unavailable)?;
+    store_live_blob(client, reference.sha256, bytes, backend).await?;
     attach_record_reference(client, reference, backend, verification_policy).await
 }
 
