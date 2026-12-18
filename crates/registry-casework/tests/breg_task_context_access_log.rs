@@ -2,6 +2,11 @@
 //! BReg's task-grant context read, reached through Casework's BReg context
 //! provider after a live Casework acceptance, writes a subject access entry
 //! for each Record it releases and is refused whole when it cannot.
+//!
+//! The test calls the provider's task-grant context read directly. It does
+//! not drive Casework's task-grant preview or approve endpoints, which need
+//! task templates and a signing task authority: the BReg route and the
+//! cross-product client path are the real ones, not the whole staff journey.
 #![cfg(feature = "postgres-test")]
 #[path = "../../registry-breg/tests/support/client_http.rs"]
 #[allow(dead_code)]
