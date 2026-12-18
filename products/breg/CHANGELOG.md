@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- Added: a statistical dataset can declare `hooks` that notify a url
+  destination when one of its releases is published or withdrawn. The event
+  is captured in the release transaction, so a refused, rolled-back or
+  replayed request captures none, and it carries identifiers only: dataset,
+  period, version, status, transition and definition digest, never cells,
+  the content digest, the withdrawal reason or the requester. Its envelope
+  `id` is fixed per hook, release, version and transition, so receivers
+  deduplicate retries and replays on it. A release hook is an observer: an
+  answer carrying a proposal is dead-lettered. Fixes #3362.
 - Fixed: an Evidence retention or Proposal detail erasure whose COMMIT
   returned an error is recorded with the outcome the database holds. The
   read-back waits, under the lock timeout, for a commit still in flight, and

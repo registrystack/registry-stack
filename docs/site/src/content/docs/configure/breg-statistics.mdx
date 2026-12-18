@@ -5,7 +5,7 @@ status: current
 owner: registry-docs
 source_repos:
   - registry-stack
-last_reviewed: "2026-11-21"
+last_reviewed: "2026-12-18"
 doc_type: how-to
 locale: en
 standards_referenced:
@@ -328,6 +328,80 @@ Wire and operational rules:
     crates/registry-breg/tests/postgres_statistics_http.rs;
     crates/registry-breg/tests/postgres_statistics_measures.rs;
     crates/registry-bregctl/src/lib.rs. */}
+
+## Notify a subscriber when a release changes
+
+A dashboard or downstream system can be told that a release was published or withdrawn instead
+of polling the release list. Declare release hooks on the dataset. Each hook delivers to a `url`
+destination bound in `runtime.yaml`, exactly like a Record or Proposal hook (see
+[Bind webhook receivers](../../operate/breg-webhooks/)):
+
+```yaml title="registry.yaml" test-skip="excerpt of a statistical dataset declaration"
+statisticalDatasets:
+  monthly-discharge-reports:
+    # recordType, population, period, dimensions and disclosure as above
+    hooks:
+      - id: discharge-release-changed
+        handler:
+          type: url
+          destinationId: statistics-office
+      - id: discharge-release-withdrawn
+        transitions: [withdrawn]
+        handler:
+          type: url
+          destinationId: dashboard-cache
+```
+
+Omit `transitions` to observe both `published` and `withdrawn`. A hook on a dataset that no
+profile publishes is refused (`breg.statistical-dataset.hook-without-releases`), and so is a
+`rhai` or `wasm` handler (`breg.statistical-dataset.hook-handler-unsupported`): a release hook
+only notifies. Hooks never change the definition digest.
+
+What fires:
+
+- Each publication fires `published`, provisional and final alike. A correction is a new
+  version, so it fires `published` with the higher version. A receiver that wants only finals
+  filters on `status`.
+- Each withdrawal fires `withdrawn` for the withdrawn version.
+- A refused publication or withdrawal, a dry run, a rolled-back transaction, and a replay of a
+  committed `Idempotency-Key` fire nothing. The event is written in the release transaction, so a
+  committed release always has its event and an uncommitted one never does.
+
+The envelope `type` is the hook `id`, `dataschema` is
+`https://id.registrystack.org/contracts/breg/statistical-release-event/v1`, and `subject` is
+`{"releaseReference": "<dataset>/<period>", "releaseVersion": <version>}`. `data` is closed:
+
+```json test-skip="illustrative event data"
+{
+  "datasetId": "monthly-discharge-reports",
+  "periodCode": "2025-01",
+  "version": 2,
+  "status": "final",
+  "transition": "withdrawn",
+  "definitionDigest": "sha256:<64 hex>"
+}
+```
+
+The event deliberately carries no cells, measures, dimension values, population, content digest,
+snapshot, computed-at time, package digest, withdrawal reason, requester, profile, purpose or
+idempotency key. A receiver that needs the figures or the reason reads the release API under its
+own grant. Because a withdrawn release's event carries only identifiers, a retained or replayed
+delivery restores nothing the withdrawal removed.
+
+Delivery runs after commit on the same worker as other hooks: signed, at least once, with bounded
+retries, a dead letter and operator replay (`bregctl hook list`, `hook replay`). A receiver outage
+never delays a release. The envelope `id` is fixed per hook, release, version and transition, so a
+retry or replay repeats the same `id`: deduplicate on it. A release hook is an observer, so a
+receiver answer that carries a proposal is dead-lettered as `hook.proposal.observer-only`.
+Preview a delivery offline with `bregctl hook sample <project> --event <hook-id>`.
+
+{/* Evidence: crates/registry-breg/src/release_hooks.rs;
+    crates/registry-breg/src/postgres/statistics.rs, persist_release(), withdraw_inner();
+    crates/registry-breg/src/mutation/action.rs;
+    crates/registry-breg/tests/release_hooks.rs;
+    crates/registry-breg/tests/postgres_statistics_http.rs;
+    crates/registry-bregctl/src/hook_lifecycle.rs;
+    crates/registry-platform-hooks/src/envelope.rs. */}
 
 ## Read and combine released values
 
