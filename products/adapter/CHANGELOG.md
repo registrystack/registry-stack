@@ -23,7 +23,9 @@
 - An exchange whose events outgrow one audit entry writes them across
   several response entries in order, each with `part.index` and `part.count`
   and the exchange's outcome, so a long exchange stays within the writer's
-  1 MiB entry cap.
+  1 MiB entry cap. Fewer parts on disk than `count` means a later part was
+  refused and the caller was answered `500`. An event `detail` over 16 KiB
+  is recorded as an `omitted` marker with its size, and logged.
 - BREAKING: A write commits its stored response in PostgreSQL before its final
   audit entry, so the two are no longer one transaction. A crash or audit
   failure between them answers the caller with an error and leaves the
