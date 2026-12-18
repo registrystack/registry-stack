@@ -5541,12 +5541,14 @@
               "type": "integer"
             },
             "minimumCount": {
+              "description": "At least 3: at 2, a suppressed positive count identifies exactly\none unit. Changing it gives the dataset a new definition digest,\nand so a new release series.",
               "format": "uint64",
               "maximum": 9007199254740991,
-              "minimum": 2,
+              "minimum": 3,
               "type": "integer"
             },
             "roundingBase": {
+              "description": "At least 2. A value above twice `minimumCount` is admitted with a\nfinding: a published count can then round to zero.",
               "format": "uint64",
               "maximum": 9007199254740991,
               "minimum": 2,

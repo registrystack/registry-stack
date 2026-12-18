@@ -41,7 +41,7 @@ declare statistical datasets). Each dataset declares:
   consent-gated sources, vocabulary codes starting with `_` (`_T` = total, `_U` = null), and
   dimension IDs `period`, `measure`, `value`, or `status` are refused.
 - `measures`: optional map keyed by measure ID (defaults to one `count` measure).
-- `disclosure`: either `type: minimum-count-and-rounding` (`minimumCount >= 2`, `roundingBase >= 2`)
+- `disclosure`: either `type: minimum-count-and-rounding` (`minimumCount >= 3`, `roundingBase >= 2`)
   or `type: exact-public-values`.
 - Optional `label` and `description` on the dataset or any measure (served in metadata without
   changing the definition digest).
@@ -234,9 +234,16 @@ visible cell sums. Stored releases hold only transformed documents, never raw co
 Author-owned limits:
 
 - `minimumCount` counts rows, not distinct people or organisations.
-- A suppressed cell holds `1 .. minimumCount - 1` (at minimum 2, `suppressed` is always 1).
-- Counts between `minimumCount` and `roundingBase / 2` publish as `0` with status `rounded` (keep
-  `roundingBase <= 2 * minimumCount` to avoid rounded zeros).
+- A suppressed cell holds `1 .. minimumCount - 1`. The compiler refuses a `minimumCount` below 3
+  (`breg.statistical-dataset.disclosure-minimum-count`): at 2, a suppressed cell would always be 1.
+  A project that declares 2 sets 3 or more and rebuilds its package. Any change to `minimumCount`
+  or `roundingBase` gives the dataset a new definition digest, so its releases start a new series
+  and releases stored under the old definition are not served: publish the periods you still serve
+  again under the new definition. A package sealed with 2 still reads as the predecessor for that
+  upgrade, but the runtime does not serve it.
+- Counts between `minimumCount` and `roundingBase / 2` publish as `0` with status `rounded`. The
+  compiler reports `breg.statistical-dataset.disclosure-rounding-hides-counts` when `roundingBase`
+  exceeds `2 * minimumCount`; keep `roundingBase <= 2 * minimumCount` to avoid rounded zeros.
 - Complementary differencing still applies (two suppressed cells under a total of 10 with
   minimum/base 5 are each 4, seven suppressed cells under rounded total 5 are each 1), and BReg
   keeps no privacy budget across revisions or overlapping datasets.

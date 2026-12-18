@@ -857,7 +857,7 @@ fn statistical_disclosure_bounds_are_refused_when_the_project_is_read() {
         let mut value = source();
         value["statisticalDatasets"]["records-by-category"]["disclosure"][member] = written;
         let failure = parse_project_yaml(&serde_json::to_vec(&value).expect("fixture serializes"))
-            .expect_err("a disclosure bound outside 2 to 2^53 - 1 is refused");
+            .expect_err("a disclosure bound outside the reader's 2 to 2^53 - 1 is refused");
         let refused = failure
             .diagnostics()
             .iter()
@@ -870,6 +870,115 @@ fn statistical_disclosure_bounds_are_refused_when_the_project_is_read() {
             "{failure:?}"
         );
     }
+}
+
+fn with_disclosure(minimum_count: u64, rounding_base: u64) -> Value {
+    let mut value = source();
+    value["statisticalDatasets"]["records-by-category"]["disclosure"] = json!({
+        "type":"minimum-count-and-rounding",
+        "minimumCount":minimum_count,
+        "roundingBase":rounding_base
+    });
+    value
+}
+
+const ROUNDING_FINDING: &str = "breg.statistical-dataset.disclosure-rounding-hides-counts";
+
+fn rounding_findings(compiled: &registry_breg::CompiledRegistry) -> Vec<&Diagnostic> {
+    compiled
+        .findings()
+        .iter()
+        .filter(|finding| finding.code == ROUNDING_FINDING)
+        .collect()
+}
+
+#[test]
+fn an_authored_minimum_count_of_two_is_refused_and_three_is_admitted() {
+    // The reader admits 2 so sealed predecessors still parse; the compiler
+    // refuses it in authored input, naming the member and the floor.
+    let failure = compile(&with_disclosure(2, 5)).expect_err("a minimum count of 2 is refused");
+    let refused = errors(&failure)
+        .into_iter()
+        .map(|diagnostic| (diagnostic.code.as_str(), diagnostic.path.as_str()))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        refused,
+        vec![(
+            "breg.statistical-dataset.disclosure-minimum-count",
+            "statisticalDatasets[id=records-by-category].disclosure.minimumCount"
+        )],
+        "{failure:?}"
+    );
+    assert!(errors(&failure)[0].message.contains("at least 3"));
+
+    let compiled = compile(&with_disclosure(3, 5)).expect("a minimum count of 3 compiles");
+    assert_eq!(
+        compiled.statistical_datasets()["records-by-category"].disclosure,
+        registry_breg::statistics::DisclosureMethod::MinimumCountAndRounding {
+            minimum_count: 3,
+            rounding_base: 5,
+        }
+    );
+}
+
+#[test]
+fn the_rounding_base_keeps_its_own_floor_of_two() {
+    let compiled = compile(&with_disclosure(3, 2)).expect("a rounding base of 2 compiles");
+    assert!(rounding_findings(&compiled).is_empty());
+}
+
+#[test]
+fn a_rounding_base_above_twice_the_minimum_count_is_a_finding() {
+    let compiled = compile(&with_disclosure(3, 6)).expect("3/6 compiles");
+    assert!(
+        rounding_findings(&compiled).is_empty(),
+        "at 3/6 every published count of at least 3 rounds to 6 or more"
+    );
+
+    let compiled = compile(&with_disclosure(3, 7)).expect("3/7 compiles with a finding");
+    let findings = rounding_findings(&compiled);
+    assert_eq!(findings.len(), 1, "{findings:?}");
+    let finding = findings[0];
+    assert_eq!(finding.severity, DiagnosticSeverity::Finding);
+    assert_eq!(
+        finding.path,
+        "statisticalDatasets[id=records-by-category].disclosure.roundingBase"
+    );
+    for named in [
+        "`records-by-category`",
+        "roundingBase 7",
+        "minimumCount 3",
+        "at most 6",
+    ] {
+        assert!(finding.message.contains(named), "{}", finding.message);
+    }
+}
+
+#[test]
+fn disclosure_bounds_hold_at_the_largest_exact_json_integer() {
+    const MAX: u64 = 9_007_199_254_740_991;
+    let compiled = compile(&with_disclosure(MAX, MAX)).expect("the largest bounds compile");
+    assert!(rounding_findings(&compiled).is_empty());
+
+    let compiled = compile(&with_disclosure(3, MAX)).expect("3 and the largest base compile");
+    assert_eq!(rounding_findings(&compiled).len(), 1);
+
+    // Twice the largest minimum count exceeds the exact range without
+    // overflowing, and still raises no finding.
+    let compiled = compile(&with_disclosure(MAX / 2 + 1, MAX)).expect("compiles");
+    assert!(rounding_findings(&compiled).is_empty());
+}
+
+#[test]
+fn the_rounding_finding_is_kept_when_another_statistics_check_refuses() {
+    let mut value = with_disclosure(3, 7);
+    value["statisticalDatasets"]["records-by-category"]["dimensions"] = json!(["unknown-field"]);
+    let failure = compile(&value).expect_err("an unknown dimension is refused");
+    assert!(failure
+        .diagnostics()
+        .iter()
+        .any(|diagnostic| diagnostic.code == ROUNDING_FINDING
+            && diagnostic.severity == DiagnosticSeverity::Finding));
 }
 
 #[test]

@@ -1,0 +1,11 @@
+apiVersion: id.registrystack.org/formats/breg/journeys/v1
+kind: BRegJourneys
+journeys:
+  - id: empty-registry
+    steps:
+      - id: list-entries
+        recordType: entry
+        accessProfile: analyst
+        claims: {principal: fixture-analyst, scopes: [registry:read]}
+        request: {type: list}
+        expect: {outcome: success, status: 200, count: 0}

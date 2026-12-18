@@ -445,13 +445,20 @@ fn compile_with_source_rules(
             "membership compilation",
         )
     })?;
-    let statistical_datasets = statistics::compile(project, &entities).map_err(|errors| {
-        stopped_compile_failure(
-            CompileFailure::from_errors(errors),
-            &findings,
-            "statistical release compilation",
-        )
-    })?;
+    findings.extend(statistics::disclosure_findings(project));
+    let minimum_count_floor = match source_rules {
+        SourceRules::Current => statistics::AUTHORED_MINIMUM_COUNT_FLOOR,
+        #[cfg(feature = "tooling")]
+        SourceRules::VerifiedPredecessor => statistics::SEALED_MINIMUM_COUNT_FLOOR,
+    };
+    let statistical_datasets = statistics::compile(project, &entities, minimum_count_floor)
+        .map_err(|errors| {
+            stopped_compile_failure(
+                CompileFailure::from_errors(errors),
+                &findings,
+                "statistical release compilation",
+            )
+        })?;
     let external_views = crate::external_views::compile(project, &entities).map_err(|errors| {
         stopped_compile_failure(
             CompileFailure::from_errors(errors),

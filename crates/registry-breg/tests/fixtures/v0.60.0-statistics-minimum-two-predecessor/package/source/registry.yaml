@@ -1,0 +1,60 @@
+apiVersion: id.registrystack.org/formats/breg/project/v1
+kind: BRegProject
+project:
+  id: statistics-minimum-two
+  canonicalBaseIri: https://statistics.example.test
+  version: 0.1.0
+  defaultLanguage: en
+  timezone: UTC
+package:
+  sourceRevision: v0.60.0-statistics-minimum-two-fixture
+
+datasets:
+  registry: {}
+
+recordTypes:
+  entry:
+    primaryDataset: registry
+    route: entries
+    mutationMode: mutable
+    fields:
+      - id: active
+        type: boolean
+        required: true
+        classification: internal
+      - id: recorded-on
+        type: date
+        required: true
+        classification: internal
+
+statisticalDatasets:
+  entry-counts:
+    recordType: entry
+    population: active eq true
+    period:
+      type: flow
+      field: recorded-on
+      granularity: month
+      firstPeriod: 2025-01
+    dimensions: [active]
+    disclosure:
+      type: minimum-count-and-rounding
+      minimumCount: 2
+      roundingBase: 2
+
+accessProfiles:
+  analyst:
+    default: true
+    principalClaim: registry_principal
+    requiredScopes: [registry:read]
+    permissions:
+      datasets:
+        - dataset: entry-counts
+          operations: [read-live]
+      records:
+        - recordType: entry
+          operations: [list]
+          readableFields: [active, recorded-on]
+          filterableFields: [active, recorded-on]
+          allowCount: true
+          rowBoundaries: unrestricted

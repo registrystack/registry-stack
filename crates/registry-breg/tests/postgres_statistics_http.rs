@@ -4307,6 +4307,9 @@ fn statistics_router_with_pauses(
     ))
 }
 
+/// One seeded record: id, active, category, event date, jurisdiction.
+type SeedRow = (&'static str, bool, &'static str, NaiveDate, &'static str);
+
 async fn seed_records(
     pool: &registry_breg::postgres::RuntimePool,
     lock_key: RegistryLockKey,
@@ -4314,6 +4317,23 @@ async fn seed_records(
     registry: &registry_breg::CompiledRegistry,
     today: NaiveDate,
     prior: NaiveDate,
+) {
+    seed_rows(
+        pool,
+        lock_key,
+        identity,
+        registry,
+        &default_seed_rows(today, prior),
+    )
+    .await;
+}
+
+async fn seed_rows(
+    pool: &registry_breg::postgres::RuntimePool,
+    lock_key: RegistryLockKey,
+    identity: &registry_breg::postgres::ExpectedRegistryIdentity,
+    registry: &registry_breg::CompiledRegistry,
+    rows: &[SeedRow],
 ) {
     let claims = ClaimContext::for_compiled(
         registry,
@@ -4347,7 +4367,22 @@ async fn seed_records(
               {subject}, {active}, {category}, {event_date}, {jurisdiction})
          VALUES ($1::text::uuid, 1, 'active', $1, $2, $3, $4, $5)"
     );
-    let rows = [
+    for &(id, value, code, date, boundary) in rows {
+        transaction
+            .transaction_for_test()
+            .execute(&sql, &[&id, &value, &code, &date, &boundary])
+            .await
+            .expect("seed row inserts through runtime RLS");
+    }
+    transaction
+        .commit()
+        .await
+        .expect("seed transaction commits");
+}
+
+/// Today: two `a` and one `b`. The prior month: six `a` and one `b`.
+fn default_seed_rows(today: NaiveDate, prior: NaiveDate) -> Vec<SeedRow> {
+    [
         (
             "00000000-0000-4000-8000-000000000001",
             true,
@@ -4418,18 +4453,8 @@ async fn seed_records(
             prior,
             "south",
         ),
-    ];
-    for (id, value, code, date, boundary) in rows {
-        transaction
-            .transaction_for_test()
-            .execute(&sql, &[&id, &value, &code, &date, &boundary])
-            .await
-            .expect("seed row inserts through runtime RLS");
-    }
-    transaction
-        .commit()
-        .await
-        .expect("seed transaction commits");
+    ]
+    .to_vec()
 }
 
 async fn insert_other_definition_release(
@@ -4940,6 +4965,14 @@ async fn assert_release_bytes(app: &axum::Router, period: &str, old_bytes: &[u8]
 /// A fixture of the default dataset for the dry run: the database, the router and
 /// the prior (ended) period with seven records, six in `a` and one in `b`.
 async fn dry_run_fixture(source: Value, label: &str) -> (TestDatabase, axum::Router, String) {
+    dry_run_fixture_with(source, label, default_seed_rows).await
+}
+
+async fn dry_run_fixture_with(
+    source: Value,
+    label: &str,
+    rows: fn(NaiveDate, NaiveDate) -> Vec<SeedRow>,
+) -> (TestDatabase, axum::Router, String) {
     let database = TestDatabase::create(4).await;
     let (migration, migration_task) = database.connect_migration().await;
     let compiled = Arc::new(compile_statistics_registry(source));
@@ -4967,7 +5000,14 @@ async fn dry_run_fixture(source: Value, label: &str) -> (TestDatabase, axum::Rou
         .expect("current month has a first day")
         .checked_sub_days(Days::new(1))
         .expect("previous month exists");
-    seed_records(&pool, lock_key, &identity, &compiled, today, prior_date).await;
+    seed_rows(
+        &pool,
+        lock_key,
+        &identity,
+        &compiled,
+        &rows(today, prior_date),
+    )
+    .await;
     let audit = database.audit(
         AuditProfile::production_from_secret_bytes(vec![0x72; 32].into())
             .expect("audit profile is keyed"),
@@ -5117,6 +5157,137 @@ async fn a_dry_run_reports_minimum_count_suppressions_and_stores_nothing() {
     database.assert_every_audit_request_answered_once();
     let audit_text = serde_json::to_string(&database.audit_entries()).expect("audit serializes");
     assert!(!audit_text.contains(PRINCIPAL_CANARY));
+    database.cleanup().await;
+}
+
+/// The prior month: three `a`, at the floor, and two `b`, below it; `c` has
+/// none.
+fn threshold_seed_rows(_today: NaiveDate, prior: NaiveDate) -> Vec<SeedRow> {
+    vec![
+        (
+            "00000000-0000-4000-8000-000000000101",
+            true,
+            "a",
+            prior,
+            "north",
+        ),
+        (
+            "00000000-0000-4000-8000-000000000102",
+            true,
+            "a",
+            prior,
+            "north",
+        ),
+        (
+            "00000000-0000-4000-8000-000000000103",
+            true,
+            "a",
+            prior,
+            "south",
+        ),
+        (
+            "00000000-0000-4000-8000-000000000104",
+            true,
+            "b",
+            prior,
+            "north",
+        ),
+        (
+            "00000000-0000-4000-8000-000000000105",
+            true,
+            "b",
+            prior,
+            "south",
+        ),
+    ]
+}
+
+/// At the authored floor of three a count of three is published and a count
+/// of two is withheld. A rounding base above twice the minimum, admitted with
+/// a finding, rounds the published three to zero, which the release marks
+/// `rounded` where a true zero stays `exact`. The stored release reads back
+/// byte for byte.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_minimum_count_of_three_publishes_the_threshold_and_marks_a_rounded_zero() {
+    let mut source = statistics_registry_source();
+    source["vocabularies"]["category"]["values"] = json!(["a", "b", "c"]);
+    source["statisticalDatasets"]["records-by-category"]["disclosure"] =
+        json!({"type":"minimum-count-and-rounding","minimumCount":3,"roundingBase":7});
+    let compiled = compile_statistics_registry(source.clone());
+    assert!(
+        compiled
+            .findings()
+            .iter()
+            .any(|finding| finding.code
+                == "breg.statistical-dataset.disclosure-rounding-hides-counts")
+    );
+    let (database, app, period) = dry_run_fixture_with(
+        source,
+        "package-statistics-threshold-1",
+        threshold_seed_rows,
+    )
+    .await;
+
+    let published = publish(
+        &app,
+        &period,
+        "threshold-final",
+        "final",
+        claims("publisher", false),
+    )
+    .await;
+    assert_eq!(published.status(), StatusCode::CREATED);
+    let header = body_json(published).await;
+    let path = format!(
+        "/v1/statistics/records-by-category/releases/{period}/versions/{}?accessProfile=reader",
+        header["version"]
+    );
+    let read = send(
+        &app,
+        Method::GET,
+        &path,
+        Some(claims("reader", false)),
+        &[],
+        Vec::new(),
+    )
+    .await;
+    assert_eq!(read.status(), StatusCode::OK);
+    let digest = read.headers()["repr-digest"].clone();
+    let bytes = body_bytes(read).await;
+    let document: Value = serde_json::from_slice(&bytes).expect("release is JSON");
+    assert_eq!(
+        document["disclosure"],
+        json!({
+            "method":"minimum-count-and-rounding","minimumCount":3,"roundingBase":7,
+            "roundingRule":"nearest-multiple-halves-up","totals":"rounded-independently"
+        })
+    );
+    // Three is published (rounded to zero), two is withheld, the empty `c`
+    // is a true zero, and the total of five rounds to seven.
+    assert_eq!(
+        category_cells(&document, &period),
+        json!([
+            ["a", 0, "rounded"],
+            ["b", null, "suppressed"],
+            ["c", 0, "exact"],
+            ["_T", 7, "rounded"]
+        ])
+    );
+    let sha = registry_breg::statistics::sha256_hex(&bytes);
+    assert_eq!(header["contentDigest"], format!("sha256:{sha}"));
+    // The stored bytes read back unchanged.
+    let again = send(
+        &app,
+        Method::GET,
+        &path,
+        Some(claims("reader", false)),
+        &[],
+        Vec::new(),
+    )
+    .await;
+    assert_eq!(again.headers()["repr-digest"], digest);
+    assert_eq!(body_bytes(again).await, bytes);
+    database.assert_every_audit_request_answered_once();
     database.cleanup().await;
 }
 
@@ -5894,4 +6065,63 @@ async fn exercise_statistical_profile_admission(releases: bool) {
     drop(app);
     drop(pool);
     database.cleanup().await;
+}
+
+/// A package v0.60.0 sealed with `minimumCount: 2` stays a readable
+/// predecessor: the floor of three binds authored input only, so planning
+/// and rehearsal still read the sealed definition. Serving rebuilds the
+/// sources with this release's compiler, which refuses two, so the operator
+/// re-authors the dataset to three, a new definition digest, and upgrades.
+#[cfg(feature = "tooling")]
+#[test]
+fn a_v060_seal_with_a_minimum_count_of_two_still_loads_as_a_predecessor() {
+    use registry_breg::package::{
+        load_package, load_predecessor_package, load_predecessor_rehearsal_baseline, PackageError,
+        PackageLoadContext,
+    };
+    use registry_breg::statistics::DisclosureMethod;
+
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/v0.60.0-statistics-minimum-two-predecessor/package");
+    let context = PackageLoadContext {
+        posture: registry_platform_config::Posture::Production,
+    };
+    let read = load_predecessor_package(&root, &context);
+    // Only v0.61.0 reads a v0.60.x seal directly; every later release ends in
+    // the reader's release refusal.
+    if env!("CARGO_PKG_VERSION") != "0.61.0" {
+        assert!(
+            matches!(
+                read,
+                Err(PackageError::PredecessorReleaseUnsupported {
+                    major: 0,
+                    minor: 60,
+                    ..
+                })
+            ),
+            "{:?}",
+            read.err()
+        );
+        return;
+    }
+    let predecessor = read.expect("v0.61.0 reads the v0.60.0 seal");
+    assert_eq!(predecessor.compiler_release(), Some("0.60.0"));
+    let sealed = DisclosureMethod::MinimumCountAndRounding {
+        minimum_count: 2,
+        rounding_base: 2,
+    };
+    assert_eq!(
+        predecessor.migration_baseline().statistical_datasets["entry-counts"].disclosure,
+        sealed
+    );
+    let (_, rehearsal) = load_predecessor_rehearsal_baseline(&root, &context)
+        .expect("the sealed predecessor rehearses");
+    assert_eq!(
+        rehearsal.statistical_datasets()["entry-counts"].disclosure,
+        sealed
+    );
+    assert!(
+        load_package(&root, &context).is_err(),
+        "serving rebuilds the sources under the authored floor of three"
+    );
 }

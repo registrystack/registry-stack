@@ -32,10 +32,18 @@ pub const MAX_STATISTICAL_DIMENSIONS: usize = 12;
 /// its totals over the records, not the base cells, which is dearer per
 /// dimension.
 pub const MAX_NON_ADDITIVE_DIMENSIONS: usize = 4;
+/// The least `minimumCount` an authored project declares. At two, a
+/// suppressed positive count identifies exactly one unit.
+pub const AUTHORED_MINIMUM_COUNT_FLOOR: u64 = 3;
+/// The least `minimumCount` a sealed predecessor package carries. Packages
+/// sealed before the authored floor rose to three still verify and plan.
+#[cfg(feature = "tooling")]
+pub const SEALED_MINIMUM_COUNT_FLOOR: u64 = 2;
 
 pub(super) fn compile(
     project: &RegistryProject,
     entities: &BTreeMap<String, CompiledEntity>,
+    minimum_count_floor: u64,
 ) -> Result<BTreeMap<String, CompiledStatisticalDataset>, Vec<Diagnostic>> {
     let mut errors = Vec::new();
     let mut compiled = BTreeMap::new();
@@ -348,12 +356,14 @@ pub(super) fn compile(
             });
         }
         if let Some((minimum_count, rounding_base)) = rounding {
-            if minimum_count < 2 {
+            if minimum_count < minimum_count_floor {
                 errors.push(error(
                     "breg.statistical-dataset.disclosure-minimum-count",
                     &format!("{root}.disclosure.minimumCount"),
                     &source.id,
-                    "set minimumCount to at least 2",
+                    &format!(
+                        "set minimumCount to at least {minimum_count_floor}: below that, a suppressed positive count can identify a single unit"
+                    ),
                 ));
             }
             if minimum_count > MAX_EXACT_JSON_INTEGER {
@@ -494,7 +504,7 @@ pub(super) fn compile(
                     DisclosureMethod::ExactPublicValues
                 }
                 _ => match rounding.filter(|(minimum_count, rounding_base)| {
-                    (2..=MAX_EXACT_JSON_INTEGER).contains(minimum_count)
+                    (minimum_count_floor..=MAX_EXACT_JSON_INTEGER).contains(minimum_count)
                         && (2..=MAX_EXACT_JSON_INTEGER).contains(rounding_base)
                 }) {
                     Some((minimum_count, rounding_base)) => {
@@ -2239,6 +2249,37 @@ fn granularity(value: StatisticalPeriodGranularitySource) -> PeriodGranularity {
 fn valid_period_code(value: &str, granularity: PeriodGranularity) -> bool {
     // Admission must match runtime period bounds, including the exclusive end.
     period_for_code(granularity, value, chrono::NaiveDate::MIN).is_ok()
+}
+
+/// Findings for disclosure settings the compiler admits but an author should
+/// review. A count of at least `minimumCount` is published rounded to the
+/// nearest multiple of `roundingBase`, halves up, so it can round to zero
+/// exactly when `roundingBase` exceeds twice `minimumCount`: a published zero
+/// then stands for a positive count as well as a true zero.
+pub(super) fn disclosure_findings(project: &RegistryProject) -> Vec<Diagnostic> {
+    project
+        .statistical_datasets
+        .iter()
+        .filter_map(|source| match source.disclosure.as_ref() {
+            Some(StatisticalDisclosureSource::MinimumCountAndRounding {
+                minimum_count,
+                rounding_base,
+                ..
+            }) if *rounding_base > minimum_count.saturating_mul(2) => Some(Diagnostic::finding(
+                "breg.statistical-dataset.disclosure-rounding-hides-counts",
+                format!(
+                    "statisticalDatasets[id={}].disclosure.roundingBase",
+                    source.id
+                ),
+                &format!(
+                    "statistical dataset `{}` rounds to roundingBase {rounding_base}, more than twice minimumCount {minimum_count}, so a published count of zero can stand for a positive count; set roundingBase to at most {} or keep it knowing that a rounded zero is not a true zero",
+                    source.id,
+                    minimum_count.saturating_mul(2),
+                ),
+            )),
+            _ => None,
+        })
+        .collect()
 }
 
 fn error(code: &str, path: &str, dataset: &str, fix: &str) -> Diagnostic {
