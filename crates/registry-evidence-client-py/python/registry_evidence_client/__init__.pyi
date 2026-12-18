@@ -367,11 +367,18 @@ class VerifiedEvidence:
     channel the request's policy accepted can appear; the default accepts
     `"source"` only. `evidence["presentedCredential"]` (a `PresentedCredential`)
     is present if and only if the channel is `"holder-presented"`.
+
+    `credential_status` is the status of a credential that carries a status
+    reference: `"valid"`, or `"unavailable"` when the client accepts an
+    unavailable status. Suspended and revoked credentials never verify. It is
+    `None` for a credential without one, and for every request batch member,
+    which is a signed JWS.
     """
 
     evidence: Any
     trace_id: Optional[str]
     pinned_subject_expectations: Any
+    credential_status: Optional[Literal["valid", "suspended", "revoked", "unavailable"]]
 
 AvailableEvidenceRequestBatchItem = TypedDict(
     "AvailableEvidenceRequestBatchItem",
@@ -457,6 +464,8 @@ class EvidenceClient:
         max_metadata_bytes: Optional[int] = ...,
         authorization: Optional[Mapping[str, Any]] = ...,
         refuse_development_peer: bool = False,
+        status_when_unavailable: Optional[Literal["refuse", "accept"]] = ...,
+        maximum_status_list_bytes: Optional[int] = ...,
     ) -> None: ...
     @staticmethod
     def from_profile(

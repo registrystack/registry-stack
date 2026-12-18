@@ -184,6 +184,23 @@ No string reaching Python carries unbounded remote text; no exception carries
 response bytes, a credential, a header value, a selector value, or a subject
 binding.
 
+### Credential status
+
+An SD-JWT VC may name a status list. `request_and_verify()` and `request()`
+fetch that list once, after every other check passed, and only from an HTTPS
+URL on the origin of the credential's `iss`; `verify()` and `verify_as_of()`
+stay offline and judge the status unavailable. A suspended or revoked
+credential is refused with `kind: "verification"` and `code: "status"`. A list
+that could not be obtained is unavailable, which refuses the credential unless
+the client is built with `status_when_unavailable="accept"` (the default is
+`"refuse"`). `maximum_status_list_bytes` bounds the list read, 1 through
+4194304 bytes, 1048576 by default.
+
+A verified result's `credential_status` is `"valid"` or, under `"accept"`,
+`"unavailable"`; it is `None` for a credential that carries no status
+reference. Request batch members are signed JWS assertions, which carry no
+status, so a batch never fetches a list.
+
 ### Panics
 
 PyO3 already catches panics that cross the FFI boundary: every generated

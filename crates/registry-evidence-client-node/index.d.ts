@@ -37,6 +37,10 @@ export declare class EvidenceClient {
    * `maximumResponseBytes` bounds the signed response `send` reads.
    * `maxMetadataBytes` bounds the documents `discover` and `fetchJwks` read,
    * which are neither signed nor verified, and is a separate decision.
+   * `statusWhenUnavailable` (`refuse` by default, or `accept`) decides a
+   * credential whose status list could not be obtained, and
+   * `maximumStatusListBytes` (1 MiB by default, 4 MiB at most) bounds the
+   * list `requestAndVerify` fetches.
    */
   constructor(config: any)
   /**
@@ -301,6 +305,14 @@ export interface VerifiedEvidence {
    * { pinned: [...] }` from then on.
    */
   pinnedSubjectExpectations: any
+  /**
+   * The status of a credential that carries a status reference: `valid`,
+   * or `unavailable` when the client accepts an unavailable status.
+   * Suspended and revoked credentials never verify. Absent for a
+   * credential without one, and for every request batch member, which is
+   * a signed JWS.
+   */
+  credentialStatus?: 'valid' | 'suspended' | 'revoked' | 'unavailable'
 }
 
 /** Every item of an atomically verified request-batch response. */

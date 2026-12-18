@@ -847,3 +847,237 @@ fn a_credential_older_than_the_maximum_credential_age_is_refused() {
         assert_eq!(kind, "verification");
     });
 }
+
+/// A loopback HTTPS origin with nothing listening on it: the status list the
+/// credential names is refused at connection, so its status is unavailable.
+const CLOSED_PROVIDER: &str = "https://127.0.0.1:1";
+
+/// The one disclosure the status-bearing credential carries, with a fixed
+/// salt so its SHA-256 digest can be stated here: this crate has no SHA-256
+/// among its dependencies, and the test asserts the encoding it signs over.
+const STATUS_HOLDS_SALT: &str = "c2FsdHNhbHRzYWx0c2FsdA";
+const STATUS_HOLDS_DISCLOSURE: &str =
+    "WyJjMkZzZEhOaGJIUnpZV3gwYzJGc2RBIiwidXJuOmV4YW1wbGU6Y29uY2VwdDpzdGF0dXMtaG9sZHMiLHRydWVd";
+const STATUS_HOLDS_DIGEST: &str = "Sm-AW9ucJVqrXS3MP8qSDJoBDyVBR-6tiMKyr7cOS_U";
+
+/// Issue `evidence` as a compact SD-JWT VC carrying `status` in its signed
+/// payload, as the Evidence issuance profile projects it. `evidence` must
+/// support exactly `urn:example:concept:status-holds` as `true`.
+fn sign_sd_jwt_vc_with_status(
+    evidence: &Evidence,
+    signing_key: &SigningKey,
+    status: serde_json::Value,
+) -> Vec<u8> {
+    let disclosure = URL_SAFE_NO_PAD.encode(
+        serde_json::to_vec(&serde_json::json!([
+            STATUS_HOLDS_SALT,
+            "urn:example:concept:status-holds",
+            true
+        ]))
+        .expect("the disclosure serializes"),
+    );
+    assert_eq!(disclosure, STATUS_HOLDS_DISCLOSURE);
+    let seconds = |instant: &str| {
+        instant
+            .parse::<DateTime<Utc>>()
+            .expect("the instant parses")
+            .timestamp()
+    };
+    let payload = serde_json::json!({
+        "iss": evidence.provided_by,
+        "sub": evidence.subjects[0].binding,
+        "iat": seconds(&evidence.issued_at),
+        "exp": seconds(&evidence.valid_until),
+        "vct": evidence.is_conformant_to,
+        "id": evidence.id,
+        "jti": evidence.id,
+        "_sd_alg": "sha-256",
+        "status": status,
+        "issuedBy": evidence.issued_by,
+        "providedBy": evidence.provided_by,
+        "supportsRequirement": evidence.supports_requirement,
+        "purpose": evidence.purpose,
+        "subjectBinding": evidence.subject_binding,
+        "audience": evidence.audience,
+        "assuranceProfile": evidence.assurance_profile,
+        "observedAt": evidence.observed_at,
+        "configurationRevision": evidence.configuration_revision,
+        "requestNonce": evidence.request_nonce,
+        "subjects": evidence.subjects,
+        "_sd": [STATUS_HOLDS_DIGEST],
+    });
+    let key_id = public_jwk(signing_key)
+        .kid
+        .expect("the key identifier is derived");
+    let header = serde_json::json!({"alg": "ES256", "kid": key_id, "typ": "dc+sd-jwt"});
+    let signing_input = format!(
+        "{}.{}",
+        URL_SAFE_NO_PAD.encode(header.to_string()),
+        URL_SAFE_NO_PAD.encode(payload.to_string())
+    );
+    let signature: Signature = signing_key.sign(signing_input.as_bytes());
+    format!(
+        "{signing_input}.{}~{disclosure}~",
+        URL_SAFE_NO_PAD.encode(signature.to_bytes())
+    )
+    .into_bytes()
+}
+
+/// Request evidence from a stub answering with `body` (of `media_type`),
+/// using a client built with `status_options`, and hand the outcome of
+/// `request_and_verify` to `inspect`.
+fn request_and_verify_with_status_options<R>(
+    spec_json: serde_json::Value,
+    answer: impl FnOnce(&str, &SigningKey) -> (Vec<u8>, &'static str),
+    status_options: &[(&str, serde_json::Value)],
+    inspect: impl FnOnce(Python<'_>, PyResult<Bound<'_, PyAny>>) -> R,
+) -> R {
+    let signing_key = fresh_signing_key();
+    let trusted_jwks = trusted_jwks_json(&signing_key);
+    let runtime = tokio::runtime::Runtime::new().expect("the stub's runtime starts");
+    let server = runtime.block_on(MockServer::start());
+    let base_url = server.uri();
+
+    Python::attach(|py| {
+        let module = evidence_client_module(py);
+        let options = pyo3::types::PyDict::new(py);
+        for (name, value) in status_options {
+            options
+                .set_item(*name, python_json(py, value))
+                .expect("the option is set");
+        }
+        let client = module
+            .getattr("EvidenceClient")
+            .expect("the class exists")
+            .call(
+                (
+                    base_url.as_str(),
+                    python_json(py, &trusted_jwks),
+                    Vec::<String>::new(),
+                    "test-token",
+                ),
+                Some(&options),
+            )
+            .expect("the client is constructed");
+        let prepared = client
+            .call_method1("prepare", (python_json(py, &spec_json),))
+            .expect("the specification is accepted");
+        let nonce: String = prepared
+            .getattr("request_nonce")
+            .expect("the nonce getter exists")
+            .extract()
+            .expect("the nonce is a string");
+        let (body, media_type) = answer(&nonce, &signing_key);
+        runtime.block_on(
+            Mock::given(method("POST"))
+                .and(path_matcher("/v1/evidence"))
+                .respond_with(
+                    ResponseTemplate::new(200)
+                        .insert_header("traceparent", TRACEPARENT)
+                        .set_body_raw(body, media_type),
+                )
+                .expect(1)
+                .mount(&server),
+        );
+        inspect(py, client.call_method1("request_and_verify", (&prepared,)))
+    })
+}
+
+fn status_bearing_spec() -> serde_json::Value {
+    let mut spec = request_spec_json();
+    spec["response_format"] = serde_json::json!("sd-jwt-vc");
+    spec["provided_by"] = serde_json::json!(CLOSED_PROVIDER);
+    spec
+}
+
+fn status_bearing_answer(nonce: &str, signing_key: &SigningKey) -> (Vec<u8>, &'static str) {
+    let evidence = Evidence {
+        provided_by: CLOSED_PROVIDER.to_owned(),
+        ..evidence_for(
+            nonce,
+            &format!("urn:evidence:subject:v1_{}", "S".repeat(43)),
+        )
+    };
+    let status = serde_json::json!({
+        "status_list": {"idx": 0, "uri": format!("{CLOSED_PROVIDER}/status/v1/lists/AAAAAAAAAAAAAAAAAAAAAA")}
+    });
+    (
+        sign_sd_jwt_vc_with_status(&evidence, signing_key, status),
+        "application/dc+sd-jwt",
+    )
+}
+
+fn credential_status(verified: &Bound<'_, PyAny>) -> Option<String> {
+    verified
+        .getattr("credential_status")
+        .expect("credential_status is exposed")
+        .extract()
+        .expect("credential_status is a string or None")
+}
+
+#[test]
+fn an_unavailable_status_refuses_the_credential_by_default_and_under_refuse() {
+    for options in [
+        vec![],
+        vec![("status_when_unavailable", serde_json::json!("refuse"))],
+    ] {
+        request_and_verify_with_status_options(
+            status_bearing_spec(),
+            status_bearing_answer,
+            &options,
+            |py, outcome| {
+                let error = outcome.expect_err("an unavailable status is refused");
+                let attribute = |name: &str| -> String {
+                    error
+                        .value(py)
+                        .getattr(name)
+                        .expect("the exception carries the attribute")
+                        .extract()
+                        .expect("the attribute is a string")
+                };
+                assert_eq!(attribute("kind"), "verification");
+                assert_eq!(attribute("code"), "status");
+            },
+        );
+    }
+}
+
+#[test]
+fn under_accept_an_unavailable_status_verifies_and_reports_unavailable() {
+    request_and_verify_with_status_options(
+        status_bearing_spec(),
+        status_bearing_answer,
+        &[
+            ("status_when_unavailable", serde_json::json!("accept")),
+            ("maximum_status_list_bytes", serde_json::json!(2048)),
+        ],
+        |_, outcome| {
+            let verified = outcome.expect("an unavailable status is accepted when configured");
+            assert_eq!(credential_status(&verified).as_deref(), Some("unavailable"));
+        },
+    );
+}
+
+#[test]
+fn a_credential_without_status_reports_no_credential_status() {
+    request_and_verify_with_status_options(
+        request_spec_json(),
+        |nonce, signing_key| {
+            (
+                sign(
+                    &evidence_for(
+                        nonce,
+                        &format!("urn:evidence:subject:v1_{}", "N".repeat(43)),
+                    ),
+                    signing_key,
+                ),
+                EVIDENCE_JWS_MEDIA_TYPE,
+            )
+        },
+        &[("status_when_unavailable", serde_json::json!("accept"))],
+        |_, outcome| {
+            let verified = outcome.expect("a credential without status verifies");
+            assert_eq!(credential_status(&verified), None);
+        },
+    );
+}

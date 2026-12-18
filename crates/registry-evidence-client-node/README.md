@@ -187,6 +187,23 @@ omitted rather than set to `null`.
 and `connectTimeoutMilliseconds` bounds connection setup. Direct private-key
 JWT and exchange providers use the same timeout names for their own requests.
 
+### Credential status
+
+An SD-JWT VC may name a status list. `requestAndVerify()` and `request()`
+fetch that list once, after every other check passed, and only from an HTTPS
+URL on the origin of the credential's `iss`; `verify()` and `verifyAsOf()`
+stay offline and judge the status unavailable. A suspended or revoked
+credential is refused with `kind: "verification"` and `code: "status"`. A list
+that could not be obtained is unavailable, which refuses the credential unless
+the client is built with `statusWhenUnavailable: "accept"` (the default is
+`"refuse"`). `maximumStatusListBytes` bounds the list read, 1 through 4194304
+bytes, 1048576 by default.
+
+A verified result's `credentialStatus` is `"valid"` or, under `"accept"`,
+`"unavailable"`; it is absent for a credential that carries no status
+reference. Request batch members are signed JWS assertions, which carry no
+status, so a batch never fetches a list.
+
 ### Nonce and the golden fixture
 
 `prepare()` generates a fresh request nonce on every call; there is no seam

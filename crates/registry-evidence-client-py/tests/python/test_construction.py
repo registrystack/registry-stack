@@ -174,8 +174,37 @@ class ConstructionTest(unittest.TestCase):
             maximum_response_bytes=None,
             max_metadata_bytes=None,
             authorization=None,
+            status_when_unavailable=None,
+            maximum_status_list_bytes=None,
         )
         self.assertIsInstance(client, revc.EvidenceClient)
+
+    def _client(self, **options):
+        return revc.EvidenceClient(
+            "https://example.org", fixtures.VALID_JWKS, [], "test-token", **options
+        )
+
+    def test_the_status_list_bound_takes_one_byte_through_four_mebibytes(self):
+        for maximum in (1, 1_048_576, 4_194_304):
+            with self.subTest(maximum=maximum):
+                self.assertIsInstance(
+                    self._client(maximum_status_list_bytes=maximum), revc.EvidenceClient
+                )
+        for maximum in (0, 4_194_305, -1, True, 2**64, 1.5, "1024"):
+            with self.subTest(maximum=maximum), self.assertRaises(revc.ConfigurationError):
+                self._client(maximum_status_list_bytes=maximum)
+
+    def test_status_when_unavailable_is_refuse_or_accept(self):
+        for word in ("refuse", "accept"):
+            with self.subTest(word=word):
+                self.assertIsInstance(
+                    self._client(status_when_unavailable=word), revc.EvidenceClient
+                )
+        for word in ("Refuse", "ignore", ""):
+            with self.subTest(word=word), self.assertRaises(revc.ConfigurationError):
+                self._client(status_when_unavailable=word)
+        with self.assertRaises(TypeError):
+            self._client(status_when_unavailable=True)
 
     def test_numeric_configuration_rejects_booleans_and_overflow(self):
         for options in (

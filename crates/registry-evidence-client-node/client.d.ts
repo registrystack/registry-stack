@@ -272,6 +272,14 @@ export type EvidenceClientConfig = {
   trustedRootCertificates?: string
   maximumResponseBytes?: number
   maxMetadataBytes?: number
+  /**
+   * What a credential whose status list could not be obtained does: `refuse`
+   * (the default) or `accept`, which reports its status as `unavailable`,
+   * never `valid`. Suspended and revoked always refuse.
+   */
+  statusWhenUnavailable?: 'refuse' | 'accept'
+  /** Bound on the status list `requestAndVerify` reads: 1 through 4194304, default 1048576. */
+  maximumStatusListBytes?: number
 } & (
   | {
       token: EvidenceTokenConfig
