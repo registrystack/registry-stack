@@ -336,8 +336,8 @@
   unblocked, draft or ended Proposal is refused and nothing changes.
 - BREAKING: activation records one `proposal.blocked` lifecycle event, with
   authority kind `system`, for each Proposal it newly blocks, and advances
-  its revision. The `transition` enum gains `blocked` and `authorityKind`
-  gains `operator`. Receivers that filter on `transitions` see no change.
+  its revision. The `transition` enum gains `blocked`, `authorityKind`
+  gains `operator`, and a `blocked` event may carry `fromBlockedReason`. Receivers that filter on `transitions` see no change.
   Hooks without a filter receive `blocked`, and receivers that validate
   `data` against a copy of the lifecycle schema must refresh that copy.
 - Changed: `plan` and `apply` refuse with
