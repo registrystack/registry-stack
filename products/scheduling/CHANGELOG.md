@@ -6,7 +6,10 @@
   arrival-window offering under the same `duplicateKey` now serialize on a
   transaction-scoped advisory lock acquired after supply anchors and before
   the ledger snapshot, so `duplicateActiveKey` rejects concurrent duplicates
-  across windows without deadlocking.
+  across windows without deadlocking. Confirming an arrival-window hold now
+  acquires the same lock and re-checks active bookings for that key, refusing
+  with `409 booking.duplicate-active` while keeping the hold active when
+  another booking already holds the key.
 - `schedulingctl status` refuses with `schedulingctl.activation.ledger-unreadable` when the runtime role cannot read the activation ledger, as `plan` does, instead of reporting an activated database as empty with every migration pending. Run `schedulingctl apply --runtime-config FILE` to restore the runtime role's grants (#1728).
 - A capacity commit or activation whose `COMMIT` was not acknowledged is now read back by the attempt or activation row it wrote, after a bounded wait for the lock it held, instead of by its transaction identifier, which a server promoted after a failover can hand to another transaction. A records swap whose acknowledgment was lost is now reported unacknowledged; run `schedulingctl records apply` again, since a swap is wholesale (#1604).
 
