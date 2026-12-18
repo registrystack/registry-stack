@@ -365,7 +365,10 @@ fn event_schema_enums_are_the_shared_vocabularies() {
         .iter()
         .map(|transition| json!(transition.as_str()))
         .collect::<Vec<_>>();
-    assert_eq!(schema["properties"]["transition"]["enum"], json!(transitions));
+    assert_eq!(
+        schema["properties"]["transition"]["enum"],
+        json!(transitions)
+    );
     assert_eq!(
         schema["properties"]["authorityKind"]["enum"],
         json!(["caller", "system", "review", "operator"])

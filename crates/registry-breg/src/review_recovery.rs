@@ -297,7 +297,10 @@ impl ReviewRecoveryOperatorService {
         let expected = self.verified.expected();
         let (source, destinations) = match &self.events {
             EventCapture::Configured(config) => (
-                crate::hooks::delivery_source(&expected.package_id, config.identity().instance_id()),
+                crate::hooks::delivery_source(
+                    &expected.package_id,
+                    config.identity().instance_id(),
+                ),
                 Some(
                     config
                         .activate_event_destinations(registry)
@@ -390,11 +393,7 @@ impl ReviewRecoveryOperatorService {
         let record_reference = audit
             .profile()
             .key_hasher()
-            .audit_reference_hash(
-                "breg-record-v1",
-                package_revision,
-                &proposal_id.to_string(),
-            )
+            .audit_reference_hash("breg-record-v1", package_revision, &proposal_id.to_string())
             .map_err(|_| ReviewRecoveryError::Unavailable)?;
         Ok(serde_json::json!({
             "kind":"reviewRecovery", "operation":operation,
@@ -511,14 +510,10 @@ impl ReviewRecoveryOperatorService {
             .into());
         }
         let blocked_reason = blocked.ok_or(ReviewRecoveryError::Unavailable)?;
-        let workflow = crate::proposal_store::load(
-            &transaction,
-            scope.action_id,
-            scope.proposal_id,
-            false,
-        )
-        .await
-        .map_err(|_| ReviewRecoveryError::Unavailable)?;
+        let workflow =
+            crate::proposal_store::load(&transaction, scope.action_id, scope.proposal_id, false)
+                .await
+                .map_err(|_| ReviewRecoveryError::Unavailable)?;
         let previous = i64::try_from(workflow.workflow_revision().get())
             .map_err(|_| ReviewRecoveryError::Unavailable)?;
         let context = crate::proposal_workflow::TrustedTransitionContext::from_verified_context(
@@ -907,7 +902,10 @@ fn eligibility(
 
 /// Why an operator may not cancel a Proposal in this stored state: only a
 /// submitted Proposal that carries a block qualifies.
-fn cancellation_refusal(state: &str, blocked_reason: Option<&str>) -> Option<ReviewRecoveryRefusal> {
+fn cancellation_refusal(
+    state: &str,
+    blocked_reason: Option<&str>,
+) -> Option<ReviewRecoveryRefusal> {
     match (state, blocked_reason) {
         ("submitted", Some(_)) => None,
         ("submitted", None) => Some(ReviewRecoveryRefusal::NotBlocked),
@@ -1054,7 +1052,10 @@ mod tests {
             }
         }
         assert_eq!(ReviewRecoveryRefusal::NotBlocked.as_str(), "not-blocked");
-        assert_eq!(ReviewRecoveryRefusal::AlreadyEnded.as_str(), "already-ended");
+        assert_eq!(
+            ReviewRecoveryRefusal::AlreadyEnded.as_str(),
+            "already-ended"
+        );
     }
 
     #[test]
@@ -1062,8 +1063,14 @@ mod tests {
         use crate::lifecycle::{proposal_turn, ProposalTurnContext};
         use crate::proposal_workflow::ProposalState;
         let blocked = ProposalTurnContext::blocked();
-        assert_eq!(proposal_turn(ProposalState::Submitted, blocked).as_str(), "party");
-        assert_eq!(proposal_turn(ProposalState::Cancelled, blocked).as_str(), "nobody");
+        assert_eq!(
+            proposal_turn(ProposalState::Submitted, blocked).as_str(),
+            "party"
+        );
+        assert_eq!(
+            proposal_turn(ProposalState::Cancelled, blocked).as_str(),
+            "nobody"
+        );
     }
 
     #[test]

@@ -3,11 +3,11 @@
 //! Value-free engine-owned lifecycle events, captured with the transition.
 use crate::event_destination::ActivatedEventDestinationRegistry;
 use crate::model::{CompiledAction, CompiledActionExecution, CompiledRegistry};
-use crate::proposal_hooks::{PROPOSAL_EVENT_AUTHORITY_KINDS, PROPOSAL_EVENT_TRANSITIONS};
 use crate::outbox::{
     activate_delivery, capture_envelope, capture_time, envelope_payload, insert_hook_delivery,
     CapturedEvent, EnvelopeBinding, HookCapture, OutboxError,
 };
+use crate::proposal_hooks::{PROPOSAL_EVENT_AUTHORITY_KINDS, PROPOSAL_EVENT_TRANSITIONS};
 use registry_platform_hooks::{EnvelopeLimits, EventSubject, HookEnvelope};
 use serde_json::json;
 use sha2::{Digest, Sha256};
@@ -38,7 +38,10 @@ impl<'a> ActivationEventCapture<'a> {
 
     /// Bind the target runtime's activated event destinations.
     #[must_use]
-    pub fn with_destinations(mut self, destinations: &'a ActivatedEventDestinationRegistry) -> Self {
+    pub fn with_destinations(
+        mut self,
+        destinations: &'a ActivatedEventDestinationRegistry,
+    ) -> Self {
         self.destinations = Some(destinations);
         self
     }
@@ -283,7 +286,10 @@ mod tests {
                 continue;
             }
             for kind in PROPOSAL_EVENT_AUTHORITY_KINDS {
-                assert!(valid_event(&event(transition.as_str(), kind)), "{transition:?} {kind}");
+                assert!(
+                    valid_event(&event(transition.as_str(), kind)),
+                    "{transition:?} {kind}"
+                );
             }
         }
         assert!(valid_event(&event("cancelled", "operator")));

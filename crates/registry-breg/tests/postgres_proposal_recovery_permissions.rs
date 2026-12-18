@@ -638,7 +638,8 @@ async fn listed_recovery_profile_cancels_after_real_successor_activation() {
         .unwrap()
         .value;
     assert_eq!(cancelled.state(), BRegProposalState::Cancelled);
-    assert_eq!(cancelled.revision(), submitted.revision() + 1);
+    // The activation's block advanced the revision once, and Cancel once more.
+    assert_eq!(cancelled.revision(), submitted.revision() + 2);
 
     let clerk_metadata = current
         .client

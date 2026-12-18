@@ -58,7 +58,9 @@ pub enum ProposalRetentionError {
     /// deliver `blocked` events to a `url` destination the target runtime
     /// configuration does not bind. Action identifiers are authored
     /// configuration, so the refusal names them.
-    #[error("activation would block open Proposals whose blocked events have no bound destination")]
+    #[error(
+        "activation would block open Proposals whose blocked events have no bound destination"
+    )]
     BlockedEventDestinationUnavailable(Vec<String>),
     #[error("Proposal detail is still pinned by an active submission")]
     ActiveDetailPinned,
@@ -1309,9 +1311,13 @@ pub(crate) async fn mark_incompatible_proposals(
             .filter(|row| !row.get::<_, bool>(1))
             .map(|row| row.get::<_, Uuid>(0))
             .collect::<Vec<_>>();
-        crate::review_store::withdraw_incompatible_proposals(transaction, &action.id, &incompatible)
-            .await
-            .map_err(|_| ProposalRetentionError::Unavailable)?;
+        crate::review_store::withdraw_incompatible_proposals(
+            transaction,
+            &action.id,
+            &incompatible,
+        )
+        .await
+        .map_err(|_| ProposalRetentionError::Unavailable)?;
         for row in rows.iter().filter(|row| row.get::<_, bool>(2)) {
             let proposal_id: Uuid = row.get(0);
             let state: String = row.get(3);

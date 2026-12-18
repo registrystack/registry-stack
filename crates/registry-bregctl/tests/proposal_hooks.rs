@@ -84,3 +84,44 @@ fn native_observers_load_owned_assets_generate_schema_and_sample_the_real_transi
     );
     assert!(sample["request"]["body"]["data"].get("values").is_none());
 }
+
+#[test]
+fn hook_sample_shows_a_blocked_event_as_a_system_transition_that_matches_the_schema() {
+    let temporary = tempfile::tempdir().unwrap();
+    let root = std::fs::canonicalize(temporary.path()).unwrap();
+    std::fs::create_dir(root.join("hooks")).unwrap();
+    let source = model::source(json!([model::local_hook("blocked", json!(["blocked"]))]));
+    std::fs::write(
+        root.join("registry.yaml"),
+        serde_json::to_vec(&source).unwrap(),
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("hooks/blocked.rhai"),
+        b"fn handle(ctx) { #{answer: \"none\"} }",
+    )
+    .unwrap();
+    let sample = run(vec![
+        "bregctl".into(),
+        "--format".into(),
+        "json".into(),
+        "hook".into(),
+        "sample".into(),
+        root.as_os_str().into(),
+        "--event".into(),
+        "blocked".into(),
+    ]);
+    let body = &sample["request"]["body"];
+    assert_eq!(body["type"], "proposal.blocked");
+    let data = &body["data"];
+    assert_eq!(data["transition"], "blocked");
+    assert_eq!(data["fromState"], "submitted");
+    assert_eq!(data["state"], "submitted");
+    assert_eq!(data["authorityKind"], "system");
+    assert_eq!(data["turn"], "party");
+    let validator = jsonschema::JSONSchema::options()
+        .with_draft(jsonschema::Draft::Draft202012)
+        .compile(&registry_breg::proposal_hooks::proposal_event_schema())
+        .unwrap();
+    assert!(validator.is_valid(data));
+}

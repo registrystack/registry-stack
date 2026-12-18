@@ -179,12 +179,14 @@ pub(crate) fn sample(
                 Transition::Cancelled => ("draft", "cancelled", "nobody"),
                 Transition::Applied => ("submitted", "applied", "nobody"),
                 Transition::Rejected => ("submitted", "rejected", "nobody"),
-                Transition::ReviewReturned | Transition::Asked | Transition::Messaged => {
-                    ("submitted", "submitted", "party")
-                }
+                Transition::ReviewReturned
+                | Transition::Asked
+                | Transition::Messaged
+                | Transition::Blocked => ("submitted", "submitted", "party"),
             };
             let authority_kind = match transition {
                 Transition::Rejected | Transition::ReviewReturned | Transition::Asked => "review",
+                Transition::Blocked => "system",
                 _ => "caller",
             };
             let mut data = json!({"actionId":action.id,"actionRevision":action.definition_revision,"proposalId":SAMPLE_RECORD_ID,"submissionVersion":1,"revision":1,"fromState":from,"state":state,"transition":transition.as_str(),"effectDigest":null,"authorityKind":authority_kind,"systemApplyGrantRevision":null,"turn":turn});
