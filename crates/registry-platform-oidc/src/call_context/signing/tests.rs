@@ -1477,3 +1477,296 @@ async fn signer_refuses_control_char_bearer_while_verifier_accepts_non_whitespac
         .expect("verifier rejects only empty or ASCII-whitespace bearer values when ath matches");
     assert_eq!(verified.call_id, SYNTHETIC_TXN);
 }
+
+fn generate_ml_dsa_65_key(kid: &str) -> PrivateJwk {
+    let mut key =
+        generate_private_jwk(GeneratedKeyAlgorithm::MlDsa65).expect("generate ML-DSA-65 key");
+    key.kid = Some(kid.to_owned());
+    key
+}
+
+/// RFC 9964 Appendix A.1 example keys (ML-DSA-44, ML-DSA-65, ML-DSA-87),
+/// shared with the crypto crate's own tests.
+fn rfc9964_private_key(alg: &str, kid: &str) -> PrivateJwk {
+    let document: Value = serde_json::from_str(include_str!(
+        "../../../../registry-platform-crypto/tests/fixtures/rfc9964-jose-examples.json"
+    ))
+    .expect("RFC 9964 examples");
+    let mut jwk = document["examples"]
+        .as_array()
+        .expect("examples")
+        .iter()
+        .map(|example| example["jwk"].clone())
+        .find(|jwk| jwk["alg"] == alg)
+        .expect("example for alg");
+    jwk["kid"] = json!(kid);
+    PrivateJwk::parse(&jwk.to_string()).expect("RFC 9964 example key")
+}
+
+/// Re-sign `token`'s payload under a protected header naming `alg` and `kid`,
+/// with `signer`'s key, whatever algorithm that key has.
+async fn resign_with_header(token: &str, signer: &LocalJwkSigner, alg: &str, kid: &str) -> String {
+    let payload = token.split('.').nth(1).expect("payload segment");
+    let header = URL_SAFE_NO_PAD.encode(
+        serde_json::to_vec(&json!({"alg": alg, "typ": CALL_CONTEXT_TOKEN_TYPE, "kid": kid}))
+            .expect("header"),
+    );
+    let input = format!("{header}.{payload}");
+    let signature = signer.sign(input.as_bytes()).await.expect("sign");
+    format!("{input}.{}", URL_SAFE_NO_PAD.encode(signature))
+}
+
+#[tokio::test]
+async fn ml_dsa_65_is_an_opt_in_beside_es256() {
+    let pq_signer =
+        CallContextSigner::from_private_jwk(TRUST_DOMAIN, generate_ml_dsa_65_key("ctx-pq-1"))
+            .expect("ML-DSA-65 signer");
+    assert_eq!(pq_signer.public_jwk().kty, "AKP");
+    assert_eq!(pq_signer.public_jwk().alg.as_deref(), Some("ML-DSA-65"));
+    assert!(format!("{pq_signer:?}").contains("MlDsa65"));
+    let es_signer =
+        CallContextSigner::from_private_jwk(TRUST_DOMAIN, generate_es256_key("ctx-es-1"))
+            .expect("ES256 signer");
+    assert!(format!("{es_signer:?}").contains("Es256"));
+
+    // One pinned set holds both keys; each token verifies under its own key.
+    let verifier = build_verifier_from_signers(&[&es_signer, &pq_signer]);
+    assert_eq!(verifier.key_set().len(), 2);
+    for (signer, alg) in [(&pq_signer, "ML-DSA-65"), (&es_signer, "ES256")] {
+        let token = signer
+            .sign_at(&direct_page_party_input(), SYNTHETIC_BEARER, IAT, EXP)
+            .await
+            .expect("sign");
+        let (header, _, _) = decode_compact_parts(token.as_str());
+        assert_eq!(header["alg"], alg);
+        assert_eq!(header["kid"], signer.key_id());
+        verifier
+            .verify_token_at(token.as_str(), PRODUCT_AUDIENCE, SYNTHETIC_BEARER, NOW)
+            .expect("token verifies under its own key");
+    }
+
+    // A provider-backed ML-DSA-65 signer works through `new` too.
+    let provider = Arc::new(StubSigningProvider::from_key(generate_ml_dsa_65_key(
+        "ctx-pq-2",
+    )));
+    CallContextSigner::new(TRUST_DOMAIN, provider).expect("ML-DSA-65 provider signer");
+
+    // The Session public JWKS output shape: the AKP key has no private member.
+    let published = serde_json::to_value(pq_signer.public_jwk()).expect("public JWK");
+    assert!(published.get("priv").is_none());
+    assert_eq!(published["pub"].as_str().map(str::len), Some(2603));
+}
+
+#[tokio::test]
+async fn header_algorithm_must_equal_the_algorithm_of_the_kid_key() {
+    let pq_key = generate_ml_dsa_65_key("ctx-pq");
+    let es_key = generate_es256_key("ctx-es");
+    let pq_local = LocalJwkSigner::new(pq_key.clone()).expect("pq local");
+    let es_local = LocalJwkSigner::new(es_key.clone()).expect("es local");
+    let pq_signer = CallContextSigner::from_private_jwk(TRUST_DOMAIN, pq_key).expect("pq");
+    let es_signer = CallContextSigner::from_private_jwk(TRUST_DOMAIN, es_key).expect("es");
+    let verifier = build_verifier_from_signers(&[&es_signer, &pq_signer]);
+    let genuine = es_signer
+        .sign_at(&direct_page_party_input(), SYNTHETIC_BEARER, IAT, EXP)
+        .await
+        .expect("sign")
+        .into_token();
+
+    // A header naming another algorithm than the key its kid resolves to is
+    // refused before any signature check; a header that agrees with that key
+    // still needs that key's signature.
+    let not_allowed = CallContextVerificationError::AlgorithmNotAllowed;
+    let bad_signature = CallContextVerificationError::SignatureInvalid;
+    for (case, signer, alg, kid, expected) in [
+        (
+            "es-signed-pq-alg-es-kid",
+            &es_local,
+            "ML-DSA-65",
+            "ctx-es",
+            not_allowed,
+        ),
+        (
+            "es-signed-pq-alg-pq-kid",
+            &es_local,
+            "ML-DSA-65",
+            "ctx-pq",
+            bad_signature,
+        ),
+        (
+            "pq-signed-es-alg-pq-kid",
+            &pq_local,
+            "ES256",
+            "ctx-pq",
+            not_allowed,
+        ),
+        (
+            "pq-signed-es-alg-es-kid",
+            &pq_local,
+            "ES256",
+            "ctx-es",
+            bad_signature,
+        ),
+        (
+            "pq-signed-pq-alg-es-kid",
+            &pq_local,
+            "ML-DSA-65",
+            "ctx-es",
+            not_allowed,
+        ),
+        (
+            "es-signed-es-alg-pq-kid",
+            &es_local,
+            "ES256",
+            "ctx-pq",
+            not_allowed,
+        ),
+    ] {
+        let forged = resign_with_header(&genuine, signer, alg, kid).await;
+        assert_eq!(
+            verifier.verify_token_at(&forged, PRODUCT_AUDIENCE, SYNTHETIC_BEARER, NOW),
+            Err(expected),
+            "case `{case}`"
+        );
+    }
+
+    // ML-DSA-44 and ML-DSA-87 tokens are refused even when signed by such a
+    // key and naming a pinned kid.
+    for alg in ["ML-DSA-44", "ML-DSA-87"] {
+        let other = LocalJwkSigner::new(rfc9964_private_key(alg, "ctx-pq")).expect("other");
+        let forged = resign_with_header(&genuine, &other, alg, "ctx-pq").await;
+        assert_eq!(
+            verifier.verify_token_at(&forged, PRODUCT_AUDIENCE, SYNTHETIC_BEARER, NOW),
+            Err(CallContextVerificationError::AlgorithmNotAllowed),
+            "{alg}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn only_es256_and_ml_dsa_65_keys_are_accepted() {
+    for alg in ["ML-DSA-44", "ML-DSA-87"] {
+        let key = rfc9964_private_key(alg, "ctx-other");
+        let public = key.public();
+        assert_eq!(
+            CallContextSigner::from_private_jwk(TRUST_DOMAIN, key.clone()).unwrap_err(),
+            CallContextSignerConfigError::UnsupportedAlgorithm,
+            "{alg} private key"
+        );
+        let provider = Arc::new(LocalJwkSigner::new(key).expect("local"));
+        assert_eq!(
+            CallContextSigner::new(TRUST_DOMAIN, provider).unwrap_err(),
+            CallContextSignerConfigError::UnsupportedAlgorithm,
+            "{alg} provider"
+        );
+        let err = CallContextVerifier::from_jwks_bytes(TRUST_DOMAIN, &jwks_bytes(&[public]))
+            .expect_err("key set refuses the key");
+        assert!(
+            matches!(
+                err,
+                crate::call_context::CallContextVerifierConfigError::KeySet(
+                    crate::call_context::CallContextKeySetError::UnsupportedKeyAlgorithm { key: 0 }
+                )
+            ),
+            "{alg}: {err:?}"
+        );
+    }
+
+    let pq = generate_ml_dsa_65_key("ctx-pq").public();
+    let mut pq_value = serde_json::to_value(&pq).expect("value");
+    let seed_free = pq_value.clone();
+    for (case, mutate) in [
+        ("missing-alg", json!({"alg": null})),
+        ("es256-alg", json!({"alg": "ES256"})),
+        ("ec-kty", json!({"kty": "EC"})),
+        ("extra-crv", json!({"crv": "P-256"})),
+    ] {
+        pq_value = seed_free.clone();
+        for (member, value) in mutate.as_object().expect("object") {
+            if value.is_null() {
+                pq_value.as_object_mut().expect("object").remove(member);
+            } else {
+                pq_value[member] = value.clone();
+            }
+        }
+        let bytes = serde_json::to_vec(&json!({"keys": [pq_value]})).expect("jwks");
+        let err = CallContextVerifier::from_jwks_bytes(TRUST_DOMAIN, &bytes)
+            .expect_err(&format!("case `{case}`"));
+        assert!(
+            matches!(
+                err,
+                crate::call_context::CallContextVerifierConfigError::KeySet(
+                    crate::call_context::CallContextKeySetError::UnsupportedKeyAlgorithm { .. }
+                        | crate::call_context::CallContextKeySetError::InvalidPublicKey { .. }
+                )
+            ),
+            "case `{case}`: {err:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn largest_ml_dsa_65_call_context_fits_the_shared_limits() {
+    let max_kid = "k".repeat(MAX_CALL_CONTEXT_KID_BYTES);
+    let signer =
+        CallContextSigner::from_private_jwk(TRUST_DOMAIN, generate_ml_dsa_65_key(&max_kid))
+            .expect("ML-DSA-65 signer with 1024-byte kid");
+    let verifier = build_verifier_from_signers(&[&signer]);
+    let base = signer
+        .sign_at(&direct_page_party_input(), SYNTHETIC_BEARER, IAT, EXP)
+        .await
+        .expect("baseline signs");
+    let base_payload_len = URL_SAFE_NO_PAD
+        .decode(base.as_str().split('.').nth(1).expect("payload"))
+        .expect("payload")
+        .len();
+    let mut input = direct_page_party_input();
+    input
+        .call_id
+        .push_str(&"a".repeat(CALL_CONTEXT_JWS_LIMITS.max_payload_bytes - base_payload_len));
+    let token = signer
+        .sign_at(&input, SYNTHETIC_BEARER, IAT, EXP)
+        .await
+        .expect("largest ML-DSA-65 call context signs");
+    verifier
+        .verify_token_at(token.as_str(), PRODUCT_AUDIENCE, SYNTHETIC_BEARER, NOW)
+        .expect("largest ML-DSA-65 call context verifies");
+
+    // The compact bound leaves room for an ML-DSA-87 signature over the
+    // largest header and payload, so moving to that set changes no limit.
+    let encoded = |bytes: usize| bytes.div_ceil(3) * 4;
+    assert!(
+        CALL_CONTEXT_JWS_LIMITS.max_compact_bytes
+            >= encoded(CALL_CONTEXT_JWS_LIMITS.max_header_bytes)
+                + encoded(CALL_CONTEXT_JWS_LIMITS.max_payload_bytes)
+                + encoded(4627)
+                + 2
+    );
+}
+
+#[tokio::test]
+async fn ml_dsa_65_txn_token_is_refused_by_access_token_verifier() {
+    let es_signer =
+        CallContextSigner::from_private_jwk(TRUST_DOMAIN, generate_es256_key("ctx-at-es"))
+            .expect("ES256 signer");
+    let pq_signer =
+        CallContextSigner::from_private_jwk(TRUST_DOMAIN, generate_ml_dsa_65_key("ctx-at-pq"))
+            .expect("ML-DSA-65 signer");
+    let signed = pq_signer
+        .sign_at(&direct_page_party_input(), SYNTHETIC_BEARER, IAT, EXP)
+        .await
+        .expect("sign");
+    let jwks: JwkSet = serde_json::from_slice(&jwks_bytes(&[es_signer.public_jwk().clone()]))
+        .expect("parse public JWKS into JwkSet");
+    let fetcher = Arc::new(JwksFetcher::new_static(jwks, JwksFetcherConfig::defaults()));
+    let cfg = TokenVerifierConfig::access_token_profile(
+        TRUST_DOMAIN,
+        vec![TRUST_DOMAIN.to_owned()],
+        vec![Algorithm::ES256],
+        vec!["at+jwt".to_owned(), "JWT".to_owned()],
+    );
+    let access_verifier = TokenVerifier::new(cfg, fetcher);
+    access_verifier
+        .verify(signed.as_str())
+        .await
+        .expect_err("access-token verifier must refuse an ML-DSA-65 Txn-Token");
+}

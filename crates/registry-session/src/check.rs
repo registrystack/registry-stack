@@ -2037,10 +2037,16 @@ pub(crate) mod tests {
     pub(crate) fn signed_swap_keys_for(
         trust_domain: &str,
     ) -> (CallContextSigner, CallContextVerifier) {
-        let signer = synthetic_call_context_signer(trust_domain);
+        matching_verifier(synthetic_call_context_signer(trust_domain))
+    }
+
+    /// Build a verifier pinned to `signer`'s trust domain and public key, as a
+    /// receiving product configures it.
+    fn matching_verifier(signer: CallContextSigner) -> (CallContextSigner, CallContextVerifier) {
+        let trust_domain = signer.trust_domain().to_owned();
         let jwks = serde_json::to_vec(&serde_json::json!({ "keys": [signer.public_jwk()] }))
             .expect("jwks bytes");
-        let verifier = CallContextVerifier::from_jwks_bytes(trust_domain, &jwks)
+        let verifier = CallContextVerifier::from_jwks_bytes(&trust_domain, &jwks)
             .expect("call context verifier");
         (signer, verifier)
     }
@@ -5675,6 +5681,10 @@ pub(crate) mod tests {
 
     impl DirectCallFixture {
         fn new() -> Self {
+            Self::with_keys(signed_swap_keys())
+        }
+
+        fn with_keys((signer, verifier): (CallContextSigner, CallContextVerifier)) -> Self {
             let base = functions();
             let runtime = base.replace(
                 "    prefix: /api/documents/\n    audience: person\n",
@@ -5684,7 +5694,6 @@ pub(crate) mod tests {
                 runtime != base,
                 "documents module must receive its own audience"
             );
-            let (signer, verifier) = signed_swap_keys();
             let lines = AuditLines::default();
             let harness = Harness::with_functions_and_signer(&runtime, &lines, signer);
             assert_eq!(harness.config.origin(), verifier.trust_domain());
@@ -5982,6 +5991,48 @@ pub(crate) mod tests {
         assert!(
             fx.lines.text().is_empty(),
             "direct calls without a party or after clear write no journal entries"
+        );
+    }
+
+    /// The ML-DSA-65 opt-in end to end through the check router: Session signs
+    /// the `txn-token` with the key's own algorithm, the receiving product's
+    /// verifier accepts it, and the header stays inside the request-header
+    /// limits on its way: Envoy's default 60 KiB request headers and hyper's
+    /// HTTP/2 default 16 KiB header list (HTTP/1 allows far more).
+    #[tokio::test]
+    async fn direct_call_with_party_signs_an_ml_dsa_65_context_the_product_accepts() {
+        use registry_platform_crypto::{generate_private_jwk, GeneratedKeyAlgorithm};
+
+        let key = generate_private_jwk(GeneratedKeyAlgorithm::MlDsa65).expect("ML-DSA-65 key");
+        let signer = CallContextSigner::from_private_jwk("https://app.example", key)
+            .expect("ML-DSA-65 call context signer");
+        let fx = DirectCallFixture::with_keys(matching_verifier(signer));
+        fx.set_party("citizen", &fx.cookie);
+
+        let signed = fx
+            .assert_signed(
+                "breg-ml-dsa-65",
+                "GET",
+                DIRECT_BREG,
+                &fx.cookie,
+                DIRECT_WALL_SECS,
+            )
+            .await;
+        let limits = registry_platform_crypto::jws::JwsLimits {
+            max_compact_bytes: signed.token.len(),
+            max_header_bytes: 4096,
+            max_payload_bytes: signed.token.len(),
+        };
+        let jws = registry_platform_crypto::jws::parse_compact_jws(&signed.token, &limits)
+            .expect("compact txn-token");
+        assert_eq!(
+            jws.algorithm().ok(),
+            Some(registry_platform_crypto::SigningAlgorithm::MlDsa65)
+        );
+        assert!(
+            signed.token.len() < 16 * 1024,
+            "an ML-DSA-65 txn-token ({} bytes) fits the smallest header limit on its path",
+            signed.token.len()
         );
     }
 

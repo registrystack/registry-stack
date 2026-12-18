@@ -109,12 +109,16 @@ fn load_call_context_signer(
     owners: &mut HashMap<String, String>,
 ) -> Result<CallContextSigner, RuntimeError> {
     let key = dedicated_key(secrets, CALL_CONTEXT_SIGNING_KEY_FIELD, reference, owners)?;
-    // `PrivateJwk::algorithm` infers ES256 for EC P-256 keys without an `alg`
-    // member, so require the explicit algorithm here before building the signer.
-    if key.kty != "EC" || key.crv.as_deref() != Some("P-256") || key.alg.as_deref() != Some("ES256")
-    {
+    // Require the explicit algorithm here before building the signer: ES256 on
+    // an EC P-256 key (the default), or the ML-DSA-65 opt-in on an RFC 9964
+    // AKP key.
+    let es256 = key.kty == "EC"
+        && key.crv.as_deref() == Some("P-256")
+        && key.alg.as_deref() == Some("ES256");
+    let ml_dsa_65 = key.kty == "AKP" && key.alg.as_deref() == Some("ML-DSA-65");
+    if !es256 && !ml_dsa_65 {
         return Err(RuntimeError::Secret(format!(
-            "{CALL_CONTEXT_SIGNING_KEY_FIELD} must hold an EC P-256 private signing JWK with alg ES256"
+            "{CALL_CONTEXT_SIGNING_KEY_FIELD} must hold an EC P-256 private signing JWK with alg ES256, or an AKP private signing JWK with alg ML-DSA-65"
         )));
     }
     if key.kid.as_deref().is_none_or(|kid| kid.trim().is_empty()) {
@@ -994,6 +998,65 @@ mod tests {
         let key_set = CallContextKeySet::from_jwks_bytes(jwks.as_bytes())
             .expect("CallContextKeySet accepts serialized JWKS");
         assert_eq!(key_set.len(), 1);
+    }
+
+    /// The ML-DSA-65 opt-in: `callContext.signingKeyRef` may hold an RFC 9964
+    /// `AKP` private JWK, and the public JWKS command prints its `AKP` public
+    /// half, which the shared call-context key set accepts. ML-DSA-44 and
+    /// ML-DSA-87 keys stay refused.
+    #[test]
+    fn call_context_public_jwks_prints_an_ml_dsa_65_key() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        use registry_platform_crypto::PRIVATE_JWK_MEMBERS;
+        use registry_platform_oidc::call_context::CallContextKeySet;
+        use registry_platform_oidc::public_jwks_document;
+
+        let dir = tempfile::tempdir().expect("secret directory");
+        let root = dir
+            .path()
+            .canonicalize()
+            .expect("canonical secret directory");
+        std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700))
+            .expect("owner-only fixture directory");
+        let key = generate_private_jwk(GeneratedKeyAlgorithm::MlDsa65).expect("ML-DSA-65 key");
+        let seed = key.priv_key.clone().expect("seed");
+        let mut key_doc = serde_json::to_value(key.public()).expect("public members");
+        key_doc["priv"] = json!(seed);
+        write_fixture_secret(&root, "call-context-key", &key_doc.to_string());
+
+        let text = startup_document(&functions_with_signing_identity(), &root);
+        let (_config_dir, config_path) = written(&text);
+        let loaded =
+            RuntimeConfig::load(&config_path, TEST_PRODUCTION).expect("runtime config loads");
+        let jwks = call_context_public_jwks(&loaded).expect("public JWKS serializes");
+        let parsed = public_jwks_document(jwks.as_bytes()).expect("strict public JWKS");
+        let keys = parsed["keys"].as_array().expect("keys array");
+        assert_eq!(keys.len(), 1);
+        assert_eq!(keys[0]["kty"], "AKP");
+        assert_eq!(keys[0]["alg"], "ML-DSA-65");
+        assert_eq!(
+            keys[0],
+            serde_json::to_value(key.public()).expect("expected public JWK")
+        );
+        let object = keys[0].as_object().expect("JWK object");
+        for member in PRIVATE_JWK_MEMBERS {
+            assert!(!object.contains_key(member), "{member}");
+        }
+        assert!(!jwks.contains(&seed), "public JWKS leaked the seed");
+        CallContextKeySet::from_jwks_bytes(jwks.as_bytes())
+            .expect("CallContextKeySet accepts the ML-DSA-65 JWKS");
+
+        // The other ML-DSA sets are refused, naming the field and no value.
+        let mut other = key_doc.clone();
+        other["alg"] = json!("ML-DSA-87");
+        let raw = other.to_string();
+        write_fixture_secret(&root, "call-context-key", &raw);
+        let error = call_context_public_jwks(&loaded)
+            .expect_err("ML-DSA-87 key must be refused")
+            .to_string();
+        assert!(error.contains(CALL_CONTEXT_SIGNING_KEY_FIELD));
+        assert!(!error.contains(&seed));
     }
 
     #[test]

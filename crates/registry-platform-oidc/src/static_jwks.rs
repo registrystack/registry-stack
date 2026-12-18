@@ -30,7 +30,7 @@ pub enum StaticJwksError {
         "key {key} is a symmetric key (\"kty\": \"oct\"); a static key set holds public keys only"
     )]
     SymmetricKey { key: usize },
-    #[error("key {key} has no \"kty\", or a key type that is not RSA, EC or OKP")]
+    #[error("key {key} has no \"kty\", or a key type that is not RSA, EC, OKP or AKP")]
     UnsupportedKeyType { key: usize },
     #[error("key {key} carries the private-key member \"{member}\"; a static key set holds public keys only, so export the public key and replace this document")]
     PrivateKeyMember { key: usize, member: &'static str },
@@ -76,7 +76,9 @@ fn okp_labels(kid: &Option<String>, crv: &Option<String>) -> String {
 /// member name, no integer a binary64 number cannot hold exactly, anywhere in
 /// the document), members this function does not name are not inspected. An
 /// OKP key passes here; [`crate::parse_static_jwks`] refuses it for the token
-/// verifier. The caller bounds the size of `bytes`.
+/// verifier. An RFC 9964 AKP (ML-DSA) key passes here for the call-context key
+/// set; the token verifier refuses it too. The caller bounds the size of
+/// `bytes`.
 pub fn public_jwks_document(bytes: &[u8]) -> Result<Value, StaticJwksError> {
     let document = parse_json_strict(bytes).map_err(|_| StaticJwksError::NotJson)?;
     let keys = document
@@ -93,7 +95,7 @@ pub fn public_jwks_document(bytes: &[u8]) -> Result<Value, StaticJwksError> {
             .ok_or(StaticJwksError::KeyNotAnObject { key })?;
         match member.get("kty").and_then(Value::as_str) {
             Some("oct") => return Err(StaticJwksError::SymmetricKey { key }),
-            Some("RSA" | "EC" | "OKP") => {}
+            Some("RSA" | "EC" | "OKP" | "AKP") => {}
             _ => return Err(StaticJwksError::UnsupportedKeyType { key }),
         }
         if let Some(private) = PRIVATE_JWK_MEMBERS
@@ -226,6 +228,7 @@ pub(crate) mod tests {
             r#""kty":"RSA","n":"AQAB","e":"AQAB""#,
             r#""kty":"EC","crv":"P-256","x":"AQAB","y":"AQAB""#,
             r#""kty":"OKP","crv":"Ed25519","x":"AQAB""#,
+            r#""kty":"AKP","alg":"ML-DSA-65","pub":"AQAB""#,
         ];
         for shape in shapes {
             for member in PRIVATE_JWK_MEMBERS {
@@ -269,6 +272,13 @@ pub(crate) mod tests {
                 "{key}"
             );
         }
+    }
+
+    #[test]
+    fn an_akp_key_passes_the_document_rule_and_the_token_verifier_refuses_it() {
+        let bytes = set(r#"{"kty":"AKP","kid":"pq","alg":"ML-DSA-65","pub":"AQAB"}"#);
+        public_jwks_document(&bytes).expect("an AKP public key passes the document rule");
+        crate::parse_static_jwks(&bytes).expect_err("the token verifier refuses an AKP key");
     }
 
     #[test]

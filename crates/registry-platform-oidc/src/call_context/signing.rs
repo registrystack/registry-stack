@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Shared typed ES256 signer for `Txn-Token` call contexts.
+//! Shared typed signer for `Txn-Token` call contexts.
 //!
 //! [`CallContextSigner`] constructs and signs only typed [`CallContextClaims`]
 //! values for the approved call shapes, binding `aud` to the configured trust
 //! domain, `ath` to the SHA-256 hash of the accompanying bearer token, and the
-//! protected header to `alg: ES256`, `typ: txntoken+jwt`, and the validated
-//! `kid`. It never emits `iss` or `nbf`, never parses or validates bearer token
+//! protected header to the key's algorithm (`ES256` by default, or the
+//! `ML-DSA-65` opt-in), `typ: txntoken+jwt`, and the validated `kid`. It never emits `iss` or `nbf`, never parses or validates bearer token
 //! authority, and leaves Session selection, pass deadlines, configuration, and
 //! key custody to callers.
 
@@ -20,7 +20,9 @@ use registry_platform_crypto::{
 use serde_json::{Map, Value};
 use thiserror::Error;
 
-use super::verification::{is_valid_kid, is_valid_trust_domain, CALL_CONTEXT_JWS_LIMITS};
+use super::verification::{
+    is_valid_kid, is_valid_trust_domain, CALL_CONTEXT_ALGORITHMS, CALL_CONTEXT_JWS_LIMITS,
+};
 use super::{
     access_token_hash, validate_lifetime, ActingForContext, CallContextCallerKind,
     CallContextClaims, CallContextValidationError, CallVia, RequesterContext, RunCorrelation,
@@ -40,8 +42,9 @@ pub enum CallContextSignerConfigError {
         "call context trust domain must be a non-blank string without surrounding whitespace or control characters"
     )]
     InvalidTrustDomain,
-    /// The signing key or provider does not use ES256 (`EC` / `P-256`).
-    #[error("call context signer requires an ES256 (EC/P-256) signing key")]
+    /// The signing key or provider uses neither ES256 (`EC` / `P-256`) nor
+    /// ML-DSA-65 (`AKP`).
+    #[error("call context signer requires an ES256 (EC/P-256) or ML-DSA-65 (AKP) signing key")]
     UnsupportedAlgorithm,
     /// The signing key or provider carries a missing, blank, control-character,
     /// or oversized `kid`.
@@ -50,10 +53,12 @@ pub enum CallContextSignerConfigError {
     /// The provider's `key_id()` does not match its `public_jwk().kid`.
     #[error("call context signer key id does not match its public JWK")]
     KeyIdMismatch,
-    /// The provider's public JWK failed EC/P-256 public-key validation.
+    /// The provider's public JWK failed EC/P-256 or ML-DSA-65 public-key
+    /// validation.
     #[error("call context signer public JWK is invalid")]
     InvalidPublicKey,
-    /// The private JWK could not be validated as an ES256 signing key.
+    /// The private JWK could not be validated as an ES256 or ML-DSA-65
+    /// signing key.
     #[error("call context signing key is invalid")]
     InvalidSigningKey,
 }
@@ -85,10 +90,10 @@ pub enum CallContextSigningError {
     #[error("call context signer is not ready")]
     SignerNotReady,
     /// The signing provider's runtime algorithm or key id drifted from its
-    /// validated ES256 configuration.
+    /// validated configuration.
     #[error("call context signer metadata does not match its validated key")]
     SignerMetadataMismatch,
-    /// The underlying ES256 signing operation failed.
+    /// The underlying signing operation failed.
     #[error("call context signing failed")]
     SigningFailed,
 }
@@ -452,11 +457,13 @@ impl fmt::Debug for SignedCallContext {
     }
 }
 
-/// Shared ES256 signer for typed `Txn-Token` call contexts.
+/// Shared signer for typed `Txn-Token` call contexts, over an ES256 or an
+/// ML-DSA-65 key.
 #[derive(Clone)]
 pub struct CallContextSigner {
     trust_domain: String,
     key_id: String,
+    algorithm: SigningAlgorithm,
     public_jwk: PublicJwk,
     provider: Arc<dyn SigningProvider>,
 }
@@ -466,7 +473,7 @@ impl fmt::Debug for CallContextSigner {
         formatter
             .debug_struct("CallContextSigner")
             .field("trust_domain", &self.trust_domain)
-            .field("algorithm", &SigningAlgorithm::Es256)
+            .field("algorithm", &self.algorithm)
             .field("readiness", &self.provider.readiness())
             .finish_non_exhaustive()
     }
@@ -488,30 +495,48 @@ fn validate_signer_trust_domain(
     Ok(trust_domain)
 }
 
-fn validate_es256_public_jwk(
+/// Whether a key's `kty`, `crv` and explicit `alg` name a call-context
+/// algorithm: ES256 over `EC` / `P-256`, or ML-DSA-65 over RFC 9964 `AKP`.
+fn is_call_context_key_shape(
+    algorithm: SigningAlgorithm,
+    kty: &str,
+    crv: Option<&str>,
+    alg: Option<&str>,
+) -> bool {
+    match algorithm {
+        SigningAlgorithm::Es256 => kty == "EC" && crv == Some("P-256") && alg == Some("ES256"),
+        SigningAlgorithm::MlDsa65 => kty == "AKP" && crv.is_none() && alg == Some("ML-DSA-65"),
+        _ => false,
+    }
+}
+
+fn validate_public_jwk(
     key_id: &str,
+    algorithm: SigningAlgorithm,
     public_jwk: &PublicJwk,
 ) -> Result<PublicJwk, CallContextSignerConfigError> {
     if public_jwk.kid.as_deref() != Some(key_id) {
         return Err(CallContextSignerConfigError::KeyIdMismatch);
     }
-    if public_jwk.kty != "EC"
-        || public_jwk.crv.as_deref() != Some("P-256")
-        || public_jwk.alg.as_deref() != Some("ES256")
-    {
+    if !is_call_context_key_shape(
+        algorithm,
+        &public_jwk.kty,
+        public_jwk.crv.as_deref(),
+        public_jwk.alg.as_deref(),
+    ) {
         return Err(CallContextSignerConfigError::UnsupportedAlgorithm);
     }
     let serialized = serde_json::to_string(public_jwk)
         .map_err(|_| CallContextSignerConfigError::InvalidPublicKey)?;
     let validated = PublicJwk::parse(&serialized)
         .map_err(|_| CallContextSignerConfigError::InvalidPublicKey)?;
-    if validated.algorithm().ok() != Some(SigningAlgorithm::Es256) {
+    if validated.algorithm().ok() != Some(algorithm) {
         return Err(CallContextSignerConfigError::UnsupportedAlgorithm);
     }
     Ok(validated)
 }
 
-fn protected_header_within_limit(key_id: &str) -> bool {
+fn protected_header_within_limit(key_id: &str, algorithm: SigningAlgorithm) -> bool {
     let mut header = Map::new();
     header.insert(
         "typ".to_owned(),
@@ -519,7 +544,7 @@ fn protected_header_within_limit(key_id: &str) -> bool {
     );
     header.insert(
         "alg".to_owned(),
-        Value::String(SigningAlgorithm::Es256.jwa_name().to_owned()),
+        Value::String(algorithm.jwa_name().to_owned()),
     );
     header.insert("kid".to_owned(), Value::String(key_id.to_owned()));
     serde_json::to_vec(&Value::Object(header))
@@ -527,7 +552,7 @@ fn protected_header_within_limit(key_id: &str) -> bool {
 }
 
 impl CallContextSigner {
-    /// Construct a signer pinned to `trust_domain` and an ES256
+    /// Construct a signer pinned to `trust_domain` and an ES256 or ML-DSA-65
     /// [`SigningProvider`].
     pub fn new(
         trust_domain: impl Into<String>,
@@ -537,17 +562,17 @@ impl CallContextSigner {
         Self::with_validated_trust_domain(trust_domain, provider)
     }
 
-    /// Construct a signer pinned to `trust_domain` from an in-memory ES256
-    /// [`PrivateJwk`].
+    /// Construct a signer pinned to `trust_domain` from an in-memory ES256 or
+    /// ML-DSA-65 [`PrivateJwk`].
     pub fn from_private_jwk(
         trust_domain: impl Into<String>,
         key: PrivateJwk,
     ) -> Result<Self, CallContextSignerConfigError> {
         let trust_domain = validate_signer_trust_domain(trust_domain)?;
-        if key.kty != "EC"
-            || key.crv.as_deref() != Some("P-256")
-            || key.algorithm().ok() != Some(SigningAlgorithm::Es256)
-        {
+        let shape_matches = key.algorithm().is_ok_and(|algorithm| {
+            is_call_context_key_shape(algorithm, &key.kty, key.crv.as_deref(), key.alg.as_deref())
+        });
+        if !shape_matches {
             return Err(CallContextSignerConfigError::UnsupportedAlgorithm);
         }
         if !key.kid.as_deref().is_some_and(is_valid_kid) {
@@ -562,17 +587,19 @@ impl CallContextSigner {
         trust_domain: String,
         provider: Arc<dyn SigningProvider>,
     ) -> Result<Self, CallContextSignerConfigError> {
-        if provider.algorithm() != SigningAlgorithm::Es256 {
+        let algorithm = provider.algorithm();
+        if !CALL_CONTEXT_ALGORITHMS.contains(&algorithm) {
             return Err(CallContextSignerConfigError::UnsupportedAlgorithm);
         }
         let key_id = provider.key_id();
-        if !is_valid_kid(key_id) || !protected_header_within_limit(key_id) {
+        if !is_valid_kid(key_id) || !protected_header_within_limit(key_id, algorithm) {
             return Err(CallContextSignerConfigError::InvalidKeyId);
         }
-        let public_jwk = validate_es256_public_jwk(key_id, &provider.public_jwk())?;
+        let public_jwk = validate_public_jwk(key_id, algorithm, &provider.public_jwk())?;
         Ok(Self {
             trust_domain,
             key_id: key_id.to_owned(),
+            algorithm,
             public_jwk,
             provider,
         })
@@ -651,9 +678,7 @@ impl CallContextSigner {
         if !self.provider.readiness().is_ready() {
             return Err(CallContextSigningError::SignerNotReady);
         }
-        if self.provider.algorithm() != SigningAlgorithm::Es256
-            || self.provider.key_id() != self.key_id
-        {
+        if self.provider.algorithm() != self.algorithm || self.provider.key_id() != self.key_id {
             return Err(CallContextSigningError::SignerMetadataMismatch);
         }
 

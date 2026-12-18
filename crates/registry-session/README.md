@@ -249,8 +249,9 @@ refuses prefixes such as `/a/b/` and `/a-b/`, which both become `page-a-b`.
 ## Acting for a party
 
 A signed-in person can select a party on their live session when the runtime
-declares `callContext.signingKeyRef` (a dedicated `secret:file/` private ES256
-P-256 JWK with a non-empty `kid`). Send `Registry-Client: page` on every
+declares `callContext.signingKeyRef` (a dedicated `secret:file/` private JWK
+with a non-empty `kid`: ES256 on P-256 by default, or an RFC 9964 `AKP` key
+with `alg: ML-DSA-65` to opt into ML-DSA). Send `Registry-Client: page` on every
 request from the signed-in page, including `GET` and `DELETE`.
 
 1. Before choosing a party, use `GET <breg-module-prefix>v1/acting-for/parties`
