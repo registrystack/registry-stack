@@ -1,6 +1,6 @@
 //! The `credentialStatus` member of an assertion definition: carried into the
 //! bundle requirement, refused unless every representation is an SD-JWT VC,
-//! and required above the long-validity threshold.
+//! and warned about when absent above the long-validity threshold.
 
 use registry_evidence_authoring::{
     compile::{self, CheckedPackRoute},
@@ -181,12 +181,10 @@ fn credential_status_with_the_batch_representation_is_accepted() {
 }
 
 #[test]
-fn long_validity_needs_credential_status_above_the_threshold_only() {
+fn long_validity_without_status_starts_above_the_threshold_only() {
     let threshold = 3600;
-    assert!(!project::validity_requires_credential_status(
-        threshold, threshold
-    ));
-    assert!(project::validity_requires_credential_status(
+    assert!(!project::long_validity_without_status(threshold, threshold));
+    assert!(project::long_validity_without_status(
         threshold + 1,
         threshold
     ));
@@ -213,20 +211,13 @@ fn one_year_of_validity_needs_no_credential_status() {
     assert!(project::validate_project(&without_status(31_536_000)).is_empty());
 }
 
+/// A long validity without status is the author's choice: the project
+/// validation refuses nothing, and the read path warns instead.
 #[test]
-fn validity_past_one_year_without_credential_status_is_refused_naming_the_fix() {
+fn validity_past_one_year_without_credential_status_is_not_refused() {
     for seconds in [31_536_001, 315_360_000] {
         let findings = project::validate_project(&without_status(seconds));
-        assert_eq!(
-            codes(&findings),
-            ["credential-status-long-validity"],
-            "{seconds}: {findings:?}"
-        );
-        assert!(findings[0].message.contains("declare credentialStatus: {}"));
-        assert_eq!(
-            findings[0].field.to_json_pointer(),
-            format!("/assertionDefinitions/{DEFINITION}/validitySeconds")
-        );
+        assert!(findings.is_empty(), "{seconds}: {findings:?}");
     }
 }
 

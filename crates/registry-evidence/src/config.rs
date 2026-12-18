@@ -51,10 +51,6 @@ pub const MAX_SAFE_INTEGER: i64 = 9_007_199_254_740_991;
 /// The longest validity window a requirement or the signing ceiling may
 /// declare: ten years.
 pub const MAXIMUM_VALIDITY_SECONDS: u64 = 315_360_000;
-/// The longest validity window a requirement may declare without
-/// `credentialStatus`: one year. A credential valid for longer must be
-/// revocable.
-pub const LONG_VALIDITY_THRESHOLD_SECONDS: u64 = 31_536_000;
 /// Writes one tagged union in its documented flat form: the tag member names
 /// the variant and the variant's members follow it. The derived serializer of
 /// a `remote = "Self"` union produces the externally tagged form
@@ -1655,12 +1651,6 @@ impl EvidenceConfig {
                         .at(format!("{at}/credentialStatus/sourceChanges{member}"));
                 }
             }
-            require_status_for_long_validity(
-                requirement.validity_seconds.get(),
-                requirement.credential_status.is_some(),
-                LONG_VALIDITY_THRESHOLD_SECONDS,
-            )
-            .at(format!("{at}/validitySeconds"))?;
             if self.assurance_profile.requires_fixtures() && requirement.fixtures.is_none() {
                 return invalid("production and evidence-grade requirements must declare fixtures")
                     .at(at);
@@ -2325,23 +2315,6 @@ impl EvidenceConfig {
         }
         Ok(())
     }
-}
-
-/// Refuse a validity window above `threshold` on a requirement that does not
-/// declare `credentialStatus`: a credential valid that long must be one its
-/// issuer can suspend or revoke. The bundle applies it with
-/// [`LONG_VALIDITY_THRESHOLD_SECONDS`].
-fn require_status_for_long_validity(
-    validity_seconds: u64,
-    declares_status: bool,
-    threshold: u64,
-) -> Result<(), ConfigError> {
-    if validity_seconds > threshold && !declares_status {
-        return invalid(
-            "a validitySeconds above the long-validity threshold requires credentialStatus: declare credentialStatus: {} on the requirement, or lower validitySeconds",
-        );
-    }
-    Ok(())
 }
 
 pub(crate) fn validate_https_origin(value: &str) -> Result<(), ConfigError> {
@@ -15664,7 +15637,7 @@ outboundTls:
         }
 
         /// Sets the signing ceiling and the requirement's validity together,
-        /// so only the long-validity rule decides.
+        /// so only the validity itself is under test.
         fn with_validity(document: &str, validity_seconds: u64) -> String {
             let document = edited(
                 document,
@@ -15688,9 +15661,8 @@ outboundTls:
         }
 
         #[test]
-        fn the_validity_cap_is_ten_years_and_the_status_threshold_one_year() {
+        fn the_validity_cap_is_ten_years() {
             assert_eq!(MAXIMUM_VALIDITY_SECONDS, 315_360_000);
-            assert_eq!(LONG_VALIDITY_THRESHOLD_SECONDS, 31_536_000);
         }
 
         #[test]
@@ -15701,12 +15673,13 @@ outboundTls:
         }
 
         #[test]
-        fn validity_past_one_year_without_credential_status_is_refused_naming_the_fix() {
+        fn validity_past_one_year_without_credential_status_is_accepted() {
+            // Authoring warns about it. The choice stays with the author.
             for seconds in [31_536_001, 315_360_000] {
                 let document = with_validity(&sd_jwt_vc_bundle(), seconds);
-                let (reason, path) = bundle_reason_and_path(&document);
-                assert!(reason.contains("declare credentialStatus: {}"), "{reason}");
-                assert_eq!(path, "/requirements/0/validitySeconds", "{seconds}");
+                let config = EvidenceConfig::parse_yaml(document.as_bytes()).unwrap();
+                assert_eq!(config.requirements[0].validity_seconds.get(), seconds);
+                assert!(config.requirements[0].credential_status.is_none());
             }
         }
 
@@ -15757,23 +15730,6 @@ outboundTls:
                 MAXIMUM_VALIDITY_SECONDS,
                 registry_evidence_authoring::project::MAX_VALIDITY_SECONDS
             );
-            assert_eq!(
-                LONG_VALIDITY_THRESHOLD_SECONDS,
-                registry_evidence_authoring::project::LONG_VALIDITY_THRESHOLD_SECONDS
-            );
-        }
-
-        #[test]
-        fn long_validity_requires_credential_status_above_the_threshold() {
-            let threshold = 3600;
-            assert!(require_status_for_long_validity(threshold, false, threshold).is_ok());
-            assert!(require_status_for_long_validity(threshold + 1, true, threshold).is_ok());
-            let refused = require_status_for_long_validity(threshold + 1, false, threshold)
-                .expect_err("a long validity without status is refused");
-            assert!(refused
-                .fault()
-                .cause()
-                .contains("declare credentialStatus: {}"));
         }
 
         #[test]

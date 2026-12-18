@@ -9,8 +9,7 @@
   schemas carry the status reference. A requirement may declare
   `credentialStatus: {}` and the runtime file takes a `credentialStatus`
   block with the status ledger's PostgreSQL database and two key rings. Such
-  a requirement offers only SD-JWT VC representations, and may then set
-  `validitySeconds` up to ten years. Every SD-JWT VC it issues carries a
+  a requirement offers only SD-JWT VC representations. Every SD-JWT VC it issues carries a
   random entry in a status list that Evidence signs and serves at
   `GET /status/v1/lists/{list-id}`. The entry is written in the signing
   transaction, and a ledger failure answers 503 with nothing released.
@@ -23,6 +22,12 @@
   Rust client fetches the list once from the origin of the credential's `iss`,
   with no access token, no redirect and no cache. A version 1 policy still
   refuses any credential that carries `status`.
+- A requirement may set `validitySeconds` up to ten years instead of one.
+  Above one year without `credentialStatus`, `evidencectl check` warns with
+  `evidence.project.credential-status-long-validity`, naming the definition,
+  its validity and the remedies it can take (declare status where it offers
+  only SD-JWT VC, or shorten the validity), and the check still passes: such
+  a credential cannot be withdrawn before it expires.
 - BREAKING: A refused `evidence serve` start now prints the diagnostic
   `check --require-runtime-dependencies` gives the same failure, with its
   code and fix, after the unchanged class line. A start refused for an
