@@ -1150,7 +1150,8 @@ release is the previous release of the same line. To rehearse a patch release
 from the floor, dispatch the workflow with `-f from_tag=<floor tag>`.
 The release PR adds its manifest under `release/manifests/`, which starts
 `release-upgrade-rehearsal.yml` on that PR. The workflow builds Evidence,
-Messaging, and BReg from the PR and runs `release/scripts/rehearse-upgrade.py`. The script
+Messaging, BReg, Casework, and Scheduling from the PR and runs
+`release/scripts/rehearse-upgrade.py`. The script
 downloads the previous published release's binaries for eligible products,
 authenticates `SHA256SUMS` with its protected-main Sigstore identity, and checks
 each asset against it as `release/VERIFY.md` describes. Evidence uses
@@ -1159,7 +1160,11 @@ The current binary reads the same authority history and appends a verified
 disclosure while retaining the existing audit. Messaging continues the same
 ledger and both audit streams, with a disposable loopback PostgreSQL container.
 It fails when captured views differ, retained tables lose rows, or either audit
-stream is short. Require the full run to succeed before merging the release PR.
+stream is short. A run that finds no published predecessor at or above the
+floor, or selects no leg, fails. The report
+names the predecessor tag in `from`, how its binaries were verified in
+`fromProvenance`, and each leg's result in `legs`. Require the full run to
+succeed before merging the release PR.
 To rehearse without a release PR, dispatch it by hand:
 
 ```sh
@@ -1211,8 +1216,8 @@ attachment verification schema at startup, in `bregctl doctor`
 database, provision a fresh database, and activate the current package on it;
 for BReg, rebuild the package with the current `bregctl test` and
 `bregctl package`, then run `bregctl apply --package DIR --initial`. The rehearsal
-continues to omit Scheduling and gives the fresh database guidance if you name
-`--product scheduling`. Messaging keeps its
+gives that fresh database guidance if you name `--product scheduling` with a
+starting release before `v0.44.0`. Messaging keeps its
 version 100 baseline and migrates a `v0.43.0` ledger forward through
 version 101; its leg also checks that the upgraded dispatch job shape refuses
 a leased job without a lease expiry.
@@ -1226,8 +1231,18 @@ history and compares the Review request view before and after the upgrade. It
 checks that the result endpoint returns HTTP 202 while the review is pending
 and compares the pending task's identity, revision and state.
 
+Scheduling joins the default rehearsal from `v0.60.0`. The starting release
+initializes the `standalone-exact-time` starter, activates its package,
+applies its supply records, and books one appointment through the runtime
+API. The candidate rebuilds the same project with a new package revision, so
+the package digest changes and the policy digest does not. It plans and
+applies that successor over the retained ledger and reapplies the same supply
+records. The rehearsal checks the activation history, that no table lost a
+row, and that the service document, the appointment, and the availability view
+read the same before and after the upgrade.
+
 With `--casework-v053-migration`, the rehearsal also downloads and verifies the
-published v0.53.0 Casework binaries, then creates a separate disposable
+published v0.53.0 Casework binaries, including their checksum provenance, then creates a separate disposable
 database with them. The `caseworkV053Migration` report records the advance from
 schema 202 through migration 203 and verifies the same retained review state.
 The `casework` report records the ordinary predecessor leg, starting from the

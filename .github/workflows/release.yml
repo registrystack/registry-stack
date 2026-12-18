@@ -1648,7 +1648,8 @@ jobs:
           fi
           echo "Identifier publication run: https://github.com/registrystack/registrystack-id/actions/runs/${target_run_id}"
           # The dispatch can return a run ID before that run's read endpoint
-          # becomes visible. Retry only that endpoint's transient 404.
+          # becomes visible. Retry only that endpoint's transient 404. The
+          # GitHub CLI may print a notice after the 404 line.
           visibility_attempts=10
           for ((attempt = 1; attempt <= visibility_attempts; attempt++)); do
             if probe_error="$(
@@ -1658,7 +1659,7 @@ jobs:
             else
               probe_status=$?
             fi
-            if [[ "${probe_error}" != *"(HTTP 404)" || "${attempt}" == "${visibility_attempts}" ]]; then
+            if [[ "${probe_error}" != *"(HTTP 404)"* || "${attempt}" == "${visibility_attempts}" ]]; then
               printf '%s\n' "${probe_error}" >&2
               exit "${probe_status}"
             fi

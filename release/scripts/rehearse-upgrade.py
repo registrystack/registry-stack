@@ -3,7 +3,8 @@
 """Rehearse the forward state path from the previous release to this source.
 
 The rehearsal downloads the previous release's published Evidence, Messaging,
-BReg and Casework binaries and authenticates them as release/VERIFY.md describes.
+BReg, Casework and Scheduling binaries and authenticates them as
+release/VERIFY.md describes.
 Evidence continues the predecessor's installed deployment and checks its
 authority and audit while verifying a signed disclosure. The v0.48.0 transition
 retains authority and audit byte-for-byte and proves an initial activation and
@@ -12,6 +13,9 @@ database and both audit streams and checks that retained views still agree and
 no table lost a row. BReg applies a tested successor to the active sealed
 predecessor and reads a Record written before the upgrade. Casework checks the
 active package, a retained pending Review request and its reviewer task.
+Scheduling activates a successor package with the same policy over the
+predecessor's ledger, reapplies its supply records, and checks that a retained
+appointment and the availability view still agree and no table lost a row.
 A product the previous release did not ship, or whose contract starts at a
 new baseline, has no supported state to carry forward. Its leg is omitted and
 the report says why. The forward state path started at 0.42.0 with Evidence's
@@ -25,9 +29,9 @@ Messaging access profile's `role` to `actsAs`, so a 0.45.0 Messaging project is
 re-authored as the Messaging CHANGELOG documents. Messaging checks the
 corrected dispatch job shape after the upgrade.
 
-While no release on the forward state path is published, there is no
-predecessor to download: the rehearsal then runs every leg with this source's
-binaries on both sides, so the legs stay exercised until that release exists.
+The forward state path floor only ever names a published release, so a run
+that finds no published release at or above it is refused: there is no
+predecessor to rehearse from. A run that selects no leg is refused too.
 
 Only the release download reaches the network. PostgreSQL runs in one
 disposable, loopback-bound container, and every credential is synthetic,
@@ -59,9 +63,11 @@ import time
 import tomllib
 import urllib.error
 import urllib.request
+import urllib.parse
 import uuid
 from collections.abc import Iterator
 from copy import copy
+from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
@@ -116,19 +122,17 @@ FIPS_LIBRARY = re.compile(r"^libaws_lc_fips_[A-Za-z0-9_]+\.dylib$")
 FORWARD_PATH_FLOOR = (0, 60, 0)
 EVIDENCE_FRESH_AUTHORITY_PREDECESSOR = (0, 48, 0)
 BREG_REHEARSAL_FIRST_PREDECESSOR = (0, 54, 0)
+SCHEDULING_REHEARSAL_FIRST_PREDECESSOR = (0, 60, 0)
 
 STACK_VERSION = re.compile(r"\Astack:\n(?:  .*\n)*?  version: (\S+)\n")
 STACK_RELEASED = re.compile(r"\Astack:\n(?:  .*\n)*?  status: released\n")
 
 BINARIES = (
     "evidence", "evidencectl", "messaging", "messagingctl", "breg", "bregctl",
-    "casework", "caseworkctl",
+    "casework", "caseworkctl", "scheduling", "schedulingctl",
 )
 PLATFORMS = ("linux-amd64", "macos-arm64")
-PRODUCTS = ("evidence", "messaging", "breg", "casework")
-PRODUCT_CHOICES = (*PRODUCTS, "scheduling")
-# Keep retired products selectable so a focused request receives their
-# supported transition instead of argparse's generic invalid-choice error.
+PRODUCTS = ("evidence", "messaging", "breg", "casework", "scheduling")
 BREG_NO_IN_PLACE_UPGRADE = (
     "BReg's native Record, Dataset, Action, and Proposal model requires a fresh "
     "database; retired entity/Request state and packages have no in-place upgrade "
@@ -153,9 +157,6 @@ SCHEDULING_NO_IN_PLACE_UPGRADE = (
     "name at plan, apply, and startup. Provision a fresh database and activate "
     "the policy package with schedulingctl plan and schedulingctl apply"
 )
-RETIRED_PRODUCTS = {
-    "scheduling": SCHEDULING_NO_IN_PLACE_UPGRADE,
-}
 # Download each product only for the platforms that publish its binaries.
 # release_roster.MESSAGING_FIRST_RELEASE names Messaging's first release; while
 # it is None, Messaging has not joined a release and no starting release holds
@@ -325,13 +326,11 @@ def select_products(requested: list[str] | None, from_tag: str, platform: str,
 
     start = parse_tag(from_tag)
     products: list[str] = []
-    omitted = {} if requested else dict(RETIRED_PRODUCTS)
+    omitted: dict[str, str] = {}
     for product in requested or PRODUCTS:
         reason = None
         platforms = PRODUCT_PLATFORMS.get(product, PLATFORMS)
-        if product in RETIRED_PRODUCTS:
-            reason = RETIRED_PRODUCTS[product]
-        elif product == "breg" and start < BREG_REHEARSAL_FIRST_PREDECESSOR:
+        if product == "breg" and start < BREG_REHEARSAL_FIRST_PREDECESSOR:
             if start < (0, 44, 0):
                 reason = BREG_NO_IN_PLACE_UPGRADE
             else:
@@ -340,6 +339,10 @@ def select_products(requested: list[str] | None, from_tag: str, platform: str,
         elif product == "casework" and start < (0, 54, 0):
             reason = (CASEWORK_NO_IN_PLACE_UPGRADE if start < (0, 44, 0)
                       else "the Casework release rehearsal starts with v0.54.0")
+        elif product == "scheduling" and start < SCHEDULING_REHEARSAL_FIRST_PREDECESSOR:
+            first = "v{}.{}.{}".format(*SCHEDULING_REHEARSAL_FIRST_PREDECESSOR)
+            reason = (SCHEDULING_NO_IN_PLACE_UPGRADE if start < (0, 44, 0)
+                      else f"the Scheduling release rehearsal starts with {first}")
         elif product == "messaging" and not release_roster.messaging_in_release(start):
             first = release_roster.MESSAGING_FIRST_RELEASE
             if first is None:
@@ -752,7 +755,7 @@ class Side:
     def env(self) -> dict[str, str]:
         env = {key: value for key, value in os.environ.items()
                if not key.startswith(("DYLD_", "REGISTRY_", "CASEWORK_", "BREG_",
-                                      "MESSAGING_"))}
+                                      "MESSAGING_", "SCHEDULING_"))}
         env["SSL_CERT_FILE"] = str(self.ca_file)
         # Tools that delegate to a runtime (evidencectl to evidence) must reach
         # this side's binary, never one from the caller's environment.
@@ -1463,11 +1466,7 @@ def rehearse_messaging(work: Path, keys: Keys, postgres: Postgres, old: Side, ne
 
 
 BREG_EXAMPLE = ROOT / "products/breg/examples/minimal"
-BREG_V055_REGISTRY = ROOT / "release/fixtures/breg-v055-registry.yaml"
-BREG_DISPLAY_CONVERTER = ROOT / "products/breg/scripts/convert-display.py"
 BREG_KID = "upgrade-rehearsal-breg-issuer"
-BREG_PREDECESSOR_SUCCESSOR_REQUIRED = "verify.package.predecessor-successor-required"
-BREG_KEEP_DATABASE = re.compile(r"\b(keep|retain)\b[^.]*\bdatabase\b", re.IGNORECASE)
 BREG_HOOK_RETENTION_FIRST_RELEASE = (0, 60, 0)
 BREG_RUNTIME_ROLE = "breg_runtime"
 BREG_HOOK_TABLES = (
@@ -1480,23 +1479,9 @@ BREG_HOOK_RETENTION_FUNCTION = (
 )
 
 
-def prepare_breg_predecessor(project: Path, release: tuple[int, int, int] | None) -> bool:
-    """Stage the predecessor's authored project and identify a display conversion."""
-    shutil.copytree(BREG_EXAMPLE, project)
-    if release is not None and release < (0, 56, 0):
-        # The published compilers need the unconverted v0.55.1 registry source.
-        shutil.copyfile(BREG_V055_REGISTRY, project / "registry.yaml")
-        return True
-    return False
-
-
-def prepare_breg_successor(project: Path, previous_tool: str, candidate_tool: str,
-                           *, convert_display: bool = False) -> bool:
+def prepare_breg_successor(project: Path, previous_tool: str, candidate_tool: str) -> bool:
     """Return whether the successor leaves the registry model unchanged."""
     manifest = project / "registry.yaml"
-    if convert_display:
-        run([sys.executable, str(BREG_DISPLAY_CONVERTER), "--write", str(manifest)])
-        return True
     if previous_tool.removesuffix("-dev") != candidate_tool.removesuffix("-dev"):
         return True
     # Identical compiler releases need an additive change to exercise activation.
@@ -1507,51 +1492,10 @@ def prepare_breg_successor(project: Path, previous_tool: str, candidate_tool: st
     return False
 
 
-def breg_requires_predecessor_successor(predecessor: tuple[int, int, int] | None,
-                                        candidate_tool: str, *, convert_display: bool) -> bool:
-    """Whether a 0.56.0 candidate must refuse a marked v0.55.x display seal with successor guidance.
-
-    The supported crossing is the previous minor into a .0 release, so later
-    candidates are outside this assertion.
-    """
-    if not convert_display or predecessor is None or predecessor[:2] != (0, 55):
-        return False
-    return parse_version(candidate_tool.split()[-1].removesuffix("-dev")) == (0, 56, 0)
-
-
-def check_breg_predecessor_refusal(result: subprocess.CompletedProcess[str]) -> str:
-    """Check that the candidate's verify keeps the database and names the baseline package."""
-    try:
-        document = json.loads(result.stdout)
-    except json.JSONDecodeError as exc:
-        raise RehearsalError(f"bregctl verify did not print JSON: {exc}") from exc
-    if result.returncode == 0 or document.get("ok") is not False:
-        raise RehearsalError("candidate bregctl verify did not refuse the retained predecessor package")
-    if result.returncode != 1:
-        raise RehearsalError(f"candidate bregctl verify exited {result.returncode}, expected the refusal status 1")
-    diagnostics = document.get("diagnostics", [])
-    matching = [item for item in diagnostics if item.get("code") == BREG_PREDECESSOR_SUCCESSOR_REQUIRED]
-    if not matching:
-        codes = [item.get("code") for item in diagnostics]
-        raise RehearsalError(f"candidate bregctl verify refused the retained predecessor with {codes}, "
-                             f"expected {BREG_PREDECESSOR_SUCCESSOR_REQUIRED}")
-    message = str(matching[0].get("message", ""))
-    if "fresh database" in message.lower():
-        raise RehearsalError("BReg predecessor refusal still says to create a fresh database")
-    if "--baseline-package" not in message:
-        raise RehearsalError("BReg predecessor refusal does not name --baseline-package")
-    if not BREG_KEEP_DATABASE.search(message):
-        raise RehearsalError("BReg predecessor refusal does not tell the operator to keep the database")
-    return BREG_PREDECESSOR_SUCCESSOR_REQUIRED
-
-
 def check_breg_release_only_plan(previous_tool: str, candidate_tool: str,
-                                 model_changes: int, migration_statements: int,
-                                 *, convert_display: bool = False) -> None:
+                                 model_changes: int, migration_statements: int) -> None:
     if model_changes:
         raise RehearsalError("BReg release-only successor changed the registry model")
-    if convert_display and previous_tool.removesuffix("-dev") == "bregctl 0.55.1" and migration_statements:
-        raise RehearsalError("BReg v0.55.1 display conversion emitted migration statements")
     if (previous_tool, candidate_tool.removesuffix("-dev")) == ("bregctl 0.54.0", "bregctl 0.55.0"):
         if migration_statements:
             raise RehearsalError("BReg v0.54.0 to v0.55.0 release-only successor emitted migration statements")
@@ -1654,7 +1598,7 @@ def rehearse_breg(work: Path, keys: Keys, postgres: Postgres, old: Side, new: Si
         return path
 
     predecessor_project = work / "predecessor-project"
-    convert_display = prepare_breg_predecessor(predecessor_project, old.release)
+    shutil.copytree(BREG_EXAMPLE, predecessor_project)
     project_path = predecessor_project / "registry.yaml"
     model = load_yaml(project_path)
     model["recordTypes"]["contact"]["fields"].extend([
@@ -1753,15 +1697,9 @@ def rehearse_breg(work: Path, keys: Keys, postgres: Postgres, old: Side, new: Si
 
     previous_tool = report["fromVersions"]["bregctl"]
     candidate_tool = report["toVersions"]["bregctl"]
-    predecessor_refusal = None
-    if breg_requires_predecessor_successor(old.release, candidate_tool, convert_display=convert_display):
-        # Strict verification still refuses the retained seal; its guidance must keep the database.
-        refused = new.run("bregctl", "verify", *old_runtime, "--format", "json", check=False)
-        predecessor_refusal = check_breg_predecessor_refusal(refused)
     successor_project = work / "successor-project"
     shutil.copytree(predecessor_project, successor_project)
-    release_only = prepare_breg_successor(successor_project, previous_tool, candidate_tool,
-                                         convert_display=convert_display)
+    release_only = prepare_breg_successor(successor_project, previous_tool, candidate_tool)
     successor, digest = build(new, "successor", successor_project, baseline)
     migration = json.loads((successor / "package.json").read_text(encoding="utf-8"))["manifest"]["migrationPlan"]
     model_changes = len(migration.get("changes", []))
@@ -1769,8 +1707,7 @@ def rehearse_breg(work: Path, keys: Keys, postgres: Postgres, old: Side, new: Si
     if migration.get("fromPackageDigest") != old_digest:
         raise RehearsalError("BReg migration plan did not bind the predecessor package")
     if release_only:
-        check_breg_release_only_plan(previous_tool, candidate_tool, model_changes, migration_statements,
-                                     convert_display=convert_display)
+        check_breg_release_only_plan(previous_tool, candidate_tool, model_changes, migration_statements)
     new_runtime = ["--runtime-config",
                    str(runtime_config("runtime-to", "breg_rehearsal", successor, digest))]
     new.run("bregctl", "verify", *new_runtime)
@@ -1809,7 +1746,7 @@ def rehearse_breg(work: Path, keys: Keys, postgres: Postgres, old: Side, new: Si
     breg_report: dict[str, Any] = {
         "predecessorPackageDigest": old_digest, "activePackageDigest": digest,
         "recordsRetained": 1, "releaseOnly": release_only,
-        "successorVerified": True, "predecessorVerifyRefusal": predecessor_refusal,
+        "successorVerified": True,
         "scopedSequenceAllocations": len(expected_allocations),
         "modelChanges": model_changes, "migrationStatements": migration_statements,
     }
@@ -1976,6 +1913,204 @@ def rehearse_casework(work: Path, keys: Keys, postgres: Postgres, old: Side, new
     finally:
         service.stop()
     report["casework"] = {**upgraded, "reviewRequestsRetained": 1, "tables": len(before_counts)}
+
+
+# ---------------------------------------------------------------------------
+# Scheduling: activate a policy, book an appointment, activate a successor
+# package with the same policy, and read the appointment and availability.
+# ---------------------------------------------------------------------------
+
+
+SCHEDULING_ISSUER = "https://issuer.upgrade-rehearsal.invalid/scheduling"
+SCHEDULING_AUDIENCE = "urn:upgrade-rehearsal:scheduling"
+SCHEDULING_KID = "upgrade-rehearsal-scheduling-rsa"
+SCHEDULING_CLIENT = "upgrade-rehearsal-booker"
+SCHEDULING_SUBJECT = "upgrade-rehearsal-recipient"
+SCHEDULING_OFFERING = "registry-update-30"
+# The candidate rebuilds the same project under this revision. The package
+# digest changes and the policy digest does not, so the candidate's apply
+# records a successor activation over the retained ledger.
+SCHEDULING_REVISION = "upgrade-rehearsal"
+# `taskGrantStatus: unchecked-final-fifteen-minutes` accepts only a grant with
+# at most fifteen minutes left.
+SCHEDULING_GRANT_SECONDS = 600
+# The required members of an appointment. Newer releases may add others.
+SCHEDULING_APPOINTMENT_FIELDS = ("appointmentId", "offering", "start", "end", "units",
+                                 "revision", "state", "policyRevision", "createdAt")
+
+
+def rehearse_scheduling(work: Path, keys: Keys, postgres: Postgres, old: Side, new: Side,
+                        report: dict[str, Any]) -> None:
+    private_directory(work)
+    secret_dir = private_directory(work / "secrets")
+    project = work / "project"
+    records = project / "records.yaml"
+    old.run("schedulingctl", "init", str(project), "--template", "standalone-exact-time")
+    offering = load_yaml(project / "scheduling.yaml")["offerings"][SCHEDULING_OFFERING]
+    package = work / "package"
+    digest = old.run_json("schedulingctl", "--format", "json", "package", str(project),
+                          "--output", str(package))["packageDigest"]
+    database = "scheduling_rehearsal"
+    for role in ("runtime", "migration"):
+        write_secret(secret_dir / f"{role}-database-url",
+                     postgres.url(f"{database}_{role}", secrets.token_hex(16), database))
+    write_secret(secret_dir / "postgres-ca.pem", postgres.ca_file.read_bytes())
+    write_secret(secret_dir / "audit-key", secrets.token_hex(32))
+    write_secret(secret_dir / "jwks.json", json.dumps({"keys": [keys.rsa_jwk(SCHEDULING_KID)]}))
+    admin = write_secret(work / "admin-url", postgres.admin_url())
+    port = free_port()
+    origin = f"http://127.0.0.1:{port}"
+
+    def runtime_config(name: str, root: Path, expected: str) -> list[str]:
+        path = work / f"{name}.yaml"
+        dump_yaml(path, {
+            "apiVersion": "id.registrystack.org/formats/scheduling/runtime/v1alpha1",
+            "kind": "SchedulingRuntimeConfig",
+            "package": {"root": str(root), "expectedDigest": expected},
+            "identity": {"databaseId": "scheduling-upgrade-rehearsal"},
+            "listener": {"bind": f"127.0.0.1:{port}", "tlsTermination": "loopback-plaintext"},
+            "secretProviders": {"file": {"root": str(secret_dir)}},
+            "database": {"runtimeUrlRef": "secret:file/runtime-database-url",
+                         "migrationUrlRef": "secret:file/migration-database-url",
+                         "caBundleRef": "secret:file/postgres-ca.pem"},
+            "authentication": {"oidc": {"issuers": {"main": {
+                "issuer": SCHEDULING_ISSUER, "audience": SCHEDULING_AUDIENCE,
+                "allowedClients": [SCHEDULING_CLIENT],
+                "jwksSource": {"type": "static", "documentRef": "secret:file/jwks.json"},
+            }}}},
+            "taskGrantStatus": "unchecked-final-fifteen-minutes",
+            "audit": {"path": str(work / "scheduling-audit.ndjson"),
+                      "hashKeyRef": "secret:file/audit-key"},
+            "retention": {},
+            "destinations": {"hooks": {}},
+        })
+        return ["--runtime-config", str(path)]
+
+    old_runtime = runtime_config("runtime-from", package, digest)
+    old.run("schedulingctl", "provision", *old_runtime, "--admin-url-file", str(admin))
+    activated = old.run_json("schedulingctl", "--format", "json", "apply", *old_runtime,
+                             "--operator-reference", "upgrade-rehearsal")
+    policy = activated["effects"]["policyDigest"]
+    applied = old.run_json("schedulingctl", "--format", "json", "records", "apply",
+                           *old_runtime, str(records))["applied"]
+    before = old.run_json("schedulingctl", "--format", "json", "status", *old_runtime)
+    if (activated["packageDigest"] != digest or before["activePackage"]["packageDigest"] != digest
+            or before["roleMode"] != "split" or before["pendingSchemaVersions"]):
+        raise RehearsalError("Scheduling predecessor did not activate its package with split roles")
+
+    def call(method: str, path: str, expected: int, *, scope: str = "scheduling:read",
+             grant: bool = False, body: Any = None, headers: dict[str, str] | None = None) -> Any:
+        claims: dict[str, Any] = {
+            "iss": SCHEDULING_ISSUER, "aud": SCHEDULING_AUDIENCE, "sub": SCHEDULING_SUBJECT,
+            "client_id": SCHEDULING_CLIENT, "registry_actor_kind": "service", "scope": scope,
+        }
+        if grant:
+            claims.update({
+                "registry_grant_id": "upgrade-rehearsal-" + secrets.token_hex(8),
+                "registry_grant_source_issuer": SCHEDULING_ISSUER,
+                "registry_grant_client": SCHEDULING_CLIENT,
+                "registry_grant_resource": SCHEDULING_AUDIENCE,
+                "registry_grant_exp": int(time.time()) + SCHEDULING_GRANT_SECONDS,
+                "registry_grant_bounds": {"type": "scheduling", "permissions": [{
+                    "service": offering["service"], "location": offering["location"],
+                    "actions": ["appointment.create"]}]},
+                "registry_purpose": offering["service"],
+                "registry_approver": "upgrade-rehearsal-approver",
+            })
+        token = keys.mint("RS256", SCHEDULING_KID, claims)
+        status, _, response = http(method, origin + path, body=body,
+                                   headers={**(headers or {}), "Authorization": f"Bearer {token}"})
+        expect_status(f"Scheduling {method} {path}", status, response, expected)
+        return response
+
+    # Bookable days start beyond the offering's lead time and stay inside its
+    # horizon, so the view does not move while the rehearsal runs.
+    first_day = datetime.now(timezone.utc).date() + timedelta(days=2)
+    availability = "/v1/availability?" + urllib.parse.urlencode({
+        "offering": SCHEDULING_OFFERING, "start": f"{first_day.isoformat()}T00:00:00Z",
+        "end": f"{(first_day + timedelta(days=7)).isoformat()}T00:00:00Z"})
+
+    def retained(appointment_id: str) -> dict[str, Any]:
+        service_document = call("GET", "/v1/scheduling", 200)
+        appointment = call("GET", f"/v1/appointments/{appointment_id}", 200)
+        return {"service": service_document,
+                "appointment": {key: appointment.get(key) for key in SCHEDULING_APPOINTMENT_FIELDS},
+                "availability": call("GET", availability, 200)["items"]}
+
+    ready = origin + "/ready"
+    service = Service(old, "scheduling", [*old_runtime, "serve"], work / "scheduling-from.log",
+                      ready)
+    try:
+        revision = call("GET", "/v1/scheduling", 200)["policyRevision"]
+        slots = [item for item in call("GET", availability, 200)["items"]
+                 if item.get("kind") == "slot" and item.get("free", 0) > 0]
+        if not slots:
+            raise RehearsalError("Scheduling predecessor published no bookable slot")
+        booked = call("POST", "/v1/appointments", 201, scope="scheduling:commit", grant=True,
+                      headers={"Idempotency-Key": "upgrade-rehearsal-appointment"},
+                      body={"admission": {
+                          "offering": SCHEDULING_OFFERING, "start": slots[0]["start"],
+                          "party": {"recipients": 1, "attendees": 1},
+                          "duplicateKey": SCHEDULING_SUBJECT, "policyRevision": revision,
+                          "capabilities": [], "prerequisites": []}})
+        appointment_id = booked["appointmentId"]
+        before_view = retained(appointment_id)
+    finally:
+        service.stop()
+    before_counts = postgres.row_counts(database)
+
+    successor = work / "successor-package"
+    successor_digest = new.run_json("schedulingctl", "--format", "json", "package", str(project),
+                                    "--output", str(successor),
+                                    "--revision", SCHEDULING_REVISION)["packageDigest"]
+    new_runtime = runtime_config("runtime-to", successor, successor_digest)
+    plan = new.run_json("schedulingctl", "--format", "json", "plan", *new_runtime)
+    pending = plan["pendingSchemaVersions"]
+    if (successor_digest == digest or not plan["activePackage"]
+            or plan["activePackage"]["packageDigest"] != digest
+            or plan["candidatePackageDigest"] != successor_digest
+            or plan["databaseIdCheck"] != "match" or plan["changesPending"] is not True
+            or plan["refusals"]):
+        raise RehearsalError("Scheduling plan did not name the active predecessor and a pending "
+                             "successor package")
+    upgraded = new.run_json("schedulingctl", "--format", "json", "apply", *new_runtime,
+                            "--operator-reference", "upgrade-rehearsal")
+    if (upgraded["packageDigest"] != successor_digest
+            or upgraded["predecessorPackageDigest"] != digest
+            or upgraded["schemaVersionsApplied"] != pending or upgraded["roleMode"] != "split"
+            or upgraded["effects"]["policyDigest"] != policy
+            or upgraded["effects"]["policyRevisionAdvanced"] is not False):
+        raise RehearsalError("Scheduling apply did not activate the successor with the same policy")
+    reapplied = new.run_json("schedulingctl", "--format", "json", "records", "apply",
+                             *new_runtime, str(records))
+    if reapplied["applied"] != applied or reapplied["resourceImpacts"]["total"] != 0:
+        raise RehearsalError("Scheduling did not reapply the same supply records without impact")
+    status = new.run_json("schedulingctl", "--format", "json", "status", *new_runtime)
+    history = status["history"]
+    if (status["activePackage"]["packageDigest"] != successor_digest
+            or status["pendingSchemaVersions"] or status["roleMode"] != "split"
+            or history[:-1] != before["history"]
+            or history[-1]["packageDigest"] != successor_digest):
+        raise RehearsalError("Scheduling status did not show the successor over the retained "
+                             "activation history")
+    losses = row_count_losses(before_counts, postgres.row_counts(database))
+    if losses:
+        raise RehearsalError("Scheduling database lost rows across the upgrade: " + "; ".join(losses))
+    service = Service(new, "scheduling", [*new_runtime, "serve"], work / "scheduling-to.log", ready)
+    try:
+        differences = view_differences(before_view, retained(appointment_id))
+    finally:
+        service.stop()
+    if differences:
+        raise RehearsalError("Scheduling did not serve the retained appointment and availability "
+                             "unchanged: " + "; ".join(differences))
+    report["scheduling"] = {
+        "predecessorPackageDigest": digest, "activePackageDigest": successor_digest,
+        "policyDigest": policy, "predecessorSchemaVersion": before["schemaVersion"],
+        "schemaVersion": status["schemaVersion"], "schemaVersionsApplied": pending,
+        "activationCount": len(history), "appointmentsRetained": 1,
+        "availabilityItems": len(before_view["availability"]), "tables": len(before_counts),
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -2617,29 +2752,6 @@ def fetch_release(tag: str, platform: str, download: Path, bin_dir: Path,
         install_asset(download / asset, binary, bin_dir)
 
 
-def rehearse_breg_v055_bridge(work: Path, platform: str, candidate: Side) -> dict[str, Any]:
-    """Exercise unmarked and marked predecessor seals covered by the v0.55 bridge."""
-    predecessors = (("v053", "v0.53.0"), ("v054", "v0.54.0"), ("v055", "v0.55.0"))
-    binaries = product_binaries(["breg"])
-    command = [sys.executable, str(ROOT / "products/breg/scripts/test-released-predecessors.py"),
-               "--postgres-image", POSTGRES_IMAGE]
-    for binary in binaries:
-        command.extend((f"--candidate-{binary}", candidate.path(binary)))
-    for option, tag in predecessors:
-        release = work / tag
-        bin_dir = release / "bin"
-        fetch_release(tag, platform, release / "download", bin_dir, binaries,
-                      require_provenance=True)
-        for binary in binaries:
-            command.extend((f"--{option}-{binary}", str(bin_dir / binary)))
-    print(run(command, env=candidate.env()).stdout, end="", flush=True)
-    return {
-        "from": [tag for _, tag in predecessors],
-        "fromProvenance": "cosign, checksum provenance, and SHA256SUMS verified",
-        "retainedRecordsVerified": True,
-    }
-
-
 def rehearse_casework_v053_migration(work: Path, platform: str, keys: Keys,
                                    postgres: Postgres, candidate: Side) -> dict[str, Any]:
     """Prove migration 203 separately from the supported predecessor path."""
@@ -2647,12 +2759,13 @@ def rehearse_casework_v053_migration(work: Path, platform: str, keys: Keys,
     work = private_directory(work)
     binaries = product_binaries(["casework"])
     bin_dir = work / "bin"
-    fetch_release(tag, platform, work / "download", bin_dir, binaries)
+    fetch_release(tag, platform, work / "download", bin_dir, binaries, require_provenance=True)
     old = Side("migration fixture", bin_dir, postgres.ca_file, parse_tag(tag))
     versions = check_binaries(old, tag[1:], binaries)
     fixture: dict[str, Any] = {}
     rehearse_casework(work / "rehearsal", keys, postgres, old, candidate, fixture, require_203=True)
-    return {"from": tag, "fromVersions": versions, "fromProvenance": "cosign and SHA256SUMS verified",
+    return {"from": tag, "fromVersions": versions,
+            "fromProvenance": "cosign, checksum provenance, and SHA256SUMS verified",
             **fixture["casework"]}
 
 
@@ -2675,13 +2788,9 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     parser.add_argument("--to-bin-dir", type=Path,
                         help="directory holding the selected product binaries "
                              "built from this source")
-    mode = parser.add_mutually_exclusive_group()
-    mode.add_argument("--fetch-only", action="store_true",
-                      help="download and authenticate the previous release's binaries "
-                           "into WORK_DIR/from-bin, check their versions, and stop")
-    mode.add_argument("--breg-v055-bridge", action="store_true",
-                      help="also rehearse retained BReg seals from v0.53.0, v0.54.0, and v0.55.0 "
-                           "when the workspace version is v0.55.x")
+    parser.add_argument("--fetch-only", action="store_true",
+                        help="download and authenticate the previous release's binaries "
+                             "into WORK_DIR/from-bin, check their versions, and stop")
     parser.add_argument("--casework-v053-migration", action="store_true",
                         help="also prove migration 203 with a verified v0.53.0 Casework fixture")
     parser.add_argument("--from-tag",
@@ -2693,7 +2802,7 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
                         help="new directory for the rehearsal's state and logs")
     parser.add_argument("--container-name", default="registry-upgrade-rehearsal-postgres",
                         help="name of the disposable PostgreSQL container")
-    parser.add_argument("--product", action="append", choices=PRODUCT_CHOICES,
+    parser.add_argument("--product", action="append", choices=PRODUCTS,
                         help="rehearse only the named products; repeatable")
     parser.add_argument("--from-bin-dir", type=Path,
                         help="use these previous-release binaries instead of downloading "
@@ -2712,32 +2821,20 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
 def main(argv: list[str]) -> int:
     args = parse_args(argv)
     try:
-        for product in args.product or []:
-            if product in RETIRED_PRODUCTS:
-                raise RehearsalError(RETIRED_PRODUCTS[product])
         version = workspace_version(ROOT)
         check_floor_is_current(released_versions(ROOT), version)
         from_tag = args.from_tag or select_from_tag(published_tags(), version)
-        # While no release on the forward state path is published there is no
-        # predecessor to download, so this source's build stands on both sides.
-        unpublished = (args.from_tag is None and args.from_bin_dir is None
-                       and parse_tag(from_tag) < FORWARD_PATH_FLOOR)
-        if unpublished:
-            print("no release from v{}.{}.{} onward is published: rehearsing workspace "
-                  "version {} from its own build".format(*FORWARD_PATH_FLOOR, version),
-                  flush=True)
-            if args.fetch_only:
-                if args.report:
-                    nothing_fetched = {"from": None, "toWorkspaceVersion": version,
-                                       "platform": args.platform,
-                                       "fromProvenance": "no published predecessor to fetch"}
-                    args.report.write_text(
-                        json.dumps(nothing_fetched, indent=2, sort_keys=True) + "\n")
-                return 0
-            from_tag = f"v{version}"
+        if (args.from_tag is None and args.from_bin_dir is None
+                and parse_tag(from_tag) < FORWARD_PATH_FLOOR):
+            raise RehearsalError(
+                "no release from v{}.{}.{} onward is published, so there is no predecessor "
+                "to rehearse workspace version {} from".format(*FORWARD_PATH_FLOOR, version))
         check_forward_path(from_tag, version)
         products, omitted = select_products(args.product, from_tag, args.platform,
-                                            args.from_bin_dir is None and not unpublished)
+                                            args.from_bin_dir is None)
+        if not products:
+            raise RehearsalError("no predecessor leg is selected: " + "; ".join(
+                f"{product}: {reason}" for product, reason in omitted.items()))
         if args.casework_v053_migration and "casework" not in products:
             raise RehearsalError("--casework-v053-migration requires the Casework leg")
         if args.work_dir.exists():
@@ -2748,18 +2845,8 @@ def main(argv: list[str]) -> int:
                                   "platform": args.platform, "omitted": omitted}
         for product, reason in omitted.items():
             print(f"omitting {product}: {reason}", flush=True)
-        if not products:
-            report["fromProvenance"] = "no supported product predecessor selected"
-            if args.report:
-                args.report.write_text(json.dumps(report, indent=2, sort_keys=True) + "\n")
-            print("no supported predecessor legs to rehearse", flush=True)
-            print(json.dumps(report, indent=2, sort_keys=True))
-            return 0
         binaries = product_binaries(products)
-        if unpublished:
-            from_bin = args.to_bin_dir.resolve()
-            report["fromProvenance"] = "this source's build, no published predecessor"
-        elif args.from_bin_dir is None:
+        if args.from_bin_dir is None:
             from_bin = work / "from-bin"
             fetch_release(from_tag, args.platform, work / "download", from_bin, binaries)
             report["fromProvenance"] = "cosign and SHA256SUMS verified"
@@ -2767,11 +2854,10 @@ def main(argv: list[str]) -> int:
             from_bin = args.from_bin_dir.resolve()
             report["fromProvenance"] = "UNVERIFIED local override"
             print(f"warning: {from_bin} is not authenticated as {from_tag}", file=sys.stderr)
-        old = Side("from", from_bin, tls / "ca.pem",
-                   None if unpublished else parse_tag(from_tag))
+        old = Side("from", from_bin, tls / "ca.pem", parse_tag(from_tag))
         # A build of this source reports a development version, not the tag.
         report["fromVersions"] = check_binaries(
-            old, None if unpublished else from_tag[1:], binaries)
+            old, from_tag[1:], binaries)
         if args.fetch_only:
             report["fromBinDir"] = str(from_bin)
             if args.report:
@@ -2783,14 +2869,16 @@ def main(argv: list[str]) -> int:
         keys = Keys(work / "keys")
         postgres = None
         try:
-            if args.breg_v055_bridge and parse_version(version)[:2] == (0, 55):
-                report["bregV055Bridge"] = rehearse_breg_v055_bridge(
-                    work / "breg-v055-bridge", args.platform, new)
-            if any(product in products for product in ("messaging", "breg", "casework")):
+            if any(product in products
+                   for product in ("messaging", "breg", "casework", "scheduling")):
                 postgres = Postgres(args.container_name, tls)
             else:
                 Postgres._make_certificates(tls)
+            # A leg is marked failed while it runs, so a report written after a
+            # failure names it and the legs that never ran.
+            legs = report["legs"] = dict.fromkeys(products, "not run")
             for product in products:
+                legs[product] = "failed"
                 print(f"rehearsing {product}: {from_tag} -> workspace {version}", flush=True)
                 leg_work = work / product
                 if product == "messaging":
@@ -2802,13 +2890,20 @@ def main(argv: list[str]) -> int:
                 elif product == "casework":
                     rehearse_casework(leg_work, keys, postgres, old, new, report)
                     print("casework: active package and predecessor Review request retained", flush=True)
+                elif product == "scheduling":
+                    rehearse_scheduling(leg_work, keys, postgres, old, new, report)
+                    print("scheduling: successor active and predecessor appointment retained",
+                          flush=True)
                 else:
                     rehearse_evidence(leg_work, keys, tls, old, new, report)
                     print("evidence: predecessor state retained and signed use verified",
                           flush=True)
+                legs[product] = "passed"
             if args.casework_v053_migration:
+                legs["casework-v053-migration"] = "failed"
                 report["caseworkV053Migration"] = rehearse_casework_v053_migration(
                     work / "casework-v053-migration", args.platform, keys, postgres, new)
+                legs["casework-v053-migration"] = "passed"
                 print("casework: migration 203 and retained Review request verified", flush=True)
         finally:
             if postgres is not None:

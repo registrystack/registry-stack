@@ -2766,6 +2766,8 @@ class PublicationWorkflowStructureTest(unittest.TestCase):
 
         for replies, watch_status, expected_probes, expected_status, expected_error in (
             (["404", "visible"], 0, 2, 0, ""),
+            # The GitHub CLI may print a notice after the 404 line.
+            (["404-notice", "visible"], 0, 2, 0, ""),
             (["404"], 0, 10, 1, "gh: Not Found (HTTP 404)\n"),
             (["401"], 0, 1, 1, "gh: Bad credentials (HTTP 401)\n"),
             (["visible"], 1, 1, 1, "fixture child run failed\n"),
@@ -2792,6 +2794,9 @@ class PublicationWorkflowStructureTest(unittest.TestCase):
                         "    reply = replies[min(prior.count(args), len(replies) - 1)]\n"
                         "    if reply == 'visible':\n"
                         "        sys.exit(0)\n"
+                        "    if reply == '404-notice':\n"
+                        "        sys.exit('gh: Not Found (HTTP 404)\\n"
+                        "A new release of gh is available')\n"
                         "    message = {'404': 'Not Found', '401': 'Bad credentials'}[reply]\n"
                         "    sys.exit(f'gh: {message} (HTTP {reply})')\n"
                         "elif args == fixture['watch']:\n"
@@ -2838,6 +2843,20 @@ class PublicationWorkflowStructureTest(unittest.TestCase):
                 if replies[-1] == "visible":
                     expected.append(watch)
                 self.assertEqual(events, expected)
+
+    def test_the_visibility_retry_keeps_the_dispatched_identifier_run(self) -> None:
+        _, document = workflow("release.yml")
+        script = step_run(
+            document,
+            "publish-identifiers",
+            "Dispatch and verify exact identifier publication",
+        )
+        self.assertEqual(script.count("target_run_id="), 1)
+        loop = script[script.index("for ((attempt"):]
+        loop = loop[: loop.index("\ndone\n")]
+        self.assertIn('actions/runs/${target_run_id}"', loop)
+        self.assertNotIn("target_run_id=", loop)
+        self.assertIn('*"(HTTP 404)"*', loop)
 
     def test_promotes_exact_client_packages_with_oidc_and_retry_safety(self) -> None:
         text, document = workflow("release.yml")
