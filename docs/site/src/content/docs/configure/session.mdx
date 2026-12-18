@@ -149,13 +149,20 @@ Readiness and each cleanup batch wait at most 5 seconds for the database. A conn
 Checks that need the same session's token renewed wait for one renewal inside Session and take no database connection while they wait, so renewals of other sessions keep moving.
 Cleanup logs one error with a count when it removes sessions or sign-ins that no configured key opens. Their refresh tokens cannot be revoked.
 
+Size `session.maximumSessions` and `session.maximumPendingSignIns` (10,000 each by default, at most 1,000,000) to the peak you expect, not to the maximum.
+Each sign-in counts the live rows of both tables against these limits, so its database work grows with the live rows.
+Measured on a shared test server with 2.5 KB sealed sessions, one count took about 2 to 4 ms at 10,000 rows and 50 to 120 ms at 1,000,000, where eight concurrent sign-ins completed about 65 to 80 counts a second.
+Expect about 3 KB of disk per stored session. Above 100,000, measure sign-in latency on your own database before raising the limits further.
+
 {/* Evidence: products/platform/examples/session/runtime.yaml;
     crates/registry-session/src/config/store.rs; crates/registry-session/src/store_postgres.rs POOL_SIZE, set_socket_defaults;
     crates/registry-platform-postgres/src/lib.rs set_socket_defaults, tcp_user_timeout;
     crates/registry-session/src/store_postgres/migrations/grants.rs;
     crates/registry-session/src/store_postgres/sessions.rs TOUCH_ALLOWANCE;
     crates/registry-session/src/store_postgres.rs STATEMENT_BOUND, runtime_resolves, refused_connection;
-    crates/registry-session/src/store_postgres/pending.rs sweep_pending_sign_ins;
+    crates/registry-session/src/store_postgres/pending.rs sweep_pending_sign_ins, insert_pending_sign_in;
+    crates/registry-session/src/store_postgres/sessions/admission.rs insert_session;
+    crates/registry-session/src/config.rs MAXIMUM_STORE_ENTRIES;
     crates/registry-session/tests/store.rs, a_start_explains_database_setup_errors. */}
 
 ### Configure call context signing
