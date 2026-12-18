@@ -18,6 +18,7 @@ mod keys;
 mod ledger;
 mod observations;
 mod operator;
+mod operator_requests;
 mod pending;
 mod pools;
 mod provenance;
@@ -49,6 +50,7 @@ pub use operator::{
     CaseReference, OperatorAction, OperatorActor, OperatorChange, OperatorError, OperatorReport,
     PendingItem, PendingReport, StatusTarget, OPERATOR_REFERENCE_GRAMMAR_MESSAGE,
 };
+pub use operator_requests::OperatorRequestClaim;
 pub use pending::PendingReinstatement;
 pub use pools::{
     IssuancePool, ReservedPool, DEFAULT_ISSUANCE_POOL_SIZE, DEFAULT_RESERVED_POOL_SIZE,

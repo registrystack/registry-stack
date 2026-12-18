@@ -326,6 +326,10 @@ pub(crate) struct Statements {
     pub(crate) oldest_staleness_clock: String,
     pub(crate) live_entries: String,
     pub(crate) pending_reinstatements: String,
+    pub(crate) claim_operator_request: String,
+    pub(crate) read_operator_request: String,
+    pub(crate) complete_operator_request: String,
+    pub(crate) release_operator_request: String,
 }
 
 impl Statements {
@@ -501,6 +505,24 @@ impl Statements {
                         OR suspension.source_revision IS NOT NULL \
                         OR o.captured_at > suspension.occurred_at) \
                  ORDER BY a.list_id, a.idx"
+            ),
+            claim_operator_request: format!(
+                "INSERT INTO {s}.operator_requests \
+                 (key_reference, request_reference, answer, created_at) \
+                 VALUES ($1, $2, NULL, statement_timestamp()) \
+                 ON CONFLICT (key_reference) DO NOTHING"
+            ),
+            read_operator_request: format!(
+                "SELECT request_reference, answer FROM {s}.operator_requests \
+                 WHERE key_reference = $1"
+            ),
+            complete_operator_request: format!(
+                "UPDATE {s}.operator_requests SET answer = $2 \
+                 WHERE key_reference = $1 AND answer IS NULL"
+            ),
+            release_operator_request: format!(
+                "DELETE FROM {s}.operator_requests \
+                 WHERE key_reference = $1 AND answer IS NULL"
             ),
         }
     }

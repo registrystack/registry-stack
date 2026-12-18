@@ -1471,7 +1471,11 @@ pub(crate) fn corpus_response_layers(
 /// raised no failure. It matters most under the coarse public codes, where
 /// several unrelated internal steps share `service.unavailable` and the
 /// category is the only field that separates them.
-fn problem_response(code: PlainCode, category: &'static str, operation: &OperationId) -> Response {
+pub(crate) fn problem_response(
+    code: PlainCode,
+    category: &'static str,
+    operation: &OperationId,
+) -> Response {
     answer(FailureProblem::Plain(code), category, operation)
 }
 
@@ -1572,7 +1576,11 @@ fn static_json_response(status: StatusCode, body: &'static str) -> Response {
     bytes_response(status, JSON_MEDIA_TYPE, body.as_bytes().to_vec())
 }
 
-fn bytes_response(status: StatusCode, media_type: &'static str, bytes: Vec<u8>) -> Response {
+pub(crate) fn bytes_response(
+    status: StatusCode,
+    media_type: &'static str,
+    bytes: Vec<u8>,
+) -> Response {
     let mut response = (status, Body::from(bytes)).into_response();
     response
         .headers_mut()

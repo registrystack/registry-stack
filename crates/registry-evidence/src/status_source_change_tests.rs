@@ -737,3 +737,6 @@ fn a_superseded_mapping_version_applies_no_hook() {
         assert_eq!(entry_status(&runtime, &status).await, EntryStatus::Valid);
     });
 }
+
+#[path = "status_operator_route_tests.rs"]
+mod status_operator_routes;

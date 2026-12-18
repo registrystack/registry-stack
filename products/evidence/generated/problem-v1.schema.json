@@ -295,6 +295,66 @@
           "const": "https://id.registrystack.org/problems/registry-evidence/resource/not-found"
         }
       }
+    },
+    {
+      "properties": {
+        "code": {
+          "const": "idempotency.key-reused"
+        },
+        "detail": {
+          "const": "the idempotency key names another request"
+        },
+        "failedCheck": false,
+        "status": {
+          "const": 409
+        },
+        "title": {
+          "const": "Idempotency key was reused"
+        },
+        "type": {
+          "const": "https://id.registrystack.org/problems/registry-evidence/idempotency/key-reused"
+        }
+      }
+    },
+    {
+      "properties": {
+        "code": {
+          "const": "idempotency.in-progress"
+        },
+        "detail": {
+          "const": "a request under this idempotency key has not finished; repeat it later"
+        },
+        "failedCheck": false,
+        "status": {
+          "const": 409
+        },
+        "title": {
+          "const": "Idempotent request is in progress"
+        },
+        "type": {
+          "const": "https://id.registrystack.org/problems/registry-evidence/idempotency/in-progress"
+        }
+      }
+    },
+    {
+      "properties": {
+        "code": {
+          "const": "credential-status.transition-refused"
+        },
+        "detail": {
+          "const": "the entry's status does not allow this change; revocation is final"
+        },
+        "failedCheck": false,
+        "status": {
+          "const": 409
+        },
+        "title": {
+          "const": "Credential status change refused"
+        },
+        "type": {
+          "const": "https://id.registrystack.org/problems/registry-evidence/credential-status/transition-refused"
+        }
+      }
     }
   ],
   "properties": {
@@ -313,7 +373,10 @@
         "evidence.rate-limited",
         "source.unavailable",
         "service.unavailable",
-        "resource.not-found"
+        "resource.not-found",
+        "idempotency.key-reused",
+        "idempotency.in-progress",
+        "credential-status.transition-refused"
       ],
       "type": "string"
     },
@@ -332,7 +395,10 @@
         "the Evidence request rate is exhausted",
         "the authoritative source is unavailable",
         "the request could not be served",
-        "the requested resource was not found"
+        "the requested resource was not found",
+        "the idempotency key names another request",
+        "a request under this idempotency key has not finished; repeat it later",
+        "the entry's status does not allow this change; revocation is final"
       ],
       "type": "string"
     },
@@ -347,6 +413,7 @@
         403,
         404,
         406,
+        409,
         422,
         429,
         503
@@ -368,7 +435,10 @@
         "Evidence request rate is exhausted",
         "Authoritative source is unavailable",
         "Service is unavailable",
-        "Requested resource was not found"
+        "Requested resource was not found",
+        "Idempotency key was reused",
+        "Idempotent request is in progress",
+        "Credential status change refused"
       ],
       "type": "string"
     },
@@ -391,7 +461,10 @@
         "https://id.registrystack.org/problems/registry-evidence/evidence/rate-limited",
         "https://id.registrystack.org/problems/registry-evidence/source/unavailable",
         "https://id.registrystack.org/problems/registry-evidence/service/unavailable",
-        "https://id.registrystack.org/problems/registry-evidence/resource/not-found"
+        "https://id.registrystack.org/problems/registry-evidence/resource/not-found",
+        "https://id.registrystack.org/problems/registry-evidence/idempotency/key-reused",
+        "https://id.registrystack.org/problems/registry-evidence/idempotency/in-progress",
+        "https://id.registrystack.org/problems/registry-evidence/credential-status/transition-refused"
       ],
       "type": "string"
     }

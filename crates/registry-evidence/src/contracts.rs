@@ -857,7 +857,7 @@ fn problem_schema() -> Value {
         "properties": {
             "type": {"type": "string", "enum": ProblemCode::ALL.iter().map(|p| p.type_uri()).collect::<Vec<_>>()},
             "title": {"type": "string", "enum": ProblemCode::ALL.iter().map(|p| p.title()).collect::<Vec<_>>()},
-            "status": {"type": "integer", "enum": [400, 401, 403, 404, 406, 422, 429, 503]},
+            "status": {"type": "integer", "enum": [400, 401, 403, 404, 406, 409, 422, 429, 503]},
             "code": {"type": "string", "enum": ProblemCode::ALL.iter().map(|p| p.code()).collect::<Vec<_>>()},
             "detail": {"type": "string", "enum": ProblemCode::ALL.iter().map(|p| p.detail()).collect::<Vec<_>>()},
             "traceId": {"type": "string", "pattern": TRACE_ID_PATTERN},
@@ -1476,8 +1476,9 @@ fn openapi_document(
             }
         }),
     );
+    insert_operator_schemas(&mut schemas);
 
-    json!({
+    let mut document = json!({
         "openapi": "3.1.0",
         "info": {
             "title": "Registry Evidence API",
@@ -1910,7 +1911,217 @@ fn openapi_document(
             },
             "schemas": Value::Object(schemas)
         }
-    })
+    });
+    insert_operator_paths(&mut document);
+    document
+}
+
+/// What every credential status operator operation says about its caller
+/// and its place in the API.
+const OPERATOR_SURFACE_NOTE: &str = "Operator surface: present only when credential status is configured, and answering only a caller the operator admission admits; the caller's verified subject is the operator the ledger and the status audit record, keyed under the audit key. This is the HTTP form of the `evidence credential-status` subcommands and runs the same operator change.";
+
+/// What every credential status change says about its body and key.
+const OPERATOR_CHANGE_NOTE: &str = "The body names one entry as `<list-id>/<index>`, never a selector value. A repeat under the same `Idempotency-Key` and body answers the first answer and changes nothing; another body under the key answers `idempotency.key-reused`, and a key whose first request has not finished answers `idempotency.in-progress`. A key is scoped to the caller and the action. A refusal of the request itself claims no key.";
+
+fn insert_operator_schemas(schemas: &mut serde_json::Map<String, Value>) {
+    schemas.insert(
+        "CredentialStatusChangeRequest".to_string(),
+        json!({
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["entry", "caseReference", "reason"],
+            "properties": {
+                "entry": {
+                    "type": "string",
+                    "description": "The list identifier at the end of the credential's status list URI, a slash, and the credential's idx.",
+                    "pattern": "^[A-Za-z0-9_-]{22}/(0|[1-9][0-9]{0,9})$"
+                },
+                "caseReference": {
+                    "type": "string",
+                    "description": "The case this change belongs to: 1 to 256 bytes with no control characters. Only its keyed reference is stored.",
+                    "minLength": 1,
+                    "maxLength": 256
+                },
+                "reason": {
+                    "type": "string",
+                    "description": "The closed reason category.",
+                    "pattern": "^[a-z][a-z0-9-]{0,63}$"
+                }
+            }
+        }),
+    );
+    schemas.insert(
+        "CredentialStatusOperatorReport".to_string(),
+        json!({
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["action", "matched", "changed", "unchanged", "refused"],
+            "properties": {
+                "action": {"type": "string", "enum": ["suspend", "revoke", "reinstate"]},
+                "matched": {"type": "integer", "minimum": 1, "description": "Entries the change named."},
+                "changed": {"type": "integer", "minimum": 0},
+                "unchanged": {"type": "integer", "minimum": 0, "description": "Entries that already held the requested status."},
+                "refused": {
+                    "type": "object",
+                    "description": "Refused entries counted by closed reason; empty in a 200 answer.",
+                    "maxProperties": 0
+                }
+            }
+        }),
+    );
+    schemas.insert(
+        "PendingReinstatementPage".to_string(),
+        json!({
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["items"],
+            "properties": {
+                "items": {
+                    "type": "array",
+                    "maxItems": 100,
+                    "items": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "required": ["entry", "requirement", "sourceRevision", "observedAt"],
+                        "properties": {
+                            "entry": {"type": "string", "description": "The entry to reinstate, as `<list-id>/<index>`."},
+                            "requirement": {"type": "string", "description": "The requirement the entry was issued for."},
+                            "sourceRevision": {"type": "integer", "minimum": 1, "description": "The observed source revision that maps to valid."},
+                            "observedAt": {"type": "string", "format": "date-time", "description": "The source's capture time of that change."}
+                        }
+                    }
+                },
+                "nextCursor": {"type": "string", "description": "The cursor of the next page; absent on the last page."}
+            }
+        }),
+    );
+}
+
+fn insert_operator_paths(document: &mut Value) {
+    let change = |operation_id: &str, summary: &str, refused: &str| {
+        json!({
+            "post": {
+                "operationId": operation_id,
+                "summary": summary,
+                "description": format!("{OPERATOR_SURFACE_NOTE} {OPERATOR_CHANGE_NOTE} {refused}"),
+                "security": [{"bearerAuth": []}],
+                "parameters": [{
+                    "name": "Idempotency-Key",
+                    "in": "header",
+                    "required": true,
+                    "description": "The caller's key for this request. A retry with the same key and body answers the first outcome; another body under the key is refused.",
+                    "schema": {"type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[!-~]+$"}
+                }],
+                "requestBody": {
+                    "required": true,
+                    "content": {"application/json": {"schema": {"$ref": "#/components/schemas/CredentialStatusChangeRequest"}}}
+                },
+                "responses": {
+                    "200": {
+                        "description": "The entry holds the requested status: changed now, or already",
+                        "headers": response_headers(None),
+                        "content": {"application/json": {"schema": {"$ref": "#/components/schemas/CredentialStatusOperatorReport"}}}
+                    },
+                    "400": {
+                        "description": "The idempotency key, the media type or the body is invalid",
+                        "headers": response_headers(None),
+                        "content": problem_content(&["evidence.invalid-request"])
+                    },
+                    "404": {
+                        "description": "No such entry, or credential status is not configured",
+                        "headers": response_headers(None),
+                        "content": problem_content(&["resource.not-found"])
+                    },
+                    "409": {
+                        "description": "The key names another request or has not finished, or the entry's status does not allow the change",
+                        "headers": response_headers(None),
+                        "content": problem_content(&["idempotency.key-reused", "idempotency.in-progress", "credential-status.transition-refused"])
+                    },
+                    "503": {
+                        "description": "The status ledger or the audit could not take the change; nothing changed, and a repeat under the key runs it",
+                        "headers": response_headers(None),
+                        "content": problem_content(&["service.unavailable"])
+                    }
+                }
+            }
+        })
+    };
+    let paths = document["paths"]
+        .as_object_mut()
+        .expect("the document has paths");
+    paths.insert(
+        "/v1/operator/credential-status/pending".to_string(),
+        json!({
+            "get": {
+                "operationId": "listPendingReinstatements",
+                "summary": "List suspended entries whose source now says valid",
+                "description": format!("{OPERATOR_SURFACE_NOTE} A page lists entries in list and index order; reinstating an entry approves it. No item carries a selector value."),
+                "security": [{"bearerAuth": []}],
+                "parameters": [
+                    {
+                        "name": "cursor",
+                        "in": "query",
+                        "required": false,
+                        "description": "The nextCursor of the previous page.",
+                        "schema": {"type": "string", "maxLength": 256}
+                    },
+                    {
+                        "name": "limit",
+                        "in": "query",
+                        "required": false,
+                        "description": "At most this many items, 1 to 100; 50 when absent.",
+                        "schema": {"type": "integer", "minimum": 1, "maximum": 100}
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "One page of pending reinstatements",
+                        "headers": response_headers(None),
+                        "content": {"application/json": {"schema": {"$ref": "#/components/schemas/PendingReinstatementPage"}}}
+                    },
+                    "400": {
+                        "description": "The query names anything but a cursor this route handed out and a limit from 1 to 100",
+                        "headers": response_headers(None),
+                        "content": problem_content(&["evidence.invalid-request"])
+                    },
+                    "404": {
+                        "description": "Credential status is not configured",
+                        "headers": response_headers(None),
+                        "content": problem_content(&["resource.not-found"])
+                    },
+                    "503": {
+                        "description": "The status ledger could not be read",
+                        "headers": response_headers(None),
+                        "content": problem_content(&["service.unavailable"])
+                    }
+                }
+            }
+        }),
+    );
+    paths.insert(
+        "/v1/operator/credential-status/suspensions".to_string(),
+        change(
+            "suspendCredentialStatus",
+            "Suspend one status entry",
+            "A revoked entry answers `credential-status.transition-refused`.",
+        ),
+    );
+    paths.insert(
+        "/v1/operator/credential-status/revocations".to_string(),
+        change(
+            "revokeCredentialStatus",
+            "Revoke one status entry",
+            "Revocation is final: no later change moves the entry.",
+        ),
+    );
+    paths.insert(
+        "/v1/operator/credential-status/reinstatements".to_string(),
+        change(
+            "reinstateCredentialStatus",
+            "Move one suspended status entry back to valid",
+            "This also approves a pending reinstatement. A revoked entry answers `credential-status.transition-refused`.",
+        ),
+    );
 }
 
 fn authentication_challenge_header() -> Value {
@@ -2481,6 +2692,10 @@ mod tests {
                 "/v1/evidence",
                 "/v1/evidence-definitions",
                 "/v1/evidence/batch",
+                "/v1/operator/credential-status/pending",
+                "/v1/operator/credential-status/reinstatements",
+                "/v1/operator/credential-status/revocations",
+                "/v1/operator/credential-status/suspensions",
                 "/v1/public-check"
             ]
         );
