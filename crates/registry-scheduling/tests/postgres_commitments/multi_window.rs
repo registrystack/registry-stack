@@ -1992,6 +1992,142 @@ async fn a_duplicate_key_on_one_window_refuses_a_booking_on_another() {
     assert_eq!(status, StatusCode::CREATED, "{other}");
 }
 
+/// Two concurrent direct appointments under one duplicate key targeting two
+/// different windows of the same arrival-window offering lock distinct supply
+/// anchors. A scoped duplicate-key transaction advisory lock still serializes
+/// them so exactly one commits and the other is refused as a duplicate active
+/// booking.
+#[tokio::test]
+async fn concurrent_direct_appointments_across_two_windows_enforce_duplicate_active_key() {
+    let unkeyed = sessions_policy();
+    let policy = unkeyed.replacen(
+        "    cancellationCutoffMinutes: 240\n    arrival:\n      leadTimeMinutes: 1",
+        "    duplicateActiveKey: subject\n    cancellationCutoffMinutes: 240\n    arrival:\n      leadTimeMinutes: 1",
+        1,
+    );
+    assert_ne!(policy, unkeyed, "the sessions offering is keyed");
+    let first = session(FIRST_WINDOW, 1, session_start(2), 10);
+    let second = session(SECOND_WINDOW, 2, session_start(3), 10);
+    let fx = sessions_fixture_with_policy(&policy, vec![first.clone(), second.clone()]).await;
+
+    for round in 0..5_u32 {
+        let duplicate_key = format!("subject:concurrent-{round}");
+        let mut first_admission = session_admission(&fx, first.start, 1, None);
+        first_admission["duplicateKey"] = json!(&duplicate_key);
+        let mut second_admission = session_admission(&fx, second.start, 2, None);
+        second_admission["duplicateKey"] = json!(&duplicate_key);
+
+        // Hold both window supply anchors until both requests are queued right
+        // at lock_supply, then commit so PostgreSQL wakes both backends at once.
+        fx.admin
+            .batch_execute("BEGIN")
+            .await
+            .expect("open barrier transaction");
+        let locked = fx
+            .admin
+            .query(
+                "SELECT supply_id FROM scheduling_supply WHERE supply_id = ANY($1) \
+                 ORDER BY supply_id FOR UPDATE",
+                &[&[FIRST_WINDOW, SECOND_WINDOW].as_slice()],
+            )
+            .await
+            .expect("hold both window supply anchors");
+        assert_eq!(locked.len(), 2, "both window anchors must exist");
+
+        let first_req = tokio::spawn(send(
+            fx.http.clone(),
+            "POST".to_owned(),
+            "/v1/appointments".to_owned(),
+            fx.agent.clone(),
+            Some(format!("concurrent-dup-first-{round}")),
+            Some(json!({"hold": null, "admission": first_admission})),
+        ));
+        let second_req = tokio::spawn(send(
+            fx.http.clone(),
+            "POST".to_owned(),
+            "/v1/appointments".to_owned(),
+            fx.agent.clone(),
+            Some(format!("concurrent-dup-second-{round}")),
+            Some(json!({"hold": null, "admission": second_admission})),
+        ));
+
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            // PostgreSQL caches pg_stat_activity for the life of a transaction
+            // unless the snapshot is cleared before each poll.
+            fx.admin
+                .execute("SELECT pg_stat_clear_snapshot()", &[])
+                .await
+                .expect("clear cached stats snapshot");
+            let waiting: i64 = fx
+                .admin
+                .query_one(
+                    "SELECT count(*)::bigint FROM pg_stat_activity \
+                     WHERE pg_backend_pid() = ANY(pg_blocking_pids(pid))",
+                    &[],
+                )
+                .await
+                .expect("count blocked commitment backends")
+                .get(0);
+            if waiting == 2 {
+                break;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "round {round}: expected both concurrent requests blocked on supply anchors, saw {waiting}"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        fx.admin
+            .batch_execute("COMMIT")
+            .await
+            .expect("release both window supply anchors together");
+
+        let answers = [
+            first_req.await.expect("first direct appointment answered"),
+            second_req
+                .await
+                .expect("second direct appointment answered"),
+        ];
+        let created = answers
+            .iter()
+            .filter(|(status, _)| *status == StatusCode::CREATED)
+            .count();
+        let refused: Vec<&Value> = answers
+            .iter()
+            .filter(|(status, _)| *status == StatusCode::CONFLICT)
+            .map(|(_, body)| body)
+            .collect();
+        assert_eq!(
+            created, 1,
+            "round {round}: exactly one concurrent direct appointment may commit: {answers:?}"
+        );
+        assert_eq!(
+            refused.len(),
+            1,
+            "round {round}: the second concurrent direct appointment must conflict: {answers:?}"
+        );
+        assert_eq!(
+            refused[0]["code"], "booking.duplicate-active",
+            "round {round}: conflict must be booking.duplicate-active: {answers:?}"
+        );
+        let stored: i64 = fx
+            .admin
+            .query_one(
+                "SELECT count(*)::bigint FROM scheduling_claims \
+                 WHERE kind='booking' AND state='active' AND offering=$1 AND duplicate_key=$2",
+                &[&SESSIONS, &duplicate_key],
+            )
+            .await
+            .expect("count active bookings for the duplicate key")
+            .get(0);
+        assert_eq!(
+            stored, 1,
+            "round {round}: ledger must retain exactly one active booking for {duplicate_key}"
+        );
+    }
+}
+
 /// A caller whose grant covers the offering but who does not own a hold is
 /// answered as not authorized whatever has become of the hold's window: the
 /// answer never says the window is unpublished. The owner is told.

@@ -154,6 +154,15 @@ const MIGRATION_LOCK_KEY: i64 = 0x7363_6865_6475_6c65;
 /// namespace spells the ASCII bytes of "SCHD".
 const HOLD_CEILING_LOCK_NAMESPACE: i32 = 0x5343_4844;
 
+/// The advisory-lock namespace the offering-wide duplicate-active check
+/// serializes one `(offering, duplicate_key)` pair in. Two concurrent direct
+/// appointments targeting different windows of one arrival-window offering
+/// lock distinct supply anchors, so taking this transaction lock after the
+/// supply anchors and before reading the ledger snapshot serializes them
+/// without introducing a supply/lock cycle. The namespace spells the ASCII
+/// bytes of "SCDK".
+const DUPLICATE_KEY_LOCK_NAMESPACE: i32 = 0x5343_444b;
+
 /// The deployment's clock: the instant the HTTP edge stamps on each request,
 /// the store's authorization re-checks and hold expiry inside a capacity
 /// transaction, and the runtime workers' passes all read it. Production
@@ -3112,35 +3121,35 @@ impl<'a> CommitSupply<'a> {
         }
     }
 
-    async fn include_duplicates(
+    /// The duplicate-keyed offerings and key that `request` checks across the
+    /// ledger, in sorted deduplicated offering-id order. Returns `None` when
+    /// no involved offering enforces `duplicateActiveKey` or `request` carries
+    /// no duplicate key.
+    fn duplicate_keyed_offerings<'r>(
         &self,
-        transaction: &deadpool_postgres::Transaction<'_>,
-        snapshot: &mut LedgerSnapshot,
-        request: &registry_scheduling_core::AdmissionRequest,
-        now: DateTime<Utc>,
-    ) -> Result<(), StoreError> {
-        match *self {
+        request: &'r registry_scheduling_core::AdmissionRequest,
+    ) -> Option<(Vec<String>, &'r str)> {
+        let duplicate_key = request.duplicate_key.as_deref()?;
+        let mut offerings = match *self {
             Self::Single { offering, .. } => {
-                include_active_duplicate(
-                    transaction,
-                    snapshot,
-                    offering,
-                    request.duplicate_key.as_deref(),
-                    now,
-                )
-                .await
+                if offering.duplicate_active_key.is_some() {
+                    vec![offering.id.clone()]
+                } else {
+                    Vec::new()
+                }
             }
-            Self::Bundle(lines) => {
-                include_bundle_active_duplicates(
-                    transaction,
-                    snapshot,
-                    lines,
-                    request.duplicate_key.as_deref(),
-                    now,
-                )
-                .await
-            }
+            Self::Bundle(lines) => lines
+                .iter()
+                .filter(|line| line.offering.duplicate_active_key.is_some())
+                .map(|line| line.offering.id.clone())
+                .collect(),
+        };
+        if offerings.is_empty() {
+            return None;
         }
+        offerings.sort();
+        offerings.dedup();
+        Some((offerings, duplicate_key))
     }
 
     /// Admit `request` against the locked snapshot and place its claim.
@@ -3346,17 +3355,23 @@ struct Locked {
 ///    enters, so both are held before the snapshot and before any claim row,
 ///    and two moves in opposite directions serialize instead of
 ///    deadlocking.
-/// 2. The claim row the commitment acts on, `FOR UPDATE`, or for a new hold
-///    the caller's hold-ceiling advisory lock. The caller lock is taken after
-///    the supply lock, never before: every hold transaction acquires the two
-///    in that one order, so no pair of them can hold what the other is
-///    waiting for.
-/// 3. The revision guard's share lock on the meta row, matching records
+/// 2. Any offering-wide duplicate-active advisory lock(s), in strictly
+///    ascending advisory-key order, before the snapshot and duplicate lookup
+///    run. Two concurrent direct appointments into different windows of one
+///    arrival-window offering lock distinct supply anchors; taking the
+///    duplicate lock here serializes their offering-wide check without
+///    forming a cycle with supply anchors or later locks.
+/// 3. The claim row the commitment acts on, `FOR UPDATE`, or for a new hold
+///    the caller's hold-ceiling advisory lock. Both are taken after the
+///    supply and duplicate locks, never before, so no pair of transactions
+///    can hold what the other is waiting for.
+/// 4. The revision guard's share lock on the meta row, matching records
 ///    publication's supply-then-meta order.
 ///
-/// No commitment takes a supply anchor after a claim lock. Confirming a hold
-/// that carries no allocation rows (`confirm_unallocated_hold`) places
-/// nothing, so it takes no anchor: only steps 2 and 3, in that order.
+/// No commitment takes a supply anchor after a duplicate or claim lock.
+/// Confirming a hold that carries no allocation rows
+/// (`confirm_unallocated_hold`) places nothing, so it takes no anchor or
+/// duplicate lock: only steps 3 and 4, in that order.
 async fn lock_commitment(
     transaction: &deadpool_postgres::Transaction<'_>,
     supply: &CommitSupply<'_>,
@@ -3375,13 +3390,24 @@ async fn lock_commitment(
     transaction
         .lock_supply(&plan.anchors(&current_anchors))
         .await?;
+    let duplicate_check = request.and_then(|req| supply.duplicate_keyed_offerings(req));
+    if let Some((offerings, duplicate_key)) = &duplicate_check {
+        transaction
+            .lock_duplicate_keys(offerings, duplicate_key)
+            .await?;
+    }
     let mut snapshot = plan
         .read(transaction, commitment.now, busy_source_bindings)
         .await?;
-    if let Some(request) = request {
-        supply
-            .include_duplicates(transaction, &mut snapshot, request, commitment.now)
-            .await?;
+    if let Some((offerings, duplicate_key)) = duplicate_check {
+        include_active_duplicates_for_offerings(
+            transaction,
+            &mut snapshot,
+            &offerings,
+            duplicate_key,
+            commitment.now,
+        )
+        .await?;
     }
     let claim = match lock {
         ClaimLock::NoClaim => None,
@@ -3978,72 +4004,24 @@ fn allocation_documents(
         .collect()
 }
 
-/// Add the offering-wide duplicate fact that a time-bounded capacity snapshot
-/// may omit. The existing supply lock serializes this read with every writer
-/// for the offering's frozen supply. The bounded lookup covers both the
-/// logical claim's primary offering and its indexed allocation rows, so a
-/// secondary bundle line remains a duplicate fact when it is later requested
-/// as either a primary or secondary line.
+/// Add the offering-wide duplicate facts that a time-bounded capacity snapshot
+/// may omit for every keyed offering in one commitment. `lock_commitment` takes
+/// the scoped duplicate-key advisory lock before this read, so concurrent
+/// commitments targeting disjoint supply anchors (such as two windows of one
+/// arrival-window offering) serialize on `(offering, duplicate_key)`.
+///
+/// The bounded lookup covers both the logical claim's primary offering and its
+/// indexed allocation rows, so a secondary bundle line remains a duplicate fact
+/// when it is later requested as either a primary or secondary line.
+/// Duplicate-only snapshot rows use an internal resource name outside the
+/// published candidate set: they inform the pure duplicate check without
+/// counting physical capacity a second time.
 ///
 /// A booking counts while its own time has not passed. The guard is there so
 /// one party holds one live booking per offering, and a booking that has
 /// already happened is not one: there is no completion transition, and
 /// cancellation closes at the cutoff, so an elapsed booking counted here would
 /// refuse that party the offering permanently.
-async fn include_active_duplicate(
-    transaction: &deadpool_postgres::Transaction<'_>,
-    snapshot: &mut LedgerSnapshot,
-    offering: &registry_scheduling_core::OfferingPolicy,
-    duplicate_key: Option<&str>,
-    now: DateTime<Utc>,
-) -> Result<(), StoreError> {
-    if offering.duplicate_active_key.is_none() {
-        return Ok(());
-    }
-    let Some(duplicate_key) = duplicate_key else {
-        return Ok(());
-    };
-    include_active_duplicates_for_offerings(
-        transaction,
-        snapshot,
-        std::slice::from_ref(&offering.id),
-        duplicate_key,
-        now,
-    )
-    .await
-}
-
-/// Add the offering-wide duplicate facts for every keyed line in one bundle.
-///
-/// A bundle stores one logical claim whose top-level offering is the primary
-/// line. Additional line offerings live on allocation rows, so the global
-/// lookup must consider both places. Duplicate-only snapshot rows use an
-/// internal resource name outside the published candidate set: they inform
-/// the pure duplicate check without counting physical capacity a second time.
-async fn include_bundle_active_duplicates(
-    transaction: &deadpool_postgres::Transaction<'_>,
-    snapshot: &mut LedgerSnapshot,
-    lines: &[BundleSupplyLine<'_>],
-    duplicate_key: Option<&str>,
-    now: DateTime<Utc>,
-) -> Result<(), StoreError> {
-    let Some(duplicate_key) = duplicate_key else {
-        return Ok(());
-    };
-    let mut offerings = lines
-        .iter()
-        .filter(|line| line.offering.duplicate_active_key.is_some())
-        .map(|line| line.offering.id.clone())
-        .collect::<Vec<_>>();
-    offerings.sort();
-    offerings.dedup();
-    if offerings.is_empty() {
-        return Ok(());
-    }
-    include_active_duplicates_for_offerings(transaction, snapshot, &offerings, duplicate_key, now)
-        .await
-}
-
 async fn include_active_duplicates_for_offerings(
     transaction: &deadpool_postgres::Transaction<'_>,
     snapshot: &mut LedgerSnapshot,
@@ -5514,6 +5492,13 @@ trait CapacityStatements {
         receipt: Value,
     ) -> Result<(), CommitError>;
     async fn claim_in_transaction(&self, claim_id: Uuid) -> Result<Option<ClaimRow>, StoreError>;
+    /// Take transaction-scoped advisory locks for every `(offering, duplicate_key)`
+    /// pair checked by this commitment, in strictly ascending advisory-key order.
+    async fn lock_duplicate_keys(
+        &self,
+        offerings: &[String],
+        duplicate_key: &str,
+    ) -> Result<(), StoreError>;
     /// Take the caller's hold-ceiling lock, then count the holds it has open.
     ///
     /// The lock is the reason the count means anything. A commitment locks the
@@ -5916,6 +5901,24 @@ impl CapacityStatements for deadpool_postgres::Transaction<'_> {
         let mut claims = vec![map_claim_row(row)?];
         load_claim_allocations(self, &mut claims).await?;
         Ok(claims.pop())
+    }
+
+    async fn lock_duplicate_keys(
+        &self,
+        offerings: &[String],
+        duplicate_key: &str,
+    ) -> Result<(), StoreError> {
+        self.execute(
+            "WITH keys AS MATERIALIZED ( \
+               SELECT DISTINCT hashtext(jsonb_build_array(current_schema(), offering, $2::text)::text) AS lock_key \
+               FROM unnest($3::text[]) AS offering \
+               ORDER BY lock_key \
+             ) \
+             SELECT pg_advisory_xact_lock($1, lock_key) FROM keys",
+            &[&DUPLICATE_KEY_LOCK_NAMESPACE, &duplicate_key, &offerings],
+        )
+        .await?;
+        Ok(())
     }
 
     async fn lock_caller_and_count_active_holds(
