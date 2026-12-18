@@ -13,7 +13,9 @@ use registry_session::command;
 use registry_session::config::{LogLevel, RuntimeConfig};
 use registry_session::gateway::{self, Mode};
 use registry_session::offline::{self, CheckRequest, OutputFormat};
-use registry_session::runtime::{call_context_public_jwks, serve, Service};
+use registry_session::runtime::{
+    call_context_public_jwks, serve, write_call_context_key, CallContextKeyAlgorithm, Service,
+};
 use tracing::Level;
 use tracing_subscriber::filter::Targets;
 use tracing_subscriber::fmt::writer::MakeWriterExt;
@@ -56,9 +58,44 @@ fn operational_targets(level: Level) -> Targets {
         .with_target(AUDIT_WRITER_LOG_TARGET, tracing::Level::WARN)
 }
 
+/// Write a new call-context signing key and name it on standard output by
+/// algorithm, kid and path. The private key goes only to the file.
+fn generate_call_context_key(arguments: &clap::ArgMatches) -> ExitCode {
+    let output = arguments
+        .get_one::<PathBuf>("output")
+        .expect("clap requires --output");
+    let Some(algorithm) = arguments
+        .get_one::<String>("algorithm")
+        .and_then(|name| CallContextKeyAlgorithm::from_name(name))
+    else {
+        return ExitCode::from(2);
+    };
+    match write_call_context_key(algorithm, output) {
+        Ok(kid) => {
+            println!(
+                "Wrote a new {} call-context key with kid {kid} to {}.",
+                algorithm.jwa_name(),
+                output.display()
+            );
+            ExitCode::SUCCESS
+        }
+        Err(error) => {
+            eprintln!("registry-session: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
 #[tokio::main]
 async fn main() -> ExitCode {
     let matches = command().get_matches();
+    // Generating a call-context key comes before any runtime file exists, so
+    // it needs none.
+    if let Some(("call-context", call_context_arguments)) = matches.subcommand() {
+        if let Some(("generate-key", arguments)) = call_context_arguments.subcommand() {
+            return generate_call_context_key(arguments);
+        }
+    }
     let given = matches.get_one::<PathBuf>("runtime-config");
     let Some(path) = given else {
         eprintln!("registry-session: --runtime-config is required");
