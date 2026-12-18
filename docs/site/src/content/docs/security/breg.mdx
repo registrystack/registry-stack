@@ -548,7 +548,7 @@ Ordered by operator impact, each with condition, consequence, mitigation, and re
 ### `BREG-RES-07`: statistical datasets give no confidentiality guarantee
 
 - **Condition / consequence**: independent `minimum-count-and-rounding` suppression/rounding allows reconstruction from totals, zero-cell disclosure, cross-release differencing, and unlimited queries with no privacy budget (no cell-key perturbation). Withdrawal erases stored content only, keeping headers and withdrawal reasons.
-- **Mitigation**: review populations, dimensions, cadence, and release policy (obligation 12). Related: `BREG-SEC-150` to `BREG-SEC-160`.
+- **Mitigation**: review populations, dimensions, cadence, and release policy (obligation 12). The compiler refuses an authored `minimumCount` below 3 (`BREG-SEC-309`) and reports a `roundingBase` above twice `minimumCount`, which can publish rounded zeros. Related: `BREG-SEC-150` to `BREG-SEC-160`.
 
 ### `BREG-RES-08`: the instance id is not durably bound
 
