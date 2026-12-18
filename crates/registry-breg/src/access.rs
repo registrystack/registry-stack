@@ -965,7 +965,10 @@ fn wildcard_spelled_finding(
 }
 
 /// A client that may read a gated entity through a profile without consent
-/// makes the consent gate a choice of profile, not a guarantee.
+/// makes the consent gate a choice of profile, not a guarantee. The compiler
+/// refuses a client the gated profile also admits
+/// (`breg.consent.require-shared-client`), so what remains here is an ungated
+/// profile that admits any client.
 fn ungated_client_findings(entity: &CompiledEntity, findings: &mut Vec<Diagnostic>) {
     let gated = entity
         .access_profiles
@@ -981,18 +984,7 @@ fn ungated_client_findings(entity: &CompiledEntity, findings: &mut Vec<Diagnosti
         .collect::<Vec<_>>()
         .join(", ");
     for profile in entity.access_profiles.values() {
-        // A create answers with the row the caller just wrote, an action
-        // target only lets the action reference a row, and a reference grant
-        // only lets a direct write name one, so none reads an existing row
-        // without consent.
-        let reads_existing_rows = profile.operations.iter().any(|operation| {
-            !matches!(
-                operation,
-                Operation::Create | Operation::Invoke | Operation::Reference
-            )
-        });
-        if profile.readable_fields.is_empty()
-            || !reads_existing_rows
+        if !crate::consent::reads_existing_rows(profile)
             || !crate::consent::requirements(entity, &profile.id).is_empty()
         {
             continue;
@@ -1002,21 +994,6 @@ fn ungated_client_findings(entity: &CompiledEntity, findings: &mut Vec<Diagnosti
             findings.push(Diagnostic::finding("breg.access.consent-ungated-client", path, &format!(
                 "this profile admits any client and reads `{}` without consent, so a client of the consent-gated {gated_ids} can read the same rows through it. List requesterClients that no gated profile admits",
                 entity.id)));
-            continue;
-        }
-        let shared = gated
-            .iter()
-            .flat_map(|gated| {
-                gated
-                    .requester_clients
-                    .intersection(&profile.requester_clients)
-            })
-            .map(|client| format!("`{client}`"))
-            .collect::<BTreeSet<_>>();
-        if !shared.is_empty() {
-            findings.push(Diagnostic::finding("breg.access.consent-ungated-client", path, &format!(
-                "{} also select the consent-gated {gated_ids}, and read `{}` without consent through this profile. Give the ungated profile its own client",
-                shared.into_iter().collect::<Vec<_>>().join(", "), entity.id)));
         }
     }
 }
