@@ -1836,7 +1836,7 @@ test('a fresh EXIT scan detects the sibling password after its file disappears',
   const { config, args, state, values, exit } = comparisonFixture(t)
   childProcess.spawnSync.mock.mockImplementation((command, argv) => {
     if (command !== 'docker') throw new Error('Unexpected tool')
-    if (argv.at(-1) === 'connections-provision') return { status: 0, stdout: siblingReport, stderr: '' }
+    if (argv.includes('connections-provision')) return { status: 0, stdout: siblingReport, stderr: '' }
     if (argv[0] === 'exec') return { status: 0, stdout: 'ok', stderr: '' }
     throw new Error('Unexpected Docker invocation')
   })
@@ -2497,7 +2497,9 @@ function restoreBrowser(fixture) {
     before: { keys }, after: { keys: keys.toReversed() }, status: 200,
     ports: { 8080: '127.0.0.1:31001\n', 9443: '127.0.0.1:31002\n' },
     cookie: randomUUID(), items: [{ recordId: randomUUID() }, { recordId }], ready: true,
+    stored: { entry: { value: { recordId }, version: '3' }, connection: 'db_register_business_store_example' },
   }
+  const storedEntry = structuredClone(state.stored)
   const response = (body, status = 200) => ({ status, body: Buffer.from(JSON.stringify(body)) })
   const compose = (...args) => {
     steps.push(args.join(' '))
@@ -2532,7 +2534,12 @@ function restoreBrowser(fixture) {
       if (state.failure === 'sign in') throw new Error(raw)
       if (state.cookie) this.cookies.set('__Host-registry-session', state.cookie)
     }
-    async app(path, { method = 'GET', headers }) {
+    async app(path, { method = 'GET', headers } = {}) {
+      if (path === '/api/functions/register-business/__reference-store/' + recordId && method === 'GET'
+        && this.cookies.get('__Host-registry-session') === state.cookie) {
+        steps.push('store')
+        return response(state.stored)
+      }
       if (path !== '/registry/businesses/v1/records/businesses' || method !== 'GET'
         || headers['Registry-Access-Profile'] !== 'business-registrar' || this.cookies.get('__Host-registry-session') !== state.cookie) {
         throw new Error(raw)
@@ -2545,6 +2552,7 @@ function restoreBrowser(fixture) {
   const context = {
     assert, createPublicKey, issuer, origin, json, jwksDifferences, eventually, join,
     config, passwords, composeArgs, compose, scanLogs, sessionCookie, recordId, ledger,
+    route: '/api/functions/register-business', storedEntry,
     async exchange(url) {
       if (url !== issuer + '/oauth2/jwks') throw new Error(raw)
       steps.push('pin')
@@ -2675,7 +2683,20 @@ test('browser recovery pins keys, resolves both ports after restore and reads th
   state.ready = false
   await run()
   assert.deepEqual(steps, ['pin', 'restore', 'port edge 8080', 'port edge 9443', ['host', 31001, 31002],
-    'ready', 'ready', 'compare', 'password', 'sign in', 'read'])
+    'ready', 'ready', 'compare', 'password', 'sign in', 'read', 'store'])
+})
+
+test('browser recovery refuses a restored store entry that differs from the one read before the backup', async () => {
+  const { state, steps, run } = restoreBrowser()
+  for (const stored of [
+    { ...state.stored, entry: null },
+    { ...state.stored, entry: { ...state.stored.entry, version: '4' } },
+    { ...state.stored, connection: 'db_register_business__store_example' },
+  ]) {
+    state.stored = stored
+    await assert.rejects(run(), { message: /^The restored store must keep the entry and its version\./u })
+    assert.equal(steps.at(-1), 'store')
+  }
 })
 
 test('browser recovery preserves a failed ledger restore and never contacts the replacement', async () => {
@@ -2877,7 +2898,9 @@ function isolationFixture(t) {
     if (isDeepStrictEqual(args, [...composeArgs, 'run', '-T', '--no-deps', '--pull', 'never',
       '--volume', '/input/sibling.json:/run/provision/manifest.json:ro',
       '--volume', '/input/connection-credentials/connection-sibling.json:/run/provision/credentials/connection-ledger:ro',
-      'connections-provision'])) {
+      'connections-provision', 'rstack-dev', 'hosted-service-provision', '--manifest', '/run/provision/manifest.json',
+      '--provided', 'ledger', '--admin-url-file', '/run/provision/admin-database-url',
+      '--ca-file', '/run/provision/postgres-ca.pem', '--credential-directory', '/run/provision/credentials'])) {
       const { password } = files.get('/input/connection-credentials/connection-sibling.json')
       if (state.comparison !== password) throw new Error('Missing sibling comparison')
       const stderr = state.leak ? password : ''

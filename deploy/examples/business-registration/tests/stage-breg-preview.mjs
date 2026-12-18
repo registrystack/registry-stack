@@ -40,8 +40,11 @@ if (claim !== '--claim') {
   writeFileSync(lockPath, JSON.stringify(lock, null, 2) + '\n')
 
   const migrations = 'migrations/ledger'
-  service.connections = { ledger: { kind: 'postgres', migrations } }
-  registration.connections = ['ledger']
+  // A service store beside a provided connection named store: each gets its own database.
+  service.connections = { ledger: { kind: 'postgres', migrations }, store: { kind: 'postgres' } }
+  service.store = { collections: ['notes'] }
+  registration.connections = ['ledger', 'store']
+  registration.store = ['notes']
   mkdirSync(join(preview, migrations), { recursive: true })
   writeFileSync(join(preview, migrations, '0001_registration_markers.sql'),
     'CREATE TABLE public.registration_markers (record_id uuid PRIMARY KEY);\n')
@@ -55,10 +58,25 @@ if (claim !== '--claim') {
       } finally {
         await sql.end()
       }
+      await ctx.store.notes.put(recordId, { recordId }, { ifAbsent: true })
       ${success}`)
+  // The door proof reads the entry back across a replaced host, with the store connection's database.
+  source = source.replace(handler, handler + `
+  const storeProbe = '/api/functions/register-business/__reference-store/'
+  if (new URL(request.url).pathname.startsWith(storeProbe)) {
+    const store = postgres(ctx.connections.store)
+    try {
+      const [{ database }] = await store\`SELECT current_database() AS database\`
+      const entry = await ctx.store.notes.get(new URL(request.url).pathname.slice(storeProbe.length))
+      return Response.json({ entry, connection: database })
+    } finally {
+      await store.end()
+    }
+  }`)
 
   const mapping = parse(readFileSync(new URL('../connections.yaml', import.meta.url), 'utf8'))
   mapping.connections.ledger = { provided: true }
+  mapping.connections.store = { provided: true }
   mkdirSync(config, { recursive: true })
   writeFileSync(join(config, 'connections.yaml'), stringify(mapping))
   await stageStreamFunctions(preview, service)

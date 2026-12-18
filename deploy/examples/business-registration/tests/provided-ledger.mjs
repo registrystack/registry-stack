@@ -17,7 +17,7 @@ function ledgerDocker(passwords) {
   }
 }
 
-function verifyProvision(docker, composeArgs, applicationContainer, database, role, since, previousApplication) {
+function verifyProvision(docker, composeArgs, applicationContainer, blocks, since, previousApplication) {
   const postgres = docker([...composeArgs, 'ps', '--quiet', 'postgres'])
   const ids = docker([...composeArgs, 'ps', '--all', '--quiet', 'connections-provision']).split(/\s+/u)
   if (![postgres, ...ids, applicationContainer].every(id => /^[0-9a-f]{12,64}$/u.test(id))) {
@@ -50,14 +50,15 @@ function verifyProvision(docker, composeArgs, applicationContainer, database, ro
   }
   // hosted-service-provision writes its human report to stdout.
   const report = docker(['logs', '--since', started, provisioner])
-  verifyReport(report, database, role, creation)
+  verifyReport(report, blocks, creation)
   return finish
 }
 
-function verifyReport(report, database, role, creation) {
+// One block per provisioned database, in the provisioner's byte order of names.
+function verifyReport(report, blocks, creation) {
   const outcome = creation ? 'created' : 'present'
   const passwordStep = creation ? '' : 'applied  role.password\n'
-  if (report !== `connection ledger
+  const expected = blocks.map(({ connection, database, role }) => `${connection === '_store' ? 'store' : 'connection ' + connection}
 ${outcome}  role.function
 ${passwordStep}${outcome}  database.create
 applied  database.mark
@@ -66,7 +67,8 @@ applied  database.grant-connect
 applied  database.allow-connections
 applied  schema.public
 database: ${database}
-role: ${role}`) throw new Error('Unexpected provisioner report.')
+role: ${role}`).join('\n')
+  if (report !== expected) throw new Error('Unexpected provisioner report.')
 }
 
 // Run a fresh client beside the host. Both application images have pg in /app.
@@ -248,14 +250,28 @@ function readLedger(docker, applicationContainer, database, role, recordId) {
   `))
 }
 
-function ledgerNames(serviceId) {
+function functionNames(serviceId, connection) {
   // Derive the names from the export independently of the overlay and credentials.
-  const qualified = serviceId + '/ledger'
+  const qualified = serviceId + '/' + connection
   const stem = qualified.slice(0, 43).replace(/[^a-zA-Z0-9]/gu, '_') + '_' + sha256(qualified).slice(0, 16)
   return { database: 'db_' + stem, role: 'rw_' + stem }
 }
 
+const ledgerNames = serviceId => functionNames(serviceId, 'ledger')
+
+// The fixture provides every postgres connection it declares, and a declared store.
+export function provisionedDatabases(manifest) {
+  const { connections } = parseManifestConnections(manifest.connections)
+  const names = [...connections].filter(([, kind]) => kind === 'postgres').map(([name]) => name)
+  if (manifest.store !== undefined) names.push('_store')
+  return names.sort((a, b) => Buffer.compare(Buffer.from(a), Buffer.from(b)))
+    .map(connection => ({ connection, ...functionNames(manifest.serviceId, connection) }))
+}
+
 const sibling = ledgerNames('sibling')
+const siblingProvision = ['rstack-dev', 'hosted-service-provision', '--manifest', '/run/provision/manifest.json',
+  '--provided', 'ledger', '--admin-url-file', '/run/provision/admin-database-url',
+  '--ca-file', '/run/provision/postgres-ca.pem', '--credential-directory', '/run/provision/credentials']
 const siblingCredential = 'connection-sibling.json'
 const volumeNames = ['postgres-data', 'issuer-certs', 'issuer-secrets']
 const archiveNames = [...volumeNames, 'reference-config', 'outside-inputs'].map(name => name + '.tgz')
@@ -482,13 +498,14 @@ export function proveProvidedLedger({ composeArgs, applicationContainer, bundle,
   const docker = ledgerDocker(passwords)
   const archiveCommand = ledgerArchive(passwords)
   const { database, role } = ledgerNames(manifest.serviceId)
+  const blocks = provisionedDatabases(manifest)
   const projectAndFiles = composeArgs.slice(3)
   const composeFiles = projectAndFiles.filter((_, i) => projectAndFiles[i - 1] === '--file')
   const candidate = projectAndFiles.some(path => path.endsWith('/candidate-host.compose.yaml'))
   let rotatedApplication
   let firstFinish
   try {
-    firstFinish = verifyProvision(docker, composeArgs, applicationContainer, database, role)
+    firstFinish = verifyProvision(docker, composeArgs, applicationContainer, blocks)
   } catch {
     throw new Error('Could not verify creation of the provided ledger.')
   }
@@ -518,7 +535,7 @@ export function proveProvidedLedger({ composeArgs, applicationContainer, bundle,
     let container
     try {
       container = docker([...composeArgs, 'ps', '--quiet', 'application'])
-      verifyProvision(docker, composeArgs, container, database, role, Math.max(since, firstFinish + 1), previousApplication)
+      verifyProvision(docker, composeArgs, container, blocks, Math.max(since, firstFinish + 1), previousApplication)
     } catch {
       throw new Error('Could not verify reuse of the provided ledger.')
     }
@@ -534,7 +551,7 @@ export function proveProvidedLedger({ composeArgs, applicationContainer, bundle,
       const since = Date.now()
       compose(...up)
       const before = docker([...composeArgs, 'ps', '--quiet', 'application'])
-      verifyProvision(docker, composeArgs, before, database, role, since)
+      verifyProvision(docker, composeArgs, before, blocks, since)
       scanLogs()
       compose(...up, '--force-recreate', 'application')
       const after = docker([...composeArgs, 'ps', '--quiet', 'application'])
@@ -559,9 +576,13 @@ export function proveProvidedLedger({ composeArgs, applicationContainer, bundle,
       // Render against the existing sibling without replacing the provided inputs or deploying the overlay.
       const mapping = join(dirname(config), 'mapped-ledger.json')
       const ledger = { host, port: 5432, database: sibling.database, credentialRef: 'secret:file/' + siblingCredential }
+      // The other provided connections stay provided. Only the ledger moves.
+      const kept = blocks.filter(({ connection }) => connection !== 'ledger')
+      const provided = kept.filter(({ connection }) => connection !== '_store')
+        .map(({ connection }) => [connection, { provided: true }])
       fs.writeFileSync(mapping, JSON.stringify({
         apiVersion: 'id.registrystack.org/formats/platform/connections/v1alpha1',
-        kind: 'PlatformConnectionsConfig', connections: { ledger },
+        kind: 'PlatformConnectionsConfig', connections: { ledger, ...Object.fromEntries(provided) },
       }), { mode: 0o600, flag: 'wx' })
       const render = renderLedger(config, bundle, mapping)
       checkLedgerOutput(passwords, render)
@@ -572,7 +593,9 @@ export function proveProvidedLedger({ composeArgs, applicationContainer, bundle,
       const { services, configs } = JSON.parse(render.stdout)
       // Compose mounts the mapping from this file into the read-only application.
       const mapped = JSON.parse(fs.readFileSync(configs['connection-ledger'].file.replaceAll('$$', '$'), 'utf8'))
-      if (Object.hasOwn(services, 'connections-provision') || mapped.database !== sibling.database) {
+      const provision = services['connections-provision']
+      if (Boolean(provision) !== (kept.length > 0) || mapped.database !== sibling.database
+        || provision?.command.some((value, index) => value === 'ledger' && provision.command[index - 1] === '--provided')) {
         throw new Error('Expected a mapped ledger.')
       }
     } catch {
@@ -872,10 +895,13 @@ export function proveLedgerIsolation({ config, composeArgs, applicationContainer
     passwords.add(password)
     appendLedgerPassword(config, password)
     fs.writeFileSync(credential, JSON.stringify({ user: sibling.role, password }), options)
+    // Provision only the sibling's ledger, so the deployment's store and other
+    // provided connections keep their own credentials and databases.
     const report = docker([...composeArgs, 'run', '-T', '--no-deps', '--pull', 'never',
       '--volume', path + ':/run/provision/manifest.json:ro',
-      '--volume', credential + ':/run/provision/credentials/connection-ledger:ro', 'connections-provision'])
-    verifyReport(report, sibling.database, sibling.role, true)
+      '--volume', credential + ':/run/provision/credentials/connection-ledger:ro', 'connections-provision',
+      ...siblingProvision])
+    verifyReport(report, [{ connection: 'ledger', ...sibling }], true)
   } catch {
     throw new Error('Could not provision the sibling function database.')
   }

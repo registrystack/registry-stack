@@ -19,7 +19,7 @@ import { jwksDifferences } from './jwks-diff.mjs'
 import { checkLedgerLogs, checkLedgerOutput, collectLedgerCredentials } from './ledger-logs.mjs'
 import { eventually, proveFunctionTimeouts, proveHostFailure, proveJournalRecovery } from './live-function-faults.mjs'
 import { functionStreamLogsMatch, proveFunctionStreams } from './live-function-streams.mjs'
-import { proveLedgerIsolation, proveProvidedLedger, stageLedgerRollout } from './provided-ledger.mjs'
+import { proveLedgerIsolation, proveProvidedLedger, provisionedDatabases, stageLedgerRollout } from './provided-ledger.mjs'
 import { issuer, json, origin, referenceHost } from './reference-browser.mjs'
 import { traceJoin } from './trace-join.mjs'
 
@@ -112,6 +112,17 @@ async function issuerKeys(exchange) {
   }
 }
 
+// The service store entry the registration put, and the database the store connection
+// reaches, read through the registration function on the serving host.
+function readStoredEntry(browser) {
+  return eventually(async () => {
+    const answer = await browser.app(route + '/__reference-store/' + encodeURIComponent(recordId))
+    if (answer.status === 503 && json(answer).code === 'function.not-started') return undefined
+    if (answer.status !== 200) throw new Error('The store probe failed.')
+    return json(answer)
+  }, 'The store probe did not answer.')
+}
+
 async function proveRestoredRegistration(ledger) {
   const before = await issuerKeys(exchange)
   ledger.restore({ config, compose, scanLogs })
@@ -154,6 +165,7 @@ async function proveRestoredRegistration(ledger) {
   } catch {
     throw new Error('Could not read the original Record after restore.')
   }
+  assert.deepEqual(await readStoredEntry(fresh), storedEntry, 'The restored store must keep the entry and its version.')
 }
 
 function registrationRequest() {
@@ -193,6 +205,9 @@ assert.deepEqual(await registeredIds(registrar), [...beforeRegistration, recordI
 const providedLedger = composeArgs.includes(join(config, 'connections.compose.json'))
 const ledgerPasswords = new Set()
 let restoredContainers
+// The store entry and the function host read before the rollout replaces the host.
+let storedEntry
+let hostBeforeRollout
 function scanLogs(containers) {
   if (providedLedger) checkLedgerLogs(config, composeArgs, ledgerPasswords, containers)
 }
@@ -295,6 +310,19 @@ async function proveDoors() {
     compose('start', 'application')
   }
 
+  if (providedLedger) {
+    // The entry the registration put, read before the rollout replaces the host. The store
+    // and the connection named store each have their own database.
+    const databases = new Map(provisionedDatabases(manifest).map(entry => [entry.connection, entry.database]))
+    hostBeforeRollout = compose('ps', '-q', 'application').trim()
+    storedEntry = await readStoredEntry(registrar)
+    assert.deepEqual(storedEntry.entry?.value, { recordId }, 'The registration must put its store entry.')
+    assert.match(storedEntry.entry.version, /^\S+$/u, 'A store entry has a version.')
+    assert.equal(storedEntry.connection, databases.get('store'), 'The store connection reaches its own database.')
+    assert.ok(databases.has('_store') && databases.get('_store') !== databases.get('store'),
+      'The service store has a database apart from the store connection.')
+  }
+
   const rolloutBundle = process.env.REFERENCE_ROLLOUT_BUNDLE
   const rolloutDigest = process.env.REFERENCE_ROLLOUT_SHA256
   assert.ok(rolloutBundle, 'The runner must export a code-only rollout bundle.')
@@ -335,6 +363,12 @@ async function proveDoors() {
   }
   const rolled = await servedMarker(200, 'The existing sign-in must reach the rolled function code.')
   assert.deepEqual(json(rolled), { revision: 'code-only-rollout' })
+  if (providedLedger) {
+    const hostAfterRollout = compose('ps', '-q', 'application').trim()
+    assert.match(hostAfterRollout, /^[0-9a-f]{12,64}$/u, 'The replaced function host is not running.')
+    assert.notEqual(hostAfterRollout, hostBeforeRollout, 'The rollout must replace the application container.')
+    assert.deepEqual(await readStoredEntry(registrar), storedEntry, 'The replaced host must read the same store entry and version.')
+  }
   assert.deepEqual(sessionSnapshot(), beforeRollout, 'A code-only rollout must keep the same Session container and start time.')
   assert.ok(registrar.cookies.get('__Host-registry-session') === sessionCookie, 'The original session cookie must remain in use.')
   assert.ok((await registeredIds(registrar)).includes(recordId), 'The original session must still authorize BReg reads after the rollout.')
