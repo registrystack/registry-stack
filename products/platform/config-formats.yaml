@@ -3393,17 +3393,17 @@ formats:
     audience: operator
     stability: promised
     current:
-      apiVersion: id.registrystack.org/formats/evidence/verification-policy/v1
+      apiVersion: id.registrystack.org/formats/evidence/verification-policy/v2
       kind: EvidenceVerificationPolicy
       checkedBy:
         file: crates/registry-evidence-verifier/src/verifier.rs
-        symbol: VERIFICATION_POLICY_API_VERSION
+        symbol: VERIFICATION_POLICY_API_VERSION_V2
     target:
-      apiVersion: id.registrystack.org/formats/evidence/verification-policy/v1
+      apiVersion: id.registrystack.org/formats/evidence/verification-policy/v2
       kind: EvidenceVerificationPolicy
     schema:
-      path: products/evidence/contracts/verification-policy.schema.yaml
-      id: https://id.registrystack.org/schemas/evidence/verification-policy/verification-policy.v1.schema.json
+      path: products/evidence/contracts/verification-policy-v2.schema.yaml
+      id: https://id.registrystack.org/schemas/evidence/verification-policy/verification-policy.v2.schema.json
       origin: frozen-contract
       differentialTest: crates/registry-evidence-verifier/src/verifier.rs
     reader:
@@ -3412,7 +3412,7 @@ formats:
       function: read_verification_policy
       type: VerificationPolicyFile
     check: evidence check-policy --verification-policy {file}
-    example: products/evidence/examples/verification.policy.yaml
+    example: products/evidence/examples/verification-v2.policy.yaml
     conformance:
       requiredText: none
       optionalText: none
@@ -3428,17 +3428,17 @@ formats:
     audience: operator
     stability: promised
     current:
-      apiVersion: id.registrystack.org/formats/evidence/holder-bound-verification-policy/v1
+      apiVersion: id.registrystack.org/formats/evidence/holder-bound-verification-policy/v2
       kind: EvidenceHolderBoundVerificationPolicy
       checkedBy:
         file: crates/registry-evidence-verifier/src/verifier.rs
-        symbol: HOLDER_BOUND_POLICY_API_VERSION
+        symbol: HOLDER_BOUND_POLICY_API_VERSION_V2
     target:
-      apiVersion: id.registrystack.org/formats/evidence/holder-bound-verification-policy/v1
+      apiVersion: id.registrystack.org/formats/evidence/holder-bound-verification-policy/v2
       kind: EvidenceHolderBoundVerificationPolicy
     schema:
-      path: products/evidence/contracts/holder-bound-verification-policy.schema.yaml
-      id: https://id.registrystack.org/schemas/evidence/holder-bound-verification-policy/holder-bound-verification-policy.v1.schema.json
+      path: products/evidence/contracts/holder-bound-verification-policy-v2.schema.yaml
+      id: https://id.registrystack.org/schemas/evidence/holder-bound-verification-policy/holder-bound-verification-policy.v2.schema.json
       origin: frozen-contract
       differentialTest: crates/registry-evidence-verifier/src/verifier.rs
     reader:
@@ -3447,7 +3447,7 @@ formats:
       function: read_holder_bound_policy
       type: HolderBoundPolicyFile
     check: evidence check-policy --holder-bound-policy {file}
-    example: products/evidence/examples/holder-bound.policy.yaml
+    example: products/evidence/examples/holder-bound-v2.policy.yaml
     conformance:
       requiredText: none
       optionalText: none
@@ -5373,8 +5373,10 @@ outOfScope:
     reason: Generated Document Store event data payloads, governed by the document event contract rather than a configuration format.
   - files: products/breg/generated/*/generated/**
     reason: Compiled package content; the registry/package format governs the envelope.
-  - files: products/evidence/contracts/{audit-event,authority-context,definitions,evidence,request,request-batch,request-batch-response,request-batch-audit-event,public-check-answer,public-check-audit-event,public-check-request}.schema.yaml
+  - files: products/evidence/contracts/{audit-event,authority-context,definitions,evidence,request,request-batch,request-batch-response,request-batch-audit-event,public-check-answer,public-check-audit-event,public-check-request,status-audit-event}.schema.yaml
     reason: Evidence wire and audit contracts, governed by the API contract.
+  - files: products/evidence/contracts/{verification-policy,holder-bound-verification-policy}.schema.yaml
+    reason: Frozen version 1 Evidence verification policy schemas, still read for policies relying parties retain. The formats are registered at version 2, which extends version 1 with credentialStatus.
   - files: products/evidence/generated/*.schema.json
     reason: Generated Evidence wire schemas, governed by the API contract.
   - files: products/coordinator/generated/operations/*.schema.json

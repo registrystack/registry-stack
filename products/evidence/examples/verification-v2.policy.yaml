@@ -1,0 +1,31 @@
+# A minimal version 2 relying-procedure verification policy, which accepts a
+# credential carrying a status list reference, read by
+# `evidence verify --policy` and checked by
+# `evidence check-policy --verification-policy verification-v2.policy.yaml`.
+# Every value comes from the relying party's own retained state: the original
+# request and the transaction it accepted, never the response being verified.
+apiVersion: id.registrystack.org/formats/evidence/verification-policy/v2
+kind: EvidenceVerificationPolicy
+expectedAssuranceProfile: evidence-grade
+issuedBy: https://evidence.example.org
+providedBy: https://registry.example.org
+requirement: https://registry.example.org/requirements/example/v1
+evidenceType: https://registry.example.org/evidence-types/example/v1
+purpose: example.review
+audience: https://relying-party.example.org
+configurationRevision: sha256:0000000000000000000000000000000000000000000000000000000000000000
+requestNonce: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+expectedSubjects:
+  - role: subject
+    binding: urn:evidence:subject:v1_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+expectedOutputs:
+  - handle: example
+    concept: https://registry.example.org/concepts/example
+    required: true
+    form:
+      type: boolean
+maximumAssertionLifetimeSeconds: 86400
+revokedKeyIds: []
+credentialStatus:
+  whenUnavailable: refuse
+  maximumListBytes: 1048576
