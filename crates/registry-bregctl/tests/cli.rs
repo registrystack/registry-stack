@@ -4,7 +4,7 @@
 )]
 // SPDX-License-Identifier: Apache-2.0
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::net::{SocketAddr, TcpListener};
 use std::path::{Path, PathBuf};
@@ -1330,6 +1330,106 @@ fn explain_access_names_membership_constraints_instead_of_unrestricted_rows() {
     assert!(aligned.contains("membership restrictions (all)"));
     assert!(aligned.contains("membershipRecordType"));
     assert!(!aligned.contains("row restrictions (all) unrestricted"));
+}
+
+#[test]
+fn check_and_package_refuse_a_client_shared_by_a_consent_gated_and_an_ungated_profile() {
+    const SHARED: &str = "breg.consent.require-shared-client";
+    let source = registry_platform_yaml::Reader::new("registry.yaml")
+        .scan(include_bytes!(
+            "../../registry-breg/tests/fixtures/consent-access.yaml"
+        ))
+        .unwrap()
+        .unwrap()
+        .to_json_value();
+    let codes = |report: &Value| {
+        report["diagnostics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|diagnostic| {
+                diagnostic["code"]
+                    .as_str()
+                    .is_some_and(|code| code.starts_with("breg.access.consent-") || code == SHARED)
+            })
+            .map(|diagnostic| {
+                (
+                    diagnostic["code"].as_str().unwrap().to_owned(),
+                    diagnostic["severity"].as_str().unwrap().to_owned(),
+                )
+            })
+            .collect::<BTreeSet<_>>()
+    };
+
+    // An ungated reader that admits any client stays a warning.
+    let any_client = TestProject::from_registry_source(include_bytes!(
+        "../../registry-breg/tests/fixtures/consent-access.yaml"
+    ));
+    let output = bregctl(&["--format", "json", "check", path(any_client.path())]);
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(
+        codes(&json_stdout(&output)),
+        BTreeSet::from([(
+            "breg.access.consent-ungated-client".to_owned(),
+            "warning".to_owned()
+        )])
+    );
+
+    // A client both profiles admit decides whether consent applies, so the
+    // project does not compile.
+    let mut shared = source.clone();
+    shared["accessProfiles"]["steward"]["actorKind"] = json!("service");
+    shared["accessProfiles"]["steward"]["requesterClients"] =
+        json!(["wfp-scope", "steward-console"]);
+    let project =
+        TestProject::from_registry_source(serde_norway::to_string(&shared).unwrap().as_bytes());
+    let output = bregctl(&["--format", "json", "check", path(project.path())]);
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    let report = json_stdout(&output);
+    assert_eq!(
+        codes(&report),
+        BTreeSet::from([(SHARED.to_owned(), "error".to_owned())])
+    );
+    let refusal = report["diagnostics"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|diagnostic| diagnostic["code"] == SHARED)
+        .unwrap();
+    let message = refusal["message"].as_str().unwrap();
+    assert!(message.contains("wfp-scope"), "{refusal}");
+    assert!(!message.contains("steward-console"), "{refusal}");
+    assert!(message.contains("its own client"), "{refusal}");
+
+    let build = project.path().join("build");
+    let package = bregctl(&[
+        "--format",
+        "json",
+        "package",
+        path(project.path()),
+        "--schema-fingerprint",
+        &"0".repeat(64),
+        "--test-receipt",
+        path(&project.path().join("receipt.json")),
+        "--output",
+        path(&build),
+    ]);
+    assert_eq!(package.status.code(), Some(1), "{package:?}");
+    assert!(
+        codes(&json_stdout(&package)).contains(&(SHARED.to_owned(), "error".to_owned())),
+        "{package:?}"
+    );
+    assert!(!build.exists());
+
+    // Giving the ungated profile its own client clears both codes.
+    let mut separate = source;
+    separate["accessProfiles"]["steward"]["actorKind"] = json!("service");
+    separate["accessProfiles"]["steward"]["requesterClients"] = json!(["steward-console"]);
+    let project =
+        TestProject::from_registry_source(serde_norway::to_string(&separate).unwrap().as_bytes());
+    let output = bregctl(&["--format", "json", "check", path(project.path())]);
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(codes(&json_stdout(&output)), BTreeSet::new());
 }
 
 #[test]

@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- BREAKING: a project no longer compiles when a consent-gated and an ungated
+  reading profile of one Record type admit the same client
+  (`breg.consent.require-shared-client`), because that client chooses whether
+  consent applies. It was a `breg.access.consent-ungated-client` warning. Such
+  a project cannot be checked, packaged or activated, and a v0.61.0 runtime
+  refuses to load a package built from it, so give the ungated profile its own
+  client in `requesterClients` before you build the v0.61.0 successor. An
+  ungated reader that admits any client stays a
+  `breg.access.consent-ungated-client` warning, and `reference`-only grants
+  stay excluded. Fixes #3425.
 - Fixed: a list or count by a caller held to a row boundary scanned the whole
   Record type table, so its time grew with the table rather than with the
   caller's rows. The compiler indexes the boundary fields of each profile that

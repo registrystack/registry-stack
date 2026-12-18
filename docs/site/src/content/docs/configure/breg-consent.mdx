@@ -179,10 +179,14 @@ Enforced boundaries (compiled or refused):
 
 Not enforced:
 
-- Ungated profiles bypass consent (`bregctl check` warns with `breg.access.consent-ungated-client` when an ungated reader admits any client or shares a client with a gated profile, excluding `reference`-only grants, isolate gated and ungated clients).
+- Ungated profiles bypass consent.
+  The compiler refuses a client that a gated and an ungated profile both admit on one Record type (`breg.consent.require-shared-client`): give the ungated profile its own client.
+  It warns with `breg.access.consent-ungated-client` when an ungated reader admits any client.
+  Neither covers `reference`-only grants.
 - The recipient feed discloses unsolicited withdrawals and invalidations (never refusals).
 - Assisted capture and link provisioning trust staff integrity plus audit.
 - List response timing is not equalised, there is no pending consent-request state, and consent gates rows rather than individual fields.
+  For consent per set of fields, declare one gated profile per field set, each with its own `readableFields`.
 
 {/* Evidence: crates/registry-breg/tests/postgres_consent_access.rs real_postgres_consent_matches_recipient_sets_purpose_and_scope_exactly,
     real_postgres_consent_orders_decisions_by_capped_time_and_expires_gives,
@@ -193,7 +197,8 @@ Not enforced:
     a_consent_scope_requires_explicit_fields_on_direct_reads_and_read_paths,
     gated_permissions_refuse_spatial_queries, gated_permissions_refuse_data_export,
     breg.consent.require-read-path-target, evidence_source_export_refuses_a_gated_profile,
-    breg.access.consent-ungated-client;
+    breg.access.consent-ungated-client, breg.consent.require-shared-client;
+    crates/registry-bregctl/tests/cli.rs check_and_package_refuse_a_client_shared_by_a_consent_gated_and_an_ungated_profile;
     crates/registry-breg/src/consent.rs registry.consent_probe, consent_indexes_cover_the_key_and_the_active_revokes. */}
 
 ## Change a consent-gated project and inspect access

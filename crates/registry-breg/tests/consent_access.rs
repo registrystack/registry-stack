@@ -1503,7 +1503,7 @@ fn explain_access_states_each_gated_permission_and_its_recipients() {
 }
 
 #[test]
-fn a_client_reading_a_gated_entity_through_an_ungated_profile_is_a_finding() {
+fn an_ungated_reader_of_a_gated_entity_is_a_finding_and_a_shared_client_is_refused() {
     let findings = |value: &Value| {
         compile(value)
             .unwrap()
@@ -1532,13 +1532,32 @@ fn a_client_reading_a_gated_entity_through_an_ungated_profile_is_a_finding() {
         "{unrestricted:?}"
     );
 
+    // A client the gated profile also admits chooses whether consent
+    // applies, so the compiler refuses the project.
     let mut shared = source();
     shared["accessProfiles"][STEWARD]["actorKind"] = json!("service");
     shared["accessProfiles"][STEWARD]["requesterClients"] = json!(["wfp-scope", "steward-console"]);
-    let shared = findings(&shared);
-    assert_eq!(shared.len(), 2, "{shared:?}");
-    assert!(shared[0].1.contains("wfp-scope"), "{shared:?}");
-    assert!(!shared[0].1.contains("steward-console"), "{shared:?}");
+    let refused = compile(&shared)
+        .expect_err("a client shared by a gated and an ungated profile is refused")
+        .diagnostics()
+        .iter()
+        .filter(|diagnostic| diagnostic.code == "breg.consent.require-shared-client")
+        .map(|diagnostic| (diagnostic.path.clone(), diagnostic.message.clone()))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        refused
+            .iter()
+            .map(|(path, _)| path.as_str())
+            .collect::<Vec<_>>(),
+        [
+            "recordTypes[id=enrolment].accessProfiles[id=steward].requesterClients",
+            "recordTypes[id=person].accessProfiles[id=steward].requesterClients",
+        ]
+    );
+    assert!(refused[0].1.contains("wfp-scope"), "{refused:?}");
+    assert!(!refused[0].1.contains("steward-console"), "{refused:?}");
+    assert!(refused[0].1.contains("food-targeting"), "{refused:?}");
+    assert!(refused[0].1.contains("its own client"), "{refused:?}");
 
     let mut separate = source();
     separate["accessProfiles"][STEWARD]["actorKind"] = json!("service");

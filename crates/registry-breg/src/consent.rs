@@ -151,6 +151,7 @@ pub(crate) fn validate(
                 validate_requirements(project, entity, profile, entities, errors);
             }
         }
+        validate_shared_clients(entity, errors);
     }
     validate_read_paths(entities, errors);
     validate_reserved_claims(project, entities, errors);
@@ -416,6 +417,68 @@ fn validate_record(
                 "consent rows are created only by actions that declare consentIssuer; no profile grants create, batch, or import",
             ));
         }
+    }
+}
+
+/// Whether a profile reads existing rows of its Record type. A create answers
+/// with the row the caller just wrote, an action target only lets the action
+/// reference a row, and a reference grant only lets a direct write name one,
+/// so none of them reads an existing row.
+pub(crate) fn reads_existing_rows(profile: &AccessProfileSource) -> bool {
+    !profile.readable_fields.is_empty()
+        && profile.operations.iter().any(|operation| {
+            !matches!(
+                operation,
+                Operation::Create | Operation::Invoke | Operation::Reference
+            )
+        })
+}
+
+/// A client that a consent-gated profile and an ungated reading profile of the
+/// same Record type both admit chooses whether consent applies, so the gate
+/// would be a choice of profile, not a guarantee.
+fn validate_shared_clients(entity: &EntitySource, errors: &mut Vec<Diagnostic>) {
+    let gated = entity
+        .access_profiles
+        .iter()
+        .filter(|profile| !profile.require_consent.is_empty())
+        .collect::<Vec<_>>();
+    if gated.is_empty() {
+        return;
+    }
+    let gated_ids = gated
+        .iter()
+        .map(|profile| format!("`{}`", profile.id))
+        .collect::<Vec<_>>()
+        .join(", ");
+    for profile in &entity.access_profiles {
+        if !profile.require_consent.is_empty() || !reads_existing_rows(profile) {
+            continue;
+        }
+        let shared = gated
+            .iter()
+            .flat_map(|gated| {
+                gated
+                    .requester_clients
+                    .intersection(&profile.requester_clients)
+            })
+            .map(|client| format!("`{client}`"))
+            .collect::<BTreeSet<_>>();
+        if shared.is_empty() {
+            continue;
+        }
+        errors.push(Diagnostic::error(
+            "breg.consent.require-shared-client",
+            format!(
+                "recordTypes[id={}].accessProfiles[id={}].requesterClients",
+                entity.id, profile.id
+            ),
+            &format!(
+                "{} also select the consent-gated {gated_ids} and would read `{}` without consent through this profile. Give the ungated profile its own client in requesterClients, one no consent-gated profile admits",
+                shared.into_iter().collect::<Vec<_>>().join(", "),
+                entity.id
+            ),
+        ));
     }
 }
 
