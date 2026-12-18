@@ -59,6 +59,20 @@ impl OidcError {
         self.failed_check() == FailedCheck::KeySourceUnavailable
     }
 
+    /// The operator's text for a refusal by the issuer network policy, which
+    /// names the endpoint and the remedy and never the address, or `None` for
+    /// any other failure, such as a DNS error, a timeout or a bad document,
+    /// whose description may carry values.
+    #[must_use]
+    pub fn policy_refusal(&self) -> Option<String> {
+        match self {
+            Self::EndpointRefused { .. } | Self::InsecureHttpRequiresOptIn => {
+                Some(self.to_string())
+            }
+            _ => None,
+        }
+    }
+
     /// The sentence for the operator's log line that names the issuer entry
     /// setting or the token claim involved in a caller-contract refusal, or
     /// `None` for a refusal no setting or claim names a fix for. `admits_jwt` says whether the entry that refused
