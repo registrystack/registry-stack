@@ -705,6 +705,10 @@ export function createSessionPassForwarder({ session, productId, breg, products,
       })
       answer = await readResponseBody(upstream, maxProductAnswerSize)
     } catch (error) {
+      if (error instanceof AnswerTooLarge) {
+        sendFunctionProblem(response, 502, callId, functionUpstreamFailed)
+        return
+      }
       if (error?.name !== 'TimeoutError') throw error
       sendFunctionProblem(response, 504, callId, functionTimeout)
       return

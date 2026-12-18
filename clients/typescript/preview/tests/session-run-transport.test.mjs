@@ -1,8 +1,9 @@
 import { strict as assert } from 'node:assert'
+import { createHash } from 'node:crypto'
 import { createServer, request as httpRequest } from 'node:http'
 import { test } from 'node:test'
 
-import { functionCallHeaders, functionDoorHeaders } from '../call-pass.mjs'
+import { createCallPasses, functionCallHeaders, functionDoorHeaders, startCallListener } from '../call-pass.mjs'
 import { createSessionPassForwarder, sessionProductAliases } from '../gateway.mjs'
 import { createSessionGateway } from '../session-gateway.mjs'
 
@@ -538,4 +539,45 @@ test('pass-swap product relay delivers allowed Session context headers across as
     assert.deepEqual(contextHeadersOf(call.headers), ['swap-ordinary-txn-marker', null, null])
     assert.equal(call.url, path)
   })
+})
+
+test('a checked Session product answer is relayed whole up to 8 MiB and refused as an upstream failure past it', async t => {
+  const limit = 8 * 1024 * 1024
+  const digestOf = bytes => 'sha-256=:' + createHash('sha256').update(bytes).digest('base64') + ':'
+  const product = await listen(t, (request, response) => {
+    const bytes = Buffer.alloc(request.url === '/v1/statistics/whole' ? limit : limit + 1, 0x20)
+    response.writeHead(200, { 'content-type': 'application/json', 'repr-digest': digestOf(bytes) }).end(bytes)
+  })
+  const session = {
+    async passCheck() {
+      return { kind: 'allow', headers: new Headers({
+        authorization: 'Bearer checked-product-token',
+        [functionCallHeaders.id]: '1'.repeat(32),
+        [functionCallHeaders.timeout]: '5000',
+      }) }
+    },
+    accessActor() {
+      return { actor: 'publisher', profile: null }
+    },
+  }
+  const forward = createSessionPassForwarder({ session, products: { births: { origin: product.origin, kind: 'breg' } } })
+  const logs = []
+  const listener = await startCallListener({ passes: createCallPasses(), foreign: forward, log: line => logs.push(line) })
+  t.after(() => listener.close())
+  const read = path => fetch(listener.origin + '/products/births' + path, {
+    headers: { authorization: 'Bearer rsp1_abcdefgh_' + 'A'.repeat(43), [functionDoorHeaders.authority]: 'caller' },
+  })
+
+  const whole = await read('/v1/statistics/whole')
+  const body = Buffer.from(await whole.arrayBuffer())
+  assert.equal(whole.status, 200)
+  assert.equal(body.length, limit)
+  assert.equal(whole.headers.get('repr-digest'), digestOf(body))
+
+  const over = await read('/v1/statistics/over')
+  assert.equal(over.status, 502)
+  assert.equal(over.headers.get(functionCallHeaders.id), '1'.repeat(32))
+  assert.equal(over.headers.get('registry-function-outcome'), 'unknown')
+  assert.equal((await over.json()).code, 'function.upstream-failed')
+  assert.deepEqual(logs, [])
 })
