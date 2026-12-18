@@ -79,9 +79,9 @@
 //!   treat as live.
 //! - **Work on the request path.** Offer creation and token redemption count
 //!   the live key-space under a deployment-wide lock, so near the largest
-//!   capacity every replica queues behind those counts. No request waits for
-//!   the store-entries count: each starts it in the background, whether it
-//!   succeeds or is refused; expired rows are swept by the periodic cleanup.
+//!   capacity every replica queues behind those counts. Requests do not count
+//!   the store-entries gauge on the request path; the periodic cleanup
+//!   refreshes it alongside sweeping expired rows.
 //! - **Linkable rows.** A database reader can link an offer to the access token
 //!   it was redeemed for, because the ledger update and the token insert
 //!   commit in one transaction and expire together, though neither row carries
@@ -144,10 +144,119 @@ pub enum PostgresSetupError {
     Refused(String),
 }
 
+/// Schema-qualified fixed SQL statements built once when the store opens.
+struct PostgresStatements {
+    read_offer: String,
+    ledger_refusal: String,
+    redeem_ledger: String,
+    take_offer: String,
+    count_failure: String,
+    drop_locked_offer: String,
+    reserve_token_room: String,
+    clear_expired_token: String,
+    insert_token: String,
+    size_offer_keyspace: String,
+    clear_expired_ledger: String,
+    insert_ledger: String,
+    insert_offer: String,
+    claim_access_token: String,
+    sweep_tables: [String; 3],
+    total_len: String,
+    maximum_keyspace_len: String,
+}
+
+impl PostgresStatements {
+    fn new(schema: &str) -> Self {
+        let offers = format!("{schema}.offers");
+        let ledgers = format!("{schema}.offer_ledgers");
+        let tokens = format!("{schema}.access_tokens");
+        Self {
+            read_offer: format!(
+                "SELECT l.offer_tag, l.state, o.offer_tag IS NOT NULL, \
+                        o.transaction_code_tag, o.catalog_generation, o.sealing_key_version \
+                 FROM {ledgers} l \
+                 LEFT JOIN {offers} o ON o.offer_tag = l.offer_tag AND o.expires_at > $2 \
+                 WHERE l.offer_tag = ANY($1) AND l.expires_at > $2 \
+                 ORDER BY array_position($1, l.offer_tag) \
+                 LIMIT 1"
+            ),
+            ledger_refusal: format!(
+                "SELECT state FROM {ledgers} WHERE offer_tag = $1 AND expires_at > $2"
+            ),
+            redeem_ledger: format!(
+                "UPDATE {ledgers} SET state = 'redeemed' \
+                 WHERE offer_tag = $1 AND state = 'open' AND expires_at > $2 \
+                 RETURNING offer_tag"
+            ),
+            take_offer: format!(
+                "DELETE FROM {offers} WHERE offer_tag = $1 AND expires_at > $2 \
+                 RETURNING tag_key_version, sealing_key_version, prepared_nonce, \
+                           prepared_ciphertext"
+            ),
+            count_failure: format!(
+                "UPDATE {ledgers} SET failures = failures + 1, \
+                     state = CASE WHEN failures + 1 >= $3 THEN 'locked_out' ELSE state END \
+                 WHERE offer_tag = $1 AND state = 'open' AND expires_at > $2 \
+                 RETURNING state"
+            ),
+            drop_locked_offer: format!("DELETE FROM {offers} WHERE offer_tag = $1"),
+            reserve_token_room: format!(
+                "SELECT count(*) FILTER (WHERE token_tag = ANY($1)), count(*) \
+                 FROM {tokens} WHERE expires_at > $2"
+            ),
+            clear_expired_token: format!(
+                "DELETE FROM {tokens} WHERE token_tag = $1 AND expires_at <= $2"
+            ),
+            insert_token: format!(
+                "INSERT INTO {tokens} (token_tag, tag_key_version, catalog_generation, \
+                     sealing_key_version, prepared_nonce, prepared_ciphertext, expires_at) \
+                 VALUES ($1, $2, $3, $4, $5, $6, $7)"
+            ),
+            size_offer_keyspace: format!(
+                "SELECT count(*) FILTER (WHERE offer_tag = ANY($1)), count(*) \
+                 FROM {ledgers} WHERE expires_at > $2"
+            ),
+            clear_expired_ledger: format!(
+                "DELETE FROM {ledgers} WHERE offer_tag = $1 AND expires_at <= $2"
+            ),
+            insert_ledger: format!(
+                "INSERT INTO {ledgers} (offer_tag, state, failures, expires_at) \
+                 VALUES ($1, 'open', 0, $2)"
+            ),
+            insert_offer: format!(
+                "INSERT INTO {offers} (offer_tag, tag_key_version, transaction_code_tag, \
+                     catalog_generation, sealing_key_version, prepared_nonce, \
+                     prepared_ciphertext, expires_at) \
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8)"
+            ),
+            claim_access_token: format!(
+                "DELETE FROM {tokens} \
+                 WHERE token_tag = ANY($1) AND expires_at > $2 AND catalog_generation = $3 \
+                 RETURNING token_tag, tag_key_version, sealing_key_version, prepared_nonce, \
+                           prepared_ciphertext"
+            ),
+            sweep_tables: [
+                format!("DELETE FROM {offers} WHERE expires_at <= $1"),
+                format!("DELETE FROM {ledgers} WHERE expires_at <= $1"),
+                format!("DELETE FROM {tokens} WHERE expires_at <= $1"),
+            ],
+            total_len: format!(
+                "SELECT (SELECT count(*) FROM {offers}) + (SELECT count(*) FROM {ledgers}) \
+                      + (SELECT count(*) FROM {tokens})"
+            ),
+            maximum_keyspace_len: format!(
+                "SELECT GREATEST((SELECT count(*) FROM {offers}), (SELECT count(*) FROM {ledgers}), \
+                                 (SELECT count(*) FROM {tokens}))"
+            ),
+        }
+    }
+}
+
 /// The offer state of every replica that opens the same schema.
 pub struct PostgresStore {
     pool: Pool,
     schema: String,
+    statements: PostgresStatements,
     capacity: i64,
     offer_lifetime_seconds: i64,
     access_token_lifetime_seconds: i64,
@@ -228,6 +337,7 @@ impl PostgresStore {
         Ok(Self {
             pool,
             schema: schema.to_owned(),
+            statements: PostgresStatements::new(schema),
             capacity: i64::try_from(bounds.maximum_offers).unwrap_or(i64::MAX),
             offer_lifetime_seconds: i64::try_from(bounds.offer_lifetime_seconds)
                 .unwrap_or(i64::MAX),
@@ -404,20 +514,7 @@ impl PostgresStore {
         now: i64,
     ) -> Result<Option<OfferRow>, StoreError> {
         let row = transaction
-            .query_opt(
-                &format!(
-                    "SELECT l.offer_tag, l.state, o.offer_tag IS NOT NULL, \
-                            o.transaction_code_tag, o.catalog_generation, o.sealing_key_version \
-                     FROM {ledgers} l \
-                     LEFT JOIN {offers} o ON o.offer_tag = l.offer_tag AND o.expires_at > $2 \
-                     WHERE l.offer_tag = ANY($1) AND l.expires_at > $2 \
-                     ORDER BY array_position($1, l.offer_tag) \
-                     LIMIT 1",
-                    ledgers = self.table("offer_ledgers"),
-                    offers = self.table("offers"),
-                ),
-                &[&tags, &now],
-            )
+            .query_opt(&self.statements.read_offer, &[&tags, &now])
             .await
             .map_err(failed("read an offer"))?;
         let Some(row) = row else {
@@ -448,13 +545,7 @@ impl PostgresStore {
         now: i64,
     ) -> Result<StoreError, StoreError> {
         let state: Option<String> = transaction
-            .query_opt(
-                &format!(
-                    "SELECT state FROM {} WHERE offer_tag = $1 AND expires_at > $2",
-                    self.table("offer_ledgers")
-                ),
-                &[&offer_tag, &now],
-            )
+            .query_opt(&self.statements.ledger_refusal, &[&offer_tag, &now])
             .await
             .map_err(failed("read a ledger"))?
             .map(|row| row.get(0));
@@ -512,15 +603,7 @@ impl PostgresStore {
         }
 
         let moved = transaction
-            .query_opt(
-                &format!(
-                    "UPDATE {} SET state = 'redeemed' \
-                     WHERE offer_tag = $1 AND state = 'open' AND expires_at > $2 \
-                     RETURNING offer_tag",
-                    self.table("offer_ledgers")
-                ),
-                &[&row.offer_tag, &now],
-            )
+            .query_opt(&self.statements.redeem_ledger, &[&row.offer_tag, &now])
             .await
             .map_err(failed("redeem an offer"))?;
         if moved.is_none() {
@@ -530,15 +613,7 @@ impl PostgresStore {
                 .into());
         }
         let Some(sealed) = transaction
-            .query_opt(
-                &format!(
-                    "DELETE FROM {} WHERE offer_tag = $1 AND expires_at > $2 \
-                     RETURNING tag_key_version, sealing_key_version, prepared_nonce, \
-                               prepared_ciphertext",
-                    self.table("offers")
-                ),
-                &[&row.offer_tag, &now],
-            )
+            .query_opt(&self.statements.take_offer, &[&row.offer_tag, &now])
             .await
             .map_err(failed("take an offer"))?
         else {
@@ -569,13 +644,7 @@ impl PostgresStore {
     ) -> Result<Refusal, StoreError> {
         let counted = transaction
             .query_opt(
-                &format!(
-                    "UPDATE {} SET failures = failures + 1, \
-                         state = CASE WHEN failures + 1 >= $3 THEN 'locked_out' ELSE state END \
-                     WHERE offer_tag = $1 AND state = 'open' AND expires_at > $2 \
-                     RETURNING state",
-                    self.table("offer_ledgers")
-                ),
+                &self.statements.count_failure,
                 &[&offer_tag, &now, &self.maximum_transaction_code_attempts],
             )
             .await
@@ -591,10 +660,7 @@ impl PostgresStore {
             // An offer nobody can open is not worth keeping: the sealed
             // request goes, and the ledger keeps the lockout standing.
             transaction
-                .execute(
-                    &format!("DELETE FROM {} WHERE offer_tag = $1", self.table("offers")),
-                    &[&offer_tag],
-                )
+                .execute(&self.statements.drop_locked_offer, &[&offer_tag])
                 .await
                 .map_err(failed("drop a locked-out offer"))?;
         }
@@ -614,14 +680,7 @@ impl PostgresStore {
         let candidates = self.candidate_tags(ACCESS_TOKEN_DOMAIN, access_token);
         let tags: Vec<&str> = candidates.iter().map(|(_, tag)| tag.as_str()).collect();
         let row = transaction
-            .query_one(
-                &format!(
-                    "SELECT count(*) FILTER (WHERE token_tag = ANY($1)), count(*) \
-                     FROM {} WHERE expires_at > $2",
-                    self.table("access_tokens")
-                ),
-                &[&tags, &now],
-            )
+            .query_one(&self.statements.reserve_token_room, &[&tags, &now])
             .await
             .map_err(failed("size the token key-space"))?;
         let (held, live): (i64, i64) = (row.get(0), row.get(1));
@@ -653,21 +712,16 @@ impl PostgresStore {
             },
             prepared,
         )?;
-        let table = self.table("access_tokens");
         transaction
             .execute(
-                &format!("DELETE FROM {table} WHERE token_tag = $1 AND expires_at <= $2"),
+                &self.statements.clear_expired_token,
                 &[&token_tag.as_str(), &now],
             )
             .await
             .map_err(failed("clear an expired access token"))?;
         transaction
             .execute(
-                &format!(
-                    "INSERT INTO {table} (token_tag, tag_key_version, catalog_generation, \
-                         sealing_key_version, prepared_nonce, prepared_ciphertext, expires_at) \
-                     VALUES ($1, $2, $3, $4, $5, $6, $7)"
-                ),
+                &self.statements.insert_token,
                 &[
                     &token_tag.as_str(),
                     &i64::from(key.version()),
@@ -774,21 +828,13 @@ impl Store for PostgresStore {
             },
             &prepared,
         )?;
-        let ledgers = self.table("offer_ledgers");
-
         let mut client = self.client().await?;
         let transaction = self
             .begin(&mut client, "begin remembering an offer")
             .await?;
         self.lock_keyspace(&transaction, "offers").await?;
         let row = transaction
-            .query_one(
-                &format!(
-                    "SELECT count(*) FILTER (WHERE offer_tag = ANY($1)), count(*) \
-                     FROM {ledgers} WHERE expires_at > $2"
-                ),
-                &[&tags, &now],
-            )
+            .query_one(&self.statements.size_offer_keyspace, &[&tags, &now])
             .await
             .map_err(failed("size the offer key-space"))?;
         let (held, live): (i64, i64) = (row.get(0), row.get(1));
@@ -811,30 +857,21 @@ impl Store for PostgresStore {
         // one. Deleting it cascades to its offer.
         transaction
             .execute(
-                &format!("DELETE FROM {ledgers} WHERE offer_tag = $1 AND expires_at <= $2"),
+                &self.statements.clear_expired_ledger,
                 &[&offer_tag.as_str(), &now],
             )
             .await
             .map_err(failed("clear an expired offer"))?;
         transaction
             .execute(
-                &format!(
-                    "INSERT INTO {ledgers} (offer_tag, state, failures, expires_at) \
-                     VALUES ($1, 'open', 0, $2)"
-                ),
+                &self.statements.insert_ledger,
                 &[&offer_tag.as_str(), &expires_at],
             )
             .await
             .map_err(failed("open an offer ledger"))?;
         transaction
             .execute(
-                &format!(
-                    "INSERT INTO {} (offer_tag, tag_key_version, transaction_code_tag, \
-                         catalog_generation, sealing_key_version, prepared_nonce, \
-                         prepared_ciphertext, expires_at) \
-                     VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
-                    self.table("offers")
-                ),
+                &self.statements.insert_offer,
                 &[
                     &offer_tag.as_str(),
                     &i64::from(key.version()),
@@ -935,13 +972,7 @@ impl Store for PostgresStore {
         // catalog generation deletes nothing.
         let row = transaction
             .query_opt(
-                &format!(
-                    "DELETE FROM {} \
-                     WHERE token_tag = ANY($1) AND expires_at > $2 AND catalog_generation = $3 \
-                     RETURNING token_tag, tag_key_version, sealing_key_version, prepared_nonce, \
-                               prepared_ciphertext",
-                    self.table("access_tokens")
-                ),
+                &self.statements.claim_access_token,
                 &[&tags, &now, &generation.as_str()],
             )
             .await
@@ -978,14 +1009,8 @@ impl Store for PostgresStore {
             return 0;
         };
         let mut expired: u64 = 0;
-        for table in ["offers", "offer_ledgers", "access_tokens"] {
-            match transaction
-                .execute(
-                    &format!("DELETE FROM {} WHERE expires_at <= $1", self.table(table)),
-                    &[&now],
-                )
-                .await
-            {
+        for sql in &self.statements.sweep_tables {
+            match transaction.execute(sql, &[&now]).await {
                 Ok(deleted) => expired = expired.saturating_add(deleted),
                 Err(error) => {
                     failed("purge expired entries")(error);
@@ -1003,14 +1028,7 @@ impl Store for PostgresStore {
     }
 
     async fn len(&self) -> usize {
-        let statement = format!(
-            "SELECT (SELECT count(*) FROM {}) + (SELECT count(*) FROM {}) \
-                  + (SELECT count(*) FROM {})",
-            self.table("offers"),
-            self.table("offer_ledgers"),
-            self.table("access_tokens"),
-        );
-        self.count(&statement)
+        self.count(&self.statements.total_len)
             .await
             .ok()
             .and_then(|held| usize::try_from(held).ok())
@@ -1018,17 +1036,14 @@ impl Store for PostgresStore {
     }
 
     async fn maximum_keyspace_len(&self) -> Option<usize> {
-        let statement = format!(
-            "SELECT GREATEST((SELECT count(*) FROM {}), (SELECT count(*) FROM {}), \
-                             (SELECT count(*) FROM {}))",
-            self.table("offers"),
-            self.table("offer_ledgers"),
-            self.table("access_tokens"),
-        );
-        self.count(&statement)
+        self.count(&self.statements.maximum_keyspace_len)
             .await
             .ok()
             .and_then(|held| usize::try_from(held).ok())
+    }
+
+    fn refresh_entries_on_request(&self) -> bool {
+        false
     }
 }
 
@@ -1208,7 +1223,11 @@ mod tests {
             matches!(shared, Err(PostgresSetupError::SharedKey)),
             "{shared:?}"
         );
-        assert!(open(0x11, 0x22).is_ok());
+        let distinct = open(0x11, 0x22).expect("distinct rings open");
+        assert!(
+            !distinct.refresh_entries_on_request(),
+            "PostgreSQL store relies on periodic cleanup rather than per-request COUNT(*) scans"
+        );
     }
 
     #[test]
