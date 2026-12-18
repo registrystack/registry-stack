@@ -17,8 +17,11 @@
   deployment without status behaves as before and needs no database. The
   credential status formats are new in v0.61.0 and may change.
 - A version 2 verification policy checks a credential's status and takes an
-  optional `credentialStatus` block (`whenUnavailable: refuse` by default, and
-  `maximumListBytes`). `evidence verify` and `evidence verify-presentation`
+  optional `credentialStatus` block (`whenUnavailable: refuse` by default).
+  A list token is read up to 1 MiB. The one-call `verify_sd_jwt_vc` and
+  `verify_sd_jwt_vc_presentation`, and retained verification (including
+  `evidencectl verify`), fetch no list and judge the status unavailable under
+  that rule. `evidence verify` and `evidence verify-presentation`
   read a saved list with `--status-list FILE` and print a `status:` line. The
   Rust client fetches the list once from the origin of the credential's `iss`,
   with no access token, no redirect and no cache. A version 1 policy still

@@ -179,13 +179,12 @@ entry in its signed payload: `status.status_list` with `idx` and `uri`. The prov
 or revoke that credential before its `validUntil`. A signature check alone cannot tell you.
 
 Use a version 2 verification policy (`apiVersion` ending in `/v2`) to accept such a credential.
-A version 1 policy refuses any credential that carries `status`. Its optional `credentialStatus`
-block decides what happens when the list cannot be read:
+A version 1 policy refuses any credential that carries `status`. The version 2 policy's optional
+`credentialStatus` block decides what happens when the list cannot be read:
 
 ```yaml
 credentialStatus:
-  whenUnavailable: refuse     # or accept; refuse is the default
-  maximumListBytes: 1048576   # 1 to 4194304
+  whenUnavailable: refuse   # or accept; refuse is the default
 ```
 
 After every other check passes, check the status in this order and stop at the first failure:
@@ -195,7 +194,7 @@ After every other check passes, check the status in this order and stop at the f
 2. `uri` must be an HTTPS URL on the origin of the credential's `iss`. Never fetch a list anywhere
    else.
 3. Send one `GET` to `uri` with `Accept: application/statuslist+jwt` and no access token. Follow no
-   redirect, do not retry, and read at most `maximumListBytes`.
+   redirect, do not retry, and read at most 1 MiB.
 4. Verify the list token with the same pinned keys as the credential. Its `typ` must be
    `statuslist+jwt`, its `sub` must equal `uri`, and its `exp` must be later than now.
 5. Read entry `idx`. `0` is valid, `1` is revoked, `2` is suspended. An index past the end of the

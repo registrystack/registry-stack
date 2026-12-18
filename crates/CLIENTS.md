@@ -58,8 +58,7 @@ or unify distinct authority contracts. Shared HTTP/token primitives live in
   that list is an HTTPS URL on the origin of the credential's `iss`, and refuses
   any other before connecting. It sends one GET with
   `Accept: application/statuslist+jwt` and no credential, follows no redirect,
-  and reads at most `maximum_status_list_bytes` (1 MiB by default, 4 MiB at
-  most). It never retries or caches. Any other answer leaves the status
+  and reads at most 1 MiB. It never retries or caches. Any other answer leaves the status
   unavailable, never valid.
   Acquire credentials only for operations the product contract protects.
 - Scope Rust product clients to one inbound request, including through the
