@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- BREAKING: a statistical dataset under `minimum-count-and-rounding` needs a
+  `minimumCount` of 3 or more. At 2, a suppressed cell always holds exactly 1.
+  A project that declares 2 sets 3 or more and rebuilds its package, which
+  gives the dataset a new definition digest and a new release series. A package
+  sealed with 2 still reads as the predecessor for that upgrade and stored
+  releases still verify, but the runtime does not serve it. A `roundingBase`
+  above twice `minimumCount` is reported as the finding
+  `breg.statistical-dataset.disclosure-rounding-hides-counts`. Fixes #1901.
 - BREAKING: BReg no longer reads a package sealed by v0.58.x directly. From a
   v0.58.x or v0.59.x seal, activate a v0.60.0 successor first, then upgrade to
   this release. The predecessor refusal and `bregctl check` name v0.60.0 as

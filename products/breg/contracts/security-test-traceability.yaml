@@ -373,3 +373,4 @@ traceability:
   - {id: BREG-SEC-306, state: enforced, negativeId: BREG-NEG-306, negativeTest: {path: crates/registry-breg/src/api/acting_for.rs, name: handled_without_binding_is_not_applicable}}
   - {id: BREG-SEC-307, state: enforced, negativeId: BREG-NEG-307, negativeTest: {path: crates/registry-breg/tests/support/webhook_retention_function.rs, name: runtime_cannot_delete_hook_rows_and_prunes_only_through_the_function}}
   - {id: BREG-SEC-308, state: enforced, negativeId: BREG-NEG-308, negativeTest: {path: crates/registry-breg/tests/postgres_proposal_guard_failure.rs, name: automatic_proposal_evidence_503_without_a_valid_problem_holds_with_no_scheduled_retry}}
+  - {id: BREG-SEC-309, state: enforced, negativeId: BREG-NEG-309, negativeTest: {path: crates/registry-breg/tests/compiler_statistics.rs, name: an_authored_minimum_count_of_two_is_refused_and_three_is_admitted}}
