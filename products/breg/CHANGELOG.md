@@ -293,6 +293,12 @@
   other block. Operator `review-recovery resubmit` names the block.
 - Changed: a Review cancel sent because activation blocked the Proposal
   says the package changed, under its own idempotency key.
+- Changed: a submitted Proposal blocked by an application refusal keeps
+  its accepted Review, its application jobs, its block and its Revise path
+  across an activation that leaves its Action unchanged. When the
+  activation changes the Action, `package-changed` replaces the application
+  block, the Review is withdrawn as a package change, and the
+  `proposal.blocked` event names the earlier reason in `fromBlockedReason`.
 - BREAKING: downloading a Proposal file under Get with
   `readableAttachments` now needs the caller's Record read grant on every
   frozen target, unless the caller attached the file themselves under the

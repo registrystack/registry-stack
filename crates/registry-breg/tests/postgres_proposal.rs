@@ -2180,7 +2180,14 @@ async fn manual_apply_unique_conflict_and_stale_revision_offer_party_recovery() 
         let mut registry = (*fixture.registry).clone();
         let mut identity = fixture.identity.clone();
         let mut activated = None;
-        for candidate in [&next, &incompatible, &next] {
+        // A compatible activation keeps the Apply refusal; one that changes
+        // the Action replaces it with a package block, which stays when the
+        // Action is restored.
+        for (candidate, reason) in [
+            (&next, "application-refused"),
+            (&incompatible, "package-changed"),
+            (&next, "package-changed"),
+        ] {
             let (package, current_identity) = proposal_activation::activate_with_compatibility(
                 &fixture, &registry, &identity, candidate, None,
             )
@@ -2216,10 +2223,7 @@ async fn manual_apply_unique_conflict_and_stale_revision_offer_party_recovery() 
                 .find(|proposal| proposal.id() == blocked.id())
                 .expect("the refused Proposal remains listed after activation");
             let current_json = serde_json::to_value(&proposal).unwrap();
-            assert_eq!(
-                current_json["applicationStatus"]["reason"], "application-refused",
-                "package activation retains the durable Apply refusal"
-            );
+            assert_eq!(current_json["applicationStatus"]["reason"], reason);
             assert_eq!(proposal.effect_digest(), blocked.effect_digest());
             assert!(
                 !proposal
@@ -9836,7 +9840,7 @@ async fn compatibility_inventory_refuses_rebound_frozen_review_subject_context_a
 
 #[cfg(feature = "tooling")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn every_activation_preserves_a_refused_apply_block_until_rebase() {
+async fn a_refused_apply_block_stays_until_a_changed_action_replaces_it() {
     let mut source = registry_source(false);
     source["recordTypes"]["target"]["constraints"] =
         json!([{"id":"unique-name","type":"unique","fields":["name"]}]);
@@ -9957,8 +9961,8 @@ async fn every_activation_preserves_a_refused_apply_block_until_rebase() {
     .await;
     assert_eq!(state().await, refused);
 
-    // An activation that changes the Action withdraws the review round, but
-    // the refusal stays the Proposal's reason; only Rebase clears it.
+    // An activation that changes the Action withdraws the review round and
+    // replaces the refusal with a package block; only Rebase clears it.
     let mut changed = source.clone();
     changed["actions"]["correct-name"]["execution"]["proposal"]["review"]["policy"]["digest"] =
         json!(format!("sha256:{}", "c".repeat(64)));
@@ -9969,11 +9973,11 @@ async fn every_activation_preserves_a_refused_apply_block_until_rebase() {
     );
     activate(changed, format!("sha256:{}", "c".repeat(64))).await;
     let withdrawn = state().await;
-    assert_eq!(withdrawn.0.as_deref(), Some("application-refused"));
+    assert_eq!(withdrawn.0.as_deref(), Some("package-changed"));
     assert!(withdrawn.2, "the incompatible activation withdraws Review");
 
-    // Restoring the original Action neither clears the refusal nor reopens
-    // the withdrawn round.
+    // Restoring the original Action neither clears the block nor reopens the
+    // withdrawn round.
     activate(
         (*fixture.registry).clone(),
         fixture.identity.package_digest.clone(),
@@ -9983,10 +9987,7 @@ async fn every_activation_preserves_a_refused_apply_block_until_rebase() {
     let after = client.read_proposal(&submitted).await.unwrap().value;
     let after_json = serde_json::to_value(&after).unwrap();
     assert_eq!(after_json["applicationStatus"]["state"], "blocked");
-    assert_eq!(
-        after_json["applicationStatus"]["reason"],
-        "application-refused"
-    );
+    assert_eq!(after_json["applicationStatus"]["reason"], "package-changed");
     assert!(
         !after
             .link("apply")

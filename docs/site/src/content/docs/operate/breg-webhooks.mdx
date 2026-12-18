@@ -44,7 +44,7 @@ bregctl --format json hook sample ./my-registry --event local
 Receivers handling both kinds must inspect `dataschema` and `subject` before reading `data`:
 
 - Record event: per-event `urn:breg:event-schema:...` `dataschema`, `subject.recordReference`/`recordRevision`, and `data.recordType`/`recordId`/`values`/`revision`.
-- Proposal event: `dataschema` `https://id.registrystack.org/contracts/breg/proposal-event/v1`, `type: proposal.<transition>`, `subject.proposalReference`/`proposalRevision`, and value-free `data` (`actionId`, `proposalId`, `transition`, `state`, `revision`, plus `messageFrom` on `proposal.messaged`).
+- Proposal event: `dataschema` `https://id.registrystack.org/contracts/breg/proposal-event/v1`, `type: proposal.<transition>`, `subject.proposalReference`/`proposalRevision`, and value-free `data` (`actionId`, `proposalId`, `transition`, `state`, `revision`, plus `messageFrom` on `proposal.messaged`, and `fromBlockedReason` on a `proposal.blocked` whose package change replaced an application block).
 - Statistical release event: `dataschema` `https://id.registrystack.org/contracts/breg/statistical-release-event/v1`, `type` the declared hook `id`, `subject.releaseReference`/`releaseVersion`, and identifier-only `data` (`datasetId`, `periodCode`, `version`, `status`, `transition`, `definitionDigest`). Sample one by its hook `id`. See [Notify a subscriber when a release changes](../../configure/breg-statistics/#notify-a-subscriber-when-a-release-changes).
 
 {/* Evidence: crates/registry-bregctl/src/{hook_lifecycle,lib}.rs;

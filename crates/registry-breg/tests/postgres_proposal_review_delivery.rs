@@ -1203,8 +1203,8 @@ async fn compatible_activation_preserves_application_refused_review_delivery() {
         .unwrap();
     assert_eq!(
         row.get::<_, Option<String>>(0).as_deref(),
-        Some("application-refused"),
-        "the refusal remains dominant while incompatible work closes"
+        Some("package-changed"),
+        "an activation that changes the Action replaces the application block"
     );
     let withdrawn: Value = row.get(1);
     assert_eq!(withdrawn["state"], "cancelling");
@@ -1242,8 +1242,8 @@ async fn compatible_activation_preserves_application_refused_review_delivery() {
         .unwrap();
     assert_eq!(
         restored.get::<_, Option<String>>(0).as_deref(),
-        Some("application-refused"),
-        "restoring the frozen Action cannot reoffer a refused Apply"
+        Some("package-changed"),
+        "restoring the frozen Action keeps the package block"
     );
     assert_eq!(restored.get::<_, Value>(1), withdrawn);
     drop(client);
