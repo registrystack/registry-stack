@@ -46,6 +46,15 @@ OIDC discovery, JWKS caching, and JWT verification for registry services.
   status route, scope, and resource. `TaskGrantStatusRegistry::validate_configuration`
   checks the same nonsecret structure before activation without resolving
   credentials or contacting status/token endpoints.
+- `call_context`: the typed `Txn-Token` call-context signer and verifier.
+  ES256 is the default. ML-DSA-65 (RFC 9964 `AKP` keys) is an opt-in: the
+  signer signs with its key's own algorithm, and `CallContextKeySet` holds
+  ES256 and ML-DSA-65 public keys. A token verifies only when its header `alg`
+  is the algorithm of the key its `kid` names, with no fallback to another key
+  or algorithm. ML-DSA-44 and ML-DSA-87 keys are refused. The size limits fit
+  an ML-DSA-87 signature, so a later move to that set needs no new
+  limit. `public_jwks_document` accepts `AKP` public keys for this set. The
+  access-token verifier does not accept them.
 
 ## Typical Use
 

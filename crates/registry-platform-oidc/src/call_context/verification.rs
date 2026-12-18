@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Shared typed verification of optional `Txn-Token` call contexts against
-//! operator-pinned ES256 public keys and trust domain. Direct calls also
+//! operator-pinned ES256 or ML-DSA-65 public keys and trust domain. Direct calls also
 //! bind the accepted product audience and exact verified bearer token.
 //!
 //! [`CallContextVerifier`] verifies only the signed `Txn-Token` statement
@@ -57,11 +57,34 @@ pub(super) const MAX_CALL_CONTEXT_KID_BYTES: usize = 1024;
 /// Header parameters that could smuggle inline or remote key references.
 const FORBIDDEN_HEADER_PARAMETERS: &[&str] = &["jku", "jwk", "x5u", "x5c"];
 
-/// Strict size limits for compact `Txn-Token` JWS inputs.
+/// Algorithms a `Txn-Token` may be signed with. ES256 is the default;
+/// ML-DSA-65 (RFC 9964) is the opt-in. Each pinned key fixes its own
+/// algorithm, and a token's header `alg` must equal it.
+pub(super) const CALL_CONTEXT_ALGORITHMS: [SigningAlgorithm; 2] =
+    [SigningAlgorithm::Es256, SigningAlgorithm::MlDsa65];
+
+/// Largest decoded protected header and payload of a `Txn-Token`.
+const MAX_CALL_CONTEXT_HEADER_BYTES: usize = 4 * 1024;
+const MAX_CALL_CONTEXT_PAYLOAD_BYTES: usize = 16 * 1024;
+
+/// Largest signature the compact bound leaves room for: ML-DSA-87 (4,627
+/// bytes, FIPS 204), so that moving to that set needs no new limit.
+const MAX_CALL_CONTEXT_SIGNATURE_BYTES: usize = 4627;
+
+const fn base64url_len(bytes: usize) -> usize {
+    bytes.div_ceil(3) * 4
+}
+
+/// Strict size limits for compact `Txn-Token` JWS inputs. The compact bound
+/// is the largest header, payload and signature in base64url plus the two
+/// separators (33,486 bytes).
 pub(super) const CALL_CONTEXT_JWS_LIMITS: JwsLimits = JwsLimits {
-    max_compact_bytes: 32 * 1024,
-    max_header_bytes: 4 * 1024,
-    max_payload_bytes: 16 * 1024,
+    max_compact_bytes: base64url_len(MAX_CALL_CONTEXT_HEADER_BYTES)
+        + base64url_len(MAX_CALL_CONTEXT_PAYLOAD_BYTES)
+        + base64url_len(MAX_CALL_CONTEXT_SIGNATURE_BYTES)
+        + 2,
+    max_header_bytes: MAX_CALL_CONTEXT_HEADER_BYTES,
+    max_payload_bytes: MAX_CALL_CONTEXT_PAYLOAD_BYTES,
 };
 
 /// Returns `true` when `typ` names a `Txn-Token` call context in either short
@@ -136,7 +159,9 @@ fn validate_trust_domain(
     Ok(trust_domain)
 }
 
-fn parse_es256_jwk_member(
+/// Parse one pinned key: an ES256 key, or an RFC 9964 ML-DSA-65 key. The
+/// key's own algorithm is the only one a token naming its `kid` may use.
+fn parse_pinned_jwk_member(
     member: &Value,
     index: usize,
 ) -> Result<(String, PublicJwk), CallContextKeySetError> {
@@ -152,6 +177,39 @@ fn parse_es256_jwk_member(
         return Err(CallContextKeySetError::InvalidKeyId { key: index });
     }
     validate_jwk_use_metadata(object, index)?;
+    let validated = if object.get("kty").and_then(Value::as_str) == Some("AKP") {
+        parse_ml_dsa_65_jwk_member(member, object, index)?
+    } else {
+        parse_es256_jwk_member(member, object, index)?
+    };
+    Ok((kid.to_owned(), validated))
+}
+
+/// An RFC 9964 `AKP` key must state `alg: ML-DSA-65`; ML-DSA-44 and
+/// ML-DSA-87 keys are refused.
+fn parse_ml_dsa_65_jwk_member(
+    member: &Value,
+    object: &serde_json::Map<String, Value>,
+    index: usize,
+) -> Result<PublicJwk, CallContextKeySetError> {
+    if object.get("alg").and_then(Value::as_str) != Some("ML-DSA-65") {
+        return Err(CallContextKeySetError::UnsupportedKeyAlgorithm { key: index });
+    }
+    let serialized = serde_json::to_string(member)
+        .map_err(|_| CallContextKeySetError::InvalidPublicKey { key: index })?;
+    let validated = PublicJwk::parse(&serialized)
+        .map_err(|_| CallContextKeySetError::InvalidPublicKey { key: index })?;
+    if validated.algorithm().ok() != Some(SigningAlgorithm::MlDsa65) {
+        return Err(CallContextKeySetError::UnsupportedKeyAlgorithm { key: index });
+    }
+    Ok(validated)
+}
+
+fn parse_es256_jwk_member(
+    member: &Value,
+    object: &serde_json::Map<String, Value>,
+    index: usize,
+) -> Result<PublicJwk, CallContextKeySetError> {
     let kty = object.get("kty").and_then(Value::as_str).unwrap_or("");
     let crv = object.get("crv").and_then(Value::as_str);
     let alg = match object.get("alg") {
@@ -172,7 +230,7 @@ fn parse_es256_jwk_member(
     if validated.algorithm().ok() != Some(SigningAlgorithm::Es256) {
         return Err(CallContextKeySetError::UnsupportedKeyAlgorithm { key: index });
     }
-    Ok((kid.to_owned(), validated))
+    Ok(validated)
 }
 
 fn validate_jwk_use_metadata(
@@ -205,14 +263,15 @@ pub enum CallContextKeySetError {
     /// A key carries a blank, control-character, or oversized `kid`.
     #[error("key {key} has an invalid \"kid\"")]
     InvalidKeyId { key: usize },
-    /// A key is not an ES256 (`EC` / `P-256`) verification key.
-    #[error("key {key} is not an ES256 (EC/P-256) public verification key")]
+    /// A key is neither an ES256 (`EC` / `P-256`) nor an ML-DSA-65 (`AKP`)
+    /// verification key.
+    #[error("key {key} is not an ES256 (EC/P-256) or ML-DSA-65 (AKP) public verification key")]
     UnsupportedKeyAlgorithm { key: usize },
     /// A key declares a `use` or `key_ops` value incompatible with signature verification.
     #[error("key {key} is not usable for signature verification")]
     InvalidKeyUse { key: usize },
-    /// A key failed EC/P-256 public-key validation.
-    #[error("key {key} is not a valid ES256 public key")]
+    /// A key failed EC/P-256 or ML-DSA-65 public-key validation.
+    #[error("key {key} is not a valid ES256 or ML-DSA-65 public key")]
     InvalidPublicKey { key: usize },
 }
 
@@ -254,8 +313,9 @@ pub enum CallContextVerificationError {
     /// The protected header `typ` is missing or not `txntoken+jwt`.
     #[error("call context token type must be txntoken+jwt")]
     InvalidTokenType,
-    /// The protected header `alg` is missing or not `ES256`.
-    #[error("call context token algorithm must be ES256")]
+    /// The protected header `alg` is missing, is neither `ES256` nor
+    /// `ML-DSA-65`, or is not the algorithm of the pinned key its `kid` names.
+    #[error("call context token algorithm must be ES256 or ML-DSA-65 and match its key")]
     AlgorithmNotAllowed,
     /// The protected header `kid` is missing, blank, malformed, or oversized.
     #[error("call context token is missing a valid kid")]
@@ -398,7 +458,8 @@ impl CallContextVerificationError {
     }
 }
 
-/// Pinned ES256 public key set for verifying `Txn-Token` call contexts.
+/// Pinned ES256 and ML-DSA-65 public key set for verifying `Txn-Token` call
+/// contexts.
 #[derive(Clone)]
 pub struct CallContextKeySet {
     keys: BTreeMap<String, PublicJwk>,
@@ -415,8 +476,8 @@ impl fmt::Debug for CallContextKeySet {
 
 impl CallContextKeySet {
     /// Parse and validate an operator-pinned static JWKS document containing
-    /// one or more ES256 (`EC` / `P-256`) public verification keys. The caller
-    /// bounds the size of `bytes`.
+    /// one or more ES256 (`EC` / `P-256`) or ML-DSA-65 (RFC 9964 `AKP`) public
+    /// verification keys. The caller bounds the size of `bytes`.
     pub fn from_jwks_bytes(bytes: &[u8]) -> Result<Self, CallContextKeySetError> {
         let document = public_jwks_document(bytes)?;
         let raw_keys = document
@@ -425,7 +486,7 @@ impl CallContextKeySet {
             .ok_or(StaticJwksError::NotAKeySet)?;
         let mut keys = BTreeMap::new();
         for (index, member) in raw_keys.iter().enumerate() {
-            let (kid, public_jwk) = parse_es256_jwk_member(member, index)?;
+            let (kid, public_jwk) = parse_pinned_jwk_member(member, index)?;
             if keys.insert(kid, public_jwk).is_some() {
                 return Err(StaticJwksError::RepeatedKeyId { key: index }.into());
             }
@@ -620,9 +681,11 @@ impl CallContextVerifier {
         if header.get("typ").and_then(Value::as_str) != Some(CALL_CONTEXT_TOKEN_TYPE) {
             return Err(CallContextVerificationError::InvalidTokenType);
         }
-        if jws.algorithm().ok() != Some(SigningAlgorithm::Es256) {
-            return Err(CallContextVerificationError::AlgorithmNotAllowed);
-        }
+        let algorithm = jws
+            .algorithm()
+            .ok()
+            .filter(|algorithm| CALL_CONTEXT_ALGORITHMS.contains(algorithm))
+            .ok_or(CallContextVerificationError::AlgorithmNotAllowed)?;
         let kid = header
             .get("kid")
             .and_then(Value::as_str)
@@ -632,9 +695,14 @@ impl CallContextVerifier {
             .key_set
             .get(kid)
             .ok_or(CallContextVerificationError::UnknownKeyId)?;
+        // No fallback between algorithms: the header must name the algorithm
+        // of the key its kid resolves to.
+        if public_key.algorithm().ok() != Some(algorithm) {
+            return Err(CallContextVerificationError::AlgorithmNotAllowed);
+        }
 
         let payload_bytes = jws
-            .verify(public_key, &[SigningAlgorithm::Es256])
+            .verify(public_key, &[algorithm])
             .map_err(|_| CallContextVerificationError::SignatureInvalid)?;
         let payload_value = parse_json_strict(payload_bytes)
             .map_err(|_| CallContextVerificationError::MalformedClaims)?;
