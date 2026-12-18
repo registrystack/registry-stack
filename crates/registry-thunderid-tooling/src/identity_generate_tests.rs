@@ -4409,8 +4409,11 @@ fn two_staff_users_carry_their_own_string_array_claims() {
 }
 
 /// District codes that look like numbers or YAML booleans stay strings,
-/// spelled and ordered as written, in the resources written to disk and read
-/// back through the parser the renderer itself uses.
+/// spelled and ordered as written, in the resources written to disk. The
+/// consumer is ThunderID, which reads these files with its own YAML library,
+/// so the test asserts the written bytes: each code is quoted, and a YAML 1.1
+/// reader cannot turn `no` into a boolean or `01` into a number. Reading the
+/// file back with the library that wrote it would prove neither.
 #[test]
 fn numeric_looking_staff_claim_values_stay_strings_in_the_written_resources() {
     let staff = staff().officer_claims("      review_districts: [\"01\", \"no\", \"true\", \"42\"]\n");
@@ -4425,6 +4428,12 @@ fn numeric_looking_staff_claim_values_stay_strings_in_the_written_resources() {
     )
     .expect("generates");
     let written = fs::read_to_string(output.join("resources/resources.yaml")).unwrap();
+    for code in ["'01'", "'no'", "'true'", "'42'"] {
+        assert!(
+            written.contains(&format!("- {code}\n")),
+            "{code} is not quoted in:\n{written}"
+        );
+    }
     let documents: Vec<serde_json::Value> = written
         .split("---\n")
         .filter(|part| !part.trim().is_empty())
