@@ -30,11 +30,11 @@
       "description": "Base Registry Engine fixed Proposal lifecycle event schema, reproduced byte-for-byte from its packaged artifact.",
       "source": {
         "path": "crates/registry-breg/src/proposal_hooks.rs",
-        "sha256": "ad8c6e15c53661da74c2300794b0476839d5acddb6236e70de58eb9a3791fca6"
+        "sha256": "c1a66ded6f0ff0ff31d3db204276d38ca44fb31d1c48efe59881ada0843cecfb"
       },
       "artifact": {
         "path": "products/breg/generated/event-schemas/proposal-lifecycle.schema.json",
-        "sha256": "43f0697a1cc581740078d60809e14fccb6f5ae98a9b61920014c72efa7b86bff",
+        "sha256": "7aa3fb244f8197058da750169f906bf9a26438ba8200d465f17b3439f5f773ac",
         "mediaType": "application/schema+json"
       }
     },
@@ -6925,11 +6925,11 @@
       "description": "Base Registry Engine bregctl explain output JSON Schemas, written by hand and held to bregctl's output by its contract test.",
       "source": {
         "path": "products/breg/contracts/explain/EventsExplanation.schema.json",
-        "sha256": "3770c1bf5b8703ecabe20da4afa5c04594d409110f5381dbb5ef1c17adca3ea7"
+        "sha256": "ebb6969a65be243c5b3edab4879a402dff5d9fa7892df45c80cfc7e914b3d1b2"
       },
       "artifact": {
         "path": "products/breg/contracts/explain/EventsExplanation.schema.json",
-        "sha256": "3770c1bf5b8703ecabe20da4afa5c04594d409110f5381dbb5ef1c17adca3ea7",
+        "sha256": "ebb6969a65be243c5b3edab4879a402dff5d9fa7892df45c80cfc7e914b3d1b2",
         "mediaType": "application/schema+json"
       }
     },
@@ -7019,7 +7019,7 @@
       },
       "artifact": {
         "path": "products/breg/generated/tools/migration-descriptor.v1alpha1.schema.json",
-        "sha256": "bdcde343cf95899cac5557dfca7c0aecb68451c1c286017ad34fc83e98974fc5",
+        "sha256": "cbd11456d236c87f7cb46b28e6f81616de191715894771cf994d46e5b315f8a3",
         "mediaType": "application/schema+json"
       }
     },
