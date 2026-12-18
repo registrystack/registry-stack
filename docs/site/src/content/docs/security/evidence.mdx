@@ -5,7 +5,7 @@ status: current
 owner: registry-docs
 source_repos:
   - registry-stack
-last_reviewed: "2026-12-09"
+last_reviewed: "2026-12-18"
 doc_type: explanation
 locale: en
 standards_referenced: []
@@ -140,7 +140,7 @@ Other products may retain operation receipts or replay recovery state under thei
 
 ## Subject binding and presentation
 
-SD-JWT VC is an alternate stateless serialisation of the same bounded assertion (adding no revocation, status, or wallet lifecycle, nor does `evidence-oid4vci`). Each bundle requirement fixes one of two closed modes:
+SD-JWT VC is an alternate serialisation of the same bounded assertion. It adds no wallet lifecycle, and `evidence-oid4vci` adds none. A requirement that declares `credentialStatus` adds a status reference ([credential status](#credential-status)). Each bundle requirement fixes one of two closed modes:
 
 | Boundary | `audience-scoped` (default) | `holder-bound` (declared per requirement) |
 | --- | --- | --- |
@@ -172,9 +172,27 @@ SD-JWT VC is an alternate stateless serialisation of the same bounded assertion 
     draft13_audited_offer_and_credential_record_valid_inbound_trace_id_without_bleed;
     crates/registry-evidence-verifier/src/verifier.rs, VerificationError::KeyBinding and verify_sd_jwt_vc_presentation_report. */}
 
+## Credential status
+
+A credential from a requirement that declares `credentialStatus` carries a status list reference in its signed payload. Verifying it needs a version 2 verification policy. A version 1 policy refuses any credential with `status`.
+
+- **Reference placement**: the verifier reads `status` from the issuer-signed payload only and refuses one in a disclosure. The reference must be exactly a `status_list` object holding `idx` and `uri`, and `uri` must be an HTTPS URL on the origin of the credential's `iss`. The `iss` is the provider's `providedBy`, which the OID4VCI delivery host cannot change, so the delivery host can never name the list.
+- **Unavailable is never valid**: the list token is verified with the credential's pinned keys (refusing a revoked `kid`) and must carry `typ` `statuslist+jwt`, `sub` equal to `uri`, `iat` and a current `exp`. Its size is bounded before parsing, and decompression stops at a fixed cap. Any failure leaves the status unavailable. Suspended and revoked are refused under every policy. Unavailable is refused unless the policy states `whenUnavailable: accept`, and the result then says `unavailable`.
+- **Client fetch bounds**: the clients fetch only an HTTPS list on the `iss` origin, with one `GET`, no access token, no redirect, no retry, no cache and at most `maximumListBytes`. The offline `evidence verify` and `verify-presentation` never fetch. They read only a list file the caller passes with `--status-list`.
+- **What a list reveals**: fetching a list tells its host that someone is checking some credential on it, not which one. The list itself shows how many of its entries are suspended or revoked, not whose.
+
+{/* Evidence: products/evidence/contracts/status-list-profile.yaml;
+    products/evidence/contracts/sd-jwt-vc-profile-v2.yaml;
+    products/evidence/contracts/security-invariant-matrix.yaml, credential_status_reference_placement,
+    credential_status_unavailable_never_valid, status_list_token_refusals, status_list_fetch_bounds;
+    crates/registry-evidence-verifier/src/verifier/status_tests.rs;
+    crates/registry-evidence-verifier/tests/status_list_conformance.rs;
+    crates/registry-evidence-client/src/status.rs;
+    crates/registry-evidence-oid4vci/tests/inji_interoperability.rs, assert_signed_by_the_provider_not_the_delivery_host. */}
+
 ## Limits a deployment accepts
 
-- **No assertion revocation or presentation status check**: assertions verify until `validUntil` while their public key remains published. Wallet presentations require `status: not-checked` (revoked credentials are undetected), accept `dc+sd-jwt` only (no mdoc), and have no reviewed device-run wallet receipt yet ([wallet interoperability](../../configure/evidence-oid4vp/#check-wallet-interoperability)).
+- **No assertion revocation or presentation status check**: signed JWS assertions, and SD-JWT VC credentials from a requirement without `credentialStatus`, verify until `validUntil` while their public key remains published. Holder-presented wallet sources require `status: not-checked` (revoked third-party credentials are undetected), accept `dc+sd-jwt` only (no mdoc), and have no reviewed device-run wallet receipt yet ([wallet interoperability](../../configure/evidence-oid4vp/#check-wallet-interoperability)).
 - **Cross-device relay and plain wallet errors**: `possession` proves only issuer-signed presentation into the session, not presenter identity. Use `attribute-match` for constant-time claim-vs-selector binding (enforced by Evidence's verifier, catching lying scripts via `require_channel_facts` -> `422` + `channel-mismatch` audit). Unencrypted OpenID4VP error replies echoing `state` can abort a session if the QR/link leaks (keep invocations private and rate-limit `/v1/responses/`). Run one relying party per Evidence wallet deployment (Evidence checks session creator principal, not relying-party intent).
 - **Unsigned output and disclosure families**: unsigned envelopes are refused by the strict verifier. `disclosureGuard` families are operator attestations, not semantic classifiers.
 - **Per-process limits and bearer tokens**: rate and failed-selector budgets are per-process in memory (enforce per-client quotas at the gateway). Bearer tokens carry no PoP (`cnf` refused). One deployment shares one issuer claim map (separate mutually distrustful issuers). Overlapping authority paths are detected as request-time denials, not startup errors.
