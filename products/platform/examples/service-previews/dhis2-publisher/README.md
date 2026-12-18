@@ -36,7 +36,7 @@ DHIS2 logic lives only in this example.
 | `grain` | The dimension that maps to the organisation unit, the dimensions that form the category option combination, and the dimensions taken only as totals. |
 | `orgUnits`, `measures` | District code to organisation unit. Measure to aggregate data element. Dimension tuple to category option combination. |
 | `removal` | Only the publisher's own values are deleted, and only while they are unchanged in DHIS2. |
-| `limits` | The most values one period can deliver in one import, up to 1,000. |
+| `limits` | The most values one period can deliver in one import, up to 250. |
 
 The function refuses a mapping that maps two keys to one identifier. It also
 refuses a mapping that maps a total beside the detail it adds up. It never
@@ -120,9 +120,12 @@ example `ownership-uncertain`, `import-refused` (with DHIS2 error codes),
 
 The service store is used for durable progress, rather than a declared
 PostgreSQL connection, for three reasons. Its conditional writes serialise
-runs with a lease that expires after a crash. Receipts for one period fit
-well inside its 64 KiB entry. It needs no migrations or database driver in
-the function.
+runs with a lease that expires after a crash. A period's receipt is one
+64 KiB entry. During a correction it holds up to three maps of 250 values,
+at most 57,000 bytes, which is why a period delivers at most 250 values. A
+receipt that would still outgrow its entry stops that period as
+`receipt-too-large`, and the other periods carry on. It needs no migrations
+or database driver in the function.
 
 ## Deploy
 

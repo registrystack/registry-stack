@@ -41,6 +41,6 @@
     "newlySuppressed": "delete-owned-unchanged"
   },
   "limits": {
-    "valuesPerPeriod": 500
+    "valuesPerPeriod": 250
   }
 }
