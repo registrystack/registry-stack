@@ -184,6 +184,11 @@ pub struct ProposalRetentionListItem {
     /// on Proposals that are not blocked.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub blocked_reason: Option<String>,
+    /// The Action revision the current submission answers to when the active
+    /// activation carried it under another revision than its
+    /// `contractFingerprint`. Absent otherwise.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub carried_action_revision: Option<String>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
@@ -566,7 +571,16 @@ impl ProposalRetentionOperatorService {
                 "SELECT s.action_id, s.proposal_id, s.state,
                         s.submission_version, s.detail_erased_at IS NOT NULL,
                         p.submission_version, p.contract_fingerprint, p.effect_digest,
-                        p.erased_at IS NOT NULL, s.blocked_reason
+                        p.erased_at IS NOT NULL, s.blocked_reason,
+                        (SELECT c.current_action_revision
+                           FROM registry_internal.registry_proposal_activation_compatibility c
+                           JOIN registry_internal.registry_state active ON active.singleton
+                          WHERE c.action_id = p.action_id AND c.proposal_id = p.proposal_id
+                            AND c.submission_version = p.submission_version
+                            AND c.frozen_action_revision = p.contract_fingerprint
+                            AND c.effect_digest = p.effect_digest AND c.closure_digest IS NULL
+                            AND c.candidate_package_digest = active.active_package_digest
+                            AND c.activation_id = active.active_activation_id)
                    FROM registry_internal.registry_proposal_state s
                    LEFT JOIN registry_internal.registry_proposal_submissions p
                      ON p.action_id = s.action_id
@@ -641,6 +655,7 @@ impl ProposalRetentionOperatorService {
                 contract_fingerprint: row.get(6),
                 effect_digest: row.get(7),
                 blocked_reason: row.get::<_, Option<String>>(9).filter(|_| current),
+                carried_action_revision: row.get::<_, Option<String>>(10).filter(|_| current),
             });
         }
         transaction

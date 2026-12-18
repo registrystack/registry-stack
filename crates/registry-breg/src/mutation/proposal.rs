@@ -4575,8 +4575,9 @@ impl MutationTransaction {
         let frozen = workflow
             .current_proposal()
             .ok_or(MutationError::PreconditionFailed)?;
+        // The same revision the Proposal document states.
         let mut value = json!({"id":document.proposal_id,"actionId":document.action_id,
-            "actionRevision":document.action_revision,"submissionVersion":frozen.version().get(),
+            "actionRevision":document.current_action_revision(),"submissionVersion":frozen.version().get(),
             "revision":document.header.workflow_revision,"effectDigest":frozen.effect_digest().as_str(),
             "subject":{"source":registry.registry_id(),"subjectType":"proposal","id":document.proposal_id,"version":frozen.version().get().to_string(),
                 "digest":frozen.effect_digest().as_str()},
@@ -4846,10 +4847,16 @@ impl MutationTransaction {
         current: &ProposalAuthority,
     ) -> Result<(Value, Option<Side>), MutationError> {
         let action = proposal_action(registry, &document.action_id)?;
+        // The revision the Proposal answers to under the active package: a
+        // carried submission answers to the candidate's revision.
         let mut value = json!({"id":document.proposal_id,"actionId":document.action_id,
-            "actionRevision":document.action_revision,"submissionVersion":document.header.submission_version,
+            "actionRevision":document.current_action_revision(),"submissionVersion":document.header.submission_version,
             "revision":document.header.workflow_revision,"state":document.header.state,
             "createdAt":document.created_at,"links":{}});
+        // The revision the submission was frozen under stays readable.
+        if document.current_action_revision() != document.action_revision {
+            value["submittedActionRevision"] = json!(document.action_revision);
+        }
         if let Some(title) = &document.action_title {
             value["title"] = json!(title);
         }

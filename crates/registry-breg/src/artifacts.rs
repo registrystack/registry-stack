@@ -1862,6 +1862,7 @@ pub fn proposal_schema() -> Value {
     "properties": {
         "id":{"type":"string","format":"uuid"},
         "actionId":{"type":"string"},"actionRevision":{"type":"string"},
+        "submittedActionRevision":{"type":"string"},
         "actingFor":{"type":"string","format":"uuid"},
         "createdAt":{"type":"string","format":"date-time"},
         "submissionVersion":{"type":"integer","minimum":0},"revision":{"type":"integer","minimum":1},

@@ -653,6 +653,10 @@ pub struct BRegProposal {
     id: String,
     action_id: String,
     action_revision: String,
+    /// The revision the submission was frozen under, present only when the
+    /// Proposal answers to another revision under the active package.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    submitted_action_revision: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     input: Option<serde_json::Map<String, Value>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -782,6 +786,10 @@ impl BRegProposal {
                 && self.application.is_none()
             || !identifier(&self.action_id)
             || !digest(&self.action_revision)
+            || self
+                .submitted_action_revision
+                .as_ref()
+                .is_some_and(|value| !digest(value) || value == &self.action_revision)
             || self
                 .effect_digest
                 .as_ref()
@@ -1028,6 +1036,11 @@ impl BRegProposal {
     }
     pub fn action_revision(&self) -> &str {
         &self.action_revision
+    }
+    /// The revision the submission was frozen under, when it differs from
+    /// [`Self::action_revision`].
+    pub fn submitted_action_revision(&self) -> Option<&str> {
+        self.submitted_action_revision.as_deref()
     }
     pub fn effect_digest(&self) -> Option<&str> {
         self.effect_digest.as_deref()
@@ -2289,7 +2302,7 @@ impl BaseRegistryClient {
             || evidence.proposal_id != current.id
             || evidence.action_id != current.action_id
             || current.revision < evidence.revision
-            || evidence.action_revision != current.action_revision && !rebased_draft
+            || !answers_to_held_revision(&evidence.action_revision, current) && !rebased_draft
             || !(same_version || advanced_draft)
             || !current.links.values().any(|link| {
                 link.path == evidence.link.path
@@ -2316,11 +2329,17 @@ impl BaseRegistryClient {
 }
 // Mutation receipts describe this one transition, including on a same-key replay.
 // A current read may have advanced further and is checked separately during recovery.
+/// Whether `current` answers to the Action revision a command was prepared
+/// under: the same revision, or a submission an activation carried under
+/// another revision while its frozen `submittedActionRevision` is the held one.
+fn answers_to_held_revision(held: &str, current: &BRegProposal) -> bool {
+    current.action_revision == held || current.submitted_action_revision.as_deref() == Some(held)
+}
 fn transition_successor(evidence: &PreparedEvidence, current: &BRegProposal) -> bool {
     let operation = evidence.link.operation.as_str();
     current.id == evidence.proposal_id
         && current.action_id == evidence.action_id
-        && (current.action_revision == evidence.action_revision || operation == "rebase")
+        && (answers_to_held_revision(&evidence.action_revision, current) || operation == "rebase")
         && transition_progress(
             operation,
             evidence.state,
@@ -3511,7 +3530,8 @@ mod tests {
                 json!({"submissionVersion":1,"effectDigest":REVISION}),
             ),
         ] {
-            let prior = proposal(&client, transition_document(operation, before, 1, 2));
+            let prior_json = transition_document(operation, before, 1, 2);
+            let prior = proposal(&client, prior_json.clone());
             let attempt = client
                 .prepare_proposal(
                     &prior,
@@ -3533,12 +3553,55 @@ mod tests {
             );
             let mut changed = current;
             changed["actionRevision"] = json!(format!("sha256:{}", "b".repeat(64)));
-            *response.lock().unwrap() = changed;
+            *response.lock().unwrap() = changed.clone();
             assert!(
                 client.execute_proposal(&attempt).await.is_err(),
                 "{operation} accepted a changed Action revision"
             );
+            // A carried submission answers to the active revision and names
+            // the held one as the revision it was submitted under.
+            changed["submittedActionRevision"] = prior_json["actionRevision"].clone();
+            *response.lock().unwrap() = changed.clone();
+            assert!(
+                client.execute_proposal(&attempt).await.is_ok(),
+                "{operation} refused a carried submission"
+            );
+            changed["submittedActionRevision"] = json!(format!("sha256:{}", "c".repeat(64)));
+            *response.lock().unwrap() = changed;
+            assert!(
+                client.execute_proposal(&attempt).await.is_err(),
+                "{operation} accepted another submitted revision"
+            );
         }
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn recovery_accepts_a_carried_submission_only_under_the_held_revision() {
+        let (client, _response, server) = proposal_response_client(json!({})).await;
+        let prior_json = transition_document("cancel", "submitted", 1, 2);
+        let prior = proposal(&client, prior_json.clone());
+        let attempt = client
+            .prepare_proposal(
+                &prior,
+                "cancel",
+                json!({}),
+                &BRegIdempotencyKey::parse("carried-recovery").unwrap(),
+            )
+            .unwrap();
+        let mut carried = prior_json.clone();
+        carried["actionRevision"] = json!(format!("sha256:{}", "b".repeat(64)));
+        assert!(client
+            .recover_proposal(&proposal(&client, carried.clone()), &attempt)
+            .is_err());
+        carried["submittedActionRevision"] = prior_json["actionRevision"].clone();
+        assert!(client
+            .recover_proposal(&proposal(&client, carried.clone()), &attempt)
+            .is_ok());
+        carried["submittedActionRevision"] = json!(format!("sha256:{}", "c".repeat(64)));
+        assert!(client
+            .recover_proposal(&proposal(&client, carried), &attempt)
+            .is_err());
         server.abort();
     }
 

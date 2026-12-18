@@ -229,21 +229,24 @@ mod tests {
     use super::*;
 
     #[test]
-    fn list_json_names_a_block_and_omits_the_key_otherwise() {
+    fn list_json_names_a_block_and_a_carried_revision_and_omits_the_keys_otherwise() {
         use registry_breg::proposal_retention::ProposalRetentionListItem;
-        let item = |id: &str, blocked_reason: Option<&str>| ProposalRetentionListItem {
-            action_id: "correct-name".to_owned(),
-            proposal_id: id.to_owned(),
-            submission_version: 1,
-            proposal_state: "submitted".to_owned(),
-            current: true,
-            retention_mode: "retain",
-            pinned: true,
-            eligible_for_erasure: false,
-            detail_erased: false,
-            contract_fingerprint: None,
-            effect_digest: None,
-            blocked_reason: blocked_reason.map(str::to_owned),
+        let item = |id: &str, blocked_reason: Option<&str>, carried: Option<&str>| {
+            ProposalRetentionListItem {
+                action_id: "correct-name".to_owned(),
+                proposal_id: id.to_owned(),
+                submission_version: 1,
+                proposal_state: "submitted".to_owned(),
+                current: true,
+                retention_mode: "retain",
+                pinned: true,
+                eligible_for_erasure: false,
+                detail_erased: false,
+                contract_fingerprint: None,
+                effect_digest: None,
+                blocked_reason: blocked_reason.map(str::to_owned),
+                carried_action_revision: carried.map(str::to_owned),
+            }
         };
         let outcome = ProposalRetentionListOutcome {
             page: ProposalRetentionListPage {
@@ -251,8 +254,13 @@ mod tests {
                     item(
                         "00000000-0000-4000-8000-000000000001",
                         Some("package-changed"),
+                        None,
                     ),
-                    item("00000000-0000-4000-8000-000000000002", None),
+                    item(
+                        "00000000-0000-4000-8000-000000000002",
+                        None,
+                        Some(&format!("sha256:{}", "c".repeat(64))),
+                    ),
                 ],
                 next_cursor: None,
             },
@@ -261,6 +269,11 @@ mod tests {
         let json = serde_json::to_value(&outcome).unwrap();
         assert_eq!(json["proposals"][0]["blockedReason"], "package-changed");
         assert!(json["proposals"][1].get("blockedReason").is_none());
+        assert_eq!(
+            json["proposals"][1]["carriedActionRevision"],
+            format!("sha256:{}", "c".repeat(64))
+        );
+        assert!(json["proposals"][0].get("carriedActionRevision").is_none());
     }
 
     #[test]
