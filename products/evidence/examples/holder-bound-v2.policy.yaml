@@ -1,0 +1,33 @@
+# A minimal version 2 holder-bound verification policy, which accepts a
+# credential carrying a status list reference, read by
+# `evidence verify-presentation --policy` and checked by
+# `evidence check-policy --holder-bound-policy holder-bound-v2.policy.yaml`.
+# Every value comes from the relying party's own retained state, including the
+# key-binding challenge it issued, never the presentation being verified.
+apiVersion: id.registrystack.org/formats/evidence/holder-bound-verification-policy/v2
+kind: EvidenceHolderBoundVerificationPolicy
+subjectBinding: holder-bound
+expectedAssuranceProfile: evidence-grade
+issuedBy: https://evidence.example.org
+providedBy: https://registry.example.org
+requirement: https://registry.example.org/requirements/example/v1
+evidenceType: https://registry.example.org/evidence-types/example/v1
+expectedIssuancePurpose: example.review
+configurationRevision: sha256:0000000000000000000000000000000000000000000000000000000000000000
+expectedSubjects:
+  - role: subject
+    binding: urn:evidence:subject:v1_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+expectedOutputs:
+  - handle: example
+    concept: https://registry.example.org/concepts/example
+    required: true
+    form:
+      type: boolean
+maximumAssertionLifetimeSeconds: 86400
+revokedKeyIds: []
+keyBindingAudience: https://relying-party.example.org
+keyBindingNonce: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+maximumKeyBindingAgeSeconds: 300
+credentialStatus:
+  whenUnavailable: refuse
+  maximumListBytes: 1048576
