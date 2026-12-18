@@ -21,7 +21,8 @@ use registry_evidence::status::{
     StatusListPublisher, StatusReference, TransitionOutcome, TransitionRequest,
 };
 use registry_evidence_verifier::status_list::{
-    check_status, StatusOutcome, StatusPolicy, StatusReference as VerifierReference, StatusUnknown,
+    check_status, StatusOutcome, StatusPolicy, StatusReference as VerifierReference,
+    StatusUnavailable,
 };
 use registry_platform_crypto::{LocalJwkSigner, PrivateJwk, SigningProvider};
 use status_support::{
@@ -292,7 +293,7 @@ async fn a_ledger_outage_serves_the_last_token_until_its_exp_then_nothing() {
     );
     assert_eq!(
         read(&before, &signer, &references[0], expiry),
-        StatusOutcome::Unknown(StatusUnknown::Expired)
+        StatusOutcome::Unavailable(StatusUnavailable::Expired)
     );
 }
 

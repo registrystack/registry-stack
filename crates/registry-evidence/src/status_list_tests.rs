@@ -10,7 +10,8 @@ use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use chrono::{DateTime, TimeDelta, TimeZone, Utc};
 use deadpool_postgres::{Manager, ManagerConfig, Pool, RecyclingMethod, Runtime};
 use registry_evidence_verifier::status_list::{
-    check_status, StatusOutcome, StatusPolicy, StatusReference as VerifierReference, StatusUnknown,
+    check_status, StatusOutcome, StatusPolicy, StatusReference as VerifierReference,
+    StatusUnavailable,
 };
 use registry_platform_crypto::{LocalJwkSigner, PrivateJwk, SigningProvider};
 use serde_json::{json, Value};
@@ -218,10 +219,10 @@ async fn a_published_list_verifies_and_reads_each_entry_through_the_verifier() {
     assert_eq!(check(&token, &signer, 3, at), StatusOutcome::Valid);
     assert_eq!(check(&token, &signer, 4, at), StatusOutcome::Valid);
     assert_eq!(check(&token, &signer, 17, at), StatusOutcome::Suspended);
-    assert_eq!(check(&token, &signer, 42, at), StatusOutcome::Invalid);
+    assert_eq!(check(&token, &signer, 42, at), StatusOutcome::Revoked);
     assert_eq!(
         check(&token, &signer, u64::from(ENTRY_COUNT), at),
-        StatusOutcome::Unknown(StatusUnknown::IndexOutOfBounds)
+        StatusOutcome::Unavailable(StatusUnavailable::IndexOutOfBounds)
     );
 }
 
@@ -232,7 +233,7 @@ async fn a_token_is_refused_and_no_longer_served_once_past_its_exp() {
     let expiry = now() + TimeDelta::seconds(86_400);
     assert_eq!(
         check(&token, &signer, 17, expiry),
-        StatusOutcome::Unknown(StatusUnknown::Expired)
+        StatusOutcome::Unavailable(StatusUnavailable::Expired)
     );
     assert_eq!(
         publisher.served(&list_id(), expiry),
