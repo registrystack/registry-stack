@@ -185,7 +185,7 @@
 //! the generated OpenAPI document and artifact revisions. SQL and Action pins
 //! stay fixed.
 
-use registry_breg::compiler::{compile_project, CompileProfile};
+use registry_breg::compiler::{compile_project, compile_project_with_assets, CompileProfile};
 use registry_breg::contract::{parse_module_yaml, parse_project_yaml};
 use registry_breg::CompiledRegistry;
 use sha2::{Digest, Sha256};
@@ -307,6 +307,64 @@ const ACTION_FINGERPRINTS: &[&str] = &[
     "facility-registry-actions/register-facility: sha256:9aa777aea43dd8f2bdc43499bebae20fc5cd40d905ab614938a74da7652c243a",
     "facility-registry-actions/transfer-facility: sha256:5f346eabb7d4a8f9bf959432ae47de3aaecaa07962d6fec954452848a31e84d4",
     "household-contact-actions/register-household-contact: sha256:cb90f8518169dafc15d6d66ca467e9f1093b5d04afe68c970d91b966e7f7c905",
+];
+
+/// Every open Proposal stores the `definition_revision` of its Action, and an
+/// activation whose candidate revision differs blocks that Proposal. A release
+/// must therefore leave the revision of an unchanged Proposal Action exactly
+/// where the previous release put it. These values are the ones the released
+/// v0.60.0 `bregctl explain actions` reports for the same sources. Change one
+/// only together with the example source it pins, never for a compiler change
+/// alone.
+#[test]
+fn examples_keep_their_proposal_action_revisions() {
+    let root =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../products/breg/examples");
+    let mut revisions = Vec::new();
+    for example in [
+        "facility",
+        "household-head",
+        "minimal",
+        "required-attachment",
+        "reviewed-change",
+    ] {
+        let directory = root.join(example);
+        let project = parse_project_yaml(
+            &std::fs::read(directory.join("registry.yaml")).expect("example project reads"),
+        )
+        .expect("example project parses");
+        let assets = project
+            .functions
+            .iter()
+            .map(|function| registry_breg::contract::ModuleAssetSource {
+                module: None,
+                path: function.source.clone(),
+                bytes: std::fs::read(directory.join(&function.source))
+                    .expect("example function reads"),
+            })
+            .collect::<Vec<_>>();
+        let registry =
+            compile_project_with_assets(&project, &[], &assets, CompileProfile::Authoring)
+                .expect("example compiles");
+        for action in &registry.actions().actions {
+            if action.execution.is_proposal() {
+                revisions.push(format!(
+                    "{example}/{}: {}",
+                    action.id, action.definition_revision
+                ));
+            }
+        }
+    }
+    assert_eq!(revisions, PROPOSAL_ACTION_REVISIONS);
+}
+
+const PROPOSAL_ACTION_REVISIONS: &[&str] = &[
+    "facility/correct-address: sha256:efb20d40704ae6c133b660f2fe3d556b4a00ee5478a5871cf1fd026e7d7b6b7a",
+    "facility/deactivate-facility: sha256:9237300ee419a0014c3b123cc7ac90eb9623cb4c45bba4a65c03936083299f1d",
+    "household-head/propose-application: sha256:d1aea1fe1187354adc8c2c08179fc8f83d4b7cdfdf5fb2a3b3616a73bca21145",
+    "minimal/register-contact: sha256:2a81cd7c0637d4bfd3043ca4643134bde20a92d9e14ba15cd966a8e00d3e40da",
+    "required-attachment/correct-name: sha256:bc33d44acbc56e239cd2c88aa76698302a40bba0bf7298b80317a82c9fc4cb36",
+    "reviewed-change/correct-name: sha256:8a4341db7b059fd10891a142843cc3e16f259ed03651a773f8b7bc8c7e261594",
 ];
 
 #[test]
