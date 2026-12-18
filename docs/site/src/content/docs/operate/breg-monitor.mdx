@@ -228,6 +228,9 @@ On Record, Action and Proposal entries that carry `actingForReference`, use `bas
   `principalReference` still names the calling service's own principal, never the stated actor.
   A `service-stated` entry never carries `callContext`.
 
+An Apply by an own-right caller, such as a steward or reviewer, or by the system names the party the Proposal recorded at Start.
+Its terminal entry carries `actingForReference` without `basis`, because the caller did not name the party, and keeps `principalReference` for the applying actor.
+
 `POST /v1/mandate-checks` (`operationId: mandate-checks.check`) also writes `breg-audit/v3` entries with `basis` (`person-context` or `service-stated`).
 Those entries omit `actingForReference`, `actorReference`, `sourceLabel`, and the run fields, and record `memberships` only when `outcome` is `allowed`.
 
@@ -284,6 +287,10 @@ Use these fields when investigating stated traffic within one activation:
     audit_records_call_context_with_pseudonyms_only,
     bare_party_attempt_with_a_context_key_records_own_token,
     acting_for_terminal_records_reference_and_keeps_memberships_to_committed_writes;
+    crates/registry-breg/src/mutation/proposal.rs, proposal_terminal;
+    crates/registry-breg/tests/support/postgres_acting_for.rs,
+    real_postgres_acting_for_steward_apply_records_the_submitted_party_without_memberships,
+    real_postgres_acting_for_system_apply_commits_only_a_submission_that_passed_submit;
     crates/registry-platform-audit/src/lib.rs, KEYED_HASH_PREFIX, audit_reference_hash,
     hmac_sha256_hex;
     crates/registry-breg/src/api/acting_for.rs, parse_run_headers, enforce_acting_for_header,
