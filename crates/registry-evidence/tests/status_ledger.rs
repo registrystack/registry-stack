@@ -735,7 +735,11 @@ async fn one_transaction_allocates_once() {
 #[tokio::test]
 async fn migration_is_repeatable_and_refuses_a_newer_schema() {
     let ledger = ledger().await;
-    ledger.ledger.migrate(&ledger.reserved).await.unwrap();
+    ledger
+        .ledger
+        .migrate(&ledger.reserved, &ledger.reserved)
+        .await
+        .unwrap();
     let inspector = inspector().await;
     inspector
         .execute(
@@ -747,7 +751,11 @@ async fn migration_is_repeatable_and_refuses_a_newer_schema() {
         )
         .await
         .unwrap();
-    let error = ledger.ledger.migrate(&ledger.reserved).await.unwrap_err();
+    let error = ledger
+        .ledger
+        .migrate(&ledger.reserved, &ledger.reserved)
+        .await
+        .unwrap_err();
     assert!(matches!(error, StatusError::SchemaVersion), "{error:?}");
 }
 

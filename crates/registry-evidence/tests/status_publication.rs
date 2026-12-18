@@ -118,6 +118,46 @@ async fn suspend(test: &TestLedger, reference: &StatusReference) {
     );
 }
 
+#[tokio::test]
+async fn a_runtime_login_apart_from_the_migration_login_issues_and_publishes() {
+    let (test, runtime_role) = status_support::split_login_ledger().await;
+    let issued = allocate_for(
+        &test,
+        &subject("person-one"),
+        http_read(now()),
+        CredentialMembers::Unbound { count: 2 },
+    )
+    .await;
+    suspend(&test, &issued[1]).await;
+    let publisher = publisher(&test);
+    let signer = signer().await;
+
+    let at = now();
+    let report = publisher.publish_all(&signer, at).await.unwrap();
+
+    assert_eq!(report.published, 1, "{report:?}");
+    let served = token(&publisher, &issued[0], at);
+    assert_eq!(read(&served, &signer, &issued[0], at), StatusOutcome::Valid);
+    assert_eq!(
+        read(&served, &signer, &issued[1], at),
+        StatusOutcome::Suspended
+    );
+    // The runtime login can never remove an issued entry.
+    let client = inspector().await;
+    client
+        .batch_execute(&format!("SET ROLE \"{runtime_role}\""))
+        .await
+        .unwrap();
+    let refused = client
+        .execute(&format!("DELETE FROM \"{}\".allocations", test.schema), &[])
+        .await
+        .unwrap_err();
+    assert_eq!(
+        refused.code(),
+        Some(&tokio_postgres::error::SqlState::INSUFFICIENT_PRIVILEGE)
+    );
+}
+
 /// Captures every log line written on this thread while the guard lives.
 #[derive(Clone, Default)]
 struct Captured(Arc<Mutex<Vec<u8>>>);

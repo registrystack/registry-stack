@@ -82,7 +82,11 @@ impl fmt::Debug for SchemaName {
 }
 
 /// Create the schema if needed and apply every migration it lacks.
-pub(crate) async fn migrate(schema: &SchemaName, pool: &ReservedPool) -> Result<(), StatusError> {
+pub(crate) async fn migrate(
+    schema: &SchemaName,
+    pool: &ReservedPool,
+    runtime_role: &str,
+) -> Result<(), StatusError> {
     let mut client = pool.client().await?;
     let transaction = client
         .build_transaction()
@@ -136,8 +140,73 @@ pub(crate) async fn migrate(schema: &SchemaName, pool: &ReservedPool) -> Result<
             .await
             .map_err(|error| StatusError::database(&error))?;
     }
+    grant_runtime_role(&transaction, runtime_role).await?;
     transaction
         .commit()
+        .await
+        .map_err(|error| StatusError::database(&error))
+}
+
+/// Grant `runtime_role`, when it is not the migrating role, what the
+/// runtime reads and writes in the ledger schema: every table and sequence,
+/// and the schema's functions. It reads the migration record but never writes
+/// it, and it is granted no DELETE on allocations, so an issued entry is never
+/// removed through the runtime login. Run on every migration, so a lost
+/// grant is restored at the next start.
+async fn grant_runtime_role(
+    transaction: &tokio_postgres::Transaction<'_>,
+    runtime_role: &str,
+) -> Result<(), StatusError> {
+    let row = transaction
+        .query_one(
+            "SELECT current_user::text, quote_ident($1), quote_ident(current_schema())",
+            &[&runtime_role],
+        )
+        .await
+        .map_err(|error| StatusError::database(&error))?;
+    let migration_role: String = row.get(0);
+    if migration_role == runtime_role {
+        return Ok(());
+    }
+    let role: String = row.get(1);
+    let schema: String = row.get(2);
+    let mut statements = vec![format!("GRANT USAGE ON SCHEMA {schema} TO {role}")];
+    let relations = transaction
+        .query(
+            "SELECT c.relname::text, format('%I.%I', n.nspname, c.relname), c.relkind::text
+             FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+             WHERE n.nspname = current_schema() AND c.relkind IN ('r', 'p', 'S')
+             ORDER BY c.relname",
+            &[],
+        )
+        .await
+        .map_err(|error| StatusError::database(&error))?;
+    for row in relations {
+        let table: String = row.get(0);
+        let name: String = row.get(1);
+        let kind: String = row.get(2);
+        statements.push(match (kind.as_str(), table.as_str()) {
+            ("S", _) => format!("GRANT USAGE, SELECT ON SEQUENCE {name} TO {role}"),
+            (_, "schema_migrations") => format!("GRANT SELECT ON TABLE {name} TO {role}"),
+            (_, "allocations") => format!("GRANT SELECT, INSERT, UPDATE ON TABLE {name} TO {role}"),
+            _ => format!("GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE {name} TO {role}"),
+        });
+    }
+    let functions = transaction
+        .query(
+            "SELECT format('%I.%I(%s)', n.nspname, p.proname, pg_get_function_identity_arguments(p.oid))
+             FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+             WHERE n.nspname = current_schema() AND p.prokind = 'f' ORDER BY 1",
+            &[],
+        )
+        .await
+        .map_err(|error| StatusError::database(&error))?;
+    for row in functions {
+        let name: String = row.get(0);
+        statements.push(format!("GRANT EXECUTE ON FUNCTION {name} TO {role}"));
+    }
+    transaction
+        .batch_execute(&statements.join(";\n"))
         .await
         .map_err(|error| StatusError::database(&error))
 }

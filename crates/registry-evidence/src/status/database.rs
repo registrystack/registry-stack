@@ -82,8 +82,6 @@ impl CredentialStatus {
             DatabaseMember::MigrationUrl,
             1,
         )?);
-        ledger.migrate(&migration).await?;
-        drop(migration);
         let reserved = ReservedPool::new(pool(
             database,
             secrets,
@@ -91,7 +89,8 @@ impl CredentialStatus {
             DatabaseMember::RuntimeUrl,
             DEFAULT_RESERVED_POOL_SIZE,
         )?);
-        drop(reserved.client().await?);
+        ledger.migrate(&migration, &reserved).await?;
+        drop(migration);
         let issuance = IssuancePool::new(pool(
             database,
             secrets,
