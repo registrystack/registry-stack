@@ -3,8 +3,9 @@
 host.mjs and the files it imports, followed through their own relative imports,
 are the modules the function host needs at run time. The release candidate
 check, the release image build, the recipe's Dockerfile, the reference smoke
-run and the CI path selection each list them by hand. A module missing from any
-one list fails here, before a candidate is built.
+run, the reference host's Node.js test copy and the CI path selection each list
+them by hand. A module missing from any one list fails here, before a candidate
+is built.
 """
 
 from __future__ import annotations
@@ -51,19 +52,29 @@ def modules_of(names: list[str]) -> set[str]:
     }
 
 
-def release_candidate_list() -> list[str]:
-    """The files release_candidate.py requires for the functions-host image."""
-    tree = ast.parse((ROOT / "release/scripts/release_candidate.py").read_text(encoding="utf-8"))
+def loop_lists(path: Path, target: str) -> list[list[str]]:
+    """The literal tuples a Python file loops over with the given loop variable."""
+    tree = ast.parse(path.read_text(encoding="utf-8"))
     lists = [
         [element.value for element in node.iter.elts]
         for node in ast.walk(tree)
         if isinstance(node, ast.For)
         and isinstance(node.target, ast.Name)
-        and node.target.id == "filename"
+        and node.target.id == target
         and isinstance(node.iter, ast.Tuple)
         and all(isinstance(element, ast.Constant) for element in node.iter.elts)
     ]
-    return one_list("release_candidate.py", [names for names in lists if "host.mjs" in names])
+    return [names for names in lists if "host.mjs" in names]
+
+
+def release_candidate_list() -> list[str]:
+    """The files release_candidate.py requires for the functions-host image."""
+    return one_list("release_candidate.py", loop_lists(ROOT / "release/scripts/release_candidate.py", "filename"))
+
+
+def host_node_test_list() -> list[str]:
+    """The files test_host_node.py copies to run the reference host's Node.js tests."""
+    return one_list("test_host_node.py", loop_lists(RECIPE / "tests/test_host_node.py", "name"))
 
 
 def build_release_image_list() -> list[str]:
@@ -111,6 +122,7 @@ LISTS = {
     "release/scripts/build-release-image.sh": build_release_image_list,
     "deploy/examples/business-registration/Dockerfile": dockerfile_list,
     "deploy/examples/business-registration/tests/run-reference.sh": run_reference_list,
+    "deploy/examples/business-registration/tests/test_host_node.py": host_node_test_list,
     ".github/scripts/ci_changes.py": ci_changes_list,
 }
 
