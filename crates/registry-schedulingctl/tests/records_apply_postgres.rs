@@ -402,9 +402,12 @@ async fn records_apply_replaces_facts_wholesale_and_audits_each_write() {
         .expect("the runtime configuration loads");
     let resolver = SecretResolver::new([SecretProvider::Environment], "")
         .expect("the environment secret provider configures");
-    let store =
-        PostgresStore::connect_migration(&config.database, &resolver, config.development_witness())
-            .unwrap();
+    let store = PostgresStore::connect_migration(
+        &config.database.as_database_config(),
+        &resolver,
+        config.development_witness(),
+    )
+    .unwrap();
     activate(&config_path);
 
     let report = apply(&config_path, &root.path().join("first.yaml"));
@@ -579,9 +582,12 @@ async fn records_apply_rejects_a_different_deployment_identity_without_writing()
     .expect("the adopted runtime configuration loads");
     let resolver = SecretResolver::new([SecretProvider::Environment], "")
         .expect("the environment secret provider configures");
-    let store =
-        PostgresStore::connect_migration(&config.database, &resolver, config.development_witness())
-            .unwrap();
+    let store = PostgresStore::connect_migration(
+        &config.database.as_database_config(),
+        &resolver,
+        config.development_witness(),
+    )
+    .unwrap();
     activate(&adopted_config);
     apply(&adopted_config, &root.path().join("first.yaml"));
     let (before, _) = store.facts().await.expect("the first records landed");
@@ -755,9 +761,12 @@ async fn records_apply_refuses_a_database_where_this_package_is_not_active() {
         .expect("the runtime configuration loads");
     let resolver = SecretResolver::new([SecretProvider::Environment], "")
         .expect("the environment secret provider configures");
-    let store =
-        PostgresStore::connect_migration(&config.database, &resolver, config.development_witness())
-            .unwrap();
+    let store = PostgresStore::connect_migration(
+        &config.database.as_database_config(),
+        &resolver,
+        config.development_witness(),
+    )
+    .unwrap();
     // The schema is current, so only the missing activation stands between
     // the records and the database.
     store.migrate().await.expect("the schema migrates");

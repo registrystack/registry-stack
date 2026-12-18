@@ -394,7 +394,7 @@ to check only the runtime file. `package` takes exactly one of `--output DIR` or
 `plan` writes nothing. `apply` runs pending schema migrations, activates the package digest, and
 grants the runtime role. Re-applying the active package records nothing only when no migration or
 grant was pending, so run `apply` on every upgrade even if the package digest has not changed.
-Check with `status` that your package's digest is active, the schema version is `103`, and the
+Check with `status` that your package's digest is active, the schema version is `104`, and the
 runtime role mode is `split` when migration and runtime roles are separate. Migration `102` adds
 the register and party fields and leaves existing documents without a party. `serve` never migrates
 the schema, refuses mismatched runtime files, unactivated or mismatched packages, wrong schema versions, or

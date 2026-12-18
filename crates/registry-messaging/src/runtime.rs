@@ -152,9 +152,12 @@ fn database_step(stage: &'static str) -> impl Fn(StoreError) -> RuntimeError {
 pub async fn migrate_from_path(path: impl AsRef<Path>) -> Result<(), RuntimeError> {
     let config = load_config(path.as_ref(), crate::config::DEFAULT_POSTURE)?;
     let secrets = config.secret_resolver()?;
-    let store =
-        PostgresStore::connect_migration(&config.database, &secrets, config.development_witness())
-            .map_err(database_step("migration database configuration"))?;
+    let store = PostgresStore::connect_migration(
+        &config.database.as_database_config(),
+        &secrets,
+        config.development_witness(),
+    )
+    .map_err(database_step("migration database configuration"))?;
     store
         .migrate()
         .await
@@ -199,7 +202,7 @@ pub async fn apply_package(
     let secrets = config.secret_resolver()?;
     let package_digest = loaded.package.digest().to_owned();
     let runtime = PostgresStore::connect_runtime_maintenance(
-        &config.database,
+        &config.database.as_database_config(),
         &secrets,
         config.development_witness(),
     )
@@ -238,7 +241,7 @@ pub async fn activation_plan(
     let loaded = config.load_package()?;
     let secrets = config.secret_resolver()?;
     let store = PostgresStore::connect_runtime_maintenance(
-        &config.database,
+        &config.database.as_database_config(),
         &secrets,
         config.development_witness(),
     )
@@ -257,7 +260,7 @@ pub async fn activation_status(
 ) -> Result<activation::ActivationStatus, RuntimeError> {
     let secrets = config.secret_resolver()?;
     let store = PostgresStore::connect_runtime_maintenance(
-        &config.database,
+        &config.database.as_database_config(),
         &secrets,
         config.development_witness(),
     )
@@ -272,7 +275,7 @@ pub async fn apply_activation(
     let loaded = config.load_package()?;
     let secrets = config.secret_resolver()?;
     let runtime = PostgresStore::connect_runtime_maintenance(
-        &config.database,
+        &config.database.as_database_config(),
         &secrets,
         config.development_witness(),
     )
@@ -281,9 +284,12 @@ pub async fn apply_activation(
         .current_user()
         .await
         .map_err(database_step("runtime role read"))?;
-    let migration =
-        PostgresStore::connect_migration(&config.database, &secrets, config.development_witness())
-            .map_err(database_step("migration database configuration"))?;
+    let migration = PostgresStore::connect_migration(
+        &config.database.as_database_config(),
+        &secrets,
+        config.development_witness(),
+    )
+    .map_err(database_step("migration database configuration"))?;
     let audit = open_audit(config, &secrets, Some("messagingctl")).await?;
     Ok(activation::apply(
         &migration,
@@ -303,7 +309,7 @@ pub async fn apply_activation(
 pub async fn message_reader(config: &RuntimeConfig) -> Result<MessageReader, RuntimeError> {
     let secrets = config.secret_resolver()?;
     let store = PostgresStore::connect_runtime_maintenance(
-        &config.database,
+        &config.database.as_database_config(),
         &secrets,
         config.development_witness(),
     )
@@ -323,7 +329,7 @@ pub async fn message_store(config: &RuntimeConfig) -> Result<MessageStore, Runti
     let secrets = config.secret_resolver()?;
     let audit = Arc::new(open_audit(config, &secrets, Some("messagingctl")).await?);
     let store = PostgresStore::connect_runtime_maintenance(
-        &config.database,
+        &config.database.as_database_config(),
         &secrets,
         config.development_witness(),
     )
@@ -362,9 +368,12 @@ pub async fn erase_expired_as_operator(
     } else {
         None
     };
-    let store =
-        PostgresStore::connect_migration(&config.database, &secrets, config.development_witness())
-            .map_err(database_step("migration database configuration"))?;
+    let store = PostgresStore::connect_migration(
+        &config.database.as_database_config(),
+        &secrets,
+        config.development_witness(),
+    )
+    .map_err(database_step("migration database configuration"))?;
     store
         .ready()
         .await
@@ -474,16 +483,16 @@ pub async fn assemble(
     let loaded = config.load_package()?;
     let secrets = config.secret_resolver()?;
     let store = PostgresStore::connect_runtime(
-        &config.database,
+        &config.database.as_database_config(),
         &secrets,
         config.development_witness(),
-        None,
+        config.database.pool.as_ref(),
     )
     .map_err(database_step("runtime database configuration"))?;
     // The sweep bounds its own statements, so it keeps off the request
     // pool and its session timeouts.
     let retention_store = PostgresStore::connect_runtime_maintenance(
-        &config.database,
+        &config.database.as_database_config(),
         &secrets,
         config.development_witness(),
     )

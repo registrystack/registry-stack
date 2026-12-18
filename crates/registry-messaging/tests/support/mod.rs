@@ -295,10 +295,10 @@ impl Harness {
         let package = Arc::new(load_package(&package_root).expect("the starter").package);
         let secrets = config.secret_resolver().expect("the secret resolver");
         let store = PostgresStore::connect_runtime(
-            &config.database,
+            &config.database.as_database_config(),
             &secrets,
             config.development_witness(),
-            None,
+            config.database.pool.as_ref(),
         )
         .expect("the store");
         let audit = Arc::new(MessagingAudit::new(

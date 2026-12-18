@@ -98,7 +98,7 @@ fn load(path: &Path, declared: DeclaredPosture) -> Result<ProvisionInput, Vec<Di
         migration_url,
         runtime_url,
         ca_pem,
-        transport: provision_transport(database),
+        transport: provision_transport(&database.as_database_config()),
         explicit_settings,
     })
 }

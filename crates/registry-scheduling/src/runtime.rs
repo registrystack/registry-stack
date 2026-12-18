@@ -156,10 +156,14 @@ pub async fn serve_from_path(
     let policy_digest = policy.policy_digest();
     let secrets = secret_resolver(&config)?;
     let call_context = config.call_context_verifier(&secrets)?;
-    let store =
-        PostgresStore::connect_runtime(&config.database, &secrets, config.development_witness())
-            .map_err(database_step("runtime database configuration"))?
-            .with_busy_source_profiles(&config.authentication.oidc.busy_import_profiles);
+    let store = PostgresStore::connect_runtime_pooled(
+        &config.database.as_database_config(),
+        config.database.pool.as_ref(),
+        &secrets,
+        config.development_witness(),
+    )
+    .map_err(database_step("runtime database configuration"))?
+    .with_busy_source_profiles(&config.authentication.oidc.busy_import_profiles);
     store
         .ready()
         .await

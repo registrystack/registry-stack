@@ -891,7 +891,7 @@ pub fn config(runtime: &RuntimeConfig) -> Result<&DeploymentConfig> {
     })
 }
 pub async fn open(runtime: &RuntimeConfig, migration: bool) -> Result<Arc<Store>> {
-    open_named(runtime, migration, None, None).await
+    open_named(runtime, migration, None, runtime.database.pool.as_ref()).await
 }
 pub async fn open_ctl(runtime: &RuntimeConfig, migration: bool) -> Result<Arc<Store>> {
     open_named(
@@ -981,8 +981,9 @@ async fn open_named(
     };
     let url = std::str::from_utf8(raw.expose_secret())
         .map_err(|_| fail("database reference must resolve to UTF-8"))?;
+    let database_config = runtime.database.as_database_config();
     let (mut postgres, verified_tls) = driver_config(
-        &runtime.database,
+        &database_config,
         url,
         runtime.development.as_ref(),
         &|error| {
@@ -996,7 +997,7 @@ async fn open_named(
         &registry_platform_config::resolve_database_host,
     )?;
     let tls = if verified_tls {
-        Some(tls(&runtime.database, &secrets)?)
+        Some(tls(&database_config, &secrets)?)
     } else {
         None
     };

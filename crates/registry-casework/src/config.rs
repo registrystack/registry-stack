@@ -26,8 +26,8 @@ use registry_platform_config::{
 pub use registry_platform_config::{
     AuditKeyConfig, DatabaseConfig, EnvironmentSecretProviderConfig, FileSecretProviderConfig,
     JwksSource, ListenerNetworkExposure, MetricsListenerConfig, OidcClientsConfig,
-    OidcIssuerConfig, PrivateListenerConfig as ListenerConfig, SecretProvidersConfig,
-    TlsTermination,
+    OidcIssuerConfig, PooledDatabaseConfig, PrivateListenerConfig as ListenerConfig,
+    SecretProvidersConfig, TlsTermination,
 };
 use registry_platform_httputil::destination::{
     authored_http_fixed_path, DestinationPolicyError, EventDestinationPolicy,
@@ -341,7 +341,7 @@ pub struct RuntimeConfig {
     #[serde(default)]
     pub metrics_listener: Option<MetricsListenerConfig>,
     pub secret_providers: SecretProvidersConfig,
-    pub database: DatabaseConfig,
+    pub database: PooledDatabaseConfig,
     pub authentication: AuthenticationConfig,
     pub audit: AuditConfig,
     #[serde(default)]

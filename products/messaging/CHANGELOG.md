@@ -14,7 +14,9 @@
   counts exactly what is due; an applied batch only checks whether anything is
   due before it journals. `messagingctl apply` builds the index under a 5
   second lock wait, and every pending migration now waits at most 5 seconds
-  for a table lock.
+  for a table lock. The 5 second `lock_timeout` bounds the wait for each lock,
+  not the upgrade; writes to these tables wait while the index builds, so apply
+  in a quiet window.
 - The runtime request pool opens at most 10 PostgreSQL connections instead of
   32, and its sessions carry a 30 second statement timeout, a 30 second
   idle-in-transaction timeout, server keepalives, and UTC. Options set in the

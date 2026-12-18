@@ -2061,10 +2061,10 @@ mod tests {
             )
             .unwrap();
             let store = PostgresStore::connect_runtime(
-                &config.database,
+                &config.database.as_database_config(),
                 &config.secret_resolver().unwrap(),
                 config.development_witness(),
-                None,
+                config.database.pool.as_ref(),
             )
             .unwrap();
             let dispatch = dispatcher(

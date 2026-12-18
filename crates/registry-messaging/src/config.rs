@@ -25,7 +25,7 @@ use registry_platform_config::{
 pub use registry_platform_config::{
     AdmittedClients, DatabaseConfig, EnvironmentSecretProviderConfig, FileSecretProviderConfig,
     JwksSource as OidcJwksSource, ListenerNetworkExposure, MetricsListenerConfig, PackageClients,
-    PackageClientsError, PackageConfig as RuntimePackageConfig,
+    PackageClientsError, PackageConfig as RuntimePackageConfig, PooledDatabaseConfig,
     PrivateListenerConfig as ListenerConfig, SecretProvidersConfig,
     MAX_ASSERTION_ISSUERS_PER_CLIENT as MAXIMUM_ASSERTION_ISSUERS_PER_CLIENT,
     MAX_ASSERTION_ISSUER_BYTES as MAXIMUM_ASSERTION_ISSUER_BYTES,
@@ -218,7 +218,7 @@ pub struct RuntimeConfig {
     #[serde(default)]
     pub metrics_listener: Option<MetricsListenerConfig>,
     pub secret_providers: SecretProvidersConfig,
-    pub database: DatabaseConfig,
+    pub database: PooledDatabaseConfig,
     pub authentication: AuthenticationConfig,
     pub audit: AuditConfig,
     #[serde(default)]

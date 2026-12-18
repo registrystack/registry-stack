@@ -561,8 +561,8 @@ fn runtime_store(
     secrets: &registry_platform_config::SecretResolver,
 ) -> Result<PostgresStore, RuntimeError> {
     PostgresStore::connect_runtime_with_posture(
-        &config.database,
-        None,
+        &config.database.as_database_config(),
+        config.database.pool.as_ref(),
         secrets,
         config.declared_posture().posture,
         config.development.as_ref(),
@@ -616,7 +616,7 @@ pub async fn apply_activation(
             source,
         })?;
     let migration = PostgresStore::connect_migration_with_posture(
-        &config.database,
+        &config.database.as_database_config(),
         &secrets,
         config.declared_posture().posture,
         config.development.as_ref(),
@@ -670,7 +670,7 @@ pub async fn activated_store_with_pool_size_for_test(
     let package = load_package(config)?;
     let database_id = database_id(config)?;
     let store = PostgresStore::connect_runtime_with_max_size(
-        &config.database,
+        &config.database.as_database_config(),
         &secrets,
         config.declared_posture().posture,
         config.development.as_ref(),

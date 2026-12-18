@@ -45,10 +45,13 @@ pub fn apply(config_path: &Path, records_path: &Path, declared: DeclaredPosture)
             .into_facts();
     let counts = counts(&facts);
     let resolver = secret_resolver(&config)?;
-    let store =
-        PostgresStore::connect_migration(&config.database, &resolver, config.development_witness())
-            .context("the Scheduling migration database configuration is invalid")?
-            .with_busy_source_profiles(&config.authentication.oidc.busy_import_profiles);
+    let store = PostgresStore::connect_migration(
+        &config.database.as_database_config(),
+        &resolver,
+        config.development_witness(),
+    )
+    .context("the Scheduling migration database configuration is invalid")?
+    .with_busy_source_profiles(&config.authentication.oidc.busy_import_profiles);
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()

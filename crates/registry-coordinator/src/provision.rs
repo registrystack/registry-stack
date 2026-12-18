@@ -82,6 +82,7 @@ fn load(path: &Path, declared: DeclaredPosture) -> Result<ProvisionInput, Vec<Di
             )]
         })?;
     let database = &runtime.database;
+    let database_config = database.as_database_config();
     let migration_url = secret_text(
         &resolver,
         DatabaseMember::MigrationUrl,
@@ -96,7 +97,7 @@ fn load(path: &Path, declared: DeclaredPosture) -> Result<ProvisionInput, Vec<Di
         require_runtime_role(
             &runtime_url,
             &deployment.runtime_role,
-            provision_transport(database),
+            provision_transport(&database_config),
         )
         .map_err(|diagnostic| vec![*diagnostic])?;
     }
@@ -117,7 +118,7 @@ fn load(path: &Path, declared: DeclaredPosture) -> Result<ProvisionInput, Vec<Di
         migration_url,
         runtime_url,
         ca_pem,
-        transport: provision_transport(database),
+        transport: provision_transport(&database_config),
         explicit_settings: runtime
             .posture
             .as_ref()

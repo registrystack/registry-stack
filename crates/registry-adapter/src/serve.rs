@@ -18,7 +18,7 @@ use registry_platform_authcommon::{
     validate_compact_access_token, FailedCheck, RefusalNote, RefusalRecorder,
 };
 use registry_platform_config::{
-    DatabaseConfig, DatabasePoolConfig, JwksSource, OidcIssuerConfig,
+    DatabaseConfig, DatabasePoolConfig, JwksSource, OidcIssuerConfig, PooledDatabaseConfig,
     SecretReference as ConfigSecretReference, SecretResolver,
 };
 use registry_platform_oidc::call_context::{
@@ -854,7 +854,7 @@ fn runtime_requirements(
 pub(crate) fn required_database(
     runtime: &AdapterRuntimeConfig,
     needs: registry_adapter_core::StateNeeds,
-) -> Result<Option<&DatabaseConfig>, ServeError> {
+) -> Result<Option<&PooledDatabaseConfig>, ServeError> {
     let decided = registry_adapter_core::database_use(runtime.database.as_ref(), needs)
         .map_err(|required| ServeError::Configuration(required.to_string()))?;
     if decided == registry_adapter_core::DatabaseUse::DeclaredUnused {
@@ -1344,7 +1344,7 @@ struct OpenedStore {
 /// first write claim or retention tick.
 async fn open_store(
     loaded: &Loaded,
-    database: &DatabaseConfig,
+    database: &PooledDatabaseConfig,
     payments: Option<crate::payments::http::PreparedPayments>,
     response_retention_seconds: Option<u64>,
     needs: StoreNeeds,
@@ -1355,16 +1355,17 @@ async fn open_store(
         declares_recovery,
         declares_resume,
     } = needs;
+    let database_config = database.as_database_config();
     let migration = pool(
-        database,
+        &database_config,
         &loaded.resolver,
         PoolRole::Migration,
         loaded.development.as_ref(),
     )?;
     let runtime = pool(
-        database,
+        &database_config,
         &loaded.resolver,
-        PoolRole::Runtime(None),
+        PoolRole::Runtime(database.pool.as_ref()),
         loaded.development.as_ref(),
     )?;
     // Whether the grant step found the runtime role holding everything the
@@ -2616,7 +2617,7 @@ authentication:
         runtime.database.as_mut().unwrap().transport =
             Some(Gated::everywhere(DatabaseTransport::LoopbackPlaintext).unwrap());
         let error = driver_config(
-            runtime.database.as_ref().unwrap(),
+            &runtime.database.as_ref().unwrap().as_database_config(),
             "postgresql://test@127.0.0.1/registry?sslmode=require",
             None,
             DatabaseMember::RuntimeUrl,
@@ -2649,7 +2650,7 @@ authentication:
             .unwrap(),
         );
         let error = pool(
-            runtime.database.as_ref().unwrap(),
+            &runtime.database.as_ref().unwrap().as_database_config(),
             &resolver,
             PoolRole::Runtime(None),
             None,
@@ -2665,7 +2666,7 @@ authentication:
 
     #[test]
     fn verify_full_reaches_the_verified_tls_pool() {
-        let config = static_key_runtime().database.unwrap();
+        let config = static_key_runtime().database.unwrap().as_database_config();
         let (postgres, tls) = driver_config(
             &config,
             "postgresql://app@db.example/registry?sslmode=verify-full",
@@ -2710,7 +2711,7 @@ authentication:
             .unwrap(),
         );
         let (postgres, verified_tls) = driver_config(
-            runtime.database.as_ref().unwrap(),
+            &runtime.database.as_ref().unwrap().as_database_config(),
             "postgresql://app@localhost:5433/adapter",
             None,
             registry_platform_config::DatabaseMember::RuntimeUrl,

@@ -1168,7 +1168,7 @@ pub(super) fn plan(runtime_config: &Path, declared: DeclaredPosture) -> Result<V
     let providers = inputs.provider_refs();
     let candidate = inputs.candidate(&providers);
     let store = PostgresStore::connect_runtime(
-        &inputs.config.database,
+        &inputs.config.database.as_database_config(),
         &inputs.resolver,
         inputs.development.as_ref(),
     )
@@ -1205,7 +1205,7 @@ pub(super) fn apply(
     // only apply resolves the migration credential.
     let runtime_user = {
         let store = PostgresStore::connect_runtime(
-            &inputs.config.database,
+            &inputs.config.database.as_database_config(),
             &inputs.resolver,
             inputs.development.as_ref(),
         )
@@ -1215,7 +1215,7 @@ pub(super) fn apply(
             .context("reading the Casework runtime database role")?
     };
     let store = PostgresStore::connect_migration(
-        &inputs.config.database,
+        &inputs.config.database.as_database_config(),
         &inputs.resolver,
         inputs.development.as_ref(),
     )
@@ -1259,9 +1259,12 @@ pub(super) fn status(runtime_config: &Path, declared: DeclaredPosture) -> Result
         fs::canonicalize(runtime_config).context("resolving Casework runtime configuration")?;
     let resolver = secret_resolver(&config, loaded.development.as_ref())
         .context("configuring Casework secret providers")?;
-    let store =
-        PostgresStore::connect_runtime(&config.database, &resolver, loaded.development.as_ref())
-            .context("the Casework runtime database configuration is invalid")?;
+    let store = PostgresStore::connect_runtime(
+        &config.database.as_database_config(),
+        &resolver,
+        loaded.development.as_ref(),
+    )
+    .context("the Casework runtime database configuration is invalid")?;
     let status = async_runtime()?
         .block_on(store.activation_status())
         .context("reading the Casework activation ledger")?;
@@ -1379,7 +1382,7 @@ pub(super) fn doctor(path: &Path, declared: DeclaredPosture) -> Result<Value> {
     let refs = inputs.provider_refs();
     let candidate = inputs.candidate(&refs);
     let store = PostgresStore::connect_runtime(
-        &inputs.config.database,
+        &inputs.config.database.as_database_config(),
         &inputs.resolver,
         inputs.development.as_ref(),
     )?;

@@ -698,9 +698,13 @@ pub async fn serve_from_path(
         .call_context_verifier(&secrets)
         .map_err(RuntimeError::ConfigurationRefused)?;
     let audit = open_audit(&config, &secrets, None, declared.posture).await?;
-    let store =
-        PostgresStore::connect_runtime(&config.database, &secrets, loaded.development.as_ref())?
-            .with_audit(audit.clone());
+    let store = PostgresStore::connect_runtime_pooled(
+        &config.database.as_database_config(),
+        config.database.pool.as_ref(),
+        &secrets,
+        loaded.development.as_ref(),
+    )?
+    .with_audit(audit.clone());
     store.ready().await?;
     validate_retained_completion_destinations(&store, &config.destinations.hooks).await?;
 
