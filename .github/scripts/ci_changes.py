@@ -2032,6 +2032,9 @@ def classify(
             "crates/registry-bregctl/src/apply_lifecycle.rs",
             # The function host network test renders these release overlays.
             "release/scripts/candidate-host*.compose.yaml",
+            # The runtime module test compares the function host lists here with its imports.
+            "release/scripts/release_candidate.py",
+            "release/scripts/build-release-image.sh",
         ) for path in paths),
         "reference_host_smoke": complete
         or bool(affected & (RSTACK_DEV_HARNESS_PACKAGES | {

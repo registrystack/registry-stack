@@ -3495,6 +3495,22 @@ class CiChangesTest(unittest.TestCase):
         )
         self.assertTrue(outputs["deployment"])
 
+    def test_a_shipped_function_host_module_and_its_lists_run_the_runtime_module_test(self) -> None:
+        # The deployment job runs tests/test_runtime_modules.py, which compares
+        # each list of the function host's modules with its imports.
+        outputs = classify(
+            self.workspace, ("deploy/examples/business-registration/store.mjs",), pull_request=True
+        )
+        selected = {name for name, value in outputs.items() if value is True}
+        self.assertLessEqual(
+            {"deployment", "reference_host_smoke", "service_previews", "chart_cluster", "typescript_clients"},
+            selected,
+        )
+        self.assertFalse(outputs["rust"])
+        for path in ("release/scripts/release_candidate.py", "release/scripts/build-release-image.sh"):
+            with self.subTest(path=path):
+                self.assertTrue(classify(self.workspace, (path,), pull_request=True)["deployment"])
+
     def test_reference_host_function_inputs_run_the_reference_host_job(self) -> None:
         # The deployment job reads no client source. The reference host job runs
         # the service function tests against the built client.
