@@ -11,7 +11,8 @@ import {
   type Desired, type Mapping, type ReleaseHeader,
 } from './mapping.ts'
 
-// Each run reads at most this many header pages and acts on this many periods.
+// Each run reads at most this many header pages and sends to DHIS2 for at most
+// this many periods.
 export const budget = { pageSize: 50, pages: 4, periods: 12, rechecks: 12, reserveMs: 60_000 }
 // Longer than the function's 300-second timeout, so a crashed run's lease lapses.
 const leaseSeconds = 360
@@ -65,6 +66,8 @@ class Run {
   readonly outcomes: PeriodOutcome[] = []
   // Periods this run already acted on or reported, so the scan does not repeat a recheck.
   readonly handled = new Set<string>()
+  // How many times this run sent imports to DHIS2, which the period budget counts.
+  sends = 0
   readonly #ctx: Context
   readonly #mapping: Mapping
   readonly #client: Dhis2Client
@@ -217,6 +220,7 @@ class Run {
     // unknown outcome the next import is not sent, and the read below and the
     // next run decide what DHIS2 holds.
     let stopped: ImportResult | undefined
+    this.sends++
     for (const [changes, strategy] of [[upserts, 'CREATE_AND_UPDATE'], [deletes, 'DELETE']] as const) {
       if (changes.size === 0) continue
       const result = await this.#client.importValues(this.#mapping, changes, strategy, false)
@@ -414,11 +418,13 @@ export async function publish(request: Request, ctx: Context, dependencies: Depe
           break
         }
         const newest = list.reduce((best, header) => header.version > best ? header.version : best, 0)
-        const before = run.outcomes.length
+        // Only a period that sent imports counts, so periods that report the
+        // same attention or state every run cannot hold the scan on one page.
+        const before = run.sends
         await run.guarded(period, newest, () => run.period(period, list))
-        if (run.outcomes.length > before) acted++
+        if (run.sends > before) acted++
       }
-      // A page is passed only when every period on it was handled; otherwise
+      // A page is passed only when every period on it was looked at; otherwise
       // the next run starts on it again, and receipts make that harmless.
       if (!finished) break
       cursor = headers.nextCursor

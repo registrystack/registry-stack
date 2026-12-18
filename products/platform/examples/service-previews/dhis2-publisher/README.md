@@ -64,9 +64,10 @@ Each call is one bounded run. The run:
    confirmed withdrawal (`410 statistical-dataset.version-withdrawn`)
    removes the values it owns.
 4. Reads up to four pages of release headers, newest period first and
-   including withdrawals, and acts on up to 12 periods. It saves its position
-   in the store, so the next run resumes there. A full pass starts again from
-   the first page.
+   including withdrawals, and sends to DHIS2 for up to 12 periods. A period
+   that only reports, such as one that needs the owner, does not count. It
+   saves its position in the store, so the next run resumes there. A full
+   pass starts again from the first page.
 5. Before sending, it reads the period's newest final version that BReg has
    not withdrawn. A period's versions can span two pages, so a final that a
    newer one supersedes is reported as `superseded` and not sent. The next
