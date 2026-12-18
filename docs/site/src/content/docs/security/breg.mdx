@@ -11,7 +11,7 @@ locale: en
 standards_referenced: []
 ---
 
-This page states what Base Registry Engine (BReg) guarantees, what stays outside its trust boundary, the 25 numbered operator obligations, and the 31 accepted residual risks (`BREG-RES-01` to `BREG-RES-31`). Machine-checked invariant rows (`BREG-SEC-NN`) live in `products/breg/contracts/security-invariant-matrix.yaml`. For deployment steps, see [Deploy and serve](../../operate/breg/).
+This page states what Base Registry Engine (BReg) guarantees, what stays outside its trust boundary, the 25 numbered operator obligations, and the 32 accepted residual risks (`BREG-RES-01` to `BREG-RES-32`). Machine-checked invariant rows (`BREG-SEC-NN`) live in `products/breg/contracts/security-invariant-matrix.yaml`. For deployment steps, see [Deploy and serve](../../operate/breg/).
 
 {/* Evidence: products/breg/contracts/security-invariant-matrix.yaml, invariants. */}
 
@@ -547,7 +547,7 @@ Ordered by operator impact, each with condition, consequence, mitigation, and re
 
 ### `BREG-RES-07`: statistical datasets give no confidentiality guarantee
 
-- **Condition / consequence**: independent `minimum-count-and-rounding` suppression/rounding allows reconstruction from totals, zero-cell disclosure, cross-release differencing, and unlimited queries with no privacy budget (no cell-key perturbation). Withdrawal erases stored content only, keeping headers and withdrawal reasons.
+- **Condition / consequence**: independent `minimum-count-and-rounding` suppression/rounding allows reconstruction from totals, zero-cell disclosure, cross-release differencing, and unlimited queries with no privacy budget (no cell-key perturbation). Withdrawal erases stored content only, keeping headers and withdrawal reasons, and release hook deliveries, which carry identifiers only.
 - **Mitigation**: review populations, dimensions, cadence, and release policy (obligation 12). The compiler refuses an authored `minimumCount` below 3 (`BREG-SEC-309`) and reports a `roundingBase` above twice `minimumCount`, which can publish rounded zeros. Related: `BREG-SEC-150` to `BREG-SEC-160`.
 
 ### `BREG-RES-08`: the instance id is not durably bound
@@ -737,6 +737,11 @@ Ordered by operator impact, each with condition, consequence, mitigation, and re
     stated_actor_narrows_and_never_widens,
     not_held_under_a_statement_is_audited_as_service_stated,
     real_postgres_acting_for_system_apply_after_the_submitters_membership_expired. */}
+
+### `BREG-RES-32`: a status extract holds every live Record's key and status values in one file
+
+- **Condition / consequence**: `bregctl data status-extract` writes the named key fields and status field of every live Record of one type to one file, under an export-enabled service profile. Anyone who reads that file before it is removed learns those values for the whole register. BReg refuses encrypted fields, a profile that could leave a Record out without saying so, and a local package that differs from the one BReg serves, but it does not control where the file goes after the run.
+- **Mitigation**: write the extract owner-only to a memory-backed volume that only the reconciling process can read, remove it after the run, and give the export profile only the key and status fields the reconciliation needs. Related: `BREG-SEC-313`, `BREG-SEC-314`.
 
 ## Report a vulnerability
 

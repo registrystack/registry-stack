@@ -35,7 +35,7 @@
 - BREAKING: BReg no longer reads a package sealed by v0.58.x directly. From a
   v0.58.x or v0.59.x seal, activate a v0.60.0 successor first, then upgrade to
   this release. The predecessor refusal and `bregctl check` name v0.60.0 as
-  the next release for a v0.58.x seal.
+  the next release for a v0.58.x seal. Refs #3172.
 - Fixed: a package sealed by a later release whose compiler identity carries a
   member this release does not know is refused as sealed by that later
   release, not as malformed JSON.
@@ -57,6 +57,14 @@
   Rust and Python clients add `statistics_read` and `statistics_batch_read`,
   and the Node client `statisticsRead` and `statisticsBatchRead`. Fixes
   #3050. Fixes #3049.
+- Added: `bregctl data status-extract` writes the status reconciliation
+  extract Evidence checks its credential status ledger against. It reads
+  every live Record of one type from one snapshot, under one export-enabled
+  service profile, and writes each Record's `--field` key fields, its
+  `--status-field` field, and its revision, keyed by compiled field id as a
+  Record hook carries them. It refuses encrypted fields, a profile that could
+  leave a Record out, and a local package that differs from the one BReg
+  serves, and a refused or interrupted run leaves no file. Fixes #3380.
 - Fixed: a Record mutation, Batch, or immediate Action whose caller is canceled
   after its COMMIT was sent, as when a deadline passes during a deferred
   trigger, no longer answers its audit attempt `unfinished` when the change

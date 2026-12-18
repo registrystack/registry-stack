@@ -377,3 +377,6 @@ traceability:
   - {id: BREG-SEC-310, state: enforced, negativeId: BREG-NEG-310, negativeTest: {path: crates/registry-breg/src/audit.rs, name: refusals_of_a_delegated_caller_name_the_actor_by_pseudonym}}
   - {id: BREG-SEC-311, state: enforced, negativeId: BREG-NEG-311, negativeTest: {path: crates/registry-breg/tests/postgres_statistics_http.rs, name: a_cell_selection_answers_exactly_the_matching_cells_of_the_full_read}}
   - {id: BREG-SEC-312, state: enforced, negativeId: BREG-NEG-312, negativeTest: {path: crates/registry-breg/tests/postgres_statistics_http.rs, name: a_batch_read_answers_each_item_as_its_own_read}}
+  - {id: BREG-SEC-313, state: enforced, negativeId: BREG-NEG-313, negativeTest: {path: crates/registry-bregctl/src/status_extract.rs, name: an_encrypted_field_is_refused_before_any_read}}
+  - {id: BREG-SEC-314, state: enforced, negativeId: BREG-NEG-314, negativeTest: {path: crates/registry-bregctl/src/status_extract.rs, name: a_package_mismatch_names_both_sources_and_both_revisions}}
+  - {id: BREG-SEC-315, state: enforced, negativeId: BREG-NEG-315, negativeTest: {path: crates/registry-breg/tests/postgres_statistics_http.rs, name: release_hook_deliveries_sign_identifier_only_bytes_and_refuse_callback_answers}}
