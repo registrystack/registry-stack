@@ -8918,18 +8918,31 @@ fn startup_refuses_a_short_status_key_naming_its_reference() {
     );
 }
 
+/// A requirement declaring `credentialStatus` beside the runtime block passes
+/// the offline check, and startup goes on to open the status database rather
+/// than refusing the deployment. With that database unreachable the runtime
+/// dependency check reports it unavailable, naming no connection value.
 #[test]
-fn startup_refuses_a_requirement_declaring_credential_status_until_issuing_ships() {
+fn a_requirement_declaring_credential_status_starts_against_its_status_database() {
     let deployment = stage_credential_status_deployment();
     declare_credential_status(&deployment);
+    assert_success(
+        &deployment.check(),
+        "Evidence package ",
+        " passed check (1 requirements)\n",
+    );
+    for member in ["status-runtime-url", "status-migration-url"] {
+        deployment.write_secret(member, "postgresql://evidence@127.0.0.1:1/evidence");
+    }
     let output = deployment.check_with_runtime_dependencies();
     let stderr = legacy_diagnostics(&output.stderr);
-    assert_eq!(output.status.code(), Some(1), "{stderr}");
-    assert!(stderr.contains("requirements/adult-status"), "{stderr}");
+    assert_eq!(output.status.code(), Some(3), "{stderr}");
     assert!(
-        stderr.contains("credential status issuing is not available in this release"),
+        stderr.contains("the credential status database is unavailable"),
         "{stderr}"
     );
+    assert!(!stderr.contains("issuing is not available"), "{stderr}");
+    assert!(!stderr.contains("127.0.0.1"), "{stderr}");
 }
 
 #[test]

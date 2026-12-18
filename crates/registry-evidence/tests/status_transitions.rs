@@ -1286,11 +1286,40 @@ async fn a_withdrawal_observed_while_the_signer_runs_is_inherited_at_commit() {
         .await,
         ObservationOutcome::Recorded
     );
-    transaction.commit().await.unwrap();
+    assert_eq!(
+        transaction.commit().await.unwrap(),
+        EntryStatus::Invalid,
+        "the commit reports the status the batch inherited"
+    );
     assert_eq!(
         allocation_row(&ledger, references[0].entry()).await["status"],
         1
     );
+}
+
+#[tokio::test]
+async fn a_batch_with_no_observation_commits_valid() {
+    let ledger = ledger().await;
+    register(&ledger, 1).await;
+    let person = subject("person-8101");
+    let issued_at = now();
+    let fields = registry_evidence::status::AllocationFields {
+        requirement_id: status_support::REQUIREMENT_ID,
+        subject: &person,
+        issued_at,
+        not_after: issued_at + TimeDelta::days(30),
+        source_read: http_read(issued_at),
+    };
+    let mut transaction = ledger
+        .ledger
+        .begin(&ledger.issuance, Duration::from_secs(20))
+        .await
+        .unwrap();
+    transaction
+        .allocate(&fields, CredentialMembers::Unbound { count: 1 })
+        .await
+        .unwrap();
+    assert_eq!(transaction.commit().await.unwrap(), EntryStatus::Valid);
 }
 
 #[tokio::test]

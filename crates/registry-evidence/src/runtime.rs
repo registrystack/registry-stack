@@ -28,7 +28,8 @@ use registry_platform_oidc::{
     },
     ActorKind,
 };
-use serde_json::{Map as JsonMap, Value};
+use registry_platform_sdjwt::SdJwtIssuanceInput;
+use serde_json::{json, Map as JsonMap, Value};
 use thiserror::Error;
 
 use crate::{
@@ -76,7 +77,11 @@ use crate::{
         ResolvedSubjectScope,
     },
     signing::{EvidenceSigner, EvidenceSigningError},
-    status::{PublicationReport, StatusError, StatusListPublisher},
+    status::{
+        AllocationFields, CredentialMembers, CredentialStatus, EntryStatus, HolderDigestKeyRing,
+        HolderKeyThumbprint, PseudonymKeyRing, PublicationReport, SourceRead, StatusError,
+        StatusListPublisher, StatusSubject,
+    },
     EVIDENCE_DEFINITIONS_SCHEMA_V1, EVIDENCE_JWS_MEDIA_TYPE, EVIDENCE_REQUEST_BATCH_MEDIA_TYPE,
     EVIDENCE_REQUEST_BATCH_SCHEMA_V1, EVIDENCE_SD_JWT_VC_BATCH_MEDIA_TYPE,
     EVIDENCE_SD_JWT_VC_MEDIA_TYPE, EVIDENCE_UNSIGNED_ENVELOPE_SCHEMA_V1,
@@ -122,6 +127,10 @@ pub enum RuntimeInitializationError {
     /// names the runtime-file member or the requirement, and a closed cause.
     #[error("the Evidence credential status configuration is refused: {0}")]
     CredentialStatus(crate::config::CredentialStatusStartupFault),
+    /// The credential status database could not be reached or failed while
+    /// the ledger opened. The cause is a closed text with no URL or host.
+    #[error("the credential status database is unavailable: {0}")]
+    CredentialStatusUnavailable(&'static str),
     #[error(transparent)]
     CallContext(#[from] CallContextInitializationFault),
     #[error(transparent)]
@@ -310,6 +319,9 @@ pub struct ValidatedSecretMaterial {
     pub subject_binding_secret: ProtectedSecret,
     pub signer: EvidenceSigner,
     pub jwks: JwksDocument,
+    /// The resolved credential status key rings, when the runtime file has
+    /// a `credentialStatus` block.
+    pub status_keys: Option<(PseudonymKeyRing, HolderDigestKeyRing)>,
 }
 
 /// Secret-derived material needed to prepare an independent verification
@@ -346,16 +358,17 @@ pub async fn validate_secret_material(
     if audit_secret.expose_secret() == verification.subject_binding_secret.expose_secret() {
         return Err(RuntimeInitializationError::Secrets);
     }
-    if let Some(status) = &runtime.credential_status {
-        status
-            .resolve_key_rings(
+    let status_keys = runtime
+        .credential_status
+        .as_ref()
+        .map(|status| {
+            status.resolve_key_rings(
                 secrets,
                 audit_secret.expose_secret(),
                 verification.subject_binding_secret.expose_secret(),
             )
-            .map_err(RuntimeInitializationError::CredentialStatus)?;
-    }
-    crate::config::refuse_credential_status_issuing(&bundle.config)
+        })
+        .transpose()
         .map_err(RuntimeInitializationError::CredentialStatus)?;
 
     Ok(ValidatedSecretMaterial {
@@ -363,6 +376,7 @@ pub async fn validate_secret_material(
         subject_binding_secret: verification.subject_binding_secret,
         signer: verification.signer,
         jwks: verification.jwks,
+        status_keys,
     })
 }
 
@@ -564,6 +578,9 @@ pub struct EvidenceRuntime {
     /// status ledger. The public list route and the credential status
     /// readiness member exist only when it is attached.
     status_lists: Option<Arc<StatusListPublisher>>,
+    /// The open credential status ledger, present when the runtime file has
+    /// a `credentialStatus` block and a requirement declares status.
+    credential_status: Option<Arc<CredentialStatus>>,
 }
 
 #[async_trait]
@@ -732,6 +749,8 @@ struct Startup<A> {
     material: ValidatedSecretMaterial,
     rate_limiter: EvidenceRateLimiter,
     source_diagnostics: Arc<SourceDiagnostics>,
+    secrets: Arc<SecretResolver>,
+    development: Option<registry_platform_config::DevelopmentWitness>,
 }
 
 /// The one startup sequence, shared by `serve` and by the dependency check
@@ -812,7 +831,78 @@ async fn assemble<A>(
         material,
         rate_limiter,
         source_diagnostics,
+        secrets,
+        development: runtime_document.development,
     })
+}
+
+/// Open the credential status ledger when the runtime file has a
+/// `credentialStatus` block and a requirement declares status. A block with
+/// no declaring requirement opens nothing, and no deployment without the
+/// block touches a database.
+async fn open_credential_status<A>(
+    startup: &mut Startup<A>,
+) -> Result<Option<Arc<CredentialStatus>>, RuntimeInitializationError> {
+    let Some(config) = &startup.runtime_config.credential_status else {
+        return Ok(None);
+    };
+    let bundle = startup.kernel.bundle();
+    if !bundle
+        .config
+        .requirements
+        .iter()
+        .any(|requirement| requirement.credential_status.is_some())
+    {
+        return Ok(None);
+    }
+    let (pseudonym_keys, holder_digest_keys) = startup
+        .material
+        .status_keys
+        .take()
+        .ok_or(RuntimeInitializationError::Secrets)?;
+    CredentialStatus::open(
+        config,
+        &bundle.config.service.provider_id,
+        pseudonym_keys,
+        holder_digest_keys,
+        &startup.secrets,
+        startup.development.as_ref(),
+    )
+    .await
+    .map(|status| Some(Arc::new(status)))
+    .map_err(|error| {
+        if error.is_dependency() {
+            RuntimeInitializationError::CredentialStatusUnavailable(status_unavailable_cause(
+                &error,
+            ))
+        } else {
+            RuntimeInitializationError::CredentialStatus(
+                crate::config::CredentialStatusStartupFault::database(status_refusal_cause(&error)),
+            )
+        }
+    })
+}
+
+/// The closed text of a status database failure that lies with the
+/// dependency.
+fn status_unavailable_cause(error: &StatusError) -> &'static str {
+    match error {
+        StatusError::Database(_) => "PostgreSQL refused or failed a statement",
+        StatusError::DeadlineExceeded => "the database did not answer in time",
+        _ => "no connection could be opened",
+    }
+}
+
+/// The closed text of a status database refusal that lies with the
+/// configuration.
+fn status_refusal_cause(error: &StatusError) -> &'static str {
+    match error {
+        StatusError::Configuration(cause) => cause,
+        StatusError::SchemaVersion => {
+            "the status ledger schema has migrations this build does not know"
+        }
+        _ => "the status ledger could not be opened",
+    }
 }
 
 /// The readiness proof both readiness and the lock-free dependency check make
@@ -916,7 +1006,7 @@ impl EvidenceRuntime {
     ) -> Result<Self, RuntimeInitializationError> {
         let posture = deployment.runtime().posture.clone();
         let value = posture.posture();
-        let startup = assemble(
+        let mut startup = assemble(
             deployment,
             authenticator_override,
             async move |destination, secret, key_version| {
@@ -926,6 +1016,10 @@ impl EvidenceRuntime {
             },
         )
         .await?;
+        let credential_status = open_credential_status(&mut startup).await?;
+        let status_lists = credential_status
+            .as_ref()
+            .map(|status| Arc::clone(status.publisher()));
         Ok(Self {
             posture,
             kernel: startup.kernel,
@@ -939,12 +1033,18 @@ impl EvidenceRuntime {
             subject_binding_secret: startup.material.subject_binding_secret,
             rate_limiter: Arc::new(startup.rate_limiter),
             source_diagnostics: startup.source_diagnostics,
-            status_lists: None,
+            status_lists,
+            credential_status,
         })
     }
 
-    /// Attach the status list publisher. Startup attaches it exactly when
-    /// the runtime file configures `credentialStatus`.
+    /// The open credential status ledger, if this deployment issues status.
+    pub fn credential_status(&self) -> Option<&Arc<CredentialStatus>> {
+        self.credential_status.as_ref()
+    }
+
+    /// Attach a status list publisher with no ledger behind this runtime.
+    /// Startup sets the publisher of the ledger it opens itself.
     pub fn attach_status_lists(&mut self, publisher: Arc<StatusListPublisher>) {
         self.status_lists = Some(publisher);
     }
@@ -2308,6 +2408,7 @@ impl EvidenceRuntime {
             stage.valid_until,
             stage.acquisition_deadline,
         );
+        let source_read = status_source_read(stage.extract_published_at, observed_at);
         let (channel, valid_until_cap) =
             construction_channel(stage.presented.as_deref(), source_valid_until);
         let facts = match stage.lookup {
@@ -2553,22 +2654,28 @@ impl EvidenceRuntime {
                         return Err(failure(PlainCode::ServiceUnavailable, "sd-jwt-vc-mapping"));
                     }
                 };
-                // A signing failure is a safe 503. It never falls back to the
-                // signed-JWS or unsigned format.
-                let serialized = match self.signer.sign_sd_jwt_vc(input).await {
-                    Ok(serialized) => serialized,
-                    Err(_) => {
+                // A signing or credential status failure is a safe 503. It
+                // never falls back to the signed-JWS or unsigned format.
+                let status = StatusIssuance::for_release(
+                    requirement,
+                    &resolved.subjects,
+                    &member_scopes,
+                    source_read,
+                );
+                let serialized = match self.sign_sd_jwt_members(vec![input], status).await {
+                    Ok(mut serialized) => serialized.swap_remove(0),
+                    Err(category) => {
                         self.append_failure(
                             &material,
                             operation,
                             AuditDecision::SigningFailure,
-                            "signing",
+                            category,
                             &source_id,
                             &adapter_id,
                             started,
                         )
                         .await?;
-                        return Err(failure(PlainCode::ServiceUnavailable, "signing"));
+                        return Err(failure(PlainCode::ServiceUnavailable, category));
                     }
                 };
                 (
@@ -2584,7 +2691,7 @@ impl EvidenceRuntime {
                 // salts. A failure on any member releases nothing: the container
                 // is assembled in full before the durable release, and there is
                 // no partial batch and no per-member fallback.
-                let mut credentials = Vec::with_capacity(members.len());
+                let mut inputs = Vec::with_capacity(members.len());
                 for (member, holder_key) in members.iter().zip(request.holder_keys.iter()) {
                     let input = match sdjwt_vc::issuance_input(
                         member,
@@ -2609,23 +2716,30 @@ impl EvidenceRuntime {
                             ));
                         }
                     };
-                    match self.signer.sign_sd_jwt_vc(input).await {
-                        Ok(serialized) => credentials.push(serialized),
-                        Err(_) => {
-                            self.append_failure(
-                                &material,
-                                operation,
-                                AuditDecision::SigningFailure,
-                                "signing",
-                                &source_id,
-                                &adapter_id,
-                                started,
-                            )
-                            .await?;
-                            return Err(failure(PlainCode::ServiceUnavailable, "signing"));
-                        }
-                    }
+                    inputs.push(input);
                 }
+                let status = StatusIssuance::for_release(
+                    requirement,
+                    &resolved.subjects,
+                    &member_scopes,
+                    source_read,
+                );
+                let credentials = match self.sign_sd_jwt_members(inputs, status).await {
+                    Ok(credentials) => credentials,
+                    Err(category) => {
+                        self.append_failure(
+                            &material,
+                            operation,
+                            AuditDecision::SigningFailure,
+                            category,
+                            &source_id,
+                            &adapter_id,
+                            started,
+                        )
+                        .await?;
+                        return Err(failure(PlainCode::ServiceUnavailable, category));
+                    }
+                };
                 let envelope = SdJwtVcBatchEnvelope {
                     schema: SD_JWT_VC_BATCH_SCHEMA_V1.to_owned(),
                     envelope_type: SdJwtVcBatchEnvelopeType::SdJwtVcBatchEnvelope,
@@ -3303,6 +3417,7 @@ impl EvidenceRuntime {
             presented: lookup.presented,
             acquisition_deadline: lookup.acquisition_deadline,
             channel_mismatch: lookup.channel_mismatch,
+            extract_published_at: lookup.extract_published_at,
         })
     }
 
@@ -3446,6 +3561,7 @@ impl EvidenceRuntime {
             presented: lookup.presented,
             acquisition_deadline: lookup.acquisition_deadline,
             channel_mismatch: lookup.channel_mismatch,
+            extract_published_at: lookup.extract_published_at,
         })
     }
 
@@ -3664,6 +3780,111 @@ impl EvidenceRuntime {
                     .map_err(|_| failure(PlainCode::ServiceUnavailable, "subject-binding"))
             })
             .collect()
+    }
+
+    /// Sign the mapped SD-JWT VC members of one release. For a requirement
+    /// that declares `credentialStatus`, one issuance transaction allocates
+    /// an entry per member, every member is signed with its `status_list`
+    /// reference while the transaction is open, and the transaction commits
+    /// before any credential is returned. Any ledger, deadline or commit
+    /// failure returns no credential. The error is the safe category the
+    /// caller audits and answers with.
+    async fn sign_sd_jwt_members(
+        &self,
+        inputs: Vec<SdJwtIssuanceInput>,
+        status: Option<StatusIssuance<'_>>,
+    ) -> Result<Vec<String>, &'static str> {
+        const SIGNING: &str = "signing";
+        let Some(status) = status else {
+            let mut signed = Vec::with_capacity(inputs.len());
+            for input in inputs {
+                signed.push(
+                    self.signer
+                        .sign_sd_jwt_vc(input)
+                        .await
+                        .map_err(|_| SIGNING)?,
+                );
+            }
+            return Ok(signed);
+        };
+        let refused = |error: StatusError| {
+            tracing::warn!(
+                error = %error,
+                "credential status allocation failed; no credential is released"
+            );
+            CREDENTIAL_STATUS_CATEGORY
+        };
+        let ledger = self
+            .credential_status
+            .as_ref()
+            .ok_or(CREDENTIAL_STATUS_CATEGORY)?;
+        let subject = status
+            .subject
+            .map(StatusSubject::from_resolved)
+            .ok_or(CREDENTIAL_STATUS_CATEGORY)?;
+        let holders = status
+            .scopes
+            .iter()
+            .filter_map(|scope| match scope {
+                ResolvedSubjectScope::HolderKeyThumbprint(thumbprint) => {
+                    Some(HolderKeyThumbprint::from_base64url(thumbprint))
+                }
+                ResolvedSubjectScope::Audience(_) => None,
+            })
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|_| CREDENTIAL_STATUS_CATEGORY)?;
+        let members = if holders.is_empty() {
+            CredentialMembers::Unbound {
+                count: inputs.len(),
+            }
+        } else if holders.len() == inputs.len() {
+            CredentialMembers::HolderBound(&holders)
+        } else {
+            return Err(CREDENTIAL_STATUS_CATEGORY);
+        };
+        // The ledger stores the instants the credentials carry.
+        let first = inputs.first().ok_or(CREDENTIAL_STATUS_CATEGORY)?;
+        let issued_at =
+            chrono::DateTime::from_timestamp(first.iat, 0).ok_or(CREDENTIAL_STATUS_CATEGORY)?;
+        let not_after =
+            chrono::DateTime::from_timestamp(first.exp, 0).ok_or(CREDENTIAL_STATUS_CATEGORY)?;
+        let mut transaction = ledger
+            .ledger()
+            .begin(ledger.issuance(), ledger.signing_deadline())
+            .await
+            .map_err(refused)?;
+        let references = transaction
+            .allocate(
+                &AllocationFields {
+                    requirement_id: status.requirement_id,
+                    subject: &subject,
+                    issued_at,
+                    not_after,
+                    source_read: status.source_read,
+                },
+                members,
+            )
+            .await
+            .map_err(refused)?;
+        let mut signed = Vec::with_capacity(inputs.len());
+        for (mut input, reference) in inputs.into_iter().zip(&references) {
+            input.status = Some(json!({
+                "status_list": {"idx": reference.idx(), "uri": reference.uri()}
+            }));
+            // Dropping the open transaction on a signing failure rolls the
+            // allocation back.
+            signed.push(
+                self.signer
+                    .sign_sd_jwt_vc(input)
+                    .await
+                    .map_err(|_| SIGNING)?,
+            );
+        }
+        let committed = transaction.commit().await.map_err(refused)?;
+        if committed != EntryStatus::Valid {
+            ledger.publisher().notify_changed();
+        }
+        Ok(signed)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -4202,6 +4423,60 @@ enum SourceStageAudit<'a> {
     PublicCheck(&'a PublicCheckAuditMaterial, Option<&'a TraceId>),
 }
 
+/// The safe category a credential status failure is audited and answered
+/// under.
+const CREDENTIAL_STATUS_CATEGORY: &str = "credential-status";
+
+/// What a status-required release allocates under: the requirement, the
+/// subject its status pseudonym keys, the member scopes that name its holder
+/// keys, and when its source was read.
+struct StatusIssuance<'a> {
+    requirement_id: &'a str,
+    /// The request's first subject. A status-required requirement keys its
+    /// entries by one subject; the first is the requirement's first declared
+    /// subject role.
+    subject: Option<&'a ResolvedSubject>,
+    scopes: &'a [ResolvedSubjectScope],
+    source_read: SourceRead,
+}
+
+impl<'a> StatusIssuance<'a> {
+    /// The allocation for a release of `requirement`, or `None` when the
+    /// requirement declares no `credentialStatus`.
+    fn for_release(
+        requirement: &'a RequirementConfig,
+        subjects: &'a [ResolvedSubject],
+        scopes: &'a [ResolvedSubjectScope],
+        source_read: SourceRead,
+    ) -> Option<Self> {
+        requirement.credential_status.as_ref()?;
+        Some(Self {
+            requirement_id: &requirement.id,
+            subject: subjects.first(),
+            scopes,
+            source_read,
+        })
+    }
+}
+
+/// When the evaluation behind a release read its source: the extract's
+/// `publishedAt` for a route that read a captured extract, and the request
+/// time for any other route.
+fn status_source_read(
+    extract_published_at: Option<chrono::DateTime<Utc>>,
+    observed_at: chrono::DateTime<Utc>,
+) -> SourceRead {
+    match extract_published_at {
+        Some(published_at) => SourceRead::Extract {
+            published_at,
+            evaluation_instant: observed_at,
+        },
+        None => SourceRead::Http {
+            request_time: observed_at,
+        },
+    }
+}
+
 struct SourceStageOutcome {
     lookup: LookupResult,
     source_id: String,
@@ -4212,6 +4487,8 @@ struct SourceStageOutcome {
     /// `lookup` is a no match closed from a holder-presented match the wallet
     /// protocol did not back with presented facts.
     channel_mismatch: bool,
+    /// The earliest `publishedAt` of the extracts the source route held.
+    extract_published_at: Option<chrono::DateTime<Utc>>,
 }
 
 struct AcquiredFacts {
@@ -4740,6 +5017,33 @@ mod tests {
         reason = "tests read back the YAML the code under test wrote, or a published contract or fixture, to assert on it; they read no operator configuration"
     )]
     use super::*;
+    use chrono::TimeZone as _;
+
+    #[test]
+    fn a_release_from_a_captured_extract_counts_as_read_when_it_was_published() {
+        let published_at = Utc.with_ymd_and_hms(2026, 12, 17, 6, 0, 0).unwrap();
+        let observed_at = Utc.with_ymd_and_hms(2026, 12, 18, 9, 30, 0).unwrap();
+        let read = status_source_read(Some(published_at), observed_at);
+        assert!(
+            read == SourceRead::Extract {
+                published_at,
+                evaluation_instant: observed_at,
+            }
+        );
+        assert_eq!(read.instant(), published_at);
+    }
+
+    #[test]
+    fn a_release_from_any_other_source_counts_as_read_at_request_time() {
+        let observed_at = Utc.with_ymd_and_hms(2026, 12, 18, 9, 30, 0).unwrap();
+        let read = status_source_read(None, observed_at);
+        assert!(
+            read == SourceRead::Http {
+                request_time: observed_at
+            }
+        );
+        assert_eq!(read.instant(), observed_at);
+    }
 
     #[test]
     fn bounded_identifier_discovery_projects_a_string_client_contract() {

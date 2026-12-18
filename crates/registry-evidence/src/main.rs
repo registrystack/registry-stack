@@ -1458,6 +1458,7 @@ const DEPLOYMENT_NOT_IMMUTABLE: &str = "deployment input is not immutable";
 const SECRETS_UNAVAILABLE: &str = "runtime secret initialization failed";
 const SOURCES_UNAVAILABLE: &str = "runtime source initialization failed";
 const RATE_LIMIT_UNAVAILABLE: &str = "runtime rate-limit initialization failed";
+const STATUS_DATABASE_UNAVAILABLE: &str = "the credential status database is unavailable";
 
 /// Report a failure of the offline check's compilation step as one
 /// diagnostic under `code`.
@@ -1607,6 +1608,12 @@ fn push_dependency_error(check: &mut OfflineCheck, error: CommandError) {
                     message,
                     "Correct the rateLimits block, then run the check again.",
                 ),
+                STATUS_DATABASE_UNAVAILABLE => unavailable(
+                    check,
+                    "evidence.deployment.credential-status-unavailable",
+                    message,
+                    "Make the credentialStatus database reachable from this host with the configured URLs and trust, then run the check again.",
+                ),
                 DEPENDENCY_UNAVAILABLE => unavailable(
                     check,
                     "evidence.deployment.dependency-unavailable",
@@ -1718,6 +1725,10 @@ fn runtime_initialization_error(error: RuntimeInitializationError) -> CommandErr
             "runtime credential status initialization failed",
             fault.artifact_fault(),
         ),
+        RuntimeInitializationError::CredentialStatusUnavailable(cause) => {
+            tracing::error!(cause, "the credential status database is unavailable");
+            CliError(STATUS_DATABASE_UNAVAILABLE).into()
+        }
         RuntimeInitializationError::Authentication(error) => {
             tracing::error!(%error, "runtime authentication initialization failed");
             CliError("evidence.bundle.invalid-authentication").into()

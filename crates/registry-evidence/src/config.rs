@@ -3034,11 +3034,9 @@ pub enum CredentialStatusStartupFault {
         pointer: String,
         cause: &'static str,
     },
-    #[error("requirement {handle}: {}", ISSUING_UNAVAILABLE)]
-    IssuingUnavailable { handle: String },
+    #[error("the credentialStatus database is refused: {cause}")]
+    Database { cause: &'static str },
 }
-
-const ISSUING_UNAVAILABLE: &str = "credential status issuing is not available in this release; remove credentialStatus from the requirement, or deploy a release that issues credential status";
 
 impl CredentialStatusStartupFault {
     fn key(pointer: impl Into<String>, cause: &'static str) -> Self {
@@ -3048,6 +3046,12 @@ impl CredentialStatusStartupFault {
         }
     }
 
+    /// A refusal of the status database block, with its closed cause.
+    #[must_use]
+    pub const fn database(cause: &'static str) -> Self {
+        Self::Database { cause }
+    }
+
     /// The fault as a deployment diagnostic: the member or requirement it
     /// concerns, and its closed cause.
     pub fn artifact_fault(&self) -> crate::bundle::ArtifactFault {
@@ -3055,9 +3059,9 @@ impl CredentialStatusStartupFault {
             Self::KeyMaterial { pointer, cause } => {
                 crate::bundle::ArtifactFault::new(pointer.clone(), SchemaFault::because(cause))
             }
-            Self::IssuingUnavailable { handle } => crate::bundle::ArtifactFault::new(
-                format!("{}{handle}", crate::bundle::REQUIREMENT_ARTIFACT_PREFIX),
-                SchemaFault::because(ISSUING_UNAVAILABLE),
+            Self::Database { cause } => crate::bundle::ArtifactFault::new(
+                "/credentialStatus/database",
+                SchemaFault::because(cause),
             ),
         }
     }
@@ -3168,26 +3172,6 @@ fn resolve_key_ring(
     let current = keys.next().expect("a ring always has its current key");
     KeyRing::new(current, keys.collect())
         .map_err(|error| CredentialStatusStartupFault::key(at, key_error_cause(error)))
-}
-
-/// Temporary gate: credential status issuing is built in a later change.
-/// Startup calls this after every credential status configuration check has
-/// passed, key material included, and refuses while any requirement declares
-/// `credentialStatus`. The issuing change deletes this function and its one
-/// call.
-pub fn refuse_credential_status_issuing(
-    bundle: &EvidenceConfig,
-) -> Result<(), CredentialStatusStartupFault> {
-    match bundle
-        .requirements
-        .iter()
-        .find(|requirement| requirement.credential_status.is_some())
-    {
-        Some(requirement) => Err(CredentialStatusStartupFault::IssuingUnavailable {
-            handle: requirement.handle.clone(),
-        }),
-        None => Ok(()),
-    }
 }
 
 impl RuntimeConfig {
@@ -15445,7 +15429,6 @@ outboundTls:
             assert!(config.requirements[0].credential_status.is_some());
             assert!(bundle_contract_validator()
                 .is_valid(&bundle_contract_instance(document.as_bytes())));
-            assert!(refuse_credential_status_issuing(&config).is_err());
         }
 
         #[test]
@@ -15478,7 +15461,10 @@ outboundTls:
             let runtime = RuntimeConfig::parse_yaml(RUNTIME.as_bytes()).unwrap();
             assert!(runtime.credential_status.is_none());
             let bundle = EvidenceConfig::parse_yaml(acceptance_fixture().as_bytes()).unwrap();
-            assert!(refuse_credential_status_issuing(&bundle).is_ok());
+            assert!(bundle
+                .requirements
+                .iter()
+                .all(|requirement| requirement.credential_status.is_none()));
             let serialized = serde_json::to_value(&runtime).unwrap();
             assert!(serialized.get("credentialStatus").is_none());
         }
@@ -15617,22 +15603,16 @@ outboundTls:
         }
 
         #[test]
-        fn the_status_issuing_gate_names_the_declaring_requirement() {
-            let document = declaring_document();
-            let config = EvidenceConfig::parse_yaml(document.as_bytes()).unwrap();
-            let fault = refuse_credential_status_issuing(&config).unwrap_err();
-            assert_eq!(
-                fault,
-                CredentialStatusStartupFault::IssuingUnavailable {
-                    handle: "adult-status".to_owned()
-                }
+        fn a_status_database_refusal_names_the_database_member_and_its_cause() {
+            let fault = CredentialStatusStartupFault::database(
+                "a credentialStatus database URL is refused by its transport",
             );
             let artifact = fault.artifact_fault();
-            assert_eq!(artifact.artifact(), "requirements/adult-status");
-            assert!(artifact
-                .fault()
-                .cause()
-                .starts_with("credential status issuing is not available in this release"));
+            assert_eq!(artifact.artifact(), "/credentialStatus/database");
+            assert_eq!(
+                artifact.fault().cause(),
+                "a credentialStatus database URL is refused by its transport"
+            );
         }
     }
 }

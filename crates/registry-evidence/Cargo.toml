@@ -56,6 +56,7 @@ registry-cli-report.workspace = true
 registry-platform-buildinfo.workspace = true
 registry-platform-crypto = { workspace = true, features = ["transit"] }
 registry-platform-config.workspace = true
+registry-platform-postgres.workspace = true
 registry-platform-httpsec = { workspace = true, features = ["server", "refusal-trace-id"] }
 registry-platform-metrics.workspace = true
 registry-platform-httputil.workspace = true
@@ -71,6 +72,7 @@ rand_core.workspace = true
 rhai.workspace = true
 rusqlite.workspace = true
 rustix.workspace = true
+rustls.workspace = true
 schemars = { workspace = true, features = ["chrono04"] }
 serde.workspace = true
 serde_json.workspace = true
@@ -81,6 +83,7 @@ time.workspace = true
 tempfile.workspace = true
 tokio.workspace = true
 tokio-postgres.workspace = true
+tokio-postgres-rustls.workspace = true
 tower.workspace = true
 tower-http = { workspace = true, features = ["cors"] }
 tracing.workspace = true

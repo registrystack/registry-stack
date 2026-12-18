@@ -10,6 +10,7 @@
 //! the server, role or database default isolation level is.
 
 mod apply;
+mod database;
 mod error;
 mod inheritance;
 mod issuance;
@@ -26,6 +27,7 @@ mod schema;
 mod transition;
 
 pub use apply::MappingRegistration;
+pub use database::CredentialStatus;
 pub use error::{SqlState, StatusError};
 
 pub use inheritance::{inherited_status, ObservedStatus, SourceRead};

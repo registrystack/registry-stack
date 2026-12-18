@@ -468,6 +468,15 @@ async fn without_a_publisher_readiness_and_metrics_say_nothing_of_credential_sta
         .contains("evidence_credential_status_observation_age_seconds"));
 }
 
+/// A deployment with no `credentialStatus` block opens no status ledger and
+/// attaches no publisher: nothing reaches for a database.
+#[tokio::test]
+async fn a_deployment_without_the_status_block_opens_no_ledger() {
+    let fixture = acceptance_runtime().await;
+    assert!(fixture.runtime.credential_status().is_none());
+    assert!(fixture.runtime.status_lists().is_none());
+}
+
 #[test]
 fn serving_a_list_logs_no_index_and_no_token() {
     let logs = capture_evidence_logs(|| async {

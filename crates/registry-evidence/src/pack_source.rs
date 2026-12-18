@@ -337,6 +337,9 @@ pub struct AcquiredLookup {
     /// back with presented facts, and `lookup` was closed to no match. The
     /// wallet answered; the pack route broke its result contract.
     pub channel_mismatch: bool,
+    /// The earliest `publishedAt` of the captured extracts the route held,
+    /// or `None` for a route that reads no extract.
+    pub extract_published_at: Option<DateTime<Utc>>,
 }
 
 impl std::fmt::Debug for PackSourceExecutor {
@@ -657,6 +660,7 @@ impl PackSourceExecutor {
                 presented,
                 acquisition_deadline: acquisition.deadline(),
                 channel_mismatch: false,
+                extract_published_at: acquisition.extract_published_at(),
             }),
             // Fail closed to the answer the wallet protocol gave: no facts
             // were verified, so nothing the route claimed is released, and
@@ -668,6 +672,7 @@ impl PackSourceExecutor {
                 presented: None,
                 acquisition_deadline: acquisition.deadline(),
                 channel_mismatch: true,
+                extract_published_at: acquisition.extract_published_at(),
             }),
             Err(error) => Err(PackSourceFailure::categorical(error)),
         }
