@@ -9545,7 +9545,8 @@ async fn readiness_status_and_admission_fail_fast_under_held_admission_lock() {
     .await
     .unwrap();
 
-    // First `/ready` probe (cold BindingReadiness cache) must fail fast with 503.
+    // `/ready` runs its binding scan in a lock-free `REPEATABLE READ READ ONLY`
+    // transaction, so it stays 200 without blocking on `admission_lock`.
     let started = std::time::Instant::now();
     let ready = tokio::time::timeout(
         std::time::Duration::from_secs(5),
@@ -9554,25 +9555,25 @@ async fn readiness_status_and_admission_fail_fast_under_held_admission_lock() {
     .await
     .expect("/ready must not hang under held admission_lock")
     .unwrap();
-    assert_eq!(ready.status(), 503);
+    assert_eq!(ready.status(), 200);
     assert!(
-        started.elapsed() < std::time::Duration::from_secs(5),
+        started.elapsed() < std::time::Duration::from_secs(2),
         "/ready took {:?}",
         started.elapsed()
     );
 
-    // `deployment-status` must fail fast instead of queueing indefinitely.
+    // `deployment-status` also runs lock-free `REPEATABLE READ READ ONLY` so
+    // it observes status immediately without competing for `admission_lock`.
     let started = std::time::Instant::now();
     let status_store = deployment::open_ctl(&runtime, false).await.unwrap();
-    let status_err = tokio::time::timeout(
+    tokio::time::timeout(
         std::time::Duration::from_secs(5),
         deployment::check_status(&status_store, &runtime, workflows.digest()),
     )
     .await
     .expect("deployment-status must not hang under held admission_lock")
-    .unwrap_err();
-    assert_eq!(status_err.code, "store-unavailable", "{status_err:?}");
-    assert!(started.elapsed() < std::time::Duration::from_secs(5));
+    .expect("lock-free deployment-status must succeed while admission_lock is held");
+    assert!(started.elapsed() < std::time::Duration::from_secs(2));
 
     // HTTP admission (`POST /v1/runs`) must fail fast with 503 instead of
     // holding a pool slot indefinitely.

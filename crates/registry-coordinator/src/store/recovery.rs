@@ -948,14 +948,34 @@ impl Store {
         self.check_runtime_bindings_waiting(runtime, None).await
     }
 
-    /// The same check for `/ready`, bounded by `ADMISSION_LOCK_TIMEOUT` so
-    /// probes fail fast instead of piling up past Kubernetes probe deadlines.
+    /// The same check for `/ready`, run in a `REPEATABLE READ READ ONLY`
+    /// transaction without acquiring `admission_lock` so periodic readiness
+    /// probes never stall or cause `503` failures on overlapping workflow
+    /// admissions. Admissions still re-check live bindings under their own
+    /// exclusive lock.
     pub(crate) async fn check_runtime_bindings_for_readiness(
         &self,
         runtime: &crate::runtime::RuntimeConfig,
     ) -> Result<()> {
-        self.check_runtime_bindings_waiting(runtime, Some(ADMISSION_LOCK_TIMEOUT))
+        let mut client = self.client().await.map_err(unavailable)?;
+        let tx = client
+            .build_transaction()
+            .isolation_level(tokio_postgres::IsolationLevel::RepeatableRead)
+            .read_only(true)
+            .start()
             .await
+            .map_err(unavailable)?;
+        let refused = self
+            .scan_live_definitions(&tx, Some(runtime), false)
+            .await?;
+        self.verify_transaction(&tx).await.map_err(unavailable)?;
+        tx.commit().await.map_err(unavailable)?;
+        drop(client);
+        for run in &refused {
+            self.hold_definition_refused(run.run_id, &run.finding_code)
+                .await?;
+        }
+        Ok(())
     }
 
     async fn check_runtime_bindings_waiting(
@@ -985,16 +1005,26 @@ impl Store {
     }
 
     /// The same check for an operator's status report, which holds nothing:
-    /// the report may observe a deployment an earlier version still serves.
-    /// Bounded by `ADMISSION_LOCK_TIMEOUT` so `deployment-status` fails fast
-    /// when `admission_lock` is saturated. Returns every live run whose
-    /// retained definition this version refuses, held or not.
+    /// runs in a `REPEATABLE READ READ ONLY` transaction without taking
+    /// `admission_lock`, so status checks neither stall behind nor block
+    /// workflow admissions. Returns every live run whose retained definition
+    /// this version refuses, held or not.
     pub(crate) async fn observe_runtime_bindings(
         &self,
         runtime: &crate::runtime::RuntimeConfig,
     ) -> Result<Vec<HeldRun>> {
-        self.observe_runtime_bindings_waiting(runtime, Some(ADMISSION_LOCK_TIMEOUT))
+        let mut client = self.client().await.map_err(unavailable)?;
+        let tx = client
+            .build_transaction()
+            .isolation_level(tokio_postgres::IsolationLevel::RepeatableRead)
+            .read_only(true)
+            .start()
             .await
+            .map_err(unavailable)?;
+        let refused = self.scan_live_definitions(&tx, Some(runtime), true).await?;
+        self.verify_transaction(&tx).await.map_err(unavailable)?;
+        tx.commit().await.map_err(unavailable)?;
+        Ok(refused)
     }
 
     /// The same observation for `plan`, which a controller may call on every
