@@ -276,6 +276,7 @@ execution:
 ```
 
 Grant `add` with `writableAttachments` for uploads and `get` with `readableAttachments` for disclosure (no removal operation exists in this release, files follow attachment byte verification and Proposal detail retention).
+While a Proposal is a draft, only the person who attached a file can download it: anyone else is refused with `404 resource.not-found`, so they attach the document again themselves.
 Expose additions to reviewers with a `type: additions` `reviewContext` field.
 Proposal hooks without a `transitions` filter also receive `added`, `asked`, `answered`, and `messaged`, so set an explicit `transitions` filter if your receiver handles only a subset.
 
