@@ -1,16 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 
-use std::{
-    fmt,
-    sync::{Arc, Mutex},
-    time::Duration,
-};
+use std::{fmt, sync::Arc, time::Duration};
 
 use async_trait::async_trait;
 use registry_platform_crypto::PrivateJwk;
 use registry_platform_httputil::client::{
-    BearerToken, ExchangeAuthorization, ExchangeContext, PrivateKeyJwt, PrivateKeyJwtConfig,
-    SubjectTokenType, TokenError, TokenProvider, UpstreamSubjectToken,
+    ExchangeAuthorization, ExchangeContext, PrivateKeyJwt, PrivateKeyJwtConfig, SubjectTokenType,
+    TokenError, TokenProvider, UpstreamSubjectToken,
 };
 use url::Url;
 
@@ -114,31 +110,32 @@ pub struct DelegationOptions {
 }
 
 struct DelegationConfig {
-    token_endpoint: Url,
-    client_id: String,
-    key: PrivateJwk,
-    assertion_audience: String,
     gateway_resource: String,
-    downstream_resource: String,
-    downstream_scopes: Vec<String>,
+    downstream_scopes: usize,
     attempt_timeout: Duration,
     generation: String,
+    /// The exchanging client, built once per binding. Every call shares its
+    /// key probe and HTTP connection pool to the token endpoint, and still
+    /// performs its own exchange: an exchange never reads or replaces this
+    /// client's token cache.
+    exchange: Arc<PrivateKeyJwt>,
     actor: Arc<PrivateKeyJwt>,
 }
 
 impl DelegationConfig {
-    fn exchange_provider(&self) -> Result<PrivateKeyJwt, TokenError> {
-        PrivateKeyJwt::new(
-            client_config(
-                &self.token_endpoint,
-                &self.client_id,
-                &self.assertion_audience,
-                &self.key,
-                self.attempt_timeout,
-            )
-            .with_resource(self.downstream_resource.clone())
-            .with_scopes(self.downstream_scopes.iter().cloned()),
-        )
+    fn upstream_authorization(
+        &self,
+        caller: &VerifiedCaller,
+        actor: Arc<PrivateKeyJwt>,
+    ) -> Result<ProviderAuthorization, AuthorizationError> {
+        let (context, subject) = self.exchange_inputs(caller)?;
+        let authorization = ExchangeAuthorization::upstream(
+            Arc::clone(&self.exchange),
+            context,
+            subject,
+            Some(actor),
+        )?;
+        Ok(ProviderAuthorization::new(Arc::new(authorization)))
     }
 
     fn exchange_inputs(
@@ -161,75 +158,14 @@ impl DelegationConfig {
     }
 }
 
-enum LazyExchangeState {
-    Pending {
-        context: ExchangeContext,
-        subject: UpstreamSubjectToken,
-    },
-    Ready(Arc<ExchangeAuthorization>),
-    Failed,
-}
-
-/// Defers `PrivateKeyJwt` key-probe and HTTP-client construction until a tool
-/// actually requests a downstream bearer token. Tools that never call a
-/// downstream service (such as static listings or locally refused arguments)
-/// pay zero exchange-client setup cost while keeping per-call RFC 8693 exchange
-/// semantics intact for every call that does.
-struct LazyUpstreamAuthorization {
-    config: Arc<DelegationConfig>,
-    state: Mutex<LazyExchangeState>,
-}
-
-impl LazyUpstreamAuthorization {
-    fn new(
-        config: Arc<DelegationConfig>,
-        context: ExchangeContext,
-        subject: UpstreamSubjectToken,
-    ) -> Self {
-        Self {
-            config,
-            state: Mutex::new(LazyExchangeState::Pending { context, subject }),
-        }
-    }
-
-    fn resolve(&self) -> Result<Arc<ExchangeAuthorization>, TokenError> {
-        let mut state = self
-            .state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        match &*state {
-            LazyExchangeState::Ready(authorization) => return Ok(Arc::clone(authorization)),
-            LazyExchangeState::Failed => return Err(TokenError::Unavailable),
-            LazyExchangeState::Pending { .. } => {}
-        }
-        let LazyExchangeState::Pending { context, subject } =
-            std::mem::replace(&mut *state, LazyExchangeState::Failed)
-        else {
-            unreachable!("checked Pending above");
-        };
-        let exchange = self.config.exchange_provider()?;
-        let authorization = Arc::new(ExchangeAuthorization::upstream(
-            exchange,
-            context,
-            subject,
-            Some(Arc::clone(&self.config.actor)),
-        )?);
-        *state = LazyExchangeState::Ready(Arc::clone(&authorization));
-        Ok(authorization)
-    }
-}
-
-#[async_trait]
-impl TokenProvider for LazyUpstreamAuthorization {
-    async fn bearer_token(&self) -> Result<BearerToken, TokenError> {
-        let authorization = self.resolve()?;
-        authorization.bearer_token().await
-    }
-}
-
 /// Per-binding delegation from the verified inbound caller to one downstream resource.
+///
+/// Each call gets its own exchange context, which performs no exchange until
+/// a tool requests a downstream bearer token and then exchanges once for that
+/// call. Calls share one exchanging client, so they skip its key probe and
+/// reuse its connections to the token endpoint.
 pub struct Delegation {
-    config: Arc<DelegationConfig>,
+    config: DelegationConfig,
 }
 
 impl Delegation {
@@ -254,40 +190,28 @@ impl Delegation {
             .with_resource(options.gateway_resource.clone()),
         )
         .map_err(AuthorizationError::from)?;
-        let config = Arc::new(DelegationConfig {
-            token_endpoint: options.token_endpoint,
-            client_id: options.client_id,
-            key: options.private_key,
-            assertion_audience: options.assertion_audience,
-            gateway_resource: options.gateway_resource,
-            downstream_resource: options.downstream_resource,
-            downstream_scopes: options.downstream_scopes,
-            attempt_timeout: options.attempt_timeout,
-            generation: options.generation,
-            actor: Arc::new(actor),
-        });
-        config
-            .exchange_provider()
-            .map_err(AuthorizationError::from)?;
-        Ok(Self { config })
-    }
-
-    #[cfg(test)]
-    fn authorization_with_actor(
-        &self,
-        caller: &VerifiedCaller,
-        actor: Arc<PrivateKeyJwt>,
-    ) -> Result<ProviderAuthorization, AuthorizationError> {
-        let (context, subject) = self.config.exchange_inputs(caller)?;
-        let authorization = ExchangeAuthorization::upstream(
-            self.config
-                .exchange_provider()
-                .map_err(AuthorizationError::from)?,
-            context,
-            subject,
-            Some(actor),
-        )?;
-        Ok(ProviderAuthorization::new(Arc::new(authorization)))
+        let exchange = PrivateKeyJwt::new(
+            client_config(
+                &options.token_endpoint,
+                &options.client_id,
+                &options.assertion_audience,
+                &options.private_key,
+                options.attempt_timeout,
+            )
+            .with_resource(options.downstream_resource)
+            .with_scopes(options.downstream_scopes.iter().cloned()),
+        )
+        .map_err(AuthorizationError::from)?;
+        Ok(Self {
+            config: DelegationConfig {
+                gateway_resource: options.gateway_resource,
+                downstream_scopes: options.downstream_scopes.len(),
+                attempt_timeout: options.attempt_timeout,
+                generation: options.generation,
+                exchange: Arc::new(exchange),
+                actor: Arc::new(actor),
+            },
+        })
     }
 
     #[cfg(test)]
@@ -296,12 +220,17 @@ impl Delegation {
     }
 
     #[cfg(test)]
+    pub(crate) fn exchange_for_test(&self) -> Arc<PrivateKeyJwt> {
+        Arc::clone(&self.config.exchange)
+    }
+
+    #[cfg(test)]
     pub(crate) fn authorization_with_actor_for_test(
         &self,
         caller: &VerifiedCaller,
         actor: Arc<PrivateKeyJwt>,
     ) -> Result<ProviderAuthorization, AuthorizationError> {
-        self.authorization_with_actor(caller, actor)
+        self.config.upstream_authorization(caller, actor)
     }
 }
 
@@ -309,7 +238,7 @@ impl fmt::Debug for Delegation {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
             .debug_struct("Delegation")
-            .field("downstream_scopes", &self.config.downstream_scopes.len())
+            .field("downstream_scopes", &self.config.downstream_scopes)
             .field("attempt_timeout", &self.config.attempt_timeout)
             .finish_non_exhaustive()
     }
@@ -320,10 +249,8 @@ impl AuthorizationFactory for Delegation {
         &self,
         caller: &VerifiedCaller,
     ) -> Result<ProviderAuthorization, AuthorizationError> {
-        let (context, subject) = self.config.exchange_inputs(caller)?;
-        Ok(ProviderAuthorization::new(Arc::new(
-            LazyUpstreamAuthorization::new(Arc::clone(&self.config), context, subject),
-        )))
+        self.config
+            .upstream_authorization(caller, Arc::clone(&self.config.actor))
     }
 }
 

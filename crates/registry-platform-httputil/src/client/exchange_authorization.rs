@@ -499,7 +499,13 @@ struct CachedExchange {
 /// a new assertion from their owning authority, which can refuse a revoked
 /// grant.
 pub struct ExchangeAuthorization {
-    exchange: PrivateKeyJwt,
+    /// The exchanging client. An upstream instance may share it with other
+    /// contexts: exchanges never read or replace its token cache, so sharing
+    /// reuses its HTTP connections and nothing else.
+    exchange: Arc<PrivateKeyJwt>,
+    /// DNS-pinned fetch rules for this context's exchanges, applied without
+    /// changing a client other contexts may share.
+    fetch_url_policy: Option<crate::FetchUrlPolicy>,
     context: ExchangeContext,
     source: SubjectSource,
     renewable: bool,
@@ -513,7 +519,7 @@ impl ExchangeAuthorization {
     /// discarded, so a previously used provider cannot bypass the new rules.
     #[must_use]
     pub fn with_fetch_url_policy(mut self, policy: crate::FetchUrlPolicy) -> Self {
-        self.exchange.set_fetch_url_policy(policy);
+        self.fetch_url_policy = Some(policy);
         self.cached = RwLock::new(None);
         // Discarding that token also returns the one exchange a non-renewable
         // context allows. This method consumes the provider, so the client
@@ -562,7 +568,7 @@ impl ExchangeAuthorization {
             });
         }
         Self::build(
-            exchange,
+            Arc::new(exchange),
             context,
             SubjectSource::Assertion(Arc::new(source)),
             false,
@@ -598,12 +604,22 @@ impl ExchangeAuthorization {
     /// for the downstream service; its outbound policy is set when it is
     /// constructed, because [`Self::with_fetch_url_policy`] applies to the
     /// exchange provider only.
+    ///
+    /// `exchange` may be an owned provider or one shared through an [`Arc`].
+    /// A host that delegates on every call builds one exchange provider at
+    /// startup and passes it to each context, so each call skips the key
+    /// probe and reuses one HTTP connection pool to the token endpoint. Every
+    /// context still performs its own exchange: an exchange never reads or
+    /// replaces the provider's token cache, and the token it issues stays with
+    /// this instance. [`Self::with_fetch_url_policy`] applies to this context's
+    /// exchanges and leaves a shared provider unchanged.
     pub fn upstream(
-        exchange: PrivateKeyJwt,
+        exchange: impl Into<Arc<PrivateKeyJwt>>,
         context: ExchangeContext,
         subject: UpstreamSubjectToken,
         actor: Option<Arc<PrivateKeyJwt>>,
     ) -> Result<Self, TokenError> {
+        let exchange = exchange.into();
         if context.grant_id.is_some() {
             return Err(TokenError::Configuration {
                 reason: "an upstream subject token cannot carry a grant context",
@@ -641,11 +657,16 @@ impl ExchangeAuthorization {
                 reason: "an authority source requires a grant context",
             });
         }
-        Self::build(exchange, context, SubjectSource::Assertion(source), true)
+        Self::build(
+            Arc::new(exchange),
+            context,
+            SubjectSource::Assertion(source),
+            true,
+        )
     }
 
     fn build(
-        exchange: PrivateKeyJwt,
+        exchange: Arc<PrivateKeyJwt>,
         context: ExchangeContext,
         source: SubjectSource,
         renewable: bool,
@@ -656,6 +677,7 @@ impl ExchangeAuthorization {
         }
         Ok(Self {
             exchange,
+            fetch_url_policy: None,
             context,
             source,
             renewable,
@@ -850,7 +872,12 @@ impl TokenProvider for ExchangeAuthorization {
                 // receipt, not the time before acquisition began.
                 self.validate_assertion(&assertion, now_seconds()?)?;
                 self.exchange
-                    .exchange_acquired(&assertion.jwt, SubjectTokenType::Jwt, None)
+                    .exchange_acquired(
+                        &assertion.jwt,
+                        SubjectTokenType::Jwt,
+                        None,
+                        self.fetch_url_policy.as_ref(),
+                    )
                     .await?
             }
             SubjectSource::Upstream { subject, actor } => {
@@ -871,7 +898,12 @@ impl TokenProvider for ExchangeAuthorization {
                 // the resource server still enforces the scopes it requires on
                 // the token itself.
                 self.exchange
-                    .exchange_acquired(&subject.token, subject.token_type, actor_token.as_ref())
+                    .exchange_acquired(
+                        &subject.token,
+                        subject.token_type,
+                        actor_token.as_ref(),
+                        self.fetch_url_policy.as_ref(),
+                    )
                     .await?
             }
         };
@@ -903,6 +935,10 @@ impl fmt::Debug for ExchangeAuthorization {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ExchangeAuthorization")
             .field("exchange", &self.exchange)
+            .field(
+                "context_uses_dns_pinned_fetch",
+                &self.fetch_url_policy.is_some(),
+            )
             .field("context", &self.context)
             .field("renewable", &self.renewable)
             .field(
@@ -1791,6 +1827,206 @@ mod tests {
                 "urn:ietf:params:oauth:grant-type:token-exchange",
             ]
         );
+    }
+
+    /// A token endpoint that counts the TCP connections it accepts and records
+    /// the grant type of every form it reads. Each connection answers request
+    /// after request with one bearer token until the client closes it, as an
+    /// HTTP/1.1 server keeps a connection alive unless told otherwise.
+    struct KeepAliveTokenEndpoint {
+        token_endpoint: Url,
+        connections: Arc<std::sync::atomic::AtomicUsize>,
+        grants: Arc<std::sync::Mutex<Vec<String>>>,
+    }
+
+    impl KeepAliveTokenEndpoint {
+        fn start() -> Self {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let token_endpoint = format!("http://{}/token", listener.local_addr().unwrap())
+                .parse()
+                .unwrap();
+            let connections = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let grants = Arc::new(std::sync::Mutex::new(Vec::new()));
+            let (accepted, recorded) = (Arc::clone(&connections), Arc::clone(&grants));
+            std::thread::spawn(move || {
+                for stream in listener.incoming() {
+                    let Ok(stream) = stream else { return };
+                    accepted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    let recorded = Arc::clone(&recorded);
+                    std::thread::spawn(move || Self::serve(stream, &recorded));
+                }
+            });
+            Self {
+                token_endpoint,
+                connections,
+                grants,
+            }
+        }
+
+        fn serve(stream: std::net::TcpStream, grants: &std::sync::Mutex<Vec<String>>) {
+            use std::io::{BufRead as _, Read as _, Write as _};
+            const BODY: &str = r#"{"access_token":"issued-credential","token_type":"Bearer","issued_token_type":"urn:ietf:params:oauth:token-type:access_token","expires_in":300}"#;
+            let mut writer = stream.try_clone().unwrap();
+            let mut reader = std::io::BufReader::new(stream);
+            loop {
+                let mut line = String::new();
+                let mut length = 0;
+                loop {
+                    line.clear();
+                    if reader.read_line(&mut line).unwrap_or(0) == 0 {
+                        return;
+                    }
+                    let header = line.trim_end();
+                    if header.is_empty() {
+                        break;
+                    }
+                    if let Some((name, value)) = header.split_once(':') {
+                        if name.eq_ignore_ascii_case("content-length") {
+                            length = value.trim().parse().unwrap();
+                        }
+                    }
+                }
+                let mut body = vec![0; length];
+                if reader.read_exact(&mut body).is_err() {
+                    return;
+                }
+                let grant = url::form_urlencoded::parse(&body)
+                    .find(|(name, _)| name == "grant_type")
+                    .map(|(_, value)| value.into_owned())
+                    .unwrap_or_default();
+                grants.lock().unwrap().push(grant);
+                // One write, so the head and body reach the client together.
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\r\n{BODY}",
+                    BODY.len()
+                );
+                if writer.write_all(response.as_bytes()).is_err() {
+                    return;
+                }
+            }
+        }
+
+        fn exchange_provider(&self) -> PrivateKeyJwt {
+            PrivateKeyJwt::new(
+                super::super::private_key_jwt::PrivateKeyJwtConfig::new(
+                    self.token_endpoint.clone(),
+                    "portal-client",
+                    key(),
+                )
+                .with_audience("https://issuer.example")
+                .with_resource("urn:records")
+                .with_scopes(["records:read"]),
+            )
+            .unwrap()
+        }
+
+        fn connections(&self) -> usize {
+            self.connections.load(std::sync::atomic::Ordering::SeqCst)
+        }
+
+        fn grants(&self) -> Vec<String> {
+            self.grants.lock().unwrap().clone()
+        }
+    }
+
+    /// Delegated calls arrive as separate requests, not back to back. The
+    /// pause lets the HTTP client return a finished connection to its idle
+    /// pool before the next call looks for one.
+    async fn between_calls() {
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+
+    const TOKEN_EXCHANGE_GRANT: &str = "urn:ietf:params:oauth:grant-type:token-exchange";
+
+    #[tokio::test]
+    async fn a_shared_exchange_provider_keeps_one_connection_and_exchanges_once_per_context() {
+        let endpoint = KeepAliveTokenEndpoint::start();
+        let deadline = now_seconds().unwrap() + 120;
+        let shared = Arc::new(endpoint.exchange_provider());
+        for person in ["person-1", "person-2", "person-3"] {
+            let provider = ExchangeAuthorization::upstream(
+                Arc::clone(&shared),
+                context(person, deadline),
+                upstream_subject(SubjectTokenType::AccessToken, deadline),
+                None,
+            )
+            .unwrap();
+            let first = provider.bearer_token().await.unwrap();
+            let again = provider.bearer_token().await.unwrap();
+            assert_eq!(first.expose(), again.expose());
+            between_calls().await;
+        }
+        assert_eq!(
+            endpoint.grants(),
+            [TOKEN_EXCHANGE_GRANT; 3],
+            "every context performs its own exchange and none is shared across contexts"
+        );
+        assert_eq!(
+            endpoint.connections(),
+            1,
+            "every exchange rides the shared provider's kept-alive connection"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_exchange_provider_built_per_context_opens_a_connection_per_context() {
+        // The control for the test above: the endpoint does tell a fresh
+        // client per context from one shared client.
+        let endpoint = KeepAliveTokenEndpoint::start();
+        let deadline = now_seconds().unwrap() + 120;
+        for person in ["person-1", "person-2", "person-3"] {
+            ExchangeAuthorization::upstream(
+                endpoint.exchange_provider(),
+                context(person, deadline),
+                upstream_subject(SubjectTokenType::AccessToken, deadline),
+                None,
+            )
+            .unwrap()
+            .bearer_token()
+            .await
+            .unwrap();
+            between_calls().await;
+        }
+        assert_eq!(endpoint.grants(), [TOKEN_EXCHANGE_GRANT; 3]);
+        assert_eq!(endpoint.connections(), 3);
+    }
+
+    #[tokio::test]
+    async fn a_fetch_policy_applies_to_its_own_context_and_never_to_the_shared_provider() {
+        let endpoint = KeepAliveTokenEndpoint::start();
+        let deadline = now_seconds().unwrap() + 120;
+        let shared = Arc::new(endpoint.exchange_provider());
+        let context_for = |person| {
+            ExchangeAuthorization::upstream(
+                Arc::clone(&shared),
+                context(person, deadline),
+                upstream_subject(SubjectTokenType::AccessToken, deadline),
+                None,
+            )
+            .unwrap()
+        };
+
+        let strict = context_for("person-1").with_fetch_url_policy(crate::FetchUrlPolicy::strict());
+        assert!(matches!(
+            strict.bearer_token().await,
+            Err(TokenError::Configuration {
+                reason: "the token endpoint is not permitted by the outbound fetch policy"
+            })
+        ));
+        assert!(endpoint.grants().is_empty());
+
+        context_for("person-2").bearer_token().await.unwrap();
+        between_calls().await;
+        context_for("person-3")
+            .with_fetch_url_policy(crate::FetchUrlPolicy::https_or_loopback())
+            .bearer_token()
+            .await
+            .unwrap();
+        assert_eq!(endpoint.grants(), [TOKEN_EXCHANGE_GRANT; 2]);
+        // The DNS-pinned exchange uses a client of its own, never the shared
+        // provider's pool.
+        assert_eq!(endpoint.connections(), 2);
+        assert!(format!("{shared:?}").contains("uses_dns_pinned_fetch: false"));
     }
 
     #[test]

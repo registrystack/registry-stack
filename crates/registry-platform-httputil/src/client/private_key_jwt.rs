@@ -674,10 +674,6 @@ impl PrivateKeyJwt {
                 == scopes.iter().collect::<std::collections::BTreeSet<_>>()
     }
 
-    pub(super) fn set_fetch_url_policy(&mut self, policy: FetchUrlPolicy) {
-        self.fetch_url_policy = Some(policy);
-    }
-
     /// Exchange one externally signed JWT assertion for an access token.
     ///
     /// The resource and scopes are fixed when this provider is constructed.
@@ -686,7 +682,7 @@ impl PrivateKeyJwt {
     /// cache, including when two tasks use the same client concurrently.
     /// The consuming resource server must verify the returned token's bounds.
     pub async fn exchange(&self, subject_token: &str) -> Result<BearerToken, TokenError> {
-        self.exchange_acquired(subject_token, SubjectTokenType::Jwt, None)
+        self.exchange_acquired(subject_token, SubjectTokenType::Jwt, None, None)
             .await
             .map(|acquired| acquired.token)
     }
@@ -701,7 +697,7 @@ impl PrivateKeyJwt {
             });
         }
         let acquired = self
-            .exchange_for_subject(id_token, SubjectTokenType::IdToken, None)
+            .exchange_for_subject(id_token, SubjectTokenType::IdToken, None, None)
             .await?;
         Ok(ExchangedIdToken {
             access_token: acquired.token,
@@ -713,15 +709,25 @@ impl PrivateKeyJwt {
 
     /// Exchange `subject_token` of the stated type, optionally presenting
     /// `actor_token` as the access token of the party acting for the subject.
+    ///
+    /// A stated `fetch_url_policy` replaces this provider's own for this one
+    /// request, so a provider shared by many contexts is never changed by the
+    /// policy one of them applies.
     pub(super) async fn exchange_acquired(
         &self,
         subject_token: &str,
         subject_token_type: SubjectTokenType,
         actor_token: Option<&BearerToken>,
+        fetch_url_policy: Option<&FetchUrlPolicy>,
     ) -> Result<AcquiredToken, TokenError> {
         self.exchange_binding()?;
-        self.exchange_for_subject(subject_token, subject_token_type, actor_token)
-            .await
+        self.exchange_for_subject(
+            subject_token,
+            subject_token_type,
+            actor_token,
+            fetch_url_policy,
+        )
+        .await
     }
 
     async fn exchange_for_subject(
@@ -729,6 +735,7 @@ impl PrivateKeyJwt {
         subject_token: &str,
         subject_token_type: SubjectTokenType,
         actor_token: Option<&BearerToken>,
+        fetch_url_policy: Option<&FetchUrlPolicy>,
     ) -> Result<AcquiredToken, TokenError> {
         if subject_token.is_empty()
             || subject_token.len() > super::MAX_ASSERTION_BYTES
@@ -746,6 +753,7 @@ impl PrivateKeyJwt {
                 subject_token_type,
                 actor_token,
             }),
+            fetch_url_policy,
         )
         .await
     }
@@ -776,6 +784,7 @@ impl PrivateKeyJwt {
                     redirect_uri,
                     code_verifier,
                 }),
+                None,
             )
             .await?;
         Ok(RedeemedAuthorizationCode {
@@ -802,6 +811,7 @@ impl PrivateKeyJwt {
                 redirect_uri,
                 code_verifier,
             }),
+            None,
             None,
         )
         .await?
@@ -1015,7 +1025,7 @@ impl PrivateKeyJwt {
     /// `monotonic_now` is what the cache deadline of whatever it issues is
     /// measured from.
     async fn acquire(&self, now: i64, monotonic_now: Instant) -> Result<AcquiredToken, TokenError> {
-        self.acquire_for_grant(now, monotonic_now, Grant::ClientCredentials)
+        self.acquire_for_grant(now, monotonic_now, Grant::ClientCredentials, None)
             .await
     }
 
@@ -1024,9 +1034,10 @@ impl PrivateKeyJwt {
         now: i64,
         monotonic_now: Instant,
         grant: Grant<'_>,
+        fetch_url_policy: Option<&FetchUrlPolicy>,
     ) -> Result<AcquiredToken, TokenError> {
         let answer = self
-            .post_grant(now, &grant, self.resource.as_deref())
+            .post_grant(now, &grant, self.resource.as_deref(), fetch_url_policy)
             .await?;
         let status = answer.status;
         let issued: IssuedToken = answer.into_token_response().await?;
@@ -1110,11 +1121,14 @@ impl PrivateKeyJwt {
         Err(TokenError::ScopeNarrowed)
     }
 
+    /// `fetch_url_policy`, when stated, replaces the configured policy for
+    /// this request only.
     async fn post_grant(
         &self,
         now: i64,
         grant: &Grant<'_>,
         resource: Option<&str>,
+        fetch_url_policy: Option<&FetchUrlPolicy>,
     ) -> Result<token_endpoint::Answer, TokenError> {
         let assertion = self.sign_assertion(now)?;
         // The assertion is a credential, so it lives in a scrubbed buffer here
@@ -1172,7 +1186,7 @@ impl PrivateKeyJwt {
         token_endpoint::post_form(
             Transport {
                 http: &self.http,
-                fetch_url_policy: self.fetch_url_policy.as_ref(),
+                fetch_url_policy: fetch_url_policy.or(self.fetch_url_policy.as_ref()),
                 request_timeout: self.request_timeout,
                 connect_timeout: self.connect_timeout,
                 user_agent: self.user_agent.as_deref(),

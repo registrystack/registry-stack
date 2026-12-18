@@ -25,6 +25,7 @@ postgres = [
     "dep:registry-platform-httputil",
     "dep:tokio",
     "dep:tokio-postgres",
+    "dep:tracing",
     "dep:url",
 ]
 receiver = ["dep:registry-platform-crypto", "time/parsing"]
@@ -57,6 +58,7 @@ thiserror.workspace = true
 time = { workspace = true, features = ["serde-well-known", "formatting"] }
 tokio = { workspace = true, features = ["macros", "rt", "sync", "time"], optional = true }
 tokio-postgres = { workspace = true, optional = true }
+tracing = { workspace = true, optional = true }
 url = { workspace = true, optional = true }
 uuid.workspace = true
 

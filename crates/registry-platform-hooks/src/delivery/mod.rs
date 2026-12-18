@@ -37,6 +37,7 @@
 //! schema name and delivery source identity.
 
 mod audit;
+mod backlog;
 mod connection;
 mod destination;
 mod identity;

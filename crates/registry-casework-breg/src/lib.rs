@@ -46,13 +46,13 @@ struct CachedBinding<T> {
 static SOURCE_PROJECTION_WARNINGS: OnceLock<Mutex<BTreeSet<(String, String)>>> = OnceLock::new();
 
 struct DelegatedDisplayExchange {
-    token_endpoint: Url,
-    client_id: String,
-    key: PrivateJwk,
-    assertion_audience: String,
-    resource: String,
-    scopes: Vec<String>,
+    scopes: usize,
     generation: String,
+    /// The exchanging client, built once per provider. Every delegated read
+    /// shares its key probe and HTTP connection pool to the token endpoint,
+    /// and still performs its own exchange: an exchange never reads or
+    /// replaces this client's token cache.
+    exchange: Arc<PrivateKeyJwt>,
     actor: Arc<PrivateKeyJwt>,
 }
 
@@ -78,20 +78,18 @@ impl DelegatedDisplayExchange {
             ))
             .map_err(|_| ReviewContextError::Invalid)?,
         );
-        PrivateKeyJwt::new(
-            Self::client_config(&token_endpoint, &client_id, &key, &assertion_audience)
-                .with_resource(resource.clone())
-                .with_scopes(scopes.iter().cloned()),
-        )
-        .map_err(|_| ReviewContextError::Invalid)?;
+        let exchange = Arc::new(
+            PrivateKeyJwt::new(
+                Self::client_config(&token_endpoint, &client_id, &key, &assertion_audience)
+                    .with_resource(resource)
+                    .with_scopes(scopes.iter().cloned()),
+            )
+            .map_err(|_| ReviewContextError::Invalid)?,
+        );
         Ok(Self {
-            token_endpoint,
-            client_id,
-            key,
-            assertion_audience,
-            resource,
-            scopes,
+            scopes: scopes.len(),
             generation,
+            exchange,
             actor,
         })
     }
@@ -113,17 +111,6 @@ impl DelegatedDisplayExchange {
         credential: EphemeralCredential<'_>,
         context: &DelegatedCredentialContext,
     ) -> Result<BearerToken, ReviewContextError> {
-        let exchange = PrivateKeyJwt::new(
-            Self::client_config(
-                &self.token_endpoint,
-                &self.client_id,
-                &self.key,
-                &self.assertion_audience,
-            )
-            .with_resource(self.resource.clone())
-            .with_scopes(self.scopes.iter().cloned()),
-        )
-        .map_err(|_| ReviewContextError::Unavailable)?;
         let exchange_context = ExchangeContext::first_party(
             context.issuer(),
             context.subject(),
@@ -139,7 +126,7 @@ impl DelegatedDisplayExchange {
         )
         .map_err(|_| ReviewContextError::Denied)?;
         ExchangeAuthorization::upstream(
-            exchange,
+            Arc::clone(&self.exchange),
             exchange_context,
             subject,
             Some(Arc::clone(&self.actor)),
@@ -156,7 +143,7 @@ impl std::fmt::Debug for DelegatedDisplayExchange {
         formatter
             .debug_struct("DelegatedDisplayExchange")
             .field("resource", &"<configured>")
-            .field("scopes", &self.scopes.len())
+            .field("scopes", &self.scopes)
             .field("generation", &"<configured>")
             .finish_non_exhaustive()
     }
@@ -1319,6 +1306,29 @@ mod version_tests {
                 ("registry_principal".into(), json!("staff-subject")),
                 ("registry_purpose".into(), json!("facility-review")),
             ])
+        );
+
+        // A later read shares the provider's one exchanging client and still
+        // performs a fresh exchange of its own.
+        let shared = Arc::clone(&exchange.exchange);
+        exchange
+            .bearer(
+                EphemeralCredential::new(&subject),
+                &DelegatedCredentialContext::verified(
+                    server.issuer(),
+                    "staff-subject".into(),
+                    CASEWORK_RESOURCE.into(),
+                    expires_at,
+                ),
+            )
+            .await
+            .expect("a second delegated read exchanges again");
+        assert_eq!(server.exchange_observations().len(), 2);
+        assert!(Arc::ptr_eq(&shared, &exchange.exchange));
+        assert_eq!(
+            Arc::strong_count(&shared),
+            2,
+            "no exchange context outlives its read or keeps a copy of the client"
         );
     }
 
