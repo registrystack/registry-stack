@@ -2,11 +2,14 @@
 
 #![cfg(all(feature = "postgres-test", feature = "tooling", unix))]
 
+#[path = "support/frozen_snapshot.rs"]
+mod frozen_snapshot;
 #[path = "support/postgres_harness.rs"]
 mod postgres_harness;
 
 use std::{collections::BTreeSet, fs, os::unix::fs::PermissionsExt as _, time::Duration};
 
+use frozen_snapshot::{frozen_snapshot, FrozenEffect, FrozenGuard, FrozenWrite};
 use postgres_harness::TestDatabase;
 use registry_breg::compiler::{compile_project, module_digest, CompileProfile};
 use registry_breg::contract::NormalizationStep;
@@ -5693,50 +5696,13 @@ async fn real_postgres_field_encryption_flip_seals_resumes_and_drops_the_plainte
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn real_postgres_field_encryption_flip_retains_pre_boundary_plaintext_history() {
     let database = TestDatabase::create(1).await;
-    database
-        .admin
-        .batch_execute("CREATE EXTENSION btree_gist")
-        .await
-        .expect("administrator installs the required extension");
-
-    let prior = compile_variant(Variant::EncryptedBase);
-    let initial_fingerprint = initial_fingerprint(&database, &prior).await;
-    let initial =
-        prepare_and_load_initial_variant(Variant::EncryptedBase, &prior, &initial_fingerprint);
-    let active = apply(&database, &initial, ApplyPrecondition::InitialActivation)
-        .await
-        .expect("retain scenario initial package activates");
-    let secrets = (0..5)
-        .map(|index| format!("retain-secret-{index}"))
-        .collect::<Vec<_>>();
-    seed_flip_rows(&database, &prior, &secrets, false).await;
-
-    let candidate = compile_variant(Variant::EncryptedFlipOn);
-    let statements = flip_compiler_statements(
-        &active,
-        &prior,
-        &candidate,
-        ReviewedFieldEncryptionHistory::RetainPlaintextHistory,
-    );
-    let target_fingerprint =
-        encrypted_flip_target_fingerprint(&database, &prior, &candidate, &statements).await;
-    let source = encrypted_flip_source(FlipSourceRequest {
-        id: "retain-secret",
-        current: &active,
-        prior: &prior,
-        candidate: &candidate,
-        final_fingerprint: &target_fingerprint,
-        history: ReviewedFieldEncryptionHistory::RetainPlaintextHistory,
-        rehearsed_rows: 5,
-        pre_sql: None,
-    });
-    let package = prepare_and_load_reviewed(
-        &active,
-        &prior,
-        Variant::EncryptedFlipOn,
-        &target_fingerprint,
-        source,
-    );
+    let RetainFlip {
+        active,
+        prior,
+        candidate,
+        target_fingerprint,
+        package,
+    } = retain_flip_scenario(&database).await;
     let keys = flip_key_source();
 
     // A pre-flip guard snapshot can retain plaintext even when neither the
@@ -5765,17 +5731,25 @@ async fn real_postgres_field_encryption_flip_retains_pre_boundary_plaintext_hist
             &[
                 &request_id,
                 &fingerprint,
-                &serde_json::json!({
-                    "originatingPackage": active.activation_id,
-                    "effects": [],
-                    "applicationPreconditions": {"targets": [{
-                        "id": "guard-asset",
-                        "entityId": "asset",
-                        "recordId": Uuid::from_u128(1).to_string(),
-                        "expectedRevision": 1,
-                        "values": {"secret": guard_plaintext}
-                    }]}
-                }),
+                &frozen_snapshot(
+                    &active.activation_id,
+                    FrozenEffect {
+                        entity: "asset",
+                        write: FrozenWrite::Patch {
+                            record: Uuid::from_u128(1),
+                            base_revision: 1,
+                        },
+                        field: "code",
+                        before: None,
+                        after: serde_json::json!("code-b"),
+                    },
+                    Some(FrozenGuard {
+                        entity: "asset",
+                        record: Uuid::from_u128(1),
+                        field: "secret",
+                        value: serde_json::json!(guard_plaintext),
+                    }),
+                ),
             ],
         )
         .await
@@ -5835,6 +5809,185 @@ async fn real_postgres_field_encryption_flip_retains_pre_boundary_plaintext_hist
             .0,
         "completed"
     );
+    database.cleanup().await;
+}
+
+/// A retain-plaintext-history flip of `asset.secret` over five seeded rows,
+/// reviewed and loaded but not applied.
+struct RetainFlip {
+    active: ExpectedRegistryIdentity,
+    prior: CompiledRegistry,
+    candidate: CompiledRegistry,
+    target_fingerprint: String,
+    package: VerifiedPackage,
+}
+
+async fn retain_flip_scenario(database: &TestDatabase) -> RetainFlip {
+    database
+        .admin
+        .batch_execute("CREATE EXTENSION btree_gist")
+        .await
+        .expect("administrator installs the required extension");
+
+    let prior = compile_variant(Variant::EncryptedBase);
+    let initial_fingerprint = initial_fingerprint(database, &prior).await;
+    let initial =
+        prepare_and_load_initial_variant(Variant::EncryptedBase, &prior, &initial_fingerprint);
+    let active = apply(database, &initial, ApplyPrecondition::InitialActivation)
+        .await
+        .expect("retain scenario initial package activates");
+    let secrets = (0..5)
+        .map(|index| format!("retain-secret-{index}"))
+        .collect::<Vec<_>>();
+    seed_flip_rows(database, &prior, &secrets, false).await;
+
+    let candidate = compile_variant(Variant::EncryptedFlipOn);
+    let statements = flip_compiler_statements(
+        &active,
+        &prior,
+        &candidate,
+        ReviewedFieldEncryptionHistory::RetainPlaintextHistory,
+    );
+    let target_fingerprint =
+        encrypted_flip_target_fingerprint(database, &prior, &candidate, &statements).await;
+    let source = encrypted_flip_source(FlipSourceRequest {
+        id: "retain-secret",
+        current: &active,
+        prior: &prior,
+        candidate: &candidate,
+        final_fingerprint: &target_fingerprint,
+        history: ReviewedFieldEncryptionHistory::RetainPlaintextHistory,
+        rehearsed_rows: 5,
+        pre_sql: None,
+    });
+    let package = prepare_and_load_reviewed(
+        &active,
+        &prior,
+        Variant::EncryptedFlipOn,
+        &target_fingerprint,
+        source,
+    );
+    RetainFlip {
+        active,
+        prior,
+        candidate,
+        target_fingerprint,
+        package,
+    }
+}
+
+/// The interlock and the operator preflight read the frozen snapshot Submit
+/// stores. A frozen Create and a frozen Patch that set the field, with no
+/// request-target copy beside them, still hold its plaintext: the preflight
+/// counts both and the retain-plaintext flip refuses until they are erased.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn real_postgres_field_encryption_flip_sees_frozen_effect_plaintext() {
+    let database = TestDatabase::create(1).await;
+    let RetainFlip {
+        active,
+        prior,
+        candidate,
+        package,
+        ..
+    } = retain_flip_scenario(&database).await;
+    let plaintext = ["frozen-create-canary", "frozen-patch-canary"];
+    let writes = [
+        FrozenWrite::Create {
+            record: Uuid::from_u128(0xFE80),
+        },
+        FrozenWrite::Patch {
+            record: Uuid::from_u128(1),
+            base_revision: 1,
+        },
+    ];
+    let requests = [Uuid::from_u128(0xFE81), Uuid::from_u128(0xFE82)];
+    for ((request_id, write), value) in requests.iter().zip(writes).zip(plaintext) {
+        let snapshot = frozen_snapshot(
+            &active.activation_id,
+            FrozenEffect {
+                entity: "asset",
+                write,
+                field: "secret",
+                before: None,
+                after: serde_json::json!(value),
+            },
+            None,
+        );
+        database
+            .admin
+            .execute(
+                "INSERT INTO registry_internal.registry_proposal_state
+                     (action_id, proposal_id, owner_reference, state,
+                      submission_version, workflow_revision)
+                 VALUES ('encryption-request', $1, 'owner:hash', 'cancelled', 1, 1)",
+                &[request_id],
+            )
+            .await
+            .expect("frozen request state inserts");
+        database
+            .admin
+            .execute(
+                "INSERT INTO registry_internal.registry_proposal_submissions
+                     (action_id, proposal_id, submission_version, input_revision,
+                      contract_fingerprint, effect_digest, snapshot)
+                 VALUES ('encryption-request', $1, 1, 1, $2, $3, $4)",
+                &[
+                    request_id,
+                    &snapshot["contractFingerprint"].as_str().unwrap(),
+                    &snapshot["effectDigest"].as_str().unwrap(),
+                    &snapshot,
+                ],
+            )
+            .await
+            .expect("frozen submission inserts");
+    }
+
+    let predecessor_baseline =
+        CompiledRegistryMigrationBaseline::from_compiled(&active.package_digest, &prior);
+    let (mut migration, migration_task) = database.connect_migration().await;
+    let report = preflight_field_encryption_backfill(
+        &mut migration,
+        FieldEncryptionBackfillPreflightRequest {
+            posture: package.posture(),
+            expected: &active,
+            migration_role: &database.migration_role,
+            timeouts: FieldEncryptionBackfillTimeouts::new(
+                Duration::from_secs(5),
+                Duration::from_secs(5),
+            )
+            .expect("preflight timeouts are bounded"),
+            registry: &candidate,
+            plan: package
+                .reviewed_migration_plan()
+                .expect("the successor carries its reviewed plan"),
+            predecessor_baseline: Some(&predecessor_baseline),
+            target_package_revision: package.package_digest(),
+            field_encryption: None,
+        },
+    )
+    .await
+    .expect("the operator preflight reads frozen snapshots");
+    migration_task.abort();
+    let field = &report.steps[0].fields[0];
+    assert_eq!(field.proposal_target_row_count, 0);
+    assert_eq!(
+        field.proposal_submission_row_count, 2,
+        "the preflight counts each frozen effect that sets the field"
+    );
+
+    let keys = flip_key_source();
+    let refused = apply_flip(&database, &package, &active, &keys, None)
+        .await
+        .expect_err("retain mode refuses frozen effect plaintext");
+    assert_eq!(
+        refused,
+        MigrationError::FieldEncryptionRetainedProposalSnapshots {
+            entity_id: "asset".to_owned(),
+            field_id: "secret".to_owned(),
+        }
+    );
+    assert_flip_value_free(&refused, &plaintext.map(str::to_owned));
+    assert_plaintext_column_present(&database, &prior).await;
     database.cleanup().await;
 }
 
@@ -9461,8 +9614,25 @@ async fn real_postgres_encryption_erasure_refuses_missing_indexes_and_activation
         } else {
             active.activation_id.clone()
         };
-        let snapshot = serde_json::json!({"originatingPackage":origin,"effects":[],
-            "applicationPreconditions":{"targets":[{"entityId":"asset","values":{"secret":"retained-proposal-canary"}}]}});
+        let snapshot = frozen_snapshot(
+            &origin,
+            FrozenEffect {
+                entity: "asset",
+                write: FrozenWrite::Patch {
+                    record: Uuid::from_u128(1),
+                    base_revision: 1,
+                },
+                field: "code",
+                before: None,
+                after: serde_json::json!("code-b"),
+            },
+            Some(FrozenGuard {
+                entity: "asset",
+                record: Uuid::from_u128(1),
+                field: "secret",
+                value: serde_json::json!("retained-proposal-canary"),
+            }),
+        );
         database.admin.execute(
             "INSERT INTO registry_internal.registry_proposal_state
                 (action_id, proposal_id, owner_reference, state, submission_version, workflow_revision)

@@ -520,6 +520,8 @@ async fn field_preflight(
         )
         .await
         .map_err(|_| FieldEncryptionBackfillPreflightError::Unavailable)?;
+    // A frozen effect target keeps the snake-case member names of its tagged
+    // form (`entity_id`); guard targets and other frozen members are camelCase.
     let request_proposals = transaction
         .query_one(
             "SELECT count(*)::bigint
@@ -534,7 +536,7 @@ async fn field_preflight(
                           CROSS JOIN LATERAL jsonb_array_elements(
                               COALESCE(effect -> 'fieldChanges', '[]'::jsonb)
                           ) AS field_change
-                         WHERE effect -> 'target' ->> 'entityId' = $1
+                         WHERE effect -> 'target' ->> 'entity_id' = $1
                            AND field_change ->> 'field' = $2
                     )
                     OR EXISTS (
@@ -887,6 +889,8 @@ async fn scrub_plaintext_proposal_snapshots(
     );
     let (terminal_exists, correlated_progress_exists) =
         lifecycle_progress_state(&transaction, &lifecycle_reference).await?;
+    // A frozen effect target keeps the snake-case member names of its tagged
+    // form (`entity_id`); guard targets and other frozen members are camelCase.
     let unresolved_provenance: bool = transaction
         .query_one(
             "WITH package_positions AS (
@@ -914,7 +918,7 @@ async fn scrub_plaintext_proposal_snapshots(
                               CROSS JOIN LATERAL jsonb_array_elements(
                                   COALESCE(effect -> 'fieldChanges', '[]'::jsonb)
                               ) AS field_change
-                             WHERE effect -> 'target' ->> 'entityId' = flip.entity_id
+                             WHERE effect -> 'target' ->> 'entity_id' = flip.entity_id
                                AND field_change ->> 'field' = flip.field_id
                         )
                         OR EXISTS (
@@ -1027,7 +1031,7 @@ async fn scrub_plaintext_proposal_snapshots(
                                  CROSS JOIN LATERAL jsonb_array_elements(
                                      COALESCE(effect -> 'fieldChanges', '[]'::jsonb)
                                  ) AS field_change
-                                WHERE effect -> 'target' ->> 'entityId' = flip.entity_id
+                                WHERE effect -> 'target' ->> 'entity_id' = flip.entity_id
                                   AND field_change ->> 'field' = flip.field_id
                            )
                            OR EXISTS (

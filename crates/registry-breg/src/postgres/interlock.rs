@@ -1620,6 +1620,8 @@ impl DedicatedApplyConnection {
         if history_choice != ReviewedFieldEncryptionHistory::RetainPlaintextHistory {
             return Ok(());
         }
+        // A frozen effect target keeps the snake-case member names of its tagged
+        // form (`entity_id`); guard targets and other frozen members are camelCase.
         for field in covered {
             let retained: bool = transaction
                 .query_one(
@@ -1649,7 +1651,7 @@ impl DedicatedApplyConnection {
                                                   '[]'::jsonb
                                               )
                                           ) AS field_change
-                                         WHERE effect -> 'target' ->> 'entityId' = $1
+                                         WHERE effect -> 'target' ->> 'entity_id' = $1
                                            AND field_change ->> 'field' = $2
                                     )
                                     OR EXISTS (
@@ -4661,6 +4663,8 @@ async fn verify_field_encryption_content(
     verification.accepted_proposal_target_rows =
         u64::try_from(target_mentions).map_err(|_| PostgresKernelError::RegistryUnavailable)?;
 
+    // A frozen effect target keeps the snake-case member names of its tagged
+    // form (`entity_id`); guard targets and other frozen members are camelCase.
     let request_proposals = transaction
         .query_one(
             "SELECT count(*)::bigint
@@ -4675,7 +4679,7 @@ async fn verify_field_encryption_content(
                           CROSS JOIN LATERAL jsonb_array_elements(
                               COALESCE(effect -> 'fieldChanges', '[]'::jsonb)
                           ) AS field_change
-                         WHERE effect -> 'target' ->> 'entityId' = $1
+                         WHERE effect -> 'target' ->> 'entity_id' = $1
                            AND field_change ->> 'field' = $2
                     )
                     OR EXISTS (
