@@ -8,6 +8,7 @@ import { test } from 'node:test'
 import { compileRoutes, startPreviewGateway } from '../gateway.mjs'
 
 const mebibyte = 1024 * 1024
+const smallDocument = 512
 
 // Bytes that differ along the whole answer, so a truncated or reordered
 // relay cannot compare equal.
@@ -88,17 +89,21 @@ async function listen(t, handler) {
 // BReg's integrity header on a statistics document, which the page receives as BReg sent it.
 const reprDigest = body => 'sha-256=:' + createHash('sha256').update(body).digest('base64') + ':'
 
-// A BReg double answering the statistics reads the preview relays, with an
-// answer of the requested size for `?size=`.
+// A BReg double answering the statistics reads the preview relays with the
+// headers BReg's statistics answers carry (`bytes_response` in
+// crates/registry-breg/src/api/statistics.rs). The gateway relays the body
+// unread, so the double sends opaque bytes rather than imitate BReg's
+// document, with an answer of the requested size for `?size=`.
 async function statisticsBreg(t) {
   const seen = []
   const origin = await listen(t, (request, response) => {
     const url = new URL(request.url, 'http://127.0.0.1')
     seen.push([url.pathname, url.searchParams.get('accessProfile'), request.headers.authorization])
     const size = Number(url.searchParams.get('size') ?? 0)
-    const body = size ? statisticalDocument(size) : Buffer.from(JSON.stringify({ path: url.pathname }))
+    const body = statisticalDocument(size || smallDocument)
     response.writeHead(200, {
-      'content-type': 'application/json', 'content-length': String(body.length), 'repr-digest': reprDigest(body),
+      'content-type': 'application/json', 'cache-control': 'no-store', vary: 'authorization, accept',
+      'repr-digest': reprDigest(body), 'content-length': String(body.length),
     }).end(body)
   })
   return { origin, seen }
@@ -134,8 +139,8 @@ test('a page reads live statistics and a release through the preview gateway und
   const analyst = await gatewayFor(t, 'analyst', 'statistics-analyst', breg)
   const live = await analyst('/v1/statistics/births:live')
   assert.equal(live.status, 200)
-  assert.equal(live.headers.get('repr-digest'), reprDigest(JSON.stringify({ path: '/v1/statistics/births:live' })))
-  assert.deepEqual(await live.json(), { path: '/v1/statistics/births:live' })
+  assert.equal(live.headers.get('repr-digest'), reprDigest(statisticalDocument(smallDocument)))
+  assert.ok(statisticalDocument(smallDocument).equals(Buffer.from(await live.arrayBuffer())))
   // The release routes belong to another actor.
   const notDeclared = await analyst('/v1/statistics/births/releases/2026-Q1')
   assert.equal(notDeclared.status, 404)
@@ -147,7 +152,7 @@ test('a page reads live statistics and a release through the preview gateway und
   const reader = await gatewayFor(t, 'reader', 'release-reader', breg)
   const release = await reader('/v1/statistics/births/releases/2026-Q1')
   assert.equal(release.status, 200)
-  assert.deepEqual(await release.json(), { path: '/v1/statistics/births/releases/2026-Q1' })
+  assert.ok(statisticalDocument(smallDocument).equals(Buffer.from(await release.arrayBuffer())))
   const version = await reader('/v1/statistics/births/releases/2026-03/versions/2')
   assert.equal(version.status, 200)
   await version.text()
