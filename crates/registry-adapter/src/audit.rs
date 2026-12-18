@@ -25,7 +25,8 @@ use std::time::SystemTime;
 
 use registry_adapter_core::AdapterRuntimeConfig;
 use registry_platform_audit::{
-    AuditEntry, AuditKeyHasher, AuditProfile, AuditRequest, AuditUnavailable, AuditWriter,
+    AuditEntry, AuditKeyHasher, AuditProfile, AuditRequest, AuditUnavailable,
+    AuditUnavailableReason, AuditWriter,
 };
 use registry_platform_config::{Posture, SecretResolver};
 use serde_json::{json, Map, Value};
@@ -196,6 +197,26 @@ impl FacadeAudit {
                 response_record(&first, &events),
             ))
             .await
+    }
+}
+
+/// Log why the writer refused an entry, as a structured `reason` field. The
+/// reason is a closed class and names no entry content, so an entry the
+/// writer will refuse every time is told apart from a failing destination.
+pub fn report_refusal(error: &AuditUnavailable) {
+    tracing::error!(
+        reason = refusal_reason(error.reason()),
+        "the audit journal refused an entry"
+    );
+}
+
+fn refusal_reason(reason: AuditUnavailableReason) -> &'static str {
+    match reason {
+        AuditUnavailableReason::InvalidEntry => "invalid-entry",
+        AuditUnavailableReason::EntryTooLarge => "entry-too-large",
+        AuditUnavailableReason::WriteFailed => "write-failed",
+        AuditUnavailableReason::Stopped => "stopped",
+        AuditUnavailableReason::Stalled => "stalled",
     }
 }
 
@@ -449,5 +470,59 @@ mod tests {
             first,
             audit.caller_reference(&caller("https://two.example", "subject"))
         );
+    }
+
+    #[derive(Clone, Default)]
+    struct CapturedLog(Arc<Mutex<Vec<u8>>>);
+
+    impl Write for CapturedLog {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for CapturedLog {
+        type Writer = CapturedLog;
+
+        fn make_writer(&'a self) -> Self::Writer {
+            self.clone()
+        }
+    }
+
+    #[tokio::test]
+    async fn a_refusal_is_logged_with_its_reason_and_no_entry_content() {
+        let log = CapturedLog::default();
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(log.clone())
+            .with_ansi(false)
+            .finish();
+        let _guard = tracing::subscriber::set_default(subscriber);
+        // An entry the writer refuses every time: its correlation is empty.
+        let (mut invalid, at) = event(EXCHANGE_CREATED, Some(json!({"marker": "value-7c1"})));
+        invalid.exchange_id = String::new();
+        let refused = audit(Lines::default())
+            .begin((invalid, at))
+            .await
+            .unwrap_err();
+        report_refusal(&refused);
+        // A destination that fails.
+        let failed = audit(Refusing)
+            .begin(event(EXCHANGE_CREATED, None))
+            .await
+            .unwrap_err();
+        report_refusal(&failed);
+        let text = String::from_utf8(log.0.lock().unwrap().clone()).unwrap();
+        let refusals: Vec<&str> = text
+            .lines()
+            .filter(|line| line.contains("the audit journal refused an entry"))
+            .collect();
+        assert_eq!(refusals.len(), 2, "{text}");
+        assert!(refusals[0].contains("reason=\"invalid-entry\""), "{text}");
+        assert!(refusals[1].contains("reason=\"write-failed\""), "{text}");
+        assert!(!text.contains("value-7c1"), "{text}");
     }
 }

@@ -2692,7 +2692,7 @@ async fn record_audit(
         .audit
         .record(events)
         .await
-        .map_err(|_| audit_failure(&state.metrics))
+        .map_err(|error| audit_failure(&state.metrics, &error))
 }
 
 /// Open the exchange `created` names in the audit journal before any source
@@ -2707,13 +2707,17 @@ async fn begin_audit(
         .audit
         .begin(created)
         .await
-        .map_err(|_| audit_failure(&state.metrics))
+        .map_err(|error| audit_failure(&state.metrics, &error))
 }
 
-/// Count one refused audit entry and hand back its fixed account. The writer
-/// names no entry content in its refusal.
-fn audit_failure(metrics: &crate::metrics::Metrics) -> String {
+/// Count one refused audit entry, log its reason, and hand back its fixed
+/// account. The writer names no entry content in its refusal.
+fn audit_failure(
+    metrics: &crate::metrics::Metrics,
+    error: &registry_platform_audit::AuditUnavailable,
+) -> String {
     metrics.record_audit_write_failure();
+    crate::audit::report_refusal(error);
     "the audit journal refused the entry".to_owned()
 }
 
