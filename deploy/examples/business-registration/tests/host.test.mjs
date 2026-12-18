@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { execFile, execFileSync, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
+import dns from 'node:dns'
 import { once } from 'node:events'
 import { existsSync } from 'node:fs'
 import { chmod, copyFile, mkdtemp, mkdir, readFile, realpath, writeFile, rm, symlink } from 'node:fs/promises'
@@ -4653,4 +4654,51 @@ test('the store reaches its database through the relay with verified TLS and nam
 
   await assert.rejects(start(t, root, { ...withoutCa, connectStore: through(await reserveClosedPort()) }),
     { message: storeUnreachableMessage })
+})
+
+test('without an injected connection the store waits for the shortest store function deadline', async t => {
+  const manifest = storeManifest()
+  manifest.functions[0].timeoutSeconds = 1
+  const root = await fixture(t, { manifest })
+  const mounted = await mountedStore(t)
+  // A relay that accepts TCP and never answers, at the mapped store host.
+  const silent = createServer(socket => t.after(() => socket.destroy()))
+  await new Promise(resolve => silent.listen(0, loopbackHost, resolve))
+  t.after(() => silent.close())
+  const mapping = join(mounted.connectionsDir, 'service-store')
+  await writeFile(mapping, JSON.stringify({ ...JSON.parse(await readFile(mapping, 'utf8')), port: silent.address().port }))
+  const lookup = dns.lookup
+  t.mock.method(dns, 'lookup', (host, options, callback) => {
+    if (host !== 'service-store') return lookup(host, options, callback)
+    const done = typeof options === 'function' ? options : callback
+    process.nextTick(() => options?.all
+      ? done(null, [{ address: loopbackHost, family: 4 }])
+      : done(null, loopbackHost, 4))
+  })
+  const warnings = []
+  const onWarning = warning => warnings.push(warning.name)
+  process.on('warning', onWarning)
+  t.after(() => process.off('warning', onWarning))
+
+  const started = performance.now()
+  await assert.rejects(start(t, root, mounted), { message: storeUnreachableMessage })
+  const waited = performance.now() - started
+  assert.ok(waited >= 900, `the store gave up after ${Math.round(waited)} ms, before its 1000 ms wait`)
+  await delay(0)
+  assert.deepEqual(warnings.filter(name => name === 'TimeoutNaNWarning'), [])
+
+  // The pool the host's own factory builds carries the same numeric wait on every bound.
+  const options = []
+  await assert.rejects(start(t, root, {
+    ...mounted,
+    connectStore(target, defaultPool) {
+      const pool = defaultPool(target)
+      options.push(pool.options)
+      return pool
+    },
+  }), { message: storeUnreachableMessage })
+  assert.equal(options.length, 1)
+  assert.equal(options[0].connectionTimeoutMillis, 1000)
+  assert.equal(options[0].query_timeout, 1000)
+  assert.equal(options[0].statement_timeout, 1000)
 })
