@@ -4266,6 +4266,20 @@ impl Staff {
     fn check(&self) -> Vec<(String, String)> {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
+        self.write_inputs(root);
+        let report = crate::identity_check::check_file(
+            &root.join("deployment.yaml"),
+            &[root.join("facts-breg.yaml"), root.join("facts-evidence.yaml")],
+        )
+        .report;
+        placed(&report)
+            .into_iter()
+            .map(|(code, path, _)| (code, path))
+            .collect()
+    }
+
+    /// Write the deployment, its companions and key files into `root`.
+    fn write_inputs(&self, root: &Path) {
         fs::create_dir(root.join("keys")).unwrap();
         for name in ["case-portal", "field-agent", "task-agent"] {
             let key = format!("keys/{name}.jwks.json");
@@ -4279,15 +4293,6 @@ impl Staff {
         ] {
             fs::write(root.join(name), text).unwrap();
         }
-        let report = crate::identity_check::check_file(
-            &root.join("deployment.yaml"),
-            &[root.join("facts-breg.yaml"), root.join("facts-evidence.yaml")],
-        )
-        .report;
-        placed(&report)
-            .into_iter()
-            .map(|(code, path, _)| (code, path))
-            .collect()
     }
 
     fn generate(&self) -> Result<Generated, ToolingError> {
@@ -4369,6 +4374,47 @@ fn two_staff_users_carry_their_own_string_array_claims() {
             .as_array()
             .unwrap()
             .contains(&json!("review_districts"))
+    );
+}
+
+/// District codes that look like numbers or YAML booleans stay strings,
+/// spelled and ordered as written, in the resources written to disk and read
+/// back through the parser the renderer itself uses.
+#[test]
+fn numeric_looking_staff_claim_values_stay_strings_in_the_written_resources() {
+    let staff = staff().officer_claims("      review_districts: [\"01\", \"no\", \"true\", \"42\"]\n");
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    staff.write_inputs(root);
+    let output = root.join("out");
+    generate_to_directory(
+        &root.join("deployment.yaml"),
+        &[root.join("facts-breg.yaml"), root.join("facts-evidence.yaml")],
+        &output,
+    )
+    .expect("generates");
+    let written = fs::read_to_string(output.join("resources/resources.yaml")).unwrap();
+    let documents: Vec<serde_json::Value> = written
+        .split("---\n")
+        .filter(|part| !part.trim().is_empty())
+        .map(parse)
+        .collect();
+    let user = of_type(&documents, "user")
+        .into_iter()
+        .find(|user| user["attributes"]["username"] == "officer-one")
+        .expect("officer-one");
+    let districts = user["attributes"]["review_districts"]
+        .as_array()
+        .expect("a list");
+    assert!(districts.iter().all(serde_json::Value::is_string), "{districts:?}");
+    assert_eq!(*districts, [json!("01"), json!("no"), json!("true"), json!("42")]);
+    let person = of_type(&documents, "user_type")
+        .into_iter()
+        .find(|user_type| user_type["name"] == "RegistryPerson")
+        .expect("RegistryPerson");
+    assert_eq!(
+        person["schema"]["review_districts"],
+        json!({"type": "array", "items": {"type": "string"}, "displayName": "review_districts"})
     );
 }
 
