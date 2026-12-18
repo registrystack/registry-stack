@@ -1103,13 +1103,21 @@ fn is_connection_unavailable(error: &tokio_postgres::Error) -> bool {
     if error.is_closed() {
         return true;
     }
-    match error.code() {
-        None => true,
-        Some(code) => {
-            let class = code.code();
-            class.starts_with("08") || class.starts_with("57") || class == "53300"
-        }
+    if let Some(code) = error.code() {
+        let class = code.code();
+        return class.starts_with("08") || class.starts_with("57") || class == "53300";
     }
+    // Only treat uncoded driver errors carrying a transport I/O cause as
+    // connection unavailability; `query_one` row-count errors carry no code
+    // and must remain deployment/query refusals.
+    let mut source = std::error::Error::source(error);
+    while let Some(cause) = source {
+        if cause.is::<std::io::Error>() {
+            return true;
+        }
+        source = cause.source();
+    }
+    false
 }
 
 fn pg_or_fail(error: tokio_postgres::Error, action: &str) -> CoordinatorError {
