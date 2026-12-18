@@ -20,6 +20,27 @@ const OID_P256: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.840.10045.3
 const OID_ED25519: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.3.101.112");
 const MAX_SUBJECT_CHARS: usize = 256;
 
+/// Certificate signature algorithms a chain may use. The list is explicit so that a change of
+/// TLS backend never widens what a chain may be signed with: P-521 and SHA-512 with P-256 or
+/// P-384 stay refused.
+static ACCEPTED_SIGNATURE_ALGORITHMS: &[&dyn rustls_pki_types::SignatureVerificationAlgorithm] = &[
+    webpki::aws_lc_rs::ECDSA_P256_SHA256,
+    webpki::aws_lc_rs::ECDSA_P256_SHA384,
+    webpki::aws_lc_rs::ECDSA_P384_SHA256,
+    webpki::aws_lc_rs::ECDSA_P384_SHA384,
+    webpki::aws_lc_rs::ED25519,
+    webpki::aws_lc_rs::RSA_PKCS1_2048_8192_SHA256,
+    webpki::aws_lc_rs::RSA_PKCS1_2048_8192_SHA384,
+    webpki::aws_lc_rs::RSA_PKCS1_2048_8192_SHA512,
+    webpki::aws_lc_rs::RSA_PKCS1_2048_8192_SHA256_ABSENT_PARAMS,
+    webpki::aws_lc_rs::RSA_PKCS1_2048_8192_SHA384_ABSENT_PARAMS,
+    webpki::aws_lc_rs::RSA_PKCS1_2048_8192_SHA512_ABSENT_PARAMS,
+    webpki::aws_lc_rs::RSA_PKCS1_3072_8192_SHA384,
+    webpki::aws_lc_rs::RSA_PSS_2048_8192_SHA256_LEGACY_KEY,
+    webpki::aws_lc_rs::RSA_PSS_2048_8192_SHA384_LEGACY_KEY,
+    webpki::aws_lc_rs::RSA_PSS_2048_8192_SHA512_LEGACY_KEY,
+];
+
 /// Leaf public key types the policy can allow.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LeafKeyType {
@@ -129,7 +150,7 @@ pub fn verify_chain(
     let leaf = webpki::EndEntityCert::try_from(&certs[0]).map_err(|_| X509Error::BadCertificate)?;
     let path = leaf
         .verify_for_usage(
-            webpki::ALL_VERIFICATION_ALGS,
+            ACCEPTED_SIGNATURE_ALGORITHMS,
             &trust_anchors,
             &certs[1..],
             time,

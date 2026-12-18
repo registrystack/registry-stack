@@ -5,7 +5,7 @@ use base64::engine::general_purpose::STANDARD as B64;
 use base64::Engine;
 use rcgen::{
     BasicConstraints, CertificateParams, CertifiedIssuer, DistinguishedName, DnType, IsCa, KeyPair,
-    KeyUsagePurpose, PKCS_ECDSA_P384_SHA384, PKCS_ED25519,
+    KeyUsagePurpose, PKCS_ECDSA_P384_SHA384, PKCS_ECDSA_P521_SHA512, PKCS_ED25519,
 };
 use registry_platform_x509::{
     verify_chain, x509_hash, ChainPolicy, LeafKeyType, TrustAnchors, X509Error, X5cChain,
@@ -193,6 +193,30 @@ fn p384_leaf_is_unsupported() {
     )
     .unwrap_err();
     assert_eq!(e, X509Error::UnsupportedLeafKey);
+}
+
+#[test]
+fn p521_signed_chain_is_refused() {
+    // The accepted signature algorithms are an explicit list. A P-521 issuer signature stays
+    // refused even though the TLS backend could verify it.
+    let p = pki("a");
+    let inter = CertifiedIssuer::signed_by(
+        ca_params("p521 intermediate", Some(1)),
+        KeyPair::generate_for(&PKCS_ECDSA_P521_SHA512).unwrap(),
+        &p.root,
+    )
+    .unwrap();
+    let l = leaf_params("leaf")
+        .signed_by(&KeyPair::generate().unwrap(), &inter)
+        .unwrap();
+    let e = verify_chain(
+        &chain(&[l.der(), inter.der()]),
+        &anchors(&p),
+        &policy(),
+        now(),
+    )
+    .unwrap_err();
+    assert_eq!(e, X509Error::ChainRejected);
 }
 
 #[test]
