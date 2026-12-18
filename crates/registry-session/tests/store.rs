@@ -17,6 +17,7 @@ use std::time::{Duration, Instant};
 use axum::http::StatusCode;
 use registry_platform_crypto::{generate_private_jwk, GeneratedKeyAlgorithm};
 use serde_json::{json, Value};
+use sha2::Digest;
 use support::{
     acting_for_json, assert_not_stored, audience_of, browser, external_kind, page, AuditSink,
     Harness, Options, Page, StoreSchema, CASEWORK_AUDIENCE, CITIZEN_CLIENT, FLOW_COOKIE,
@@ -1787,6 +1788,51 @@ async fn a_review_swap_reads_the_store_before_and_after_its_audit_only() {
         begun.elapsed() < Duration::from_secs(15),
         "counted before the reaper's second sweep"
     );
+    Arc::into_inner(schema)
+        .expect("the harness is done with the schema")
+        .drop_schema()
+        .await;
+}
+
+/// The review door on PostgreSQL swaps nothing for a bearer the session
+/// does not hold: the reply carries no credential and the journal records no
+/// swap that went through.
+#[tokio::test]
+async fn a_review_bearer_its_session_does_not_hold_is_refused_at_the_review_door() {
+    let schema = Arc::new(StoreSchema::create().await);
+    let journal = AuditSink::default();
+    let harness = reviewing(&schema, &journal).await;
+    let staff = harness.sign_in("/staff/", "reviewer-held").await;
+    let held = casework_bearer(&harness, &staff.cookie).await;
+
+    let unheld = "synthetic-review-access-unheld";
+    let digest: [u8; 32] = sha2::Sha256::digest(unheld.as_bytes()).into();
+    let added = schema
+        .client()
+        .await
+        .execute(
+            "INSERT INTO review_tokens (bearer_digest, session_key, expires_at) \
+             SELECT $1, session_key, statement_timestamp() + interval '10 minutes' \
+             FROM sessions",
+            &[&digest.as_slice()],
+        )
+        .await
+        .expect("add an index entry");
+    assert_eq!(added, 1);
+
+    let refused = review_swap(&harness, &format!("Bearer {unheld}")).await;
+    assert_eq!(refused.status, StatusCode::UNAUTHORIZED, "{}", refused.body);
+    assert_eq!(refused.header("authorization"), None);
+    let swaps = source_swaps(&journal);
+    assert!(
+        swaps.iter().all(|swap| swap["outcome"] != "ok"),
+        "{swaps:?}"
+    );
+
+    // The bearer the session holds still swaps.
+    let allowed = review_swap(&harness, &held).await;
+    assert_eq!(allowed.status, StatusCode::OK, "{}", allowed.body);
+    assert_eq!(audience_of(bearer(&allowed)), PERSON_AUDIENCE);
     Arc::into_inner(schema)
         .expect("the harness is done with the schema")
         .drop_schema()

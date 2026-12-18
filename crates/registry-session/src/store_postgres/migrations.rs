@@ -31,8 +31,10 @@ pub(crate) use grants::{GrantOutcome, RuntimeGrantError};
 const MIGRATION_LOCK_CLASS: i32 = 0x7365_736d; // "sesm"
 
 /// Ordered embedded SQL migrations for the PostgreSQL session store.
-pub(crate) const STORE_MIGRATIONS: &[(i64, &str)] =
-    &[(1, include_str!("migrations/0001_store.sql"))];
+pub(crate) const STORE_MIGRATIONS: &[(i64, &str)] = &[
+    (1, include_str!("migrations/0001_store.sql")),
+    (2, include_str!("migrations/0002_sign_out.sql")),
+];
 
 const _: () = assert!(versions_increase(STORE_MIGRATIONS));
 
@@ -933,10 +935,87 @@ mod tests {
 
     #[test]
     fn store_migrations_starts_at_baseline_version_one() {
-        assert_eq!(STORE_MIGRATIONS.len(), 1);
-        assert_eq!(STORE_MIGRATIONS[0].0, 1);
+        let versions: Vec<i64> = STORE_MIGRATIONS
+            .iter()
+            .map(|(version, _)| *version)
+            .collect();
+        assert_eq!(versions, [1, 2]);
         assert!(versions_increase(STORE_MIGRATIONS));
-        assert!(!STORE_MIGRATIONS[0].1.trim().is_empty());
+        assert!(STORE_MIGRATIONS
+            .iter()
+            .all(|(_, sql)| !sql.trim().is_empty()));
+    }
+
+    async fn row_count(client: &Client, table: &str) -> i64 {
+        let row = ok(
+            guarded(
+                client.query_one(&format!("SELECT count(*) FROM {table}"), &[]),
+                "count rows in time",
+            )
+            .await,
+            "count rows",
+        );
+        ok(row.try_get::<_, i64>(0), "read the row count")
+    }
+
+    async fn store_row_counts(client: &Client) -> [i64; 3] {
+        [
+            row_count(client, "sessions").await,
+            row_count(client, "pending_sign_ins").await,
+            row_count(client, "review_tokens").await,
+        ]
+    }
+
+    /// One session, its review entry, and one sign-in in progress.
+    async fn add_store_rows(client: &Client) {
+        insert_session_versions(client, &[7]).await;
+        insert_pending_versions(client, &[7]).await;
+        ok(
+            guarded(
+                client.execute(
+                    "INSERT INTO review_tokens (bearer_digest, session_key, expires_at) \
+                     SELECT session_key, session_key, statement_timestamp() + interval '1 hour' \
+                     FROM sessions",
+                    &[],
+                ),
+                "add a review entry in time",
+            )
+            .await,
+            "add a review entry",
+        );
+    }
+
+    #[tokio::test]
+    async fn upgrading_signs_everyone_out_once() {
+        let schema = empty_schema().await;
+        let mut client = schema.connect().await;
+        assert_eq!(
+            guarded(
+                migrate(&mut client, &STORE_MIGRATIONS[..1]),
+                "apply the baseline in time",
+            )
+            .await,
+            Ok(())
+        );
+        add_store_rows(&client).await;
+        assert_eq!(store_row_counts(&client).await, [1, 1, 1]);
+
+        assert_eq!(
+            guarded(migrate(&mut client, STORE_MIGRATIONS), "upgrade in time").await,
+            Ok(())
+        );
+        assert_eq!(recorded_versions(&client).await, vec![1, 2]);
+        assert_eq!(store_row_counts(&client).await, [0, 0, 0]);
+
+        // Rows written after the upgrade stay through a second run.
+        add_store_rows(&client).await;
+        assert_eq!(
+            guarded(migrate(&mut client, STORE_MIGRATIONS), "rerun in time").await,
+            Ok(())
+        );
+        assert_eq!(recorded_versions(&client).await, vec![1, 2]);
+        assert_eq!(store_row_counts(&client).await, [1, 1, 1]);
+        schema.drop().await;
     }
 
     #[tokio::test]
@@ -952,7 +1031,7 @@ mod tests {
             .await,
             Ok(())
         );
-        assert_eq!(recorded_versions(&client).await, vec![1]);
+        assert_eq!(recorded_versions(&client).await, vec![1, 2]);
 
         assert_eq!(
             guarded(
@@ -962,7 +1041,7 @@ mod tests {
             .await,
             Ok(())
         );
-        assert_eq!(recorded_versions(&client).await, vec![1]);
+        assert_eq!(recorded_versions(&client).await, vec![1, 2]);
 
         let table_rows = ok(
             guarded(

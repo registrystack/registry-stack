@@ -451,7 +451,13 @@ pub(in crate::store_postgres) mod tests {
         async fn review_found(&mut self, token: &str) -> ReviewFound {
             ok(
                 guarded(
-                    review::review_read(&mut self.client, &self.keys, &bearer_digest(token), IDLE),
+                    review::review_read(
+                        &mut self.client,
+                        &self.keys,
+                        &bearer_digest(token),
+                        Some(REVIEW_AUDIENCE),
+                        IDLE,
+                    ),
                     "review_read in time",
                 )
                 .await,

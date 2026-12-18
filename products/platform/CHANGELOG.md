@@ -46,6 +46,9 @@
   call or used the other tables. A search order that names another schema
   first still starts when no schema ahead of the prepared one holds tables
   of the same names. The message names the fix.
+- BREAKING: Upgrading Session from v0.60.x to v0.61.0 signs everyone out
+  once and ends sign-ins in progress. Stop the old process first.
+- Session accepts a review bearer only when its sealed session holds it.
 - The Compose reference host's Casework run follows one signed call across
   Session's journal and the BReg and Casework audit files by its
   `registry-call-id`, and proves that a caller-supplied call id or

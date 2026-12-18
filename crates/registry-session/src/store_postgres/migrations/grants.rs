@@ -910,7 +910,7 @@ mod tests {
         ))
         .await;
         assert_eq!(outcome, Ok(GrantOutcome::Granted { privileges: 13 }));
-        assert_eq!(recorded_versions(&client).await, vec![1]);
+        assert_eq!(recorded_versions(&client).await, vec![1, 2]);
         assert_single_log_event(&events, "INFO", GRANTED_INFO_MESSAGE, &runtime_role);
 
         // Only the runtime role received grants: no PUBLIC, no WITH GRANT OPTION.
@@ -1391,6 +1391,7 @@ mod tests {
                     runtime_client,
                     &store.sealing_keys,
                     &store.review_bearer,
+                    Some(admission_tests::REVIEW_AUDIENCE),
                     sessions::tests::IDLE,
                 ),
                 "refuse pre-grant review read",
@@ -1482,6 +1483,7 @@ mod tests {
                 runtime_client,
                 &store.sealing_keys,
                 &store.review_bearer,
+                Some(admission_tests::REVIEW_AUDIENCE),
                 sessions::tests::IDLE,
             ),
             "read session by review bearer under granted runtime role",
@@ -1863,7 +1865,7 @@ mod tests {
             "migrate and grant with same role in time",
         )
         .await;
-        assert_eq!(recorded_versions(&client).await, vec![1]);
+        assert_eq!(recorded_versions(&client).await, vec![1, 2]);
         assert!(acl_grantees(&client, &schema.name).await.is_empty());
 
         schema.drop().await;

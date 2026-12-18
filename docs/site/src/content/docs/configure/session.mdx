@@ -127,6 +127,7 @@ Key configuration rules:
 
 Before upgrading to v0.60.0, add `session.store` as shown above.
 The first deployment signs everyone out once. Later restarts preserve sessions and sign-ins in progress.
+Upgrading from v0.60.x to v0.61.0 signs everyone out once and ends sign-ins in progress. Stop the old process first.
 Function passes stay in memory and expire on restart.
 
 1. Create a dedicated PostgreSQL database with a migration role that owns it and a separate runtime role.
