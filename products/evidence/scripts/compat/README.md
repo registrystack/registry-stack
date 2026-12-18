@@ -95,3 +95,48 @@ compatibility claim. It excludes mobile UI/device automation, authorization
 code, PAR, DPoP, deferred, encrypted, status, and notification issuance,
 multi-replica or persistent adapter state, and every live issuer or live user
 data path.
+
+## walt.id credential status refresh
+
+`waltid-status.sh` checks one thing: walt.id wallet-api2 1.3.1 status refresh
+on an imported SD-JWT VC, through the resolver the credential-status verifier
+policy uses. It is not a check of a walt.id verifier service, and it says
+nothing about what a wallet shows its holder.
+
+The script starts a local status-enabled Evidence from the standalone example,
+issues one holder-bound SD-JWT VC whose `status` claim names a Token Status
+List on the provider origin, imports it into the pinned wallet-api2 container,
+and asks for a forced status refresh three times: while valid, after
+`evidence credential-status suspend --entry`, and after `revoke --entry`. Before
+each refresh it waits for Evidence to publish a list that carries the change
+and for the wallet's 30-second refresh limit to pass. It requires the wallet's
+own observations `0`, `2` and `1`, reported as `CHECKED`, `SUSPENDED` and
+`INVALID`, with a completed check and no check errors. Any other answer, any
+walt.id limitation, or a missing local image is a failure; the script never
+pulls an image.
+
+The wallet fetches the list over HTTPS only, so the rig puts a TLS terminator
+with a throwaway certificate authority in front of Evidence, gives the wallet a
+trust store holding that authority, and allows private networks in the
+wallet's fetch guard because the list is served from the container host. These
+exist only inside the script. The deployment target format has no
+`credentialStatus` member, so the script adds the requirement's declaration
+and the runtime block to the packaged output and refreshes the package digest
+list for that one file.
+
+```sh
+EVIDENCE_WALLET_COMPAT=1 \
+EVIDENCE_BIN=/absolute/path/to/evidence \
+EVIDENCECTL_BIN=/absolute/path/to/evidencectl \
+RSTACK_BIN=/absolute/path/to/rstack \
+EVIDENCE_STATUS_DATABASE_URL=postgresql://USER:PASSWORD@127.0.0.1:PORT/DATABASE \
+products/evidence/scripts/compat/waltid-status.sh
+```
+
+It needs Docker, curl, jq, OpenSSL, Python 3, and an empty disposable
+PostgreSQL database on loopback. The run takes about four minutes. The current
+pin is:
+
+- walt.id identity `v1.3.1`, commit
+  `2fd9879b4f849400b15e86c15321d90269682621`, as the image
+  `waltid/wallet-api2@sha256:3ec756cbdfb007681a31400760081ff865178aff2357e64e59d4747b092a8c9d`
