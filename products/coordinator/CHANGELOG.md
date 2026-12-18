@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- A reviewed service-bundle `install` that activates only Coordinator no longer requires `--operator-reference`, because the Coordinator activation records none. The operator refusals for a failed initial apply Job, a Coordinator served outside a reviewed bundle, and a bundle generated without `--coordinator-runtime` now name the remedy (#3220).
+
 ## 0.60.0
 
 - BREAKING: `coordinatorctl --format json` reports use the shared envelope.

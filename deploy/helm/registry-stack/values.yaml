@@ -270,7 +270,9 @@ coordinator:
     limits:
       cpu: 500m
       memory: 512Mi
-  # One coordinatorctl command as a Job: plan, apply, deployment-status or doctor.
+  # One coordinatorctl command as a Job: plan, apply, apply-initial,
+  # deployment-status or doctor. apply-initial ignores ttlSecondsAfterFinished
+  # and mounts the migration Secret, like apply.
   operation:
     enabled: false
     name: ""

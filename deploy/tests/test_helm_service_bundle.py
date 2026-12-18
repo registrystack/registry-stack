@@ -55,6 +55,14 @@ FAKE_TOOL = textwrap.dedent("""\
 """)
 
 
+def unsupported_bundle_message(product):
+    """Coordinator needs its reviewed runtime. The others need the ordinary procedure."""
+    if product == "coordinator":
+        return ("Reviewed Helm service bundles include coordinator only with its reviewed runtime. "
+                "Pass --coordinator-runtime with the reviewed Coordinator runtime.yaml to helm_service_bundle.py.")
+    return f"Reviewed Helm service bundles do not support {product}."
+
+
 def sha256(data):
     return hashlib.sha256(data).hexdigest()
 
@@ -277,7 +285,7 @@ class HelmServiceBundleTest(unittest.TestCase):
     def test_refuses_coordinator_messaging_and_documents_without_a_reviewed_shutdown(self):
         baseline = self.products
         for product in ("coordinator", "messaging", "documents"):
-            message = f"Reviewed Helm service bundles do not support {product}."
+            message = unsupported_bundle_message(product)
             self.values[product] = {"enabled": True, "serve": True}
             self.output = self.scratch / f"declared-{product}"
             self.products = [*baseline, {"id": product, "product": product, "project": "/opaque/workflow"}]
@@ -402,7 +410,7 @@ class HelmServiceBundleTest(unittest.TestCase):
                 with self.subTest(product=product, action=action):
                     result = subprocess.run([*operator[:-1], action], capture_output=True, text=True, check=False)
                     self.assertEqual(result.returncode, 1)
-                    self.assertIn(f"Reviewed Helm service bundles do not support {product}.", result.stderr)
+                    self.assertIn(unsupported_bundle_message(product), result.stderr)
                     self.assertFalse((self.scratch / "kubectl.called").exists())
 
     def test_operator_refuses_operations_the_bundle_does_not_review(self):
