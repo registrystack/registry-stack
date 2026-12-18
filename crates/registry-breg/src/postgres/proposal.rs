@@ -388,7 +388,8 @@ impl PostgresRecordMutationService {
             let (retry, code) = match evidence {
                 Some(EvidenceRecoveryClass::Outage) => (true, "dependency-outage"),
                 // Evidence signs its current configuration revision, so a
-                // frozen guard under an earlier one fails on every retry.
+                // frozen guard under an earlier one fails on every retry. The
+                // Apply transaction blocked the Proposal for it.
                 Some(EvidenceRecoveryClass::NotAccepted)
                     if frozen_evidence_revision_changed(&self.registry, &action_id, &frozen) =>
                 {
@@ -403,11 +404,19 @@ impl PostgresRecordMutationService {
                 {
                     (true, "dependency-outage")
                 }
-                None => (
-                    false,
-                    crate::mutation::ApplicationRefusal::for_error(&error)
-                        .map_or("application-refused", |refusal| refusal.storage_code()),
-                ),
+                None => match crate::mutation::ApplicationRefusal::for_error(&error) {
+                    Some(refusal) => (false, refusal.storage_code()),
+                    None => {
+                        // Left unblocked: the operator sees it repeat by its
+                        // class, which carries no request or record value.
+                        tracing::warn!(
+                            target: "registry_breg::proposal_application",
+                            error_class = mutation_error_class(&error),
+                            "automatic Proposal application failed with an unmapped error"
+                        );
+                        (false, "application-refused")
+                    }
+                },
             };
             let client = self
                 .pool
@@ -1151,19 +1160,38 @@ impl PostgresRecordMutationService {
             };
             (review_evidence, evidence, Some(checked_task_authority))
         } else {
-            (None, vec![], None)
+            (None, Ok(vec![]), None)
         };
         // Preflight admitted and projected only the frozen guard selectors.
         // Reuse the configured, pinned provider adapter with no checked-out
         // database connection; the coordinator rechecks those same selectors.
-        let commit_evidence = if commit_requests.is_empty() {
-            Vec::new()
-        } else {
-            self.evidence_evaluator
-                .as_ref()
-                .ok_or(MutationError::Unavailable)?
-                .acquire_preconditions(commit_requests, deadline.into_std())
-                .await?
+        let acquired = match commit_requests {
+            Ok(requests) if requests.is_empty() => Ok(Vec::new()),
+            Ok(requests) => {
+                self.evidence_evaluator
+                    .as_ref()
+                    .ok_or(MutationError::Unavailable)?
+                    .acquire_preconditions(requests, deadline.into_std())
+                    .await
+            }
+            Err(error) => Err(error),
+        };
+        // The leased automatic Apply takes an answer that a retry might not
+        // change into its transaction, which decides whether it is a refusal
+        // to record. An outage ends the Apply here, as before.
+        let leased = input.executor_lease.is_some() && input.authority.is_system();
+        let (commit_evidence, evidence_failure) = match acquired {
+            Ok(acquired) => (acquired, None),
+            Err(error @ MutationError::ActionEvidenceFailure { failure, .. })
+                if leased
+                    && matches!(
+                        failure.recovery_class(),
+                        EvidenceRecoveryClass::NotSatisfied | EvidenceRecoveryClass::NotAccepted
+                    ) =>
+            {
+                (Vec::new(), Some(error))
+            }
+            Err(error) => return Err(error),
         };
         let client = tokio::time::timeout_at(deadline, self.pool.get())
             .await
@@ -1199,6 +1227,7 @@ impl PostgresRecordMutationService {
                 input,
                 review_evidence.as_ref(),
                 &commit_evidence,
+                evidence_failure,
                 checked_task_authority.as_ref(),
                 deadline,
             ),
@@ -2264,6 +2293,17 @@ impl PostgresRecordMutationService {
         }
         Ok(())
     }
+}
+
+/// The variant name of an error, without the values some variants carry, so
+/// a log names what failed and nothing it failed on.
+fn mutation_error_class(error: &MutationError) -> String {
+    let debug = format!("{error:?}");
+    debug
+        .split(|character: char| !character.is_ascii_alphanumeric())
+        .next()
+        .unwrap_or_default()
+        .to_owned()
 }
 
 /// Whether the frozen Evidence guards name a capability that the active

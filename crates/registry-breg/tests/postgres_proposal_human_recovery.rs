@@ -790,3 +790,37 @@ async fn a_refused_job_left_unblocked_by_an_earlier_release_stays_refused() {
     assert_eq!(blocked_reason(&fixture, id).await, None);
     fixture.finish().await;
 }
+
+/// An error the worker cannot map to a refusal, here frozen targets that no
+/// longer match the snapshot, leaves the Proposal unblocked: only a refusal
+/// Retry cannot cure blocks it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_unmapped_automatic_apply_error_leaves_the_proposal_unblocked() {
+    let fixture =
+        client_http::ClientFixture::start(registry(true), claims(Some(ActorKind::Human))).await;
+    let (_, frozen, _) = submitted(&fixture).await;
+    let id = frozen["id"].as_str().unwrap();
+    assert_eq!(
+        fixture
+            .database
+            .admin
+            .execute(
+                "UPDATE registry_internal.registry_proposal_targets
+                    SET expected_revision=expected_revision+1 WHERE proposal_id=$1",
+                &[&uuid::Uuid::parse_str(id).unwrap()],
+            )
+            .await
+            .unwrap(),
+        1
+    );
+    assert!(fixture
+        .mutations
+        .run_automatic_proposal_once_for_test()
+        .await
+        .unwrap());
+    let job = application_job(&fixture, id).await;
+    assert_eq!(job["state"], "blocked", "{job}");
+    assert_eq!(job["error"], "application-refused", "{job}");
+    assert_eq!(blocked_reason(&fixture, id).await, None);
+    fixture.finish().await;
+}

@@ -47,7 +47,7 @@
     - ['`fromState`, `state`', 'Closed strings', 'Yes', 'Proposal states before and after the transition.']
     - ['`transition`', '`started`, `edited`, `submitted`, `revised`, `rebased`, `retried`, `cancelled`, `applied`, `rejected`, `review-returned`, `added`, `asked`, `answered`, `messaged` or `blocked`', 'Yes', 'Native lifecycle transition. `rejected` ends the Proposal in the terminal `rejected` state. `blocked` means a package activation blocked the open Proposal, whose `fromState` and `state` are then equal; its requester must Rebase or Cancel.']
     - ['`messageFrom`', '`party` or `official`', 'Only on `messaged`', 'Side that wrote the message. The event never carries the text.']
-    - ['`fromBlockedReason`', '`application-refused`, `application-rebase`, `target-outside-party` or `transfer-refused`', 'Only on `blocked`, when present', 'The application block an activation replaced with `package-changed`.']
+    - ['`fromBlockedReason`', '`application-refused`, `application-rebase`, `target-outside-party`, `transfer-refused` or `evidence-revision-changed`', 'Only on `blocked`, when present', 'The application block an activation replaced with `package-changed`.']
     - ['`effectDigest`', 'Digest or null', 'Yes', 'Frozen plan identity when available.']
     - ['`authorityKind`', '`caller`, `system`, `review` or `operator`', 'Yes', 'Authority used for the transition. `review` applies when a recorded review result caused the transition, `system` to an automatic application and to an activation block, and `operator` to an operator cancellation with `bregctl review-recovery cancel-proposal`.']
     - ['`systemApplyGrantRevision`', 'Digest or null', 'Yes', 'Restricted system grant binding for automatic application.']
