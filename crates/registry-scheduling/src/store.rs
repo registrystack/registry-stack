@@ -34,7 +34,9 @@
 //! dispatch lease: a claimed intent is not claimable again until its lease
 //! passes, and an outcome write only lands for the attempt that owns it.
 
-use registry_platform_config::{DatabaseTransport, DatabaseTransportError, DevelopmentWitness};
+use registry_platform_config::{
+    DatabasePoolConfig, DatabaseTransport, DatabaseTransportError, DevelopmentWitness,
+};
 use std::borrow::Cow;
 use std::collections::HashMap;
 #[cfg(feature = "postgres-test")]
@@ -1135,8 +1137,21 @@ pub struct UndeliveredIntent {
 }
 
 impl PostgresStore {
+    /// A runtime request pool of the default size
+    /// (`database.pool.maximumConnections` omitted).
     pub fn connect_runtime(
         config: &DatabaseConfig,
+        secrets: &SecretResolver,
+        witness: Option<&DevelopmentWitness>,
+    ) -> Result<Self, StoreError> {
+        Self::connect_runtime_pooled(config, None, secrets, witness)
+    }
+
+    /// A runtime request pool sized by `database.pool`, with bounded
+    /// PostgreSQL session timeouts on every connection.
+    pub fn connect_runtime_pooled(
+        config: &DatabaseConfig,
+        pool: Option<&DatabasePoolConfig>,
         secrets: &SecretResolver,
         witness: Option<&DevelopmentWitness>,
     ) -> Result<Self, StoreError> {
@@ -1146,9 +1161,14 @@ impl PostgresStore {
             witness,
             registry_platform_config::DatabaseMember::RuntimeUrl,
             &config.runtime_url_ref,
+            PoolRole::Runtime {
+                maximum_connections: DatabasePoolConfig::effective_maximum_connections(pool),
+            },
         )
     }
 
+    /// A small pool on the migration credential for migration, activation,
+    /// and operator imports. Its connections carry socket bounds only.
     pub fn connect_migration(
         config: &DatabaseConfig,
         secrets: &SecretResolver,
@@ -1160,6 +1180,7 @@ impl PostgresStore {
             witness,
             registry_platform_config::DatabaseMember::MigrationUrl,
             &config.migration_url_ref,
+            PoolRole::Migration,
         )
     }
 
@@ -1169,6 +1190,7 @@ impl PostgresStore {
         witness: Option<&DevelopmentWitness>,
         member: registry_platform_config::DatabaseMember,
         reference: &str,
+        role: PoolRole,
     ) -> Result<Self, StoreError> {
         let protected = secrets.resolve(reference).map_err(|error| {
             StoreError::SecretConfiguration(describe_secret_failure(
@@ -1179,13 +1201,14 @@ impl PostgresStore {
         })?;
         let url = std::str::from_utf8(protected.expose_secret())
             .map_err(|_| StoreError::Configuration)?;
-        let (postgres, verified_tls) = driver_config(
+        let (mut postgres, verified_tls) = driver_config(
             config,
             url,
             witness,
             member,
             &registry_platform_config::resolve_database_host,
         )?;
+        role.bound_sessions(&mut postgres);
         let manager_config = ManagerConfig {
             recycling_method: RecyclingMethod::Verified,
         };
@@ -1196,7 +1219,7 @@ impl PostgresStore {
             Manager::from_config(postgres, tokio_postgres::NoTls, manager_config)
         };
         let pool = Pool::builder(manager)
-            .max_size(32)
+            .max_size(role.maximum_connections())
             .wait_timeout(Some(Duration::from_secs(5)))
             .create_timeout(Some(Duration::from_secs(5)))
             .recycle_timeout(Some(Duration::from_secs(5)))
@@ -6143,6 +6166,38 @@ mod retained_policy_tests {
     }
 }
 
+/// Connections a migration-credential pool opens. Migration, activation, and
+/// operator imports run one transaction at a time, so the pool stays small.
+const MIGRATION_POOL_MAX_SIZE: usize = 2;
+
+/// How a pool's connections are sized and bounded.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum PoolRole {
+    /// A request pool: bounded PostgreSQL session timeouts apply.
+    Runtime { maximum_connections: usize },
+    /// Migration, activation, and operator imports: socket bounds only, so a
+    /// long schema or import statement is never cut short by a session
+    /// timeout.
+    Migration,
+}
+
+impl PoolRole {
+    fn maximum_connections(self) -> usize {
+        match self {
+            Self::Runtime {
+                maximum_connections,
+            } => maximum_connections,
+            Self::Migration => MIGRATION_POOL_MAX_SIZE,
+        }
+    }
+
+    fn bound_sessions(self, postgres: &mut PgConfig) {
+        if let Self::Runtime { .. } = self {
+            registry_platform_postgres::set_runtime_session_defaults(postgres);
+        }
+    }
+}
+
 /// The driver configuration the pool is built from, and whether it requires
 /// verified TLS. Under a plaintext transport every TCP host is replaced by
 /// the numeric addresses its check accepted, so the driver never resolves a
@@ -6282,6 +6337,38 @@ mod driver_config_tests {
             explicit.get_tcp_user_timeout(),
             Some(&Duration::from_secs(30))
         );
+    }
+
+    #[test]
+    fn runtime_pools_default_to_ten_connections_and_honour_the_configured_size() {
+        let runtime = |pool: Option<&DatabasePoolConfig>| PoolRole::Runtime {
+            maximum_connections: DatabasePoolConfig::effective_maximum_connections(pool),
+        };
+        assert_eq!(runtime(None).maximum_connections(), 10);
+        let configured = DatabasePoolConfig {
+            maximum_connections: 24,
+        };
+        assert_eq!(runtime(Some(&configured)).maximum_connections(), 24);
+        assert_eq!(PoolRole::Migration.maximum_connections(), 2);
+    }
+
+    #[test]
+    fn only_runtime_pools_carry_session_timeouts() {
+        let mut runtime = PgConfig::new();
+        PoolRole::Runtime {
+            maximum_connections: 10,
+        }
+        .bound_sessions(&mut runtime);
+        let options = runtime.get_options().unwrap_or_default();
+        assert!(options.contains("-c statement_timeout="), "{options}");
+        assert!(
+            options.contains("-c idle_in_transaction_session_timeout="),
+            "{options}"
+        );
+
+        let mut migration = PgConfig::new();
+        PoolRole::Migration.bound_sessions(&mut migration);
+        assert_eq!(migration.get_options(), None);
     }
 }
 

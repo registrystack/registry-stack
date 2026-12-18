@@ -546,10 +546,20 @@ pub async fn run_only(
         },
     )?
     .ok_or_else(|| refused("the payment module requires a database"))?;
-    let pool = crate::serve::pool(database, &resolver, false, loaded.development.as_ref())?;
+    let pool = crate::serve::pool(
+        database,
+        &resolver,
+        crate::serve::PoolRole::Runtime(None),
+        loaded.development.as_ref(),
+    )?;
     let requirements = Arc::new(prepared.requirements());
     {
-        let migration = crate::serve::pool(database, &resolver, true, loaded.development.as_ref())?;
+        let migration = crate::serve::pool(
+            database,
+            &resolver,
+            crate::serve::PoolRole::Migration,
+            loaded.development.as_ref(),
+        )?;
         let mut client = migration
             .get()
             .await

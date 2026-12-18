@@ -13,9 +13,9 @@ use registry_platform_activation::{self as activation, Layout, NewActivation, Ro
 use registry_platform_audit::{AuditDestination, AuditProfile, AuditWriter, FileDestination};
 use registry_platform_config::{
     package::{write_package, PackageLimits},
-    DatabaseConfig, DatabaseTransport, ListenerNetworkExposure, MetricsListenerConfig,
-    PackageConfig, Posture, PrivateListenerConfig, RuntimeFileCheck, SecretProvidersConfig,
-    SecretReference,
+    DatabaseConfig, DatabasePoolConfig, DatabaseTransport, ListenerNetworkExposure,
+    MetricsListenerConfig, PackageConfig, Posture, PrivateListenerConfig, RuntimeFileCheck,
+    SecretProvidersConfig, SecretReference,
 };
 use registry_platform_yaml::{Diagnostic, Document, LocalId, Related, Severity, Source};
 use serde::{Deserialize, Serialize};
@@ -891,20 +891,29 @@ pub fn config(runtime: &RuntimeConfig) -> Result<&DeploymentConfig> {
     })
 }
 pub async fn open(runtime: &RuntimeConfig, migration: bool) -> Result<Arc<Store>> {
-    open_named(runtime, migration, None).await
+    open_named(runtime, migration, None, None).await
 }
 pub async fn open_ctl(runtime: &RuntimeConfig, migration: bool) -> Result<Arc<Store>> {
     open_named(
         runtime,
         migration,
         Some(if migration { "apply" } else { "ctl" }),
+        None,
     )
     .await
 }
+/// Sessions a migration-credential store keeps: activation runs one
+/// transaction at a time.
+const MIGRATION_POOL_MAX_SIZE: usize = 2;
+
+/// Open the store. Only the serving runtime's request pool (no companion,
+/// runtime credential) carries bounded PostgreSQL session timeouts and is
+/// sized by `pool`; `apply` and operator commands keep socket bounds only.
 async fn open_named(
     runtime: &RuntimeConfig,
     migration: bool,
     companion: Option<&str>,
+    pool: Option<&DatabasePoolConfig>,
 ) -> Result<Arc<Store>> {
     let d = config(runtime)?;
     d.validate(&runtime.secret_providers)?;
@@ -972,7 +981,7 @@ async fn open_named(
     };
     let url = std::str::from_utf8(raw.expose_secret())
         .map_err(|_| fail("database reference must resolve to UTF-8"))?;
-    let (postgres, verified_tls) = driver_config(
+    let (mut postgres, verified_tls) = driver_config(
         &runtime.database,
         url,
         runtime.development.as_ref(),
@@ -991,13 +1000,30 @@ async fn open_named(
     } else {
         None
     };
-    let store = Store::open_config(postgres, &runtime.namespace, security, tls).await?;
+    let pool_size = store_pool_size(&mut postgres, migration, companion, pool);
+    let store = Store::open_config(postgres, &runtime.namespace, security, tls, pool_size).await?;
     let store = if migration {
         store
     } else {
         store.with_workflows_digest(workflows_digest(d)?)
     };
     Ok(Arc::new(store))
+}
+/// The pool size for one store, applying bounded session timeouts to the
+/// serving runtime's request pool only.
+fn store_pool_size(
+    postgres: &mut tokio_postgres::Config,
+    migration: bool,
+    companion: Option<&str>,
+    pool: Option<&DatabasePoolConfig>,
+) -> usize {
+    if migration {
+        return MIGRATION_POOL_MAX_SIZE;
+    }
+    if companion.is_none() {
+        registry_platform_postgres::set_runtime_session_defaults(postgres);
+    }
+    DatabasePoolConfig::effective_maximum_connections(pool)
 }
 /// The driver configuration the store is opened with, and whether it requires
 /// verified TLS. Under a plaintext transport every TCP host is replaced by
@@ -1955,6 +1981,49 @@ mod tests {
         let initial = reasons(false, StateKeyRegistration::NotObserved);
         assert_eq!(initial.len(), 1);
         assert_eq!(initial[0].code, "coordinator.unattended.initial-activation");
+    }
+
+    #[test]
+    fn only_the_serving_runtime_pool_is_sized_by_configuration_and_carries_session_timeouts() {
+        use super::store_pool_size;
+        use registry_platform_config::DatabasePoolConfig;
+
+        let timeouts = |postgres: &tokio_postgres::Config| {
+            postgres
+                .get_options()
+                .is_some_and(|options| options.contains("-c statement_timeout="))
+        };
+        let configured = DatabasePoolConfig {
+            maximum_connections: 24,
+        };
+
+        let mut serving = tokio_postgres::Config::new();
+        assert_eq!(store_pool_size(&mut serving, false, None, None), 10);
+        assert!(timeouts(&serving));
+        let options = serving.get_options().unwrap_or_default();
+        assert!(
+            options.contains("-c idle_in_transaction_session_timeout="),
+            "{options}"
+        );
+
+        let mut sized = tokio_postgres::Config::new();
+        assert_eq!(
+            store_pool_size(&mut sized, false, None, Some(&configured)),
+            24
+        );
+
+        let mut ctl = tokio_postgres::Config::new();
+        assert_eq!(store_pool_size(&mut ctl, false, Some("ctl"), None), 10);
+        assert!(!timeouts(&ctl));
+
+        for companion in [None, Some("apply")] {
+            let mut migration = tokio_postgres::Config::new();
+            assert_eq!(
+                store_pool_size(&mut migration, true, companion, Some(&configured)),
+                2
+            );
+            assert_eq!(migration.get_options(), None);
+        }
     }
 
     #[test]

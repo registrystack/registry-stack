@@ -2544,6 +2544,9 @@ async fn apply_migrations(client: &mut impl GenericClient) -> Result<(), Idempot
             continue;
         }
         let transaction = client.transaction().await?;
+        transaction
+            .batch_execute(registry_platform_postgres::migration_lock_timeout_sql())
+            .await?;
         if let Err(error) = transaction.batch_execute(migration).await {
             if version == LOGICAL_DEPLOYMENT_IDENTITY_MIGRATION
                 && error.code().is_some_and(|code| code.code() == "P0001")
