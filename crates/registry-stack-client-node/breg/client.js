@@ -295,7 +295,8 @@ function wrapAsync(name, jsonIndexes = [], requiredIndexes = []) {
 for (const [method, jsonIndexes, requiredIndexes] of [
   ['health'], ['ready'], ['openapi'], ['registryMetadata'], ['registryContract'], ['recordSchema'],
   ['statisticsLive'], ['statisticsExact'], ['statisticsReleases'], ['statisticsLatestRelease'],
-  ['statisticsReleaseVersion'], ['statisticsReleaseSeries'], ['statisticsPublish'], ['statisticsReleaseDryRun'],
+  ['statisticsReleaseVersion'], ['statisticsReleaseSeries'], ['statisticsRead', [0], [0]], ['statisticsBatchRead', [0], [0]],
+  ['statisticsPublish'], ['statisticsReleaseDryRun'],
   ['statisticsWithdraw'],
   ['recordRevisions'], ['getRecordRevision', [3]], ['eventRecordCreationRevision'],
   ['getRecord', [2]], ['getRecords', [1], [1]], ['listRecords', [1]], ['continueList', [0], [0]],

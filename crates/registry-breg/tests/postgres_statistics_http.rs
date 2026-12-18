@@ -3193,6 +3193,8 @@ async fn generated_openapi_validates_the_actual_statistical_http_wire_contract()
             ("query", "accessProfile", false),
             ("query", "from", false),
             ("query", "to", false),
+            ("query", "measure", false),
+            ("query", "dimension.category", false),
             ("header", "Accept", false),
             ("header", "traceparent", false),
         ],
@@ -3220,6 +3222,8 @@ async fn generated_openapi_validates_the_actual_statistical_http_wire_contract()
             ("query", "from", true),
             ("query", "status", false),
             ("query", "to", true),
+            ("query", "measure", false),
+            ("query", "dimension.category", false),
             ("header", "Accept", false),
             ("header", "traceparent", false),
         ],
@@ -3232,6 +3236,8 @@ async fn generated_openapi_validates_the_actual_statistical_http_wire_contract()
             ("path", "period", true),
             ("query", "accessProfile", false),
             ("query", "status", false),
+            ("query", "measure", false),
+            ("query", "dimension.category", false),
             ("header", "Accept", false),
             ("header", "traceparent", false),
         ],
@@ -3244,6 +3250,8 @@ async fn generated_openapi_validates_the_actual_statistical_http_wire_contract()
             ("path", "period", true),
             ("path", "version", true),
             ("query", "accessProfile", false),
+            ("query", "measure", false),
+            ("query", "dimension.category", false),
             ("header", "Accept", false),
             ("header", "traceparent", false),
         ],
@@ -6124,4 +6132,602 @@ fn a_v060_seal_with_a_minimum_count_of_two_still_loads_as_a_predecessor() {
         load_package(&root, &context).is_err(),
         "serving rebuilds the sources under the authored floor of three"
     );
+}
+
+/// The live document without the evaluation instant, which differs between
+/// two reads of the same cells.
+fn without_evaluated_at(mut document: Value) -> Value {
+    if let Some(live) = document.get_mut("live").and_then(Value::as_object_mut) {
+        live.remove("evaluatedAt");
+    }
+    document
+}
+
+async fn get_json(app: &axum::Router, uri: &str, claims: VerifiedRequestClaims) -> Value {
+    let response = send(app, Method::GET, uri, Some(claims), &[], Vec::new()).await;
+    assert_eq!(response.status(), StatusCode::OK, "{uri}");
+    body_json(response).await
+}
+
+/// The cells of a document whose `category` is `code`, in document order.
+fn cells_with_category(document: &Value, code: &str) -> Value {
+    document["cells"]
+        .as_array()
+        .expect("cells are an array")
+        .iter()
+        .filter(|cell| cell["dimensions"]["category"] == code)
+        .cloned()
+        .collect()
+}
+
+/// Every member but the cells and the echoed selection.
+fn outside_the_cells(mut document: Value) -> Value {
+    let members = document.as_object_mut().expect("a document is an object");
+    members.remove("cells");
+    members.remove("selection");
+    without_evaluated_at(document)
+}
+
+/// A narrow selection answers exactly the matching cells of the full read,
+/// suppressed cells included, on a live read and on every release read.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_cell_selection_answers_exactly_the_matching_cells_of_the_full_read() {
+    let (database, app, prior) = dry_run_fixture(
+        statistics_registry_source(),
+        "package-statistics-selection-1",
+    )
+    .await;
+    let current = month_code(Utc::now().date_naive());
+    let live = format!(
+        "/v1/statistics/records-by-category:live?accessProfile=analyst-wide&from={prior}&to={current}"
+    );
+    let full = get_json(&app, &live, claims("analyst-wide", false)).await;
+    assert!(full.get("selection").is_none());
+    let expected = cells_with_category(&full, "b");
+    let selected = get_json(
+        &app,
+        &format!("{live}&dimension.category=b"),
+        claims("analyst-wide", false),
+    )
+    .await;
+    assert_eq!(
+        selected["selection"],
+        json!({"dimension":{"category":["b"]}})
+    );
+    assert_eq!(selected["cells"], expected);
+    assert_eq!(outside_the_cells(selected), outside_the_cells(full.clone()));
+
+    // A list is echoed in declaration order without repeats.
+    let reordered = get_json(
+        &app,
+        &format!("{live}&dimension.category=b,a,b"),
+        claims("analyst-wide", false),
+    )
+    .await;
+    assert_eq!(
+        reordered["selection"],
+        json!({"dimension":{"category":["a","b"]}})
+    );
+
+    // Naming every dimension and the measure leaves one cell per period.
+    let measure = full["cells"][0]["measure"]
+        .as_str()
+        .expect("a cell names its measure")
+        .to_owned();
+    let single = get_json(
+        &app,
+        &format!("{live}&measure={measure}&dimension.category=a"),
+        claims("analyst-wide", false),
+    )
+    .await;
+    assert_eq!(
+        single["selection"],
+        json!({"measure":[measure],"dimension":{"category":["a"]}})
+    );
+    assert_eq!(single["cells"], cells_with_category(&full, "a"));
+    assert_eq!(single["cells"].as_array().expect("cells").len(), 2);
+
+    // CSV carries the same projection: a header row and one row per cell.
+    let csv = send(
+        &app,
+        Method::GET,
+        &format!("{live}&dimension.category=b"),
+        Some(claims("analyst-wide", false)),
+        &[("accept", "text/csv")],
+        Vec::new(),
+    )
+    .await;
+    assert_eq!(csv.status(), StatusCode::OK);
+    assert!(csv.headers()["content-type"]
+        .to_str()
+        .expect("content type is text")
+        .starts_with("text/csv"));
+    let csv = String::from_utf8(body_bytes(csv).await).expect("CSV is UTF-8");
+    assert_eq!(
+        csv.lines().count(),
+        expected.as_array().expect("cells").len() + 1,
+        "{csv}"
+    );
+
+    let published = publish(
+        &app,
+        &prior,
+        "selection-final",
+        "final",
+        claims("publisher", false),
+    )
+    .await;
+    assert_eq!(published.status(), StatusCode::CREATED);
+    let release_reads = [
+        format!("/v1/statistics/records-by-category/releases/{prior}/versions/1?accessProfile=reader"),
+        format!("/v1/statistics/records-by-category/releases/{prior}?accessProfile=reader"),
+        format!(
+            "/v1/statistics/records-by-category/releases:series?accessProfile=reader&from={prior}&to={prior}"
+        ),
+    ];
+    for uri in release_reads {
+        let full = get_json(&app, &uri, claims("reader", false)).await;
+        let expected = cells_with_category(&full, "b");
+        // A release withholds the prior month's single `b`.
+        assert!(
+            expected
+                .as_array()
+                .expect("cells")
+                .iter()
+                .any(|cell| cell["status"] == "suppressed"),
+            "{uri}: {expected}"
+        );
+        let selected = get_json(
+            &app,
+            &format!("{uri}&dimension.category=b"),
+            claims("reader", false),
+        )
+        .await;
+        assert_eq!(selected["cells"], expected, "{uri}");
+        assert_eq!(
+            selected["selection"],
+            json!({"dimension":{"category":["b"]}}),
+            "{uri}"
+        );
+        assert_eq!(
+            outside_the_cells(selected),
+            outside_the_cells(full),
+            "{uri}"
+        );
+    }
+
+    let version = format!(
+        "/v1/statistics/records-by-category/releases/{prior}/versions/1?accessProfile=reader"
+    );
+    let refusals = [
+        (
+            format!("{live}&dimension.zz-canary=a"),
+            "analyst-wide",
+            "dimension",
+        ),
+        (
+            format!("{live}&dimension.category=zz"),
+            "analyst-wide",
+            "dimension.category",
+        ),
+        (
+            format!("{live}&dimension.category=a&dimension.category=b"),
+            "analyst-wide",
+            "dimension.category",
+        ),
+        (
+            format!("{live}&measure=zz-measure"),
+            "analyst-wide",
+            "measure",
+        ),
+        (
+            format!("{version}&dimension.category=zz"),
+            "reader",
+            "dimension.category",
+        ),
+        (
+            format!("{version}&dimension.zz-canary=a"),
+            "reader",
+            "dimension",
+        ),
+    ];
+    for (uri, profile, field_path) in refusals {
+        let response = send(
+            &app,
+            Method::GET,
+            &uri,
+            Some(claims(profile, false)),
+            &[],
+            Vec::new(),
+        )
+        .await;
+        assert_problem(
+            &uri,
+            response,
+            (StatusCode::BAD_REQUEST, "query.invalid", Some(field_path)),
+            &["zz-canary", "zz-measure"],
+        )
+        .await;
+    }
+    database.assert_every_audit_request_answered_once();
+    database.cleanup().await;
+}
+
+/// Three statistical datasets over one Record type, plus one the analyst
+/// cannot read.
+fn batch_registry_source() -> Value {
+    let mut source = statistics_registry_source();
+    let datasets = source["statisticalDatasets"]
+        .as_object_mut()
+        .expect("datasets are a map");
+    let base = datasets["records-by-category"].clone();
+    for (id, dimensions) in [
+        ("records-by-jurisdiction", json!(["jurisdiction"])),
+        (
+            "records-by-category-and-jurisdiction",
+            json!(["category", "jurisdiction"]),
+        ),
+        ("records-withheld", json!(["category"])),
+    ] {
+        let mut dataset = base.clone();
+        dataset["dimensions"] = dimensions;
+        datasets.insert(id.to_owned(), dataset);
+    }
+    let profiles = &mut source["accessProfiles"];
+    for id in [
+        "records-by-jurisdiction",
+        "records-by-category-and-jurisdiction",
+    ] {
+        profiles["analyst-wide"]["permissions"]["datasets"]
+            .as_array_mut()
+            .expect("dataset grants are a list")
+            .push(json!({"dataset":id,"operations":["read-live"]}));
+    }
+    profiles["publisher"]["permissions"]["datasets"]
+        .as_array_mut()
+        .expect("dataset grants are a list")
+        .push(json!({"dataset":"records-withheld","operations":["publish","read-releases"]}));
+    source
+}
+
+async fn batch_read(
+    app: &axum::Router,
+    claims: VerifiedRequestClaims,
+    reads: Value,
+) -> Response<Body> {
+    send(
+        app,
+        Method::POST,
+        "/v1/statistics:batch-read",
+        Some(claims),
+        &[("content-type", "application/json")],
+        serde_json::to_vec(&json!({ "reads": reads })).expect("batch body serializes"),
+    )
+    .await
+}
+
+/// The operation and outcome of every answered request: a terminal entry, or
+/// a refusal journaled before any work.
+fn answered_operations(database: &TestDatabase) -> Vec<(String, String)> {
+    database
+        .audit_records()
+        .into_iter()
+        .filter(|record| record["phase"] == "terminal" || record["phase"] == "refusal")
+        .map(|record| {
+            (
+                record["operationId"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_owned(),
+                record["outcome"].as_str().unwrap_or_default().to_owned(),
+            )
+        })
+        .collect()
+}
+
+/// A batch item is admitted, audited and answered exactly as its own read.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_batch_read_answers_each_item_as_its_own_read() {
+    let (database, app, prior) =
+        dry_run_fixture(batch_registry_source(), "package-statistics-batch-1").await;
+    let current = month_code(Utc::now().date_naive());
+    let datasets = [
+        "records-by-category",
+        "records-by-jurisdiction",
+        "records-by-category-and-jurisdiction",
+    ];
+    let mut gets = Vec::new();
+    for dataset in datasets {
+        gets.push(
+            get_json(
+                &app,
+                &format!(
+                    "/v1/statistics/{dataset}:live?accessProfile=analyst-wide&from={prior}&to={current}"
+                ),
+                claims("analyst-wide", false),
+            )
+            .await,
+        );
+    }
+    let before = answered_operations(&database).len();
+    let reads = datasets
+        .iter()
+        .map(|dataset| {
+            json!({"dataset":dataset,"operation":"read-live","accessProfile":"analyst-wide",
+                "from":prior,"to":current})
+        })
+        .collect::<Vec<_>>();
+    let response = batch_read(&app, claims("analyst-wide", false), json!(reads)).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.headers()["content-type"], "application/json");
+    assert_eq!(response.headers()["cache-control"], "no-store");
+    assert!(response.headers().contains_key("repr-digest"));
+    let results = body_json(response).await["results"].clone();
+    let results = results.as_array().expect("results are a list");
+    assert_eq!(results.len(), 3);
+    for (index, (result, get)) in results.iter().zip(&gets).enumerate() {
+        assert_eq!(result["index"], index);
+        assert_eq!(result["dataset"], datasets[index]);
+        assert_eq!(result["operation"], "read-live");
+        assert_eq!(result["status"], 200);
+        assert!(result.get("problem").is_none() && result.get("release").is_none());
+        assert_eq!(
+            without_evaluated_at(result["document"].clone()),
+            without_evaluated_at(get.clone())
+        );
+    }
+    let items = &answered_operations(&database)[before..];
+    assert_eq!(
+        items,
+        datasets
+            .iter()
+            .map(|dataset| (
+                format!("statistics.{dataset}.read-live"),
+                "returned".to_owned()
+            ))
+            .collect::<Vec<_>>()
+    );
+
+    // Mixed states: a release version, a dataset the profile cannot read, and
+    // a refused selection, each audited as its own read.
+    let published = publish(
+        &app,
+        &prior,
+        "batch-final",
+        "final",
+        claims("publisher", false),
+    )
+    .await;
+    assert_eq!(published.status(), StatusCode::CREATED);
+    let header = body_json(published).await;
+    let release_uri = format!(
+        "/v1/statistics/records-by-category/releases/{prior}/versions/1?accessProfile=analyst-wide&dimension.category=a"
+    );
+    let release_get = get_json(&app, &release_uri, claims("analyst-wide", false)).await;
+    let before = answered_operations(&database).len();
+    let response = batch_read(
+        &app,
+        claims("analyst-wide", false),
+        json!([
+            {"dataset":"records-by-category","operation":"read-release-version",
+                "accessProfile":"analyst-wide","period":prior,"version":1,
+                "dimension":{"category":["a"]}},
+            {"dataset":"records-withheld","operation":"read-live","accessProfile":"analyst-wide",
+                "from":prior,"to":current},
+            {"dataset":"records-by-category","operation":"read-live","accessProfile":"analyst-wide",
+                "from":prior,"to":current,"dimension":{"category":["zz"]}}
+        ]),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let results = body_json(response).await["results"].clone();
+    assert_eq!(results[0]["status"], 200);
+    assert_eq!(results[0]["document"], release_get);
+    assert_eq!(
+        results[0]["release"],
+        json!({"version":1,"status":"final","contentDigest":header["contentDigest"]})
+    );
+    // As its GET answers: a profile that cannot read the dataset is refused.
+    assert_eq!(results[1]["status"], 403, "{}", results[1]);
+    assert_eq!(results[1]["problem"]["code"], "profile.not-authorized");
+    assert!(results[1].get("document").is_none());
+    assert_eq!(results[2]["status"], 400);
+    assert_eq!(results[2]["problem"]["code"], "query.invalid");
+    assert_eq!(results[2]["problem"]["fieldPath"], "dimension.category");
+    let items = answered_operations(&database)[before..].to_vec();
+    assert_eq!(items.len(), 3, "{items:?}");
+    assert_eq!(
+        items[0],
+        (
+            "statistics.records-by-category.read-release-version".to_owned(),
+            "returned".to_owned()
+        )
+    );
+    assert_eq!(items[2].0, "statistics.records-by-category.read-live");
+    assert_ne!(items[2].1, "returned");
+    assert_ne!(items[1].1, "returned");
+
+    // Statistics never act for a party. A batch naming one, or a stated
+    // actor, is refused whole before any item reads, so no item is audited
+    // as a read the caller never received.
+    let read_two = serde_json::to_vec(&json!({"reads": [
+        {"dataset":"records-by-category","operation":"read-live",
+            "accessProfile":"analyst-wide","from":prior,"to":current},
+        {"dataset":"records-by-jurisdiction","operation":"read-live",
+            "accessProfile":"analyst-wide","from":prior,"to":current}
+    ]}))
+    .expect("batch body serializes");
+    for (headers, expected_code) in [
+        (
+            vec![("registry-acting-for", "not-a-uuid")],
+            "request.acting-for-invalid",
+        ),
+        (
+            vec![(
+                "registry-acting-for",
+                "00000000-0000-4000-8000-0000000000aa",
+            )],
+            "request.acting-for-not-applicable",
+        ),
+        (
+            vec![
+                (
+                    "registry-acting-for",
+                    "00000000-0000-4000-8000-0000000000aa",
+                ),
+                ("registry-acting-for-actor", "household-member-1"),
+            ],
+            "request.acting-for-statement-not-accepted",
+        ),
+    ] {
+        let before = answered_operations(&database).len();
+        let mut request_headers = vec![("content-type", "application/json")];
+        request_headers.extend(headers.iter().copied());
+        let response = send(
+            &app,
+            Method::POST,
+            "/v1/statistics:batch-read",
+            Some(claims("analyst-wide", false)),
+            &request_headers,
+            read_two.clone(),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{headers:?}");
+        assert!(response.headers().get("registry-acting-for").is_none());
+        let body = body_json(response).await;
+        assert_eq!(body["code"], expected_code, "{body}");
+        assert!(body.get("results").is_none());
+        let after = answered_operations(&database)[before..].to_vec();
+        assert!(
+            after
+                .iter()
+                .all(|(operation, outcome)| operation == "statistics.batch-read"
+                    && outcome != "returned"),
+            "{headers:?}: {after:?}"
+        );
+    }
+
+    // Whole-request refusals answer before any item.
+    let before = answered_operations(&database).len();
+    let eleven = (0..11)
+        .map(|_| json!({"dataset":"records-by-category","operation":"read-live","accessProfile":"analyst-wide"}))
+        .collect::<Vec<_>>();
+    assert_problem(
+        "eleven reads",
+        batch_read(&app, claims("analyst-wide", false), json!(eleven)).await,
+        (StatusCode::BAD_REQUEST, "request.invalid", None),
+        &[],
+    )
+    .await;
+    assert_problem(
+        "empty",
+        batch_read(&app, claims("analyst-wide", false), json!([])).await,
+        (StatusCode::BAD_REQUEST, "request.invalid", None),
+        &[],
+    )
+    .await;
+    assert_problem(
+        "a member the operation does not take",
+        batch_read(
+            &app,
+            claims("analyst-wide", false),
+            json!([{"dataset":"records-by-category","operation":"read-live","period":prior}]),
+        )
+        .await,
+        (StatusCode::BAD_REQUEST, "request.invalid", None),
+        &[],
+    )
+    .await;
+    let after = answered_operations(&database)[before..].to_vec();
+    assert!(
+        after
+            .iter()
+            .all(|(operation, _)| operation == "statistics.batch-read"),
+        "{after:?}"
+    );
+    database.assert_every_audit_request_answered_once();
+    database.cleanup().await;
+}
+
+/// The predicted cells of every item are summed before any statement runs;
+/// a selection narrows the prediction.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_batch_predicted_over_the_cell_cap_is_refused_before_any_read() {
+    let database = TestDatabase::create(2).await;
+    let (migration, migration_task) = database.connect_migration().await;
+    let compiled = Arc::new(cap_registry());
+    install_compiled_schema(&migration, &compiled, &database.runtime_role)
+        .await
+        .expect("compiled schema installs");
+    let identity = initialize_compiled_registry_state_for_test(
+        &migration,
+        &database.runtime_role,
+        &compiled,
+        RegistryStateTestIdentity {
+            package_id: PACKAGE_ID,
+            database_id: DATABASE_ID,
+            label: "package-statistics-batch-cap-1",
+        },
+    )
+    .await
+    .expect("runtime identity initializes");
+    migration_task.abort();
+    let app = statistics_router(
+        database.runtime_config.build_pool().expect("pool builds"),
+        compiled,
+        identity,
+        RegistryLockKey::derive(PACKAGE_ID).expect("lock key derives"),
+        database.audit(
+            AuditProfile::production_from_secret_bytes(vec![0x79; 32].into())
+                .expect("audit profile is keyed"),
+        ),
+        Arc::new(std::sync::Mutex::new(Vec::new())),
+        None,
+    );
+    let today = Utc::now().date_naive();
+    let from = today
+        .checked_sub_days(Days::new(150))
+        .expect("range start exists");
+    // 151 days of 51 cells each: one read fits, two together exceed 10,000.
+    let read = json!({"dataset":"daily-by-category","operation":"read-live","accessProfile":"analyst",
+        "from":from.to_string(),"to":today.to_string()});
+    assert_problem(
+        "two wide reads",
+        batch_read(
+            &app,
+            claims("analyst", true),
+            json!([read.clone(), read.clone()]),
+        )
+        .await,
+        (StatusCode::BAD_REQUEST, "query.invalid", None),
+        &[],
+    )
+    .await;
+    assert_eq!(
+        answered_operations(&database)
+            .into_iter()
+            .map(|(operation, _)| operation)
+            .collect::<Vec<_>>(),
+        ["statistics.batch-read"],
+        "no item ran"
+    );
+    let mut narrow = read;
+    narrow["dimension"] = json!({"category":["c00"]});
+    let response = batch_read(
+        &app,
+        claims("analyst", true),
+        json!([narrow.clone(), narrow]),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let results = body_json(response).await["results"].clone();
+    for result in results.as_array().expect("results are a list") {
+        assert_eq!(result["status"], 200, "{result}");
+        assert_eq!(
+            result["document"]["cells"].as_array().expect("cells").len(),
+            151
+        );
+    }
+    database.assert_every_audit_request_answered_once();
+    database.cleanup().await;
 }

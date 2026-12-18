@@ -13,6 +13,7 @@ use registry_breg::statistics::{
     PeriodKind, ReleaseDocument, ReleaseStatus, StatisticsDocument, StatisticsError, SumDisclosure,
     SuppressionReason, TOTAL_CODE, UNKNOWN_CODE,
 };
+use registry_breg::statistics::{CellFilter, CellFilterRefusal, MAX_SELECTED_CODES};
 
 /// Applies `method` to cells of counts and distinct counts only, as a release
 /// without sums does.
@@ -604,6 +605,7 @@ fn live_document_uses_the_same_wire_shape_without_disclosure() {
         }),
         exact: None,
         disclosure: None,
+        selection: None,
     };
     let canonical = canonical_document_and_digest(&document).unwrap();
     let value: serde_json::Value = serde_json::from_slice(&canonical.bytes).unwrap();
@@ -728,6 +730,7 @@ fn release_document() -> StatisticsDocument {
                 rounding_base: 5,
             },
         )),
+        selection: None,
     }
 }
 
@@ -1191,6 +1194,7 @@ fn live_document(measures: Vec<Measure>, cells: Vec<Cell>) -> StatisticsDocument
         }),
         exact: None,
         disclosure: None,
+        selection: None,
     }
 }
 
@@ -2443,4 +2447,183 @@ fn the_dominance_predicate_text_is_one_exact_numeric_comparison() {
         dominance_predicate_sql("t.total", "t.x1", "t.x2", "$3"),
         "(100::numeric * ((t.total) - (t.x1) - (t.x2)) < ($3)::numeric * (t.x1))"
     );
+}
+
+fn selection_domains() -> Vec<DimensionDomain> {
+    vec![
+        DimensionDomain {
+            field: "region".to_owned(),
+            vocabulary: "region".to_owned(),
+            codes: vec!["north".to_owned(), "south".to_owned()],
+            include_unknown: true,
+        },
+        DimensionDomain {
+            field: "active".to_owned(),
+            vocabulary: "boolean".to_owned(),
+            codes: vec!["false".to_owned(), "true".to_owned()],
+            include_unknown: false,
+        },
+    ]
+}
+
+fn selection_measures() -> Vec<Measure> {
+    vec![
+        Measure::Count {
+            id: "parcels".to_owned(),
+        },
+        Measure::Count {
+            id: "owners".to_owned(),
+        },
+    ]
+}
+
+/// Every cell of one period over `selection_domains` and `selection_measures`.
+fn full_selection_document() -> StatisticsDocument {
+    let mut cells = Vec::new();
+    for measure in ["parcels", "owners"] {
+        for region in ["north", "south", UNKNOWN_CODE, TOTAL_CODE] {
+            for active in ["false", "true", TOTAL_CODE] {
+                let mut cell = measure_cell(measure, count(5), CellStatus::Rounded);
+                cell.dimensions = BTreeMap::from([
+                    ("region".to_owned(), region.to_owned()),
+                    ("active".to_owned(), active.to_owned()),
+                ]);
+                cells.push(cell);
+            }
+        }
+    }
+    let mut document = live_document(selection_measures(), cells);
+    document.dimensions = selection_domains()
+        .iter()
+        .map(DimensionDomain::document)
+        .collect();
+    document
+}
+
+fn select(
+    measure: Option<&str>,
+    dimensions: &[(&str, &str)],
+) -> Result<CellFilter, CellFilterRefusal> {
+    CellFilter::parse(
+        measure,
+        dimensions.iter().copied(),
+        &selection_measures(),
+        &selection_domains(),
+    )
+}
+
+#[test]
+fn a_cell_selection_keeps_exactly_the_matching_cells_of_the_full_document() {
+    let full = full_selection_document();
+    let filter = select(Some("owners"), &[("region", "_T,north,north")]).unwrap();
+    // Normalized to declaration order without repeats.
+    assert_eq!(filter.measure, Some(vec!["owners".to_owned()]));
+    assert_eq!(
+        filter.dimension["region"],
+        vec!["north".to_owned(), TOTAL_CODE.to_owned()]
+    );
+    let mut selected = full.clone();
+    filter.apply(&mut selected);
+    let expected = full
+        .cells
+        .iter()
+        .filter(|cell| {
+            cell.measure == "owners"
+                && ["north", TOTAL_CODE].contains(&cell.dimensions["region"].as_str())
+        })
+        .cloned()
+        .collect::<Vec<_>>();
+    // An unnamed dimension keeps every code, the total included.
+    assert_eq!(expected.len(), 6);
+    assert_eq!(selected.cells, expected);
+    assert_eq!(selected.selection.as_ref(), Some(&filter));
+    assert_eq!(
+        filter.cells_per_period(&selection_measures(), &selection_domains()),
+        6
+    );
+    assert_eq!(
+        (
+            selected.dataset.clone(),
+            selected.periods.clone(),
+            selected.dimensions.clone()
+        ),
+        (
+            full.dataset.clone(),
+            full.periods.clone(),
+            full.dimensions.clone()
+        )
+    );
+    let echoed = serde_json::to_value(&selected).unwrap()["selection"].clone();
+    assert_eq!(
+        echoed,
+        serde_json::json!({"measure":["owners"],"dimension":{"region":["north","_T"]}})
+    );
+    assert!(String::from_utf8(document_csv(&selected).unwrap())
+        .unwrap()
+        .lines()
+        .skip(1)
+        .all(|line| line.contains(",owners,")));
+}
+
+#[test]
+fn naming_every_dimension_selects_one_cell_per_measure_and_period() {
+    let filter = select(None, &[("region", "south"), ("active", "_T")]).unwrap();
+    let mut document = full_selection_document();
+    filter.apply(&mut document);
+    assert_eq!(document.cells.len(), 2);
+    assert_eq!(
+        filter.cells_per_period(&selection_measures(), &selection_domains()),
+        2
+    );
+}
+
+#[test]
+fn an_empty_selection_leaves_the_document_unchanged() {
+    let filter = select(None, &[]).unwrap();
+    assert!(filter.is_empty());
+    let full = full_selection_document();
+    let mut document = full.clone();
+    filter.apply(&mut document);
+    assert_eq!(document, full);
+    assert!(serde_json::to_value(&document)
+        .unwrap()
+        .get("selection")
+        .is_none());
+    assert_eq!(
+        filter.cells_per_period(&selection_measures(), &selection_domains()),
+        full.cells.len()
+    );
+}
+
+#[test]
+fn a_cell_selection_names_the_parameter_it_refuses() {
+    let too_many = vec!["north"; MAX_SELECTED_CODES + 1].join(",");
+    for (measure, dimensions, parameter) in [
+        (Some("unknown"), vec![], "measure"),
+        (Some("parcels,"), vec![], "measure"),
+        (None, vec![("secret-field", "north")], "dimension"),
+        (None, vec![("region", "west")], "dimension.region"),
+        (None, vec![("region", "")], "dimension.region"),
+        (
+            None,
+            vec![("region", too_many.as_str())],
+            "dimension.region",
+        ),
+        (
+            None,
+            vec![("region", "north"), ("region", "south")],
+            "dimension.region",
+        ),
+    ] {
+        let refusal = select(measure, &dimensions).unwrap_err();
+        assert_eq!(refusal.parameter(), parameter, "{measure:?} {dimensions:?}");
+    }
+    assert!(select(
+        None,
+        &[(
+            "region",
+            vec!["north"; MAX_SELECTED_CODES].join(",").as_str()
+        )]
+    )
+    .is_ok());
 }

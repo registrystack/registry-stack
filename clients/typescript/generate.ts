@@ -186,6 +186,7 @@ const bregRoutes = [
     '|additions/(?:' + record + '|\\{addition_id\\})|additional-forms/\\{form_id\\}|asks/\\{ask_id\\}/answer))?)?',
   'statistics/' + record + '(?::(?:live|exact)|/releases(?::series|/\\{period\\}' +
     '(?:/versions(?::dry-run|/\\{version\\}(?:/withdrawal)?)?)?)?)',
+  'statistics:batch-read',
   'external-views/' + record + '/' + record + '/records(?:/\\{root\\}(?:/refresh)?)?',
   'external-refresh-plans/\\{plan\\}/source-changes',
   'acting-for/parties',

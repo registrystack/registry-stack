@@ -364,6 +364,27 @@ export interface RawOutcome {
 export type StatisticsFormat = 'json' | 'csv'
 export type StatisticsReleaseStatus = 'provisional' | 'final'
 export type StatisticsReleaseSelection = 'any' | 'final'
+export type StatisticsOperation =
+  | 'read-live'
+  | 'read-exact'
+  | 'read-released-series'
+  | 'read-latest-release'
+  | 'read-release-version'
+/** One statistics read with an optional cell selection, as a batch item carries it. */
+export interface StatisticsRead {
+  dataset: string
+  operation: StatisticsOperation
+  accessProfile?: string | null
+  from?: string | null
+  to?: string | null
+  status?: 'final' | null
+  period?: string | null
+  version?: SafeInteger | null
+  /** Measure ids to keep; 1 to 32. */
+  measure?: string[]
+  /** Codes to keep per dimension field id; 1 to 32 each. */
+  dimension?: Record<string, string[]>
+}
 export type StatisticsWithdrawalReason =
   | 'computation-error'
   | 'source-data-error'
@@ -1004,6 +1025,8 @@ export declare class BaseRegistryClient {
   statisticsLatestRelease(dataset: string, period: string, selection: StatisticsReleaseSelection, accessProfile?: string | null, format?: StatisticsFormat | null): Promise<RawOutcome>
   statisticsReleaseVersion(dataset: string, period: string, version: SafeInteger, accessProfile?: string | null, format?: StatisticsFormat | null): Promise<RawOutcome>
   statisticsReleaseSeries(dataset: string, from: string, to: string, selection: StatisticsReleaseSelection, accessProfile?: string | null, format?: StatisticsFormat | null): Promise<RawOutcome>
+  statisticsRead(read: StatisticsRead, format?: StatisticsFormat | null): Promise<RawOutcome>
+  statisticsBatchRead(reads: StatisticsRead[]): Promise<RawOutcome>
   statisticsPublish(dataset: string, period: string, status: StatisticsReleaseStatus, accessProfile: string, idempotencyKey: string): Promise<RawOutcome>
   statisticsReleaseDryRun(dataset: string, period: string, status: StatisticsReleaseStatus, accessProfile: string): Promise<RawOutcome>
   statisticsWithdraw(dataset: string, period: string, version: SafeInteger, reason: StatisticsWithdrawalReason, accessProfile: string, idempotencyKey: string): Promise<RawOutcome>

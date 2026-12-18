@@ -19,8 +19,10 @@ use crate::postgres::{
     StatisticsServiceError, StatisticsVersionReadRequest, StatisticsWithdrawalRequest,
 };
 use crate::problem::ProblemCode;
+use crate::problem_location::STATISTICS_DIMENSION_PARAMETER_PREFIX;
 use crate::statistics::{
-    canonical_document, document_csv, ReleaseStatus, StatisticsDocument, WithdrawalReason,
+    canonical_document, document_csv, CellFilter, ReadPeriods, ReleaseStatus, StatisticsDocument,
+    WithdrawalReason,
 };
 use base64::Engine as _;
 use sha2::{Digest, Sha256};
@@ -136,8 +138,23 @@ pub(super) fn routes(service: &HttpService) -> Router<Arc<HttpService>> {
             }
         }
     }
+    if !service.registry.statistical_datasets().is_empty() {
+        app = app.route(BATCH_READ_PATH, post(batch_read));
+    }
     app
 }
+
+/// The batch read route, beside the dataset routes.
+pub(super) const BATCH_READ_PATH: &str = "/v1/statistics:batch-read";
+const BATCH_READ_OPERATION_ID: &str = "statistics.batch-read";
+/// The most reads one batch carries.
+const MAX_BATCH_READS: usize = 10;
+/// The most cells one batch may predict, summed over its reads.
+const MAX_BATCH_PREDICTED_CELLS: usize = crate::statistics::MAX_CELLS_PER_RESPONSE;
+/// The largest batch answer.
+const MAX_BATCH_RESPONSE_BYTES: usize = 8 * 1024 * 1024;
+/// The largest batch request body: ten reads, each with its selection.
+const MAX_BATCH_BODY_BYTES: usize = 64 * 1024;
 
 /// Authorize one explicit profile or select by fit, preserving ordinary list context for source reads.
 fn authorize(
@@ -306,21 +323,39 @@ fn authorize_with_mode(
 #[derive(Default)]
 struct Options {
     values: BTreeMap<String, String>,
+    /// Each `dimension.{field}` parameter, by its caller-supplied field name.
+    dimensions: BTreeMap<String, String>,
 }
 impl Options {
     fn get(&self, key: &str) -> Option<&str> {
         self.values.get(key).map(String::as_str)
     }
-    fn parse(raw: Option<&str>, kind: Kind) -> Result<Self, &'static str> {
+    /// Parse the query, or name the parameter at fault. A
+    /// `dimension.{field}` name is caller input: `refused_parameter` decides
+    /// whether it is echoed.
+    fn parse(raw: Option<&str>, kind: Kind) -> Result<Self, String> {
         let mut result = Self::default();
         let Some(raw) = raw else { return Ok(result) };
         if raw.is_empty() || raw.len() > MAX_RAW_QUERY_BYTES {
-            return Err("query");
+            return Err("query".to_owned());
         }
+        let selects = matches!(
+            kind,
+            Kind::Live | Kind::Exact | Kind::Series | Kind::Latest | Kind::Version
+        );
         for pair in raw.split('&') {
             let (name, value) = pair.split_once('=').ok_or("query")?;
             let name = percent_decode(name).map_err(|_| "query")?;
             let value = percent_decode(value).map_err(|_| "query")?;
+            if let Some(field) = name.strip_prefix(STATISTICS_DIMENSION_PARAMETER_PREFIX) {
+                if !selects
+                    || value.is_empty()
+                    || result.dimensions.insert(field.to_owned(), value).is_some()
+                {
+                    return Err(name);
+                }
+                continue;
+            }
             let key = match name.as_str() {
                 "accessProfile" => "accessProfile",
                 "from" => "from",
@@ -328,9 +363,11 @@ impl Options {
                 "status" => "status",
                 "limit" => "limit",
                 "cursor" => "cursor",
-                _ => return Err("query"),
+                "measure" => "measure",
+                _ => return Err("query".to_owned()),
             };
             let allowed = key == "accessProfile"
+                || (key == "measure" && selects)
                 || match kind {
                     Kind::Live | Kind::Exact => matches!(key, "from" | "to"),
                     Kind::Series => matches!(key, "from" | "to" | "status"),
@@ -339,10 +376,21 @@ impl Options {
                     _ => false,
                 };
             if !allowed || value.is_empty() || result.values.insert(name, value).is_some() {
-                return Err(key);
+                return Err(key.to_owned());
             }
         }
         Ok(result)
+    }
+    /// The cell selection the query names, read against the dataset.
+    fn cell_filter(&self, dataset: &CompiledStatisticalDataset) -> Result<CellFilter, String> {
+        CellFilter::for_dataset(
+            dataset,
+            self.get("measure"),
+            self.dimensions
+                .iter()
+                .map(|(field, value)| (field.as_str(), value.as_str())),
+        )
+        .map_err(|refusal| refusal.parameter())
     }
     fn selection(&self) -> Result<StatisticsReleaseSelection, &'static str> {
         match self.get("status") {
@@ -524,6 +572,37 @@ async fn dispatch(
     Path(path): Path<HashMap<String, String>>,
     body: Body,
 ) -> Response {
+    serve(
+        &service,
+        &route,
+        &correlation,
+        &claims,
+        deadline.map(|Extension(deadline)| deadline.0),
+        raw,
+        &headers,
+        &path,
+        body,
+        &mut None,
+    )
+    .await
+}
+
+/// Admit, audit, and answer one statistics request. A release read or write
+/// leaves the release header it answered with in `answered`. A batch item
+/// runs here as the GET it names.
+#[allow(clippy::too_many_arguments)] // The request identity is the HTTP contract.
+async fn serve(
+    service: &HttpService,
+    route: &Route,
+    correlation: &RequestCorrelation,
+    claims: &VerifiedRequestClaims,
+    outer_deadline: Option<tokio::time::Instant>,
+    raw: Option<String>,
+    headers: &HeaderMap,
+    path: &HashMap<String, String>,
+    body: Body,
+    answered: &mut Option<crate::statistics::ReleaseVersionHeader>,
+) -> Response {
     let Some(dataset) = service.registry.statistical_datasets().get(&route.dataset) else {
         // Unknown IDs are caller input, so refusal auditing uses the fixed route kind.
         return refusal(
@@ -601,7 +680,21 @@ async fn dispatch(
                 &claims,
                 Some(context.selected_profile()),
                 &correlation,
-                statistics_invalid_query_at(field),
+                statistics_invalid_query_at(&refused_parameter(dataset, field)),
+            )
+            .await;
+        }
+    };
+    let filter = match options.cell_filter(dataset) {
+        Ok(filter) => filter,
+        Err(parameter) => {
+            return refusal(
+                &service,
+                &route,
+                &claims,
+                Some(context.selected_profile()),
+                &correlation,
+                statistics_invalid_query_at(&parameter),
             )
             .await;
         }
@@ -629,8 +722,7 @@ async fn dispatch(
     let now = chrono::Utc::now();
     let deadline = statistics_work_deadline(
         tokio::time::Instant::now(),
-        deadline
-            .map(|Extension(d)| d.0)
+        outer_deadline
             .unwrap_or_else(|| tokio::time::Instant::now() + Duration::from_secs(10))
             .min(tokio::time::Instant::now() + Duration::from_secs(30)),
     );
@@ -649,9 +741,10 @@ async fn dispatch(
             &route,
             &context,
             &options,
+            &filter,
             period,
             version,
-            &headers,
+            headers,
             body,
             deadline,
             now,
@@ -685,16 +778,19 @@ async fn dispatch(
     let Ok(principal) = principal else {
         return unavailable();
     };
+    let mut query = json!({
+        "from": options.get("from"),
+        "to": options.get("to"),
+        "status": options.get("status"),
+    });
+    // A read without a selection keeps the reference it had before
+    // selections existed.
+    if !filter.is_empty() {
+        query["selection"] = json!(filter);
+    }
     let query_reference = service
         .cursors
-        .binding_digest(
-            b"breg-statistical-query-v1",
-            &json!({
-                "from": options.get("from"),
-                "to": options.get("to"),
-                "status": options.get("status"),
-            }),
-        )
+        .binding_digest(b"breg-statistical-query-v1", &query)
         .ok();
     let row_boundary_reference = service
         .cursors
@@ -765,7 +861,327 @@ async fn dispatch(
     if backend.audit().append(entry).await.is_err() {
         return unavailable();
     };
+    if success {
+        *answered = lifecycle.map(|lifecycle| lifecycle.header);
+    }
     response
+}
+
+/// One read of a batch, the GET it stands for written as JSON.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct BatchReadItem {
+    dataset: String,
+    operation: String,
+    access_profile: Option<String>,
+    from: Option<String>,
+    to: Option<String>,
+    status: Option<String>,
+    period: Option<String>,
+    version: Option<u64>,
+    measure: Option<Vec<String>>,
+    dimension: Option<BTreeMap<String, Vec<String>>>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BatchReadRequest {
+    reads: Vec<BatchReadItem>,
+}
+
+/// A batch read the route can run: its route kind and the GET it stands for.
+struct BatchRead {
+    route: Route,
+    raw_query: Option<String>,
+    path: HashMap<String, String>,
+    from: Option<String>,
+    to: Option<String>,
+    measure: Option<String>,
+    dimensions: Vec<(String, String)>,
+}
+
+impl BatchRead {
+    /// The read an item names, or `None` when it is malformed or carries a
+    /// member its operation does not take.
+    fn of(item: BatchReadItem) -> Option<Self> {
+        let kind = match item.operation.as_str() {
+            "read-live" => Kind::Live,
+            "read-exact" => Kind::Exact,
+            "read-released-series" => Kind::Series,
+            "read-latest-release" => Kind::Latest,
+            "read-release-version" => Kind::Version,
+            _ => return None,
+        };
+        let takes = |member: &str| match kind {
+            Kind::Live | Kind::Exact => matches!(member, "from" | "to"),
+            Kind::Series => matches!(member, "from" | "to" | "status"),
+            Kind::Latest => matches!(member, "period" | "status"),
+            _ => matches!(member, "period" | "version"),
+        };
+        let members = [
+            ("from", item.from.is_some()),
+            ("to", item.to.is_some()),
+            ("status", item.status.is_some()),
+            ("period", item.period.is_some()),
+            ("version", item.version.is_some()),
+        ];
+        if members
+            .iter()
+            .any(|(member, present)| *present && !takes(member))
+            || (matches!(kind, Kind::Latest | Kind::Version) && item.period.is_none())
+            || (kind == Kind::Version && item.version.is_none())
+        {
+            return None;
+        }
+        // Each listed id or code is one comma-separated element of the query
+        // parameter the list stands for.
+        let listed = |values: &Vec<String>| {
+            (!values.is_empty()
+                && values
+                    .iter()
+                    .all(|value| !value.is_empty() && !value.contains(',')))
+            .then(|| values.join(","))
+        };
+        let measure = match &item.measure {
+            Some(values) => Some(listed(values)?),
+            None => None,
+        };
+        let mut dimensions = Vec::new();
+        for (field, codes) in item.dimension.iter().flatten() {
+            dimensions.push((field.clone(), listed(codes)?));
+        }
+        let mut query = Vec::new();
+        for (name, value) in [
+            ("accessProfile", item.access_profile.as_deref()),
+            ("from", item.from.as_deref()),
+            ("to", item.to.as_deref()),
+            ("status", item.status.as_deref()),
+            ("measure", measure.as_deref()),
+        ] {
+            if let Some(value) = value {
+                query.push(format!("{name}={}", query_encode(value)));
+            }
+        }
+        for (field, codes) in &dimensions {
+            query.push(format!(
+                "{}={}",
+                query_encode(&format!("{STATISTICS_DIMENSION_PARAMETER_PREFIX}{field}")),
+                query_encode(codes)
+            ));
+        }
+        let mut path = HashMap::new();
+        if let Some(period) = item.period {
+            path.insert("period".to_owned(), period);
+        }
+        if let Some(version) = item.version {
+            path.insert("version".to_owned(), version.to_string());
+        }
+        Some(Self {
+            route: Route {
+                dataset: item.dataset,
+                kind,
+            },
+            raw_query: (!query.is_empty()).then(|| query.join("&")),
+            path,
+            from: item.from,
+            to: item.to,
+            measure,
+            dimensions,
+        })
+    }
+
+    /// The cells this read would return, counted before any statement runs
+    /// as its own GET counts them. A read the caller cannot make, of a
+    /// dataset it cannot see or with a refused selection, predicts none, so
+    /// a concealed dataset's size never decides the batch.
+    fn predicted_cells(
+        &self,
+        service: &HttpService,
+        claims: &VerifiedRequestClaims,
+        today: chrono::NaiveDate,
+    ) -> usize {
+        let (Some(backend), Some(dataset)) = (
+            service.statistics.as_ref(),
+            service
+                .registry
+                .statistical_datasets()
+                .get(&self.route.dataset),
+        ) else {
+            return 0;
+        };
+        let selected = admission_profile(self.raw_query.as_deref());
+        if authorize(
+            service,
+            dataset,
+            self.route.kind,
+            claims,
+            selected.as_deref(),
+        )
+        .is_none()
+        {
+            return 0;
+        }
+        let Ok(filter) = CellFilter::for_dataset(
+            dataset,
+            self.measure.as_deref(),
+            self.dimensions
+                .iter()
+                .map(|(field, codes)| (field.as_str(), codes.as_str())),
+        ) else {
+            return 0;
+        };
+        let (from, to) = (self.from.as_deref(), self.to.as_deref());
+        let periods = match self.route.kind {
+            Kind::Live => ReadPeriods::Live { from, to },
+            Kind::Exact => ReadPeriods::Exact { from, to },
+            Kind::Series => ReadPeriods::Series { from, to },
+            _ => ReadPeriods::Release,
+        };
+        backend.predicted_cells(&dataset.id, periods, &filter, today)
+    }
+}
+
+/// Percent-encode a query value, leaving only RFC 3986 unreserved bytes.
+fn query_encode(value: &str) -> String {
+    let mut encoded = String::with_capacity(value.len());
+    for byte in value.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~') {
+            encoded.push(char::from(byte));
+        } else {
+            encoded.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    encoded
+}
+
+/// `POST /v1/statistics:batch-read`: up to ten statistics reads, run in
+/// order, one at a time, under the request's deadline. Each read is
+/// admitted, bounded, audited, and answered exactly as the GET it names,
+/// under that GET's operation id. A malformed batch, or one whose reads
+/// together predict more than 10,000 cells, is refused whole before any
+/// statement runs. Each read is its own snapshot.
+#[allow(clippy::too_many_arguments)] // Axum extractors are the HTTP contract.
+async fn batch_read(
+    State(service): State<Arc<HttpService>>,
+    Extension(correlation): Extension<RequestCorrelation>,
+    Authenticated(claims): Authenticated,
+    deadline: Option<Extension<RequestDeadline>>,
+    RawQuery(raw): RawQuery,
+    headers: HeaderMap,
+    body: Body,
+) -> Response {
+    super::acting_for::mark_acting_for_handled();
+    let refuse = |response: Response| {
+        refusal_for_operation(
+            &service,
+            &claims,
+            None,
+            &correlation,
+            response,
+            HttpMethod::Post.into(),
+            BATCH_READ_OPERATION_ID,
+            None,
+        )
+    };
+    // Statistics never act for a party: a batch naming one, or a stated
+    // actor, is refused whole before any item reads, as its GET would be.
+    match crate::acting_for::parse_acting_for_header(&headers) {
+        Ok(None) => {}
+        Ok(Some(_)) => return refuse(super::acting_for::acting_for_not_applicable()).await,
+        Err(crate::acting_for::ActingForHeaderError::Invalid) => {
+            return refuse(super::acting_for::acting_for_invalid()).await;
+        }
+    }
+    if raw.is_some() {
+        return refuse(statistics_invalid_query_at("query")).await;
+    }
+    if !single_content_type(&headers, "application/json") {
+        return refuse(unsupported_media_type()).await;
+    }
+    let Ok(bytes) = to_bytes(body, MAX_BATCH_BODY_BYTES).await else {
+        return refuse(invalid_request()).await;
+    };
+    let reads = parse_json_strict(&bytes)
+        .ok()
+        .and_then(|value| serde_json::from_value::<BatchReadRequest>(value).ok())
+        .filter(|request| (1..=MAX_BATCH_READS).contains(&request.reads.len()))
+        .and_then(|request| {
+            request
+                .reads
+                .into_iter()
+                .map(BatchRead::of)
+                .collect::<Option<Vec<_>>>()
+        });
+    let Some(reads) = reads else {
+        return refuse(invalid_request()).await;
+    };
+    let Ok(today) = statistics_today(&service.registry, chrono::Utc::now()) else {
+        return unavailable();
+    };
+    let predicted = reads.iter().fold(0_usize, |total, read| {
+        total.saturating_add(read.predicted_cells(&service, &claims, today))
+    });
+    if predicted > MAX_BATCH_PREDICTED_CELLS {
+        return refuse(invalid_query()).await;
+    }
+    // A batch item never negotiates CSV, and the batch already refused any
+    // acting-for header.
+    let item_headers = HeaderMap::new();
+    let outer = deadline.map(|Extension(deadline)| deadline.0);
+    let mut results = Vec::with_capacity(reads.len());
+    for (index, read) in reads.into_iter().enumerate() {
+        let mut answered = None;
+        // Each item is its own audited request: a fresh request id under the
+        // batch's trace.
+        let response = serve(
+            &service,
+            &read.route,
+            &correlation.read_item(),
+            &claims,
+            outer,
+            read.raw_query,
+            &item_headers,
+            &read.path,
+            Body::empty(),
+            &mut answered,
+        )
+        .await;
+        let status = response.status();
+        let Ok(body) = to_bytes(response.into_body(), MAX_BATCH_RESPONSE_BYTES).await else {
+            return unavailable();
+        };
+        let Ok(body) = serde_json::from_slice::<Value>(&body) else {
+            return unavailable();
+        };
+        let mut result = json!({
+            "index": index,
+            "dataset": read.route.dataset,
+            "operation": read.route.kind.name(),
+            "status": status.as_u16(),
+        });
+        if status.is_success() {
+            result["document"] = body;
+            if let Some(header) = answered {
+                result["release"] = json!({
+                    "version": header.version,
+                    "status": header.status,
+                    "contentDigest": header.content_digest,
+                });
+            }
+        } else {
+            result["problem"] = body;
+        }
+        results.push(result);
+    }
+    let Ok(bytes) =
+        registry_platform_canonical_json::canonicalize_json(&json!({ "results": results }))
+    else {
+        return unavailable();
+    };
+    if bytes.len() > MAX_BATCH_RESPONSE_BYTES {
+        return refuse(invalid_query()).await;
+    }
+    bytes_response(bytes, "application/json", true)
 }
 
 /// A requested period code short enough and plain enough to record in clear.
@@ -787,6 +1203,7 @@ async fn execute(
     route: &Route,
     context: &AuthorizedRequestContext,
     options: &Options,
+    filter: &CellFilter,
     period: Option<&str>,
     version: Option<i64>,
     headers: &HeaderMap,
@@ -815,7 +1232,7 @@ async fn execute(
             })
             .await
             .map_err(service_problem)
-            .and_then(|d| document_response(&d, csv)),
+            .and_then(|d| selected_response(d, filter, csv)),
         Kind::Exact => {
             let from = options
                 .get("from")
@@ -834,7 +1251,7 @@ async fn execute(
                 })
                 .await
                 .map_err(service_problem)
-                .and_then(|d| document_response(&d, csv))
+                .and_then(|d| selected_response(d, filter, csv))
         }
         Kind::Series => {
             let from = options
@@ -855,7 +1272,7 @@ async fn execute(
                 })
                 .await
                 .map_err(service_problem)
-                .and_then(|d| document_response(&d, csv))
+                .and_then(|d| selected_response(d, filter, csv))
         }
         Kind::Latest | Kind::Version => {
             if route.kind == Kind::Version && version.is_none() {
@@ -878,8 +1295,8 @@ async fn execute(
             });
             let d: StatisticsDocument =
                 serde_json::from_slice(&stored.bytes).map_err(|_| unavailable())?;
-            if csv {
-                document_response(&d, true)
+            if csv || !filter.is_empty() {
+                selected_response(d, filter, csv)
             } else {
                 Ok((
                     bytes_response(stored.bytes, "application/json", true),
@@ -1092,6 +1509,17 @@ fn parse_withdrawal_reason(value: &Value) -> Result<WithdrawalReason, Option<Req
 }
 
 #[allow(clippy::result_large_err)] // HTTP errors carry their complete response.
+/// The document with only the selected cells, and the selection echoed. The
+/// cell and byte caps apply to what is returned.
+fn selected_response(
+    mut document: StatisticsDocument,
+    filter: &CellFilter,
+    csv: bool,
+) -> HttpResult {
+    filter.apply(&mut document);
+    document_response(&document, csv)
+}
+
 fn document_response(document: &StatisticsDocument, csv: bool) -> HttpResult {
     let canonical = canonical_document(document).map_err(|_| unavailable())?;
     if canonical.len() > crate::compiler::MAX_STATISTICAL_RELEASE_DOCUMENT_BYTES {
@@ -1360,11 +1788,28 @@ pub(super) async fn unknown(
     .await
 }
 
-fn statistics_invalid_query_at(parameter: &'static str) -> Response {
+fn statistics_invalid_query_at(parameter: &str) -> Response {
     if crate::problem_location::is_query_parameter_location(parameter) {
-        super::invalid_query_at(parameter)
+        crate::correlation::problem_response_with_field_path(
+            StatusCode::BAD_REQUEST,
+            "Bad Request",
+            "The query request is invalid.",
+            ProblemCode::QueryInvalid.code(),
+            parameter,
+        )
     } else {
         invalid_query()
+    }
+}
+
+/// The parameter a refusal names. A `dimension.{field}` the dataset does not
+/// declare is caller input and stops at its container, `dimension`.
+fn refused_parameter(dataset: &CompiledStatisticalDataset, parameter: String) -> String {
+    match parameter.strip_prefix(STATISTICS_DIMENSION_PARAMETER_PREFIX) {
+        Some(field) if !dataset.dimensions.iter().any(|d| d.field == field) => {
+            "dimension".to_owned()
+        }
+        _ => parameter,
     }
 }
 

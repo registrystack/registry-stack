@@ -380,5 +380,43 @@ class StatisticsTests(unittest.TestCase):
         self.assertNotIn("dataset-disclosure-canary", str(domain.exception))
 
 
+    def test_statistics_read_selection_and_batch(self) -> None:
+        raw = self.client.statistics_read(
+            {
+                "dataset": "enrolments", "operation": "read-live", "from": "2025-01",
+                "accessProfile": "analyst", "measure": ["count"],
+                "dimension": {"region": ["north", "_T"]},
+            },
+            format="csv",
+        )
+        self.assertTrue(raw["repr_digest"].startswith("sha-256=:"))
+        self.assertEqual(
+            self.requests[0][1],
+            "/v1/statistics/enrolments:live?from=2025-01&measure=count&dimension.region=north%2C_T&accessProfile=analyst",
+        )
+        self.assertEqual(self.requests[0][2], "text/csv")
+        self.client.statistics_batch_read([
+            {"dataset": "enrolments", "operation": "read-release-version", "period": "2025-01", "version": 2},
+            {"dataset": "arrivals", "operation": "read-live"},
+        ])
+        method, path, _, key, body = self.requests[1]
+        self.assertEqual((method, path, key), ("POST", "/v1/statistics:batch-read", None))
+        self.assertEqual(json.loads(body), {"reads": [
+            {"dataset": "enrolments", "operation": "read-release-version", "period": "2025-01", "version": 2},
+            {"dataset": "arrivals", "operation": "read-live"},
+        ]})
+        count = len(self.requests)
+        for bad in (
+            lambda: self.client.statistics_read({"dataset": "enrolments", "operation": "read-live", "period": "2025-01"}),
+            lambda: self.client.statistics_read({"dataset": "enrolments", "operation": "read-everything"}),
+            lambda: self.client.statistics_read({"dataset": "enrolments", "operation": "read-live", "dimension": {"region": ["a,b"]}}),
+            lambda: self.client.statistics_batch_read([]),
+            lambda: self.client.statistics_batch_read([{"dataset": "enrolments", "operation": "read-live"}] * 11),
+        ):
+            with self.assertRaises(BaseRegistryClientError):
+                bad()
+        self.assertEqual(len(self.requests), count)
+
+
 if __name__ == "__main__":
     unittest.main()

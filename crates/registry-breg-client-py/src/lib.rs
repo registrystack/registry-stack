@@ -2130,6 +2130,45 @@ impl BaseRegistryClient {
         raw_value(py, &value.value, &value.metadata)
     }
 
+    /// Read one statistics document, keeping only the cells the read selects.
+    /// `read` is a dict shaped as a batch item.
+    #[pyo3(signature = (read, *, format="json"))]
+    fn statistics_read<'py>(
+        &self,
+        py: Python<'py>,
+        read: &Bound<'_, PyAny>,
+        format: &str,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let read: breg_client_sdk::BRegStatisticsRead =
+            projection_from_python(py, read, "statistics read")?;
+        let format = statistics_format(py, format)?;
+        let value = py
+            .detach(|| {
+                self.runtime
+                    .block_on(self.inner.statistics_read(&read, format))
+            })
+            .map_err(|error| sdk_error(py, error))?;
+        raw_value(py, &value.value, &value.metadata)
+    }
+
+    /// Run 1 to 10 statistics reads in one request, each a dict shaped as a
+    /// batch item.
+    fn statistics_batch_read<'py>(
+        &self,
+        py: Python<'py>,
+        reads: &Bound<'_, PyAny>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let reads: Vec<breg_client_sdk::BRegStatisticsRead> =
+            projection_from_python(py, reads, "statistics batch")?;
+        let value = py
+            .detach(|| {
+                self.runtime
+                    .block_on(self.inner.statistics_batch_read(&reads))
+            })
+            .map_err(|error| sdk_error(py, error))?;
+        raw_value(py, &value.value, &value.metadata)
+    }
+
     fn statistics_publish<'py>(
         &self,
         py: Python<'py>,

@@ -25,7 +25,32 @@ pub const MAX_FIELD_PATH_CHARS: usize = 256;
 pub use crate::query::QUERY_PARAMETERS;
 
 /// Fixed query locations on the separate statistical dataset surface.
-pub const STATISTICS_QUERY_PARAMETERS: &[&str] = &["from", "to", "status"];
+/// `dimension` stands for a cell selection on a dimension the dataset does not
+/// declare, whose caller-supplied name is not echoed.
+pub const STATISTICS_QUERY_PARAMETERS: &[&str] = &["from", "to", "status", "measure", "dimension"];
+
+/// The prefix of a statistical cell selection on one declared dimension,
+/// `dimension.{field}`.
+pub const STATISTICS_DIMENSION_PARAMETER_PREFIX: &str = "dimension.";
+
+/// Whether `path` is `dimension.{field}` for a field id of the compiled id
+/// grammar. Only a dimension the dataset declares is ever named.
+#[must_use]
+pub fn is_statistics_dimension_parameter(path: &str) -> bool {
+    path.strip_prefix(STATISTICS_DIMENSION_PARAMETER_PREFIX)
+        .is_some_and(|field| {
+            field.len() <= 64
+                && field
+                    .bytes()
+                    .next()
+                    .is_some_and(|byte| byte.is_ascii_lowercase())
+                && field.bytes().all(|byte| {
+                    byte.is_ascii_lowercase()
+                        || byte.is_ascii_digit()
+                        || matches!(byte, b'-' | b'_')
+                })
+        })
+}
 
 /// Fixed query locations on the Proposal collection surface.
 pub const PROPOSAL_LIST_QUERY_PARAMETERS: &[&str] = &[
@@ -594,6 +619,7 @@ pub fn is_record_request_location(path: &str) -> bool {
 pub fn is_query_parameter_location(path: &str) -> bool {
     QUERY_PARAMETERS.contains(&path)
         || STATISTICS_QUERY_PARAMETERS.contains(&path)
+        || is_statistics_dimension_parameter(path)
         || PROPOSAL_LIST_QUERY_PARAMETERS.contains(&path)
         || INGESTION_LIST_QUERY_PARAMETERS.contains(&path)
         || GIS_QUERY_PARAMETERS.contains(&path)

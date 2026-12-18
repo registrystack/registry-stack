@@ -215,6 +215,7 @@ pub(crate) fn append_statistics_openapi(
             "properties":{"reason":{"type":"string","enum":["computation-error","source-data-error","disclosure-risk"]}}
         }),
     );
+    append_batch_read_openapi(paths, component_schemas, datasets);
     for dataset in datasets.values() {
         let admission_dataset = admission_datasets.get(&dataset.id).unwrap_or(dataset);
         let base = format!("/v1/statistics/{}", dataset.id);
@@ -229,7 +230,10 @@ pub(crate) fn append_statistics_openapi(
                     "read-live",
                     &dataset.live_profiles,
                     &admission_dataset.live_profiles,
-                    read_parameters(RangeParameters::Optional, false, false, false),
+                    with_selection(
+                        read_parameters(RangeParameters::Optional, false, false, false),
+                        dataset,
+                    ),
                     success_document_response(),
                     None,
                 ),
@@ -259,7 +263,10 @@ pub(crate) fn append_statistics_openapi(
                     "read-exact",
                     &exact_reads.readers,
                     &admission_readers,
-                    read_parameters(RangeParameters::Required, false, false, false),
+                    with_selection(
+                        read_parameters(RangeParameters::Required, false, false, false),
+                        dataset,
+                    ),
                     responses,
                     None,
                 ),
@@ -296,7 +303,10 @@ pub(crate) fn append_statistics_openapi(
                     "read-released-series",
                     &readers,
                     &admission_readers,
-                    read_parameters(RangeParameters::Required, true, false, false),
+                    with_selection(
+                        read_parameters(RangeParameters::Required, true, false, false),
+                        dataset,
+                    ),
                     success_document_response(),
                     None,
                 ),
@@ -311,7 +321,10 @@ pub(crate) fn append_statistics_openapi(
                     "read-latest-release",
                     &readers,
                     &admission_readers,
-                    read_parameters(RangeParameters::None, true, true, false),
+                    with_selection(
+                        read_parameters(RangeParameters::None, true, true, false),
+                        dataset,
+                    ),
                     success_document_response(),
                     None,
                 ),
@@ -326,7 +339,10 @@ pub(crate) fn append_statistics_openapi(
                     "read-release-version",
                     &readers,
                     &admission_readers,
-                    read_parameters(RangeParameters::None, false, true, true),
+                    with_selection(
+                        read_parameters(RangeParameters::None, false, true, true),
+                        dataset,
+                    ),
                     success_document_response(),
                     None,
                 ),
@@ -387,6 +403,90 @@ pub(crate) fn append_statistics_openapi(
             );
         }
     }
+}
+
+/// `POST /v1/statistics:batch-read`: up to ten reads, each answered as the
+/// GET it names, with that GET's admission, audit, and refusal.
+fn append_batch_read_openapi(
+    paths: &mut Map<String, Value>,
+    component_schemas: &mut Map<String, Value>,
+    datasets: &BTreeMap<String, CompiledStatisticalDataset>,
+) {
+    let list = json!({"type":"array","minItems":1,"maxItems":32,"items":{"type":"string","minLength":1,"pattern":"^[^,]+$"}});
+    component_schemas.insert(
+        "StatisticalBatchReadRequest".to_owned(),
+        json!({
+            "type":"object","additionalProperties":false,"required":["reads"],
+            "properties":{"reads":{
+                "type":"array","minItems":1,"maxItems":10,
+                "items":{
+                    "type":"object","additionalProperties":false,"required":["dataset","operation"],
+                    "properties":{
+                        "dataset":{"type":"string","enum":datasets.keys().collect::<Vec<_>>()},
+                        "operation":{"type":"string","enum":["read-live","read-exact","read-released-series","read-latest-release","read-release-version"]},
+                        "accessProfile":{"type":"string","maxLength":128},
+                        "from":{"type":"string","maxLength":10},
+                        "to":{"type":"string","maxLength":10},
+                        "status":{"type":"string","enum":["final"]},
+                        "period":{"type":"string","maxLength":10},
+                        "version":{"type":"integer","format":"int64","minimum":1},
+                        "measure":list.clone(),
+                        "dimension":{"type":"object","additionalProperties":list}
+                    }
+                }
+            }}
+        }),
+    );
+    component_schemas.insert(
+        "StatisticalBatchReadResponse".to_owned(),
+        json!({
+            "type":"object","additionalProperties":false,"required":["results"],
+            "properties":{"results":{
+                "type":"array","minItems":1,"maxItems":10,
+                "items":{
+                    "type":"object","additionalProperties":false,
+                    "required":["index","dataset","operation","status"],
+                    "properties":{
+                        "index":{"type":"integer","minimum":0,"maximum":9},
+                        "dataset":{"type":"string"},
+                        "operation":{"type":"string"},
+                        "status":{"type":"integer","description":"The HTTP status the read's own GET answers."},
+                        "document":{"$ref":"#/components/schemas/StatisticalDatasetDocument"},
+                        "problem":{"$ref":"#/components/schemas/Problem"},
+                        "release":{
+                            "type":"object","additionalProperties":false,
+                            "required":["version","status","contentDigest"],
+                            "properties":{
+                                "version":{"type":"integer","format":"int64","minimum":1},
+                                "status":{"type":"string","enum":["provisional","final"]},
+                                "contentDigest":{"type":"string","pattern":"^sha256:[0-9a-f]{64}$"}
+                            }
+                        }
+                    }
+                }
+            }}
+        }),
+    );
+    insert_operation(
+        paths,
+        "/v1/statistics:batch-read",
+        "post",
+        json!({
+            "operationId":"statistics.batch-read",
+            "description":"Run up to ten statistics reads in order. Each read is admitted, bounded, audited, and answered as the GET it names. A malformed batch, or one whose reads together predict more than 10,000 cells, is refused whole before any read runs.",
+            "security":[{"bearerAuth":[]}],
+            "parameters":[trace_parameter()],
+            "requestBody":{
+                "required":true,
+                "content":{"application/json":{"schema":{"$ref":"#/components/schemas/StatisticalBatchReadRequest"}}}
+            },
+            "responses":{
+                "200":json_response("StatisticalBatchReadResponse", true),
+                "400":problem_response(),"401":bearer_refusal_response(),"415":problem_response(),
+                "503":problem_response(),"504":problem_response()
+            }
+        }),
+    );
 }
 
 fn release_read_profiles(dataset: &CompiledStatisticalDataset) -> BTreeSet<String> {
@@ -540,6 +640,26 @@ fn read_parameters(
         parameters.push(json!({"in":"query","name":"status","required":false,"schema":{"type":"string","enum":["final"]}}));
     }
     parameters.push(json!({"in":"header","name":"Accept","required":false,"schema":{"type":"string","enum":["application/json","text/csv"]}}));
+    parameters
+}
+
+/// The cell selection a read takes: `measure` and one `dimension.{field}`
+/// per declared dimension, each a comma-separated list of at most 32 ids or
+/// codes.
+fn with_selection(mut parameters: Vec<Value>, dataset: &CompiledStatisticalDataset) -> Vec<Value> {
+    let list = |values: Vec<String>| json!({"type":"string","description":format!("A comma-separated list of at most 32 of: {}.", values.join(", "))});
+    parameters.push(json!({
+        "in":"query","name":"measure","required":false,
+        "description":"Keep only the cells of these measures.",
+        "schema":list(dataset.measures.iter().map(|measure| measure.id().to_owned()).collect()),
+    }));
+    for domain in crate::statistics::dimension_domains(dataset) {
+        parameters.push(json!({
+            "in":"query","name":format!("dimension.{}", domain.field),"required":false,
+            "description":"Keep only the cells with one of these codes on this dimension. A dimension not named keeps every code, the total included.",
+            "schema":list(domain.document().codes),
+        }));
+    }
     parameters
 }
 
@@ -819,6 +939,17 @@ fn document_schema() -> Value {
                         "properties":{"method":{"const":"exact-public-values"}}
                     }
                 ]
+            },
+            "selection":{
+                "description":"The cell selection the read applied, normalized to declaration order. Present only when the read names measure or dimension.{field}.",
+                "type":"object","additionalProperties":false,
+                "properties":{
+                    "measure":{"type":"array","minItems":1,"maxItems":32,"items":{"type":"string"}},
+                    "dimension":{
+                        "type":"object",
+                        "additionalProperties":{"type":"array","minItems":1,"maxItems":32,"items":{"type":"string"}}
+                    }
+                }
             }
         }
     })

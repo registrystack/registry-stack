@@ -33,9 +33,10 @@ use registry_breg_client::{
     BRegRecordFormat, BRegRecordOptions, BRegRelationshipContinuation,
     BRegRelationshipContinuationProjection, BRegRelationshipListRequest, BRegReleaseSelection,
     BRegReleaseStatus, BRegSnapshotContinuation, BRegSnapshotContinuationProjection,
-    BRegSnapshotListRequest, BRegStatisticsFormat, BRegTombstoneBinding, BRegWithdrawalReason,
-    BaseRegistryClient as CoreClient, BaseRegistryClientConfig, BaseRegistryClientError,
-    PrivateKeyJwt, PrivateKeyJwtConfig, StaticToken, TokenError, TokenProvider,
+    BRegSnapshotListRequest, BRegStatisticsFormat, BRegStatisticsRead, BRegTombstoneBinding,
+    BRegWithdrawalReason, BaseRegistryClient as CoreClient, BaseRegistryClientConfig,
+    BaseRegistryClientError, PrivateKeyJwt, PrivateKeyJwtConfig, StaticToken, TokenError,
+    TokenProvider,
 };
 use registry_platform_crypto::PrivateJwk;
 use registry_platform_httputil::exchange_authorization_from_json;
@@ -1251,6 +1252,25 @@ fn withdrawal_reason(value: &str) -> Result<BRegWithdrawalReason> {
             "statistics withdrawal reason is invalid",
         )),
     }
+}
+
+/// One statistics read as the batch wire carries it. A JavaScript number
+/// arrives as a float, so `version` is read as a safe integer first.
+fn statistics_read(value: Value) -> Result<BRegStatisticsRead> {
+    const MESSAGE: &str = "statistics read is invalid";
+    let mut object = input_object(value, MESSAGE)?;
+    if let Some(version) = object.get("version").filter(|value| !value.is_null()) {
+        let version = safe_integer(
+            version,
+            1,
+            MAXIMUM_JAVASCRIPT_SAFE_INTEGER,
+            "invalid-request",
+            MESSAGE,
+        )?;
+        object.insert("version".to_owned(), json!(version));
+    }
+    serde_json::from_value(Value::Object(object))
+        .map_err(|_| binding_error("invalid-request", MESSAGE))
 }
 
 fn statistics_version(value: i64) -> Result<u64> {
@@ -2952,6 +2972,29 @@ impl BaseRegistryClient {
                 access_profile.as_deref(),
                 statistics_format(format.as_deref())?,
             )
+            .await
+            .map(raw_value)
+            .map_err(client_error)
+    }
+
+    #[napi]
+    pub async fn statistics_read(&self, read: Value, format: Option<String>) -> Result<RawOutcome> {
+        let read = statistics_read(read)?;
+        self.inner
+            .statistics_read(&read, statistics_format(format.as_deref())?)
+            .await
+            .map(raw_value)
+            .map_err(client_error)
+    }
+
+    #[napi]
+    pub async fn statistics_batch_read(&self, reads: Vec<Value>) -> Result<RawOutcome> {
+        let reads = reads
+            .into_iter()
+            .map(statistics_read)
+            .collect::<Result<Vec<_>>>()?;
+        self.inner
+            .statistics_batch_read(&reads)
             .await
             .map(raw_value)
             .map_err(client_error)

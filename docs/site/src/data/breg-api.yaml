@@ -189,3 +189,4 @@
     - ['`POST /v1/statistics/{dataset}/releases/{period}/versions:dry-run`', 'Publisher', '200 `{"document", "suppressions"}`; `{"status":"provisional"}` or `{"status":"final"}`; no `Idempotency-Key`; stores nothing.']
     - ['`POST /v1/statistics/{dataset}/releases/{period}/versions`', 'Publisher', '201 version header; `{"status":"provisional"}` or `{"status":"final"}`; `Idempotency-Key` required.']
     - ['`POST /v1/statistics/{dataset}/releases/{period}/versions/{version}/withdrawal`', 'Publisher', '200 header with withdrawal; closed `reason`; `Idempotency-Key` required.']
+    - ['`POST /v1/statistics:batch-read`', 'Each item: the grant its own read needs', '200 `{"results"}`, one result per item in order; 1 to 10 reads; JSON only.']
