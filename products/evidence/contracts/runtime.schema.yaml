@@ -586,11 +586,16 @@ $defs:
         $ref: '#/$defs/SecretReference'
       transport:
         description: >-
-          How the connection is protected. Absent means `verified-tls`. A plaintext
-          transport is refused outside the local assurance profile.
+          How the connection is protected, as in the shared platform block. Absent means
+          `verified-tls` (TLS with verification). `loopback-plaintext` requires every host to
+          be a Unix socket, a numeric loopback address or `localhost`.
+          `private-network-plaintext` also admits private IPv4 and IPv6 unique local
+          addresses. Either plaintext transport is refused outside the local assurance
+          profile.
         enum:
           - verified-tls
-          - private-plaintext
+          - loopback-plaintext
+          - private-network-plaintext
   StatusKeyRing:
     type: object
     additionalProperties: false
