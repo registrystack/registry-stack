@@ -20339,6 +20339,15 @@
               "environment": null
             },
             {
+              "display": "--status-list <FILE>",
+              "description": "Stored status list token for the list the credential names, as the relying party fetched it. Never fetched here; without it a credential that carries status has an unavailable status. Read only under a version 2 policy",
+              "always_required": false,
+              "repeatable": false,
+              "default_values": [],
+              "possible_values": [],
+              "environment": null
+            },
+            {
               "display": "--at <AT>",
               "description": "Verification instant as strict RFC 3339 UTC; system time by default",
               "always_required": false,
@@ -20407,6 +20416,15 @@
               "display": "--policy <POLICY>",
               "description": "Holder-bound relying-procedure verification policy document",
               "always_required": true,
+              "repeatable": false,
+              "default_values": [],
+              "possible_values": [],
+              "environment": null
+            },
+            {
+              "display": "--status-list <FILE>",
+              "description": "Stored status list token for the list the credential names, as the relying party fetched it. Never fetched here; without it a credential that carries status has an unavailable status. Read only under a version 2 policy",
+              "always_required": false,
               "repeatable": false,
               "default_values": [],
               "possible_values": [],

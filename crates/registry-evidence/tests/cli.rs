@@ -5630,7 +5630,7 @@ fn verify_separates_authenticity_from_current_validity() {
     assert!(output.stderr.is_empty(), "verify wrote diagnostics");
     assert_eq!(
         std::str::from_utf8(&output.stdout).expect("stdout is UTF-8"),
-        "verified-at: 2026-08-05T00:00:00Z\nauthentic: yes\ncurrently-valid: no\n",
+        "verified-at: 2026-08-05T00:00:00Z\nauthentic: yes\ncurrently-valid: no\nstatus: none\n",
         "an expired response must stay authentic without being current"
     );
 }
@@ -5852,6 +5852,333 @@ fn verify_requires_exactly_one_stored_response_format() {
             "verify began before selecting a stored response"
         );
     }
+}
+
+/// The https provider a status-bearing fixture credential is issued by, so its
+/// status list can share the provider's origin.
+const STATUS_PROVIDER: &str = "https://evidence.example";
+/// The status list the fixture credentials name, on the provider's origin.
+const STATUS_LIST_URI: &str = "https://evidence.example/status/v1/lists/AAAAAAAAAAAAAAAAAAAAAA";
+/// The status list index of a valid, a revoked and a suspended entry.
+const VALID_ENTRY: u64 = 0;
+const REVOKED_ENTRY: u64 = 1;
+const SUSPENDED_ENTRY: u64 = 2;
+
+/// A version 2 policy text: `policy` with its version 2 apiVersion, the https
+/// provider, and `credential_status` appended when given.
+fn status_policy(policy: &str, credential_status: Option<&str>) -> String {
+    let mut policy = policy.replacen("-policy/v1\n", "-policy/v2\n", 1).replacen(
+        "providedBy: urn:example:provider",
+        &format!("providedBy: {STATUS_PROVIDER}"),
+        1,
+    );
+    if let Some(credential_status) = credential_status {
+        policy.push_str(credential_status);
+    }
+    policy
+}
+
+const ACCEPT_UNAVAILABLE: &str = "credentialStatus:\n  whenUnavailable: accept\n";
+
+/// One signed status list token for [`STATUS_LIST_URI`], current at the
+/// staged verification instant, signed with `private_jwk` under `kid`.
+fn status_list_token(private_jwk: &str, kid: &str) -> String {
+    use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+
+    let mut values = vec![0_u8; 64];
+    values[usize::try_from(REVOKED_ENTRY).expect("small")] = 1;
+    values[usize::try_from(SUSPENDED_ENTRY).expect("small")] = 2;
+    let lst = registry_evidence_verifier::status_list::encode(2, &values).expect("list encodes");
+    let at = presentation_instant();
+    sign_compact_jwt(
+        &json!({"alg": "ES256", "typ": "statuslist+jwt", "kid": kid}),
+        &json!({
+            "sub": STATUS_LIST_URI,
+            "iat": at - 60,
+            "exp": at + 3600,
+            "ttl": 300,
+            "status_list": {"bits": 2, "lst": URL_SAFE_NO_PAD.encode(lst)},
+        }),
+        private_jwk,
+    )
+}
+
+/// A status-bearing credential staged for one of the two verify commands,
+/// with its pinned key set, its policy and, when given, the stored list.
+struct StoredStatusCredential {
+    root: tempfile::TempDir,
+    presentation: bool,
+}
+
+impl StoredStatusCredential {
+    /// Issue the fixture credential from the https provider carrying entry
+    /// `idx` (or no status for `None`), as an audience-scoped credential or,
+    /// with `presentation`, as a holder-bound presentation.
+    fn stage(idx: Option<u64>, presentation: bool, policy: &str, list: Option<&str>) -> Self {
+        use registry_evidence::{
+            model::{Evidence, HolderPublicKey},
+            sdjwt_vc::issuance_input,
+            signing::{jwks_document, EvidenceSigner},
+        };
+        use registry_platform_crypto::{LocalJwkSigner, PrivateJwk, SigningProvider};
+        use std::sync::Arc;
+
+        let root = tempfile::tempdir().expect("temporary verification inputs");
+        let mut payload = if presentation {
+            holder_bound_fixture_evidence()
+        } else {
+            fixture_evidence()
+        };
+        payload["providedBy"] = json!(STATUS_PROVIDER);
+        let evidence: Evidence =
+            serde_json::from_value(payload).expect("the fixture is an Evidence payload");
+        let holder: HolderPublicKey =
+            serde_json::from_str(HOLDER_PUBLIC_JWK).expect("the holder key parses");
+        let private = PrivateJwk::parse(VERIFY_PRIVATE_JWK).expect("fixture key parses");
+        let provider: Arc<dyn SigningProvider> =
+            Arc::new(LocalJwkSigner::new(private).expect("fixture signer builds"));
+
+        let (issued, trusted) = tokio::runtime::Runtime::new()
+            .expect("issuance runtime starts")
+            .block_on(async {
+                let signer = EvidenceSigner::initialize(provider, VERIFY_KEY_ID)
+                    .await
+                    .expect("signer initializes");
+                let mut input =
+                    issuance_input(&evidence, presentation.then_some(&holder), &BTreeMap::new())
+                        .expect("the fixture maps");
+                input.status =
+                    idx.map(|idx| json!({"status_list": {"idx": idx, "uri": STATUS_LIST_URI}}));
+                let issued = signer
+                    .sign_sd_jwt_vc(input)
+                    .await
+                    .expect("credential serializes");
+                let trusted = jwks_document(signer.public_jwk(), []).expect("JWKS builds");
+                (issued, trusted)
+            });
+        let stored = if presentation {
+            let key_binding = sign_compact_jwt(
+                &json!({"alg": "ES256", "typ": "kb+jwt"}),
+                &valid_key_binding_claims(&issued),
+                HOLDER_PRIVATE_JWK,
+            );
+            format!("{issued}{key_binding}")
+        } else {
+            issued
+        };
+        fs::write(root.path().join("stored.sd-jwt"), stored).expect("stage the credential");
+        fs::write(
+            root.path().join("trusted.jwks.json"),
+            serde_json::to_vec(&trusted).expect("JWKS serializes"),
+        )
+        .expect("stage the pinned key set");
+        fs::write(root.path().join("policy.yaml"), policy).expect("stage the policy");
+        if let Some(list) = list {
+            fs::write(root.path().join("list.jwt"), list).expect("stage the status list");
+        }
+        Self { root, presentation }
+    }
+
+    fn run(&self) -> Output {
+        let path = |name: &str| self.root.path().join(name);
+        let mut command = Command::new(env!("CARGO_BIN_EXE_evidence"));
+        if self.presentation {
+            command
+                .arg("verify-presentation")
+                .arg("--sd-jwt-vc-presentation");
+        } else {
+            command.arg("verify").arg("--sd-jwt-vc");
+        }
+        command
+            .arg(path("stored.sd-jwt"))
+            .arg("--jwks")
+            .arg(path("trusted.jwks.json"))
+            .arg("--policy")
+            .arg(path("policy.yaml"))
+            .arg("--at")
+            .arg(PRESENTATION_INSTANT)
+            .env_remove("REGISTRY_EVIDENCE_RUNTIME");
+        if path("list.jwt").exists() {
+            command.arg("--status-list").arg(path("list.jwt"));
+        }
+        command.output().expect("evidence binary starts")
+    }
+}
+
+/// The lines an authentic, current input prints before its status.
+fn status_prefix(presentation: bool) -> String {
+    let possession = if presentation {
+        "possession: proven when the key-binding JWT was signed; not proof that the presentation is fresh, single-use, or unreplayed\n"
+    } else {
+        ""
+    };
+    format!(
+        "verified-at: {PRESENTATION_INSTANT}\nauthentic: yes\n{possession}currently-valid: yes\n"
+    )
+}
+
+fn assert_status_accepted(output: &Output, presentation: bool, word: &str) {
+    let stdout = std::str::from_utf8(&output.stdout).expect("stdout is UTF-8");
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "status {word} was refused: {stdout:?} {:?}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        output.stderr.is_empty(),
+        "an accepted run wrote diagnostics"
+    );
+    assert!(
+        stdout.starts_with(&format!("{}status: {word}\n", status_prefix(presentation))),
+        "unexpected verification output {stdout:?}"
+    );
+    assert!(
+        stdout.contains("urn:example:concept"),
+        "an accepted run did not print the rebuilt Evidence"
+    );
+}
+
+fn assert_status_refused(output: &Output, presentation: bool, word: &str) {
+    assert_eq!(output.status.code(), Some(1), "status {word} was accepted");
+    assert_eq!(
+        std::str::from_utf8(&output.stdout).expect("stdout is UTF-8"),
+        format!("{}status: {word}\n", status_prefix(presentation)),
+        "unexpected verification output"
+    );
+    assert_eq!(
+        std::str::from_utf8(&output.stderr).expect("stderr is UTF-8"),
+        "evidence: stored response verification failed (status)\n",
+        "unexpected verification diagnostic"
+    );
+}
+
+#[test]
+fn verify_reads_a_stored_status_list_for_a_valid_credential() {
+    let list = status_list_token(VERIFY_PRIVATE_JWK, VERIFY_KEY_ID);
+    let stored = StoredStatusCredential::stage(
+        Some(VALID_ENTRY),
+        false,
+        &status_policy(&fixture_policy(), None),
+        Some(&list),
+    );
+    assert_status_accepted(&stored.run(), false, "valid");
+}
+
+#[test]
+fn verify_refuses_a_revoked_or_suspended_credential_under_every_policy() {
+    let list = status_list_token(VERIFY_PRIVATE_JWK, VERIFY_KEY_ID);
+    for credential_status in [None, Some(ACCEPT_UNAVAILABLE)] {
+        for (idx, word) in [(REVOKED_ENTRY, "revoked"), (SUSPENDED_ENTRY, "suspended")] {
+            let stored = StoredStatusCredential::stage(
+                Some(idx),
+                false,
+                &status_policy(&fixture_policy(), credential_status),
+                Some(&list),
+            );
+            assert_status_refused(&stored.run(), false, word);
+        }
+    }
+}
+
+#[test]
+fn verify_refuses_a_missing_or_untrusted_list_by_default_and_accepts_it_only_as_unavailable() {
+    let foreign = status_list_token(
+        MISMATCHED_PRIVATE_JWK,
+        "xx0BcA-wMohw8atYDJOe6peGModklG2wRHBlXHMvl0M",
+    );
+    for list in [None, Some(foreign.as_str())] {
+        let refused = StoredStatusCredential::stage(
+            Some(VALID_ENTRY),
+            false,
+            &status_policy(&fixture_policy(), None),
+            list,
+        );
+        assert_status_refused(&refused.run(), false, "unavailable");
+
+        let accepted = StoredStatusCredential::stage(
+            Some(VALID_ENTRY),
+            false,
+            &status_policy(&fixture_policy(), Some(ACCEPT_UNAVAILABLE)),
+            list,
+        );
+        assert_status_accepted(&accepted.run(), false, "unavailable");
+    }
+}
+
+#[test]
+fn verify_reports_no_status_for_a_credential_without_one() {
+    for policy in [fixture_policy(), status_policy(&fixture_policy(), None)] {
+        let policy = policy.replacen(
+            "providedBy: urn:example:provider",
+            &format!("providedBy: {STATUS_PROVIDER}"),
+            1,
+        );
+        let stored = StoredStatusCredential::stage(None, false, &policy, None);
+        assert_status_accepted(&stored.run(), false, "none");
+    }
+}
+
+#[test]
+fn verify_refuses_a_status_list_beside_a_version_1_policy_as_unusable_input() {
+    let list = status_list_token(VERIFY_PRIVATE_JWK, VERIFY_KEY_ID);
+    let policy = fixture_policy().replacen(
+        "providedBy: urn:example:provider",
+        &format!("providedBy: {STATUS_PROVIDER}"),
+        1,
+    );
+    let stored = StoredStatusCredential::stage(None, false, &policy, Some(&list));
+    assert_verification_failure(
+        &stored.run(),
+        PRESENTATION_INSTANT,
+        "",
+        "evidence: stored response verification failed (malformed)\n",
+    );
+    // A version 1 policy keeps refusing a credential that carries status.
+    let stored = StoredStatusCredential::stage(Some(VALID_ENTRY), false, &policy, None);
+    assert_verification_failure(
+        &stored.run(),
+        PRESENTATION_INSTANT,
+        "authentic: no\n",
+        "evidence: stored response verification failed (payload)\n",
+    );
+}
+
+#[test]
+fn verify_refuses_a_stored_status_list_over_the_input_bound_before_reading_it() {
+    let oversized = "a".repeat(1024 * 1024 + 1);
+    let stored = StoredStatusCredential::stage(
+        Some(VALID_ENTRY),
+        false,
+        &status_policy(&fixture_policy(), None),
+        Some(&oversized),
+    );
+    assert_verification_failure(
+        &stored.run(),
+        PRESENTATION_INSTANT,
+        "",
+        "evidence: stored response verification failed (malformed)\n",
+    );
+}
+
+#[test]
+fn verify_presentation_judges_the_stored_status_list() {
+    let list = status_list_token(VERIFY_PRIVATE_JWK, VERIFY_KEY_ID);
+    let policy = status_policy(&holder_bound_fixture_policy(), None);
+    let valid = StoredStatusCredential::stage(Some(VALID_ENTRY), true, &policy, Some(&list));
+    assert_status_accepted(&valid.run(), true, "valid");
+    let suspended =
+        StoredStatusCredential::stage(Some(SUSPENDED_ENTRY), true, &policy, Some(&list));
+    assert_status_refused(&suspended.run(), true, "suspended");
+    let missing = StoredStatusCredential::stage(Some(VALID_ENTRY), true, &policy, None);
+    assert_status_refused(&missing.run(), true, "unavailable");
+    let accepting = StoredStatusCredential::stage(
+        Some(VALID_ENTRY),
+        true,
+        &status_policy(&holder_bound_fixture_policy(), Some(ACCEPT_UNAVAILABLE)),
+        None,
+    );
+    assert_status_accepted(&accepting.run(), true, "unavailable");
 }
 
 /// The audience the fixture relying party put in the challenge it issued.

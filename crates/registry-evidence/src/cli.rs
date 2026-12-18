@@ -318,6 +318,12 @@ pub enum Command {
         /// Relying-procedure verification policy document.
         #[arg(long)]
         policy: PathBuf,
+        /// Stored status list token for the list the credential names, as the
+        /// relying party fetched it. Never fetched here; without it a
+        /// credential that carries status has an unavailable status. Read only
+        /// under a version 2 policy.
+        #[arg(long = "status-list", value_name = "FILE")]
+        status_list: Option<PathBuf>,
         /// Verification instant as strict RFC 3339 UTC; system time by default.
         #[arg(long)]
         at: Option<String>,
@@ -347,6 +353,12 @@ pub enum Command {
         /// Holder-bound relying-procedure verification policy document.
         #[arg(long)]
         policy: PathBuf,
+        /// Stored status list token for the list the credential names, as the
+        /// relying party fetched it. Never fetched here; without it a
+        /// credential that carries status has an unavailable status. Read only
+        /// under a version 2 policy.
+        #[arg(long = "status-list", value_name = "FILE")]
+        status_list: Option<PathBuf>,
         /// Verification instant as strict RFC 3339 UTC; system time by default.
         #[arg(long)]
         at: Option<String>,
