@@ -964,3 +964,48 @@ entries:
       - {file: crates/registry-evidence/src/public_check.rs, name: public_check_answer_refuses_a_status_outside_the_four_statuses}
       - {file: crates/registry-evidence/src/public_check_tests.rs, name: public_check_code_fact_must_be_a_string_fact_and_no_source_input_at_load}
       - {file: crates/registry-evidence/src/contracts.rs, name: public_check_schemas_refuse_what_the_route_refuses}
+  - id: sec-sd-jwt-vc-v2-status-placement
+    tests:
+      - {file: crates/registry-evidence-verifier/src/verifier/status_tests.rs, name: a_disclosed_status_is_refused_under_a_version_2_policy}
+      - {file: crates/registry-evidence-verifier/src/verifier/status_tests.rs, name: a_status_that_is_not_exactly_a_status_list_reference_is_refused_under_policy}
+      - {file: crates/registry-evidence-verifier/src/verifier/status_tests.rs, name: a_list_on_another_origin_is_refused_when_iss_is_not_https}
+      - {file: crates/registry-evidence-verifier/src/verifier/status_tests.rs, name: a_version_1_policy_refuses_a_credential_carrying_status}
+      - {file: crates/registry-evidence-verifier/src/status_list.rs, name: a_reference_is_accepted_only_on_the_origin_of_iss}
+      - {file: crates/registry-evidence-oid4vci/tests/inji_interoperability.rs, name: pinned_inji_shape_discovers_and_collects_plural_holder_bound_credentials}
+  - id: sec-status-list-unavailable-never-valid
+    tests:
+      - {file: crates/registry-evidence-verifier/src/verifier/status_tests.rs, name: an_unavailable_list_is_refused_by_default_and_accepted_only_as_unavailable}
+      - {file: crates/registry-evidence-verifier/src/verifier/status_tests.rs, name: a_list_signed_by_a_revoked_key_or_over_the_size_bound_is_unavailable}
+      - {file: crates/registry-evidence-verifier/src/verifier/status_tests.rs, name: revoked_and_suspended_credentials_are_refused_under_every_policy}
+      - {file: crates/registry-evidence-verifier/src/status_list.rs, name: no_token_is_unavailable_never_valid}
+      - {file: crates/registry-evidence-verifier/src/status_list.rs, name: suspended_and_revoked_always_refuse_and_unavailable_follows_the_policy}
+      - {file: crates/registry-evidence-client/src/client.rs, name: an_unobtainable_list_is_refused_by_default_and_accepted_only_as_unavailable}
+      - {file: crates/registry-evidence/tests/cli.rs, name: verify_refuses_a_missing_or_untrusted_list_by_default_and_accepts_it_only_as_unavailable}
+      - {file: crates/registry-evidence/tests/cli.rs, name: verify_refuses_a_revoked_or_suspended_credential_under_every_policy}
+  - id: sec-status-list-token-refusals
+    tests:
+      - {file: crates/registry-evidence-verifier/tests/status_list_conformance.rs, name: a_wrong_typ_is_refused_including_typ_confusion}
+      - {file: crates/registry-evidence-verifier/tests/status_list_conformance.rs, name: a_wrong_alg_is_refused}
+      - {file: crates/registry-evidence-verifier/tests/status_list_conformance.rs, name: a_critical_header_is_refused}
+      - {file: crates/registry-evidence-verifier/tests/status_list_conformance.rs, name: a_bad_signature_is_refused}
+      - {file: crates/registry-evidence-verifier/tests/status_list_conformance.rs, name: a_token_signed_by_an_unpinned_key_is_refused}
+      - {file: crates/registry-evidence-verifier/tests/status_list_conformance.rs, name: a_sub_that_differs_from_the_reference_uri_is_refused}
+      - {file: crates/registry-evidence-verifier/tests/status_list_conformance.rs, name: iat_must_be_present_and_an_integer}
+      - {file: crates/registry-evidence-verifier/tests/status_list_conformance.rs, name: exp_must_be_present_and_not_passed}
+      - {file: crates/registry-evidence-verifier/tests/status_list_conformance.rs, name: a_ttl_that_is_not_a_positive_integer_is_refused}
+      - {file: crates/registry-evidence-verifier/tests/status_list_conformance.rs, name: bits_other_than_two_are_refused}
+      - {file: crates/registry-evidence-verifier/tests/status_list_conformance.rs, name: an_index_outside_the_list_is_refused}
+      - {file: crates/registry-evidence-verifier/tests/status_list_conformance.rs, name: a_missing_or_malformed_status_list_claim_is_refused}
+      - {file: crates/registry-evidence-verifier/tests/status_list_conformance.rs, name: a_duplicate_claim_is_refused}
+      - {file: crates/registry-evidence-verifier/tests/status_list_conformance.rs, name: a_small_token_that_inflates_past_the_cap_is_refused}
+      - {file: crates/registry-evidence-verifier/tests/status_list_conformance.rs, name: an_oversize_compressed_token_is_refused_before_it_is_parsed}
+      - {file: crates/registry-evidence-verifier/tests/status_list_token_refusals.rs, name: each_malformed_token_draws_its_failure_reason}
+  - id: sec-status-list-fetch-bounds
+    tests:
+      - {file: crates/registry-evidence-client/src/status.rs, name: one_get_with_the_status_list_media_type_reads_the_token}
+      - {file: crates/registry-evidence-client/src/status.rs, name: a_redirect_is_not_followed_and_is_unavailable}
+      - {file: crates/registry-evidence-client/src/status.rs, name: a_non_200_answer_or_another_media_type_is_unavailable_without_a_retry}
+      - {file: crates/registry-evidence-client/src/status.rs, name: a_body_over_the_bound_is_refused_as_too_large}
+      - {file: crates/registry-evidence-client/src/status.rs, name: only_an_https_list_on_the_origin_of_iss_is_requested}
+      - {file: crates/registry-evidence-client/src/status.rs, name: a_list_on_another_origin_is_never_requested}
+      - {file: crates/registry-evidence/tests/cli.rs, name: verify_refuses_a_stored_status_list_over_the_input_bound_before_reading_it}

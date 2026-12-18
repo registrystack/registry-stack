@@ -1,11 +1,11 @@
 ---
 title: Verify an Evidence answer
-description: Send a well-formed request nonce, check a signed Registry Evidence response in the order the verifier does, and test your checks against a published vector.
+description: Send a well-formed request nonce, check a signed Registry Evidence response in the order the verifier does, check a credential's status, and test your checks against a published vector.
 status: current
 owner: registry-docs
 source_repos:
   - registry-stack
-last_reviewed: "2026-11-19"
+last_reviewed: "2026-12-18"
 doc_type: how-to
 persona:
   - consumer or verifier
@@ -171,6 +171,59 @@ keep answers as records.
     crates/registry-evidence-verifier/src/verifier.rs, MAXIMUM_CLOCK_SKEW_SECONDS;
     crates/registry-evidence-client/src/prepare.rs, SubjectExpectations;
     crates/registry-evidence-client/src/progressive.rs, binding_receipt, AcceptFirstUse. */}
+
+## Check a credential's status
+
+An SD-JWT VC credential from a requirement that declares `credentialStatus` names a status list
+entry in its signed payload: `status.status_list` with `idx` and `uri`. The provider can suspend
+or revoke that credential before its `validUntil`. A signature check alone cannot tell you.
+
+Use a version 2 verification policy (`apiVersion` ending in `/v2`) to accept such a credential.
+A version 1 policy refuses any credential that carries `status`. Its optional `credentialStatus`
+block decides what happens when the list cannot be read:
+
+```yaml
+credentialStatus:
+  whenUnavailable: refuse     # or accept; refuse is the default
+  maximumListBytes: 1048576   # 1 to 4194304
+```
+
+After every other check passes, check the status in this order and stop at the first failure:
+
+1. `status` must be in the issuer-signed payload, never in a disclosure, and must be exactly a
+   `status_list` object holding `idx` and `uri`.
+2. `uri` must be an HTTPS URL on the origin of the credential's `iss`. Never fetch a list anywhere
+   else.
+3. Send one `GET` to `uri` with `Accept: application/statuslist+jwt` and no access token. Follow no
+   redirect, do not retry, and read at most `maximumListBytes`.
+4. Verify the list token with the same pinned keys as the credential. Its `typ` must be
+   `statuslist+jwt`, its `sub` must equal `uri`, and its `exp` must be later than now.
+5. Read entry `idx`. `0` is valid, `1` is revoked, `2` is suspended. An index past the end of the
+   list is an error.
+
+A suspended or revoked credential is refused under every policy. Any other failure (no answer, a
+redirect, a list that is too large, expired or signed by another key) leaves the status
+unavailable, never valid. An unavailable status is refused unless the policy says
+`whenUnavailable: accept`, and even then the result reports `unavailable`.
+
+The Python, Node.js and Rust clients do this for you when they verify a response they requested,
+batches included. They fetch each list once per call and keep no cache. Set the same two choices
+on the client configuration (`statusWhenUnavailable` and `maximumStatusListBytes` in Node.js,
+`status_when_unavailable` and `maximum_status_list_bytes` in Python). Offline, `evidence verify` and `evidence verify-presentation` never fetch:
+pass a list you saved with `--status-list <file>`. Without it, a credential with `status` is
+unavailable. The command prints a `status:` line (`valid`, `suspended`, `revoked`, `unavailable`,
+or `none`) for every authentic credential. A status refusal exits 1 even when the credential has
+also expired.
+
+{/* Evidence: products/evidence/contracts/status-list-profile.yaml, client_fetch;
+    products/evidence/contracts/verification-policy-v2.schema.yaml, credentialStatus;
+    crates/registry-evidence-verifier/src/status_list.rs, StatusReference::for_credential,
+    CredentialStatusPolicy::evaluate and decide;
+    crates/registry-evidence-verifier/src/verifier/status_tests.rs;
+    crates/registry-evidence-client/src/status.rs, a_redirect_is_not_followed_and_is_unavailable,
+    a_list_on_another_origin_is_never_requested;
+    crates/registry-evidence/tests/cli.rs, verify_reads_a_stored_status_list_for_a_valid_credential,
+    verify_refuses_a_missing_or_untrusted_list_by_default_and_accepts_it_only_as_unavailable. */}
 
 ## Test your checks against the published vector
 

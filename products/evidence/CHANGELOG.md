@@ -2,6 +2,29 @@
 
 ## Unreleased
 
+- Credential status for SD-JWT VC credentials follows the IETF Token Status
+  List, pinned to draft-ietf-oauth-status-list-22
+  (`products/evidence/contracts/status-list-profile.yaml`). Version 2 of the
+  SD-JWT VC, holder-bound and OID4VCI profiles and of both verification policy
+  schemas carry the status reference. A requirement may declare
+  `credentialStatus: {}` and the runtime file takes a `credentialStatus`
+  block. Until issuing with status ships, startup refuses a requirement that
+  declares it. A deployment without status behaves as before and needs no
+  database.
+- A version 2 verification policy checks a credential's status and takes an
+  optional `credentialStatus` block (`whenUnavailable: refuse` by default, and
+  `maximumListBytes`). `evidence verify` and `evidence verify-presentation`
+  read a saved list with `--status-list FILE` and print a `status:` line. The
+  Rust client fetches the list once from the origin of the credential's `iss`,
+  with no access token, no redirect and no cache. A version 1 policy still
+  refuses any credential that carries `status`.
+- BREAKING: In `registry-evidence-verifier`, `StatusUnknown` is now
+  `StatusUnavailable`, `StatusOutcome::Invalid` is `Revoked` and
+  `StatusOutcome::Unknown` is `Unavailable`. Both verification policy
+  documents gain an optional `credential_status` field. Rust code that builds
+  either document with a struct literal adds `credential_status: None`, and
+  exhaustive matches add the renamed variants and `VerificationError::Status`.
+
 ## 0.60.0
 
 - BREAKING: Definition and Output labels now require 1 to 256 characters
