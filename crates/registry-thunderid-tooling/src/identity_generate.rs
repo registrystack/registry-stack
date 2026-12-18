@@ -58,8 +58,8 @@ pub const MAXIMUM_INPUT_BYTES: u64 = 1024 * 1024;
 /// True when the generated attribute mapping for an assertion issuer adds no
 /// delegation claim. `InstitutionalGrant` maps fixed grant and provenance
 /// claims, and `FirstParty` maps only `registry_assertion_issuer` plus
-/// `projectedClaims` validated against `RESERVED_CLAIM_NAMES` (which forbids
-/// `act`, `may_act` and `cnf`). The issuer can still add `act` when the
+/// `projectedClaims` validated against the shared protocol claims (which
+/// include `act`, `may_act` and `cnf`). The issuer can still add `act` when the
 /// exchange request carries an actor token, whatever the mapping says. Such a
 /// token, or one carrying `may_act` or `cnf`, is refused by the product at
 /// runtime.

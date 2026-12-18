@@ -2,6 +2,7 @@
 
 use anyhow::{Context, Result};
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
+use registry_platform_config::claims::{is_issuer_owned_claim, is_protocol_claim};
 use registry_platform_config::contains_environment_expression;
 use registry_platform_config::service_authoring::{
     inspect_review, review_tool_failure, run_review_tool, ReviewToolFailure,
@@ -1091,23 +1092,10 @@ fn bounded_atom(value: &str) -> bool {
     (1..=256).contains(&value.len()) && !value.chars().any(|c| c.is_control() || c.is_whitespace())
 }
 
+/// The shared protocol and issuer-owned claims, and `registry_principal`,
+/// which the development issuer mints itself.
 pub(super) fn reserved_claim(claim: &str) -> bool {
-    matches!(
-        claim,
-        "iss"
-            | "aud"
-            | "sub"
-            | "client_id"
-            | "azp"
-            | "exp"
-            | "iat"
-            | "nbf"
-            | "jti"
-            | "scope"
-            | "registry_principal"
-            | "registry_assertion_issuer"
-            | "registry_posture"
-    ) || claim.starts_with("registry_grant_")
+    is_protocol_claim(claim) || is_issuer_owned_claim(claim) || claim == "registry_principal"
 }
 
 fn browser_host_claim(claim: &str) -> bool {
@@ -6364,6 +6352,27 @@ signIns:
     #[test]
     fn registry_posture_is_reserved_for_the_development_issuer() {
         assert!(reserved_claim("registry_posture"));
+    }
+
+    #[test]
+    fn protocol_and_issuer_owned_claims_are_reserved_and_assurance_claims_are_not() {
+        for claim in [
+            "act",
+            "may_act",
+            "nonce",
+            "scp",
+            "cnf",
+            "sid",
+            "identity",
+            "registry_approver",
+            "registry_grant_id",
+            "registry_principal",
+        ] {
+            assert!(reserved_claim(claim), "{claim}");
+        }
+        for claim in ["acr", "amr", "auth_time", "household_id"] {
+            assert!(!reserved_claim(claim), "{claim}");
+        }
     }
 
     #[test]

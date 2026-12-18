@@ -623,7 +623,10 @@ fn template_syntax_is_refused_wherever_a_string_is_copied() {
 
 #[test]
 fn registered_and_protocol_claim_names_are_refused() {
-    for name in super::RESERVED_CLAIM_NAMES {
+    for name in registry_platform_config::claims::PROTOCOL_CLAIMS
+        .into_iter()
+        .chain(super::ISSUER_PROFILE_CLAIMS)
+    {
         let bad = BREG.replace("registry_purpose: string", &format!("{name}: string"));
         assert!(
             read("facts.yaml", bad.as_bytes()).is_err(),

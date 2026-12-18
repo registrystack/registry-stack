@@ -117,7 +117,7 @@ function sampleSources() {
     else if (entry.defaults) files[entry.source] = `impl Default for ${entry.defaults[0]} { fn default() -> Self { "v${index}" } }`;
     else {
       // Pick a constant name the scan's pattern selects.
-      const candidates = ['SAMPLE_HEADER', 'GRANT_TYPE', 'CLIENT_ASSERTION_TYP', 'RESERVED_CLAIM_NAMES', 'RESERVED_SCOPE_CLAIMS', 'RESERVED', 'REGISTERED_CLAIMS', 'RECIPIENTS_CLAIM', 'REVIEW_COMPLETION_RECIPIENT_HEADER', 'DELEGATED_READER_HEADER'];
+      const candidates = ['SAMPLE_HEADER', 'GRANT_TYPE', 'CLIENT_ASSERTION_TYP', 'PROTOCOL_CLAIMS', 'ISSUER_PROFILE_CLAIMS', 'RESERVED_SCOPE_CLAIMS', 'RESERVED', 'NON_SCOPE_CLAIMS', 'RECIPIENTS_CLAIM', 'REVIEW_COMPLETION_RECIPIENT_HEADER', 'DELEGATED_READER_HEADER'];
       const constant = candidates.find((candidate) => entry.constants.test(candidate));
       files[entry.source] = `const ${constant}: &str = "v${index}";`;
       constants.push(row(constant, { source: entry.source, section: 'reserved-lists', purpose: 'p', applies_to: 'a' }));

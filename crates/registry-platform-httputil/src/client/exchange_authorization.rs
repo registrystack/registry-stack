@@ -397,12 +397,15 @@ impl FirstPartyAssertionSource {
             || serde_json::to_vec(&attributes)
                 .map_or(true, |bytes| bytes.len() > MAX_ATTRIBUTES_BYTES)
             || attributes.keys().any(|name| {
+                // A first-party assertion carries the person's `identity`, so
+                // that one issuer-owned name is allowed; the issuer writes the
+                // others and no caller supplies them.
                 !valid_text(name)
-                    || matches!(
-                        name.as_str(),
-                        "iss" | "sub" | "aud" | "iat" | "nbf" | "exp" | "jti" | "scope" | "act"
-                    )
+                    || registry_platform_config::claims::is_protocol_claim(name)
                     || name.starts_with("registry_grant")
+                    || (name != "identity"
+                        && registry_platform_config::claims::ISSUER_OWNED_CLAIMS
+                            .contains(&name.as_str()))
             })
             || attributes
                 .get("registry_actor_kind")
@@ -2071,6 +2074,71 @@ mod tests {
         // provider's pool.
         assert_eq!(endpoint.connections(), 2);
         assert!(format!("{shared:?}").contains("uses_dns_pinned_fetch: false"));
+    }
+
+    #[test]
+    fn first_party_attributes_never_name_a_protocol_claim() {
+        let attributes = |name: &str| {
+            let mut attributes = json!({"registry_actor_kind":"human"})
+                .as_object()
+                .unwrap()
+                .clone();
+            attributes.insert(name.to_owned(), json!("value"));
+            attributes
+        };
+        for name in ["azp", "client_id", "cnf", "may_act", "nonce", "scp", "sid"] {
+            assert!(
+                matches!(
+                    FirstPartyAssertionSource::new(
+                        key(),
+                        attributes(name),
+                        vec!["evidence:invoke".into()]
+                    ),
+                    Err(TokenError::Configuration { .. })
+                ),
+                "{name}"
+            );
+        }
+        for name in ["acr", "amr", "auth_time"] {
+            FirstPartyAssertionSource::new(key(), attributes(name), vec!["evidence:invoke".into()])
+                .unwrap_or_else(|_| panic!("{name} stays usable"));
+        }
+    }
+
+    #[test]
+    fn first_party_attributes_never_name_an_issuer_owned_claim_but_identity() {
+        let attributes = |name: &str| {
+            let mut attributes = json!({"registry_actor_kind":"human"})
+                .as_object()
+                .unwrap()
+                .clone();
+            attributes.insert(name.to_owned(), json!("value"));
+            attributes
+        };
+        for name in [
+            "registry_assertion_issuer",
+            "registry_posture",
+            "registry_approver",
+            "registry_grant_id",
+        ] {
+            assert!(
+                matches!(
+                    FirstPartyAssertionSource::new(
+                        key(),
+                        attributes(name),
+                        vec!["evidence:invoke".into()]
+                    ),
+                    Err(TokenError::Configuration { .. })
+                ),
+                "{name}"
+            );
+        }
+        FirstPartyAssertionSource::new(
+            key(),
+            attributes("identity"),
+            vec!["evidence:invoke".into()],
+        )
+        .expect("a first-party assertion carries the person's identity");
     }
 
     #[test]

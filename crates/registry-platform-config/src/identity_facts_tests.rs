@@ -101,3 +101,41 @@ fn a_call_context_member_that_does_not_fit_its_result_is_refused() {
     );
     assert_eq!(codes(&text), ["identity.facts.invalid-id"]);
 }
+
+#[test]
+fn a_refused_claim_name_says_which_list_refuses_it() {
+    for (name, says, never) in [
+        ("email", "profile", "grant"),
+        ("groups", "profile", "grant"),
+        ("acr", "sign-in", "grant"),
+        ("nonce", "protocol", "grant"),
+        ("act", "protocol", "grant"),
+        ("registry_grant_extra", "issuer-owned", "profile"),
+        ("identity", "issuer-owned", "profile"),
+    ] {
+        let mut written = facts();
+        written.claims.insert(name.to_owned(), ClaimType::String);
+        let yaml = written.to_yaml().expect("yaml");
+        let report = read("facts.yaml", yaml.as_bytes()).expect_err("the claim is refused");
+        let diagnostic = report
+            .diagnostics()
+            .iter()
+            .find(|diagnostic| diagnostic.code == "identity.facts.invalid-claim")
+            .unwrap_or_else(|| panic!("{name}: {:?}", report.diagnostics()));
+        assert!(
+            diagnostic.message.contains(says),
+            "{name}: {}",
+            diagnostic.message
+        );
+        assert!(
+            !diagnostic.message.contains(never),
+            "{name}: {}",
+            diagnostic.message
+        );
+        assert!(
+            !diagnostic.suggested_action.contains(never),
+            "{name}: {}",
+            diagnostic.suggested_action
+        );
+    }
+}

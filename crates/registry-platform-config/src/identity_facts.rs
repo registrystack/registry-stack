@@ -14,6 +14,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
+use crate::claims::{is_issuer_owned_claim, is_protocol_claim};
 use registry_platform_yaml::{
     ApiVersion, Decoded, Diagnostic, Document, EnvelopeRule, Expect, ExternalId, FormatSpec,
     LocalId, Reader, Report, Severity, UniqueList, Url,
@@ -470,36 +471,19 @@ pub fn template_findings(document: &Document) -> Vec<Diagnostic> {
         .collect()
 }
 
-/// Claim names that JWT, token exchange, JWT access tokens and OpenID Connect
-/// (RFC 7519, RFC 8693, RFC 9068, OIDC Core) give a meaning of their own. A
-/// deployment's claim never reuses one: a verifier would read it as protocol.
-pub const RESERVED_CLAIM_NAMES: [&str; 34] = [
-    "iss",
-    "sub",
-    "aud",
-    "exp",
-    "nbf",
-    "iat",
-    "jti",
-    "scope",
-    "scp",
-    "client_id",
-    "azp",
-    "act",
-    "may_act",
-    "cnf",
-    "nonce",
+/// Claims the generated issuer fills itself from the sign-in and the user's
+/// profile: the OpenID Connect authentication context and standard profile
+/// claims. A facts document never declares one, and neither does a
+/// [protocol claim](crate::claims::PROTOCOL_CLAIMS). Runtime products may
+/// still read these from an external issuer, so this list is the identity
+/// generator's own rule, not a product authority rule.
+pub const ISSUER_PROFILE_CLAIMS: [&str; 14] = [
     "auth_time",
     "acr",
     "amr",
-    "at_hash",
-    "c_hash",
-    "sid",
-    "sub_jwk",
     "roles",
     "groups",
     "entitlements",
-    "authorization_details",
     "email",
     "email_verified",
     "name",
@@ -511,12 +495,41 @@ pub const RESERVED_CLAIM_NAMES: [&str; 34] = [
 ];
 
 pub fn valid_claim_name(name: &str) -> bool {
-    !RESERVED_CLAIM_NAMES.contains(&name)
+    !is_protocol_claim(name)
+        && !ISSUER_PROFILE_CLAIMS.contains(&name)
         && !name.is_empty()
         && name.len() <= MAXIMUM_NAME_BYTES
         && name
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+}
+
+/// Why a facts document may not declare `name` as a claim, with its fix, or
+/// `None` when it may.
+fn claim_name_refusal(name: &str) -> Option<(&'static str, &'static str)> {
+    if is_protocol_claim(name) {
+        Some((
+            "a claim name is a protocol claim, which the token itself defines",
+            "Rename the claim; a protocol claim never carries product authority.",
+        ))
+    } else if ISSUER_PROFILE_CLAIMS.contains(&name) {
+        Some((
+            "a claim name is a sign-in or user profile claim, which the generated issuer fills itself",
+            "Rename the claim; the generated issuer writes this one from the sign-in or the user's profile.",
+        ))
+    } else if protected_attribute(name) {
+        Some((
+            "a claim name is an issuer-owned registry claim",
+            "Use a name outside the registry_grant_ prefix and the issuer-owned claims.",
+        ))
+    } else if !valid_claim_name(name) {
+        Some((
+            "a claim name is not a bounded token attribute name",
+            "Use letters, digits and `_`.",
+        ))
+    } else {
+        None
+    }
 }
 
 pub fn valid_scope(scope: &str) -> bool {
@@ -720,13 +733,8 @@ fn check(document: &Document, facts: &IdentityFacts) -> Vec<Diagnostic> {
         );
     }
     for name in facts.claims.keys() {
-        if !valid_claim_name(name) || protected_attribute(name) {
-            error(
-                "/claims",
-                "identity.facts.invalid-claim",
-                "a claim name is not a bounded token attribute name, or names the protected grant namespace",
-                "Use letters, digits and `_`, and not a registry_grant_ name.",
-            );
+        if let Some((message, fix)) = claim_name_refusal(name) {
+            error("/claims", "identity.facts.invalid-claim", message, fix);
         }
     }
     let issuer_ids: BTreeSet<&str> = facts
@@ -1003,12 +1011,10 @@ pub const MAX_FIRST_PARTY_TOKEN_ATTRIBUTES: usize = 16;
 /// The claim that identifies the posture under which a token was issued.
 pub const POSTURE_CLAIM: &str = "registry_posture";
 
-/// Whether a claim is reserved for issuer-owned identity attributes.
+/// Whether a claim is reserved for issuer-owned identity attributes: one of
+/// the shared [issuer-owned claims](crate::claims::ISSUER_OWNED_CLAIMS).
 pub fn protected_attribute(name: &str) -> bool {
-    name.starts_with("registry_grant_")
-        || name == ASSERTION_ISSUER_CLAIM
-        || name == POSTURE_CLAIM
-        || matches!(name, "identity" | "registry_approver")
+    is_issuer_owned_claim(name)
 }
 
 /// The claim a token-exchange assertion issuer is recorded under.

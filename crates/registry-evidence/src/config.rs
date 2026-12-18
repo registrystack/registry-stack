@@ -16,7 +16,7 @@ use registry_evidence_client::{DefinitionDisplay, DisplayLogo, IssuerDisplay};
 use registry_platform_audit::{AuditDestination, AuditDestinationError, AuditDestinationKind};
 pub use registry_platform_config::SecretReference;
 use registry_platform_config::{
-    check_metrics_bind_address, check_metrics_bind_apart, contains_environment_expression,
+    check_metrics_bind_address, check_metrics_bind_apart, claims, contains_environment_expression,
     Admitted, AllowedClients, AuditKeyConfig, CallContextVerifierConfig, CallerIssuerCore,
     CallerIssuerEntry, CallerIssuers, ClientRule, JwksSource, ListenerBind, LoadedRuntimeConfig,
     MetricsBindError, PackageConfig, RemovedKey, RuntimeConfigLoader, RuntimeEnvelope,
@@ -4526,40 +4526,34 @@ impl OidcAuthenticationConfig {
         {
             return invalid("authority claim names must be distinct");
         }
-        // These are defined by the token itself, so reading contextual
-        // authorization out of one reads something the issuer wrote for
-        // another purpose.
+        // The shared protocol claims are defined by the token itself, and the
+        // issuer-owned claims are written by the issuer for itself, so reading
+        // authority out of one reads something the issuer wrote for another
+        // purpose.
+        //
+        // `cnf` is refused for a second reason: the authenticator denies any
+        // token carrying it, because Version 1 validates no proof of
+        // possession and will not downgrade a sender-constrained token to a
+        // bearer one. Naming it would otherwise produce a deployment that
+        // loads and checks clean but answers 401 to every authenticated
+        // request.
         //
         // `sub` is the exception, and only for the principal. It carries the
         // principal already, so naming it there reads the same value; naming it
         // anywhere else reads the principal as something it is not.
-        if product_claims
+        if product_claims.iter().any(|claim| {
+            (claim.as_str() != "sub" && claims::is_protocol_claim(claim))
+                || claims::is_issuer_owned_claim(claim)
+        }) || product_claims
             .iter()
-            .any(|claim| REGISTERED_JWT_CLAIMS.contains(&claim.as_str()))
-            || product_claims
-                .iter()
-                .skip(1)
-                .any(|claim| claim.as_str() == "sub")
+            .skip(1)
+            .any(|claim| claim.as_str() == "sub")
         {
             return invalid("authority claim names must not shadow registered JWT claims");
         }
         Ok(())
     }
 }
-
-/// Registered JWT claims no authority claim may be read from. `sub` is handled
-/// separately, because the principal claim may legitimately name it.
-///
-/// Evidence refuses to read these as authority regardless of what the
-/// configured issuer writes.
-///
-/// `cnf` is reserved for a second reason: the authenticator denies any token
-/// carrying it, because Version 1 validates no proof of possession and will not
-/// downgrade a sender-constrained token to a bearer one. Naming it here would
-/// otherwise produce a deployment that loads and checks clean but answers 401 to
-/// every authenticated request.
-const REGISTERED_JWT_CLAIMS: [&str; 8] =
-    ["iss", "aud", "exp", "iat", "nbf", "jti", "client_id", "cnf"];
 
 /// The shared access-token roster, narrowed to the members Evidence admits by
 /// [`admitted_algorithms`].
@@ -9569,6 +9563,71 @@ mod tests {
         distinct
             .validate()
             .expect("distinct, unreserved claim names load");
+    }
+
+    /// The shared protocol and issuer-owned claim lists refuse authority from
+    /// a claim the token protocol or the issuer gives its own meaning, when
+    /// the bundle loads. Assurance claims such as `acr` stay usable.
+    #[test]
+    fn protocol_and_issuer_owned_claims_are_refused_as_authority_at_load() {
+        let fixture = std::str::from_utf8(include_bytes!(
+            "../../../products/evidence/fixtures/acceptance/adult-status/evidence.yaml"
+        ))
+        .unwrap();
+        let bundle = |before: &str, after: &str| {
+            assert!(fixture.contains(before), "{before}");
+            fixture.replace(before, after)
+        };
+        for name in [
+            "azp",
+            "act",
+            "may_act",
+            "scope",
+            "scp",
+            "nonce",
+            "sid",
+            "identity",
+            "registry_posture",
+            "registry_grant_extra",
+        ] {
+            for (before, after) in [
+                ("principalClaim: sub", format!("principalClaim: {name}")),
+                (
+                    "requesterTagsClaim: evidence_tags",
+                    format!("requesterTagsClaim: {name}"),
+                ),
+                (
+                    "evidenceAudienceClaim: evidence_audience",
+                    format!("evidenceAudienceClaim: {name}"),
+                ),
+            ] {
+                let error = EvidenceConfig::parse_yaml(bundle(before, &after).as_bytes())
+                    .expect_err("a protocol or issuer-owned claim carries no authority");
+                let diagnostic = error
+                    .report()
+                    .and_then(|report| report.diagnostics().first())
+                    .unwrap_or_else(|| panic!("{after}: the refusal is a report"));
+                assert_eq!(
+                    diagnostic.code, "evidence.bundle.invalid-authentication",
+                    "{after}"
+                );
+                assert_eq!(
+                    diagnostic.message,
+                    "authority claim names must not shadow registered JWT claims",
+                    "{after}"
+                );
+            }
+        }
+        for (before, after) in [
+            ("principalClaim: sub", "principalClaim: acr"),
+            (
+                "requesterTagsClaim: evidence_tags",
+                "requesterTagsClaim: acr",
+            ),
+        ] {
+            EvidenceConfig::parse_yaml(bundle(before, after).as_bytes())
+                .expect("an assurance claim may carry authority");
+        }
     }
 
     #[test]

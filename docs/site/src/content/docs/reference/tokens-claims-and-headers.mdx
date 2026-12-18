@@ -194,7 +194,8 @@ The product then refuses tokens signed with it, even while the issuer still publ
 - **`acr`, `amr` and `auth_time`.** They are reserved, so a deployment cannot project its own attribute under them. No product reads them, so none checks how or when the person signed in.
 
 {/* Evidence: crates/registry-platform-oidc/src/issuer_set.rs, refuse_sender_constrained, CONFIRMATION_CLAIM;
-    crates/registry-platform-config/src/identity_facts.rs, RESERVED_CLAIM_NAMES.
+    crates/registry-platform-config/src/claims.rs, PROTOCOL_CLAIMS;
+    crates/registry-platform-config/src/identity_facts.rs, ISSUER_PROFILE_CLAIMS.
     No reader of acr, amr or auth_time: a search result over crates/, not a symbol.
     Introspection and pushed authorization requests: no client code under crates/ sends either; the only
     mention is crates/registry-evidence-oid4vci/src/metadata.rs, which lists the metadata members it omits. */}

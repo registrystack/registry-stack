@@ -56,21 +56,6 @@ pub fn refuses_development_claim(claim: Option<&Value>, peer: PeerPolicy) -> boo
         && claim.and_then(Value::as_str) == Some(registry_platform_posture::DEVELOPMENT)
 }
 
-const REGISTERED_OR_AUTHENTICATION_CLAIMS: &[&str] = &[
-    "iss",
-    "sub",
-    "aud",
-    "exp",
-    "iat",
-    "nbf",
-    "jti",
-    "azp",
-    "client_id",
-    "scope",
-    "cnf",
-    "act",
-];
-
 /// Names of the direct, top-level claims in the contextual-authorization profile.
 ///
 /// A dot is a valid character in a claim name and remains literal. This keeps
@@ -124,7 +109,7 @@ impl ClaimNames {
         if names.iter().any(|name| !valid_claim_name(name))
             || names
                 .iter()
-                .any(|name| REGISTERED_OR_AUTHENTICATION_CLAIMS.contains(&name.as_str()))
+                .any(|name| registry_platform_config::claims::is_protocol_claim(name))
             || names.iter().any(|name| {
                 name.as_str() == ASSERTION_ISSUER_CLAIM || name.as_str() == POSTURE_CLAIM
             })
@@ -1081,6 +1066,18 @@ mod tests {
             ..ClaimNames::default()
         };
         assert_eq!(shadowing.validate(), Err(ClaimError::InvalidNames));
+
+        for protocol in ["nonce", "may_act", "scp", "sid", "authorization_details"] {
+            let shadowing = ClaimNames {
+                grant_id: protocol.to_owned(),
+                ..ClaimNames::default()
+            };
+            assert_eq!(
+                shadowing.validate(),
+                Err(ClaimError::InvalidNames),
+                "{protocol}"
+            );
+        }
 
         let assertion_provenance = ClaimNames {
             grant_id: ASSERTION_ISSUER_CLAIM.to_owned(),

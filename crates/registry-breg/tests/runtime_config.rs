@@ -4253,6 +4253,53 @@ fn explicit_subject_principal_and_operator_selected_token_lifetime_are_admitted(
 }
 
 #[test]
+fn protocol_and_issuer_owned_claims_never_carry_authority() {
+    let fixture = RuntimeFixture::new();
+    let baseline = valid_runtime(&fixture.secret_root, &fixture.package_root);
+    for name in [
+        "act",
+        "may_act",
+        "scope",
+        "scp",
+        "nonce",
+        "sid",
+        "identity",
+        "registry_approver",
+        "registry_grant_extra",
+    ] {
+        for (before, after) in [
+            (
+                "principal: registry_principal",
+                format!("principal: {name}"),
+            ),
+            ("purpose: registry_purpose", format!("purpose: {name}")),
+        ] {
+            assert_eq!(
+                parse_runtime_config_with_env(
+                    &baseline.replace(before, &after),
+                    env_lookup,
+                    PRODUCTION_POSTURE
+                )
+                .expect_err("a protocol or issuer-owned claim carries no authority"),
+                RuntimeConfigError::InvalidOidc,
+                "{after}"
+            );
+        }
+    }
+    for (before, after) in [
+        ("principal: registry_principal", "principal: acr"),
+        ("purpose: registry_purpose", "purpose: acr"),
+    ] {
+        parse_runtime_config_with_env(
+            &baseline.replace(before, after),
+            env_lookup,
+            PRODUCTION_POSTURE,
+        )
+        .expect("an assurance claim may carry authority");
+    }
+}
+
+#[test]
 fn authored_jwks_uri_override_is_refused() {
     let fixture = RuntimeFixture::new();
     let raw = valid_runtime(&fixture.secret_root, &fixture.package_root).replace(

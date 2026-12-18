@@ -14,7 +14,9 @@ use std::path::Path;
 
 use registry_documents::config::{IssuerConfig, RuntimeConfig};
 use registry_documents_core::{ActorKind, DocumentsProject};
-use registry_platform_config::{CallContextVerifierConfig, CallerIssuerEntry, SecretResolver};
+use registry_platform_config::{
+    CallContextVerifierConfig, CallerIssuerEntry, SecretResolver, RESERVED_SCOPE_CLAIMS,
+};
 use registry_platform_oidc::call_context_facts;
 use registry_thunderid_tooling::identity_facts::{
     self, AccessProfile as FactsProfile, ActorKind as FactsActorKind, Admission, ClaimType,
@@ -27,10 +29,6 @@ const PRODUCT: &str = "documents";
 const ACTOR_KIND_CLAIM: &str = "registry_actor_kind";
 /// The claim the runtime reads scopes from when the configuration names none.
 const DEFAULT_SCOPE_CLAIM: &str = "scope";
-/// Claims the token verifier reads for other purposes. A scope claim named
-/// one of these grants no scope without a mapping the Document Store does not
-/// offer.
-const RESERVED_SCOPE_CLAIMS: [&str; 4] = ["sub", "client_id", "azp", "aud"];
 /// The code of the refusal for two or more issuer entries and no `--issuer`.
 pub(crate) const ISSUER_REQUIRED_CODE: &str = "identity.facts.issuer-required";
 /// The code of the refusal for an `--issuer` that names no entry.
@@ -143,6 +141,9 @@ pub(crate) fn facts(
     // array of strings. The facts state the array, which needs no separator.
     let scope_claim = core.scope_claim.get().as_str();
     if scope_claim != DEFAULT_SCOPE_CLAIM {
+        // The token verifier reads these claims for other purposes. A scope
+        // claim named one of them grants no scope without a mapping the
+        // Document Store does not offer.
         if RESERVED_SCOPE_CLAIMS.contains(&scope_claim) {
             return Err(FactsError::Unstatable(format!(
                 "authentication.oidc.issuers.{id}.scopeClaim names a reserved token claim that grants no scope. Name a dedicated scope claim"

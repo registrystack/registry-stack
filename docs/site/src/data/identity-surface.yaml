@@ -278,16 +278,26 @@ constants:
     meaning: The default names of the contextual-authorization and task-grant claims. The Casework task-grant signer writes these names and does not follow a renaming.
 
   # Reserved-claim lists. Each has its own purpose; they are not one list.
+  - source: crates/registry-platform-config/src/claims.rs
+    constant: PROTOCOL_CLAIMS
+    section: reserved-lists
+    purpose: Names that JWT, token exchange, JWT access tokens and OpenID Connect give a meaning of their own. No authority claim reads one; a principal claim may still name `sub`.
+    applies_to: BReg `authentication.authorityClaims`, the Evidence `authentication.oidc` authority claims, the fixed contextual and task-grant names, identity facts, `rstack dev` plans and the attributes of a first-party exchange assertion
+  - source: crates/registry-platform-config/src/claims.rs
+    constant: ISSUER_OWNED_CLAIMS
+    section: reserved-lists
+    purpose: Claims a Registry Stack issuer writes for itself. No authority claim reads one and no deployment projects one.
+    applies_to: BReg `authentication.authorityClaims`, the Evidence `authentication.oidc` authority claims, identity facts and `rstack dev` plans
+  - source: crates/registry-platform-config/src/claims.rs
+    constant: ISSUER_OWNED_CLAIM_PREFIX
+    section: reserved-lists
+    purpose: Every claim with this prefix is a task-grant member the issuer writes, refused wherever the issuer-owned claims are.
+    applies_to: The same places as the issuer-owned claims, and the attributes of a first-party exchange assertion
   - source: crates/registry-platform-config/src/identity_facts.rs
-    constant: RESERVED_CLAIM_NAMES
+    constant: ISSUER_PROFILE_CLAIMS
     section: reserved-lists
-    purpose: Names that JWT, token exchange, JWT access tokens and OpenID Connect give a meaning of their own. A deployment's projected claim never reuses one.
+    purpose: Sign-in and profile claims the generated issuer fills itself. A deployment's projected claim never reuses one.
     applies_to: Identity facts, the attributes an issuer projects into a token
-  - source: crates/registry-platform-oidc/src/authorization_claims.rs
-    constant: REGISTERED_OR_AUTHENTICATION_CLAIMS
-    section: reserved-lists
-    purpose: No contextual or task-grant claim name may take one of these names. Those names are fixed, so the check guards the platform's own `registry_*` names.
-    applies_to: The contextual and task-grant claim names every product reads, checked when an issuer set is built
   - source: crates/registry-platform-config/src/caller_issuers.rs
     constant: RESERVED_SCOPE_CLAIMS
     section: reserved-lists
@@ -299,14 +309,14 @@ constants:
     purpose: The same four names, checked again in the verifier. When the scope claim is one of them, only values listed in the scope map become scopes.
     applies_to: Token verification in every product that uses the shared verifier
   - source: crates/registry-breg/src/auth.rs
-    constant: REGISTERED_CLAIMS
+    constant: NON_SCOPE_CLAIMS
     section: reserved-lists
-    purpose: Registered claims a BReg authority claim mapping may not read as Registry authority.
-    applies_to: BReg `authentication.authorityClaims`
+    purpose: Registered claims a BReg scope claim may not name.
+    applies_to: The BReg issuer's scope claim
   - source: crates/registry-rstack-dev/src/plan.rs
     constant: reserved_claim
     section: reserved-lists
-    purpose: Claims a local development plan may not declare. The last entry is a prefix that reserves every task-grant claim.
+    purpose: Claims a local development plan may not declare, beyond the protocol and issuer-owned claims.
     applies_to: "`rstack dev` plans"
   - source: crates/registry-evidence/src/config.rs
     constant: RESERVED_CLAIMS
