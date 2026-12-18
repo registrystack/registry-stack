@@ -181,7 +181,12 @@ for a claim that a row boundary compares with `operator: in`. A verified-claim l
 always `string`. A user's claim value must match the declared type: one string for `string`, a
 list of strings for `string-array`. A claim no product declares is refused with
 `identity.deployment.unknown-claim`, and a value of the other type with
-`identity.deployment.claim-type`.
+`identity.deployment.claim-type`. A list for `ouHandle` or `registry_actor_kind` is refused with
+`identity.deployment.claim-type` too, because each holds one value. A user or machine client
+states at most 16 claims, each a string of 1 to 512 bytes or a list of 1 to 32 such strings.
+Anything else is refused with `identity.deployment.invalid-claim`. Every refusal names the claim
+it concerns, such as `/users/0/claims/review_districts`, and a refused list value its position,
+such as `/users/0/claims/review_districts/1`. Every offending claim is reported in one run.
 
 For example, a case officer reviews cases in two districts. The BReg facts declare the claim.
 
@@ -227,6 +232,7 @@ stays a single handle. Each user carries only their own list.
     crates/registry-bregctl/src/identity_facts.rs, facts() and refuse_unissuable_claim();
     crates/registry-breg/src/authority.rs, authority_inventory();
     crates/registry-thunderid-tooling/src/identity_generate.rs, check_claim(), check_unit_claim() and project_token_attributes();
+    crates/registry-thunderid-tooling/src/identity_deployment.rs, check_claims();
     crates/registry-thunderid-tooling/fixtures/identity/deployment.yaml, service.yaml and facts-breg.yaml. */}
 
 ## Check a saved BReg identity-facts report

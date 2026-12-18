@@ -464,6 +464,83 @@ fn unknown_unit(pointer: &str, error: &mut dyn FnMut(&str, &str, &str, &str)) {
     );
 }
 
+/// The most claims one principal states.
+const MAXIMUM_CLAIMS: usize = 16;
+/// The most values one list claim holds.
+const MAXIMUM_CLAIM_VALUES: usize = 32;
+/// The most bytes one claim value holds.
+const MAXIMUM_CLAIM_VALUE_BYTES: usize = 512;
+
+/// Check the static claims a user or machine client states, each at its own
+/// path: the name, the bounds on the value, and the single-valued unit and
+/// actor kind. Every offending claim is reported; no message repeats a value.
+fn check_claims(
+    pointer: &str,
+    claims: &BTreeMap<String, ClaimValue>,
+    error: &mut dyn FnMut(&str, &str, &str, &str),
+) {
+    const INVALID: &str = "identity.deployment.invalid-claim";
+    let bounded = |value: &String| !value.is_empty() && value.len() <= MAXIMUM_CLAIM_VALUE_BYTES;
+    if claims.len() > MAXIMUM_CLAIMS {
+        error(
+            &format!("{pointer}/claims"),
+            INVALID,
+            "more than 16 claims are stated",
+            "State at most 16 claims.",
+        );
+    }
+    for (name, value) in claims {
+        let at = format!("{pointer}/claims/{}", escape_pointer_segment(name));
+        if !valid_claim_name(name) || protected_attribute(name) {
+            error(
+                &at,
+                INVALID,
+                "the claim name is not letters, digits and `_`, or names a protected claim",
+                "Use letters, digits and `_`, and not a registry_grant_ name.",
+            );
+            continue;
+        }
+        match value {
+            ClaimValue::One(one) => {
+                if !bounded(one) {
+                    error(
+                        &at,
+                        INVALID,
+                        "the claim value is empty or longer than 512 bytes",
+                        "State a string of 1 to 512 bytes.",
+                    );
+                }
+            }
+            ClaimValue::Many(_) if name == UNIT_CLAIM || name == ACTOR_KIND_CLAIM => error(
+                &at,
+                "identity.deployment.claim-type",
+                "the claim holds one value, so a list is the wrong type",
+                "State a single string.",
+            ),
+            ClaimValue::Many(many) => {
+                if many.is_empty() || many.len() > MAXIMUM_CLAIM_VALUES {
+                    error(
+                        &at,
+                        INVALID,
+                        "the claim list is empty or holds more than 32 values",
+                        "State a list of 1 to 32 strings.",
+                    );
+                }
+                for (index, member) in many.iter().enumerate() {
+                    if !bounded(member) {
+                        error(
+                            &format!("{at}/{index}"),
+                            INVALID,
+                            "a list value is empty or longer than 512 bytes",
+                            "State each value as a string of 1 to 512 bytes.",
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// What the browser and session applications share and the checks on it.
 struct Application<'a> {
     id: &'a str,
@@ -708,10 +785,10 @@ fn check(document: &Document, deployment: &IdentityDeployment) -> Vec<Diagnostic
             );
         }
     }
+    // A list unit is refused as the wrong type by `check_claims`.
     let places = |claim: Option<&ClaimValue>| match claim {
         Some(ClaimValue::One(value)) => !unit_handles.contains(value.as_str()),
-        Some(ClaimValue::Many(_)) => true,
-        None => false,
+        Some(ClaimValue::Many(_)) | None => false,
     };
 
     let mut client_ids = BTreeSet::new();
@@ -760,23 +837,14 @@ fn check(document: &Document, deployment: &IdentityDeployment) -> Vec<Diagnostic
         if client.coordinator_project.is_none() || !client.roles.is_empty() {
             check_roles(&pointer, &client.roles, &mut error);
         }
-        if let Some(kind) = client.claims.get(ACTOR_KIND_CLAIM) {
-            if !matches!(kind, ClaimValue::One(kind) if ActorKind::parse(kind).is_some()) {
+        check_claims(&pointer, &client.claims, &mut error);
+        if let Some(ClaimValue::One(kind)) = client.claims.get(ACTOR_KIND_CLAIM) {
+            if ActorKind::parse(kind).is_none() {
                 unknown_actor_kind(&pointer, &mut error);
             }
         }
         if places(client.claims.get(UNIT_CLAIM)) {
             unknown_unit(&format!("{pointer}/claims/{UNIT_CLAIM}"), &mut error);
-        }
-        for name in client.claims.keys() {
-            if !valid_claim_name(name) || protected_attribute(name) {
-                error(
-                    &format!("{pointer}/claims"),
-                    "identity.deployment.invalid-claim",
-                    "a claim name is invalid or names the protected grant namespace",
-                    "Use letters, digits and `_`, and not a registry_grant_ name.",
-                );
-            }
         }
     }
     let mut secret_names = BTreeSet::new();
@@ -952,28 +1020,9 @@ fn check(document: &Document, deployment: &IdentityDeployment) -> Vec<Diagnostic
                 "Write secret:env/NAME with a variable no other secret uses.",
             );
         }
-        let bounded = |value: &String| !value.is_empty() && value.len() <= 512;
-        if user.claims.len() > 16
-            || user.claims.iter().any(|(name, value)| {
-                !valid_claim_name(name)
-                    || protected_attribute(name)
-                    || match value {
-                        ClaimValue::One(one) => !bounded(one),
-                        ClaimValue::Many(many) => {
-                            many.is_empty() || many.len() > 32 || !many.iter().all(bounded)
-                        }
-                    }
-            })
-        {
-            error(
-                &format!("{pointer}/claims"),
-                "identity.deployment.invalid-claim",
-                "a user claim name is invalid or protected, a value is empty or longer than 512 bytes, a list is empty or holds more than 32 values, or more than 16 claims are stated",
-                "State at most 16 claims, each a string of 1 to 512 bytes or a list of 1 to 32 such strings.",
-            );
-        }
-        if let Some(kind) = user.claims.get(ACTOR_KIND_CLAIM) {
-            if !matches!(kind, ClaimValue::One(kind) if ActorKind::parse(kind).is_some()) {
+        check_claims(&pointer, &user.claims, &mut error);
+        if let Some(ClaimValue::One(kind)) = user.claims.get(ACTOR_KIND_CLAIM) {
+            if ActorKind::parse(kind).is_none() {
                 unknown_actor_kind(&pointer, &mut error);
             }
         }
