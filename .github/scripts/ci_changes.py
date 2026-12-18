@@ -494,9 +494,15 @@ TYPESCRIPT_CLIENT_INPUTS = (
     "products/evidence/generated/registry-evidence-oid4vp.openapi.json",
     "products/render/generated/registry-render.openapi.json",
     "clients/typescript/**",
-    # The job runs the reference host store and migrations against its PostgreSQL service.
+    # The job runs the reference host store, migrations and store parity case
+    # against its PostgreSQL service. The parity case imports the helpers below it.
     "deploy/examples/business-registration/tests/store-postgres.test.mjs",
     "deploy/examples/business-registration/tests/migrations.test.mjs",
+    "deploy/examples/business-registration/tests/function-parity.test.mjs",
+    "deploy/examples/business-registration/tests/raw-http.mjs",
+    "deploy/examples/business-registration/tests/service-bundle.mjs",
+    "deploy/examples/business-registration/tests/statistics-bundle.mjs",
+    "deploy/examples/business-registration/tests/stream-answers.mjs",
     "products/platform/scripts/check-client-assumptions.py",
     "products/platform/scripts/test_check_client_assumptions.py",
     "products/casework/generated/registry-casework.openapi.json",

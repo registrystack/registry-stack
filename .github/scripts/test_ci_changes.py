@@ -4056,6 +4056,11 @@ class CiChangesTest(unittest.TestCase):
             "deploy/examples/business-registration/package-lock.json",
             "deploy/examples/business-registration/tests/store-postgres.test.mjs",
             "deploy/examples/business-registration/tests/migrations.test.mjs",
+            "deploy/examples/business-registration/tests/function-parity.test.mjs",
+            "deploy/examples/business-registration/tests/raw-http.mjs",
+            "deploy/examples/business-registration/tests/service-bundle.mjs",
+            "deploy/examples/business-registration/tests/statistics-bundle.mjs",
+            "deploy/examples/business-registration/tests/stream-answers.mjs",
             "deploy/examples/business-registration/migrations.mjs",
             "clients/typescript/functions/store.ts",
             "clients/typescript/tests/store-suite.ts",
@@ -4087,16 +4092,27 @@ class CiChangesTest(unittest.TestCase):
             ["set", "-euo", "pipefail"],
             ["recipe=$GITHUB_WORKSPACE/deploy/examples/business-registration"],
             ["report=$RUNNER_TEMP/store-postgres.tap"],
+            ["parity=$RUNNER_TEMP/store-parity.tap"],
             ["npm", "--prefix", "$recipe", "ci", "--ignore-scripts", "--no-audit", "--no-fund"],
             [
                 "node", "--test", "--test-reporter=spec", "--test-reporter-destination=stdout",
                 "--test-reporter=tap", "--test-reporter-destination=$report",
                 "$recipe/tests/store-postgres.test.mjs", "$recipe/tests/migrations.test.mjs",
             ],
-            ["if", "!", "grep", "-qx", "# skipped 0", "$report;", "then"],
-            ["echo", "::error::A PostgreSQL store or migration test skipped, so it proved nothing."],
+            # The store parity case through a function runs after the store suite, on the same
+            # database, because the parity host's expiry cleanup would take entries the suite counts.
+            [
+                "REFERENCE_CLIENT_PACKAGE=$GITHUB_WORKSPACE/clients/typescript",
+                "node", "--test", "--test-reporter=spec", "--test-reporter-destination=stdout",
+                "--test-reporter=tap", "--test-reporter-destination=$parity",
+                "$recipe/tests/function-parity.test.mjs",
+            ],
+            ["for", "tap", "in", "$report", "$parity;", "do"],
+            ["if", "!", "grep", "-qx", "# skipped 0", "$tap;", "then"],
+            ["echo", "::error::A PostgreSQL store, migration or store parity test skipped, so it proved nothing."],
             ["exit", "1"],
             ["fi"],
+            ["done"],
         ])
 
     def test_python_composition_and_release_client_example_run_native_clients(self) -> None:
