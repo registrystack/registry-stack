@@ -576,6 +576,7 @@ fn relying_policy(holder: &FixtureKey) -> HolderBoundPresentationPolicy {
         maximum_key_binding_age_seconds: 300,
         clock_skew_seconds: 30,
         expected_holder_key_thumbprint: None,
+        credential_status: None,
     }
     .try_into_policy(Utc::now())
     .expect("the independently retained policy is inside the contract bounds")

@@ -5,7 +5,7 @@
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use chrono::{DateTime, TimeZone, Utc};
 use registry_evidence_verifier::status_list::{
-    check_status, StatusOutcome, StatusPolicy, StatusReference, StatusUnknown,
+    check_status, StatusOutcome, StatusPolicy, StatusReference, StatusUnavailable,
 };
 use registry_platform_crypto::{
     generate_private_jwk, sign, GeneratedKeyAlgorithm, PrivateJwk, PublicJwk,
@@ -57,12 +57,12 @@ fn outcome(token: &[u8], public: &PublicJwk, policy: &StatusPolicy) -> StatusOut
 }
 
 /// Index 0 of the draft's example list holds 0x01, so a token that is read and
-/// trusted reports `Invalid`: any outcome other than `Unknown` means the
+/// trusted reports `Revoked`: any outcome other than `Unavailable` means the
 /// token was accepted.
-const READ: StatusOutcome = StatusOutcome::Invalid;
+const READ: StatusOutcome = StatusOutcome::Revoked;
 
-fn unknown(reason: StatusUnknown) -> StatusOutcome {
-    StatusOutcome::Unknown(reason)
+fn unknown(reason: StatusUnavailable) -> StatusOutcome {
+    StatusOutcome::Unavailable(reason)
 }
 
 /// A segment that cannot be decoded, or a signature segment past the longest
@@ -90,32 +90,32 @@ fn each_malformed_token_draws_its_failure_reason() {
         (
             "two segments",
             format!("{header_segment}.{payload_segment}"),
-            unknown(StatusUnknown::MalformedToken),
+            unknown(StatusUnavailable::MalformedToken),
         ),
         (
             "four segments",
             format!("{token}.extra"),
-            unknown(StatusUnknown::MalformedToken),
+            unknown(StatusUnavailable::MalformedToken),
         ),
         (
             "empty header segment",
             format!(".{payload_segment}.{signature_segment}"),
-            unknown(StatusUnknown::MalformedToken),
+            unknown(StatusUnavailable::MalformedToken),
         ),
         (
             "header segment not base64url",
             format!("!!!.{payload_segment}.{signature_segment}"),
-            unknown(StatusUnknown::MalformedToken),
+            unknown(StatusUnavailable::MalformedToken),
         ),
         (
             "header not JSON",
             tail(&URL_SAFE_NO_PAD.encode("not json")),
-            unknown(StatusUnknown::MalformedToken),
+            unknown(StatusUnavailable::MalformedToken),
         ),
         (
             "header is an array",
             tail(&encode(&json!([1, 2]))),
-            unknown(StatusUnknown::MalformedToken),
+            unknown(StatusUnavailable::MalformedToken),
         ),
         (
             "header repeats a member",
@@ -123,32 +123,32 @@ fn each_malformed_token_draws_its_failure_reason() {
                 r#"{{"alg":"ES256","typ":"statuslist+jwt","typ":"statuslist+jwt","kid":{}}}"#,
                 json!(public.kid)
             ))),
-            unknown(StatusUnknown::MalformedToken),
+            unknown(StatusUnavailable::MalformedToken),
         ),
         (
             "kid is not a string",
             tail(&with_member("kid", json!(7))),
-            unknown(StatusUnknown::MalformedToken),
+            unknown(StatusUnavailable::MalformedToken),
         ),
         (
             "wrong typ",
             tail(&with_member("typ", json!("JWT"))),
-            unknown(StatusUnknown::WrongType),
+            unknown(StatusUnavailable::WrongType),
         ),
         (
             "wrong alg",
             tail(&with_member("alg", json!("none"))),
-            unknown(StatusUnknown::UnsupportedAlgorithm),
+            unknown(StatusUnavailable::UnsupportedAlgorithm),
         ),
         (
             "critical header member",
             tail(&with_member("crit", json!(["exp"]))),
-            unknown(StatusUnknown::UnsupportedCriticalHeader),
+            unknown(StatusUnavailable::UnsupportedCriticalHeader),
         ),
         (
             "unknown kid",
             tail(&with_member("kid", json!("unpinned"))),
-            unknown(StatusUnknown::UnknownKey),
+            unknown(StatusUnavailable::UnknownKey),
         ),
         (
             "signature that does not verify",
@@ -156,17 +156,17 @@ fn each_malformed_token_draws_its_failure_reason() {
                 "{header_segment}.{payload_segment}.{}",
                 URL_SAFE_NO_PAD.encode([7_u8; 64])
             ),
-            unknown(StatusUnknown::BadSignature),
+            unknown(StatusUnavailable::BadSignature),
         ),
         (
             "empty signature segment",
             format!("{header_segment}.{payload_segment}."),
-            unknown(StatusUnknown::MalformedToken),
+            unknown(StatusUnavailable::MalformedToken),
         ),
         (
             "signature segment not base64url",
             format!("{header_segment}.{payload_segment}.!!!"),
-            unknown(StatusUnknown::MalformedToken),
+            unknown(StatusUnavailable::MalformedToken),
         ),
         (
             "signature segment past the signature size",
@@ -174,17 +174,17 @@ fn each_malformed_token_draws_its_failure_reason() {
                 "{header_segment}.{payload_segment}.{}",
                 URL_SAFE_NO_PAD.encode(vec![7_u8; 2000])
             ),
-            unknown(StatusUnknown::TokenTooLarge),
+            unknown(StatusUnavailable::TokenTooLarge),
         ),
         (
             "signed payload not base64url",
             signed(&private, &header_segment, "!!!"),
-            unknown(StatusUnknown::MalformedToken),
+            unknown(StatusUnavailable::MalformedToken),
         ),
         (
             "signed payload empty",
             signed(&private, &header_segment, ""),
-            unknown(StatusUnknown::MalformedClaims),
+            unknown(StatusUnavailable::MalformedClaims),
         ),
         (
             "signed payload not JSON",
@@ -193,12 +193,12 @@ fn each_malformed_token_draws_its_failure_reason() {
                 &header_segment,
                 &URL_SAFE_NO_PAD.encode("not json"),
             ),
-            unknown(StatusUnknown::MalformedClaims),
+            unknown(StatusUnavailable::MalformedClaims),
         ),
         (
             "signed payload is an array",
             signed(&private, &header_segment, &encode(&json!([1]))),
-            unknown(StatusUnknown::MalformedClaims),
+            unknown(StatusUnavailable::MalformedClaims),
         ),
         (
             "unencoded-payload header member",
@@ -207,7 +207,7 @@ fn each_malformed_token_draws_its_failure_reason() {
                 &with_member("b64", json!(false)),
                 &payload_segment,
             ),
-            unknown(StatusUnknown::UnsupportedCriticalHeader),
+            unknown(StatusUnavailable::UnsupportedCriticalHeader),
         ),
     ];
     let policy = StatusPolicy::default();
@@ -231,10 +231,10 @@ fn a_token_is_refused_by_size_before_it_is_read() {
         StatusPolicy::new(token.len() - 1, 60, 86_400, 7 * 86_400).expect("policy builds");
     assert_eq!(
         outcome(token.as_bytes(), &public, &smaller),
-        unknown(StatusUnknown::TokenTooLarge)
+        unknown(StatusUnavailable::TokenTooLarge)
     );
     assert_eq!(
         outcome(&[0xff, 0xfe], &public, &policy),
-        unknown(StatusUnknown::MalformedToken)
+        unknown(StatusUnavailable::MalformedToken)
     );
 }

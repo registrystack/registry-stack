@@ -220,6 +220,7 @@ fn fixture_policy_document(evidence: &Evidence) -> EvidenceVerificationPolicyDoc
         maximum_credential_age_seconds: None,
         maximum_assertion_lifetime_seconds: (FIXTURE_LIFETIME_DAYS * 24 * 60 * 60) as u64,
         clock_skew_seconds: 30,
+        credential_status: None,
     }
 }
 

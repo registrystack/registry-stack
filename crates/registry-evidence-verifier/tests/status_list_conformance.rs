@@ -10,7 +10,7 @@ use chrono::{DateTime, TimeZone, Utc};
 use proptest::prelude::*;
 use registry_evidence_verifier::status_list::{
     check_status, check_status_report, decode, encode, StatusList, StatusListError, StatusOutcome,
-    StatusPolicy, StatusReference, StatusUnknown, PROFILE_MAX_INFLATED_BYTES,
+    StatusPolicy, StatusReference, StatusUnavailable, PROFILE_MAX_INFLATED_BYTES,
 };
 use registry_platform_crypto::{
     generate_private_jwk, sign, GeneratedKeyAlgorithm, PrivateJwk, PublicJwk,
@@ -179,19 +179,19 @@ fn check(token: &str, issuer: &Issuer, idx: u64) -> StatusOutcome {
     )
 }
 
-fn unknown(reason: StatusUnknown) -> StatusOutcome {
-    StatusOutcome::Unknown(reason)
+fn unknown(reason: StatusUnavailable) -> StatusOutcome {
+    StatusOutcome::Unavailable(reason)
 }
 
 // ---------------------------------------------------------------------------
 // Outcomes
 
 #[test]
-fn values_zero_one_and_two_map_to_valid_invalid_and_suspended() {
+fn values_zero_one_and_two_map_to_valid_revoked_and_suspended() {
     let issuer = Issuer::new();
     let token = compact(&issuer, &header(&issuer), &claims());
     assert_eq!(check(&token, &issuer, 0), StatusOutcome::Valid);
-    assert_eq!(check(&token, &issuer, 1), StatusOutcome::Invalid);
+    assert_eq!(check(&token, &issuer, 1), StatusOutcome::Revoked);
     assert_eq!(check(&token, &issuer, 2), StatusOutcome::Suspended);
     assert_eq!(check(&token, &issuer, 500), StatusOutcome::Valid);
 }
@@ -200,7 +200,7 @@ fn values_zero_one_and_two_map_to_valid_invalid_and_suspended() {
 fn value_three_is_never_valid() {
     let issuer = Issuer::new();
     let token = compact(&issuer, &header(&issuer), &claims());
-    assert_eq!(check(&token, &issuer, 3), StatusOutcome::Invalid);
+    assert_eq!(check(&token, &issuer, 3), StatusOutcome::Revoked);
 }
 
 #[test]
@@ -237,20 +237,59 @@ fn a_key_selected_without_a_kid_header_still_verifies() {
 #[test]
 fn a_wrong_typ_is_refused_including_typ_confusion() {
     let issuer = Issuer::new();
-    for typ in ["dc+sd-jwt", "JWT", "evidence+jws", "statuslist+JWT", ""] {
+    for typ in [
+        "dc+sd-jwt",
+        "JWT",
+        "evidence+jws",
+        "",
+        "statuslist",
+        "statuslist+jwt ",
+        " statuslist+jwt",
+        "application/statuslist+json",
+        "text/statuslist+jwt",
+        "application/application/statuslist+jwt",
+        "application/statuslist+jwt; charset=utf-8",
+    ] {
         let mut header = header(&issuer);
         header["typ"] = json!(typ);
         let token = compact(&issuer, &header, &claims());
         assert_eq!(
             check(&token, &issuer, 0),
-            unknown(StatusUnknown::WrongType),
+            unknown(StatusUnavailable::WrongType),
             "typ {typ:?}"
         );
     }
     let mut missing = header(&issuer);
     missing.as_object_mut().expect("object").remove("typ");
     let token = compact(&issuer, &missing, &claims());
-    assert_eq!(check(&token, &issuer, 0), unknown(StatusUnknown::WrongType));
+    assert_eq!(
+        check(&token, &issuer, 0),
+        unknown(StatusUnavailable::WrongType)
+    );
+}
+
+/// RFC 7515 section 4.1.9 compares a `typ` as a media type: without regard
+/// to letter case, and with or without the `application/` prefix.
+#[test]
+fn typ_accepts_the_status_list_media_type_with_or_without_its_prefix_in_any_case() {
+    let issuer = Issuer::new();
+    for typ in [
+        "statuslist+jwt",
+        "statuslist+JWT",
+        "StatusList+Jwt",
+        "application/statuslist+jwt",
+        "Application/StatusList+JWT",
+        "APPLICATION/STATUSLIST+JWT",
+    ] {
+        let mut header = header(&issuer);
+        header["typ"] = json!(typ);
+        let token = compact(&issuer, &header, &claims());
+        assert_eq!(
+            check(&token, &issuer, 0),
+            StatusOutcome::Valid,
+            "typ {typ:?}"
+        );
+    }
 }
 
 #[test]
@@ -260,7 +299,10 @@ fn typ_is_checked_before_the_signature() {
     header["typ"] = json!("JWT");
     let token = compact(&issuer, &header, &claims());
     let other = Issuer::new();
-    assert_eq!(check(&token, &other, 0), unknown(StatusUnknown::WrongType));
+    assert_eq!(
+        check(&token, &other, 0),
+        unknown(StatusUnavailable::WrongType)
+    );
 }
 
 #[test]
@@ -272,7 +314,7 @@ fn a_wrong_alg_is_refused() {
         let token = compact(&issuer, &header, &claims());
         assert_eq!(
             check(&token, &issuer, 0),
-            unknown(StatusUnknown::UnsupportedAlgorithm),
+            unknown(StatusUnavailable::UnsupportedAlgorithm),
             "alg {alg}"
         );
     }
@@ -286,7 +328,7 @@ fn a_critical_header_is_refused() {
     let token = compact(&issuer, &header, &claims());
     assert_eq!(
         check(&token, &issuer, 0),
-        unknown(StatusUnknown::UnsupportedCriticalHeader)
+        unknown(StatusUnavailable::UnsupportedCriticalHeader)
     );
 }
 
@@ -298,7 +340,7 @@ fn a_bad_signature_is_refused() {
     let forged = format!("{signing_input}.{}", URL_SAFE_NO_PAD.encode([7_u8; 64]));
     assert_eq!(
         check(&forged, &issuer, 0),
-        unknown(StatusUnknown::BadSignature)
+        unknown(StatusUnavailable::BadSignature)
     );
     // A payload edited after signing no longer matches the signature.
     let parts: Vec<&str> = token.split('.').collect();
@@ -312,7 +354,7 @@ fn a_bad_signature_is_refused() {
     );
     assert_eq!(
         check(&tampered, &issuer, 1),
-        unknown(StatusUnknown::BadSignature)
+        unknown(StatusUnavailable::BadSignature)
     );
 }
 
@@ -324,7 +366,7 @@ fn a_token_signed_by_an_unpinned_key_is_refused() {
     let token = compact(&stranger, &header(&stranger), &claims());
     assert_eq!(
         check(&token, &issuer, 0),
-        unknown(StatusUnknown::UnknownKey)
+        unknown(StatusUnavailable::UnknownKey)
     );
     // The header borrows a pinned kid but the signature is another key's.
     let mut borrowed = header(&stranger);
@@ -332,7 +374,7 @@ fn a_token_signed_by_an_unpinned_key_is_refused() {
     let token = compact(&stranger, &borrowed, &claims());
     assert_eq!(
         check(&token, &issuer, 0),
-        unknown(StatusUnknown::BadSignature)
+        unknown(StatusUnavailable::BadSignature)
     );
     // No pinned keys at all.
     let token = compact(&issuer, &header(&issuer), &claims());
@@ -343,7 +385,7 @@ fn a_token_signed_by_an_unpinned_key_is_refused() {
         now(),
         &StatusPolicy::default(),
     );
-    assert_eq!(outcome, unknown(StatusUnknown::UnknownKey));
+    assert_eq!(outcome, unknown(StatusUnavailable::UnknownKey));
 }
 
 #[test]
@@ -359,7 +401,7 @@ fn a_sub_that_differs_from_the_reference_uri_is_refused() {
         let token = compact(&issuer, &header(&issuer), &claims);
         assert_eq!(
             check(&token, &issuer, 0),
-            unknown(StatusUnknown::SubjectMismatch),
+            unknown(StatusUnavailable::SubjectMismatch),
             "sub {sub}"
         );
     }
@@ -368,7 +410,7 @@ fn a_sub_that_differs_from_the_reference_uri_is_refused() {
     let token = compact(&issuer, &header(&issuer), &claims);
     assert_eq!(
         check(&token, &issuer, 0),
-        unknown(StatusUnknown::SubjectMismatch)
+        unknown(StatusUnavailable::SubjectMismatch)
     );
 }
 
@@ -380,14 +422,14 @@ fn iat_must_be_present_and_an_integer() {
     let token = compact(&issuer, &header(&issuer), &missing);
     assert_eq!(
         check(&token, &issuer, 0),
-        unknown(StatusUnknown::MissingIssuedAt)
+        unknown(StatusUnavailable::MissingIssuedAt)
     );
     let mut text = claims();
     text["iat"] = json!("1700000000");
     let token = compact(&issuer, &header(&issuer), &text);
     assert_eq!(
         check(&token, &issuer, 0),
-        unknown(StatusUnknown::MissingIssuedAt)
+        unknown(StatusUnavailable::MissingIssuedAt)
     );
 }
 
@@ -399,19 +441,25 @@ fn exp_must_be_present_and_not_passed() {
     let token = compact(&issuer, &header(&issuer), &missing);
     assert_eq!(
         check(&token, &issuer, 0),
-        unknown(StatusUnknown::MissingExpiry)
+        unknown(StatusUnavailable::MissingExpiry)
     );
 
     let mut passed = claims();
     passed["exp"] = json!(IAT + 60);
     let token = compact(&issuer, &header(&issuer), &passed);
-    assert_eq!(check(&token, &issuer, 0), unknown(StatusUnknown::Expired));
+    assert_eq!(
+        check(&token, &issuer, 0),
+        unknown(StatusUnavailable::Expired)
+    );
 
     // The instant of expiry is already expired.
     let mut boundary = claims();
     boundary["exp"] = json!(IAT + 3600);
     let token = compact(&issuer, &header(&issuer), &boundary);
-    assert_eq!(check(&token, &issuer, 0), unknown(StatusUnknown::Expired));
+    assert_eq!(
+        check(&token, &issuer, 0),
+        unknown(StatusUnavailable::Expired)
+    );
 }
 
 #[test]
@@ -441,7 +489,7 @@ fn exp_is_honoured_no_later_than_iat_plus_the_ceiling() {
         at(8 * 86_400),
         &policy,
     );
-    assert_eq!(beyond, unknown(StatusUnknown::Expired));
+    assert_eq!(beyond, unknown(StatusUnavailable::Expired));
 }
 
 #[test]
@@ -481,7 +529,7 @@ fn a_ttl_that_is_not_a_positive_integer_is_refused() {
         let token = compact(&issuer, &header(&issuer), &claims);
         assert_eq!(
             check(&token, &issuer, 0),
-            unknown(StatusUnknown::MalformedClaims),
+            unknown(StatusUnavailable::MalformedClaims),
             "ttl {ttl}"
         );
     }
@@ -496,7 +544,7 @@ fn bits_other_than_two_are_refused() {
         let token = compact(&issuer, &header(&issuer), &claims);
         assert_eq!(
             check(&token, &issuer, 0),
-            unknown(StatusUnknown::UnsupportedBits),
+            unknown(StatusUnavailable::UnsupportedBits),
             "bits {bits}"
         );
     }
@@ -510,11 +558,11 @@ fn an_index_outside_the_list_is_refused() {
     assert_eq!(check(&token, &issuer, 1023), StatusOutcome::Valid);
     assert_eq!(
         check(&token, &issuer, 1024),
-        unknown(StatusUnknown::IndexOutOfBounds)
+        unknown(StatusUnavailable::IndexOutOfBounds)
     );
     assert_eq!(
         check(&token, &issuer, u64::MAX),
-        unknown(StatusUnknown::IndexOutOfBounds)
+        unknown(StatusUnavailable::IndexOutOfBounds)
     );
 }
 
@@ -538,7 +586,7 @@ fn a_missing_or_malformed_status_list_claim_is_refused() {
         let token = compact(&issuer, &header(&issuer), &claims);
         assert_eq!(
             check(&token, &issuer, 0),
-            unknown(StatusUnknown::MalformedList),
+            unknown(StatusUnavailable::MalformedList),
             "{name}"
         );
     }
@@ -550,7 +598,7 @@ fn a_structurally_malformed_token_is_refused() {
     for token in ["", "a.b", "a.b.c.d", "....", "!!!.!!!.!!!"] {
         assert_eq!(
             check(token, &issuer, 0),
-            unknown(StatusUnknown::MalformedToken),
+            unknown(StatusUnavailable::MalformedToken),
             "token {token:?}"
         );
     }
@@ -587,7 +635,7 @@ fn a_small_token_that_inflates_past_the_cap_is_refused() {
     assert!(token.len() < 4096, "the bomb is small on the wire");
     assert_eq!(
         check(&token, &issuer, 0),
-        unknown(StatusUnknown::ListTooLarge)
+        unknown(StatusUnavailable::ListTooLarge)
     );
 }
 
@@ -625,7 +673,7 @@ fn an_oversize_compressed_token_is_refused_before_it_is_parsed() {
         now(),
         &policy,
     );
-    assert_eq!(outcome, unknown(StatusUnknown::TokenTooLarge));
+    assert_eq!(outcome, unknown(StatusUnavailable::TokenTooLarge));
     // The default bound refuses a megabyte of garbage without parsing it.
     let outcome = check_status(
         &reference(0),
@@ -634,7 +682,7 @@ fn an_oversize_compressed_token_is_refused_before_it_is_parsed() {
         now(),
         &StatusPolicy::default(),
     );
-    assert_eq!(outcome, unknown(StatusUnknown::TokenTooLarge));
+    assert_eq!(outcome, unknown(StatusUnavailable::TokenTooLarge));
 }
 
 #[test]
@@ -654,6 +702,6 @@ fn a_duplicate_claim_is_refused() {
     let token = format!("{signing_input}.{}", URL_SAFE_NO_PAD.encode(signature));
     assert_eq!(
         check(&token, &issuer, 0),
-        unknown(StatusUnknown::MalformedClaims)
+        unknown(StatusUnavailable::MalformedClaims)
     );
 }
