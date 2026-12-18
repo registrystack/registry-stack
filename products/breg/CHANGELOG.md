@@ -254,9 +254,13 @@
   `$p::uuid IS NULL OR ...`) and add JSONB `@>` containment predicates for
   non-Decimal, non-null exact filters.
 - Changed: an automatic Apply refused for a moved target or a failed guard
-  (`application-rebase`), a unique conflict (`application-refused`), or its
-  party scope now blocks the Proposal as a manual Apply refusal does, with no
-  lifecycle event. Retry already refused these applications;
+  (`application-rebase`), a unique conflict or an Evidence answer that does
+  not satisfy its rule (`application-refused`), frozen Evidence guards under
+  a configuration revision Evidence no longer signs
+  (`evidence-revision-changed`, recovery `revise`), or its party scope now
+  blocks the Proposal as a manual Apply refusal does, with no lifecycle
+  event. A `proposal.blocked` event's `fromBlockedReason` may now name
+  `evidence-revision-changed`. Retry already refused these applications;
   `bregctl review-recovery retry-application` now refuses them as
   `application-refused` instead of naming the job state. An outage or an
   expired lease stays retryable.

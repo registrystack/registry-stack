@@ -290,25 +290,55 @@ pub(crate) async fn install(
 
 /// Why an activation blocked a submitted Proposal, beside `blocked_reason`,
 /// which stays `package-changed` for every activation block. The allowed
-/// codes follow `BlockDetail`: a constraint that lacks one is dropped and
-/// added again by name, as the `blocked_reason` constraint is.
+/// codes follow `BlockDetail`, and the allowed `blocked_reason` values follow
+/// `ApplicationRefusal`: a constraint that lacks one is dropped and added
+/// again by name.
 async fn install_block_detail(client: &impl GenericClient) -> Result<(), MutationError> {
-    let codes = crate::proposal_retention::BlockDetail::ALL
-        .iter()
-        .map(|detail| format!("'{}'", detail.code()))
-        .collect::<Vec<_>>();
-    let missing = codes
-        .iter()
-        .map(|code| format!("position({code} IN pg_get_constraintdef(oid)) = 0"))
-        .collect::<Vec<_>>()
-        .join(" OR ");
-    let codes = codes.join(",");
+    let quoted = |codes: Vec<&str>| {
+        let codes = codes
+            .into_iter()
+            .map(|code| format!("'{code}'"))
+            .collect::<Vec<_>>();
+        let missing = codes
+            .iter()
+            .map(|code| format!("position({code} IN pg_get_constraintdef(oid)) = 0"))
+            .collect::<Vec<_>>()
+            .join(" OR ");
+        (codes.join(","), missing)
+    };
+    let (codes, missing) = quoted(
+        crate::proposal_retention::BlockDetail::ALL
+            .iter()
+            .map(|detail| detail.code())
+            .collect(),
+    );
+    let (reasons, missing_reason) = quoted(
+        std::iter::once("package-changed")
+            .chain(
+                crate::mutation::ApplicationRefusal::ALL
+                    .iter()
+                    .map(|refusal| refusal.storage_code()),
+            )
+            .collect(),
+    );
     client
         .batch_execute(&format!(
             "ALTER TABLE registry_internal.registry_proposal_state
                  ADD COLUMN IF NOT EXISTS blocked_detail text;
              DO $proposal_state_blocked_detail$
              BEGIN
+                 IF EXISTS (
+                     SELECT 1 FROM pg_catalog.pg_constraint
+                      WHERE conname = 'registry_proposal_state_blocked_reason_values'
+                        AND conrelid = 'registry_internal.registry_proposal_state'::regclass
+                        AND ({missing_reason})
+                 ) THEN
+                     ALTER TABLE registry_internal.registry_proposal_state
+                         DROP CONSTRAINT registry_proposal_state_blocked_reason_values;
+                     ALTER TABLE registry_internal.registry_proposal_state
+                         ADD CONSTRAINT registry_proposal_state_blocked_reason_values
+                         CHECK (blocked_reason IS NULL OR blocked_reason IN ({reasons}));
+                 END IF;
                  IF EXISTS (
                      SELECT 1 FROM pg_catalog.pg_constraint
                       WHERE conname = 'registry_proposal_state_blocked_detail_values'
@@ -1672,6 +1702,10 @@ mod tests {
             "UPDATE registry_internal.registry_proposal_state SET blocked_reason='application-rebase' WHERE proposal_id=$1",
             &[&proposal_id],
         ).await.expect("the named constraint upgrades without losing the submitted Proposal");
+        migration.execute(
+            "UPDATE registry_internal.registry_proposal_state SET blocked_reason='evidence-revision-changed' WHERE proposal_id=$1",
+            &[&proposal_id],
+        ).await.expect("the named constraint admits a changed Evidence revision");
         install_mutation_schema(&migration, &database.runtime_role)
             .await
             .unwrap();

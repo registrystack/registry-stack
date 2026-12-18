@@ -45,10 +45,16 @@ pub(crate) enum ProposalApplyPreflight {
             registry_review_client::ReviewRequestAccepted,
             Option<Uuid>,
         )>,
-        evidence: Vec<(
-            crate::action_evidence_contracts::CompiledEvidenceCapability,
-            crate::action_evidence_client::EvidenceSubjects,
-        )>,
+        /// The frozen guards' Evidence requests, or why they cannot be made.
+        /// The caller decides whether that failure ends the Apply or is a
+        /// refusal the Apply transaction records.
+        evidence: Result<
+            Vec<(
+                crate::action_evidence_contracts::CompiledEvidenceCapability,
+                crate::action_evidence_client::EvidenceSubjects,
+            )>,
+            MutationError,
+        >,
     },
 }
 
@@ -1701,9 +1707,9 @@ impl MutationTransaction {
                     )
                 })
                 .collect();
-            crate::commit_evidence::requests(&guards.evidence, proposal.inputs(), &records)?
+            crate::commit_evidence::requests(&guards.evidence, proposal.inputs(), &records)
         } else {
-            vec![]
+            Ok(vec![])
         };
         Ok(ProposalApplyPreflight::Continue {
             task_authority,
@@ -1720,6 +1726,7 @@ impl MutationTransaction {
         input: ProposalMutationInput<'_>,
         review_evidence: Option<&crate::review_integration::AcceptedReviewEvidence>,
         commit_evidence: &[crate::action_evidence_client::VerifiedAcquisition],
+        mut evidence_failure: Option<MutationError>,
         checked_task_authority: Option<&CheckedProposalTaskAuthority>,
         deadline: tokio::time::Instant,
     ) -> Result<MutationOutcome, MutationError> {
@@ -2607,7 +2614,7 @@ impl MutationTransaction {
                         proposal_store::save(tx, &action.id, id, previous, &workflow).await?;
                         (workflow, "cancelled")
                     }
-                    ProposalOperation::Apply => {
+                    ProposalOperation::Apply => 'apply: {
                         let frozen = workflow
                             .current_proposal()
                             .ok_or(MutationError::PreconditionFailed)?;
@@ -2630,7 +2637,21 @@ impl MutationTransaction {
                         {
                             return Err(MutationError::PreconditionFailed);
                         }
-                        verify_proposal_evidence(action, frozen, admission, commit_evidence)?;
+                        let evidence = match evidence_failure.take() {
+                            Some(error) => Err(error),
+                            None => {
+                                verify_proposal_evidence(action, frozen, admission, commit_evidence)
+                            }
+                        };
+                        let evidence_refusal = match evidence {
+                            Ok(()) => None,
+                            Err(error) => {
+                                match automatic_evidence_refusal(&input, action, frozen, &error) {
+                                    Some(refusal) => Some((error, refusal)),
+                                    None => return Err(error),
+                                }
+                            }
+                        };
                         self.verify_proposal_attachment_binding(tx).await?;
                         let manifest = crate::attachment_store::manifest(
                             tx,
@@ -2643,6 +2664,16 @@ impl MutationTransaction {
                             return Err(MutationError::PreconditionFailed);
                         }
                         self.verify_executor_lease(tx, &input, frozen).await?;
+                        // An Evidence answer no retry can change refuses the
+                        // leased automatic Apply as a refused effect does.
+                        if let Some((error, refusal)) = evidence_refusal {
+                            proposal_store::block_application_refusal(
+                                tx, &action.id, id, previous, refusal, None,
+                            )
+                            .await?;
+                            terminal_error = Some(error);
+                            break 'apply (workflow, "application-refused");
+                        }
                         let targets = proposal_store::load_targets(
                             tx,
                             &action.id,
@@ -5588,7 +5619,9 @@ fn replay_party_refusal(
 fn blocked_link_refusal(reason: &str) -> LinkRefusal {
     match ApplicationRefusal::from_storage(reason) {
         Some(ApplicationRefusal::Rebase) => LinkRefusal::TargetChanged,
-        Some(ApplicationRefusal::Revise) => LinkRefusal::ReviseInput,
+        Some(ApplicationRefusal::Revise | ApplicationRefusal::EvidenceRevisionChanged) => {
+            LinkRefusal::ReviseInput
+        }
         Some(ApplicationRefusal::Outside) => LinkRefusal::TargetOutsideParty,
         Some(ApplicationRefusal::Transfer) => LinkRefusal::TransferRefused,
         None => LinkRefusal::PackageChanged,
@@ -5598,7 +5631,7 @@ fn blocked_link_refusal(reason: &str) -> LinkRefusal {
 fn revisable_application_block(document: &ProposalDocument) -> bool {
     matches!(
         document.blocked_reason.as_deref(),
-        Some("application-refused" | "application-rebase")
+        Some("application-refused" | "application-rebase" | "evidence-revision-changed")
     )
 }
 
@@ -6022,6 +6055,39 @@ fn reference_input_entity<'a>(
 /// active revision must still hold that revision's rules; one the active
 /// activation carried is verified against its frozen rules alone, and
 /// nothing of the active Action is evaluated. Unadmitted work is refused.
+/// The refusal a leased automatic Apply records for an Evidence answer no
+/// retry can change: a requirement the answer does not satisfy, or frozen
+/// guards under a configuration revision Evidence no longer signs. Any other
+/// answer, and every manual Apply, ends the Apply without a block.
+fn automatic_evidence_refusal(
+    input: &ProposalMutationInput<'_>,
+    action: &CompiledAction,
+    frozen: &crate::proposal_workflow::ProposalSnapshot,
+    error: &MutationError,
+) -> Option<ApplicationRefusal> {
+    use crate::action_evidence_client::EvidenceRecoveryClass;
+    if input.executor_lease.is_none() || !input.authority.is_system() {
+        return None;
+    }
+    let MutationError::ActionEvidenceFailure { failure, .. } = error else {
+        return None;
+    };
+    match failure.recovery_class() {
+        EvidenceRecoveryClass::NotSatisfied => Some(ApplicationRefusal::Revise),
+        EvidenceRecoveryClass::NotAccepted
+            if frozen.application_preconditions().is_some_and(|guards| {
+                crate::commit_evidence::configuration_revision_changed(
+                    &guards.evidence,
+                    &action.commit_evidence,
+                )
+            }) =>
+        {
+            Some(ApplicationRefusal::EvidenceRevisionChanged)
+        }
+        _ => None,
+    }
+}
+
 fn verify_proposal_evidence(
     action: &CompiledAction,
     frozen: &crate::proposal_workflow::ProposalSnapshot,

@@ -524,6 +524,25 @@ impl ProposalCommitEvidenceHarness {
         assert!(!serde_json::to_string(attempt).unwrap().contains(selector));
     }
 
+    /// The journal of a leased automatic Apply that an Evidence answer refused
+    /// for good: the attempt, the terminal refused entry the Apply
+    /// transaction commits with the block, and the refusal, as every other
+    /// refused Apply writes them, with no Evidence value.
+    pub fn assert_automatic_refusal_audit(&self, before: usize, reason: &str, selector: &str) {
+        let entries = self.fixture.audit_capture.entries();
+        let attempt = &entries[before..];
+        assert_eq!(attempt.len(), 3, "{attempt:?}");
+        assert_eq!(attempt[0]["record"]["phase"], "attempt");
+        assert_eq!(attempt[1]["record"]["phase"], "terminal");
+        assert_eq!(attempt[1]["record"]["outcome"], "refused");
+        assert_eq!(attempt[2]["record"]["phase"], "refusal");
+        assert_eq!(attempt[2]["record"]["refusalReason"], reason);
+        for entry in &attempt[1..] {
+            assert_eq!(entry["correlation"], attempt[0]["correlation"]);
+        }
+        assert!(!serde_json::to_string(attempt).unwrap().contains(selector));
+    }
+
     pub async fn assert_fresh_manual_apply(&self, submitted: &BRegProposal) {
         let applied = self.apply_once(submitted, "manual-retry").await.unwrap();
         self.assert_provider_requests(&[FARMER_NUMBER, FARMER_NUMBER]);

@@ -54,11 +54,12 @@ pub const PROPOSAL_EVENT_AUTHORITY_KINDS: [&str; 4] = ["caller", "system", "revi
 /// The application blocks a `blocked` event can name as replaced, when an
 /// activation that changed the Action blocks such a Proposal
 /// `package-changed`.
-pub const PROPOSAL_EVENT_REPLACED_BLOCK_REASONS: [&str; 4] = [
+pub const PROPOSAL_EVENT_REPLACED_BLOCK_REASONS: [&str; 5] = [
     "application-refused",
     "application-rebase",
     "target-outside-party",
     "transfer-refused",
+    "evidence-revision-changed",
 ];
 
 pub fn proposal_event_schema() -> Value {

@@ -58,13 +58,15 @@ const SOURCE_REVISION: &str = "rehearsal-source-revision";
 // the two party-scope blocked reasons, the stated-actor columns on Proposal
 // attachments and additions, the carry ledger's nullable closure-proof
 // columns with the check that sets them all or none, and the Proposal
-// state row's blocked-detail column with its allowed-code check.
+// state row's blocked-detail column with its allowed-code check, whose codes
+// include the per-submission `evidence-input-changed`, `field-changed` and
+// `target-changed`, and the `evidence-revision-changed` blocked reason.
 // Even without configured hooks, the fingerprint includes the definition of
 // prune_terminal_hook_deliveries and its owner's EXECUTE privilege.
 // The statistical release header carries the code lists column and its
 // object check.
 const PORTABLE_SCHEMA_FINGERPRINT: &str =
-    "sha256:7d04a8af90bfed124de24e796274d4663aaafc710d00697003611332105e2da7";
+    "sha256:d106d64a0a997c495c2518c17a0172b50f02e113cde85bbb24a97a004e679345";
 const FIXTURE_JOURNEYS: &[u8] = br#"apiVersion: id.registrystack.org/formats/breg/journeys/v1
 kind: BRegJourneys
 journeys: []

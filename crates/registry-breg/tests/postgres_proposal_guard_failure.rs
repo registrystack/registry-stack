@@ -945,11 +945,19 @@ async fn evidence_refusals_record_a_fixed_reason_and_no_provider_or_selector_val
         let before = harness.fixture.audit_capture.entries().len();
         assert!(harness.run_automatic_once().await);
         harness.assert_single_provider_request(FARMER_NUMBER);
-        harness.provider.assert_refusal_audit(
-            &harness.fixture.audit_capture.entries()[before..],
-            Some(reason),
-            None,
-        );
+        let mut entries = harness.fixture.audit_capture.entries()[before..].to_vec();
+        // Only an answer no retry can change blocks, and the Apply commits the
+        // terminal refused entry of a refused Apply with the block.
+        if reason == "evidence_not_satisfied" {
+            assert_eq!(entries.len(), 3, "{mode}");
+            let terminal = entries.remove(1);
+            assert_eq!(terminal["record"]["phase"], "terminal", "{mode}");
+            assert_eq!(terminal["record"]["outcome"], "refused", "{mode}");
+            assert_eq!(terminal["correlation"], entries[0]["correlation"], "{mode}");
+        }
+        harness
+            .provider
+            .assert_refusal_audit(&entries, Some(reason), None);
         harness.finish().await;
     }
 }
@@ -1112,12 +1120,20 @@ async fn automatic_proposal_evidence_invalid_selector_blocks_for_revise_before_p
     let before = harness.fixture.audit_capture.entries().len();
     assert!(harness.run_automatic_once().await);
     assert_eq!(harness.provider.calls(), 0);
-    harness.assert_refusal_without_answer(before, "evidence_not_satisfied", &number);
+    harness.assert_automatic_refusal_audit(before, "evidence_not_satisfied", &number);
     let (current, job) = harness
         .assert_automatic_refusal_had_no_effect(&submitted, &target_id, &number)
         .await;
     assert_eq!(job.state, "blocked");
     assert_eq!(job.last_error_code.as_deref(), Some("application-refused"));
+    assert_eq!(
+        harness
+            .proposal_state(submitted.id())
+            .await
+            .blocked_reason
+            .as_deref(),
+        Some("application-refused")
+    );
     let status = current.application_status().unwrap();
     assert_eq!(status.recovery, Some(BRegApplicationRecoveryHint::Revise));
     assert!(!status.automatic_retry.as_ref().unwrap().scheduled);
@@ -1181,14 +1197,25 @@ async fn assert_automatic_evidence_blocks_for_revise(provider_mode: &str, name: 
         ProposalCommitEvidenceHarness::start_automatic_submitted(name).await;
 
     harness.provider.mode(provider_mode);
+    let before = harness.fixture.audit_capture.entries().len();
     assert!(harness.run_automatic_once().await);
     harness.assert_single_provider_request(FARMER_NUMBER);
+    harness.assert_automatic_refusal_audit(before, "evidence_not_satisfied", FARMER_NUMBER);
 
     let (current, job) = harness
         .assert_automatic_refusal_had_no_effect(&submitted, &target_id, FARMER_NUMBER)
         .await;
     assert_eq!(job.state, "blocked");
     assert_eq!(job.last_error_code.as_deref(), Some("application-refused"));
+    // An answer no retry can change blocks the Proposal for Revise.
+    assert_eq!(
+        harness
+            .proposal_state(submitted.id())
+            .await
+            .blocked_reason
+            .as_deref(),
+        Some("application-refused")
+    );
     assert_eq!(current.status(), Some(BRegProposalStatus::AwaitingParty));
     let status = current.application_status().unwrap();
     assert_eq!(status.state, BRegProposalApplicationState::Blocked);
@@ -1445,8 +1472,10 @@ async fn automatic_proposal_frozen_under_an_earlier_evidence_revision_returns_to
         )),
     );
     harness.provider.mode("revision");
+    let before = harness.fixture.audit_capture.entries().len();
     assert!(harness.run_automatic_once().await);
     harness.assert_single_provider_request(FARMER_NUMBER);
+    harness.assert_automatic_refusal_audit(before, "evidence_not_accepted", FARMER_NUMBER);
     harness
         .assert_refusal_left_no_effects_or_retained_use(&submitted, &target_id, FARMER_NUMBER)
         .await;
@@ -1460,7 +1489,17 @@ async fn automatic_proposal_frozen_under_an_earlier_evidence_revision_returns_to
     );
     assert_eq!(job.claim_token, None);
     let current = harness.read_proposal(&submitted).await;
+    // No retry can be accepted, so the Proposal is blocked for Revise; the
+    // public marker stays `package-changed` only.
     assert_eq!(current.blocked_reason(), None);
+    assert_eq!(
+        harness
+            .proposal_state(submitted.id())
+            .await
+            .blocked_reason
+            .as_deref(),
+        Some("evidence-revision-changed")
+    );
     assert_eq!(current.status(), Some(BRegProposalStatus::AwaitingParty));
     assert_eq!(current.turn(), Some(BRegProposalTurn::Party));
     let status = current.application_status().unwrap();
@@ -1489,7 +1528,7 @@ async fn automatic_proposal_frozen_under_an_earlier_evidence_revision_returns_to
             .await
             .unwrap_err(),
         ReviewRecoveryError::Ineligible {
-            reason: ReviewRecoveryRefusal::ApplicationState,
+            reason: ReviewRecoveryRefusal::ApplicationRefused,
             state: "blocked".into(),
             code: Some("evidence-revision-changed".into()),
         }
