@@ -26,9 +26,9 @@ use registry_documents_core::{OperatorReasonCode, ProblemCode};
 use serde_json::Value;
 use support::operator::{
     config, dead_letter_verifications, dead_lettered_erasure, fail_hook_deliveries, hook_delivery,
-    operator_deployment as deployment, start, uploaded, without_trace, DELIVERY_OPERATOR,
-    ERASURE_JOBS, HOOK_DELIVERIES, IDLE_OPERATOR, LABEL_CANARY, OPERATOR, POLICY_A, POLICY_B,
-    VERIFICATION_JOBS,
+    operator_deployment as deployment, start, start_serving_metrics, uploaded, without_trace,
+    DELIVERY_OPERATOR, ERASURE_JOBS, HOOK_DELIVERIES, IDLE_OPERATOR, LABEL_CANARY, OPERATOR,
+    POLICY_A, POLICY_B, VERIFICATION_JOBS,
 };
 use support::{
     Answer, Api, FakeVerifier, Principal, APP, APPROVE, CITIZEN, READER, STAFF, UNAVAILABLE,
@@ -699,14 +699,8 @@ async fn scrape(prepared: &registry_documents::runtime::Prepared) -> String {
 #[tokio::test]
 async fn a_dead_lettered_delivery_whose_payload_retention_ended_stays_unrecoverable_until_pruned() {
     let mut deployment = deployment().await;
-    let port = std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
-    deployment.configure(&format!("metricsListener:\n  bind: 127.0.0.1:{port}\n"));
     let verifier = FakeVerifier::new("binding-a", APPROVE);
-    let (prepared, api) = start(&deployment, &verifier).await;
+    let (prepared, api) = start_serving_metrics(&mut deployment, &verifier).await;
     let (document, _) = uploaded(&api, POLICY_A, 70).await;
     assert_eq!(prepared.verify_due().await, 1);
     fail_hook_deliveries(&deployment, &prepared, 2).await;
@@ -782,7 +776,7 @@ async fn a_dead_lettered_delivery_whose_payload_retention_ended_stays_unrecovera
     // runtime starts after the destination changes, before any pruning.
     drop((prepared, api));
     deployment.bind_hooks("https://moved.example.test/document-events");
-    let (prepared, api) = start(&deployment, &verifier).await;
+    let (prepared, api) = start_serving_metrics(&mut deployment, &verifier).await;
 
     // A cleanup pass inside the metadata horizon keeps the delivery.
     assert_eq!(

@@ -27,7 +27,7 @@ use std::path::PathBuf;
 use axum::body::Body;
 use axum::http::{Method, Request};
 use registry_documents::metrics::{Metrics, Sampled};
-use registry_documents::runtime::{prepare_with_verifier, Prepared};
+use registry_documents::runtime::Prepared;
 use registry_platform_authcommon::{FailedCheck, RefusalNote};
 use serde_json::{json, Value};
 use support::{
@@ -148,20 +148,10 @@ async fn world() -> World {
 async fn world_with_project(project: &str) -> World {
     let mut deployment =
         Deployment::with_project(DATABASE_STORAGE, DISABLED_VERIFIER, project).await;
-    let port = std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
-    deployment.configure(&format!("metricsListener:\n  bind: 127.0.0.1:{port}\n"));
     deployment.migrate().await;
-    let prepared = prepare_with_verifier(
-        &deployment.runtime,
-        FakeVerifier::new("refusal-golden", APPROVE),
-        support::TEST_POSTURE,
-    )
-    .await
-    .expect("the runtime prepares");
+    let (prepared, _) = deployment
+        .prepare_serving_metrics(FakeVerifier::new("refusal-golden", APPROVE))
+        .await;
     let api = Api::new(&prepared);
     let content = pdf(256, 7);
     let reserved = api
