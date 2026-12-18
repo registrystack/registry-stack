@@ -91,11 +91,10 @@ coordinatorctl provision --runtime-config /etc/registry-coordinator/runtime.yaml
 
 Pass `--print-sql` to inspect or run the SQL manually with `psql`.
 `apply`, `deployment-status`, and startup refuse a runtime role that is a superuser, bypasses RLS, belongs to the migration role, can create objects in the schema, holds `TRIGGER`, or owns schema objects.
-Size PostgreSQL `max_connections` for 32 pooled sessions per `coordinator` process.
+Size PostgreSQL `max_connections` for 10 pooled sessions per `coordinator` process by default (or the configured `database.pool.maximumConnections`).
 
 {/* Evidence: crates/registry-coordinator/src/runtime.rs secret_providers, state_keys, active_state_key;
-    crates/registry-coordinator/src/deployment.rs open_named(), driver_config(), tls(), runtime_role, ca_bundle_ref;
-    crates/registry-coordinator/src/store.rs POOL_SIZE;
+    crates/registry-coordinator/src/deployment.rs open_named(), driver_config(), tls(), runtime_role, ca_bundle_ref, effective_maximum_connections;
     crates/registry-coordinator/tests/deployment_postgres.rs NOBYPASSRLS, state-key-custody;
     crates/registry-platform-postgres/src/lib.rs parse_runtime_url. */}
 

@@ -191,7 +191,7 @@ Secret files follow [Secret files](../hardening-checklist/#secret-files) (use `m
 {/* Evidence: crates/registry-documents/tests/postgres_operator.rs apply_requires_the_migration_credential,
     replay_refuses_an_unknown_version_and_an_unactivated_database;
     crates/registry-documents/src/runtime.rs OPERATOR_PROCESS;
-    crates/registry-documents/src/activation.rs lock_timeout;
+    crates/registry-documents/src/activation.rs migration_lock_timeout_sql;
     crates/registry-documentsctl/src/lib.rs VerificationCommand, ErasureCommand;
     crates/registry-documents/src/service.rs storage-integrity, storage-unavailable;
     crates/registry-documents/tests/postgres_documents.rs a_paused_deployment_erases_nothing,
