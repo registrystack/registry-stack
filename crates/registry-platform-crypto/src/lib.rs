@@ -31,10 +31,12 @@ use aws_lc_rs::rsa::{
     PublicKeyComponents as AwsRsaPublicKeyComponents,
 };
 use aws_lc_rs::signature::{
-    EcdsaKeyPair, EcdsaSigningAlgorithm, Ed25519KeyPair, KeyPair as _, RsaParameters,
-    RsaSignatureEncoding, UnparsedPublicKey, ECDSA_P256_SHA256_FIXED,
-    ECDSA_P256_SHA256_FIXED_SIGNING, ECDSA_P384_SHA384_FIXED, ECDSA_P384_SHA384_FIXED_SIGNING,
-    RSA_PKCS1_2048_8192_SHA256, RSA_PKCS1_2048_8192_SHA384, RSA_PKCS1_SHA256, RSA_PKCS1_SHA384,
+    EcdsaKeyPair, EcdsaSigningAlgorithm, Ed25519KeyPair, KeyPair as _, PqdsaKeyPair,
+    PqdsaSigningAlgorithm, PqdsaVerificationAlgorithm, RsaParameters, RsaSignatureEncoding,
+    UnparsedPublicKey, ECDSA_P256_SHA256_FIXED, ECDSA_P256_SHA256_FIXED_SIGNING,
+    ECDSA_P384_SHA384_FIXED, ECDSA_P384_SHA384_FIXED_SIGNING, ML_DSA_44, ML_DSA_44_SIGNING,
+    ML_DSA_65, ML_DSA_65_SIGNING, ML_DSA_87, ML_DSA_87_SIGNING, RSA_PKCS1_2048_8192_SHA256,
+    RSA_PKCS1_2048_8192_SHA384, RSA_PKCS1_SHA256, RSA_PKCS1_SHA384,
 };
 #[cfg(feature = "transit")]
 use base64::engine::general_purpose::STANDARD;
@@ -118,8 +120,9 @@ pub fn domain_separated_sha256(domain: &[u8], canonical_payload: &[u8]) -> [u8; 
 /// Maximum raw JSON bytes accepted by the JWK parsing boundaries.
 pub const MAX_JWK_JSON_BYTES: usize = 64 * 1024;
 
-/// JWK members that carry private or symmetric key material.
-pub const PRIVATE_JWK_MEMBERS: [&str; 8] = ["k", "d", "p", "q", "dp", "dq", "qi", "oth"];
+/// JWK members that carry private or symmetric key material. `priv` is the
+/// private member of the RFC 9964 `AKP` key type.
+pub const PRIVATE_JWK_MEMBERS: [&str; 9] = ["k", "d", "p", "q", "dp", "dq", "qi", "oth", "priv"];
 
 const MAX_DID_JWK_IDENTIFIER_BYTES: usize = MAX_JWK_JSON_BYTES.div_ceil(3) * 4;
 
@@ -135,6 +138,12 @@ pub enum SigningAlgorithm {
     Es384,
     /// RSASSA-PKCS1-v1_5 with SHA-384 (RS384) signatures using RSA JWKs.
     Rs384,
+    /// Pure ML-DSA-44 (FIPS 204, empty context) using RFC 9964 `AKP` JWKs.
+    MlDsa44,
+    /// Pure ML-DSA-65 (FIPS 204, empty context) using RFC 9964 `AKP` JWKs.
+    MlDsa65,
+    /// Pure ML-DSA-87 (FIPS 204, empty context) using RFC 9964 `AKP` JWKs.
+    MlDsa87,
 }
 
 impl SigningAlgorithm {
@@ -147,9 +156,60 @@ impl SigningAlgorithm {
             Self::Rs256 => "RS256",
             Self::Es384 => "ES384",
             Self::Rs384 => "RS384",
+            Self::MlDsa44 => "ML-DSA-44",
+            Self::MlDsa65 => "ML-DSA-65",
+            Self::MlDsa87 => "ML-DSA-87",
+        }
+    }
+
+    /// The ML-DSA parameter set behind this algorithm, or `None` for a
+    /// classical algorithm.
+    const fn ml_dsa(self) -> Option<MlDsaParameters> {
+        match self {
+            Self::MlDsa44 => Some(ML_DSA_44_PARAMETERS),
+            Self::MlDsa65 => Some(ML_DSA_65_PARAMETERS),
+            Self::MlDsa87 => Some(ML_DSA_87_PARAMETERS),
+            Self::EdDsa | Self::Es256 | Self::Rs256 | Self::Es384 | Self::Rs384 => None,
         }
     }
 }
+
+/// One ML-DSA parameter set: its AWS-LC algorithms and the RFC 9964 key and
+/// signature widths (FIPS 204 Table 2).
+#[derive(Clone, Copy)]
+struct MlDsaParameters {
+    signing: &'static PqdsaSigningAlgorithm,
+    verification: &'static PqdsaVerificationAlgorithm,
+    public_key_bytes: usize,
+    signature_bytes: usize,
+}
+
+const ML_DSA_44_PARAMETERS: MlDsaParameters = MlDsaParameters {
+    signing: &ML_DSA_44_SIGNING,
+    verification: &ML_DSA_44,
+    public_key_bytes: 1312,
+    signature_bytes: 2420,
+};
+
+const ML_DSA_65_PARAMETERS: MlDsaParameters = MlDsaParameters {
+    signing: &ML_DSA_65_SIGNING,
+    verification: &ML_DSA_65,
+    public_key_bytes: 1952,
+    signature_bytes: 3309,
+};
+
+const ML_DSA_87_PARAMETERS: MlDsaParameters = MlDsaParameters {
+    signing: &ML_DSA_87_SIGNING,
+    verification: &ML_DSA_87,
+    public_key_bytes: 2592,
+    signature_bytes: 4627,
+};
+
+/// RFC 9964 section 4: an ML-DSA `priv` is the 32-byte FIPS 204 seed.
+const ML_DSA_SEED_BYTES: usize = 32;
+
+/// The largest signature any supported algorithm produces: ML-DSA-87.
+pub(crate) const MAX_SIGNATURE_BYTES: usize = ML_DSA_87_PARAMETERS.signature_bytes;
 
 /// Define a closed string vocabulary once for its Rust enum, parser labels,
 /// diagnostics, and schema consumers.
@@ -306,6 +366,12 @@ pub struct PrivateJwk {
     pub dq: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub qi: Option<String>,
+    /// RFC 9964 `AKP` public key (`pub`).
+    #[serde(default, rename = "pub", skip_serializing_if = "Option::is_none")]
+    pub pub_key: Option<String>,
+    /// RFC 9964 `AKP` private key (`priv`): the 32-byte ML-DSA seed.
+    #[serde(default, rename = "priv", skip_serializing_if = "Option::is_none")]
+    pub priv_key: Option<String>,
 }
 
 /// The text of a private JWK member, erased when it drops. A member read
@@ -360,6 +426,10 @@ struct PrivateJwkMembers {
     dq: Option<SecretMember>,
     #[serde(default)]
     qi: Option<SecretMember>,
+    #[serde(default, rename = "pub")]
+    pub_key: Option<String>,
+    #[serde(default, rename = "priv")]
+    priv_key: Option<SecretMember>,
 }
 
 impl From<PrivateJwkMembers> for PrivateJwk {
@@ -380,6 +450,8 @@ impl From<PrivateJwkMembers> for PrivateJwk {
             dp: secret(members.dp),
             dq: secret(members.dq),
             qi: secret(members.qi),
+            pub_key: members.pub_key,
+            priv_key: secret(members.priv_key),
         }
     }
 }
@@ -421,6 +493,8 @@ impl fmt::Debug for PrivateJwk {
             .field("dp", &self.dp.as_ref().map(|_| "[redacted]"))
             .field("dq", &self.dq.as_ref().map(|_| "[redacted]"))
             .field("qi", &self.qi.as_ref().map(|_| "[redacted]"))
+            .field("pub", &self.pub_key)
+            .field("priv", &self.priv_key.as_ref().map(|_| "[redacted]"))
             .finish()
     }
 }
@@ -442,6 +516,7 @@ impl Drop for PrivateJwk {
         self.dp.zeroize();
         self.dq.zeroize();
         self.qi.zeroize();
+        self.priv_key.zeroize();
     }
 }
 
@@ -462,6 +537,9 @@ pub struct PublicJwk {
     pub n: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub e: Option<String>,
+    /// RFC 9964 `AKP` public key (`pub`).
+    #[serde(default, rename = "pub", skip_serializing_if = "Option::is_none")]
+    pub pub_key: Option<String>,
 }
 
 impl<'de> Deserialize<'de> for PublicJwk {
@@ -494,6 +572,7 @@ impl<'de> Visitor<'de> for PublicJwkVisitor {
         let mut y = None;
         let mut n = None;
         let mut e = None;
+        let mut pub_key = None;
 
         while let Some(field) = map.next_key::<String>()? {
             match field.as_str() {
@@ -510,6 +589,7 @@ impl<'de> Visitor<'de> for PublicJwkVisitor {
                 "y" => deserialize_optional_jwk_field(&mut map, &mut y, "y")?,
                 "n" => deserialize_optional_jwk_field(&mut map, &mut n, "n")?,
                 "e" => deserialize_optional_jwk_field(&mut map, &mut e, "e")?,
+                "pub" => deserialize_optional_jwk_field(&mut map, &mut pub_key, "pub")?,
                 name if PRIVATE_JWK_MEMBERS.contains(&name) => {
                     let _: IgnoredAny = map.next_value()?;
                     return Err(de::Error::custom("public JWK contains private material"));
@@ -529,6 +609,7 @@ impl<'de> Visitor<'de> for PublicJwkVisitor {
             y: y.unwrap_or(None),
             n: n.unwrap_or(None),
             e: e.unwrap_or(None),
+            pub_key: pub_key.unwrap_or(None),
         })
     }
 }
@@ -1177,6 +1258,7 @@ fn transit_public_jwk(pem: &str) -> Result<PublicJwk, SigningError> {
         y: Some(URL_SAFE_NO_PAD.encode(y)),
         n: None,
         e: None,
+        pub_key: None,
     })
 }
 
@@ -1306,6 +1388,7 @@ impl PrivateJwk {
             y: self.y.clone(),
             n: self.n.clone(),
             e: self.e.clone(),
+            pub_key: self.pub_key.clone(),
         }
     }
 
@@ -1314,15 +1397,19 @@ impl PrivateJwk {
     }
 
     fn validate_private(&self) -> Result<(), JwkError> {
-        match self.algorithm() {
-            Ok(SigningAlgorithm::EdDsa) => {
+        let algorithm = self.algorithm()?;
+        if algorithm.ml_dsa().is_none() && (self.pub_key.is_some() || self.priv_key.is_some()) {
+            return Err(JwkError::Invalid("pub and priv belong to AKP keys only"));
+        }
+        match algorithm {
+            SigningAlgorithm::EdDsa => {
                 if self.kty != "OKP" || self.crv.as_deref() != Some("Ed25519") {
                     return Err(JwkError::Invalid("EdDSA keys must be OKP/Ed25519"));
                 }
                 decode_fixed(self.d.as_deref(), 32, "d")?;
                 decode_fixed(self.x.as_deref(), 32, "x")?;
             }
-            Ok(SigningAlgorithm::Es256) => {
+            SigningAlgorithm::Es256 => {
                 if self.kty != "EC" || self.crv.as_deref() != Some("P-256") {
                     return Err(JwkError::Invalid("ES256 keys must be EC/P-256"));
                 }
@@ -1333,7 +1420,7 @@ impl PrivateJwk {
                 decode_fixed(self.x.as_deref(), 32, "x")?;
                 decode_fixed(self.y.as_deref(), 32, "y")?;
             }
-            Ok(SigningAlgorithm::Es384) => {
+            SigningAlgorithm::Es384 => {
                 if self.kty != "EC" || self.crv.as_deref() != Some("P-384") {
                     return Err(JwkError::Invalid("ES384 keys must be EC/P-384"));
                 }
@@ -1344,22 +1431,59 @@ impl PrivateJwk {
                 decode_fixed(self.x.as_deref(), 48, "x")?;
                 decode_fixed(self.y.as_deref(), 48, "y")?;
             }
-            Ok(SigningAlgorithm::Rs256) => {
+            SigningAlgorithm::Rs256 => {
                 if self.kty != "RSA" {
                     return Err(JwkError::Invalid("RS256 keys must be RSA"));
                 }
                 validate_private_rsa_members(self)?;
             }
-            Ok(SigningAlgorithm::Rs384) => {
+            SigningAlgorithm::Rs384 => {
                 if self.kty != "RSA" {
                     return Err(JwkError::Invalid("RS384 keys must be RSA"));
                 }
                 validate_private_rsa_members(self)?;
             }
-            Err(err) => return Err(err),
+            SigningAlgorithm::MlDsa44 => self.validate_private_ml_dsa(ML_DSA_44_PARAMETERS)?,
+            SigningAlgorithm::MlDsa65 => self.validate_private_ml_dsa(ML_DSA_65_PARAMETERS)?,
+            SigningAlgorithm::MlDsa87 => self.validate_private_ml_dsa(ML_DSA_87_PARAMETERS)?,
         }
         Ok(())
     }
+
+    /// RFC 9964: `kty` is `AKP`, `pub` is the FIPS 204 public key of the
+    /// parameter set `alg` names, and `priv` is the 32-byte seed that derives
+    /// exactly that public key (section 7.4, mismatched parameters). No member
+    /// of another key type may appear.
+    fn validate_private_ml_dsa(&self, parameters: MlDsaParameters) -> Result<(), JwkError> {
+        if self.kty != "AKP" {
+            return Err(JwkError::Invalid("ML-DSA keys must be AKP"));
+        }
+        if [
+            &self.crv, &self.x, &self.y, &self.n, &self.e, &self.d, &self.p, &self.q, &self.dp,
+            &self.dq, &self.qi,
+        ]
+        .iter()
+        .any(|member| member.is_some())
+        {
+            return Err(JwkError::Invalid("AKP keys carry only alg, pub and priv"));
+        }
+        let public = decode_fixed(self.pub_key.as_deref(), parameters.public_key_bytes, "pub")?;
+        let key_pair = ml_dsa_key_pair(self.priv_key.as_deref(), parameters)?;
+        if key_pair.public_key().as_ref() != public.as_slice() {
+            return Err(JwkError::Invalid("pub is not the public key of priv"));
+        }
+        Ok(())
+    }
+}
+
+/// Expand an RFC 9964 seed into the key pair of `parameters`. The decoded
+/// seed erases when it drops.
+fn ml_dsa_key_pair(
+    seed: Option<&str>,
+    parameters: MlDsaParameters,
+) -> Result<PqdsaKeyPair, JwkError> {
+    let seed = decode_fixed(seed, ML_DSA_SEED_BYTES, "priv")?;
+    PqdsaKeyPair::from_seed(parameters.signing, &seed).map_err(|_| JwkError::Invalid("priv"))
 }
 
 /// RSA parameters are variable width, so only require non-empty base64url.
@@ -1412,6 +1536,18 @@ impl PublicJwk {
                 ("kty", "RSA"),
                 ("n", required_thumbprint_member(self.n.as_deref(), "n")?),
             ]),
+            // RFC 9964 section 6: alg, kty and pub, in that order.
+            "AKP" => json_object(&[
+                (
+                    "alg",
+                    required_thumbprint_member(self.alg.as_deref(), "alg")?,
+                ),
+                ("kty", "AKP"),
+                (
+                    "pub",
+                    required_thumbprint_member(self.pub_key.as_deref(), "pub")?,
+                ),
+            ]),
             _ => return Err(JwkError::UnsupportedAlgorithm),
         };
         let thumbprint = canonicalize_json(&thumbprint)
@@ -1424,14 +1560,18 @@ impl PublicJwk {
     }
 
     fn validate_public(&self) -> Result<(), JwkError> {
-        match self.algorithm() {
-            Ok(SigningAlgorithm::EdDsa) => {
+        let algorithm = self.algorithm()?;
+        if algorithm.ml_dsa().is_none() && self.pub_key.is_some() {
+            return Err(JwkError::Invalid("pub belongs to AKP keys only"));
+        }
+        match algorithm {
+            SigningAlgorithm::EdDsa => {
                 if self.kty != "OKP" || self.crv.as_deref() != Some("Ed25519") {
                     return Err(JwkError::Invalid("EdDSA keys must be OKP/Ed25519"));
                 }
                 decode_fixed(self.x.as_deref(), 32, "x")?;
             }
-            Ok(SigningAlgorithm::Es256) => {
+            SigningAlgorithm::Es256 => {
                 if self.kty != "EC" || self.crv.as_deref() != Some("P-256") {
                     return Err(JwkError::Invalid("ES256 keys must be EC/P-256"));
                 }
@@ -1441,7 +1581,7 @@ impl PublicJwk {
                     .parse()
                     .map_err(|_| JwkError::Invalid("ES256 public point"))?;
             }
-            Ok(SigningAlgorithm::Es384) => {
+            SigningAlgorithm::Es384 => {
                 if self.kty != "EC" || self.crv.as_deref() != Some("P-384") {
                     return Err(JwkError::Invalid("ES384 keys must be EC/P-384"));
                 }
@@ -1451,22 +1591,44 @@ impl PublicJwk {
                     .parse()
                     .map_err(|_| JwkError::Invalid("ES384 public point"))?;
             }
-            Ok(SigningAlgorithm::Rs256) => {
+            SigningAlgorithm::Rs256 => {
                 if self.kty != "RSA" {
                     return Err(JwkError::Invalid("RS256 keys must be RSA"));
                 }
                 decode_nonempty(self.n.as_deref(), "n")?;
                 decode_nonempty(self.e.as_deref(), "e")?;
             }
-            Ok(SigningAlgorithm::Rs384) => {
+            SigningAlgorithm::Rs384 => {
                 if self.kty != "RSA" {
                     return Err(JwkError::Invalid("RS384 keys must be RSA"));
                 }
                 decode_nonempty(self.n.as_deref(), "n")?;
                 decode_nonempty(self.e.as_deref(), "e")?;
             }
-            Err(err) => return Err(err),
+            SigningAlgorithm::MlDsa44 => self.validate_public_ml_dsa(ML_DSA_44_PARAMETERS)?,
+            SigningAlgorithm::MlDsa65 => self.validate_public_ml_dsa(ML_DSA_65_PARAMETERS)?,
+            SigningAlgorithm::MlDsa87 => self.validate_public_ml_dsa(ML_DSA_87_PARAMETERS)?,
         }
+        Ok(())
+    }
+
+    /// RFC 9964: `kty` is `AKP` and `pub` is a well-formed FIPS 204 public key
+    /// of the parameter set `alg` names. No member of another key type may
+    /// appear.
+    fn validate_public_ml_dsa(&self, parameters: MlDsaParameters) -> Result<(), JwkError> {
+        if self.kty != "AKP" {
+            return Err(JwkError::Invalid("ML-DSA keys must be AKP"));
+        }
+        if [&self.crv, &self.x, &self.y, &self.n, &self.e]
+            .iter()
+            .any(|member| member.is_some())
+        {
+            return Err(JwkError::Invalid("AKP keys carry only alg, pub and priv"));
+        }
+        let public = decode_fixed(self.pub_key.as_deref(), parameters.public_key_bytes, "pub")?;
+        UnparsedPublicKey::new(parameters.verification, public.as_slice())
+            .parse()
+            .map_err(|_| JwkError::Invalid("ML-DSA public key"))?;
         Ok(())
     }
 }
@@ -1692,6 +1854,9 @@ pub enum GeneratedKeyAlgorithm {
     /// RSASSA-PKCS1-v1_5 with SHA-384 over a 2048-bit modulus, written as an
     /// RSA JWK.
     Rs384,
+    /// ML-DSA-65, written as an RFC 9964 `AKP` JWK whose `priv` is the
+    /// 32-byte seed.
+    MlDsa65,
 }
 
 impl GeneratedKeyAlgorithm {
@@ -1703,6 +1868,7 @@ impl GeneratedKeyAlgorithm {
             Self::Es256 => SigningAlgorithm::Es256,
             Self::Es384 => SigningAlgorithm::Es384,
             Self::Rs384 => SigningAlgorithm::Rs384,
+            Self::MlDsa65 => SigningAlgorithm::MlDsa65,
         }
     }
 }
@@ -1739,6 +1905,7 @@ pub fn generate_private_jwk(algorithm: GeneratedKeyAlgorithm) -> Result<PrivateJ
             P384_COORDINATE_BYTES,
         ),
         GeneratedKeyAlgorithm::Rs384 => generate_rs384_jwk(),
+        GeneratedKeyAlgorithm::MlDsa65 => generate_ml_dsa_jwk(ML_DSA_65_PARAMETERS),
     }?;
     jwk.alg = Some(algorithm.signing_algorithm().jwa_name().to_owned());
     // Validate before deriving the kid, so no thumbprint is ever published for
@@ -1772,6 +1939,8 @@ fn generate_ed25519_jwk() -> Result<PrivateJwk, CryptoError> {
         dp: None,
         dq: None,
         qi: None,
+        pub_key: None,
+        priv_key: None,
     })
 }
 
@@ -1825,6 +1994,45 @@ pub(crate) fn ecdsa_private_jwk(
         dp: None,
         dq: None,
         qi: None,
+        pub_key: None,
+        priv_key: None,
+    })
+}
+
+fn generate_ml_dsa_jwk(parameters: MlDsaParameters) -> Result<PrivateJwk, CryptoError> {
+    // AWS-LC generates the seed itself, as FIPS 204 key generation requires,
+    // and exports it as PKCS#8 in the RFC 9881 seed form: the private key
+    // octets are the context tag [0] (0x80), the length 32 and the seed. The
+    // exported buffer zeroizes on drop.
+    let key_pair = PqdsaKeyPair::generate(parameters.signing)
+        .map_err(|_| CryptoError::Crypto("ML-DSA key generation failed"))?;
+    let pkcs8: Pkcs8V1Der<'_> = key_pair
+        .private_key()
+        .as_der()
+        .map_err(|_| CryptoError::Crypto("ML-DSA private key export failed"))?;
+    let info = Pkcs8PrivateKeyInfo::try_from(pkcs8.as_ref())
+        .map_err(|_| CryptoError::Crypto("the ML-DSA private key is not PKCS#8"))?;
+    let seed = match info.private_key {
+        [0x80, 0x20, seed @ ..] if seed.len() == ML_DSA_SEED_BYTES => seed,
+        _ => return Err(CryptoError::Crypto("the ML-DSA private key is not a seed")),
+    };
+    Ok(PrivateJwk {
+        kty: "AKP".to_owned(),
+        kid: None,
+        alg: None,
+        crv: None,
+        d: None,
+        x: None,
+        y: None,
+        n: None,
+        e: None,
+        p: None,
+        q: None,
+        dp: None,
+        dq: None,
+        qi: None,
+        pub_key: Some(URL_SAFE_NO_PAD.encode(key_pair.public_key().as_ref())),
+        priv_key: Some(URL_SAFE_NO_PAD.encode(seed)),
     })
 }
 
@@ -1866,6 +2074,8 @@ pub(crate) fn rsa_private_jwk_from_pkcs8(pkcs8: &[u8]) -> Result<PrivateJwk, Cry
         dp: Some(encode_rsa_uint(key.exponent1)),
         dq: Some(encode_rsa_uint(key.exponent2)),
         qi: Some(encode_rsa_uint(key.coefficient)),
+        pub_key: None,
+        priv_key: None,
     })
 }
 
@@ -1898,7 +2108,30 @@ pub fn sign(payload: &[u8], jwk: &PrivateJwk) -> Result<Vec<u8>, CryptoError> {
         SigningAlgorithm::Rs384 => {
             sign_rsa(payload, jwk, &RSA_PKCS1_SHA384, "RS384 signing failed")
         }
+        SigningAlgorithm::MlDsa44 => sign_ml_dsa(payload, jwk, ML_DSA_44_PARAMETERS),
+        SigningAlgorithm::MlDsa65 => sign_ml_dsa(payload, jwk, ML_DSA_65_PARAMETERS),
+        SigningAlgorithm::MlDsa87 => sign_ml_dsa(payload, jwk, ML_DSA_87_PARAMETERS),
     }
+}
+
+/// Pure ML-DSA with the empty context (RFC 9964 section 5). AWS-LC signs
+/// hedged: each call draws fresh randomness, so two signatures over the same
+/// payload differ and both verify.
+fn sign_ml_dsa(
+    payload: &[u8],
+    jwk: &PrivateJwk,
+    parameters: MlDsaParameters,
+) -> Result<Vec<u8>, CryptoError> {
+    // `validate_private` already checked that the seed derives `pub`.
+    let key_pair = ml_dsa_key_pair(jwk.priv_key.as_deref(), parameters)?;
+    let mut signature = vec![0u8; parameters.signature_bytes];
+    let written = key_pair
+        .sign(payload, &mut signature)
+        .map_err(|_| CryptoError::Crypto("ML-DSA signing failed"))?;
+    if written != parameters.signature_bytes {
+        return Err(CryptoError::Crypto("ML-DSA signing failed"));
+    }
+    Ok(signature)
 }
 
 fn sign_eddsa(payload: &[u8], jwk: &PrivateJwk) -> Result<Vec<u8>, CryptoError> {
@@ -2058,7 +2291,25 @@ pub fn verify(payload: &[u8], signature: &[u8], jwk: &PublicJwk) -> Result<(), C
         SigningAlgorithm::Es384 => verify_es384(payload, signature, jwk),
         SigningAlgorithm::Rs256 => verify_rsa(payload, signature, jwk, &RSA_PKCS1_2048_8192_SHA256),
         SigningAlgorithm::Rs384 => verify_rsa(payload, signature, jwk, &RSA_PKCS1_2048_8192_SHA384),
+        SigningAlgorithm::MlDsa44 => verify_ml_dsa(payload, signature, jwk, ML_DSA_44_PARAMETERS),
+        SigningAlgorithm::MlDsa65 => verify_ml_dsa(payload, signature, jwk, ML_DSA_65_PARAMETERS),
+        SigningAlgorithm::MlDsa87 => verify_ml_dsa(payload, signature, jwk, ML_DSA_87_PARAMETERS),
     }
+}
+
+fn verify_ml_dsa(
+    payload: &[u8],
+    signature: &[u8],
+    jwk: &PublicJwk,
+    parameters: MlDsaParameters,
+) -> Result<(), CryptoError> {
+    if signature.len() != parameters.signature_bytes {
+        return Err(CryptoError::InvalidSignature);
+    }
+    let public = decode_fixed(jwk.pub_key.as_deref(), parameters.public_key_bytes, "pub")?;
+    UnparsedPublicKey::new(parameters.verification, public.as_slice())
+        .verify(payload, signature)
+        .map_err(|_| CryptoError::InvalidSignature)
 }
 
 fn verify_eddsa(payload: &[u8], signature: &[u8], jwk: &PublicJwk) -> Result<(), CryptoError> {
@@ -2130,6 +2381,9 @@ fn algorithm_from_fields(
         Some("RS256") => Ok(SigningAlgorithm::Rs256),
         Some("ES384") => Ok(SigningAlgorithm::Es384),
         Some("RS384") => Ok(SigningAlgorithm::Rs384),
+        Some("ML-DSA-44") => Ok(SigningAlgorithm::MlDsa44),
+        Some("ML-DSA-65") => Ok(SigningAlgorithm::MlDsa65),
+        Some("ML-DSA-87") => Ok(SigningAlgorithm::MlDsa87),
         Some(_) => Err(JwkError::UnsupportedAlgorithm),
         None if kty == "OKP" && crv == Some("Ed25519") => Ok(SigningAlgorithm::EdDsa),
         // RSA keys must carry an explicit RSA alg; never inferred from kty.
@@ -3913,6 +4167,9 @@ mod tests {
             (SigningAlgorithm::Rs256, "RS256"),
             (SigningAlgorithm::Es384, "ES384"),
             (SigningAlgorithm::Rs384, "RS384"),
+            (SigningAlgorithm::MlDsa44, "ML-DSA-44"),
+            (SigningAlgorithm::MlDsa65, "ML-DSA-65"),
+            (SigningAlgorithm::MlDsa87, "ML-DSA-87"),
         ] {
             assert_eq!(algorithm.jwa_name(), name);
         }
@@ -4032,7 +4289,7 @@ mod tests {
     fn the_private_member_list_is_complete_and_every_member_is_refused_by_parse() {
         assert_eq!(
             PRIVATE_JWK_MEMBERS,
-            ["k", "d", "p", "q", "dp", "dq", "qi", "oth"]
+            ["k", "d", "p", "q", "dp", "dq", "qi", "oth", "priv"]
         );
         for member in PRIVATE_JWK_MEMBERS {
             let mut value: Value = serde_json::from_str(&rsa_public_json()).expect("public json");

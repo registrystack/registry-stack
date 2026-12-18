@@ -248,6 +248,7 @@ impl EcdhEsP256Key {
             y: Some(URL_SAFE_NO_PAD.encode(y)),
             n: None,
             e: None,
+            pub_key: None,
         }
         .jkt()
     }

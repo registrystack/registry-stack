@@ -109,7 +109,10 @@ impl SignerProfile {
             }
             SigningAlgorithm::Rs256 => Ok(rsa(DigestAlgorithm::Sha256)),
             SigningAlgorithm::Rs384 => Ok(rsa(DigestAlgorithm::Sha384)),
-            SigningAlgorithm::EdDsa => Err(CmsError::UnsupportedAlgorithm(algorithm)),
+            SigningAlgorithm::EdDsa
+            | SigningAlgorithm::MlDsa44
+            | SigningAlgorithm::MlDsa65
+            | SigningAlgorithm::MlDsa87 => Err(CmsError::UnsupportedAlgorithm(algorithm)),
         }
     }
 }

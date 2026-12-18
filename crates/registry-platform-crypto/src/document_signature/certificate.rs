@@ -385,7 +385,10 @@ fn spki_matches_jwk(spki: &SubjectPublicKeyInfoOwned, jwk: &PublicJwk) -> KeyCom
                         && key.public_exponent.as_bytes() == strip_leading_zeros(&e)
                 })
         }
-        SigningAlgorithm::EdDsa => return KeyComparison::Unsupported,
+        SigningAlgorithm::EdDsa
+        | SigningAlgorithm::MlDsa44
+        | SigningAlgorithm::MlDsa65
+        | SigningAlgorithm::MlDsa87 => return KeyComparison::Unsupported,
     };
     if matches {
         KeyComparison::Match

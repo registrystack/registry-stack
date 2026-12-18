@@ -631,7 +631,10 @@ fn seal_key(algorithm: SigningAlgorithm) -> Result<PrivateJwk, TestPkiError> {
             jwk.alg = Some(SigningAlgorithm::Rs256.jwa_name().to_owned());
             jwk
         }
-        SigningAlgorithm::EdDsa => return Err(TestPkiError::UnsupportedAlgorithm),
+        SigningAlgorithm::EdDsa
+        | SigningAlgorithm::MlDsa44
+        | SigningAlgorithm::MlDsa65
+        | SigningAlgorithm::MlDsa87 => return Err(TestPkiError::UnsupportedAlgorithm),
     })
 }
 
@@ -666,7 +669,10 @@ impl JwkPublicKey {
                 };
                 (key.to_der()?, &rcgen::PKCS_RSA_SHA256)
             }
-            SigningAlgorithm::EdDsa => return Err(TestPkiError::UnsupportedAlgorithm),
+            SigningAlgorithm::EdDsa
+            | SigningAlgorithm::MlDsa44
+            | SigningAlgorithm::MlDsa65
+            | SigningAlgorithm::MlDsa87 => return Err(TestPkiError::UnsupportedAlgorithm),
         };
         Ok(Self {
             key_bits,
