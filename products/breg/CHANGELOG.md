@@ -253,6 +253,12 @@
   single-root lookups bind an exact equality predicate instead of
   `$p::uuid IS NULL OR ...`) and add JSONB `@>` containment predicates for
   non-Decimal, non-null exact filters.
+- Fixed: the field encryption checks that look for frozen Proposal
+  snapshots still holding a field's plaintext now read the effect target
+  key the snapshot stores, so they see a frozen Create or Patch that sets
+  the field. A retain-plaintext-history flip refuses while such a snapshot
+  is open, the backfill preflight counts it, and the erase-and-rebaseline
+  lifecycle erases it.
 - Changed: activation carries open submitted Proposals across a changed
   Proposal Action when the change is to its Plan, inputs, messages or
   display, and across a change to its commit guards, commit evidence rules,

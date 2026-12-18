@@ -21,6 +21,8 @@ mod postgres {
 #[path = "support/client_http.rs"]
 #[allow(dead_code)]
 mod client_http;
+#[path = "support/frozen_snapshot.rs"]
+mod frozen_snapshot;
 #[path = "../src/history_commit.rs"]
 #[allow(dead_code)]
 mod history_commit;
@@ -36,6 +38,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use base64::Engine as _;
+use frozen_snapshot::{frozen_snapshot, FrozenEffect, FrozenGuard, FrozenWrite};
 use registry_platform_audit::AuditProfile;
 use serde_json::{json, Value};
 use tracing::instrument::WithSubscriber;
@@ -950,25 +953,19 @@ async fn field_encryption_erasure_scrubs_orphan_create_and_preserves_post_flip_s
             &[
                 &proposal_id,
                 &fingerprint,
-                &json!({
-                    "originatingPackage": OLD_PACKAGE,
-                    "effects": [{
-                        "id": "create-membership",
-                        "operation": "create",
-                        "target": {
-                            "kind": "ReservedCreate",
-                            "entityId": ENTITY,
-                            "reservedRecordId": reserved_record_id.to_string()
+                &frozen_snapshot(
+                    OLD_PACKAGE,
+                    FrozenEffect {
+                        entity: ENTITY,
+                        write: FrozenWrite::Create {
+                            record: reserved_record_id,
                         },
-                        "fieldChanges": [{
-                            "field": "details",
-                            "before": {"kind": "Missing"},
-                            "after": {"kind": "Present", "value": {
-                                "__bregEncryptedV1": "structured-plaintext-canary"
-                            }}
-                        }]
-                    }]
-                }),
+                        field: "details",
+                        before: None,
+                        after: json!({"__bregEncryptedV1": "structured-plaintext-canary"}),
+                    },
+                    None,
+                ),
             ],
         )
         .await
@@ -1010,17 +1007,25 @@ async fn field_encryption_erasure_scrubs_orphan_create_and_preserves_post_flip_s
             &[
                 &guard_proposal_id,
                 &fingerprint,
-                &json!({
-                    "originatingPackage": OLD_PACKAGE,
-                    "effects": [],
-                    "applicationPreconditions": {"targets": [{
-                        "id": "guard-membership",
-                        "entityId": ENTITY,
-                        "recordId": guard_record_id.to_string(),
-                        "expectedRevision": 1,
-                        "values": {"details": "guard-plaintext-canary"}
-                    }]}
-                }),
+                &frozen_snapshot(
+                    OLD_PACKAGE,
+                    FrozenEffect {
+                        entity: ENTITY,
+                        write: FrozenWrite::Patch {
+                            record: guard_record_id,
+                            base_revision: 1,
+                        },
+                        field: "household",
+                        before: Some(json!("old")),
+                        after: json!("new"),
+                    },
+                    Some(FrozenGuard {
+                        entity: ENTITY,
+                        record: guard_record_id,
+                        field: "details",
+                        value: json!("guard-plaintext-canary"),
+                    }),
+                ),
             ],
         )
         .await
@@ -1067,20 +1072,20 @@ async fn field_encryption_erasure_scrubs_orphan_create_and_preserves_post_flip_s
             &[
                 &post_flip_proposal_id,
                 &fingerprint,
-                &json!({
-                    "originatingPackage": CURRENT_PACKAGE,
-                    "effects": [{
-                        "id": "patch-membership",
-                        "operation": "patch",
-                        "target": {"kind": "Existing", "entityId": ENTITY,
-                                   "recordId": post_flip_record_id.to_string()},
-                        "fieldChanges": [{
-                            "field": "household",
-                            "before": {"kind": "Present", "value": "old"},
-                            "after": {"kind": "Present", "value": "new"}
-                        }]
-                    }]
-                }),
+                &frozen_snapshot(
+                    CURRENT_PACKAGE,
+                    FrozenEffect {
+                        entity: ENTITY,
+                        write: FrozenWrite::Patch {
+                            record: post_flip_record_id,
+                            base_revision: 1,
+                        },
+                        field: "household",
+                        before: Some(json!("old")),
+                        after: json!("new"),
+                    },
+                    None,
+                ),
             ],
         )
         .await
@@ -1122,7 +1127,7 @@ async fn field_encryption_erasure_scrubs_orphan_create_and_preserves_post_flip_s
                        CROSS JOIN LATERAL jsonb_array_elements(
                            COALESCE(effect -> 'fieldChanges', '[]'::jsonb)
                        ) AS field_change
-                      WHERE effect -> 'target' ->> 'entityId' = $1
+                      WHERE effect -> 'target' ->> 'entity_id' = $1
                         AND field_change ->> 'field' = 'details'
                  ))::bigint
                FROM registry_internal.registry_proposal_submissions AS proposal
@@ -1513,17 +1518,20 @@ async fn field_encryption_erasure_resumes_rebaseline_after_final_erase_crash() {
             &[
                 &proposal_id,
                 &fingerprint,
-                &json!({"originatingPackage": OLD_PACKAGE, "effects": [{
-                    "id": "patch-membership",
-                    "operation": "patch",
-                    "target": {"kind": "Existing", "entityId": ENTITY,
-                               "recordId": record_id.to_string()},
-                    "fieldChanges": [{
-                        "field": "household",
-                        "before": {"kind": "Present", "value": "old"},
-                        "after": {"kind": "Present", "value": "new"}
-                    }]
-                }]}),
+                &frozen_snapshot(
+                    OLD_PACKAGE,
+                    FrozenEffect {
+                        entity: ENTITY,
+                        write: FrozenWrite::Patch {
+                            record: record_id,
+                            base_revision: 1,
+                        },
+                        field: "household",
+                        before: Some(json!("old")),
+                        after: json!("new"),
+                    },
+                    None,
+                ),
             ],
         )
         .await
