@@ -4,6 +4,12 @@
 
 - Update Wasmtime LTS to 48.0.12 in the platform executor and BReg handler SDK
   for RUSTSEC-2026-0691, RUSTSEC-2026-0692 and RUSTSEC-2026-0693.
+- BREAKING: `rstack dev` browser previews always sign people in through
+  Registry Session. The per-actor loopback origins, the gateway's
+  server-held actor credentials, `/_rstack/actor` (now 404) and the
+  `previewActors` and `previewSignInNotice` run report fields are removed,
+  and a preview without the Session executable refuses to start.
+
 - BREAKING: A function migration file may not contain its own transaction
   control (`BEGIN`, `COMMIT`, `ROLLBACK`, `SAVEPOINT` and similar). The
   preview build and the reference host refuse it with `migrations.failed`
