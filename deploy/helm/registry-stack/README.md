@@ -502,7 +502,7 @@ reconciles one requirement's credential status entries with BReg. Its
 image with a private-key JWT, and its `reconcile` container runs
 `evidence credential-status reconcile` on the result. The extract is as
 sensitive as the register, so it stays in a memory-backed volume and the
-reconcile command removes it on every exit. Runs never overlap and are not
+reconcile command removes it when a run ends. Scheduled runs never overlap and are not
 retried, and a run that hangs ends after an hour. Exit 4 is a guard stop that
 changes nothing: a person reads the count from the job's JSON report and, if
 they accept it, starts one Job from the CronJob with the report's
@@ -515,12 +515,12 @@ both receive.
 | Value | Meaning |
 | --- | --- |
 | `evidence.credentialStatus.reconcile.schedule` | Cron schedule. Empty renders no CronJob |
-| `evidence.credentialStatus.reconcile.requirement` | Handle of the requirement whose `sourceChanges` mapping the extract serves |
+| `evidence.credentialStatus.reconcile.requirement` | Handle of the requirement whose `sourceChanges` mapping the extract serves, also passed as the extract's `--mapping` |
 | `evidence.credentialStatus.reconcile.bregUrl` | HTTPS base URL of BReg (bregctl accepts HTTP only for loopback) |
-| `evidence.credentialStatus.reconcile.recordType`, `.profile`, `.fields`, `.statusField`, `.publisher`, `.mapping` | The matching `bregctl data status-extract` arguments. The job mounts `breg.package` read-only for `--package` |
+| `evidence.credentialStatus.reconcile.recordType`, `.profile`, `.fields`, `.statusField`, `.publisher` | The matching `bregctl data status-extract` arguments. The job mounts `breg.package` read-only for `--package` |
 | `evidence.credentialStatus.reconcile.tokenEndpoint`, `.clientId`, `.issuer`, `.resource`, `.scopes` | Private-key JWT client credentials for BReg |
 | `evidence.credentialStatus.reconcile.privateJwkSecretName` | Secret holding the client's private JWK under the key `private.jwk`. Only the extract step receives it, and the reconcile container never does |
-| `evidence.credentialStatus.reconcile.extractSizeLimit` | Size limit of the in-memory extract volume, `64Mi` by default |
+| `evidence.credentialStatus.reconcile.extractSizeLimit` | Size limit of the in-memory extract volume, `64Mi` by default. An extract takes about 130 bytes per record, and the volume counts against the containers' memory limits, so keep it under them |
 | `evidence.credentialStatus.reconcile.bregEgress` | Egress rules for BReg and the token endpoint, admitted for the job only |
 
 The job writes its audit record to `evidence.audit.existingClaim`, so that

@@ -1195,7 +1195,6 @@
         "fields": {"type": "array", "items": {"type": "string", "minLength": 1, "maxLength": 256}},
         "statusField": {"type": "string", "maxLength": 256},
         "publisher": {"type": "string", "pattern": "^$|^[a-z][a-z0-9+.-]*:[^\\s]+$", "maxLength": 2048},
-        "mapping": {"type": "string", "maxLength": 256},
         "tokenEndpoint": {"type": "string", "pattern": "^$|^https://[^\\s]+$", "maxLength": 2048},
         "clientId": {"type": "string", "maxLength": 256},
         "issuer": {"type": "string", "pattern": "^$|^[a-z][a-z0-9+.-]*:[^\\s]+$", "maxLength": 2048},
@@ -1213,7 +1212,7 @@
           "runtimeSecrets": {"required": ["secretName"], "properties": {"secretName": {"$ref": "#/definitions/requiredDnsName"}}},
           "audit": {"required": ["existingClaim", "mountPath"], "properties": {"existingClaim": {"$ref": "#/definitions/requiredDnsName"}}},
           "credentialStatus": {"required": ["reconcile"], "properties": {"reconcile": {
-            "required": ["requirement", "bregUrl", "recordType", "profile", "fields", "statusField", "publisher", "mapping", "tokenEndpoint", "clientId", "issuer", "resource", "scopes", "privateJwkSecretName", "extractSizeLimit"],
+            "required": ["requirement", "bregUrl", "recordType", "profile", "fields", "statusField", "publisher", "tokenEndpoint", "clientId", "issuer", "resource", "scopes", "privateJwkSecretName", "extractSizeLimit"],
             "properties": {
               "requirement": {"minLength": 1},
               "bregUrl": {"minLength": 1},
@@ -1222,7 +1221,6 @@
               "fields": {"minItems": 1},
               "statusField": {"minLength": 1},
               "publisher": {"minLength": 1},
-              "mapping": {"minLength": 1},
               "tokenEndpoint": {"minLength": 1},
               "clientId": {"minLength": 1},
               "issuer": {"minLength": 1},

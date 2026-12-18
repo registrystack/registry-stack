@@ -562,7 +562,6 @@ evidence:
       fields: []
       statusField: ""
       publisher: ""
-      mapping: ""
       tokenEndpoint: ""
       clientId: ""
       issuer: ""
