@@ -1519,7 +1519,7 @@ async function clearStaleSocket(path) {
 export async function startHost(directory, expectedDigest, {
   functionsPort = 8300, pagesPort = 8200, publicOrigin, productsUrl,
   secretsDir = defaultSecretsDir, connectionsDir = defaultConnectionsDir, manifestSha256,
-  functionsListen, report = logOutcome, connectMigration = connectMigrationClient, connectStore = storePool,
+  functionsListen, report = logOutcome, connectMigration = connectMigrationClient, connectStore = (target, pool) => pool(target),
 } = {}) {
   const origin = checkedPublicOrigin(publicOrigin)
   const bundle = await readBundle(directory)
