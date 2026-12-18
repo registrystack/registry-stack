@@ -237,6 +237,7 @@ async fn main() -> ExitCode {
             registry_evidence::cli::AuthorityCommand::Activate { posture, .. }
             | registry_evidence::cli::AuthorityCommand::History { posture, .. } => Some(posture),
         },
+        Command::CredentialStatus { command } => Some(command.posture()),
         Command::Check { posture, .. }
         | Command::Evaluate { posture, .. }
         | Command::BundleCheck { posture, .. }
@@ -877,6 +878,7 @@ async fn run(cli: Cli, declared: DeclaredPosture) -> Result<ExitCode, CommandErr
         Command::RuntimeStatus { runtime_config, .. } => {
             run_runtime_status(&runtime_config, declared)
         }
+        Command::CredentialStatus { command } => run_credential_status(command, declared).await,
     }
 }
 
@@ -917,6 +919,310 @@ fn is_package_unavailable(error: &BundleError) -> bool {
         ),
         _ => false,
     }
+}
+
+const CREDENTIAL_STATUS_AUDIT_PROCESS: &str = "credential-status";
+
+/// One credential status change or listing, as the operator asked for it,
+/// with every input checked before the runtime file is read.
+enum StatusCommandRequest {
+    Change(
+        registry_evidence::status::OperatorAction,
+        StatusTargetInput,
+        StatusChangeInputs,
+    ),
+    Pending(Option<StatusTargetInput>),
+}
+
+/// A target as written: an entry is parsed at once, a subject waits for the
+/// bundle that names its requirement and selector profiles.
+enum StatusTargetInput {
+    Entry(registry_evidence::status::StatusTarget),
+    Subject {
+        requirement: String,
+        selectors: Vec<String>,
+    },
+}
+
+struct StatusChangeInputs {
+    operator_reference: registry_platform_audit::operator_reason::OperatorReference,
+    case_reference: registry_evidence::status::CaseReference,
+    reason: registry_evidence::status::ReasonCategory,
+}
+
+fn status_target_input(
+    entry: Option<String>,
+    requirement: Option<String>,
+    selectors: Vec<String>,
+) -> Result<Option<StatusTargetInput>, String> {
+    match (entry, requirement) {
+        (Some(entry), _) => registry_evidence::status::StatusTarget::parse_entry(&entry)
+            .map(|target| Some(StatusTargetInput::Entry(target)))
+            .map_err(|error| error.to_string()),
+        (None, Some(requirement)) => Ok(Some(StatusTargetInput::Subject {
+            requirement,
+            selectors,
+        })),
+        (None, None) => Ok(None),
+    }
+}
+
+/// Check a credential status command's inputs. Every refusal is a usage
+/// error that names the flag and repeats no value.
+fn credential_status_request(
+    command: registry_evidence::cli::CredentialStatusCommand,
+) -> Result<(std::path::PathBuf, StatusCommandRequest), String> {
+    use registry_evidence::cli::CredentialStatusCommand;
+    use registry_evidence::status::{CaseReference, OperatorAction, ReasonCategory};
+    let (action, args) = match command {
+        CredentialStatusCommand::Pending {
+            runtime_config,
+            entry,
+            requirement,
+            selector,
+            ..
+        } => {
+            let target = status_target_input(entry, requirement, selector)?;
+            return Ok((runtime_config, StatusCommandRequest::Pending(target)));
+        }
+        CredentialStatusCommand::Suspend(args) => (OperatorAction::Suspend, args),
+        CredentialStatusCommand::Revoke(args) => (OperatorAction::Revoke, args),
+        CredentialStatusCommand::Reinstate(args) => (OperatorAction::Reinstate, args),
+        CredentialStatusCommand::Approve(args) => (OperatorAction::Approve, args),
+    };
+    let verb = action.as_str();
+    let operator_reference = args
+        .operator_reference
+        .ok_or_else(|| format!("{verb} requires --operator-reference"))?;
+    let operator_reference =
+        registry_platform_audit::operator_reason::OperatorReference::parse(operator_reference)
+            .map_err(|_| {
+                registry_evidence::status::OPERATOR_REFERENCE_GRAMMAR_MESSAGE.to_owned()
+            })?;
+    let case_reference = args
+        .case_reference
+        .ok_or_else(|| format!("{verb} requires --case-reference"))?;
+    let case_reference = CaseReference::new(&case_reference).map_err(|_| {
+        "--case-reference must be 1 to 256 bytes with no control characters".to_owned()
+    })?;
+    let reason = ReasonCategory::new(&args.reason).map_err(|_| {
+        "--reason must be a lower-case letter, then up to 63 lower-case letters, digits or hyphens"
+            .to_owned()
+    })?;
+    let target = status_target_input(
+        args.target.entry,
+        args.target.requirement,
+        args.target.selector,
+    )?
+    .ok_or_else(|| format!("{verb} requires --entry, or --requirement with --selector"))?;
+    Ok((
+        args.runtime_config,
+        StatusCommandRequest::Change(
+            action,
+            target,
+            StatusChangeInputs {
+                operator_reference,
+                case_reference,
+                reason,
+            },
+        ),
+    ))
+}
+
+/// Run one `evidence credential-status` command against the deployment's
+/// status ledger, and print its value-free JSON report.
+///
+/// Exit 0 when every named entry holds the requested status (or the listing
+/// was read), 1 when the target named nothing or an entry was refused, 2 for
+/// a refused input, and 3 when the runtime file, a secret, the database or
+/// the audit destination is unavailable.
+async fn run_credential_status(
+    command: registry_evidence::cli::CredentialStatusCommand,
+    declared: DeclaredPosture,
+) -> Result<ExitCode, CommandError> {
+    use registry_evidence::status::{OperatorActor, OperatorChange, StatusTarget};
+    let (runtime_config, request) = match credential_status_request(command) {
+        Ok(request) => request,
+        Err(message) => {
+            eprintln!("evidence: {message}");
+            return Ok(ExitCode::from(2));
+        }
+    };
+    let mut bytes = Vec::new();
+    if File::open(&runtime_config)
+        .and_then(|file| {
+            file.take((registry_evidence::config::MAX_CONFIG_BYTES + 1) as u64)
+                .read_to_end(&mut bytes)
+        })
+        .is_err()
+    {
+        eprintln!("evidence: runtime configuration is unavailable");
+        return Ok(ExitCode::from(3));
+    }
+    let mut loaded = registry_evidence::config::RuntimeConfig::inspect_yaml(
+        &runtime_config,
+        &bytes,
+        declared,
+        true,
+    )
+    .map_err(
+        |error| match error.in_file(&runtime_config.display().to_string()) {
+            ConfigError::Refused(report) => CommandError::Refused(report),
+            error => CommandError::Deployment(
+                "runtime configuration is invalid",
+                ArtifactFault::new(runtime_config.display().to_string(), error.fault()),
+            ),
+        },
+    )?;
+    let bundle = Bundle::preflight_runtime_package(&runtime_config, &mut loaded, false)
+        .map_err(deployment_load_error)?;
+    let runtime = &loaded.config;
+    let Some(status_config) = runtime.credential_status.as_ref() else {
+        eprintln!("evidence: the runtime file has no credentialStatus block");
+        return Ok(ExitCode::FAILURE);
+    };
+    let subject_target = |target: StatusTargetInput| match target {
+        StatusTargetInput::Entry(target) => Ok(target),
+        StatusTargetInput::Subject {
+            requirement,
+            selectors,
+        } => StatusTarget::subject(&bundle.config, &requirement, &selectors),
+    };
+    let request = match request {
+        StatusCommandRequest::Change(action, target, inputs) => {
+            subject_target(target).map(|target| (Some((action, inputs)), Some(target)))
+        }
+        StatusCommandRequest::Pending(target) => target
+            .map(subject_target)
+            .transpose()
+            .map(|target| (None, target)),
+    };
+    let (change, target) = match request {
+        Ok(request) => request,
+        Err(error) => {
+            eprintln!("evidence: {error}");
+            return Ok(ExitCode::from(2));
+        }
+    };
+
+    if registry_evidence::bundle::validate_runtime_secret_root(
+        &runtime_config,
+        &runtime.secret_providers,
+    )
+    .is_err()
+    {
+        eprintln!("evidence: credential status secrets are unavailable");
+        return Ok(ExitCode::from(3));
+    }
+    let secrets = runtime
+        .secret_providers
+        .resolver(loaded.development.as_ref())
+        .ok();
+    let resolved = secrets.as_ref().and_then(|secrets| {
+        let audit_key = secrets
+            .resolve(bundle.config.audit.key.hash_key_ref.as_str())
+            .ok()?;
+        let binding = secrets
+            .resolve(bundle.config.subject_binding.secret_ref.as_str())
+            .ok()?;
+        let rings = status_config
+            .resolve_key_rings(secrets, audit_key.expose_secret(), binding.expose_secret())
+            .ok()?;
+        Some((audit_key, rings))
+    });
+    let (Some(secrets), Some((audit_key, (pseudonym_keys, holder_digest_keys)))) =
+        (secrets.as_ref(), resolved)
+    else {
+        eprintln!("evidence: credential status secrets are unavailable");
+        return Ok(ExitCode::from(3));
+    };
+    let status = match registry_evidence::status::CredentialStatus::open(
+        status_config,
+        &bundle.config.service.provider_id,
+        pseudonym_keys,
+        holder_digest_keys,
+        secrets,
+        loaded.development.as_ref(),
+    )
+    .await
+    {
+        Ok(status) => status,
+        Err(error) => {
+            eprintln!("evidence: the credential status database is unavailable: {error}");
+            return Ok(ExitCode::from(3));
+        }
+    };
+
+    let rendered = match change {
+        None => match status.pending_report(target.as_ref()).await {
+            Ok(report) => serde_json::to_string(&report).map(|text| (text, true)),
+            Err(error) => {
+                eprintln!("evidence: the pending reinstatements could not be read: {error}");
+                return Ok(ExitCode::from(3));
+            }
+        },
+        Some((action, inputs)) => {
+            let Some(target) = target else {
+                return Ok(ExitCode::from(2));
+            };
+            install_logging(activation_log_filter());
+            let destination = runtime.audit.destination().ok().and_then(|destination| {
+                destination
+                    .for_process(CREDENTIAL_STATUS_AUDIT_PROCESS)
+                    .ok()
+            });
+            let audit = match destination {
+                Some(destination) => registry_evidence::audit::EvidenceAuditLog::initialize(
+                    destination,
+                    audit_key.expose_secret().to_vec(),
+                    bundle.config.audit.hash_key_version.get(),
+                    declared.posture,
+                )
+                .await
+                .ok(),
+                None => None,
+            };
+            let Some(audit) = audit else {
+                eprintln!("evidence: the credential status audit destination is unavailable");
+                return Ok(ExitCode::from(3));
+            };
+            let change = OperatorChange {
+                action,
+                target,
+                actor: OperatorActor::Stated {
+                    operator_reference: inputs.operator_reference,
+                },
+                case_reference: inputs.case_reference,
+                reason: inputs.reason,
+            };
+            match status
+                .apply_operator_change(&audit, bundle.config.assurance_profile, &change)
+                .await
+            {
+                Ok(report) => {
+                    let succeeded = report.succeeded();
+                    serde_json::to_string(&report).map(|text| (text, succeeded))
+                }
+                Err(error) => {
+                    eprintln!("evidence: the credential status change did not complete: {error}");
+                    return Ok(ExitCode::from(3));
+                }
+            }
+        }
+    };
+    let Ok((text, succeeded)) = rendered else {
+        eprintln!("evidence: the credential status report could not be written");
+        return Ok(ExitCode::from(3));
+    };
+    if writeln!(std::io::stdout(), "{text}").is_err() {
+        eprintln!("evidence: the credential status report could not be written");
+        return Ok(ExitCode::from(3));
+    }
+    Ok(if succeeded {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    })
 }
 
 fn run_runtime_status(

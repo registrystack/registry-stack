@@ -9074,3 +9074,522 @@ fn startup_refuses_a_ring_holding_one_key_under_two_versions() {
         "{stderr}"
     );
 }
+
+/// Run one `evidence credential-status` subcommand against `runtime`.
+fn invoke_credential_status(runtime: &Path, subcommand: &str, arguments: &[&str]) -> Output {
+    let posture = fixture_posture(&runtime.with_file_name("bundle/evidence.yaml"));
+    Command::new(env!("CARGO_BIN_EXE_evidence"))
+        .args(["credential-status", subcommand, "--posture", posture])
+        .env_remove("REGISTRY_STACK_POSTURE")
+        .arg("--runtime-config")
+        .arg(runtime)
+        .args(arguments)
+        .env_remove("REGISTRY_EVIDENCE_RUNTIME")
+        .output()
+        .expect("evidence binary starts")
+}
+
+#[test]
+fn each_credential_status_change_refuses_without_an_operator_and_a_case_reference() {
+    // The refusals come before the runtime file is read, so the file need
+    // not exist and no database is touched.
+    let runtime = Path::new("/nonexistent/runtime.yaml");
+    let entry = "AAAAAAAAAAAAAAAAAAAAAA/7";
+    for verb in ["suspend", "revoke", "reinstate", "approve"] {
+        let output = invoke_credential_status(
+            runtime,
+            verb,
+            &[
+                "--entry",
+                entry,
+                "--case-reference",
+                "CASE-1",
+                "--reason",
+                "lost-device",
+            ],
+        );
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(2), "{verb}: {stderr}");
+        assert_eq!(
+            stderr,
+            format!("evidence: {verb} requires --operator-reference\n")
+        );
+
+        let output = invoke_credential_status(
+            runtime,
+            verb,
+            &[
+                "--entry",
+                entry,
+                "--operator-reference",
+                "OPS-1042",
+                "--reason",
+                "lost-device",
+            ],
+        );
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(2), "{verb}: {stderr}");
+        assert_eq!(
+            stderr,
+            format!("evidence: {verb} requires --case-reference\n")
+        );
+
+        let output = invoke_credential_status(
+            runtime,
+            verb,
+            &[
+                "--entry",
+                entry,
+                "--operator-reference",
+                "ops ticket 1042",
+                "--case-reference",
+                "CASE-1",
+                "--reason",
+                "lost-device",
+            ],
+        );
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(2), "{verb}: {stderr}");
+        assert_eq!(
+            stderr,
+            format!(
+                "evidence: {}\n",
+                registry_evidence::status::OPERATOR_REFERENCE_GRAMMAR_MESSAGE
+            )
+        );
+        assert!(!stderr.contains("ops ticket"), "{stderr}");
+    }
+    for (arguments, message) in [
+        (
+            vec!["--entry", entry, "--case-reference", "", "--reason", "lost-device"],
+            "--case-reference must be 1 to 256 bytes with no control characters",
+        ),
+        (
+            vec!["--entry", entry, "--case-reference", "CASE-1", "--reason", "Lost Device"],
+            "--reason must be a lower-case letter, then up to 63 lower-case letters, digits or hyphens",
+        ),
+        (
+            vec!["--entry", "not-an-entry", "--case-reference", "CASE-1", "--reason", "lost-device"],
+            "an entry is <list-id>/<index>",
+        ),
+    ] {
+        let mut full = vec!["--operator-reference", "OPS-1042"];
+        full.extend(arguments);
+        let output = invoke_credential_status(runtime, "suspend", &full);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(2), "{stderr}");
+        assert!(stderr.contains(message), "{stderr}");
+    }
+}
+
+#[test]
+fn a_credential_status_command_names_a_target() {
+    let output = invoke_credential_status(
+        Path::new("/nonexistent/runtime.yaml"),
+        "suspend",
+        &[
+            "--operator-reference",
+            "OPS-1042",
+            "--case-reference",
+            "CASE-1",
+            "--reason",
+            "lost-device",
+        ],
+    );
+    assert_eq!(output.status.code(), Some(2));
+    let output = invoke_credential_status(
+        Path::new("/nonexistent/runtime.yaml"),
+        "suspend",
+        &[
+            "--entry",
+            "AAAAAAAAAAAAAAAAAAAAAA/7",
+            "--requirement",
+            "adult-status",
+            "--selector",
+            "given_name=Amina",
+            "--operator-reference",
+            "OPS-1042",
+            "--case-reference",
+            "CASE-1",
+            "--reason",
+            "lost-device",
+        ],
+    );
+    assert_eq!(output.status.code(), Some(2));
+}
+
+#[test]
+fn a_credential_status_command_refuses_a_deployment_without_the_status_block() {
+    let deployment = stage_adult_status_without_discovery();
+    deployment.stage_acceptance_secrets();
+    deployment.seal();
+    let output = invoke_credential_status(&deployment.path("runtime.yaml"), "pending", &[]);
+    deployment.unseal();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "{stderr}");
+    assert_eq!(
+        stderr,
+        "evidence: the runtime file has no credentialStatus block\n"
+    );
+}
+
+#[cfg(feature = "postgres-test")]
+mod credential_status_commands {
+    use super::*;
+    use registry_evidence::config::EvidenceConfig;
+    use registry_evidence::status::{
+        AllocationFields, CredentialMembers, HolderDigestKeyRing, IssuancePool, KeyRing,
+        KeyVersion, LedgerConfig, ListPolicy, PseudonymKeyRing, ReservedPool, SchemaName,
+        SourceRead, StatusKey, StatusLedger, StatusSubject, StatusTarget, DEFAULT_CLOCK_SKEW,
+        DEFAULT_SCHEMA,
+    };
+    use std::str::FromStr as _;
+
+    const GIVEN_NAME: &str = "Canarygiven-Wanjiru";
+    const FAMILY_NAME: &str = "Canaryfamily-Abernathy";
+    const BIRTH_DATE: &str = "1990-07-13";
+    const OPERATOR: &str = "OPS-CANARY-5520";
+    const CASE: &str = "CASE-CANARY-6631";
+    const REQUIREMENT_URI: &str = "urn:example:fixture:requirement:adult-status:v1";
+
+    fn ring(secret: &str) -> KeyRing {
+        KeyRing::new(
+            StatusKey::new(
+                KeyVersion::new(1).unwrap(),
+                zeroize::Zeroizing::new(secret.as_bytes().to_vec()),
+            )
+            .unwrap(),
+            Vec::new(),
+        )
+        .unwrap()
+    }
+
+    fn pool(url: &str, size: usize) -> deadpool_postgres::Pool {
+        let manager = deadpool_postgres::Manager::from_config(
+            tokio_postgres::Config::from_str(url).unwrap(),
+            tokio_postgres::NoTls,
+            deadpool_postgres::ManagerConfig {
+                recycling_method: deadpool_postgres::RecyclingMethod::Verified,
+            },
+        );
+        deadpool_postgres::Pool::builder(manager)
+            .max_size(size)
+            .runtime(deadpool_postgres::Runtime::Tokio1)
+            .build()
+            .unwrap()
+    }
+
+    async fn inspector(url: &str) -> tokio_postgres::Client {
+        let (client, connection) = tokio_postgres::connect(url, tokio_postgres::NoTls)
+            .await
+            .unwrap();
+        tokio::spawn(connection);
+        client
+    }
+
+    /// A fresh database on the test server, and its URL.
+    async fn fresh_database() -> String {
+        let server = std::env::var("EVIDENCE_STATUS_TEST_DATABASE_URL")
+            .expect("EVIDENCE_STATUS_TEST_DATABASE_URL names a test server");
+        let name = format!("evidence_status_cli_{}", uuid::Uuid::new_v4().simple());
+        inspector(&server)
+            .await
+            .batch_execute(&format!("CREATE DATABASE {name}"))
+            .await
+            .unwrap();
+        let mut url = url::Url::parse(&server).unwrap();
+        url.set_path(&name);
+        url.to_string()
+    }
+
+    fn selectors() -> Vec<String> {
+        vec![
+            format!("given_name={GIVEN_NAME}"),
+            format!("family_name={FAMILY_NAME}"),
+            format!("birth_date={BIRTH_DATE}"),
+        ]
+    }
+
+    fn report(output: &Output) -> Value {
+        serde_json::from_slice(&output.stdout).unwrap_or_else(|_| {
+            panic!(
+                "a JSON report; stderr: {}",
+                String::from_utf8_lossy(&output.stderr)
+            )
+        })
+    }
+
+    #[test]
+    fn an_operator_changes_status_through_the_evidence_binary() {
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let url = runtime.block_on(fresh_database());
+        let deployment = stage_credential_status_deployment();
+        declare_credential_status(&deployment);
+        deployment.replace(
+            "runtime.yaml",
+            "    migrationUrlRef: secret:file/status-migration-url\n",
+            "    migrationUrlRef: secret:file/status-migration-url\n    transport: loopback-plaintext\n",
+        );
+        for member in ["status-runtime-url", "status-migration-url"] {
+            deployment.write_secret(member, &url);
+        }
+        let mut outputs = Vec::new();
+        let run = |subcommand: &str, arguments: &[&str]| {
+            deployment.seal();
+            let output =
+                invoke_credential_status(&deployment.path("runtime.yaml"), subcommand, arguments);
+            deployment.unseal();
+            output
+        };
+
+        // The first command migrates the ledger; nothing is pending.
+        let pending = run("pending", &[]);
+        assert_eq!(
+            pending.status.code(),
+            Some(0),
+            "{}",
+            String::from_utf8_lossy(&pending.stderr)
+        );
+        assert_eq!(report(&pending), json!({"pending": []}));
+        outputs.push(pending);
+
+        // Two credentials issued to the subject, keyed as the deployment
+        // keys them.
+        let config =
+            EvidenceConfig::parse_yaml(&fs::read(deployment.path("bundle/evidence.yaml")).unwrap())
+                .unwrap();
+        let StatusTarget::Subject { subjects, .. } =
+            StatusTarget::subject(&config, "adult-status", &selectors()).unwrap()
+        else {
+            panic!("a subject target");
+        };
+        let subject: StatusSubject = subjects[0].clone();
+        let entries = runtime.block_on(async {
+            let ledger = StatusLedger::new(LedgerConfig {
+                schema: SchemaName::new(DEFAULT_SCHEMA).unwrap(),
+                public_origin: "https://evidence.invalid".to_owned(),
+                list_policy: ListPolicy::new(std::time::Duration::from_secs(86_400)).unwrap(),
+                pseudonym_keys: PseudonymKeyRing::new(ring(
+                    "status-pseudonym-key-32-bytes-minimum-value",
+                )),
+                holder_digest_keys: HolderDigestKeyRing::new(ring(
+                    "status-holder-digest-key-32-bytes-minimum-value",
+                )),
+                clock_skew: DEFAULT_CLOCK_SKEW,
+            })
+            .unwrap();
+            let issuance = IssuancePool::new(pool(&url, 2));
+            let issued_at = chrono::Utc::now();
+            let mut transaction = ledger
+                .begin(&issuance, std::time::Duration::from_secs(20))
+                .await
+                .unwrap();
+            let references = transaction
+                .allocate(
+                    &AllocationFields {
+                        requirement_id: REQUIREMENT_URI,
+                        subject: &subject,
+                        issued_at,
+                        not_after: issued_at + chrono::TimeDelta::days(30),
+                        source_read: SourceRead::Http {
+                            request_time: issued_at,
+                        },
+                    },
+                    CredentialMembers::Unbound { count: 2 },
+                )
+                .await
+                .unwrap();
+            transaction.commit().await.unwrap();
+            drop(ReservedPool::new(pool(&url, 1)));
+            references
+                .iter()
+                .map(|reference| format!("{}/{}", reference.list_id(), reference.idx()))
+                .collect::<Vec<_>>()
+        });
+
+        let mut change = |subcommand: &str, target: &[&str]| {
+            let mut arguments = target.to_vec();
+            arguments.extend([
+                "--operator-reference",
+                OPERATOR,
+                "--case-reference",
+                CASE,
+                "--reason",
+                "lost-device",
+            ]);
+            let output = run(subcommand, &arguments);
+            let parsed = report(&output);
+            let code = output.status.code();
+            outputs.push(output);
+            (code, parsed)
+        };
+        let selector_arguments: Vec<String> = selectors()
+            .into_iter()
+            .flat_map(|selector| ["--selector".to_owned(), selector])
+            .collect();
+        let mut subject_arguments = vec!["--requirement", "adult-status"];
+        subject_arguments.extend(selector_arguments.iter().map(String::as_str));
+
+        assert_eq!(
+            change("suspend", &subject_arguments),
+            (
+                Some(0),
+                json!({"action": "suspend", "matched": 2, "changed": 2, "unchanged": 0, "refused": {}})
+            )
+        );
+        assert_eq!(
+            change("revoke", &["--entry", &entries[0]]),
+            (
+                Some(0),
+                json!({"action": "revoke", "matched": 1, "changed": 1, "unchanged": 0, "refused": {}})
+            )
+        );
+        // A subject target matches live entries only, so the revoked one is
+        // not matched; named by entry, it is refused as revoked.
+        assert_eq!(
+            change("reinstate", &subject_arguments),
+            (
+                Some(0),
+                json!({"action": "reinstate", "matched": 1, "changed": 1, "unchanged": 0, "refused": {}})
+            )
+        );
+        assert_eq!(
+            change("reinstate", &["--entry", &entries[0]]),
+            (
+                Some(1),
+                json!({"action": "reinstate", "matched": 1, "changed": 0, "unchanged": 0, "refused": {"revoked": 1}})
+            )
+        );
+        assert_eq!(
+            change("approve", &["--entry", &entries[1]]),
+            (
+                Some(1),
+                json!({"action": "approve", "matched": 1, "changed": 0, "unchanged": 0, "refused": {"not-pending": 1}})
+            )
+        );
+
+        // The database and the audit hold the change, keyed.
+        let (statuses, ledger_text) = runtime.block_on(async {
+            let client = inspector(&url).await;
+            let statuses: Vec<i16> = client
+                .query(
+                    "SELECT status FROM evidence_status.allocations ORDER BY list_id, idx",
+                    &[],
+                )
+                .await
+                .unwrap()
+                .iter()
+                .map(|row| row.get(0))
+                .collect();
+            let tables: Vec<String> = client
+                .query(
+                    "SELECT table_name::text FROM information_schema.tables \
+                     WHERE table_schema = 'evidence_status'",
+                    &[],
+                )
+                .await
+                .unwrap()
+                .iter()
+                .map(|row| row.get(0))
+                .collect();
+            let mut text = String::new();
+            for table in tables {
+                for row in client
+                    .query(
+                        &format!("SELECT row_to_json(t)::text FROM evidence_status.\"{table}\" t"),
+                        &[],
+                    )
+                    .await
+                    .unwrap()
+                {
+                    text.push_str(row.get(0));
+                    text.push('\n');
+                }
+            }
+            (statuses, text)
+        });
+        let mut sorted = statuses.clone();
+        sorted.sort_unstable();
+        assert_eq!(sorted, [0, 1], "one revoked, one reinstated");
+        assert!(
+            ledger_text.contains("\"cause\":\"operator\""),
+            "{ledger_text}"
+        );
+
+        let mut audit_text = String::new();
+        for path in files_under(deployment.root.path()) {
+            if let Ok(text) = fs::read_to_string(&path) {
+                if text.contains(registry_evidence::audit::STATUS_AUDIT_SCHEMA) {
+                    audit_text.push_str(&text);
+                }
+            }
+        }
+        let records: Vec<Value> = audit_text
+            .lines()
+            .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+            .filter(|line| line["schema"] == registry_evidence::audit::STATUS_AUDIT_SCHEMA)
+            .map(|line| line["record"].clone())
+            .collect();
+        // Two suspensions, one revocation, one reinstatement and one refused
+        // reinstatement; the refused approval changed nothing.
+        assert_eq!(records.len(), 5, "{audit_text}");
+        for record in &records {
+            assert_eq!(record["cause"], "operator");
+            assert_eq!(record["requirement"], REQUIREMENT_URI);
+            assert!(record["operator"]
+                .as_str()
+                .unwrap()
+                .starts_with("hmac-sha256:v1:"));
+        }
+
+        let mut searched = vec![
+            ("ledger".to_owned(), ledger_text),
+            ("audit".to_owned(), audit_text),
+        ];
+        for (position, output) in outputs.iter().enumerate() {
+            searched.push((
+                format!("output {position}"),
+                format!(
+                    "{}{}",
+                    String::from_utf8_lossy(&output.stdout),
+                    String::from_utf8_lossy(&output.stderr)
+                ),
+            ));
+        }
+        for path in files_under(deployment.root.path()) {
+            if path.starts_with(deployment.path("secrets")) {
+                continue;
+            }
+            if let Ok(bytes) = fs::read(&path) {
+                searched.push((
+                    path.display().to_string(),
+                    String::from_utf8_lossy(&bytes).into_owned(),
+                ));
+            }
+        }
+        for canary in [GIVEN_NAME, FAMILY_NAME, OPERATOR, CASE] {
+            let hex: String = canary.bytes().map(|byte| format!("{byte:02x}")).collect();
+            for (place, text) in &searched {
+                for form in [canary.to_owned(), canary.to_lowercase(), hex.clone()] {
+                    assert!(!text.contains(&form), "{place} holds {canary}");
+                }
+            }
+        }
+    }
+
+    fn files_under(root: &Path) -> Vec<PathBuf> {
+        let mut files = Vec::new();
+        let mut pending = vec![root.to_path_buf()];
+        while let Some(directory) = pending.pop() {
+            for entry in fs::read_dir(&directory).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    pending.push(path);
+                } else {
+                    files.push(path);
+                }
+            }
+        }
+        files
+    }
+}

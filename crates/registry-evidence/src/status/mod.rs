@@ -17,6 +17,8 @@ mod issuance;
 mod keys;
 mod ledger;
 mod observations;
+mod operator;
+mod pending;
 mod pools;
 mod provenance;
 mod pseudonym;
@@ -26,7 +28,9 @@ mod retention;
 mod schema;
 mod transition;
 
-pub use apply::MappingRegistration;
+pub use apply::{
+    ChangeOutcome, ChangeRecorder, MappingRegistration, StatusChange, StatusChangeEvent, Unrecorded,
+};
 pub use database::CredentialStatus;
 pub use error::{SqlState, StatusError};
 
@@ -43,6 +47,11 @@ pub use ledger::{
     STATUS_LIST_BITS, STATUS_LIST_ENTRY_COUNT,
 };
 pub use observations::{Observation, ObservationOutcome, SourceObservationTime};
+pub use operator::{
+    CaseReference, OperatorAction, OperatorActor, OperatorChange, OperatorError, OperatorReport,
+    PendingItem, PendingReport, StatusTarget, OPERATOR_REFERENCE_GRAMMAR_MESSAGE,
+};
+pub use pending::{ApprovalOutcome, PendingOutcome, PendingReinstatement};
 pub use pools::{
     IssuancePool, ReservedPool, DEFAULT_ISSUANCE_POOL_SIZE, DEFAULT_RESERVED_POOL_SIZE,
 };

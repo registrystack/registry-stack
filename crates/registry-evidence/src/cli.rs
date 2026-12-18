@@ -90,12 +90,113 @@ pub enum AuthorityCommand {
     },
 }
 
+/// What a credential status command acts on: one entry, or every
+/// unexpired entry of one subject for one requirement.
+#[derive(Debug, clap::Args)]
+#[group(id = "status-target", required = true, multiple = true)]
+pub struct StatusTargetArgs {
+    /// One entry, as `<list-id>/<index>`: the list identifier at the end of
+    /// a credential's status list URI, and the credential's `idx`.
+    #[arg(long, value_name = "LIST-ID/INDEX", conflicts_with_all = ["requirement", "selector"])]
+    pub entry: Option<String>,
+    /// The handle of the requirement whose entries a subject target names.
+    #[arg(long, value_name = "HANDLE", requires = "selector")]
+    pub requirement: Option<String>,
+    /// One selector field of the subject, as `name=value`; repeat it for
+    /// every field of the lookup. Values are keyed at once and never
+    /// written, logged or audited.
+    #[arg(long, value_name = "NAME=VALUE", requires = "requirement")]
+    pub selector: Vec<String>,
+}
+
+/// The inputs every credential status change takes.
+#[derive(Debug, clap::Args)]
+pub struct StatusChangeArgs {
+    /// Runtime configuration file.
+    #[arg(long = "runtime-config", value_name = "FILE")]
+    pub runtime_config: PathBuf,
+    #[arg(
+        long = "posture",
+        value_name = "POSTURE",
+        help = "Declared posture: development or production. Unset means production."
+    )]
+    pub posture: Option<String>,
+    #[command(flatten)]
+    pub target: StatusTargetArgs,
+    /// The operator's change or incident record identifier, such as
+    /// OPS-1042. Required; only its keyed reference is stored and audited.
+    #[arg(long, value_name = "REFERENCE")]
+    pub operator_reference: Option<String>,
+    /// The case this change belongs to, 1 to 256 bytes. Required; only its
+    /// keyed reference is stored.
+    #[arg(long, value_name = "REFERENCE")]
+    pub case_reference: Option<String>,
+    /// The closed reason category: a lower-case letter, then up to 63
+    /// lower-case letters, digits or hyphens.
+    #[arg(long, value_name = "CATEGORY")]
+    pub reason: String,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum CredentialStatusCommand {
+    /// Suspend status entries.
+    Suspend(StatusChangeArgs),
+    /// Revoke status entries. Revocation is final.
+    Revoke(StatusChangeArgs),
+    /// Move suspended status entries back to valid.
+    Reinstate(StatusChangeArgs),
+    /// Approve the open pending reinstatement of status entries.
+    Approve(StatusChangeArgs),
+    /// List open pending reinstatements, of one target's entries when one
+    /// is named.
+    Pending {
+        /// Runtime configuration file.
+        #[arg(long = "runtime-config", value_name = "FILE")]
+        runtime_config: PathBuf,
+        #[arg(
+            long = "posture",
+            value_name = "POSTURE",
+            help = "Declared posture: development or production. Unset means production."
+        )]
+        posture: Option<String>,
+        /// One entry, as `<list-id>/<index>`.
+        #[arg(long, value_name = "LIST-ID/INDEX", conflicts_with_all = ["requirement", "selector"])]
+        entry: Option<String>,
+        /// The handle of the requirement whose entries a subject target names.
+        #[arg(long, value_name = "HANDLE", requires = "selector")]
+        requirement: Option<String>,
+        /// One selector field of the subject, as `name=value`.
+        #[arg(long, value_name = "NAME=VALUE", requires = "requirement")]
+        selector: Vec<String>,
+    },
+}
+
+impl CredentialStatusCommand {
+    /// The declared posture flag of the command.
+    #[must_use]
+    pub fn posture(&self) -> &Option<String> {
+        match self {
+            Self::Suspend(args)
+            | Self::Revoke(args)
+            | Self::Reinstate(args)
+            | Self::Approve(args) => &args.posture,
+            Self::Pending { posture, .. } => posture,
+        }
+    }
+}
+
 #[derive(Debug, Subcommand)]
 pub enum Command {
     /// Atomically activate separately governed target authority for the next restart.
     Authority {
         #[command(subcommand)]
         command: AuthorityCommand,
+    },
+    /// Change or inspect credential status entries in the status ledger,
+    /// as a named operator, with a value-free JSON report.
+    CredentialStatus {
+        #[command(subcommand)]
+        command: CredentialStatusCommand,
     },
     /// Check a runtime file and the package it binds, offline, and report
     /// every problem found.

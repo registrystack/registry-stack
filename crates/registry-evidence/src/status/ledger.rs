@@ -325,6 +325,10 @@ pub(crate) struct Statements {
     pub(crate) list_entries: String,
     pub(crate) oldest_staleness_clock: String,
     pub(crate) live_entries: String,
+    pub(crate) close_pending_reinstatement: String,
+    pub(crate) open_pending_reinstatement: String,
+    pub(crate) insert_pending_reinstatement: String,
+    pub(crate) open_pending_reinstatements: String,
 }
 
 impl Statements {
@@ -374,7 +378,7 @@ impl Statements {
                 "SELECT status FROM {s}.allocations WHERE list_id = $1 AND idx = $2"
             ),
             lock_entry: format!(
-                "SELECT status, last_applied_source_revision, source_read_hour \
+                "SELECT status, last_applied_source_revision, source_read_hour, requirement_id \
                  FROM {s}.allocations WHERE list_id = $1 AND idx = $2 FOR UPDATE"
             ),
             record_entry_revision: format!(
@@ -475,6 +479,34 @@ impl Statements {
                  WHERE requirement_id = $1 AND selector_pseudonym = ANY($2::bytea[]) \
                    AND status <> 1 AND not_after > statement_timestamp() \
                  ORDER BY list_id, idx"
+            ),
+            close_pending_reinstatement: format!(
+                "UPDATE {s}.pending_reinstatements \
+                 SET closed_at = statement_timestamp(), closed_by = $3, \
+                     closing_transition_id = $4 \
+                 WHERE list_id = $1 AND idx = $2 AND closed_at IS NULL \
+                   AND ($5::bigint IS NULL OR source_revision IS NULL \
+                        OR source_revision < $5::bigint)"
+            ),
+            // Locks the open row, so an approval and a closing change of the
+            // same entry are decided one after the other.
+            open_pending_reinstatement: format!(
+                "SELECT pending_id FROM {s}.pending_reinstatements \
+                 WHERE list_id = $1 AND idx = $2 AND closed_at IS NULL FOR UPDATE"
+            ),
+            insert_pending_reinstatement: format!(
+                "INSERT INTO {s}.pending_reinstatements \
+                 (pending_id, list_id, idx, requirement_id, cause, mapping_version, \
+                  reason_category, event_id, source_revision, package_revision, event_source, \
+                  run_id, extract_digest, raised_at) \
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, \
+                         statement_timestamp())"
+            ),
+            open_pending_reinstatements: format!(
+                "SELECT pending_id, list_id, idx, requirement_id, cause, reason_category, \
+                        source_revision, raised_at \
+                 FROM {s}.pending_reinstatements WHERE closed_at IS NULL \
+                 ORDER BY raised_at, pending_id"
             ),
         }
     }

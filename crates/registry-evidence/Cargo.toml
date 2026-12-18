@@ -130,6 +130,11 @@ name = "status_publication"
 path = "tests/status_publication.rs"
 required-features = ["postgres-test"]
 
+[[test]]
+name = "status_operator"
+path = "tests/status_operator.rs"
+required-features = ["postgres-test"]
+
 [[bench]]
 name = "audit_bench"
 harness = false
