@@ -3,6 +3,7 @@
 ## Unreleased
 
 - `schedulingctl status` refuses with `schedulingctl.activation.ledger-unreadable` when the runtime role cannot read the activation ledger, as `plan` does, instead of reporting an activated database as empty with every migration pending. Run `schedulingctl apply --runtime-config FILE` to restore the runtime role's grants (#1728).
+- A capacity commit or activation whose `COMMIT` was not acknowledged is now read back by the attempt or activation row it wrote, after a bounded wait for the lock it held, instead of by its transaction identifier, which a server promoted after a failover can hand to another transaction. A records swap whose acknowledgment was lost is now reported unacknowledged; run `schedulingctl records apply` again, since a swap is wholesale (#1604).
 
 ## 0.60.0
 

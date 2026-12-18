@@ -400,6 +400,10 @@ pub struct PostgresStore {
     operational_page_paused: Arc<Notify>,
     #[cfg(feature = "postgres-test")]
     resume_operational_page: Arc<Notify>,
+    /// A statement another session runs, in a transaction it holds open for
+    /// the given time, just before the next read-back.
+    #[cfg(feature = "postgres-test")]
+    read_back_interleave: Arc<std::sync::Mutex<Option<(String, Duration)>>>,
 }
 
 impl PostgresStore {
@@ -478,6 +482,46 @@ impl PostgresStore {
         self.fail_read_back.store(true, Ordering::SeqCst);
     }
 
+    /// Just before the next read-back, run `statement` on another session in
+    /// a transaction that commits after `hold`: a change the read-back must
+    /// see, or a lock it must wait on. Test-only.
+    #[cfg(feature = "postgres-test")]
+    pub fn interleave_before_next_read_back(&self, statement: &str, hold: Duration) {
+        *self
+            .read_back_interleave
+            .lock()
+            .expect("the read-back interleave is never held across a panic") =
+            Some((statement.to_owned(), hold));
+    }
+
+    /// Run the interleaved statement, if one is set. Test-only.
+    #[cfg(feature = "postgres-test")]
+    async fn run_read_back_interleave(&self) {
+        let interleave = self
+            .read_back_interleave
+            .lock()
+            .expect("the read-back interleave is never held across a panic")
+            .take();
+        let Some((statement, hold)) = interleave else {
+            return;
+        };
+        let client = self
+            .client()
+            .await
+            .expect("the interleaved session connects");
+        client
+            .batch_execute(&format!("BEGIN; {statement}"))
+            .await
+            .expect("the interleaved statement runs");
+        tokio::spawn(async move {
+            tokio::time::sleep(hold).await;
+            client
+                .batch_execute("COMMIT")
+                .await
+                .expect("the interleaved session commits");
+        });
+    }
+
     /// Pause the next operational page after its parent rows are read and
     /// before its allocation rows are read. Test-only: this makes a
     /// concurrent lifecycle write deterministic when proving snapshot
@@ -538,33 +582,37 @@ impl PostgresStore {
     ///
     /// A `COMMIT` whose acknowledgment never arrives may still have taken
     /// effect, as when the connection is lost after it reached the database.
-    /// Its transaction's status is then read back on another connection,
-    /// outside any transaction: the read writes nothing and takes no
-    /// capacity lock. A commit that took effect is answered as committed,
-    /// one that rolled back as the query failure it was, and one whose
-    /// status cannot be read as [`CommitError::Unacknowledged`].
+    /// One the server refused at `ERROR` severity rolled back. Any other is
+    /// read back on another connection by its `witness`, the row only this
+    /// writer writes, never by its transaction id: after a failover to a
+    /// standby that never received the `COMMIT`, the promoted server can
+    /// hand the same id to another transaction. The read-back first waits a
+    /// bounded time for the lock the transaction held, so a commit still in
+    /// flight lands before the witness is read. A witness present is
+    /// answered as committed, one absent as the query failure it was, and a
+    /// lock wait past the bound or an unreadable witness as
+    /// [`CommitError::Unacknowledged`].
     ///
-    /// A commitment's task grant is re-checked after the transaction id is
-    /// read, so no database round trip separates that re-check from the
+    /// A commitment's task grant is re-checked after the witness lock is
+    /// taken, so no database round trip separates that re-check from the
     /// `COMMIT` it guards.
     async fn commit_capacity(
         &self,
         transaction: deadpool_postgres::Transaction<'_>,
         grant: Option<&Commitment<'_>>,
+        witness: Witness,
     ) -> Result<(), CommitError> {
-        let transaction_id: String = transaction
-            .query_one("SELECT pg_current_xact_id()::text", &[])
-            .await?
-            .get(0);
+        witness.hold(&transaction).await?;
         if let Some(commitment) = grant {
             self.recheck_grant(commitment)?;
         }
         let failure = match transaction.commit().await {
             Ok(()) if !self.acknowledgment_lost() => return Ok(()),
             Ok(()) => None,
+            Err(error) if rolled_back(&error) => return Err(CommitError::Query(error)),
             Err(error) => Some(error),
         };
-        match self.read_back(&transaction_id).await {
+        match self.read_back(witness).await {
             ReadBack::Committed => {
                 tracing::warn!(
                     "a Scheduling capacity commit was not acknowledged but took effect; it is answered as committed"
@@ -583,26 +631,121 @@ impl PostgresStore {
         }
     }
 
-    /// Read whether the transaction `transaction_id` committed, on a pooled
-    /// connection outside any transaction.
-    async fn read_back(&self, transaction_id: &str) -> ReadBack {
-        if self.read_back_fails() {
+    /// Read back whether the transaction `witness` names committed, on a
+    /// pooled connection in a transaction that writes nothing.
+    async fn read_back(&self, witness: Witness) -> ReadBack {
+        if self.read_back_fails() || matches!(witness, Witness::FactsRevision) {
             return ReadBack::Unknown;
         }
-        let Ok(client) = self.client().await else {
+        #[cfg(feature = "postgres-test")]
+        self.run_read_back_interleave().await;
+        let Ok(mut client) = self.client().await else {
             return ReadBack::Unknown;
         };
-        let status = client
-            .query_one("SELECT pg_xact_status($1::text::xid8)", &[&transaction_id])
+        let Ok(transaction) = client.transaction().await else {
+            return ReadBack::Unknown;
+        };
+        if transaction
+            .batch_execute(READ_BACK_LOCK_TIMEOUT)
             .await
-            .map(|row| row.get::<_, Option<String>>(0));
-        match status.as_ref().map(|status| status.as_deref()) {
-            Ok(Some("committed")) => ReadBack::Committed,
-            Ok(Some("aborted")) => ReadBack::RolledBack,
-            // Still in progress, too old to report, or unreadable.
-            _ => ReadBack::Unknown,
+            .is_err()
+        {
+            return ReadBack::Unknown;
+        }
+        witness
+            .read(&transaction)
+            .await
+            .unwrap_or(ReadBack::Unknown)
+    }
+}
+
+/// How long a read-back waits for the lock its transaction held. A wait
+/// past it leaves the outcome unknown.
+const READ_BACK_LOCK_TIMEOUT: &str = "SET LOCAL lock_timeout = '1s'";
+
+/// Whether a `COMMIT` that returned `error` is known to have rolled back.
+/// Only an error the server reported at `ERROR` severity proves it. A
+/// session that ended while it committed, with a `FATAL` report or none,
+/// may have committed first.
+fn rolled_back(error: &tokio_postgres::Error) -> bool {
+    error.as_db_error().is_some_and(|error| {
+        error.parsed_severity() == Some(tokio_postgres::error::Severity::Error)
+    })
+}
+
+/// What an unacknowledged capacity commit is read back by: something only
+/// that writer wrote.
+#[derive(Clone, Copy, Debug)]
+enum Witness {
+    /// The idempotency attempt row a commitment inserts.
+    Attempt(Uuid),
+    /// The ledger row an activation appends.
+    Activation(Uuid),
+    /// A records swap writes no row of its own, and a moved facts revision
+    /// may be this swap or a later one, so it is never read back: a lost
+    /// acknowledgment is answered unacknowledged and the operator reruns the
+    /// wholesale swap.
+    FactsRevision,
+}
+
+impl Witness {
+    /// Take the lock a read-back waits on, inside the transaction about to
+    /// commit.
+    async fn hold(
+        self,
+        transaction: &deadpool_postgres::Transaction<'_>,
+    ) -> Result<(), CommitError> {
+        if let Self::Attempt(id) | Self::Activation(id) = self {
+            transaction
+                .execute("SELECT pg_advisory_xact_lock($1)", &[&witness_lock(id)])
+                .await?;
+        }
+        Ok(())
+    }
+
+    /// Wait for the lock [`Self::hold`] took, then read the witness.
+    async fn read(
+        self,
+        transaction: &deadpool_postgres::Transaction<'_>,
+    ) -> Result<ReadBack, tokio_postgres::Error> {
+        let present = |statement: &'static str, id: Uuid| async move {
+            transaction
+                .execute("SELECT pg_advisory_xact_lock($1)", &[&witness_lock(id)])
+                .await?;
+            let present: bool = transaction.query_one(statement, &[&id]).await?.get(0);
+            Ok(if present {
+                ReadBack::Committed
+            } else {
+                ReadBack::RolledBack
+            })
+        };
+        match self {
+            Self::Attempt(id) => {
+                present(
+                    "SELECT EXISTS (SELECT 1 FROM scheduling_attempts WHERE attempt_id = $1)",
+                    id,
+                )
+                .await
+            }
+            Self::Activation(id) => {
+                present(
+                    "SELECT EXISTS (SELECT 1 FROM scheduling_activations WHERE activation_id = $1)",
+                    id,
+                )
+                .await
+            }
+            Self::FactsRevision => Ok(ReadBack::Unknown),
         }
     }
+}
+
+/// The transaction advisory lock key a witness id takes: its first eight
+/// bytes. Two ids sharing a key only make one read-back wait on the other.
+fn witness_lock(id: Uuid) -> i64 {
+    let bytes = id.as_bytes();
+    i64::from_be_bytes([
+        bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7],
+    ])
 }
 
 /// What reading back an unacknowledged capacity commit found.
@@ -1065,6 +1208,8 @@ impl PostgresStore {
             operational_page_paused: Arc::default(),
             #[cfg(feature = "postgres-test")]
             resume_operational_page: Arc::default(),
+            #[cfg(feature = "postgres-test")]
+            read_back_interleave: Arc::default(),
         })
     }
 
@@ -1431,7 +1576,8 @@ impl PostgresStore {
         .await?;
         // The swap takes every supply anchor, so its commit is read back
         // like a capacity commit when its acknowledgment is lost.
-        self.commit_publication(transaction).await
+        self.commit_publication(transaction, Witness::FactsRevision)
+            .await
     }
 
     /// Replace the environment records only while `expected` is the active
@@ -1456,7 +1602,8 @@ impl PostgresStore {
             &self.busy_source_bindings,
         )
         .await?;
-        self.commit_publication(transaction).await
+        self.commit_publication(transaction, Witness::FactsRevision)
+            .await
     }
 
     /// Commit a transaction that holds every supply anchor and no task
@@ -1465,8 +1612,9 @@ impl PostgresStore {
     async fn commit_publication(
         &self,
         transaction: deadpool_postgres::Transaction<'_>,
+        witness: Witness,
     ) -> Result<(), StoreError> {
-        match self.commit_capacity(transaction, None).await {
+        match self.commit_capacity(transaction, None, witness).await {
             Ok(()) => Ok(()),
             Err(CommitError::Store(error)) => Err(error),
             Err(CommitError::Query(error)) => Err(error.into()),
@@ -1830,9 +1978,10 @@ impl PostgresStore {
                 ),
             )
             .await?;
+        let attempt_id = Uuid::new_v4();
         transaction
             .insert_attempt(
-                Uuid::new_v4(),
+                attempt_id,
                 &commitment,
                 "hold:create",
                 AttemptState::Completed,
@@ -1845,7 +1994,8 @@ impl PostgresStore {
                 ),
             )
             .await?;
-        self.commit_capacity(transaction, Some(&commitment)).await?;
+        self.commit_capacity(transaction, Some(&commitment), Witness::Attempt(attempt_id))
+            .await?;
         Ok(CommitOutcome::Hold(claim))
     }
 
@@ -1903,9 +2053,10 @@ impl PostgresStore {
             )
             .await?;
         announce_booking(&transaction, &claim, primary, &commitment).await?;
+        let attempt_id = Uuid::new_v4();
         transaction
             .insert_attempt(
-                Uuid::new_v4(),
+                attempt_id,
                 &commitment,
                 "appointment:create",
                 AttemptState::Completed,
@@ -1918,7 +2069,8 @@ impl PostgresStore {
                 ),
             )
             .await?;
-        self.commit_capacity(transaction, Some(&commitment)).await?;
+        self.commit_capacity(transaction, Some(&commitment), Witness::Attempt(attempt_id))
+            .await?;
         Ok(CommitOutcome::Booking(claim))
     }
 
@@ -2032,9 +2184,10 @@ impl PostgresStore {
             )
             .await?;
         announce_booking(&transaction, &claim, primary, &commitment).await?;
+        let attempt_id = Uuid::new_v4();
         transaction
             .insert_attempt(
-                Uuid::new_v4(),
+                attempt_id,
                 &commitment,
                 &scope,
                 AttemptState::Completed,
@@ -2047,7 +2200,8 @@ impl PostgresStore {
                 ),
             )
             .await?;
-        self.commit_capacity(transaction, Some(&commitment)).await?;
+        self.commit_capacity(transaction, Some(&commitment), Witness::Attempt(attempt_id))
+            .await?;
         Ok(CommitOutcome::Booking(claim))
     }
 
@@ -2111,9 +2265,10 @@ impl PostgresStore {
                 json!({}),
             )
             .await?;
+        let attempt_id = Uuid::new_v4();
         transaction
             .insert_attempt(
-                Uuid::new_v4(),
+                attempt_id,
                 &commitment,
                 &scope,
                 AttemptState::Completed,
@@ -2121,7 +2276,8 @@ impl PostgresStore {
                 Value::Null,
             )
             .await?;
-        self.commit_capacity(transaction, Some(&commitment)).await?;
+        self.commit_capacity(transaction, Some(&commitment), Witness::Attempt(attempt_id))
+            .await?;
         Ok(CommitOutcome::Released)
     }
 
@@ -2265,9 +2421,10 @@ impl PostgresStore {
                 .capture(&transaction, APPOINTMENT_RESCHEDULED_TRIGGER, &moved)
                 .await?;
         }
+        let attempt_id = Uuid::new_v4();
         transaction
             .insert_attempt(
-                Uuid::new_v4(),
+                attempt_id,
                 &commitment,
                 &scope,
                 AttemptState::Completed,
@@ -2280,7 +2437,8 @@ impl PostgresStore {
                 ),
             )
             .await?;
-        self.commit_capacity(transaction, Some(&commitment)).await?;
+        self.commit_capacity(transaction, Some(&commitment), Witness::Attempt(attempt_id))
+            .await?;
         Ok(CommitOutcome::Booking(moved))
     }
 
@@ -2377,9 +2535,10 @@ impl PostgresStore {
                 .capture(&transaction, APPOINTMENT_CANCELLED_TRIGGER, &cancelled)
                 .await?;
         }
+        let attempt_id = Uuid::new_v4();
         transaction
             .insert_attempt(
-                Uuid::new_v4(),
+                attempt_id,
                 &commitment,
                 &scope,
                 AttemptState::Completed,
@@ -2392,7 +2551,8 @@ impl PostgresStore {
                 ),
             )
             .await?;
-        self.commit_capacity(transaction, Some(&commitment)).await?;
+        self.commit_capacity(transaction, Some(&commitment), Witness::Attempt(attempt_id))
+            .await?;
         Ok(CommitOutcome::Cancelled(cancelled))
     }
 
