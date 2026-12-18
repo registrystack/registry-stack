@@ -58,6 +58,9 @@
   when the serving process registers its mapping, so a deployment whose
   reconciliation never completes reports `credentialStatus: stale` once
   `stalenessBoundHours` passes.
+- The deployment target takes an optional `credentialStatus` block, which
+  `evidencectl package` projects unchanged into the runtime file, so a
+  requirement that declares status packages from its target.
 
 ## 0.60.0
 

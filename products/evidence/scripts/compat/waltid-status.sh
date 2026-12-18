@@ -147,14 +147,14 @@ def replace(relative, old, new, count=1):
     path.write_text(text.replace(old, new))
 
 
-# adult-status becomes holder-bound and is issued only as an SD-JWT VC. Its
-# credentialStatus declaration is added to the compiled package below.
+# adult-status becomes holder-bound, is issued only as an SD-JWT VC and
+# declares credential status.
 replace(
     "evidence.yaml",
     "    subjectBinding: audience-scoped\n    representations:\n    - signed-jws\n"
     "    observationTimezone: Asia/Bangkok\n",
     "    subjectBinding: holder-bound\n    representations:\n    - sd-jwt-vc\n"
-    "    observationTimezone: Asia/Bangkok\n",
+    "    credentialStatus: {}\n    observationTimezone: Asia/Bangkok\n",
 )
 replace(
     "dev-authority.yaml",
@@ -175,44 +175,7 @@ replace(target, "issuer: http://127.0.0.1:8082", f"issuer: {issuer}")
 replace(target, "        - RS256\n", "        - ES256\n")
 replace(target, "maximumTokenLifetimeSeconds: 300", "maximumTokenLifetimeSeconds: 3600")
 PYTHON
-
-openssl rand -hex 24 | tr -d '\n' >"$secrets/synthetic-source-token"
-printf '%s' "$EVIDENCE_STATUS_DATABASE_URL" >"$secrets/status-database-url"
-openssl rand -hex 32 | tr -d '\n' >"$secrets/status-pseudonym-key"
-openssl rand -hex 32 | tr -d '\n' >"$secrets/status-holder-digest-key"
-chmod 600 "$secrets"/*
-
-printf '2. Package it, declare credential status, and activate the authority\n'
-"$EVIDENCECTL_BIN" package --posture development --target "$project/local-target.yaml" \
-  --output "$candidate" "$project" >"$work/package.log" 2>&1 ||
-  fail "evidencectl package failed; see $work/package.log"
-cp -R "$candidate/bundle" "$package_root"
-chmod -R u+w "$package_root" "$candidate"
-# The deployment target format has no credentialStatus member, so the
-# requirement's declaration and the runtime block are added to the packaged
-# output here, and the package digest list is refreshed for the one edited file.
-python3 -I - "$package_root" <<'PYTHON'
-import hashlib
-import pathlib
-import sys
-
-root = pathlib.Path(sys.argv[1])
-document = root / "evidence.yaml"
-text = document.read_text()
-anchor = "    derivation:\n      parameters: {}\n      script: derivations/adult-status.rhai\n"
-if text.count(anchor) != 1:
-    raise SystemExit("the packaged adult-status requirement was not found")
-text = text.replace(anchor, "    credentialStatus: {}\n" + anchor)
-document.write_text(text)
-sums = root / "SHA256SUMS"
-digest = hashlib.sha256(text.encode()).hexdigest()
-lines = [
-    f"{digest}  evidence.yaml" if line.endswith("  evidence.yaml") else line
-    for line in sums.read_text().splitlines()
-]
-sums.write_text("\n".join(lines) + "\n")
-PYTHON
-cat >>"$candidate/runtime.yaml" <<YAML
+cat >>"$project/local-target.yaml" <<YAML
 credentialStatus:
   database:
     runtimeUrlRef: secret:file/status-database-url
@@ -229,6 +192,18 @@ credentialStatus:
   publicationIntervalSeconds: $publication_interval_seconds
   listLifetimeSeconds: 600
 YAML
+
+openssl rand -hex 24 | tr -d '\n' >"$secrets/synthetic-source-token"
+printf '%s' "$EVIDENCE_STATUS_DATABASE_URL" >"$secrets/status-database-url"
+openssl rand -hex 32 | tr -d '\n' >"$secrets/status-pseudonym-key"
+openssl rand -hex 32 | tr -d '\n' >"$secrets/status-holder-digest-key"
+chmod 600 "$secrets"/*
+
+printf '2. Package it and activate the authority\n'
+"$EVIDENCECTL_BIN" package --posture development --target "$project/local-target.yaml" \
+  --output "$candidate" "$project" >"$work/package.log" 2>&1 ||
+  fail "evidencectl package failed; see $work/package.log"
+cp -R "$candidate/bundle" "$package_root"
 find "$package_root" -type d -exec chmod 555 {} +
 find "$package_root" -type f -exec chmod 444 {} +
 chmod 444 "$candidate/runtime.yaml"

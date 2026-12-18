@@ -746,6 +746,9 @@ pub(crate) fn read_target_documents(path: &Path) -> Result<crate::build::TargetD
     if let Some(source_acquisition) = &target.source_acquisition {
         runtime["sourceAcquisition"] = source_acquisition.runtime_value()?;
     }
+    if let Some(credential_status) = &target.credential_status {
+        runtime["credentialStatus"] = serde_json::to_value(credential_status)?;
+    }
     runtime["outboundTls"] = root_runtime_outbound_tls(&target)
         .map(serde_json::to_value)
         .transpose()?

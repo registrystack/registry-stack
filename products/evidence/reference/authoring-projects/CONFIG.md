@@ -618,6 +618,14 @@ suggests values. Governed fields
 are revalidated during bundle and package compilation.
 Process-local paths and secret readiness are validated by `doctor` or process start.
 
+Optional `credentialStatus` carries the runtime file's `credentialStatus`
+block, with the same members, and `package` copies it unchanged into
+`runtime.yaml`. Omitted optional members keep the runtime defaults. A target
+whose project has a requirement that declares `credentialStatus` must carry
+it. The runtime alone checks how the block binds the package. The
+[Evidence configuration reference](https://docs.registrystack.org/reference/evidence-configuration/)
+describes the block and its refusals.
+
 Optional `signing.maximumAssertionValiditySeconds` is the longest validity, in
 seconds, that any definition on the target may sign an assertion for. It is an
 integer from 1 to 31,536,000 and defaults to 300 when `signing` is omitted. A
@@ -1074,6 +1082,39 @@ connections.*.endpoints.*.mtlsIdentity.certificateRef
 connections.*.endpoints.*.mtlsIdentity.keyRef
 connections.*.endpoints.*.origin
 connections.*.endpoints.*.tlsTrustProfile
+credentialStatus
+credentialStatus.database
+credentialStatus.database.caBundleRef
+credentialStatus.database.migrationUrlRef
+credentialStatus.database.runtimeUrlRef
+credentialStatus.database.transport
+credentialStatus.holderDigestKeys
+credentialStatus.holderDigestKeys.current
+credentialStatus.holderDigestKeys.current.keyRef
+credentialStatus.holderDigestKeys.current.version
+credentialStatus.holderDigestKeys.retained
+credentialStatus.holderDigestKeys.retained[]
+credentialStatus.holderDigestKeys.retained[].keyRef
+credentialStatus.holderDigestKeys.retained[].version
+credentialStatus.hookSources
+credentialStatus.hookSources[]
+credentialStatus.hookSources[].hmacSha256KeyRef
+credentialStatus.hookSources[].previousHmacSha256KeyRef
+credentialStatus.hookSources[].publisher
+credentialStatus.listLifetimeSeconds
+credentialStatus.listMaximumAgeDays
+credentialStatus.operatorClients
+credentialStatus.operatorClients[]
+credentialStatus.pseudonymKeys
+credentialStatus.pseudonymKeys.current
+credentialStatus.pseudonymKeys.current.keyRef
+credentialStatus.pseudonymKeys.current.version
+credentialStatus.pseudonymKeys.retained
+credentialStatus.pseudonymKeys.retained[]
+credentialStatus.pseudonymKeys.retained[].keyRef
+credentialStatus.pseudonymKeys.retained[].version
+credentialStatus.publicationIntervalSeconds
+credentialStatus.stalenessBoundHours
 extracts
 extracts.*
 extracts.*.path
