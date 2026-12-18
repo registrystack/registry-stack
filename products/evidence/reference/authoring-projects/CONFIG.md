@@ -727,6 +727,16 @@ assertionDefinitions.*.acquisition.holderPresented.normalisationProfile
 assertionDefinitions.*.acquisition.holderPresented.source
 assertionDefinitions.*.acquisition.source
 assertionDefinitions.*.credentialStatus
+assertionDefinitions.*.credentialStatus.sourceChanges
+assertionDefinitions.*.credentialStatus.sourceChanges.fields
+assertionDefinitions.*.credentialStatus.sourceChanges.fields.*
+assertionDefinitions.*.credentialStatus.sourceChanges.mappingVersion
+assertionDefinitions.*.credentialStatus.sourceChanges.maximumChangePercent
+assertionDefinitions.*.credentialStatus.sourceChanges.publisher
+assertionDefinitions.*.credentialStatus.sourceChanges.recordType
+assertionDefinitions.*.credentialStatus.sourceChanges.statusField
+assertionDefinitions.*.credentialStatus.sourceChanges.statusValues
+assertionDefinitions.*.credentialStatus.sourceChanges.statusValues.*
 assertionDefinitions.*.derive
 assertionDefinitions.*.derive.derivation
 assertionDefinitions.*.derive.parameters

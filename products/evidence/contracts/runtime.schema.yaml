@@ -460,6 +460,17 @@ properties:
         minimum: 1
         maximum: 720
         default: 36
+      hookSources:
+        description: >-
+          The publishers whose signed source changes Evidence accepts at `POST
+          /status/v1/source-changes`, each with the Standard Webhooks keys it signs with.
+          Every publisher a requirement's `credentialStatus.sourceChanges` names must be
+          listed; startup and `check` refuse the deployment otherwise and name the
+          requirement. Absent, the route is not mounted and only operators change status.
+        type: array
+        maxItems: 16
+        items:
+          $ref: '#/$defs/HookSource'
   outboundTls:
     description: >-
       Groups outbound TLS trust for calls to configured sources; it can add private certificate
@@ -608,6 +619,25 @@ $defs:
           - verified-tls
           - loopback-plaintext
           - private-network-plaintext
+  HookSource:
+    type: object
+    additionalProperties: false
+    description: One publisher of signed source changes and the keys it signs with.
+    required:
+      - publisher
+      - hmacSha256KeyRef
+    properties:
+      publisher:
+        description: >-
+          The absolute URI the publisher's hooks carry as their `source`, exactly as a
+          requirement's `sourceChanges.publisher` names it. Listed once.
+        $ref: '#/$defs/ExternalId'
+      hmacSha256KeyRef:
+        description: Secret reference to 32 to 64 exact key bytes shared only with this publisher.
+        $ref: '#/$defs/SecretReference'
+      previousHmacSha256KeyRef:
+        description: Secret reference to the previous key, accepted during a rotation.
+        $ref: '#/$defs/SecretReference'
   StatusKeyRing:
     type: object
     additionalProperties: false

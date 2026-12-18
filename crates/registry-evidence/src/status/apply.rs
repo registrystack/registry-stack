@@ -125,6 +125,25 @@ impl StatusLedger {
         pool: &ReservedPool,
         request: &TransitionRequest,
     ) -> Result<TransitionOutcome, StatusError> {
+        self.apply_transition_recorded(pool, request, |_| async { Ok(()) })
+            .await
+    }
+
+    /// [`Self::apply_transition`], with `record` run once the outcome is
+    /// known and before the transaction commits or rolls back. When `record`
+    /// fails the transaction rolls back, nothing changes, and this returns
+    /// [`StatusError::RecordRefused`]. Hook intake writes its audit entry
+    /// here, so a change is never applied without its record.
+    pub async fn apply_transition_recorded<F, R>(
+        &self,
+        pool: &ReservedPool,
+        request: &TransitionRequest,
+        record: F,
+    ) -> Result<TransitionOutcome, StatusError>
+    where
+        F: FnOnce(TransitionOutcome) -> R,
+        R: std::future::Future<Output = Result<(), StatusError>>,
+    {
         request.validate()?;
         let idx = request.entry.idx_column()?;
         let mut client = pool.client().await?;
@@ -149,7 +168,7 @@ impl StatusLedger {
         let revision = request.provenance.revision();
         if let (Some(revision), Some(last_applied)) = (revision, last_applied) {
             if revision.get() < last_applied {
-                return finish(transaction, TransitionOutcome::StaleRevision).await;
+                return finish(transaction, TransitionOutcome::StaleRevision, record).await;
             }
         }
         // The entry's evaluation read a source state at least as new as this
@@ -158,7 +177,7 @@ impl StatusLedger {
         if request.source_time.is_some_and(|source_time| {
             predates_source_read(source_time.instant(), source_read_hour, self.clock_skew)
         }) {
-            return finish(transaction, TransitionOutcome::StaleSource).await;
+            return finish(transaction, TransitionOutcome::StaleSource, record).await;
         }
         // The mapping version stored with an entry is the one its last
         // applied source revision was mapped under.
@@ -168,7 +187,7 @@ impl StatusLedger {
             .map(MappingVersion::column);
         let cause = request.provenance.cause();
         match transition(from, request.to, cause) {
-            Err(refusal) => finish(transaction, TransitionOutcome::Refused(refusal)).await,
+            Err(refusal) => finish(transaction, TransitionOutcome::Refused(refusal), record).await,
             Ok(Transition::Unchanged(status)) => {
                 if let (Some(revision), Some(mapping)) = (revision_column, revision_mapping) {
                     transaction
@@ -179,7 +198,7 @@ impl StatusLedger {
                         .await
                         .map_err(|error| failed(&error))?;
                 }
-                finish(transaction, TransitionOutcome::Unchanged(status)).await
+                finish(transaction, TransitionOutcome::Unchanged(status), record).await
             }
             Ok(Transition::Change { from, to }) => {
                 let changed = transaction
@@ -209,6 +228,7 @@ impl StatusLedger {
                         from,
                         to,
                     },
+                    record,
                 )
                 .await
             }
@@ -312,12 +332,25 @@ impl StatusLedger {
     }
 }
 
-/// Commit a transition's database transaction and report its outcome. A
-/// request that changed nothing commits nothing it wrote.
-async fn finish(
+/// Write the outcome's record, then commit a transition's database
+/// transaction and report its outcome. A request that changed nothing
+/// commits nothing it wrote, and a refused record rolls everything back.
+async fn finish<F, R>(
     transaction: DatabaseTransaction<'_>,
     outcome: TransitionOutcome,
-) -> Result<TransitionOutcome, StatusError> {
+    record: F,
+) -> Result<TransitionOutcome, StatusError>
+where
+    F: FnOnce(TransitionOutcome) -> R,
+    R: std::future::Future<Output = Result<(), StatusError>>,
+{
+    if record(outcome).await.is_err() {
+        transaction
+            .rollback()
+            .await
+            .map_err(|error| failed(&error))?;
+        return Err(StatusError::RecordRefused);
+    }
     match outcome {
         TransitionOutcome::StaleRevision
         | TransitionOutcome::StaleSource

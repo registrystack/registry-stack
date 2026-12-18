@@ -25,10 +25,10 @@ use std::time::Duration;
 use chrono::{DateTime, TimeDelta, Utc};
 use tokio_postgres::IsolationLevel;
 
-use super::apply::status_column;
+use super::apply::{entry_status_column, status_column};
 use super::error::StatusError;
 use super::issuance::validate_requirement_id;
-use super::ledger::{version_column, StatusLedger};
+use super::ledger::{version_column, StatusEntry, StatusLedger, StatusListId};
 use super::pools::ReservedPool;
 use super::provenance::{MappingVersion, SourceRevision};
 use super::pseudonym::{StatusPseudonym, StatusSubject};
@@ -201,6 +201,70 @@ impl StatusLedger {
             .map_err(|error| failed(&error))?;
         transaction.commit().await.map_err(|error| failed(&error))?;
         Ok(ObservationOutcome::Recorded)
+    }
+
+    /// The latest observation of `subject`'s record for `requirement_id`
+    /// under any retained pseudonym key, if the store holds one.
+    pub async fn latest_observation(
+        &self,
+        pool: &ReservedPool,
+        requirement_id: &str,
+        subject: &StatusSubject,
+    ) -> Result<Option<Observation>, StatusError> {
+        validate_requirement_id(requirement_id)?;
+        let lookups = self.pseudonym_keys.lookup_pseudonyms(subject)?;
+        let lookups: Vec<&[u8]> = lookups
+            .iter()
+            .map(|pseudonym| pseudonym.as_bytes().as_slice())
+            .collect();
+        let client = pool.client().await?;
+        let Some(row) = client
+            .query_opt(
+                &self.statements.latest_observation,
+                &[&requirement_id, &lookups],
+            )
+            .await
+            .map_err(|error| failed(&error))?
+        else {
+            return Ok(None);
+        };
+        Ok(Some(Observation {
+            status: entry_status_column(row.get(0))?,
+            revision: SourceRevision::new(row.get(1))?,
+            captured_at: row.get(2),
+            mapping_version: MappingVersion::from_column(row.get(3))?,
+        }))
+    }
+
+    /// The live entries allocated for `subject` under `requirement_id`, under
+    /// any retained pseudonym key: neither revoked nor past their validity.
+    /// Hook intake reads them after it records its observation, so an
+    /// allocation that commits later inherits the observation instead.
+    pub async fn live_entries(
+        &self,
+        pool: &ReservedPool,
+        requirement_id: &str,
+        subject: &StatusSubject,
+    ) -> Result<Vec<StatusEntry>, StatusError> {
+        validate_requirement_id(requirement_id)?;
+        let lookups = self.pseudonym_keys.lookup_pseudonyms(subject)?;
+        let lookups: Vec<&[u8]> = lookups
+            .iter()
+            .map(|pseudonym| pseudonym.as_bytes().as_slice())
+            .collect();
+        let client = pool.client().await?;
+        client
+            .query(&self.statements.live_entries, &[&requirement_id, &lookups])
+            .await
+            .map_err(|error| failed(&error))?
+            .iter()
+            .map(|row| {
+                let list_id = StatusListId::parse(row.get(0))?;
+                let idx = u32::try_from(row.get::<_, i32>(1))
+                    .map_err(|_| StatusError::InvalidInput("stored index is negative"))?;
+                Ok(StatusEntry::new(list_id, idx))
+            })
+            .collect()
     }
 
     /// Delete observations captured longer ago than `retention`, which the

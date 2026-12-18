@@ -1826,6 +1826,61 @@ fn openapi_document(
                     }
                 }
             },
+            "/status/v1/source-changes": {
+                "post": {
+                    "operationId": "receiveStatusSourceChange",
+                    "summary": "Receive one signed source record change for credential status",
+                    "description": "Present only when the runtime configuration lists a credential status hook source. The body is one Standard Webhooks delivery of a record change, signed with that publisher's key, inside the delivery freshness window, and naming that publisher as its source. The route takes no bearer token: the delivery signature is its authentication. Only a record subject is read; any other subject is refused. A requirement whose credentialStatus.sourceChanges names the publisher and the record type maps the record's projected values to its subject and the record's status value to suspended or revoked; a tombstone suspends. No delivery reinstates a credential. A change that maps to nothing, names an unmapped or missing value, or carries a revision not newer than the last one observed changes nothing and is still answered 204, so the publisher does not retry it.",
+                    "security": [],
+                    "parameters": [
+                        {
+                            "name": "webhook-id",
+                            "in": "header",
+                            "required": true,
+                            "description": "The delivery's event identifier; it equals the envelope id.",
+                            "schema": {"type": "string"}
+                        },
+                        {
+                            "name": "webhook-timestamp",
+                            "in": "header",
+                            "required": true,
+                            "description": "Unix seconds when the delivery was signed.",
+                            "schema": {"type": "string", "pattern": "^[0-9]+$"}
+                        },
+                        {
+                            "name": "webhook-signature",
+                            "in": "header",
+                            "required": true,
+                            "description": "Space-separated v1 HMAC-SHA256 signatures over the id, the timestamp and the exact body.",
+                            "schema": {"type": "string"}
+                        }
+                    ],
+                    "requestBody": {
+                        "required": true,
+                        "description": "The canonical hook envelope: id, type, source, time, subject, dataschema, data and causation. The data of a record change carries recordType, revision, trigger (created, patched or tombstoned), packageRevision and values.",
+                        "content": {"application/json": {"schema": {"type": "object"}}}
+                    },
+                    "responses": {
+                        "204": {"description": "Applied, unchanged, or changing nothing", "headers": response_headers(None)},
+                        "400": {
+                            "description": "The delivery verified but is not a record change this route reads, or its envelope is invalid",
+                            "headers": response_headers(None),
+                            "content": problem_content(&["evidence.invalid-request"])
+                        },
+                        "401": {
+                            "description": "The delivery's signature, freshness or publisher binding failed",
+                            "headers": response_headers(Some(("WWW-Authenticate", authentication_challenge_header()))),
+                            "content": problem_content(&["auth.invalid-credential"])
+                        },
+                        "405": {"description": "The method is not POST", "headers": response_headers(None)},
+                        "503": {
+                            "description": "The status ledger or the audit could not take the change; the publisher retries",
+                            "headers": response_headers(None),
+                            "content": problem_content(&["service.unavailable"])
+                        }
+                    }
+                }
+            },
             "/.well-known/oauth-protected-resource": {
                 "get": {
                     "operationId": "getProtectedResourceMetadata",
@@ -2422,6 +2477,7 @@ mod tests {
                 "/openapi.json",
                 "/ready",
                 "/status/v1/lists/{list_id}",
+                "/status/v1/source-changes",
                 "/v1/evidence",
                 "/v1/evidence-definitions",
                 "/v1/evidence/batch",

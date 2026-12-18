@@ -4179,6 +4179,33 @@ fn credential_status_binding_findings(
             "Write transport: verified-tls, or remove transport, and give the status database a certificate the runtime trusts.",
         );
     }
+    for requirement in &bundle.requirements {
+        let Some(mapping) = requirement
+            .credential_status
+            .as_ref()
+            .and_then(|declaration| declaration.source_changes.as_ref())
+        else {
+            continue;
+        };
+        if status
+            .hook_sources
+            .iter()
+            .any(|source| source.publisher == mapping.publisher)
+        {
+            continue;
+        }
+        find(
+            "evidence.runtime.credential-status-hook-source-unbound",
+            "/credentialStatus/hookSources".to_owned(),
+            BundleError::InvalidArtifact(ArtifactFault::new(
+                format!("{REQUIREMENT_ARTIFACT_PREFIX}{}", requirement.handle),
+                SchemaFault::because(
+                    "the requirement's credentialStatus.sourceChanges names a publisher that credentialStatus.hookSources in the runtime configuration does not list",
+                ),
+            )),
+            "Add the publisher with its hmacSha256KeyRef to credentialStatus.hookSources in the runtime file, or remove sourceChanges from the requirement.",
+        );
+    }
 }
 
 /// Prove the configured file provider's root before opening runtime secrets.

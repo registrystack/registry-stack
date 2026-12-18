@@ -44,6 +44,7 @@ use crate::status::{
     validate_key_separation, HolderDigestKeyRing, KeyError, KeyRing, KeyRole, KeySeparationError,
     KeyVersion, PseudonymKeyRing, StatusKey,
 };
+use registry_platform_crypto::delivery_signature::{DeliveryKey, DeliveryKeyError, DeliveryKeys};
 
 pub const MAX_CONFIG_BYTES: usize = 1024 * 1024;
 pub const MAX_SAFE_INTEGER: i64 = 9_007_199_254_740_991;
@@ -1642,6 +1643,18 @@ impl EvidenceConfig {
                 )
                 .at(format!("{at}/credentialStatus"));
             }
+            if let Some(mapping) = requirement
+                .credential_status
+                .as_ref()
+                .and_then(|status| status.source_changes.as_ref())
+            {
+                if let Err((member, reason)) =
+                    mapping.validate(&requirement.subject_roles, &self.selector_profiles)
+                {
+                    return invalid(reason)
+                        .at(format!("{at}/credentialStatus/sourceChanges{member}"));
+                }
+            }
             require_status_for_long_validity(
                 requirement.validity_seconds.get(),
                 requirement.credential_status.is_some(),
@@ -2855,6 +2868,29 @@ pub struct CredentialStatusRuntimeConfig {
     pub list_lifetime_seconds: BoundedU32<120, 604_800>,
     #[serde(default = "default_staleness_bound_hours")]
     pub staleness_bound_hours: BoundedU32<1, 720>,
+    /// The publishers whose signed source changes Evidence accepts, each with
+    /// its Standard Webhooks keys. Absent, the source-change route is not
+    /// mounted and only operators change status.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hook_sources: Vec<HookSourceConfig>,
+}
+
+/// The most publishers one `credentialStatus.hookSources` list names.
+pub const MAXIMUM_HOOK_SOURCES: usize = 16;
+
+/// One publisher of signed source changes and the Standard Webhooks keys it
+/// signs with.
+#[derive(Debug, Clone, Eq, PartialEq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct HookSourceConfig {
+    /// The absolute URI the publisher's hooks carry as their source, as a
+    /// requirement's `sourceChanges.publisher` names it.
+    pub publisher: ExternalId,
+    /// Reference to 32 to 64 exact key bytes shared only with this publisher.
+    pub hmac_sha256_key_ref: SecretReference,
+    /// Optional previous key accepted during rotation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub previous_hmac_sha256_key_ref: Option<SecretReference>,
 }
 
 /// One status key ring: the current key, used for every write, and earlier
@@ -2993,6 +3029,32 @@ impl CredentialStatusRuntimeConfig {
                 ));
             }
         }
+        if self.hook_sources.len() > MAXIMUM_HOOK_SOURCES {
+            findings.push(RuntimeFinding::at_key(
+                RUNTIME_CREDENTIAL_STATUS_CODE,
+                "/credentialStatus/hookSources",
+                ConfigError::Invalid("credentialStatus.hookSources names at most 16 publishers"),
+                "List at most 16 publishers under hookSources.",
+            ));
+        }
+        for (index, source) in self.hook_sources.iter().enumerate() {
+            let cause = if validate_uri(source.publisher.as_str()).is_err() {
+                "a hook source publisher must be an absolute URI"
+            } else if self.hook_sources[..index]
+                .iter()
+                .any(|earlier| earlier.publisher == source.publisher)
+            {
+                "credentialStatus.hookSources names one publisher twice"
+            } else {
+                continue;
+            };
+            findings.push(RuntimeFinding::at_value(
+                RUNTIME_CREDENTIAL_STATUS_CODE,
+                &format!("{AT}/hookSources/{index}/publisher"),
+                ConfigError::Invalid(cause),
+                "Name each publisher once, by the absolute URI its hooks carry as their source.",
+            ));
+        }
         if !providers_enabled {
             return;
         }
@@ -3005,6 +3067,19 @@ impl CredentialStatusRuntimeConfig {
         for (ring_member, ring) in rings {
             for (member, key) in ring.keys(&format!("{AT}/{ring_member}")) {
                 references.push((format!("{member}/keyRef"), key.key_ref.as_str()));
+            }
+        }
+        for (index, source) in self.hook_sources.iter().enumerate() {
+            let member = format!("{AT}/hookSources/{index}");
+            references.push((
+                format!("{member}/hmacSha256KeyRef"),
+                source.hmac_sha256_key_ref.as_str(),
+            ));
+            if let Some(previous) = &source.previous_hmac_sha256_key_ref {
+                references.push((
+                    format!("{member}/previousHmacSha256KeyRef"),
+                    previous.as_str(),
+                ));
             }
         }
         for (pointer, reference) in references {
@@ -3142,6 +3217,63 @@ impl CredentialStatusRuntimeConfig {
             CredentialStatusStartupFault::key(pointer, separation_cause(error))
         })?;
         Ok((pseudonym, holder))
+    }
+}
+
+impl CredentialStatusRuntimeConfig {
+    /// Resolve the Standard Webhooks keys of every hook source through
+    /// `secrets`, in list order. A refusal names the key reference member
+    /// and a closed cause, never the key or its length.
+    pub fn resolve_hook_keys(
+        &self,
+        secrets: &crate::secrets::SecretResolver,
+    ) -> Result<Vec<(ExternalId, DeliveryKeys)>, CredentialStatusStartupFault> {
+        self.hook_sources
+            .iter()
+            .enumerate()
+            .map(|(index, source)| {
+                let at = format!("/credentialStatus/hookSources/{index}");
+                let current_at = format!("{at}/hmacSha256KeyRef");
+                let previous_at = format!("{at}/previousHmacSha256KeyRef");
+                let current = resolve_hook_key(secrets, &source.hmac_sha256_key_ref, &current_at)?;
+                let previous = source
+                    .previous_hmac_sha256_key_ref
+                    .as_ref()
+                    .map(|reference| resolve_hook_key(secrets, reference, &previous_at))
+                    .transpose()?;
+                let keys = DeliveryKeys::new(current, previous).map_err(|error| {
+                    CredentialStatusStartupFault::key(previous_at, hook_key_cause(&error))
+                })?;
+                Ok((source.publisher.clone(), keys))
+            })
+            .collect()
+    }
+}
+
+fn resolve_hook_key(
+    secrets: &crate::secrets::SecretResolver,
+    reference: &SecretReference,
+    pointer: &str,
+) -> Result<DeliveryKey, CredentialStatusStartupFault> {
+    let material = secrets.resolve(reference.as_str()).map_err(|_| {
+        CredentialStatusStartupFault::key(pointer, "the secret reference could not be resolved")
+    })?;
+    DeliveryKey::new(material.expose_secret())
+        .map_err(|error| CredentialStatusStartupFault::key(pointer, hook_key_cause(&error)))
+}
+
+fn hook_key_cause(error: &DeliveryKeyError) -> &'static str {
+    match error {
+        DeliveryKeyError::TooShort { .. } => "a hook key must hold at least 32 bytes",
+        DeliveryKeyError::TooLong { .. } => {
+            "a hook key must hold at most 64 bytes; check for a trailing newline"
+        }
+        DeliveryKeyError::SecretText => {
+            "a hook key starts with whsec_; store the exact key bytes instead"
+        }
+        DeliveryKeyError::PreviousEqualsCurrent => {
+            "the previous hook key equals the current one; keep the old bytes behind previousHmacSha256KeyRef"
+        }
     }
 }
 
@@ -5683,11 +5815,122 @@ pub struct RequirementConfig {
     pub credential_status: Option<CredentialStatusDeclaration>,
 }
 
-/// A requirement's `credentialStatus` declaration. It has no members yet and
-/// is written `{}`.
+/// A requirement's `credentialStatus` declaration, written `{}` when only
+/// operators change status.
+#[derive(Debug, Clone, Default, Eq, PartialEq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CredentialStatusDeclaration {
+    /// How signed source changes from one publisher move the status of this
+    /// requirement's credentials. Absent, only operators change status. The
+    /// key is omitted when absent, so `{}` keeps its projection.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_changes: Option<SourceChangeMapping>,
+}
+
+/// The most source values one `statusValues` mapping names.
+pub const MAXIMUM_STATUS_VALUES: usize = 64;
+/// The longest source status value a mapping names, in bytes.
+pub const MAXIMUM_STATUS_VALUE_BYTES: usize = 256;
+/// The default reconciliation guard: the largest share of live entries one
+/// reconciliation run may change, in percent.
+pub const DEFAULT_MAXIMUM_CHANGE_PERCENT: u32 = 5;
+
+/// The source-change mapping of one requirement: which publisher's record
+/// changes concern it, how a record's projected values name the subject, and
+/// which source status values suspend or revoke its credentials.
+#[derive(Debug, Clone, Eq, PartialEq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SourceChangeMapping {
+    /// The absolute URI the publisher's hooks carry as their source; the
+    /// runtime file's `credentialStatus.hookSources` binds its keys.
+    pub publisher: ExternalId,
+    /// Raised by the owner on every change to this mapping.
+    pub mapping_version: BoundedU32<1, 2_147_483_647>,
+    /// The source record type, as the publisher's hooks carry it.
+    pub record_type: ExternalId,
+    /// Every selector field of the requirement's lookup, each named by the
+    /// source field that carries it.
+    pub fields: OrderedMap<ExternalId>,
+    /// The source field that carries the record's status.
+    pub status_field: ExternalId,
+    /// What each named source status value means here. A value it does not
+    /// name changes nothing.
+    pub status_values: OrderedMap<MappedStatus>,
+    /// The reconciliation guard, in percent of live entries.
+    #[serde(default = "default_maximum_change_percent")]
+    pub maximum_change_percent: BoundedU32<1, 100>,
+}
+
+/// The status a source value maps to.
 #[derive(Debug, Clone, Copy, Eq, PartialEq, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct CredentialStatusDeclaration {}
+#[serde(rename_all = "kebab-case")]
+pub enum MappedStatus {
+    Valid,
+    Suspended,
+    Revoked,
+}
+
+fn default_maximum_change_percent() -> BoundedU32<1, 100> {
+    BoundedU32::new(DEFAULT_MAXIMUM_CHANGE_PERCENT)
+        .expect("the maximum change percent default is in bounds")
+}
+
+impl SourceChangeMapping {
+    /// The rules that need the requirement's subject roles and the bundle's
+    /// lookups. Each refusal names the member at fault, relative to the
+    /// mapping, and no source value.
+    fn validate(
+        &self,
+        subject_roles: &[SubjectRole],
+        selector_profiles: &OrderedMap<SelectorProfile>,
+    ) -> Result<(), (&'static str, &'static str)> {
+        validate_uri(self.publisher.as_str()).map_err(|_| {
+            (
+                "/publisher",
+                "sourceChanges.publisher must be an absolute URI",
+            )
+        })?;
+        let profile = match subject_roles {
+            [role] if role.selector_profiles.len() == 1 => role
+                .selector_profiles
+                .first()
+                .and_then(|profile| selector_profiles.get(profile)),
+            _ => None,
+        }
+        .ok_or((
+            "",
+            "sourceChanges requires a requirement with one subject role and one lookup",
+        ))?;
+        let exact = self.fields.len() == profile.fields.len()
+            && profile
+                .fields
+                .keys()
+                .all(|field| self.fields.contains_key(field));
+        if !exact {
+            return Err((
+                "/fields",
+                "sourceChanges.fields must name exactly the selector fields of the requirement's lookup",
+            ));
+        }
+        if self.status_values.is_empty() || self.status_values.len() > MAXIMUM_STATUS_VALUES {
+            return Err((
+                "/statusValues",
+                "sourceChanges.statusValues must name between 1 and 64 source values",
+            ));
+        }
+        if self.status_values.keys().any(|value| {
+            value.is_empty()
+                || value.len() > MAXIMUM_STATUS_VALUE_BYTES
+                || value.chars().any(char::is_control)
+        }) {
+            return Err((
+                "/statusValues",
+                "a sourceChanges.statusValues source value must be 1 to 256 bytes with no control characters",
+            ));
+        }
+        Ok(())
+    }
+}
 
 /// The public-check declaration of one requirement: which Source fact carries
 /// the check code, and which two concepts form the public answer.
@@ -15558,6 +15801,183 @@ outboundTls:
             assert_eq!(decode_cause(&document), "config.unknown-key");
         }
 
+        /// The source-change mapping the tests start from: every selector
+        /// field of `person-demographics-v1`, named by a source field.
+        const MAPPING: &str = "    credentialStatus:
+      sourceChanges:
+        publisher: https://registry.example.org
+        mappingVersion: 3
+        recordType: person
+        fields:
+          given_name: givenName
+          family_name: familyName
+          birth_date: birthDate
+        statusField: status
+        statusValues:
+          active: valid
+          paused: suspended
+          withdrawn: revoked
+";
+
+        fn mapping_document(mapping: &str) -> String {
+            edited(&declaring_document(), "    credentialStatus: {}\n", mapping)
+        }
+
+        fn mapping_reason_and_path(mapping: &str) -> (&'static str, String) {
+            bundle_reason_and_path(&mapping_document(mapping))
+        }
+
+        #[test]
+        fn a_source_change_mapping_reads_with_its_default_guard_and_matches_the_contract() {
+            let document = mapping_document(MAPPING);
+            let config = EvidenceConfig::parse_yaml(document.as_bytes()).unwrap();
+            let mapping = config.requirements[0]
+                .credential_status
+                .as_ref()
+                .and_then(|status| status.source_changes.as_ref())
+                .expect("the mapping is read");
+            assert_eq!(mapping.publisher.as_str(), "https://registry.example.org");
+            assert_eq!(mapping.mapping_version.get(), 3);
+            assert_eq!(mapping.record_type.as_str(), "person");
+            assert_eq!(
+                mapping.fields.get("birth_date").map(ExternalId::as_str),
+                Some("birthDate")
+            );
+            assert_eq!(mapping.status_field.as_str(), "status");
+            assert_eq!(
+                mapping.status_values.iter().collect::<Vec<_>>(),
+                vec![
+                    ("active", &MappedStatus::Valid),
+                    ("paused", &MappedStatus::Suspended),
+                    ("withdrawn", &MappedStatus::Revoked),
+                ]
+            );
+            assert_eq!(mapping.maximum_change_percent.get(), 5);
+            assert!(bundle_contract_validator()
+                .is_valid(&bundle_contract_instance(document.as_bytes())));
+        }
+
+        #[test]
+        fn source_change_fields_must_be_exactly_the_lookup_fields() {
+            for fields in [
+                "          given_name: givenName\n          family_name: familyName\n",
+                "          given_name: givenName\n          family_name: familyName\n          birth_date: birthDate\n          nickname: nick\n",
+                "          given_name: givenName\n          family_name: familyName\n          birthday: birthDate\n",
+            ] {
+                let mapping = MAPPING.replace(
+                    "          given_name: givenName\n          family_name: familyName\n          birth_date: birthDate\n",
+                    fields,
+                );
+                let (reason, path) = mapping_reason_and_path(&mapping);
+                assert_eq!(
+                    reason,
+                    "sourceChanges.fields must name exactly the selector fields of the requirement's lookup"
+                );
+                assert_eq!(path, "/requirements/0/credentialStatus/sourceChanges/fields");
+            }
+        }
+
+        #[test]
+        fn empty_status_values_are_refused() {
+            let mapping = MAPPING.replace(
+                "        statusValues:\n          active: valid\n          paused: suspended\n          withdrawn: revoked\n",
+                "        statusValues: {}\n",
+            );
+            let (reason, path) = mapping_reason_and_path(&mapping);
+            assert_eq!(
+                reason,
+                "sourceChanges.statusValues must name between 1 and 64 source values"
+            );
+            assert_eq!(
+                path,
+                "/requirements/0/credentialStatus/sourceChanges/statusValues"
+            );
+        }
+
+        #[test]
+        fn a_source_value_mapped_twice_is_refused() {
+            let mapping = MAPPING.replace(
+                "          withdrawn: revoked\n",
+                "          withdrawn: revoked\n          active: suspended\n",
+            );
+            let document = mapping_document(&mapping);
+            let Err(ConfigError::Refused(report)) = EvidenceConfig::parse_yaml(document.as_bytes())
+            else {
+                panic!("a repeated source value is refused by the reader");
+            };
+            let rendered = render_refusal(&report);
+            assert!(rendered.contains("yaml.duplicate-key"), "{rendered}");
+            assert!(
+                rendered.contains("/credentialStatus/sourceChanges/statusValues"),
+                "{rendered}"
+            );
+        }
+
+        #[test]
+        fn a_status_outside_valid_suspended_and_revoked_is_refused() {
+            let mapping = MAPPING.replace("withdrawn: revoked", "withdrawn: expired");
+            assert!(EvidenceConfig::parse_yaml(mapping_document(&mapping).as_bytes()).is_err());
+            assert!(
+                !bundle_contract_validator().is_valid(&bundle_contract_instance(
+                    mapping_document(&mapping).as_bytes()
+                ))
+            );
+        }
+
+        #[test]
+        fn source_change_bounds_are_refused_outside_their_ranges() {
+            for (from, to) in [
+                ("mappingVersion: 3", "mappingVersion: 0"),
+                (
+                    "        statusField: status\n",
+                    "        statusField: status\n        maximumChangePercent: 0\n",
+                ),
+                (
+                    "        statusField: status\n",
+                    "        statusField: status\n        maximumChangePercent: 101\n",
+                ),
+            ] {
+                let document = mapping_document(&MAPPING.replace(from, to));
+                assert!(
+                    EvidenceConfig::parse_yaml(document.as_bytes()).is_err(),
+                    "{to} is refused"
+                );
+                assert!(
+                    !bundle_contract_validator()
+                        .is_valid(&bundle_contract_instance(document.as_bytes())),
+                    "{to} is refused by the contract"
+                );
+            }
+            let (reason, path) = mapping_reason_and_path(
+                &MAPPING.replace("https://registry.example.org", "registry example"),
+            );
+            assert_eq!(reason, "sourceChanges.publisher must be an absolute URI");
+            assert_eq!(
+                path,
+                "/requirements/0/credentialStatus/sourceChanges/publisher"
+            );
+        }
+
+        #[test]
+        fn a_requirement_with_two_lookups_cannot_map_source_changes() {
+            let document = edited(
+                &mapping_document(MAPPING),
+                "        lookups:\n          - person-demographics-v1\n    referenceFrameworks:",
+                "        lookups:\n          - person-demographics-v1\n          - person-demographics-v2\n    referenceFrameworks:",
+            );
+            let document = edited(
+                &document,
+                "lookups:\n  person-demographics-v1:\n",
+                "lookups:\n  person-demographics-v2:\n    maximumAggregateBytes: 420\n    fields:\n      given_name:\n        type: string\n        minimumBytes: 1\n        maximumBytes: 200\n  person-demographics-v1:\n",
+            );
+            let (reason, path) = bundle_reason_and_path(&document);
+            assert_eq!(
+                reason,
+                "sourceChanges requires a requirement with one subject role and one lookup"
+            );
+            assert_eq!(path, "/requirements/0/credentialStatus/sourceChanges");
+        }
+
         #[test]
         fn a_deployment_without_credential_status_needs_no_status_configuration() {
             let runtime = RuntimeConfig::parse_yaml(RUNTIME.as_bytes()).unwrap();
@@ -15702,6 +16122,82 @@ outboundTls:
                 findings[0].pointer,
                 "/credentialStatus/holderDigestKeys/current/keyRef"
             );
+        }
+
+        const HOOK_SOURCES: &str = "  hookSources:
+    - publisher: https://registry.example.org
+      hmacSha256KeyRef: secret:file/status-hook-key
+      previousHmacSha256KeyRef: secret:file/status-hook-key-previous
+";
+
+        #[test]
+        fn hook_sources_read_and_match_the_contract() {
+            let document = runtime_with(&format!("{STATUS_BLOCK}{HOOK_SOURCES}"));
+            let runtime = RuntimeConfig::parse_yaml(document.as_bytes()).unwrap();
+            let sources = &runtime.credential_status.as_ref().unwrap().hook_sources;
+            assert_eq!(sources.len(), 1);
+            assert_eq!(
+                sources[0].publisher.as_str(),
+                "https://registry.example.org"
+            );
+            assert!(sources[0].previous_hmac_sha256_key_ref.is_some());
+            assert!(findings_of(&format!("{STATUS_BLOCK}{HOOK_SOURCES}")).is_empty());
+            assert!(runtime_contract_validator()
+                .is_valid(&bundle_contract_instance(document.as_bytes())));
+            let written = serde_norway::to_string(&runtime).unwrap();
+            assert_eq!(
+                RuntimeConfig::parse_yaml(written.as_bytes()).unwrap(),
+                runtime
+            );
+            // Absent, the block serializes without the member.
+            let plain = RuntimeConfig::parse_yaml(runtime_with(STATUS_BLOCK).as_bytes()).unwrap();
+            let serialized = serde_json::to_value(&plain).unwrap();
+            assert!(serialized["credentialStatus"].get("hookSources").is_none());
+        }
+
+        #[test]
+        fn a_hook_source_named_twice_or_not_by_a_uri_is_refused() {
+            let twice = format!(
+                "{STATUS_BLOCK}{HOOK_SOURCES}    - publisher: https://registry.example.org\n      hmacSha256KeyRef: secret:file/status-hook-key-2\n"
+            );
+            let findings = findings_of(&twice);
+            assert_eq!(findings.len(), 1);
+            assert_eq!(
+                findings[0].pointer,
+                "/credentialStatus/hookSources/1/publisher"
+            );
+            assert_eq!(
+                findings[0].message(),
+                "credentialStatus.hookSources names one publisher twice"
+            );
+            let relative = format!(
+                "{STATUS_BLOCK}{}",
+                HOOK_SOURCES.replace("https://registry.example.org", "registry example")
+            );
+            let findings = findings_of(&relative);
+            assert_eq!(findings.len(), 1);
+            assert_eq!(
+                findings[0].pointer,
+                "/credentialStatus/hookSources/0/publisher"
+            );
+        }
+
+        #[test]
+        fn a_hook_key_reference_through_a_disabled_provider_is_refused() {
+            let block = format!(
+                "{STATUS_BLOCK}{}",
+                HOOK_SOURCES.replace(
+                    "secret:file/status-hook-key-previous",
+                    "secret:env/STATUS_HOOK_KEY_PREVIOUS"
+                )
+            );
+            let findings = findings_of(&block);
+            assert_eq!(findings.len(), 1);
+            assert_eq!(
+                findings[0].pointer,
+                "/credentialStatus/hookSources/0/previousHmacSha256KeyRef"
+            );
+            assert!(!findings[0].message().contains("STATUS_HOOK_KEY"));
         }
 
         #[test]

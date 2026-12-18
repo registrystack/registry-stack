@@ -17,8 +17,8 @@ use registry_adapter_engine::route::EvidenceHttpDiagnostic;
 use registry_platform_audit::{AuditDestination, AuditError, AuditProfile};
 use registry_platform_authcommon::{DeclaredScope, FailedCheck, RefusalNote};
 use registry_platform_crypto::{
-    LocalJwkSigner, PrivateJwk, SigningProvider, TransitInitializationError, TransitSigner,
-    TransitSignerConfig,
+    delivery_signature::DeliveryKeys, LocalJwkSigner, PrivateJwk, SigningProvider,
+    TransitInitializationError, TransitSigner, TransitSignerConfig,
 };
 use registry_platform_httpsec::TraceId;
 use registry_platform_oidc::{
@@ -79,9 +79,10 @@ use crate::{
     signing::{EvidenceSigner, EvidenceSigningError},
     status::{
         AllocationFields, CredentialMembers, CredentialStatus, EntryStatus, HolderDigestKeyRing,
-        HolderKeyThumbprint, PseudonymKeyRing, PublicationReport, SourceRead, StatusError,
-        StatusListPublisher, StatusSubject,
+        HolderKeyThumbprint, MappingRegistration, PseudonymKeyRing, PublicationReport, SourceRead,
+        StatusError, StatusListPublisher, StatusSubject,
     },
+    status_source_changes::SourceChangeIntake,
     EVIDENCE_DEFINITIONS_SCHEMA_V1, EVIDENCE_JWS_MEDIA_TYPE, EVIDENCE_REQUEST_BATCH_MEDIA_TYPE,
     EVIDENCE_REQUEST_BATCH_SCHEMA_V1, EVIDENCE_SD_JWT_VC_BATCH_MEDIA_TYPE,
     EVIDENCE_SD_JWT_VC_MEDIA_TYPE, EVIDENCE_UNSIGNED_ENVELOPE_SCHEMA_V1,
@@ -322,6 +323,9 @@ pub struct ValidatedSecretMaterial {
     /// The resolved credential status key rings, when the runtime file has
     /// a `credentialStatus` block.
     pub status_keys: Option<(PseudonymKeyRing, HolderDigestKeyRing)>,
+    /// The resolved Standard Webhooks keys of each credential status hook
+    /// source, by publisher. Empty when none is configured.
+    pub hook_keys: Vec<(registry_platform_yaml::ExternalId, DeliveryKeys)>,
 }
 
 /// Secret-derived material needed to prepare an independent verification
@@ -370,6 +374,13 @@ pub async fn validate_secret_material(
         })
         .transpose()
         .map_err(RuntimeInitializationError::CredentialStatus)?;
+    let hook_keys = runtime
+        .credential_status
+        .as_ref()
+        .map(|status| status.resolve_hook_keys(secrets))
+        .transpose()
+        .map_err(RuntimeInitializationError::CredentialStatus)?
+        .unwrap_or_default();
 
     Ok(ValidatedSecretMaterial {
         audit_secret,
@@ -377,6 +388,7 @@ pub async fn validate_secret_material(
         signer: verification.signer,
         jwks: verification.jwks,
         status_keys,
+        hook_keys,
     })
 }
 
@@ -581,6 +593,9 @@ pub struct EvidenceRuntime {
     /// The open credential status ledger, present when the runtime file has
     /// a `credentialStatus` block and a requirement declares status.
     credential_status: Option<Arc<CredentialStatus>>,
+    /// The source-change intake, present when the ledger is open and the
+    /// runtime file names a hook source. The intake route exists only then.
+    source_changes: Option<Arc<SourceChangeIntake>>,
 }
 
 #[async_trait]
@@ -883,6 +898,43 @@ async fn open_credential_status<A>(
     })
 }
 
+/// Build the source-change intake when the ledger is open and the runtime
+/// file names a hook source, and register its mapping version with the
+/// ledger. A superseded registration still starts: the ledger refuses every
+/// hook this process presents until it restarts on the current bundle.
+async fn open_source_changes<A>(
+    startup: &mut Startup<A>,
+    credential_status: Option<&Arc<CredentialStatus>>,
+) -> Result<Option<Arc<SourceChangeIntake>>, RuntimeInitializationError> {
+    let hook_keys = std::mem::take(&mut startup.material.hook_keys);
+    let Some(status) = credential_status else {
+        return Ok(None);
+    };
+    if hook_keys.is_empty() {
+        return Ok(None);
+    }
+    let intake = SourceChangeIntake::new(&startup.kernel.bundle().config, hook_keys);
+    if let Some(version) = intake.mapping_version() {
+        let registration = status
+            .ledger()
+            .register_mapping_version(status.reserved(), version)
+            .await
+            .map_err(|error| {
+                RuntimeInitializationError::CredentialStatusUnavailable(status_unavailable_cause(
+                    &error,
+                ))
+            })?;
+        if let MappingRegistration::Superseded { highest } = registration {
+            tracing::warn!(
+                mapping_version = version.get(),
+                highest_mapping_version = highest.get(),
+                "a newer source-change mapping version is registered; this process applies no source change until it restarts on the current bundle"
+            );
+        }
+    }
+    Ok(Some(Arc::new(intake)))
+}
+
 /// The closed text of a status database failure that lies with the
 /// dependency.
 fn status_unavailable_cause(error: &StatusError) -> &'static str {
@@ -1017,6 +1069,7 @@ impl EvidenceRuntime {
         )
         .await?;
         let credential_status = open_credential_status(&mut startup).await?;
+        let source_changes = open_source_changes(&mut startup, credential_status.as_ref()).await?;
         let status_lists = credential_status
             .as_ref()
             .map(|status| Arc::clone(status.publisher()));
@@ -1035,6 +1088,7 @@ impl EvidenceRuntime {
             source_diagnostics: startup.source_diagnostics,
             status_lists,
             credential_status,
+            source_changes,
         })
     }
 
@@ -1043,10 +1097,21 @@ impl EvidenceRuntime {
         self.credential_status.as_ref()
     }
 
+    /// The source-change intake, if this deployment accepts signed source
+    /// changes.
+    pub fn source_change_intake(&self) -> Option<&Arc<SourceChangeIntake>> {
+        self.source_changes.as_ref()
+    }
+
     /// Attach a status list publisher with no ledger behind this runtime.
     /// Startup sets the publisher of the ledger it opens itself.
     pub fn attach_status_lists(&mut self, publisher: Arc<StatusListPublisher>) {
         self.status_lists = Some(publisher);
+    }
+
+    /// The audit log every record of this runtime is written through.
+    pub(crate) fn audit(&self) -> &EvidenceAuditLog {
+        &self.audit
     }
 
     /// The attached status list publisher, if any.

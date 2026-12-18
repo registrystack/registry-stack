@@ -144,3 +144,38 @@ fn ten_years_of_validity_with_credential_status_raises_no_status_diagnostic() {
         assert!(diagnostics_with_code(&report, code).is_empty(), "{report}");
     }
 }
+
+#[test]
+fn source_change_fields_that_are_not_the_lookup_fields_are_an_authoring_diagnostic() {
+    let project = tempfile::tempdir().expect("temporary project");
+    copy_tree(
+        &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../products/evidence/examples/standalone"),
+        project.path(),
+    );
+    let path = project.path().join("evidence.yaml");
+    let authored = fs::read_to_string(&path).unwrap();
+    let anchor = "    validitySeconds: 300\n    subjectBinding: audience-scoped\n    representations:\n    - signed-jws\n    observationTimezone: Asia/Bangkok\n    fixtures: fixtures/adult-status.yaml\n";
+    assert!(authored.contains(anchor));
+    let declared = format!(
+        "{}{}    credentialStatus:\n      sourceChanges:\n        publisher: https://registry.example.org\n        mappingVersion: 1\n        recordType: person\n        fields:\n          nickname: nick\n        statusField: status\n        statusValues:\n          withdrawn: revoked\n",
+        anchor[..anchor.find("    observationTimezone").unwrap()]
+            .replace("    - signed-jws\n", "    - sd-jwt-vc\n"),
+        &anchor[anchor.find("    observationTimezone").unwrap()..],
+    );
+    fs::write(&path, authored.replacen(anchor, &declared, 1)).unwrap();
+
+    let (code, report) = check(project.path());
+    assert_eq!(code, Some(1), "{report}");
+    let diagnostics = report["diagnostics"].as_array().expect("diagnostics");
+    let diagnostic = diagnostics
+        .iter()
+        .find(|diagnostic| diagnostic["code"] == "evidence.project.credential-status-source-fields")
+        .unwrap_or_else(|| panic!("no source-change diagnostic: {report}"));
+    assert_eq!(
+        diagnostic["path"],
+        "/assertionDefinitions/adult-status/credentialStatus/sourceChanges/fields",
+        "{report}"
+    );
+    let action = diagnostic["suggestedAction"].as_str().unwrap();
+    assert!(action.contains("selector field"), "{action}");
+}
