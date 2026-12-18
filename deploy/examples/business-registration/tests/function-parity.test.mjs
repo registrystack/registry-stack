@@ -10,19 +10,20 @@
 import assert from 'node:assert/strict'
 import { channel } from 'node:diagnostics_channel'
 import { once } from 'node:events'
-import { cp, mkdtemp, readFile, rm } from 'node:fs/promises'
+import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { request as httpRequest } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { after, before, test } from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
 import { pathToFileURL } from 'node:url'
+import pg from 'pg'
 import problemMarkers from '../../../../crates/registry-session/tests/fixtures/function-problem-markers.json' with { type: 'json' }
 import { bundleDigest, startHost } from '../host.mjs'
 import { assertRawBytesEqual, rawHttpRequest } from './raw-http.mjs'
 import {
   clientPackage, deadlineFunctions, defaultBodyBytes, deterministicEncodedPayload, manifestTimeoutsMs, permitReviewBundle,
-  probeHeaders, startSession, stubBreg, transportHeaders,
+  probeHeaders, startSession, stubBreg, transportHeaders, webhookCaller,
 } from './service-bundle.mjs'
 import { assertClockAnswer, assertCut, assertLargeDownload, assertNextBytes, assertSseAnswer } from './stream-answers.mjs'
 
@@ -37,6 +38,8 @@ const publicOrigin = 'https://apply.example.test'
 const application = { applicationId: 'application-1', revisionId: 'revision-1', activity: 'Night roadworks', site: 'Harbour road' }
 const json = body => JSON.stringify(body)
 const callIdShape = /^[0-9a-f]{32}$/u
+// When the stand-in for Session's webhook check received each delivery.
+const receivedAt = '2026-12-18T09:00:00.000Z'
 
 // Each case names a function and sends a page request body.
 // The page listener has no bearer check, so no page case is refused for its bearer: Session's
@@ -58,6 +61,8 @@ let devSession
 let reference
 let development
 let gateway
+let webhookHost
+let webhookGateway
 
 // One line of a function's log, as rstack dev's run.mjs shows it.
 const functionLogLine = ({ level, function: name, callId, message }) =>
@@ -86,7 +91,7 @@ before(async () => {
   const { functionHostAuthorizer, startFunctionHost } = await import(new URL('host.mjs', preview).href)
   const { previewPolicy, startPreviewGateway } = await import(new URL('gateway.mjs', preview).href)
   const { createCallPasses } = await import(new URL('call-pass.mjs', preview).href)
-  const { manifestFunctionLimits, machineFunctions } = await import(new URL('config.mjs', preview).href)
+  const { manifestFunctionLimits, machineFunctions, functionProducts } = await import(new URL('config.mjs', preview).href)
   const functionLimits = manifestFunctionLimits(manifest.preview, manifest.functions)
   const limit = 16 + Object.values(functionLimits).reduce((sum, limits) => sum + limits.concurrency.perCaller, 0)
   const passes = createCallPasses({ limit })
@@ -129,10 +134,39 @@ before(async () => {
     session: devSession.gatewaySession(),
   })
   assert.deepEqual(JSON.parse(await readFile(join(bundle, 'manifest.json'), 'utf8')).preview.coordinatorFunctions, ['digest-application'])
+
+  // A delivery reaches the rstack dev function host only through its gateway's webhook route,
+  // after Session's webhook check, and the host serves webhook functions from a generation, as
+  // run.mjs serves every function. So the webhook cases run through a second gateway, in front
+  // of a stand-in for that check, to a host that serves the same handlers as one generation.
+  const { createSessionGateway } = await import(new URL('session-gateway.mjs', preview).href)
+  const webhookCheck = await devSession.startWebhookCheck({ receivedAt })
+  const generation = {
+    id: 1, handlers, policy: previewPolicy(manifest.preview), declarationDigest: manifest.declarationDigest,
+    functionLimits, functionTimeouts: timeouts, functionProducts: functionProducts(manifest), functionServiceProducts: {},
+    machineFunctions: new Set(machineFunctions(manifest)),
+  }
+  const generations = { current: () => generation, get: id => id === 1 ? generation : undefined, hold: () => () => {}, warn() {} }
+  webhookHost = await startFunctionHost(undefined, {
+    authorize: functionHostAuthorizer(hostKey), coordinatorOnly: previewPolicy(manifest.preview).coordinatorFunctions,
+    machineFunctions: new Set(machineFunctions(manifest)), generations,
+  })
+  webhookGateway = await startPreviewGateway({
+    origin: null, port: 0, productId: manifest.product.id, breg: breg.origin, application: webhookHost.origin,
+    functionKey: hostKey, publicDirectory: join(devBundle, manifest.staticOutput), preview: manifest.preview,
+    declarationDigest: manifest.declarationDigest, passes, functionLimits,
+    functionTimeouts: timeouts, generations,
+    session: createSessionGateway({
+      publicOrigin: webhookCheck, checkOrigin: webhookCheck, passCheckOrigin: webhookCheck, webhookCheckOrigin: webhookCheck,
+      timeoutMilliseconds: 2_000,
+    }),
+  })
 })
 
 
 after(async () => {
+  await webhookGateway?.close()
+  await webhookHost?.close()
   await gateway?.close()
   await reference?.close()
   await development?.close()
@@ -1030,3 +1064,163 @@ function assertDeadlineLogs(errors, name, message, callIds) {
     level: 'error', function: name, message,
   })
 }
+
+// A provider's delivery, with its Standard Webhooks headers, a header of its own and the
+// credentials and key no delivery hands on. Neither stand-in checks the signature:
+// crates/registry-session/tests/webhook.rs covers verification.
+const delivery = event => ({
+  'content-type': 'application/json', 'webhook-id': event, 'webhook-timestamp': '1797584400',
+  'webhook-signature': 'v1,c3ludGhldGljLXNpZ25hdHVyZQ', 'x-provider-extra': 'kept',
+  authorization: 'Bearer provider.credential', cookie: 'session=provider', 'idempotency-key': 'provider-key',
+})
+const deliveryBody = '{"amount":"12.50","note":"synthetic"}'
+
+// A delivery as the provider sends it to rstack dev's gateway, and as Session's webhook check
+// and Envoy hand it to the reference host: on the function's own path, with the call headers
+// the check sets and without the headers it removes.
+const toDevWebhook = (name, { method = 'POST', headers = delivery('msg_parity'), body = deliveryBody } = {}) =>
+  seen(fetch(webhookGateway.origin + '/api/webhooks/functions/' + name, { method, headers, body, redirect: 'manual' }))
+const toReferenceWebhook = (name, { headers = delivery('msg_parity'), body = deliveryBody } = {}) =>
+  seen(session.call(reference.functionsOrigin + '/api/functions/' + name, name, {
+    headers, body, caller: webhookCaller, webhook: { event: headers['webhook-id'], receivedAt },
+  }))
+
+// Both hosts hand the handler the verified caller and delivery context, the exact body and the
+// provider's own headers, its Standard Webhooks headers included, and neither hands on the
+// provider's credential or cookie. The binding keys the call on the event, so the provider's
+// Idempotency-Key reaches the handler as an ordinary header.
+test('a webhook delivery reaches its handler with the same caller, context, body and provider headers on both hosts, and a path that differs', { skip }, async () => {
+  const dev = await toDevWebhook('webhook-delivery')
+  const ref = await toReferenceWebhook('webhook-delivery')
+  const { path: devPath, ...devSeen } = JSON.parse(dev.body)
+  const { path: refPath, ...refSeen } = JSON.parse(ref.body)
+  assert.deepEqual({ ...ref, body: refSeen }, { ...dev, body: devSeen })
+  assert.equal(ref.status, 200)
+  assert.deepEqual(refSeen, {
+    caller: webhookCaller,
+    webhook: { eventId: 'msg_parity', receivedAt, delivery: 'inline' },
+    body: deliveryBody,
+    headers: {
+      'content-type': 'application/json', 'idempotency-key': 'provider-key', 'webhook-id': 'msg_parity',
+      'webhook-signature': 'v1,c3ludGhldGljLXNpZ25hdHVyZQ', 'webhook-timestamp': '1797584400', 'x-provider-extra': 'kept',
+    },
+  })
+  // The path differs: Envoy's webhook route rewrites the whole path to the function's own, so
+  // the reference handler sees /api/functions/NAME. The rstack dev host gives the handler the
+  // webhook route the provider called. Neither carries a path token.
+  assert.deepEqual([devPath, refPath], ['/api/webhooks/functions/webhook-delivery', '/api/functions/webhook-delivery'])
+})
+
+test('a webhook delivery past its deadline answers 503 with Retry-After: 1 alike on both hosts', { skip }, async t => {
+  t.mock.method(console, 'error', () => {})
+  const dev = await toDevWebhook('webhook-slow', { headers: delivery('msg_slow') })
+  const ref = await toReferenceWebhook('webhook-slow', { headers: delivery('msg_slow') })
+  assert.deepEqual(ref, dev)
+  assert.equal(ref.status, 503)
+  assert.equal(ref.headers['retry-after'], '1')
+  assert.equal(JSON.parse(ref.body).code, 'function.timeout')
+})
+
+// An oversized delivery with another method: two refusals, and each side gives one first.
+// rstack dev's gateway, like Session's own webhook check, reads the method before the body and
+// answers 405 with Allow: POST. The deployed edge buffers the whole body for Session's check
+// before the check runs, so Envoy answers 413 function.body-too-large first: the reference
+// side is proven in crates/registry-session/tests/binary.rs
+// (pinned_envoy_hands_real_session_each_webhook_delivery_byte_for_byte). Both are refusals
+// before any function runs, so the difference is kept.
+test('the rstack dev gateway and the deployed edge differ on which refusal an oversized delivery with another method gets', { skip }, async () => {
+  const oversized = 'a'.repeat(1024 * 1024 + 1)
+  const put = await toDevWebhook('webhook-delivery', { method: 'PUT', body: oversized })
+  assert.equal(put.status, 405)
+  assert.equal(put.headers.allow, 'POST')
+  // Each refusal alone: an oversized POST is too large, and a small PUT is not allowed.
+  const post = await toDevWebhook('webhook-delivery', { body: oversized })
+  assert.equal(post.status, 413)
+  assert.equal(JSON.parse(post.body).code, 'function.body-too-large')
+  const small = await toDevWebhook('webhook-delivery', { method: 'PUT' })
+  assert.equal(small.status, 405)
+})
+
+// The store each host uses by default: the memory store rstack dev's run keeps for the service,
+// and the PostgreSQL store the reference host opens from its mount, here on a disposable database.
+const storeUrl = process.env.REGISTRY_STORE_TEST_DATABASE_URL
+const storeSkip = skip || (!storeUrl && 'REGISTRY_STORE_TEST_DATABASE_URL names no disposable database')
+
+// The store case needs a bundle that declares the store, which every reference host serving it
+// must open, so it builds its own and runs one host of each kind beside the others.
+test('a store operation and a conflicting update through a function answer alike on the memory and PostgreSQL stores', { skip: storeSkip }, async t => {
+  const { bundle, manifest } = await permitReviewBundle(scratch, { store: true })
+  assert.deepEqual(manifest.store, { collections: ['notes'] })
+  const stores = await startSession({ manifest, breg: breg.origin, credential, person: signedIn })
+  t.after(() => stores.close())
+
+  const mount = join(scratch, 'store-mount')
+  const [connectionsDir, secretsDir] = [join(mount, 'connections'), join(mount, 'secrets')]
+  await mkdir(connectionsDir, { recursive: true })
+  await mkdir(secretsDir, { recursive: true })
+  // The mapping names the store's relay. connectStore below reaches the test database instead.
+  await writeFile(join(connectionsDir, 'service-store'), json({
+    kind: 'postgres', host: 'service-store', port: 15432, database: 'store', serverName: new URL(publicOrigin).hostname,
+  }))
+  await writeFile(join(secretsDir, 'service-store'), json({ user: 'store', password: 'synthetic-store-password' }), { mode: 0o600 })
+  const storeHost = await startHost(bundle, await bundleDigest(bundle), {
+    functionsPort: 0, pagesPort: 0, publicOrigin, productsUrl: stores.productsUrl, report: () => {},
+    connectionsDir, secretsDir, connectStore: () => new pg.Pool({ connectionString: storeUrl }),
+  })
+  t.after(() => storeHost.close())
+
+  // rstack dev's run gives each function the run's memory store through its child; here the
+  // function's binding gets the same host store in process.
+  const preview = pathToFileURL(join(clientPackage, 'preview') + '/')
+  const { functionHostAuthorizer, startFunctionHost } = await import(new URL('host.mjs', preview).href)
+  const { manifestFunctionLimits } = await import(new URL('config.mjs', preview).href)
+  const { memoryStore } = await import(pathToFileURL(join(clientPackage, 'dist', 'functions', 'store.js')).href)
+  const devBundle = join(scratch, 'store-development-bundle')
+  await cp(bundle, devBundle, { recursive: true })
+  const item = manifest.functions.find(entry => entry.id === 'store-notes')
+  assert.deepEqual(item.store, ['notes'])
+  const hostCall = Object.freeze({
+    productsUrl: stores.productsUrl, secrets: Object.freeze({}), bundleDigest: await bundleDigest(devBundle),
+    declarationDigest: manifest.declarationDigest, serviceId: manifest.serviceId,
+    limits: Object.freeze({ timeoutSeconds: item.timeoutSeconds, bodyBytes: item.bodyBytes }),
+    store: memoryStore(), log: () => {}, dev: Object.freeze({ showErrors: true }),
+  })
+  const { default: module } = await import(pathToFileURL(join(devBundle, 'functions', 'store-notes.mjs')).href)
+  const storeDev = await startFunctionHost(new Map([['store-notes', {
+    handle: request => module.handle(request, hostCall), notStarted: module.notStarted,
+  }]]), {
+    authorize: functionHostAuthorizer(hostKey), coordinatorOnly: new Set(), machineFunctions: new Set(),
+    functionLimits: manifestFunctionLimits(manifest.preview, manifest.functions), functionTimeouts: manifestTimeoutsMs(manifest),
+  })
+  t.after(() => storeDev.close())
+
+  const init = { headers: { 'content-type': 'application/json' }, body: json({ key: 'note-1' }) }
+  const dev = await seen(stores.call(storeDev.origin + '/functions/store-notes', 'store-notes',
+    { ...init, headers: { ...init.headers, 'x-registry-preview-function': hostKey } }))
+  const ref = await seen(stores.call(storeHost.functionsOrigin + '/api/functions/store-notes', 'store-notes', init))
+  // Versions are opaque and each store counts its own, so each answer names them by role: the
+  // version a write gave, read back, and the later one that replaced it.
+  const byRole = answer => {
+    const result = JSON.parse(answer.body)
+    const { created, updated } = result
+    assert.equal(typeof created, 'string')
+    assert.equal(typeof updated, 'string')
+    assert.notEqual(updated, created)
+    const named = version => version === created ? '<created>' : version === updated ? '<updated>' : version
+    return {
+      ...answer,
+      body: {
+        ...result, created: named(created), updated: named(updated),
+        read: { ...result.read, version: named(result.read.version) },
+        final: { ...result.final, version: named(result.final.version) },
+      },
+    }
+  }
+  assert.deepEqual(byRole(ref), byRole(dev))
+  assert.equal(ref.status, 200)
+  assert.deepEqual(byRole(ref).body, {
+    created: '<created>', read: { value: { text: 'first' }, version: '<created>' }, updated: '<updated>',
+    conflict: null, conflictingDelete: false, absent: null,
+    final: { value: { text: 'second' }, version: '<updated>' },
+  })
+})
