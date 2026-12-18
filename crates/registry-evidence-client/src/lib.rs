@@ -165,6 +165,10 @@ pub mod response_format;
 pub mod retained;
 #[cfg(feature = "schema")]
 pub mod schema;
+/// The status list fetch, the one link the client follows out of a verified
+/// response. Internal: [`EvidenceClient::verify_with_status_check`] is the
+/// public entry point.
+mod status;
 pub mod token;
 
 /// Tolerant HTTP response shapes owned by this client. Runtime and verifier
