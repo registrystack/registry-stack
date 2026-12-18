@@ -1192,7 +1192,7 @@ async fn source_visibility_and_directory_authority_are_both_live_at_caseload_app
                 }
             )
             .await,
-        Err(ReviewRuntimeError::NotFound)
+        Err(ReviewRuntimeError::SourceConcealed)
     ));
     assert_eq!(before, f.holders().await);
     f.state.hidden.lock().unwrap().clear();

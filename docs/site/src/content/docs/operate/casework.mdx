@@ -380,7 +380,7 @@ If startup reports stranded pinned reviews after apply, plan and reapply the pre
 | `platform.runtime-config.path` | Pass an absolute runtime path without `.` or `..` |
 | Startup names a different active package | Plan and apply the configured package, or point `package.root` at the active one |
 | `review.policy-mismatch` on admission | Reconcile the producer's policy pin with the deployed policy |
-| Current-source task concealed or unavailable | Check reviewer source profile, context binding, and provider (never use the status credential for human display) |
+| Current-source task concealed or unavailable | Read the `request refused` log line for the call. `failed_check=source-authority` means the source refused or hid the subject for that reviewer: check the reviewer's source profile and the source's own access rules. `failed_check=visibility` means Casework hid it: check the task's queue, holding, and the reviewer's role. The caller gets the same answer in both cases. Never use the status credential for human display |
 | `review.query-too-broad` | Narrow queue or subject, lower page limit, review `inbox` budgets, or split a caseload move |
 | `precondition.failed` | Re-read the task or directory and take a fresh preview where required |
 | `service.unavailable` and `/ready` returns `503` | Repair database or audit path, space, or permissions, restart, and retry interrupted writes with the original key |
@@ -388,6 +388,7 @@ If startup reports stranded pinned reviews after apply, plan and reapply the pre
 {/* Evidence: crates/registry-platform-config/src/loader.rs, validate_absolute_lexical_path();
     crates/registry-casework/src/runtime.rs, PackageNotActive;
     crates/registry-casework/src/problem.rs;
+    crates/registry-casework/src/http.rs, a_source_refusal_answers_as_a_local_concealment_but_names_the_source_to_the_operator;
     crates/registry-platform-audit/src/writer.rs. */}
 
 ## Next

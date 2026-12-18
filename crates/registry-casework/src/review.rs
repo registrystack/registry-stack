@@ -136,6 +136,10 @@ pub enum ReviewRuntimeError {
     QueryTooBroad,
     #[error("the review resource was not found")]
     NotFound,
+    /// The context source refused or concealed the subject. Callers see the
+    /// same answer as `NotFound`. The operator's refusal names the source.
+    #[error("the review resource was not found")]
+    SourceConcealed,
     #[error("the review resource was not found")]
     NotHeldByReader,
     #[error("the caller is not authorized for this review operation")]
@@ -810,6 +814,7 @@ impl CaseworkService {
                     Ok(Err(
                         ReviewRuntimeError::Forbidden(_)
                         | ReviewRuntimeError::NotFound
+                        | ReviewRuntimeError::SourceConcealed
                         | ReviewRuntimeError::ResultExpired
                         | ReviewRuntimeError::SourceAuthorizationRequired
                         | ReviewRuntimeError::SourceProfileRequired
@@ -958,6 +963,7 @@ impl CaseworkService {
                         Err(
                             ReviewRuntimeError::Forbidden(_)
                             | ReviewRuntimeError::NotFound
+                            | ReviewRuntimeError::SourceConcealed
                             | ReviewRuntimeError::ResultExpired,
                         ) => {
                             // Losing one task does not conceal its siblings.
@@ -993,6 +999,7 @@ impl CaseworkService {
                     Ok(Err(
                         ReviewRuntimeError::Forbidden(_)
                         | ReviewRuntimeError::NotFound
+                        | ReviewRuntimeError::SourceConcealed
                         | ReviewRuntimeError::SourceProfileNotApplicable,
                     )) => {
                         // Every task in an exact lookup has the same pinned
@@ -1161,6 +1168,7 @@ impl CaseworkService {
             Err(
                 ReviewRuntimeError::Forbidden(_)
                 | ReviewRuntimeError::NotFound
+                | ReviewRuntimeError::SourceConcealed
                 | ReviewRuntimeError::ResultExpired,
             ) => {
                 return Err(ReviewRuntimeError::NotFound);
@@ -4646,7 +4654,11 @@ impl PostgresStore {
         .await
         {
             Ok(()) => {}
-            Err(ReviewRuntimeError::Forbidden(_) | ReviewRuntimeError::NotFound) => return Ok(()),
+            Err(
+                ReviewRuntimeError::Forbidden(_)
+                | ReviewRuntimeError::NotFound
+                | ReviewRuntimeError::SourceConcealed,
+            ) => return Ok(()),
             Err(error) => return Err(error),
         }
 
@@ -7074,16 +7086,21 @@ fn map_review_source_error(error: ReviewContextError) -> ReviewRuntimeError {
         ReviewContextError::Invalid | ReviewContextError::Unsupported => {
             ReviewRuntimeError::SourceInvalid
         }
+        ReviewContextError::Concealed | ReviewContextError::Denied => {
+            ReviewRuntimeError::SourceConcealed
+        }
         _ => ReviewRuntimeError::NotFound,
     }
 }
 
 fn map_review_context_source_error(error: ReviewContextError) -> ReviewRuntimeError {
     match error {
-        ReviewContextError::Concealed
-        | ReviewContextError::Denied
-        | ReviewContextError::BindingMoved
-        | ReviewContextError::ContractChanged => ReviewRuntimeError::NotFound,
+        ReviewContextError::Concealed | ReviewContextError::Denied => {
+            ReviewRuntimeError::SourceConcealed
+        }
+        ReviewContextError::BindingMoved | ReviewContextError::ContractChanged => {
+            ReviewRuntimeError::NotFound
+        }
         other => map_review_source_error(other),
     }
 }
@@ -7289,6 +7306,9 @@ fn review_service_error(error: ReviewRuntimeError) -> crate::ServiceError {
         }
         ReviewRuntimeError::NotFound | ReviewRuntimeError::ResultExpired => {
             crate::ServiceError::NotFound(FailedCheck::Visibility)
+        }
+        ReviewRuntimeError::SourceConcealed => {
+            crate::ServiceError::NotFound(FailedCheck::SourceAuthority)
         }
         ReviewRuntimeError::RevisionConflict => StoreError::Conflict.into(),
         ReviewRuntimeError::SourceAuthorizationRequired => {

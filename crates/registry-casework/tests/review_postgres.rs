@@ -5329,9 +5329,16 @@ async fn own_decisions_filter_authors_scope_and_continue_past_hidden_source_cand
         Err(ReviewRuntimeError::ResultExpired)
     ));
     fixture.source_revoked.store(true, Ordering::SeqCst);
+    // The source's refusal is told apart from a task Casework does not show.
     assert!(matches!(
         source
             .review_task_context(&fresh, own[3], Some("staff"), "human-bearer")
+            .await,
+        Err(ReviewRuntimeError::SourceConcealed)
+    ));
+    assert!(matches!(
+        source
+            .review_task_context(&fresh, Uuid::new_v4(), Some("staff"), "human-bearer")
             .await,
         Err(ReviewRuntimeError::NotFound)
     ));
@@ -5765,7 +5772,7 @@ async fn decided_review_state_stays_readable_after_the_source_conceals_context()
         service
             .review_task_context(&fixture.reviewer_a, decided, Some("staff"), "human-bearer",)
             .await,
-        Err(ReviewRuntimeError::NotFound)
+        Err(ReviewRuntimeError::SourceConcealed)
     ));
     assert!(matches!(
         service
@@ -5781,7 +5788,7 @@ async fn decided_review_state_stays_readable_after_the_source_conceals_context()
                 "note-concealed",
             )
             .await,
-        Err(ReviewRuntimeError::NotFound)
+        Err(ReviewRuntimeError::SourceConcealed)
     ));
 }
 
@@ -5904,7 +5911,7 @@ async fn decided_current_source_context_is_retained_only_for_its_author() {
         service
             .review_task_context(&fixture.reviewer_a, decided, Some("staff"), "human-bearer",)
             .await,
-        Err(ReviewRuntimeError::NotFound)
+        Err(ReviewRuntimeError::SourceConcealed)
     ));
     fixture.source_revoked.store(false, Ordering::SeqCst);
     set_review_membership(&fixture, &fixture.reviewer_a, "staff", false).await;
@@ -6050,6 +6057,39 @@ async fn approve_staged_task(
         )
         .await
         .expect("approve staged task");
+}
+
+/// A second-stage claim and the detail read straight after it agree while
+/// the source still authorises the reviewer: the read returns the held task at
+/// the claim's revision, never a concealed answer.
+#[tokio::test]
+async fn a_detail_read_right_after_a_current_source_claim_returns_the_held_task() {
+    let fixture = fixture().await;
+    let (service, request_id, _) = current_source_primary_decided(&fixture, "claim-read").await;
+    let second = task_id(&fixture, request_id, 1).await;
+    let claimed = service
+        .claim_review_task(
+            &fixture.reviewer_b,
+            second,
+            Some("staff"),
+            "human-bearer",
+            1,
+            "claim-read-second",
+        )
+        .await
+        .expect("claim the second stage");
+    assert!(claimed.held_by_caller);
+    let context = service
+        .review_task_context(&fixture.reviewer_b, second, Some("staff"), "human-bearer")
+        .await
+        .expect("the detail read agrees with the claim");
+    assert_eq!(context.task_id, second);
+    let read = service
+        .review_task(&fixture.reviewer_b, second, Some("staff"), "human-bearer")
+        .await
+        .expect("the held task reads back");
+    assert!(read.held_by_caller);
+    assert_eq!(read.revision, claimed.revision);
 }
 
 /// An earlier stage's decision does not release context while the request is
@@ -9213,7 +9253,7 @@ async fn source_disclosure_remains_live_for_lists_open_work_and_context() {
             .service_v2
             .review_task_context(&fixture.reviewer_a, task, Some("staff"), "human-bearer")
             .await,
-        Err(ReviewRuntimeError::NotFound)
+        Err(ReviewRuntimeError::SourceConcealed)
     ));
 }
 
@@ -13080,7 +13120,7 @@ async fn staffing_diagnostic_is_disclosed_and_clears_when_responsibility_resumes
                 "hidden-no-cover-claim"
             )
             .await,
-        Err(ReviewRuntimeError::NotFound)
+        Err(ReviewRuntimeError::SourceConcealed)
     ));
     fixture.source_revoked.store(false, Ordering::SeqCst);
 

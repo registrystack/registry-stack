@@ -3,6 +3,7 @@
 ## Unreleased
 
 - `caseworkctl status` refuses with `casework.activation.ledger-unreadable` when the runtime role cannot read the activation ledger, as `plan` does, instead of reporting an activated database as empty. Run `caseworkctl apply --runtime-config FILE` with the migration credential to restore the runtime role's grants (#1728).
+- A task the current source refuses or hides for a reviewer is now recorded with `failed_check=source-authority` on the `request refused` log line and the `casework_request_refusals_total` counter, instead of `visibility`, which stays for tasks Casework itself hides. The caller still receives the same `request.not-found` answer (#3135).
 
 ## 0.60.0
 

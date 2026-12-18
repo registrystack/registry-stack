@@ -2260,6 +2260,9 @@ impl From<ServiceError> for HttpError {
             ServiceError::Context(
                 ReviewContextError::Invalid | ReviewContextError::Unsupported,
             ) => Self::SourceBadGateway,
+            ServiceError::Context(ReviewContextError::Concealed | ReviewContextError::Denied) => {
+                Self::NotFound(FailedCheck::SourceAuthority)
+            }
             ServiceError::Context(_) => Self::NotFound(FailedCheck::Visibility),
         }
     }
@@ -2268,6 +2271,7 @@ impl From<ReviewRuntimeError> for HttpError {
     fn from(e: ReviewRuntimeError) -> Self {
         match e {
             ReviewRuntimeError::NotFound => Self::NotFound(FailedCheck::Visibility),
+            ReviewRuntimeError::SourceConcealed => Self::NotFound(FailedCheck::SourceAuthority),
             ReviewRuntimeError::NotHeldByReader => Self::NotFound(FailedCheck::Ownership),
             ReviewRuntimeError::Forbidden(check) => Self::Forbidden(check),
             ReviewRuntimeError::SubmissionConflict => Self::ReviewSubmissionConflict,
@@ -3042,6 +3046,34 @@ mod tests {
         let malformed = HttpError::from(ServiceError::Context(ReviewContextError::Invalid));
         assert_eq!(malformed.problem(), ProblemCode::SourceBadGateway);
         assert_eq!(malformed.problem().status(), StatusCode::BAD_GATEWAY);
+    }
+
+    #[test]
+    fn a_source_refusal_answers_as_a_local_concealment_but_names_the_source_to_the_operator() {
+        let local = [
+            HttpError::from(ReviewRuntimeError::NotFound),
+            HttpError::from(ServiceError::NotFound(FailedCheck::Visibility)),
+        ];
+        let source = [
+            HttpError::from(ServiceError::Context(ReviewContextError::Concealed)),
+            HttpError::from(ServiceError::Context(ReviewContextError::Denied)),
+            HttpError::from(ReviewRuntimeError::SourceConcealed),
+        ];
+        for error in local.iter().chain(&source) {
+            assert_eq!(error.problem(), ProblemCode::RequestNotFound);
+            assert!(error.remedy().is_none());
+        }
+        for error in &local {
+            assert_eq!(error.failed_check(), Some(FailedCheck::Visibility));
+        }
+        for error in &source {
+            assert_eq!(error.failed_check(), Some(FailedCheck::SourceAuthority));
+        }
+        // A moved binding is not the source refusing the reader.
+        assert_eq!(
+            HttpError::from(ServiceError::Context(ReviewContextError::BindingMoved)).failed_check(),
+            Some(FailedCheck::Visibility)
+        );
     }
 
     #[derive(Clone, Default)]
