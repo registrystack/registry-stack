@@ -119,11 +119,12 @@ export function approvedOrigin(value: unknown): string {
   return url.origin
 }
 
-// A detail tuple is covered by a total tuple that matches it at every position
-// where the total is not `_T`. Delivering both makes DHIS2 add them twice.
-function covers(totalTuple: string[], detail: string[]): boolean {
-  return totalTuple.some(part => part === total) && totalTuple.every((part, index) =>
-    part === total || part === detail[index]) && totalTuple.join(',') !== detail.join(',')
+// Two distinct tuples count the same detail cell when, at every position, their
+// codes are equal or one of them is `_T`. Delivering both makes DHIS2 add that
+// cell twice.
+function overlaps(one: string[], other: string[]): boolean {
+  return one.join(',') !== other.join(',') && one.every((part, index) =>
+    part === other[index] || part === total || other[index] === total)
 }
 
 /** Checks the owner's mapping file whole and returns it typed. */
@@ -177,10 +178,8 @@ export function checkMapping(raw: unknown): Mapping {
         refuse('mapping-invalid', 'measures.' + id + ' keys list one code per category, separated by commas.')
       }
     }
-    for (const totalTuple of tuples) {
-      if (tuples.some(detail => covers(totalTuple, detail))) {
-        refuse('double-counting', 'measures.' + id + ' maps a total and the detail it adds up.')
-      }
+    if (tuples.some(one => tuples.some(other => overlaps(one, other)))) {
+      refuse('double-counting', 'measures.' + id + ' maps two combinations that count the same detail.')
     }
     measures[id] = { dataElement: text(measure.dataElement, uid, 'measures.' + id + '.dataElement'), categoryOptionCombos: combos }
   }
@@ -344,7 +343,7 @@ export function desiredValues(mapping: Mapping, document: StatisticsDocument): D
       if (isUnknown || tuple.includes(total)) continue
       // Detail the mapping delivers as its total is left for that total.
       const totalled = Object.keys(measure.categoryOptionCombos).some(mapped =>
-        covers(grain.categories.length ? mapped.split(',') : [], tuple))
+        overlaps(grain.categories.length ? mapped.split(',') : [], tuple))
       if (orgUnit !== undefined && totalled) continue
       refuse('unmapped-key', 'A release cell has no category option combination.')
     }

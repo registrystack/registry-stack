@@ -41,6 +41,47 @@ test('the mapping refuses unknown members, plain http, colliding identifiers and
   assert.deepEqual(Object.keys(totalsOnly.measures.count.categoryOptionCombos), ['_T'])
 })
 
+// Two tuples of one measure double count when one detail cell matches both:
+// at every position their codes are equal or one of them is the total `_T`.
+// Columns: the measure's category option combinations, and the outcome.
+const tuplePairs = [
+  // Equal: a JSON object holds a key once, so one tuple maps once.
+  [['female,child'], null],
+  // Disjoint.
+  [['female,child', 'male,child'], null],
+  [['female,_T', 'male,_T'], null],
+  [['female,_T', 'male,child'], null],
+  [['_T,child', '_T,adult'], null],
+  // Contained.
+  [['female,_T', 'female,child'], 'double-counting'],
+  [['_T,_T', 'male,adult'], 'double-counting'],
+  [['_T,child', 'female,child'], 'double-counting'],
+  // Overlapping, neither containing the other.
+  [['female,_T', '_T,child'], 'double-counting'],
+  [['_T,adult', 'male,_T'], 'double-counting'],
+]
+
+test('two partial totals that count the same detail cell are refused', () => {
+  const mapping = testMapping(mapping => {
+    mapping.grain.categories = ['sex', 'age']
+    mapping.measures.count.categoryOptionCombos = { 'female,_T': 'CocFemale01', '_T,child': 'CocChild001' }
+    return mapping
+  })
+  assert.throws(() => checkMapping(mapping), refusedWith('double-counting'))
+})
+
+test('each kind of tuple pair in one measure has its outcome', () => {
+  for (const [tuples, outcome] of tuplePairs) {
+    const mapping = testMapping(mapping => {
+      mapping.grain.categories = ['sex', 'age']
+      mapping.measures.count.categoryOptionCombos = Object.fromEntries(tuples.map((tuple, index) => [tuple, 'CocTuple00' + index]))
+      return mapping
+    })
+    if (outcome === null) assert.doesNotThrow(() => checkMapping(mapping), tuples.join(' and '))
+    else assert.throws(() => checkMapping(mapping), refusedWith(outcome), tuples.join(' and '))
+  }
+})
+
 test('a release maps to five-part keys, with withheld cells as null and never zero', async () => {
   const mapping = checkMapping(testMapping())
   const document = releaseDocument('2026-03', 1, { cells: { 'north,female': 0, 'south,male': 'suppressed', 'central,male': 'not-applicable' } })

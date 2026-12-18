@@ -39,8 +39,9 @@ DHIS2 logic lives only in this example.
 | `limits` | The most values one period can deliver in one import, up to 250. |
 
 The function refuses a mapping that maps two keys to one identifier. It also
-refuses a mapping that maps a total beside the detail it adds up. It never
-maps the district total, because DHIS2 adds districts into their parent.
+refuses one in which two combinations count the same detail, such as a total
+beside the detail it adds up. It never maps the district total, because DHIS2
+adds districts into their parent.
 
 ## Run it
 
