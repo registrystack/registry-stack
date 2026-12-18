@@ -19,7 +19,7 @@ The producer keeps all authority to change its subject.
 
 ## What you provide
 
-- PostgreSQL 17 or newer over verified TLS, with separate migration and runtime roles (allow 32 connections per replica, each replica caps its pool at 32 connections with a 5-second wait timeout).
+- PostgreSQL 17 or newer over verified TLS, with separate migration and runtime roles (allow 10 connections per replica by default, configurable via `database.pool.maximumConnections` from 1 to 128, with a 5-second wait timeout).
 - An OpenID Connect issuer, audience, and explicit list of admitted clients.
 - A private HTTP listener behind your TLS proxy.
 - A reviewed [policy package](../../reference/glossary/#policy-package), matching `casework` and `caseworkctl` binaries, secret files meeting the [secret file rule](../../security/hardening-checklist/#secret-files), and a durable external audit destination with archive.
