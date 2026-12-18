@@ -5951,8 +5951,10 @@ async fn assert_all_pool_sessions_reach_the_nested_store_call(
     .await
     .unwrap();
 
-    let mut calls = Vec::new();
-    for _ in 0..32 {
+    let pool_size =
+        registry_platform_config::DatabasePoolConfig::effective_maximum_connections(None);
+    let mut calls = Vec::with_capacity(pool_size);
+    for _ in 0..pool_size {
         calls.push(spawn());
     }
     tokio::time::timeout(POOL_SATURATION_LIVENESS, async {
@@ -5965,7 +5967,7 @@ async fn assert_all_pool_sessions_reach_the_nested_store_call(
                 .await
                 .unwrap()
                 .get(0);
-            if waiting == 32 {
+            if waiting == pool_size as i64 {
                 break;
             }
             // A call that ends while the lock is held never reached the read
