@@ -135,6 +135,7 @@ pub struct Deployment {
     verifier: String,
     erasure: &'static str,
     extra: String,
+    metrics_port: Option<u16>,
     hooks_url: String,
     allowed_clients: String,
     jwks_source: String,
@@ -192,6 +193,7 @@ impl Deployment {
             verifier: verifier.to_owned(),
             erasure: "active",
             extra: String::new(),
+            metrics_port: None,
             hooks_url: UNREACHABLE_HOOKS_URL.to_owned(),
             allowed_clients:
                 "[civil-registry-app, citizen-portal, case-portal, partner-portal, partner-service, operations-console]"
@@ -293,6 +295,41 @@ impl Deployment {
         self.write_runtime();
     }
 
+    /// Prepare the runtime with a metrics listener on a free loopback port,
+    /// and return it with that port. The port is found by binding and
+    /// releasing it, so another process can take it before the runtime binds
+    /// it again. An address already in use therefore moves to a new port and
+    /// prepares again, a bounded number of times. The runtime itself still
+    /// refuses to start on a configured address that is in use.
+    pub async fn prepare_serving_metrics(
+        &mut self,
+        verifier: std::sync::Arc<dyn registry_documents::verification::VerdictSource>,
+    ) -> (registry_documents::runtime::Prepared, u16) {
+        const ATTEMPTS: usize = 5;
+        for attempt in 1..=ATTEMPTS {
+            let port = std::net::TcpListener::bind("127.0.0.1:0")
+                .unwrap()
+                .local_addr()
+                .unwrap()
+                .port();
+            self.metrics_port = Some(port);
+            self.write_runtime();
+            match registry_documents::runtime::prepare_with_verifier(
+                &self.runtime,
+                verifier.clone(),
+                TEST_POSTURE,
+            )
+            .await
+            {
+                Ok(prepared) => return (prepared, port),
+                Err(registry_documents::runtime::RuntimeError::Listen(error))
+                    if error.kind() == std::io::ErrorKind::AddrInUse && attempt < ATTEMPTS => {}
+                Err(error) => panic!("the runtime prepares: {error:?}"),
+            }
+        }
+        unreachable!("the last attempt returns or panics")
+    }
+
     fn write_runtime(&self) {
         let document = format!(
             "\
@@ -336,7 +373,7 @@ destinations:
       hmacSha256KeyRef: secret:file/hook-key
       attemptTimeoutMilliseconds: 1000
       maximumAttempts: 2
-{extra}",
+{metrics}{extra}",
             package = self.directory.path().join("package").display(),
             secrets = self.secrets.display(),
             audit = self.audit_path().display(),
@@ -344,6 +381,10 @@ destinations:
             verifier = self.verifier,
             erasure = self.erasure,
             extra = self.extra,
+            metrics = self
+                .metrics_port
+                .map(|port| format!("metricsListener:\n  bind: 127.0.0.1:{port}\n"))
+                .unwrap_or_default(),
             hooks_url = self.hooks_url,
             allowed_clients = self.allowed_clients,
             jwks_source = self.jwks_source,

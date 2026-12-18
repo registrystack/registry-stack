@@ -89,6 +89,16 @@ pub async fn start(deployment: &Deployment, verifier: &Arc<FakeVerifier>) -> (Pr
     (prepared, api)
 }
 
+/// As [`start`], with a metrics listener on a free loopback port.
+pub async fn start_serving_metrics(
+    deployment: &mut Deployment,
+    verifier: &Arc<FakeVerifier>,
+) -> (Prepared, Api) {
+    let (prepared, _) = deployment.prepare_serving_metrics(verifier.clone()).await;
+    let api = Api::new(&prepared);
+    (prepared, api)
+}
+
 pub fn config(deployment: &Deployment) -> RuntimeConfig {
     RuntimeConfig::load_with_posture(&deployment.runtime, super::TEST_POSTURE)
         .expect("the test runtime document loads")

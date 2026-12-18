@@ -11,12 +11,11 @@
 
 mod support;
 
-use std::net::TcpListener;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use axum::body::Body;
-use registry_documents::runtime::{prepare_with_verifier, Prepared};
+use registry_documents::runtime::Prepared;
 use registry_documents_client::{
     BearerToken, DocumentsClient, DocumentsClientConfig, DocumentsClientError,
     OperatorActionRequest, OperatorReasonCode, PageRequest, PeerPolicy, ProblemCode, WorkState,
@@ -33,24 +32,10 @@ use support::{
 use tower::ServiceExt as _;
 use tracing::instrument::WithSubscriber as _;
 
-/// A loopback port nothing holds, for a `metricsListener.bind`.
-fn free_port() -> u16 {
-    TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
-}
-
 async fn start(verifier: &Arc<FakeVerifier>) -> (Deployment, Prepared, Api, u16) {
     let mut deployment = Deployment::new(DATABASE_STORAGE, DISABLED_VERIFIER).await;
-    let port = free_port();
-    deployment.configure(&format!("metricsListener:\n  bind: 127.0.0.1:{port}\n"));
     deployment.migrate().await;
-    let prepared =
-        prepare_with_verifier(&deployment.runtime, verifier.clone(), support::TEST_POSTURE)
-            .await
-            .expect("the runtime prepares");
+    let (prepared, port) = deployment.prepare_serving_metrics(verifier.clone()).await;
     let api = Api::new(&prepared);
     (deployment, prepared, api, port)
 }
@@ -290,6 +275,31 @@ async fn the_serving_router_counts_by_template_and_never_answers_metrics() {
     assert!(
         !exposition.contains("sha256") && !exposition.contains(CITIZEN.subject),
         "no label carries content or an owner"
+    );
+}
+
+/// The suites move to a new port when theirs was taken, but the runtime
+/// itself refuses to start on a configured metrics address in use.
+#[tokio::test]
+async fn a_metrics_address_already_in_use_refuses_startup() {
+    let mut deployment = Deployment::new(DATABASE_STORAGE, DISABLED_VERIFIER).await;
+    let taken = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    deployment.configure(&format!(
+        "metricsListener:\n  bind: {}\n",
+        taken.local_addr().unwrap()
+    ));
+    deployment.migrate().await;
+    let error = registry_documents::runtime::prepare_with_verifier(
+        &deployment.runtime,
+        FakeVerifier::new("binding-a", APPROVE),
+        support::TEST_POSTURE,
+    )
+    .await
+    .expect_err("the runtime cannot bind its metrics listener");
+    assert!(
+        matches!(&error, registry_documents::runtime::RuntimeError::Listen(source)
+            if source.kind() == std::io::ErrorKind::AddrInUse),
+        "{error}"
     );
 }
 
@@ -547,22 +557,19 @@ fn act(reason: OperatorReasonCode, generation: u64) -> OperatorActionRequest {
 #[tokio::test]
 async fn every_queue_gauge_counts_what_the_operator_lists_show_state_by_state() {
     let mut deployment = operator_deployment().await;
-    deployment.configure(&format!(
-        "metricsListener:\n  bind: 127.0.0.1:{}\n",
-        free_port()
-    ));
 
     // Under a first verifier binding, one version's verification job is
     // dead-lettered. The next start, under another binding, gives the
     // version a new job; the old one is no longer the one a replay reaches.
     let first = FakeVerifier::new("binding-a", UNAVAILABLE);
-    let (prepared, api) = support::operator::start(&deployment, &first).await;
+    let (prepared, api) = support::operator::start_serving_metrics(&mut deployment, &first).await;
     let (_, superseded) = uploaded(&api, POLICY_A, 1).await;
     dead_letter_verifications(&deployment, &prepared, &[&superseded]).await;
     drop((prepared, api));
 
     let verifier = FakeVerifier::new("binding-b", APPROVE);
-    let (prepared, api) = support::operator::start(&deployment, &verifier).await;
+    let (prepared, api) =
+        support::operator::start_serving_metrics(&mut deployment, &verifier).await;
     // Approved versions capture ready events; every delivery dead-letters
     // against a receiver nothing listens on.
     for seed in 2..5 {
