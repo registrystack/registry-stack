@@ -4,6 +4,21 @@
 
 - Update Wasmtime LTS to 48.0.12 in the platform executor and BReg handler SDK
   for RUSTSEC-2026-0691, RUSTSEC-2026-0692 and RUSTSEC-2026-0693.
+- `rstack identity generate thunderid` types each `userTypes` attribute from
+  the products' identity facts, so an attribute a product declares as
+  `string-array` is a list in the generated user type before any user of
+  that type exists. Users in the deployment file no longer change the type.
+  To change a user type generated as a string, regenerate, deploy the
+  resources, restart ThunderID, then give each user who still holds a string
+  a list.
+- The `dhis2-publisher` service preview example delivers final BReg
+  statistical releases to DHIS2 from a machine function under a release-only
+  service role. It replaces the values it owns on a corrected final and
+  removes them on a withdrawal or a newly withheld cell, and stops for a
+  person when ownership or authority is uncertain.
+  `prepare-service-preview-locks.mjs` pins every example that has a
+  `package.json`.
+
 - `rstack dev` preview routes read BReg statistics: `{dataset}:live`,
   `:exact`, `/releases`, `/releases:series`, `/releases/{period}` and
   `/releases/{period}/versions/{version}`. Each route is checked against the
