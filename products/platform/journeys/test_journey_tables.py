@@ -1251,6 +1251,62 @@ class CoordinatorJourneyDeployment(unittest.TestCase):
             self.assertEqual(auth["accessProfiles"]["coordinator-producer"]["subjects"], ["service-account"])
 
 
+class AdapterJourneyPrepare(unittest.TestCase):
+    def test_prepare_leaves_no_environment_reference_and_a_writable_audit_path(self):
+        script = (TABLES / "own-provider.sh").read_text(encoding="utf-8")
+        helpers = "\n".join(
+            re.search(rf"^{name}\(\) \{{\n.*?^\}}\n", script, re.S | re.M).group()
+            for name in ("harness_edit", "step_prepare")
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            project = Path(directory) / "project"
+            work = Path(directory) / "work"
+            project.mkdir()
+            work.mkdir()
+            shell = helpers + """
+            reader_command() { shift; while [[ $1 != -- ]]; do shift; done; shift; "$@"; }
+            copy_files() { local target=$1; shift; cp -- "$@" "$target"; }
+            copy_file() { cp -- "$1" "$2"; }
+            free_port() { printf -v "$1" '%s' 49100; }
+            field() { printf '%s\n' true; }
+            harness_places_secrets() { return 1; }
+            journey_pass() { :; }
+            journey_harness_failure() { printf '%s\n' "$*" >&2; exit 1; }
+            edit() { harness_edit "$1" "$2" "$3"; }
+            PROJECT=$1 WORK=$2 JOURNEY_ROOT=$3 CELL_OVER=0 ISSUER_KIND=keycloak
+            SECRETS=$WORK/secrets PORT=48108 TOOL_BIN=unused
+            step_prepare adapter
+            """
+            result = subprocess.run(
+                ["bash", "-eu", "-c", shell, "bash", str(project), str(work), str(REPO)],
+                capture_output=True, text=True,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            document = (project / "runtime.yaml").read_text(encoding="utf-8")
+        self.assertNotIn("secret:env/", document)
+        audit = yaml.safe_load(document)["audit"]
+        self.assertEqual(audit["hashKeyRef"], "secret:file/audit-hash-key")
+        self.assertEqual(audit["path"], f"{work}/audit/audit.jsonl")
+
+    def test_a_start_refusal_after_the_binary_name_gives_its_code(self):
+        script = (TABLES / "own-provider.sh").read_text(encoding="utf-8")
+        helper = re.search(r"^diagnostic_code\(\) \{\n.*?^\}\n", script, re.S | re.M).group()
+        with tempfile.TemporaryDirectory() as directory:
+            log = Path(directory) / "start.stderr"
+            log.write_text(
+                '{"level":"INFO","fields":{"message":"posture declared"}}\n'
+                "adapter: the configuration was refused: error[adapter.runtime.invalid-audit] /audit/path\n"
+                "  the audit file could not be opened\n",
+                encoding="utf-8",
+            )
+            result = subprocess.run(
+                ["bash", "-eu", "-c", helper + 'diagnostic_code "$1"', "bash", str(log)],
+                capture_output=True, text=True,
+            )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "adapter.runtime.invalid-audit")
+
+
 class ThunderIdRecipe(unittest.TestCase):
     @staticmethod
     def recipe_function() -> str:
