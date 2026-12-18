@@ -173,6 +173,14 @@ pub trait Store: Send + Sync + std::fmt::Debug {
     /// The fullest bounded key-space, for operational saturation pressure, or
     /// no sample when the store cannot answer truthfully.
     async fn maximum_keyspace_len(&self) -> Option<usize>;
+
+    /// Whether request handlers should refresh the store-entries gauge in the
+    /// background after handling a request. Backends whose key-space count is
+    /// a remote table scan return `false` so the gauge is refreshed only by
+    /// periodic cleanup.
+    fn refresh_entries_on_request(&self) -> bool {
+        true
+    }
 }
 
 #[cfg(test)]
