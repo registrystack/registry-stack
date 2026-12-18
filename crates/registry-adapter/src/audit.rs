@@ -11,7 +11,10 @@
 //! I/O happens. The
 //! `response` entry carries the events that followed (sends, redeliveries,
 //! handled failures, breaker events, resume steps and recovery checks) and
-//! the outcome. A refusal that calls no source is one `response` entry. An
+//! the outcome. An exchange whose events outgrow one entry writes them across
+//! several `response` entries in order, each numbered by its `part` and
+//! carrying the exchange's outcome. A refusal that calls no source is one
+//! `response` entry. An
 //! exchange that ends without a `response` entry, because the process
 //! failed, a write's custody did not commit or the task was cancelled, is
 //! answered `unfinished` by the writer.
@@ -45,6 +48,12 @@ const CALLER_REFERENCE_CLASS: &str = "adapter-caller-v1";
 
 /// The event that opens an exchange's `request` entry.
 pub const EXCHANGE_CREATED: &str = "exchangeCreated";
+
+/// The serialized event bytes one `response` entry holds before the next
+/// event opens another part. The writer refuses an entry over 1 MiB; this
+/// leaves room for the envelope, the record's own members and one more
+/// event, each of whose identifiers is bounded to 512 characters.
+const RESPONSE_PART_EVENT_BYTES: usize = 768 * 1024;
 
 /// One value-free audit event of an exchange. It carries identifiers,
 /// classes and codes only: never a request payload, a response payload, a
@@ -187,16 +196,22 @@ impl FacadeAudit {
         let first = first.clone();
         if first.event_kind == EXCHANGE_CREATED {
             let created = events.remove(0);
-            let request = self.begin(created).await?;
-            return request.finish(response_record(&first, &events)).await;
+            let mut request = self.begin(created).await?;
+            for part in response_records(&first, &events) {
+                request.respond(part).await?;
+            }
+            return Ok(());
         }
-        self.writer
-            .append(AuditEntry::response(
-                AUDIT_SCHEMA,
-                first.exchange_id.clone(),
-                response_record(&first, &events),
-            ))
-            .await
+        for part in response_records(&first, &events) {
+            self.writer
+                .append(AuditEntry::response(
+                    AUDIT_SCHEMA,
+                    first.exchange_id.clone(),
+                    part,
+                ))
+                .await?;
+        }
+        Ok(())
     }
 }
 
@@ -249,15 +264,37 @@ fn outcome(events: &[(AuditEvent, SystemTime)]) -> &'static str {
         .unwrap_or("answered")
 }
 
-fn response_record(first: &AuditEvent, events: &[(AuditEvent, SystemTime)]) -> Value {
-    record(
-        first,
-        Some(outcome(events)),
-        events
-            .iter()
-            .map(|(event, at)| event_value(event, *at))
-            .collect(),
-    )
+/// The `response` records of an exchange: one, or several numbered parts
+/// when its events outgrow [`RESPONSE_PART_EVENT_BYTES`]. Every part carries
+/// the exchange's outcome.
+fn response_records(first: &AuditEvent, events: &[(AuditEvent, SystemTime)]) -> Vec<Value> {
+    let outcome = outcome(events);
+    let mut parts: Vec<Vec<Value>> = vec![Vec::new()];
+    let mut part_bytes = 0;
+    for (event, at) in events {
+        let value = event_value(event, *at);
+        let bytes = value.to_string().len() + 1;
+        let current = parts.last_mut().expect("there is always a current part");
+        if !current.is_empty() && part_bytes + bytes > RESPONSE_PART_EVENT_BYTES {
+            parts.push(vec![value]);
+            part_bytes = bytes;
+        } else {
+            current.push(value);
+            part_bytes += bytes;
+        }
+    }
+    let count = parts.len();
+    parts
+        .into_iter()
+        .enumerate()
+        .map(|(index, events)| {
+            let mut part = record(first, Some(outcome), events);
+            if count > 1 {
+                part["part"] = json!({"index": index + 1, "count": count});
+            }
+            part
+        })
+        .collect()
 }
 
 fn record(event: &AuditEvent, outcome: Option<&str>, events: Vec<Value>) -> Value {
@@ -470,6 +507,122 @@ mod tests {
             first,
             audit.caller_reference(&caller("https://two.example", "subject"))
         );
+    }
+
+    /// The writer's entry cap, which every line it accepted stays within.
+    const WRITER_ENTRY_CAP: usize = 1024 * 1024;
+
+    /// The send pairs of a long exchange, after its `exchangeCreated`, and
+    /// its terminal `exchangeCompleted`, each identifier `id` long.
+    fn long_exchange(sends: usize, id: &str) -> Vec<(AuditEvent, SystemTime)> {
+        let at = SystemTime::UNIX_EPOCH;
+        let event = |kind: &'static str, detail: Option<Value>| AuditEvent {
+            event_kind: kind,
+            exchange_id: "exchange-1".to_owned(),
+            operation: id.to_owned(),
+            caller_ref: "hmac-sha256:caller".to_owned(),
+            route_id: id.to_owned(),
+            detail: detail.map(|value| value.to_string()),
+        };
+        let sending = json!({"endpoint": id, "method": "GET", "operation": id,
+            "auth": [{"event": "tokenRequested"}, {"event": "tokenIssued"}]});
+        let sent = json!({"endpoint": id, "status": 200, "durationMs": u64::MAX,
+            "responseBytes": u64::MAX, "digest": format!("sha256:{}", "f".repeat(64))});
+        let mut events = vec![(event(EXCHANGE_CREATED, None), at)];
+        for _ in 0..sends {
+            events.push((event("exchangeSending", Some(sending.clone())), at));
+            events.push((event("exchangeSent", Some(sent.clone())), at));
+        }
+        events.push((event("exchangeCompleted", None), at));
+        events
+    }
+
+    /// Check every line fits the writer's cap, and that the response parts
+    /// carry the exchange's events in order, numbered, each with its
+    /// outcome. Returns the number of response parts.
+    fn assert_parts_fit(lines: &Lines, sends: usize) -> usize {
+        let bytes = lines.0.lock().unwrap().clone();
+        let text = String::from_utf8(bytes).unwrap();
+        let mut entries = text.lines();
+        let request: Value = serde_json::from_str(entries.next().unwrap()).unwrap();
+        assert_eq!(request["phase"], "request");
+        let mut kinds = Vec::new();
+        let mut count = None;
+        let mut parts = 0;
+        for line in entries {
+            assert!(line.len() < WRITER_ENTRY_CAP, "{} bytes", line.len());
+            let entry: Value = serde_json::from_str(line).unwrap();
+            parts += 1;
+            assert_eq!(entry["phase"], "response");
+            assert_eq!(entry["correlation"], "exchange-1");
+            assert_eq!(entry["record"]["outcome"], "completed");
+            assert_eq!(entry["record"]["part"]["index"], parts);
+            let part_count = entry["record"]["part"]["count"].as_u64().unwrap();
+            assert_eq!(*count.get_or_insert(part_count), part_count);
+            kinds.extend(
+                entry["record"]["events"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|event| event["kind"].as_str().unwrap().to_owned()),
+            );
+        }
+        assert_eq!(count, Some(parts as u64));
+        assert_eq!(kinds.len(), sends * 2 + 1);
+        assert!(kinds
+            .chunks(2)
+            .take(sends)
+            .all(|pair| pair == ["exchangeSending", "exchangeSent"]));
+        assert_eq!(kinds.last().unwrap(), "exchangeCompleted");
+        parts
+    }
+
+    #[tokio::test]
+    async fn an_exchange_at_the_largest_upstream_budget_fits_every_response_part() {
+        // `maximumUpstreamCalls` allows 100,000 sends, each a sending and a
+        // sent event. One entry could not hold them under the writer's cap.
+        let sends = 100_000;
+        let lines = Lines::default();
+        let audit = audit(lines.clone());
+        audit
+            .record(long_exchange(sends, "fetch-cases-page"))
+            .await
+            .unwrap();
+        audit.writer.wait_for_detached_entries();
+        assert!(assert_parts_fit(&lines, sends) > 1);
+    }
+
+    #[tokio::test]
+    async fn a_part_of_events_with_the_longest_identifiers_fits_the_entry_cap() {
+        // An identifier holds at most 512 characters; four-byte characters
+        // make each event as large as one can be.
+        let id = "\u{1F600}".repeat(registry_platform_yaml::MAXIMUM_EXTERNAL_ID_CHARS);
+        let sends = 400;
+        let lines = Lines::default();
+        let audit = audit(lines.clone());
+        let request = audit
+            .begin(long_exchange(sends, &id).remove(0))
+            .await
+            .unwrap();
+        let mut rest = long_exchange(sends, &id);
+        rest.remove(0);
+        audit.record(rest).await.unwrap();
+        assert!(request.is_answered());
+        drop(request);
+        audit.writer.wait_for_detached_entries();
+        assert!(assert_parts_fit(&lines, sends) > 1);
+    }
+
+    #[tokio::test]
+    async fn a_short_exchange_is_one_response_entry_without_a_part() {
+        let lines = Lines::default();
+        let audit = audit(lines.clone());
+        audit.record(long_exchange(3, "read")).await.unwrap();
+        audit.writer.wait_for_detached_entries();
+        let entries = lines.entries();
+        assert_eq!(entries.len(), 2, "{entries:#?}");
+        assert!(entries[1]["record"].get("part").is_none());
+        assert_eq!(entries[1]["record"]["events"].as_array().unwrap().len(), 7);
     }
 
     #[derive(Clone, Default)]

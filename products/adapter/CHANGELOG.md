@@ -15,6 +15,10 @@
   `audit` block that `adapter serve` would refuse, such as a file destination
   without `path`, with `adapter.runtime.invalid-audit`.
   See [Audit and data minimisation](../../docs/site/src/content/docs/configure/adapter.mdx#audit-and-data-minimisation).
+- An exchange whose events outgrow one audit entry writes them across
+  several response entries in order, each with `part.index` and `part.count`
+  and the exchange's outcome, so a long exchange stays within the writer's
+  1 MiB entry cap.
 - BREAKING: A write commits its stored response in PostgreSQL before its final
   audit entry, so the two are no longer one transaction. A crash or audit
   failure between them answers the caller with an error and leaves the
