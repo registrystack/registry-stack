@@ -73,9 +73,10 @@ export CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0
 target_directory=${CARGO_TARGET_DIR:-"$repository_root/target"}
 caseworkctl=${CASEWORKCTL_BIN:-"$target_directory/debug/caseworkctl"}
 casework=${CASEWORK_BIN:-"$target_directory/debug/casework"}
+# Loopback PostgreSQL needs no test-only feature: the drill runs the binaries
+# an operator ships.
 build_arguments=(--manifest-path "$repository_root/Cargo.toml" --locked -j2
-  -p registry-caseworkctl -p registry-casework
-  --features "registry-caseworkctl/postgres-test,registry-casework/postgres-test")
+  -p registry-caseworkctl -p registry-casework)
 checkpoint 'building the candidate Casework binaries'
 registry_cargo_build "$repository_root" "${build_arguments[@]}"
 for binary in "$caseworkctl" "$casework"; do
@@ -244,7 +245,11 @@ jwk = {"alg": "ES256", "crv": "P-256", "kid": "restore-issuer", "kty": "EC", "us
        "x": coordinate(der[-64:-32]), "y": coordinate(der[-32:])}
 open(sys.argv[2], "w", encoding="utf-8").write(json.dumps({"keys": [jwk]}))
 PY
-cat >"$runtime_config" <<YAML
+# The source and the restore target are separate databases with their own
+# secret references. Both runtime files are written here, before any data.
+write_runtime_config() {
+  local path=$1 prefix=$2
+  cat >"$path" <<YAML
 apiVersion: id.registrystack.org/formats/casework/runtime/v1
 kind: CaseworkRuntimeConfig
 package:
@@ -254,8 +259,8 @@ secretProviders:
     root: $secrets
   environment: {}
 database:
-  runtimeUrlRef: secret:env/CASEWORK_BACKUP_RUNTIME_URL
-  migrationUrlRef: secret:env/CASEWORK_BACKUP_MIGRATION_URL
+  runtimeUrlRef: secret:env/CASEWORK_${prefix}_RUNTIME_URL
+  migrationUrlRef: secret:env/CASEWORK_${prefix}_MIGRATION_URL
   transport: loopback-plaintext
 identity:
   databaseId: casework-backup-restore
@@ -274,6 +279,15 @@ authentication:
         allowedClients: [requester, staff, administrator]
         jwksSource: {type: static, documentRef: secret:file/jwks}
 YAML
+}
+restore_config="$temporary_root/restore-runtime.yaml"
+write_runtime_config "$runtime_config" BACKUP
+write_runtime_config "$restore_config" RESTORE
+if ! grep -q 'secret:env/CASEWORK_RESTORE_RUNTIME_URL' "$restore_config" ||
+  ! grep -q 'secret:env/CASEWORK_RESTORE_MIGRATION_URL' "$restore_config" ||
+  grep -q 'CASEWORK_BACKUP_' "$restore_config"; then
+  fail 'the restore runtime file does not name only the restore database'
+fi
 provision_database "$source_database"
 run_json "$work/apply.json" "$caseworkctl" --format json apply --runtime-config "$runtime_config"
 start_server
@@ -334,8 +348,6 @@ checkpoint 'stopping Casework and restoring into a newly provisioned database'
 stop_server
 [[ "$(curl -sS -o /dev/null -w '%{http_code}' "$casework_origin/ready" 2>/dev/null || true)" != 200 ]] ||
   fail 'the stopped Casework still answers readiness'
-restore_config="$temporary_root/restore-runtime.yaml"
-sed 's/secret:env\/CASEWORK_BACKUP_/secret:env\/CASEWORK_RESTORE_/' "$runtime_config" >"$restore_config"
 runtime_config=$restore_config
 provision_database "$restore_database"
 casework_status "$work/status-empty.json"
@@ -356,6 +368,11 @@ run_json "$work/plan-restored.json" "$caseworkctl" --format json plan \
 assert_json "$work/plan-restored.json" \
   '.plan.changesPending == false and .plan.databaseIdCheck == "matches" and ([.plan.refusals[].code] == ["casework.activation.already-active"])' \
   'plan does not recognize the restored active package and database identity'
+run_json "$work/doctor-restored.json" "$caseworkctl" --format json doctor \
+  --runtime-config "$runtime_config"
+assert_json "$work/doctor-restored.json" \
+  '.ok == true and ([.checks[]] | all(. == "ready")) and .activation.databaseIdCheck == "matches"' \
+  'doctor does not find the restored database ready to serve'
 start_server
 [[ "$(curl -sS -o /dev/null -w '%{http_code}' "$casework_origin/ready")" == 200 ]] ||
   fail 'the restored service is not ready'
@@ -386,6 +403,8 @@ status=$(as_requester GET "/v1/review-requests/$request_id/result" "$work/result
 expect_status 200 "$status" "$work/result-continued.json" 'reading the recovered result'
 assert_json "$work/result-continued.json" '.status == "answered"' \
   'fresh reviewer operation did not settle the restored request'
+[[ "$(psql_admin -d "$source_database" -c "SELECT count(*) FROM casework_review_tasks WHERE state = 'decided'")" == 1 ]] ||
+  fail 'the restored service changed the source database'
 
 checkpoint 'checking the audit journal was not rewound'
 [[ "$(head -c "$audit_backup_length" "$audit_file" | sha256sum | cut -d' ' -f1)" == "$audit_backup_digest" ]] ||

@@ -1426,18 +1426,24 @@ async fn native_proposal_journey(producer_id: &'static str) {
     let progress_counter = Arc::clone(&progress_reads);
     let unavailable = Arc::clone(&progress_unavailable);
     let retention_service = service.clone();
+    // The journey reads the refusal counter to tell which side refused.
+    let refusals =
+        Arc::new(registry_platform_authcommon::RefusalRecorder::new("casework").unwrap());
     let casework =
-        casework_router(HttpState {
-            posture: registry_platform_config::PostureReport::new(
-                registry_platform_config::DeclaredPosture {
-                    posture: registry_platform_config::Posture::Production,
-                    source: registry_platform_config::PostureSource::Flag,
-                },
-            ),
-            service,
-            authenticator: Arc::new(casework_auth),
-            project: Arc::new(project.clone()),
-        })
+        registry_casework::router_with_recorder(
+            HttpState {
+                posture: registry_platform_config::PostureReport::new(
+                    registry_platform_config::DeclaredPosture {
+                        posture: registry_platform_config::Posture::Production,
+                        source: registry_platform_config::PostureSource::Flag,
+                    },
+                ),
+                service,
+                authenticator: Arc::new(casework_auth),
+                project: Arc::new(project.clone()),
+            },
+            Arc::clone(&refusals),
+        )
         .layer(axum::middleware::from_fn(
             move |request: axum::extract::Request, next: axum::middleware::Next| {
                 let count = Arc::clone(&progress_counter);
@@ -2374,6 +2380,31 @@ async fn native_proposal_journey(producer_id: &'static str) {
         .await
         .unwrap();
     assert_eq!(concealed_context.status(), StatusCode::NOT_FOUND);
+
+    // A reviewer outside the record's jurisdiction passes Casework and is
+    // refused by BReg's row boundary. The answer matches an unknown task and
+    // carries no source value, and the operator's counter names the source.
+    let source_refusals = || refusals.counter().get(&["source-authority"]).unwrap_or(0);
+    let local_refusals = || refusals.counter().get(&["visibility"]).unwrap_or(0);
+    let (source_before, local_before) = (source_refusals(), local_refusals());
+    let out_of_jurisdiction = idp.mint_token(json!({"aud":BREG_AUDIENCE,"sub":"reviewer-one",
+        "azp":"casework-human","registry_principal":"reviewer-one",
+        "scope":"registry:proposal:review","registry_actor_kind":"human",
+        "jurisdiction":"zone-b","registry_purpose":"facility-review"}));
+    let (status, mut refused) =
+        context_body(id.to_string(), (human.0.clone(), out_of_jurisdiction)).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{refused}");
+    let (_, mut unknown) = context_body(Uuid::new_v4().to_string(), human.clone()).await;
+    for body in [&mut refused, &mut unknown] {
+        body.as_object_mut().unwrap().remove("traceId");
+    }
+    assert_eq!(refused, unknown, "a source refusal matches an unknown task");
+    for value in ["1 Main Road", "zone-a", "Bangkok"] {
+        assert!(!refused.to_string().contains(value), "{refused}");
+    }
+    assert_eq!(source_refusals(), source_before + 1);
+    // The unknown task is Casework's own concealment.
+    assert_eq!(local_refusals(), local_before + 1);
     let retained_note = reqwest::Client::new()
         .post(
             casework_url
