@@ -1,20 +1,26 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Native successor activation for Proposal compatibility tests.
 use super::client_http::ClientFixture;
+use super::postgres_harness::TestDatabase;
+use registry_breg::api::VerifiedRequestClaims;
 use registry_breg::migration::{
     apply_verified_package, ActivationDeployment, ApplyPrecondition, ApplyRoles, ApplyTimeouts,
     ApplyVerifiedPackageRequest,
 };
+use registry_breg::model::CompiledActionInventory;
 use registry_breg::package::{
-    load_package, prepare_package, PackageBuildRequest, PackageLoadContext,
-    PackageMigrationPlanInput, PackageSourceFile, PreparedPackage,
+    load_package, load_predecessor_package, prepare_package, CompiledRegistryMigrationBaseline,
+    PackageBuildRequest, PackageLoadContext, PackageMigrationPlanInput, PackageSourceFile,
+    PreparedPackage, VerifiedPredecessorPackage,
 };
 use registry_breg::postgres::{
+    initialize_compiled_registry_state_for_test, install_compiled_schema,
     managed_schema_fingerprint, reconcile_compiled_runtime_acl_for_test, ExpectedManagedCatalog,
-    ExpectedRegistryIdentity,
+    ExpectedRegistryIdentity, RegistryStateTestIdentity,
 };
 use serde_json::Value;
 use sha2::{Digest, Sha256};
+use std::path::PathBuf;
 use std::time::Duration;
 
 fn canonical(value: &impl serde::Serialize) -> Vec<u8> {
@@ -31,31 +37,50 @@ fn digest(bytes: &[u8]) -> String {
     )
 }
 
-fn prepare(
-    prior: &registry_breg::CompiledRegistry,
-    current: &ExpectedRegistryIdentity,
-    source: &Value,
-    fingerprint: &str,
-) -> PreparedPackage {
+/// The project bytes a package captures and their Production compilation.
+fn production_source(source: &Value) -> (Vec<u8>, registry_breg::CompiledRegistry) {
     let mut source = source.clone();
     source["package"] = serde_json::json!({"sourceRevision":"0".repeat(40)});
     let source_bytes = serde_json::to_vec(&source).unwrap();
-    let project = registry_breg::contract::parse_project_json(&source_bytes)
-        .expect("successor source parses");
+    let project =
+        registry_breg::contract::parse_project_json(&source_bytes).expect("package source parses");
     let compiled = registry_breg::compiler::compile_project(
         &project,
         &[],
         registry_breg::compiler::CompileProfile::Production,
     )
-    .expect("successor source satisfies production package requirements");
-    let changes = registry_breg::package::compiled_registry_change_set(
+    .expect("package source satisfies production package requirements");
+    (source_bytes, compiled)
+}
+
+fn fixture_journeys() -> PackageSourceFile {
+    let journeys = serde_json::json!({"apiVersion":"id.registrystack.org/formats/breg/journeys/v1","kind":"BRegJourneys",
+        "journeys":[{"id":"list-targets","steps":[{"id":"list","recordType":"target","accessProfile":"clerk",
+            "claims":{"principal":"fixture","scopes":["proposal:manage"],"purpose":"registry-administration","directClaims":{"jurisdiction":"zone-a"}},
+            "request":{"type":"list"},"expect":{"outcome":"success","status":200,"count":0}}]}]});
+    PackageSourceFile {
+        path: "tests/journeys.yaml".into(),
+        bytes: serde_json::to_vec(&journeys).unwrap(),
+    }
+}
+
+/// Prepare a successor whose manifest carries `prior` as its predecessor
+/// baseline.
+fn prepare(
+    prior: &CompiledRegistryMigrationBaseline,
+    current: &ExpectedRegistryIdentity,
+    source: &Value,
+    fingerprint: &str,
+) -> PreparedPackage {
+    let (source_bytes, compiled) = production_source(source);
+    let changes = registry_breg::package::compiled_registry_change_set_from_baseline(
         prior,
         &compiled,
         &current.package_digest,
     );
     let migration_plan = if changes.migration_plan.is_some() {
-        PackageMigrationPlanInput::Successor {
-            prior_registry: Box::new(prior.clone()),
+        PackageMigrationPlanInput::SuccessorFromBaseline {
+            prior_baseline: Box::new(prior.clone()),
         }
     } else {
         use registry_breg::migration_plan::{
@@ -106,8 +131,8 @@ fn prepare(
             row_assertions: vec![],
             final_schema_fingerprint: fingerprint.into(),
         };
-        PackageMigrationPlanInput::ReviewedSuccessor {
-            prior_registry: Box::new(prior.clone()),
+        PackageMigrationPlanInput::ReviewedSuccessorFromBaseline {
+            prior_baseline: Box::new(prior.clone()),
             prior_schema_fingerprint: current.schema_fingerprint.clone(),
             migrations: vec![ReviewedMigrationSource {
                 module_id: "core".into(),
@@ -122,10 +147,6 @@ fn prepare(
             }],
         }
     };
-    let journeys = serde_json::json!({"apiVersion":"id.registrystack.org/formats/breg/journeys/v1","kind":"BRegJourneys",
-        "journeys":[{"id":"list-targets","steps":[{"id":"list","recordType":"target","accessProfile":"clerk",
-            "claims":{"principal":"fixture","scopes":["proposal:manage"],"purpose":"registry-administration","directClaims":{"jurisdiction":"zone-a"}},
-            "request":{"type":"list"},"expect":{"outcome":"success","status":200,"count":0}}]}]});
     prepare_package(PackageBuildRequest {
         from_package_digest: Some(current.package_digest.clone()),
         compiler_source_revision: "0".repeat(40),
@@ -135,13 +156,155 @@ fn prepare(
             bytes: source_bytes,
         },
         modules: vec![],
-        fixture_journeys: PackageSourceFile {
-            path: "tests/journeys.yaml".into(),
-            bytes: serde_json::to_vec(&journeys).unwrap(),
-        },
+        fixture_journeys: fixture_journeys(),
         migration_plan,
     })
     .expect("canonical successor package prepares")
+}
+
+/// A package published to a directory that lives as long as this value, so
+/// a later activation can read it as the verified predecessor archive, as
+/// `bregctl apply` reads the active package.
+pub struct PublishedPackage {
+    directory: tempfile::TempDir,
+}
+
+impl PublishedPackage {
+    fn new() -> Self {
+        Self {
+            directory: tempfile::Builder::new()
+                .prefix("breg-proposal-activation-")
+                .tempdir()
+                .unwrap(),
+        }
+    }
+
+    fn root(&self) -> PathBuf {
+        // The package writer refuses symlinked ancestors such as macOS /var.
+        self.directory
+            .path()
+            .canonicalize()
+            .unwrap()
+            .join("package")
+    }
+
+    /// The published package, verified as the predecessor archive.
+    pub fn predecessor(&self) -> VerifiedPredecessorPackage {
+        load_predecessor_package(
+            &self.root(),
+            &PackageLoadContext {
+                posture: registry_platform_config::Posture::Production,
+            },
+        )
+        .expect("the published package verifies as a predecessor archive")
+    }
+
+    /// Rewrite the sealed Action inventory, in both files that carry it, and
+    /// seal the package again. The package seals what it is given, so this
+    /// stands in for an earlier release that stored other values.
+    fn revise_actions(&self, revise: impl FnOnce(&mut CompiledActionInventory)) {
+        use registry_platform_canonical_json::canonicalize_json;
+        use registry_platform_config::package::{write_sum_file, PackageLimits, SUM_FILE};
+        let root = self.root();
+        let inventory_path = "inventories/actions.json";
+        let model_path = "effective-model.json";
+        let mut inventory: CompiledActionInventory =
+            serde_json::from_slice(&std::fs::read(root.join(inventory_path)).unwrap()).unwrap();
+        revise(&mut inventory);
+        let inventory = serde_json::to_value(&inventory).unwrap();
+        let mut model: Value =
+            serde_json::from_slice(&std::fs::read(root.join(model_path)).unwrap()).unwrap();
+        model["actionInventory"] = inventory.clone();
+        let manifest_path = root.join("package.json");
+        let mut envelope: Value =
+            serde_json::from_slice(&std::fs::read(&manifest_path).unwrap()).unwrap();
+        for (path, value) in [(inventory_path, &inventory), (model_path, &model)] {
+            let bytes = canonicalize_json(value).unwrap();
+            std::fs::write(root.join(path), &bytes).unwrap();
+            let entry = envelope["manifest"]["files"]
+                .as_array_mut()
+                .unwrap()
+                .iter_mut()
+                .find(|entry| entry["path"] == path)
+                .expect("the manifest lists the rewritten file");
+            entry["sha256"] = serde_json::json!(digest(&bytes));
+            entry["size"] = serde_json::json!(bytes.len());
+        }
+        std::fs::write(&manifest_path, canonicalize_json(&envelope).unwrap()).unwrap();
+        std::fs::remove_file(root.join(SUM_FILE)).unwrap();
+        write_sum_file(
+            &root,
+            None,
+            &PackageLimits {
+                max_files: 1_026,
+                max_file_bytes: 16 * 1024 * 1024,
+                max_total_bytes: 64 * 1024 * 1024,
+                max_depth: 16,
+                max_path_bytes: 512,
+            },
+            "test package",
+        )
+        .expect("the rewritten package is closed");
+    }
+}
+
+/// Serve `source` over a database whose active package is a real published
+/// package, so successor activation can verify it as the predecessor
+/// archive. `revise` rewrites the Action inventory that package seals.
+pub async fn start_over_published_package(
+    source: &Value,
+    claims: VerifiedRequestClaims,
+    revise: impl FnOnce(&mut CompiledActionInventory),
+) -> (ClientFixture, PublishedPackage) {
+    let (source_bytes, registry) = production_source(source);
+    let database = TestDatabase::create(8).await;
+    let (migration, task) = database.connect_migration().await;
+    install_compiled_schema(&migration, &registry, &database.runtime_role)
+        .await
+        .unwrap();
+    let fingerprint = managed_schema_fingerprint(
+        &migration,
+        &database.runtime_role,
+        &ExpectedManagedCatalog::compiled(&registry),
+    )
+    .await
+    .unwrap();
+    let prepared = prepare_package(PackageBuildRequest {
+        from_package_digest: None,
+        compiler_source_revision: "0".repeat(40),
+        schema_fingerprint: fingerprint,
+        project: PackageSourceFile {
+            path: "source/registry.yaml".into(),
+            bytes: source_bytes,
+        },
+        modules: vec![],
+        fixture_journeys: fixture_journeys(),
+        migration_plan: PackageMigrationPlanInput::InitialCompiledDdl,
+    })
+    .expect("canonical initial package prepares");
+    let published = PublishedPackage::new();
+    prepared.publish_to_directory(&published.root()).unwrap();
+    published.revise_actions(revise);
+    let archive = published.predecessor();
+    // A label that is a digest names that package digest.
+    let identity = initialize_compiled_registry_state_for_test(
+        &migration,
+        &database.runtime_role,
+        &registry,
+        RegistryStateTestIdentity {
+            package_id: registry.registry_id(),
+            database_id: "client-capability-database",
+            label: archive.package_digest(),
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(identity.package_digest, archive.package_digest());
+    assert_eq!(identity.schema_fingerprint, archive.schema_fingerprint());
+    drop(migration);
+    task.abort();
+    let fixture = ClientFixture::from_activated(database, registry, identity, claims).await;
+    (fixture, published)
 }
 
 pub async fn activate_successor(
@@ -154,10 +317,64 @@ pub async fn activate_successor(
     (package.registry().clone(), active)
 }
 
-/// Activate a successor with the active model passed as the verified
-/// predecessor, as `bregctl apply` passes the active package archive. Only a
-/// verified predecessor lets activation treat an Action as unchanged.
+/// Activate a successor with the active package's verified archive, as
+/// `bregctl apply` passes it. The candidate names the archive's model as its
+/// predecessor baseline. Only a verified predecessor lets activation treat an
+/// Action as unchanged.
 pub async fn activate_successor_over_verified_predecessor(
+    fixture: &ClientFixture,
+    prior: &registry_breg::CompiledRegistry,
+    current: &ExpectedRegistryIdentity,
+    predecessor: &VerifiedPredecessorPackage,
+    source: &Value,
+) -> (
+    registry_breg::package::VerifiedPackage,
+    ExpectedRegistryIdentity,
+) {
+    let (package, active, _) = activate(
+        fixture,
+        prior,
+        current,
+        predecessor.migration_baseline(),
+        source,
+        None,
+        Predecessor::Verified(predecessor),
+    )
+    .await;
+    (package, active)
+}
+
+/// Activate a successor whose own manifest names `baseline` as its
+/// predecessor model, with no verified archive. With `bind`, the request
+/// also binds `baseline` through `with_predecessor_migration_baseline`.
+pub async fn activate_successor_claiming_baseline(
+    fixture: &ClientFixture,
+    prior: &registry_breg::CompiledRegistry,
+    current: &ExpectedRegistryIdentity,
+    baseline: &CompiledRegistryMigrationBaseline,
+    source: &Value,
+    bind: bool,
+) -> ExpectedRegistryIdentity {
+    activate(
+        fixture,
+        prior,
+        current,
+        baseline,
+        source,
+        None,
+        if bind {
+            Predecessor::Builder(baseline)
+        } else {
+            Predecessor::None
+        },
+    )
+    .await
+    .1
+}
+
+/// Activate a successor without a predecessor, and keep its published
+/// directory so the next activation can verify it as the archive.
+pub async fn activate_published(
     fixture: &ClientFixture,
     prior: &registry_breg::CompiledRegistry,
     current: &ExpectedRegistryIdentity,
@@ -165,12 +382,19 @@ pub async fn activate_successor_over_verified_predecessor(
 ) -> (
     registry_breg::package::VerifiedPackage,
     ExpectedRegistryIdentity,
+    PublishedPackage,
 ) {
-    let predecessor = registry_breg::package::CompiledRegistryMigrationBaseline::from_compiled(
-        &current.package_digest,
+    let baseline = CompiledRegistryMigrationBaseline::from_compiled(&current.package_digest, prior);
+    activate(
+        fixture,
         prior,
-    );
-    activate(fixture, prior, current, source, None, Some(&predecessor)).await
+        current,
+        &baseline,
+        source,
+        None,
+        Predecessor::None,
+    )
+    .await
 }
 
 /// Activate the active package again, as a role repair does: the same
@@ -216,21 +440,41 @@ pub async fn activate_with_compatibility(
     registry_breg::package::VerifiedPackage,
     ExpectedRegistryIdentity,
 ) {
-    activate(fixture, prior, current, source, authorities, None).await
+    let baseline = CompiledRegistryMigrationBaseline::from_compiled(&current.package_digest, prior);
+    let (package, active, _) = activate(
+        fixture,
+        prior,
+        current,
+        &baseline,
+        source,
+        authorities,
+        Predecessor::None,
+    )
+    .await;
+    (package, active)
+}
+
+/// What the activation request binds as the active package's model.
+enum Predecessor<'a> {
+    None,
+    Verified(&'a VerifiedPredecessorPackage),
+    Builder(&'a CompiledRegistryMigrationBaseline),
 }
 
 async fn activate(
     fixture: &ClientFixture,
     prior: &registry_breg::CompiledRegistry,
     current: &ExpectedRegistryIdentity,
+    baseline: &CompiledRegistryMigrationBaseline,
     source: &Value,
     authorities: Option<&registry_breg::review_store::ReviewAuthorityRegistry>,
-    predecessor: Option<&registry_breg::package::CompiledRegistryMigrationBaseline>,
+    predecessor: Predecessor<'_>,
 ) -> (
     registry_breg::package::VerifiedPackage,
     ExpectedRegistryIdentity,
+    PublishedPackage,
 ) {
-    let package = verified_successor(fixture, prior, current, source).await;
+    let (package, published) = publish_successor(fixture, prior, current, baseline, source).await;
     let inventory = if let Some(authorities) = authorities {
         Some(
             registry_breg::proposal_retention::prepare_proposal_activation_compatibility(
@@ -263,15 +507,15 @@ async fn activate(
     } else {
         request
     };
-    let request = if let Some(predecessor) = predecessor {
-        request.with_predecessor_migration_baseline(predecessor)
-    } else {
-        request
+    let request = match predecessor {
+        Predecessor::None => request,
+        Predecessor::Verified(archive) => request.with_verified_predecessor(archive),
+        Predecessor::Builder(baseline) => request.with_predecessor_migration_baseline(baseline),
     };
     let active = apply_verified_package(request)
         .await
         .expect("verified successor activates through the real ledger/catalog gate");
-    (package, active)
+    (package, active, published)
 }
 
 /// Publish and rederive the genuine candidate without activating it.
@@ -281,9 +525,24 @@ pub async fn verified_successor(
     current: &ExpectedRegistryIdentity,
     source: &Value,
 ) -> registry_breg::package::VerifiedPackage {
+    let baseline = CompiledRegistryMigrationBaseline::from_compiled(&current.package_digest, prior);
+    publish_successor(fixture, prior, current, &baseline, source)
+        .await
+        .0
+}
+
+/// Publish and rederive the genuine candidate, whose manifest names
+/// `baseline` as its predecessor model, without activating it.
+async fn publish_successor(
+    fixture: &ClientFixture,
+    prior: &registry_breg::CompiledRegistry,
+    current: &ExpectedRegistryIdentity,
+    baseline: &CompiledRegistryMigrationBaseline,
+    source: &Value,
+) -> (registry_breg::package::VerifiedPackage, PublishedPackage) {
     // Rehearse only compiler-owned successor SQL in a transaction that rolls
     // back. The actual activation below uses a published, rederived package.
-    let candidate = prepare(prior, current, source, &current.schema_fingerprint);
+    let candidate = prepare(baseline, current, source, &current.schema_fingerprint);
     let (mut migration, task) = fixture.database.connect_migration().await;
     let tx = migration.transaction().await.unwrap();
     // The activation executor rebuilds compiler-owned views around successor
@@ -329,18 +588,15 @@ pub async fn verified_successor(
     tx.rollback().await.unwrap();
     drop(migration);
     task.abort();
-    let candidate = prepare(prior, current, source, &fingerprint);
-    let directory = tempfile::Builder::new()
-        .prefix("breg-proposal-activation-")
-        .tempdir()
-        .unwrap();
-    let path = directory.path().canonicalize().unwrap().join("package");
-    candidate.publish_to_directory(&path).unwrap();
-    load_package(
-        &path,
+    let candidate = prepare(baseline, current, source, &fingerprint);
+    let published = PublishedPackage::new();
+    candidate.publish_to_directory(&published.root()).unwrap();
+    let package = load_package(
+        &published.root(),
         &PackageLoadContext {
             posture: registry_platform_config::Posture::Production,
         },
     )
-    .unwrap()
+    .unwrap();
+    (package, published)
 }
