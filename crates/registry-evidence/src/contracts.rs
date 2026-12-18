@@ -1790,7 +1790,7 @@ fn openapi_document(
                 "get": {
                     "operationId": "getStatusList",
                     "summary": "Fetch one signed status list",
-                    "description": "Present only when credential status is configured. The Status List Token (draft-ietf-oauth-status-list-22, JWT form) for one list, signed with the credential signing key. The route is public, takes no credential, follows no redirect, and has its own rate limit. It serves only the published list: there is no lookup by credential, index, subject or holder key. A request with a query string is answered 501, and every method other than GET 405.",
+                    "description": "Present only when credential status is configured. The Status List Token (draft-ietf-oauth-status-list-22, JWT form) for one list, signed with the credential signing key. The route is public, takes no credential and follows no redirect. It serves only the published list: there is no lookup by credential, index, subject or holder key. A request with a query string is answered 501, and every method other than GET 405.",
                     "security": [],
                     "parameters": [{
                         "name": "list_id",
@@ -1811,13 +1811,6 @@ fn openapi_document(
                             "content": problem_content(&["resource.not-found"])
                         },
                         "405": {"description": "The method is not GET", "headers": response_headers(None)},
-                        "429": {
-                            "description": "The route's rate limit is spent",
-                            "headers": response_headers(Some(("Retry-After", json!({
-                                "schema": {"type": "string", "enum": ["1"]}
-                            })))),
-                            "content": problem_content(&["evidence.rate-limited"])
-                        },
                         "501": {"description": "The request carries a query string", "headers": response_headers(None)},
                         "503": {
                             "description": "The list has no token valid now",
