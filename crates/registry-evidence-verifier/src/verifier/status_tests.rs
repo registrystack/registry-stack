@@ -363,6 +363,56 @@ async fn an_unavailable_list_is_refused_by_default_and_accepted_only_as_unavaila
     }
 }
 
+/// The strict one-call verifier fetches no list, so a status-bearing
+/// credential's status is unavailable: refused by default, accepted only
+/// where the policy accepts an unavailable status.
+#[tokio::test]
+async fn the_strict_verifier_judges_a_status_bearing_credential_as_unavailable() {
+    let evidence = https_evidence();
+    let (serialized, jwks) = issued_with_status(&evidence, None, Some(status_claim(1))).await;
+    assert_eq!(
+        verify_sd_jwt_vc(
+            serialized.as_bytes(),
+            &jwks,
+            &v2(policy_for(&evidence, now()))
+        )
+        .err(),
+        Some(VerificationError::Status)
+    );
+    let accepted = policy_for(&evidence, now()).with_credential_status(accepting());
+    assert_eq!(
+        verify_sd_jwt_vc(serialized.as_bytes(), &jwks, &accepted).expect("accepted"),
+        evidence
+    );
+}
+
+#[tokio::test]
+async fn the_strict_presentation_verifier_judges_a_status_bearing_credential_as_unavailable() {
+    let evidence = Evidence {
+        provided_by: ISSUER.to_owned(),
+        ..holder_bound_evidence()
+    };
+    let (issued, jwks) =
+        issued_with_status(&evidence, Some(&holder_public_key()), Some(status_claim(1))).await;
+    let presentation = valid_presentation(&issued).await;
+    let version_2 = HolderBoundPresentationPolicyDocument {
+        api_version: HolderBoundPolicyApiVersion::V2,
+        provided_by: ISSUER.to_owned(),
+        ..holder_bound_policy_document()
+    }
+    .try_into_policy(verification_instant())
+    .expect("policy builds");
+    assert_eq!(
+        verify_sd_jwt_vc_presentation(presentation.as_bytes(), &jwks, &version_2).err(),
+        Some(VerificationError::Status)
+    );
+    let accepted = version_2.with_credential_status(accepting());
+    assert_eq!(
+        verify_sd_jwt_vc_presentation(presentation.as_bytes(), &jwks, &accepted).expect("accepted"),
+        evidence
+    );
+}
+
 fn kid_of(private_jwk: &str) -> String {
     registry_platform_crypto::PrivateJwk::parse(private_jwk)
         .expect("key parses")

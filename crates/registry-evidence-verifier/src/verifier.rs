@@ -1553,16 +1553,19 @@ pub fn verify_flattened_jws_report(
 /// Strict one-call verification of an issued SD-JWT VC: cryptographic
 /// authenticity, resolution of every presented disclosure, every policy
 /// expectation, and current validity must all hold.
+///
+/// It fetches no status list, so a credential that carries a status
+/// reference has an unavailable status, decided under the policy's
+/// `credentialStatus` rule: refused unless the policy accepts an unavailable
+/// status. To judge the status from its list, call
+/// [`verify_sd_jwt_vc_report`] and [`check_credential_status`].
 pub fn verify_sd_jwt_vc(
     serialized: &[u8],
     trusted_jwks: &JwksDocument,
     policy: &EvidenceVerificationPolicy,
 ) -> Result<Evidence, VerificationError> {
     let report = verify_sd_jwt_vc_report(serialized, trusted_jwks, policy)?;
-    if !report.currently_valid {
-        return Err(VerificationError::Time);
-    }
-    Ok(report.evidence)
+    strict_result(report, policy.credential_status())
 }
 
 /// Verify an issued SD-JWT VC against a pinned trusted key set and the
@@ -1607,14 +1610,34 @@ pub fn verify_sd_jwt_vc_report(
 /// Strict one-call verification of an SD-JWT VC presentation: everything
 /// [`verify_sd_jwt_vc_presentation_report`] proves, and current validity as
 /// well.
+///
+/// Like [`verify_sd_jwt_vc`], it fetches no status list, so a credential that
+/// carries a status reference is decided as unavailable under the policy's
+/// `credentialStatus` rule.
 pub fn verify_sd_jwt_vc_presentation(
     serialized: &[u8],
     trusted_jwks: &JwksDocument,
     policy: &HolderBoundPresentationPolicy,
 ) -> Result<Evidence, VerificationError> {
     let report = verify_sd_jwt_vc_presentation_report(serialized, trusted_jwks, policy)?;
+    strict_result(report, policy.credential_status())
+}
+
+/// The strict verdict on a report: current validity, then for a credential
+/// that carries a status reference, the unavailable status no list was
+/// fetched for. A report only carries a reference under a version 2 policy,
+/// which always states a status rule.
+fn strict_result(
+    report: VerificationReport,
+    credential_status: Option<&CredentialStatusPolicy>,
+) -> Result<Evidence, VerificationError> {
     if !report.currently_valid {
         return Err(VerificationError::Time);
+    }
+    if report.status.is_some() {
+        credential_status
+            .ok_or(VerificationError::Payload)?
+            .decide(StatusOutcome::Unavailable(StatusUnavailable::NotFetched))?;
     }
     Ok(report.evidence)
 }
