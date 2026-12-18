@@ -2165,6 +2165,37 @@ fn function_identity_accepts_nonidentity_members_of_service_functions() {
 }
 
 #[test]
+fn function_identity_accepts_a_function_that_uses_the_service_store() {
+    machine_service_deployment(
+        |_, service, _| {
+            service["store"] = json!({"collections": ["notes"]});
+            service["functions"]["portal"] = json!({
+                "callers": {"page": {}}, "store": ["notes"]
+            });
+        },
+        |_, receipt| assert!(receipt["functionBindings"].is_object()),
+    )
+    .unwrap();
+}
+
+#[test]
+fn function_identity_still_refuses_an_unknown_function_member() {
+    let refusal = machine_service_deployment(
+        |_, service, _| {
+            service["functions"]["portal"] = json!({
+                "callers": {"page": {}}, "storage": ["notes"]
+            });
+        },
+        |_, _| panic!("an unknown function member must be refused"),
+    )
+    .unwrap_err();
+    let report = refusal.report().expect("positioned service refusal");
+    assert!(report.diagnostics().iter().any(|diagnostic| diagnostic.code
+        == "config.unknown-key"
+        && diagnostic.message.contains("storage")));
+}
+
+#[test]
 fn role_restricted_functions_do_not_create_a_default_caller() {
     machine_service_deployment(
         |_, service, _| {

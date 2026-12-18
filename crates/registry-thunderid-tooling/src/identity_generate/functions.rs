@@ -26,6 +26,8 @@ struct FunctionDeclaration {
     _secrets: Option<serde::de::IgnoredAny>,
     #[serde(rename = "connections")]
     _connections: Option<serde::de::IgnoredAny>,
+    #[serde(rename = "store")]
+    _store: Option<serde::de::IgnoredAny>,
     callers: Option<Callers>,
     as_service: Option<ServiceIdentity>,
 }
