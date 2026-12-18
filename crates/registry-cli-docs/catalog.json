@@ -20266,7 +20266,7 @@
             {
               "name": "reinstate",
               "invocation": "evidence credential-status reinstate",
-              "about": "Move suspended status entries back to valid",
+              "about": "Move suspended status entries back to valid. This also approves a pending reinstatement",
               "long_about": null,
               "usage": "evidence credential-status reinstate [OPTIONS] --runtime-config <FILE> --reason <CATEGORY> <--entry <LIST-ID/INDEX>|--requirement <HANDLE>|--selector <NAME=VALUE>>",
               "arguments": [],
@@ -20397,142 +20397,9 @@
               "subcommands": []
             },
             {
-              "name": "approve",
-              "invocation": "evidence credential-status approve",
-              "about": "Approve the open pending reinstatement of status entries",
-              "long_about": null,
-              "usage": "evidence credential-status approve [OPTIONS] --runtime-config <FILE> --reason <CATEGORY> <--entry <LIST-ID/INDEX>|--requirement <HANDLE>|--selector <NAME=VALUE>>",
-              "arguments": [],
-              "options": [
-                {
-                  "display": "--runtime-config <FILE>",
-                  "description": "Runtime configuration file",
-                  "always_required": true,
-                  "repeatable": false,
-                  "default_values": [],
-                  "possible_values": [],
-                  "environment": null
-                },
-                {
-                  "display": "--posture <POSTURE>",
-                  "description": "Declared posture: development or production. Unset means production.",
-                  "always_required": false,
-                  "repeatable": false,
-                  "default_values": [],
-                  "possible_values": [],
-                  "environment": null
-                },
-                {
-                  "display": "--entry <LIST-ID/INDEX>",
-                  "description": "One entry, as `<list-id>/<index>`: the list identifier at the end of a credential's status list URI, and the credential's `idx`",
-                  "always_required": false,
-                  "repeatable": false,
-                  "default_values": [],
-                  "possible_values": [],
-                  "environment": null
-                },
-                {
-                  "display": "--requirement <HANDLE>",
-                  "description": "The handle of the requirement whose entries a subject target names",
-                  "always_required": false,
-                  "repeatable": false,
-                  "default_values": [],
-                  "possible_values": [],
-                  "environment": null
-                },
-                {
-                  "display": "--selector <NAME=VALUE>",
-                  "description": "One selector field of the subject, as `name=value`; repeat it for every field of the lookup. Values are keyed at once and never written, logged or audited",
-                  "always_required": false,
-                  "repeatable": true,
-                  "default_values": [],
-                  "possible_values": [],
-                  "environment": null
-                },
-                {
-                  "display": "--operator-reference <REFERENCE>",
-                  "description": "The operator's change or incident record identifier, such as OPS-1042. Required; only its keyed reference is stored and audited",
-                  "always_required": false,
-                  "repeatable": false,
-                  "default_values": [],
-                  "possible_values": [],
-                  "environment": null
-                },
-                {
-                  "display": "--case-reference <REFERENCE>",
-                  "description": "The case this change belongs to, 1 to 256 bytes. Required; only its keyed reference is stored",
-                  "always_required": false,
-                  "repeatable": false,
-                  "default_values": [],
-                  "possible_values": [],
-                  "environment": null
-                },
-                {
-                  "display": "--reason <CATEGORY>",
-                  "description": "The closed reason category: a lower-case letter, then up to 63 lower-case letters, digits or hyphens",
-                  "always_required": true,
-                  "repeatable": false,
-                  "default_values": [],
-                  "possible_values": [],
-                  "environment": null
-                },
-                {
-                  "display": "-h, --help",
-                  "description": "Print help",
-                  "always_required": false,
-                  "repeatable": false,
-                  "default_values": [],
-                  "possible_values": [],
-                  "environment": null
-                }
-              ],
-              "constraints": [
-                {
-                  "kind": "required-one-or-more",
-                  "when": null,
-                  "arguments": [
-                    "--entry <LIST-ID/INDEX>",
-                    "--requirement <HANDLE>",
-                    "--selector <NAME=VALUE>"
-                  ]
-                },
-                {
-                  "kind": "requires-all",
-                  "when": "--requirement <HANDLE>",
-                  "arguments": [
-                    "--selector <NAME=VALUE>"
-                  ]
-                },
-                {
-                  "kind": "requires-all",
-                  "when": "--selector <NAME=VALUE>",
-                  "arguments": [
-                    "--requirement <HANDLE>"
-                  ]
-                },
-                {
-                  "kind": "mutually-exclusive",
-                  "when": null,
-                  "arguments": [
-                    "--entry <LIST-ID/INDEX>",
-                    "--requirement <HANDLE>"
-                  ]
-                },
-                {
-                  "kind": "mutually-exclusive",
-                  "when": null,
-                  "arguments": [
-                    "--entry <LIST-ID/INDEX>",
-                    "--selector <NAME=VALUE>"
-                  ]
-                }
-              ],
-              "subcommands": []
-            },
-            {
               "name": "pending",
               "invocation": "evidence credential-status pending",
-              "about": "List open pending reinstatements, of one target's entries when one is named",
+              "about": "List suspended entries whose source now says valid, of one target's entries when one is named",
               "long_about": null,
               "usage": "evidence credential-status pending [OPTIONS] --runtime-config <FILE>",
               "arguments": [],

@@ -28,9 +28,7 @@ mod retention;
 mod schema;
 mod transition;
 
-pub use apply::{
-    ChangeOutcome, ChangeRecorder, MappingRegistration, StatusChange, StatusChangeEvent, Unrecorded,
-};
+pub use apply::MappingRegistration;
 pub use database::CredentialStatus;
 pub use error::{SqlState, StatusError};
 
@@ -51,7 +49,7 @@ pub use operator::{
     CaseReference, OperatorAction, OperatorActor, OperatorChange, OperatorError, OperatorReport,
     PendingItem, PendingReport, StatusTarget, OPERATOR_REFERENCE_GRAMMAR_MESSAGE,
 };
-pub use pending::{ApprovalOutcome, PendingOutcome, PendingReinstatement};
+pub use pending::PendingReinstatement;
 pub use pools::{
     IssuancePool, ReservedPool, DEFAULT_ISSUANCE_POOL_SIZE, DEFAULT_RESERVED_POOL_SIZE,
 };

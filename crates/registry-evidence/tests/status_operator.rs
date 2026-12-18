@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! The operator action layer against PostgreSQL: suspend, revoke, reinstate,
-//! pending reinstatements and their approval, the status audit record each
-//! change writes, and what the ledger and the audit never hold. Each test
-//! runs in its own schema.
+//! the pending reinstatements read from observations, the status audit
+//! record each change writes, and what the ledger and the audit never hold.
+//! Each test runs in its own schema.
 
 mod status_support;
 
@@ -11,12 +11,13 @@ use std::io::Write as _;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
+use chrono::TimeDelta;
 use registry_evidence::audit::{EvidenceAuditLog, STATUS_AUDIT_SCHEMA};
 use registry_evidence::config::AssuranceProfile;
 use registry_evidence::status::{
-    ApprovalOutcome, CaseReference, CredentialMembers, EntryStatus, OperatorAction, OperatorActor,
-    OperatorChange, OperatorReport, PendingOutcome, Provenance, Refusal, SourceTime, StatusEntry,
-    StatusError, StatusTarget, TransitionCause, TransitionOutcome, TransitionRequest, Unrecorded,
+    CaseReference, CredentialMembers, EntryStatus, Observation, OperatorAction, OperatorActor,
+    OperatorChange, OperatorReport, PendingItem, Provenance, Refusal, SourceTime, StatusEntry,
+    StatusError, StatusTarget, TransitionCause, TransitionOutcome, TransitionRequest,
 };
 use registry_platform_audit::operator_reason::OperatorReference;
 use serde_json::Value;
@@ -162,44 +163,60 @@ async fn register_mapping(ledger: &TestLedger) {
         .unwrap();
 }
 
-/// Suspend `entry` by a hook at `suspended_at`, then raise the pending
-/// reinstatement a hook lifting it at `lifted_at` asks for.
-async fn raise_pending(
-    ledger: &TestLedger,
-    entry: &StatusEntry,
-    suspended_at: i64,
-    lifted_at: i64,
-) {
+/// Suspend `entry` by a hook reflecting `source_revision`.
+async fn hook_suspend(ledger: &TestLedger, entry: &StatusEntry, source_revision: i64) {
     let suspended = ledger
         .ledger
         .apply_transition(
             &ledger.reserved,
-            &hook_request(entry, EntryStatus::Suspended, suspended_at),
+            &hook_request(entry, EntryStatus::Suspended, source_revision),
         )
         .await
         .unwrap();
     assert!(matches!(suspended, TransitionOutcome::Applied { .. }));
-    let lift = hook_request(entry, EntryStatus::Valid, lifted_at);
-    assert_eq!(
-        ledger
-            .ledger
-            .apply_transition(&ledger.reserved, &lift)
-            .await
-            .unwrap(),
-        TransitionOutcome::Refused(Refusal::RaisePendingReinstatement)
-    );
-    assert!(matches!(
-        ledger
-            .ledger
-            .raise_pending_reinstatement(&ledger.reserved, &lift, &Unrecorded)
-            .await
-            .unwrap(),
-        PendingOutcome::Raised { .. }
-    ));
 }
 
-async fn pending_rows(ledger: &TestLedger) -> Vec<Value> {
-    rows(&inspector().await, &ledger.schema, "pending_reinstatements").await
+/// Record what hook intake records: the latest mapped status of the
+/// subject `selector` names, at `source_revision`, captured at `captured_at`.
+async fn observe(
+    ledger: &TestLedger,
+    selector: &str,
+    status: EntryStatus,
+    source_revision: i64,
+    captured_at: chrono::DateTime<chrono::Utc>,
+) {
+    ledger
+        .ledger
+        .record_observation(
+            &ledger.reserved,
+            URI_REQUIREMENT,
+            &subject(selector),
+            &Observation {
+                status,
+                revision: revision(source_revision),
+                captured_at,
+                mapping_version: mapping_version(1),
+            },
+        )
+        .await
+        .unwrap();
+}
+
+/// The entries the pending list names.
+async fn pending(ledger: &TestLedger) -> Vec<String> {
+    ledger
+        .ledger
+        .pending_report(&ledger.reserved, None)
+        .await
+        .unwrap()
+        .pending
+        .into_iter()
+        .map(|item| item.entry)
+        .collect()
+}
+
+fn named(entry: &StatusEntry) -> String {
+    format!("{}/{}", entry.list_id(), entry.idx())
 }
 
 #[tokio::test]
@@ -317,207 +334,137 @@ async fn revocation_is_terminal_and_a_later_reinstatement_is_refused_with_a_stab
 }
 
 #[tokio::test]
-async fn a_pending_reinstatement_is_listed_and_approved_by_an_operator() {
+async fn a_suspended_entry_whose_source_says_valid_is_pending_until_an_operator_reinstates_it() {
     let ledger = ledger().await;
     register_mapping(&ledger).await;
     let directory = tempfile::tempdir().unwrap();
-    let (audit, audit_path) = audit_log(directory.path()).await;
-    let entries = allocate(&ledger, SELECTOR_CANARY, 1).await;
-    raise_pending(&ledger, &entries[0], 1, 2).await;
+    let (audit, _) = audit_log(directory.path()).await;
+    let entries = allocate(&ledger, SELECTOR_CANARY, 2).await;
+    let other = allocate(&ledger, OTHER_SELECTOR_CANARY, 1).await;
+    hook_suspend(&ledger, &entries[0], 1).await;
+    hook_suspend(&ledger, &other[0], 1).await;
+    // The source lifts the suspension: the hook path refuses the move and
+    // records the observation, which is all the pending list reads.
+    assert_eq!(
+        ledger
+            .ledger
+            .apply_transition(
+                &ledger.reserved,
+                &hook_request(&entries[0], EntryStatus::Valid, 2)
+            )
+            .await
+            .unwrap(),
+        TransitionOutcome::Refused(Refusal::RaisePendingReinstatement)
+    );
+    let observed_at = now();
+    observe(&ledger, SELECTOR_CANARY, EntryStatus::Valid, 2, observed_at).await;
 
+    // Only the suspended entry of the subject whose source says VALID.
     let listed = ledger
         .ledger
         .pending_report(&ledger.reserved, None)
         .await
         .unwrap();
-    assert_eq!(listed.pending.len(), 1);
-    let item = &listed.pending[0];
     assert_eq!(
-        item.entry,
-        format!("{}/{}", entries[0].list_id(), entries[0].idx())
+        listed.pending,
+        [PendingItem {
+            entry: named(&entries[0]),
+            requirement: URI_REQUIREMENT.to_owned(),
+            source_revision: 2,
+            observed_at: observed_at.to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+        }]
     );
-    assert_eq!(item.requirement, URI_REQUIREMENT);
-    assert_eq!(item.cause, "hook");
-    assert_eq!(item.source_revision, Some(2));
-    // The listing filtered to the subject shows the same row; another
-    // subject's filter shows none.
-    for (selector, expected) in [(SELECTOR_CANARY, 1), (OTHER_SELECTOR_CANARY, 0)] {
-        let filtered = ledger
+    let serialized = serde_json::to_string(&listed).unwrap();
+    assert!(!serialized.contains(SELECTOR_CANARY));
+    for (selector, expected) in [
+        (SELECTOR_CANARY, vec![named(&entries[0])]),
+        (OTHER_SELECTOR_CANARY, Vec::new()),
+    ] {
+        let filtered: Vec<String> = ledger
             .ledger
             .pending_report(&ledger.reserved, Some(&subject_target(selector)))
             .await
-            .unwrap();
-        assert_eq!(filtered.pending.len(), expected);
+            .unwrap()
+            .pending
+            .into_iter()
+            .map(|item| item.entry)
+            .collect();
+        assert_eq!(filtered, expected);
     }
 
-    let approved = apply(
-        &ledger,
-        &audit,
-        &change_by(
-            OperatorAction::Approve,
-            subject_target(SELECTOR_CANARY),
-            SECOND_OPERATOR,
-        ),
-    )
-    .await;
-    assert_eq!(approved, report("approve", 1, 1, 0));
-    assert_eq!(status_of(&ledger, &entries[0]).await, EntryStatus::Valid);
-    let pending = pending_rows(&ledger).await;
-    assert_eq!(pending.len(), 1);
-    assert_eq!(pending[0]["closed_by"], "reinstated");
-    assert!(pending[0]["closing_transition_id"].is_string());
-    assert!(ledger
-        .ledger
-        .pending_report(&ledger.reserved, None)
-        .await
-        .unwrap()
-        .pending
-        .is_empty());
-
-    // Nothing is pending any more, so a second approval is refused.
-    let again = apply(
-        &ledger,
-        &audit,
-        &change(
-            OperatorAction::Approve,
-            StatusTarget::Entry(entries[0].clone()),
-        ),
-    )
-    .await;
-    assert_eq!(again.refused.get("not-pending"), Some(&1));
-
-    let records = status_records(&audit_path);
-    assert_eq!(records.len(), 1, "only the approval changed status");
-    assert_eq!(records[0]["event"], "reinstatement-approval");
-    assert_eq!(records[0]["from"], "suspended");
-    assert_eq!(records[0]["to"], "valid");
-}
-
-#[tokio::test]
-async fn a_pending_reinstatement_is_raised_once_and_only_for_a_suspended_entry() {
-    let ledger = ledger().await;
-    register_mapping(&ledger).await;
-    let entries = allocate(&ledger, SELECTOR_CANARY, 2).await;
-    raise_pending(&ledger, &entries[0], 1, 2).await;
-    let lift = hook_request(&entries[0], EntryStatus::Valid, 3);
-    assert!(matches!(
-        ledger
-            .ledger
-            .raise_pending_reinstatement(&ledger.reserved, &lift, &Unrecorded)
-            .await
-            .unwrap(),
-        PendingOutcome::AlreadyPending { .. }
-    ));
-    let valid = hook_request(&entries[1], EntryStatus::Valid, 3);
+    // Reinstating is the approval; the entry is then no longer pending.
     assert_eq!(
-        ledger
-            .ledger
-            .raise_pending_reinstatement(&ledger.reserved, &valid, &Unrecorded)
-            .await
-            .unwrap(),
-        PendingOutcome::NotSuspended(EntryStatus::Valid)
+        apply(
+            &ledger,
+            &audit,
+            &change(
+                OperatorAction::Reinstate,
+                StatusTarget::Entry(entries[0].clone())
+            ),
+        )
+        .await,
+        report("reinstate", 1, 1, 0)
     );
-    let operator = TransitionRequest {
-        entry: entries[0].clone(),
-        to: EntryStatus::Valid,
-        reason: reason("lost-device"),
-        provenance: Provenance::Operator {
-            principals: vec![text("operator-a")],
-            case_reference: text("case-1"),
-        },
-        source_time: None,
-    };
-    assert!(matches!(
-        ledger
-            .ledger
-            .raise_pending_reinstatement(&ledger.reserved, &operator, &Unrecorded)
-            .await,
-        Err(StatusError::InvalidInput(_))
-    ));
-    assert_eq!(pending_rows(&ledger).await.len(), 1);
+    assert!(pending(&ledger).await.is_empty());
 }
 
 #[tokio::test]
-async fn a_later_revocation_closes_the_open_pending_reinstatement() {
+async fn only_a_valid_observation_newer_than_the_suspension_is_pending() {
     let ledger = ledger().await;
     register_mapping(&ledger).await;
     let directory = tempfile::tempdir().unwrap();
     let (audit, _) = audit_log(directory.path()).await;
     let entries = allocate(&ledger, SELECTOR_CANARY, 1).await;
-    raise_pending(&ledger, &entries[0], 1, 2).await;
+    let entry = &entries[0];
 
+    // A mapped suspension: the source revision decides.
+    hook_suspend(&ledger, entry, 3).await;
+    observe(&ledger, SELECTOR_CANARY, EntryStatus::Valid, 3, now()).await;
+    assert!(
+        pending(&ledger).await.is_empty(),
+        "the suspension's revision"
+    );
+    observe(&ledger, SELECTOR_CANARY, EntryStatus::Suspended, 4, now()).await;
+    assert!(pending(&ledger).await.is_empty(), "not valid");
+    observe(&ledger, SELECTOR_CANARY, EntryStatus::Valid, 5, now()).await;
+    assert_eq!(pending(&ledger).await, [named(entry)]);
+
+    // An operator's suspension: the time decides, so an observation the
+    // operator suspended over is not pending again.
     apply(
         &ledger,
         &audit,
         &change(
-            OperatorAction::Revoke,
-            StatusTarget::Entry(entries[0].clone()),
+            OperatorAction::Reinstate,
+            StatusTarget::Entry(entry.clone()),
         ),
     )
     .await;
-    let pending = pending_rows(&ledger).await;
-    assert_eq!(pending[0]["closed_by"], "revoked");
-    let approved = apply(
-        &ledger,
-        &audit,
-        &change(
-            OperatorAction::Approve,
-            StatusTarget::Entry(entries[0].clone()),
-        ),
-    )
-    .await;
-    assert_eq!(approved.refused.get("not-pending"), Some(&1));
-    assert_eq!(status_of(&ledger, &entries[0]).await, EntryStatus::Invalid);
-}
-
-#[tokio::test]
-async fn only_a_newer_suspension_closes_the_open_pending_reinstatement() {
-    let ledger = ledger().await;
-    register_mapping(&ledger).await;
-    let directory = tempfile::tempdir().unwrap();
-    let (audit, _) = audit_log(directory.path()).await;
-    let entries = allocate(&ledger, SELECTOR_CANARY, 2).await;
-    raise_pending(&ledger, &entries[0], 1, 3).await;
-
-    // A suspension at revision 2 predates the source change behind the
-    // pending reinstatement, so the row stays open.
-    let older = ledger
-        .ledger
-        .apply_transition(
-            &ledger.reserved,
-            &hook_request(&entries[0], EntryStatus::Suspended, 2),
-        )
-        .await
-        .unwrap();
-    assert_eq!(older, TransitionOutcome::Unchanged(EntryStatus::Suspended));
-    assert!(pending_rows(&ledger).await[0]["closed_at"].is_null());
-
-    // A suspension at revision 4 is newer: it closes the row.
-    ledger
-        .ledger
-        .apply_transition(
-            &ledger.reserved,
-            &hook_request(&entries[0], EntryStatus::Suspended, 4),
-        )
-        .await
-        .unwrap();
-    let pending = pending_rows(&ledger).await;
-    assert_eq!(pending[0]["closed_by"], "suspended");
-    assert!(pending[0]["closing_transition_id"].is_null());
-
-    // An operator's suspension carries no revision and closes the row too.
-    raise_pending(&ledger, &entries[1], 1, 9).await;
     apply(
         &ledger,
         &audit,
-        &change(
-            OperatorAction::Suspend,
-            StatusTarget::Entry(entries[1].clone()),
-        ),
+        &change(OperatorAction::Suspend, StatusTarget::Entry(entry.clone())),
     )
     .await;
-    let pending = pending_rows(&ledger).await;
-    assert!(pending.iter().all(|row| row["closed_by"] == "suspended"));
+    assert!(pending(&ledger).await.is_empty(), "observed before");
+    observe(
+        &ledger,
+        SELECTOR_CANARY,
+        EntryStatus::Valid,
+        6,
+        now() + TimeDelta::minutes(1),
+    )
+    .await;
+    assert_eq!(pending(&ledger).await, [named(entry)]);
+
+    // A revoked entry is never pending.
+    apply(
+        &ledger,
+        &audit,
+        &change(OperatorAction::Revoke, StatusTarget::Entry(entry.clone())),
+    )
+    .await;
+    assert!(pending(&ledger).await.is_empty(), "revoked");
 }
 
 /// The transitions row an operator change writes and the row the hook path
@@ -610,98 +557,24 @@ async fn a_revocation_of_a_suspension_by_an_operator_writes_the_rows_a_hook_writ
 }
 
 #[tokio::test]
-async fn an_approved_reinstatement_writes_the_row_a_direct_reinstatement_writes() {
-    // Only an operator moves SUSPENDED to VALID, so the approval of a
-    // hook's pending reinstatement is compared with a direct one.
-    let direct = transitions_rows_for(
-        &[
-            (EntryStatus::Valid, EntryStatus::Suspended),
-            (EntryStatus::Suspended, EntryStatus::Valid),
-        ],
-        true,
-    )
-    .await;
-    let ledger = ledger().await;
-    register_mapping(&ledger).await;
-    let directory = tempfile::tempdir().unwrap();
-    let (audit, _) = audit_log(directory.path()).await;
-    let entries = allocate(&ledger, SELECTOR_CANARY, 1).await;
-    let target = StatusTarget::Entry(entries[0].clone());
-    let mut suspend = change(OperatorAction::Suspend, target.clone());
-    suspend.reason = reason("source-change");
-    apply(&ledger, &audit, &suspend).await;
-    let lift = hook_request(&entries[0], EntryStatus::Valid, 1);
-    ledger
-        .ledger
-        .raise_pending_reinstatement(&ledger.reserved, &lift, &Unrecorded)
-        .await
-        .unwrap();
-    let mut approve = change(OperatorAction::Approve, target);
-    approve.reason = reason("source-change");
-    assert_eq!(apply(&ledger, &audit, &approve).await.changed, 1);
-    let mut approved = rows(&inspector().await, &ledger.schema, "transitions").await;
-    approved.sort_by_key(|row| row["occurred_at"].as_str().unwrap().to_owned());
-    let approved: Vec<Value> = approved
-        .into_iter()
-        .map(|mut row| {
-            for column in [
-                "transition_id",
-                "list_id",
-                "idx",
-                "occurred_at",
-                "operator_principals",
-                "case_reference",
-                "cause",
-                "mapping_version",
-                "event_id",
-                "source_revision",
-                "package_revision",
-                "event_source",
-                "run_id",
-                "extract_digest",
-            ] {
-                row.as_object_mut().unwrap().remove(column);
-            }
-            row
-        })
-        .collect();
-    assert_eq!(approved, direct);
-}
-
-#[tokio::test]
-async fn approval_takes_an_operator_and_reconciliation_has_no_path_to_valid() {
+async fn reconciliation_has_no_path_to_valid() {
     // The reconciliation run is not built yet. What the ledger enforces for
-    // it today: it never moves an entry towards VALID, and it can neither
-    // approve a pending reinstatement nor act through the operator layer,
-    // which always writes operator provenance.
+    // it today: it never moves a suspended entry to VALID, and it cannot act
+    // through the operator layer, which always writes operator provenance.
     let ledger = ledger().await;
     register_mapping(&ledger).await;
     let entries = allocate(&ledger, SELECTOR_CANARY, 1).await;
-    raise_pending(&ledger, &entries[0], 1, 2).await;
-    let reconciliation = Provenance::Reconciliation {
-        mapping_version: mapping_version(1),
-        run_id: Uuid::new_v4(),
-        extract_digest: [0x3c; 32],
-        revision: Some(revision(5)),
-    };
-    assert!(matches!(
-        ledger
-            .ledger
-            .approve_pending_reinstatement(
-                &ledger.reserved,
-                &entries[0],
-                &reason("source-change"),
-                &reconciliation,
-                &Unrecorded,
-            )
-            .await,
-        Err(StatusError::InvalidInput(_))
-    ));
+    hook_suspend(&ledger, &entries[0], 1).await;
     let lift = TransitionRequest {
         entry: entries[0].clone(),
         to: EntryStatus::Valid,
         reason: reason("source-change"),
-        provenance: reconciliation,
+        provenance: Provenance::Reconciliation {
+            mapping_version: mapping_version(1),
+            run_id: Uuid::new_v4(),
+            extract_digest: [0x3c; 32],
+            revision: Some(revision(5)),
+        },
         source_time: Some(SourceTime::new(now())),
     };
     assert_eq!(
@@ -722,26 +595,6 @@ async fn approval_takes_an_operator_and_reconciliation_has_no_path_to_valid() {
         .map(|row| row["cause"].clone())
         .collect();
     assert!(!causes.contains(&Value::from(TransitionCause::Reconciliation.as_str())));
-    assert!(matches!(
-        ledger
-            .ledger
-            .approve_pending_reinstatement(
-                &ledger.reserved,
-                &entries[0],
-                &reason("source-change"),
-                &Provenance::Operator {
-                    principals: vec![text("operator-a")],
-                    case_reference: text("case-1"),
-                },
-                &Unrecorded,
-            )
-            .await
-            .unwrap(),
-        ApprovalOutcome::Decided {
-            outcome: TransitionOutcome::Applied { .. },
-            ..
-        }
-    ));
 }
 
 /// Every status record in an audit file.
@@ -839,18 +692,12 @@ async fn operator_changes_are_audited_with_keyed_references_and_store_no_raw_val
         )
         .await;
     }
-    let lift = hook_request(&entries[0], EntryStatus::Valid, 1);
-    ledger
-        .ledger
-        .raise_pending_reinstatement(&ledger.reserved, &lift, &Unrecorded)
-        .await
-        .unwrap();
     apply(
         &ledger,
         &audit,
         &change_by(
-            OperatorAction::Approve,
-            subject_target_under(URI_REQUIREMENT, SELECTOR_CANARY),
+            OperatorAction::Reinstate,
+            StatusTarget::Entry(entries[0].clone()),
             SECOND_OPERATOR,
         ),
     )
@@ -867,7 +714,7 @@ async fn operator_changes_are_audited_with_keyed_references_and_store_no_raw_val
 
     let records = status_records(&audit_path);
     // Two entries through suspend, reinstate, suspend and revoke, and one
-    // approval: the second entry has no pending reinstatement.
+    // reinstatement by a second operator.
     assert_eq!(records.len(), 9);
     let validator = status_audit_validator();
     let keyed = |value: &Value| {
@@ -892,11 +739,7 @@ async fn operator_changes_are_audited_with_keyed_references_and_store_no_raw_val
     }
     // One keyed reference per operator, the same across changes.
     assert_eq!(operators.len(), 2);
-    let approval = records
-        .iter()
-        .find(|record| record["event"] == "reinstatement-approval")
-        .expect("the approval is recorded");
-    assert_eq!(approval["outcome"], "applied");
+    assert!(records.iter().all(|record| record["event"] == "transition"));
 
     let mut canaries = Vec::new();
     for canary in [

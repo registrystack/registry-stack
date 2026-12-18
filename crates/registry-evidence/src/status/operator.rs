@@ -1,12 +1,12 @@
-//! Operator actions on credential status: suspend, revoke, reinstate,
-//! approve a pending reinstatement, and list pending reinstatements.
+//! Operator actions on credential status: suspend, revoke and reinstate,
+//! and the list of pending reinstatements an operator may approve by
+//! reinstating.
 //!
 //! This is the one operator write path. The `evidence credential-status`
 //! subcommands use it, and authenticated HTTP routes will use it later; both
 //! name their actor through [`OperatorActor`]. Every change is the ledger
-//! call a hook makes, `apply_transition` with operator provenance, or the
-//! ledger's approval of a pending reinstatement, and each writes its status
-//! audit record before it commits.
+//! step a hook takes, a transition with operator provenance, and each writes
+//! its status audit record before it commits.
 //!
 //! The operator reference and the case reference are keyed under the audit
 //! pseudonymization key before they reach the ledger or the audit, so
@@ -22,11 +22,11 @@ use chrono::SecondsFormat;
 use registry_platform_audit::operator_reason::OperatorReference;
 use serde::Serialize;
 
-use super::apply::{ChangeOutcome, ChangeRecorder, StatusChange, StatusChangeEvent};
+use super::apply::{ChangeOutcome, ChangeRecorder, StatusChange};
 use super::database::CredentialStatus;
 use super::error::StatusError;
 use super::ledger::{StatusEntry, StatusLedger, StatusListId};
-use super::pending::{ApprovalOutcome, PendingReinstatement};
+use super::pending::PendingReinstatement;
 use super::pools::ReservedPool;
 use super::provenance::{
     Provenance, ProvenanceText, ReasonCategory, TransitionOutcome, TransitionRequest,
@@ -34,9 +34,9 @@ use super::provenance::{
 use super::pseudonym::StatusSubject;
 use super::transition::{EntryStatus, Refusal, TransitionCause};
 use crate::audit::{
-    EvidenceAuditLog, EvidenceStatusAuditRecord, StatusAuditCause, StatusAuditEvent,
-    StatusAuditOutcome, StatusAuditStatus, STATUS_CASE_REFERENCE_DOMAIN,
-    STATUS_OPERATOR_REFERENCE_DOMAIN, STATUS_REFERENCE_SCOPE,
+    EvidenceAuditLog, EvidenceStatusAuditRecord, StatusAuditCause, StatusAuditOutcome,
+    StatusAuditStatus, STATUS_CASE_REFERENCE_DOMAIN, STATUS_OPERATOR_REFERENCE_DOMAIN,
+    STATUS_REFERENCE_SCOPE,
 };
 use crate::config::{AssuranceProfile, EvidenceConfig, SelectorField};
 use crate::model::SelectorValue;
@@ -251,10 +251,9 @@ impl StatusTarget {
 pub enum OperatorAction {
     Suspend,
     Revoke,
-    /// Move a SUSPENDED entry back to VALID directly.
+    /// Move a SUSPENDED entry back to VALID. It is also how an operator
+    /// approves a pending reinstatement.
     Reinstate,
-    /// Approve the entry's open pending reinstatement.
-    Approve,
 }
 
 impl OperatorAction {
@@ -264,7 +263,6 @@ impl OperatorAction {
             Self::Suspend => "suspend",
             Self::Revoke => "revoke",
             Self::Reinstate => "reinstate",
-            Self::Approve => "approve",
         }
     }
 }
@@ -306,25 +304,22 @@ impl OperatorReport {
     }
 }
 
-/// The open pending reinstatements an operator may approve.
+/// The pending reinstatements an operator may approve by reinstating.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PendingReport {
     pub pending: Vec<PendingItem>,
 }
 
-/// One open pending reinstatement: the entry to pass to `approve`, and the
-/// source change behind it, with no selector value.
+/// One pending reinstatement: the entry to pass to `reinstate`, and the
+/// observed source change behind it, with no selector value.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PendingItem {
     pub entry: String,
     pub requirement: String,
-    pub cause: &'static str,
-    pub reason_category: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub source_revision: Option<i64>,
-    pub raised_at: String,
+    pub source_revision: i64,
+    pub observed_at: String,
 }
 
 /// Why an operator change could not run at all.
@@ -395,47 +390,25 @@ impl StatusLedger {
             matched: entries.len(),
             ..OperatorReport::default()
         };
+        let to = match change.action {
+            OperatorAction::Suspend => EntryStatus::Suspended,
+            OperatorAction::Revoke => EntryStatus::Invalid,
+            OperatorAction::Reinstate => EntryStatus::Valid,
+        };
         for entry in entries {
-            let outcome = match change.action {
-                OperatorAction::Approve => {
-                    match self
-                        .approve_pending_reinstatement(
-                            pool,
-                            &entry,
-                            &change.reason,
-                            &provenance,
-                            &recorder,
-                        )
-                        .await
-                    {
-                        Ok(ApprovalOutcome::Decided { outcome, .. }) => Ok(outcome),
-                        Ok(ApprovalOutcome::NotPending) => {
-                            report.refuse("not-pending");
-                            continue;
-                        }
-                        Err(error) => Err(error),
-                    }
-                }
-                action => {
-                    let to = match action {
-                        OperatorAction::Suspend => EntryStatus::Suspended,
-                        OperatorAction::Revoke => EntryStatus::Invalid,
-                        OperatorAction::Reinstate | OperatorAction::Approve => EntryStatus::Valid,
-                    };
-                    self.apply_change(
-                        pool,
-                        &TransitionRequest {
-                            entry,
-                            to,
-                            reason: change.reason.clone(),
-                            provenance: provenance.clone(),
-                            source_time: None,
-                        },
-                        &recorder,
-                    )
-                    .await
-                }
-            };
+            let outcome = self
+                .apply_change(
+                    pool,
+                    &TransitionRequest {
+                        entry,
+                        to,
+                        reason: change.reason.clone(),
+                        provenance: provenance.clone(),
+                        source_time: None,
+                    },
+                    &recorder,
+                )
+                .await;
             match outcome {
                 Ok(TransitionOutcome::Applied { .. }) => report.changed += 1,
                 Ok(TransitionOutcome::Unchanged(_)) => report.unchanged += 1,
@@ -453,7 +426,7 @@ impl StatusLedger {
         Ok(report)
     }
 
-    /// The open pending reinstatements, of the target's entries only when a
+    /// The pending reinstatements, of the target's entries only when a
     /// target is given.
     pub async fn pending_report(
         &self,
@@ -489,10 +462,10 @@ fn pending_item(pending: PendingReinstatement) -> PendingItem {
     PendingItem {
         entry: format!("{}/{}", pending.entry.list_id(), pending.entry.idx()),
         requirement: pending.requirement_id,
-        cause: pending.cause.as_str(),
-        reason_category: pending.reason.as_str().to_owned(),
-        source_revision: pending.source_revision.map(|revision| revision.get()),
-        raised_at: pending.raised_at.to_rfc3339_opts(SecondsFormat::Secs, true),
+        source_revision: pending.source_revision.get(),
+        observed_at: pending
+            .observed_at
+            .to_rfc3339_opts(SecondsFormat::Secs, true),
     }
 }
 
@@ -544,8 +517,7 @@ pub(crate) fn status_audit_event(
         ChangeOutcome::Unchanged => change.current,
         _ => change.requested,
     };
-    let names_operator = change.cause == TransitionCause::Operator
-        || change.event == StatusChangeEvent::ReinstatementApproval;
+    let names_operator = change.cause == TransitionCause::Operator;
     let mut record = EvidenceStatusAuditRecord::transition(
         assurance_profile,
         entry_reference,
@@ -562,11 +534,6 @@ pub(crate) fn status_audit_event(
             ChangeOutcome::RefusedReinstatement => StatusAuditOutcome::RefusedReinstatement,
         },
     );
-    record.event = match change.event {
-        StatusChangeEvent::Transition => StatusAuditEvent::Transition,
-        StatusChangeEvent::PendingReinstatement => StatusAuditEvent::PendingReinstatement,
-        StatusChangeEvent::ReinstatementApproval => StatusAuditEvent::ReinstatementApproval,
-    };
     record.requirement = Some(change.requirement_id.to_owned());
     record.from = Some(status(change.current));
     record.to = Some(status(to));

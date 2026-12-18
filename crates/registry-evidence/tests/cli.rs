@@ -9095,7 +9095,7 @@ fn each_credential_status_change_refuses_without_an_operator_and_a_case_referenc
     // not exist and no database is touched.
     let runtime = Path::new("/nonexistent/runtime.yaml");
     let entry = "AAAAAAAAAAAAAAAAAAAAAA/7";
-    for verb in ["suspend", "revoke", "reinstate", "approve"] {
+    for verb in ["suspend", "revoke", "reinstate"] {
         let output = invoke_credential_status(
             runtime,
             verb,
@@ -9180,6 +9180,27 @@ fn each_credential_status_change_refuses_without_an_operator_and_a_case_referenc
         assert_eq!(output.status.code(), Some(2), "{stderr}");
         assert!(stderr.contains(message), "{stderr}");
     }
+}
+
+#[test]
+fn a_list_identifier_may_begin_with_a_hyphen() {
+    // List identifiers are base64url, so one in four begins with `-`; the
+    // flag takes it as a value, not as another flag.
+    let output = invoke_credential_status(
+        Path::new("/nonexistent/runtime.yaml"),
+        "suspend",
+        &[
+            "--entry",
+            "-AAAAAAAAAAAAAAAAAAAAA/7",
+            "--case-reference",
+            "CASE-1",
+            "--reason",
+            "lost-device",
+        ],
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(2), "{stderr}");
+    assert_eq!(stderr, "evidence: suspend requires --operator-reference\n");
 }
 
 #[test]
@@ -9460,13 +9481,12 @@ mod credential_status_commands {
                 json!({"action": "reinstate", "matched": 1, "changed": 0, "unchanged": 0, "refused": {"revoked": 1}})
             )
         );
-        assert_eq!(
-            change("approve", &["--entry", &entries[1]]),
-            (
-                Some(1),
-                json!({"action": "approve", "matched": 1, "changed": 0, "unchanged": 0, "refused": {"not-pending": 1}})
-            )
-        );
+        // No source has said VALID for a suspended entry, so nothing is
+        // pending.
+        let pending = run("pending", &[]);
+        assert_eq!(pending.status.code(), Some(0));
+        assert_eq!(report(&pending), json!({"pending": []}));
+        outputs.push(pending);
 
         // The database and the audit hold the change, keyed.
         let (statuses, ledger_text) = runtime.block_on(async {
@@ -9531,7 +9551,7 @@ mod credential_status_commands {
             .map(|line| line["record"].clone())
             .collect();
         // Two suspensions, one revocation, one reinstatement and one refused
-        // reinstatement; the refused approval changed nothing.
+        // reinstatement.
         assert_eq!(records.len(), 5, "{audit_text}");
         for record in &records {
             assert_eq!(record["cause"], "operator");
