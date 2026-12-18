@@ -8,8 +8,10 @@
 
 use std::path::Path;
 
+use registry_breg::migration::operator_reference_is_well_formed;
 use registry_breg::review_recovery::{
-    ReviewRecovery, ReviewRecoveryError, ReviewRecoveryOperatorService, ReviewRecoveryScope,
+    ProposalCancellation, ProposalCancellationScope, ReviewRecovery, ReviewRecoveryError,
+    ReviewRecoveryOperatorService, ReviewRecoveryScope,
 };
 use serde::Serialize;
 use uuid::Uuid;
@@ -24,6 +26,8 @@ pub(crate) enum ReviewRecoveryCliError {
         code: Option<String>,
     },
     RecoveryUnaudited,
+    /// The operator reference is outside BReg's operator reference grammar.
+    OperatorReference,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -38,6 +42,48 @@ pub(crate) enum ReviewRecoveryOperation {
 pub(crate) struct ReviewRecoveryOutcome {
     #[serde(flatten)]
     pub recovery: ReviewRecovery,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ProposalCancellationOutcome {
+    #[serde(flatten)]
+    pub cancellation: ProposalCancellation,
+}
+
+/// Cancel one blocked submitted Proposal as an operator. The reference is
+/// checked against the shared grammar before any configuration is read.
+pub(crate) fn cancel_proposal(
+    posture: registry_platform_config::DeclaredPosture,
+    runtime_config: &Path,
+    action_id: &str,
+    proposal_id: &str,
+    operator_reference: &str,
+) -> Result<ProposalCancellationOutcome, ReviewRecoveryCliError> {
+    if !operator_reference_is_well_formed(operator_reference) {
+        return Err(ReviewRecoveryCliError::OperatorReference);
+    }
+    if !runtime_config.is_absolute() || action_id.is_empty() {
+        return Err(ReviewRecoveryCliError::Operator);
+    }
+    let proposal_id = Uuid::parse_str(proposal_id).map_err(|_| ReviewRecoveryCliError::Operator)?;
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|_| ReviewRecoveryCliError::Operator)?;
+    let cancellation = runtime.block_on(async {
+        ReviewRecoveryOperatorService::from_runtime_config(runtime_config, posture)
+            .await
+            .map_err(map_error)?
+            .cancel_proposal(ProposalCancellationScope {
+                action_id,
+                proposal_id,
+                operator_reference,
+            })
+            .await
+            .map_err(map_error)
+    })?;
+    Ok(ProposalCancellationOutcome { cancellation })
 }
 
 pub(crate) fn recover(
@@ -91,6 +137,7 @@ fn map_error(error: ReviewRecoveryError) -> ReviewRecoveryCliError {
             code,
         },
         ReviewRecoveryError::RecoveryUnaudited => ReviewRecoveryCliError::RecoveryUnaudited,
+        ReviewRecoveryError::OperatorReference => ReviewRecoveryCliError::OperatorReference,
     }
 }
 
@@ -112,6 +159,32 @@ mod tests {
                 state: "failed".to_owned(),
                 code: Some("result-poll-attempts-exhausted".to_owned()),
             }
+        );
+    }
+
+    #[test]
+    fn cancel_proposal_refuses_a_malformed_reference_or_scope_before_any_connection() {
+        let id = "00000000-0000-0000-0000-000000000001";
+        for reference in ["", " OPS-1", "OPS 1", &"a".repeat(65)] {
+            assert_eq!(
+                cancel_proposal(crate::DEFAULT_POSTURE, Path::new("/runtime.yaml"), "e", id, reference),
+                Err(ReviewRecoveryCliError::OperatorReference),
+                "{reference:?}"
+            );
+        }
+        for (config, action, proposal) in [
+            ("runtime.yaml", "e", id),
+            ("/runtime.yaml", "", id),
+            ("/runtime.yaml", "e", "not-a-uuid"),
+        ] {
+            assert_eq!(
+                cancel_proposal(crate::DEFAULT_POSTURE, Path::new(config), action, proposal, "OPS-1042"),
+                Err(ReviewRecoveryCliError::Operator)
+            );
+        }
+        assert_eq!(
+            map_error(ReviewRecoveryError::OperatorReference),
+            ReviewRecoveryCliError::OperatorReference
         );
     }
 

@@ -130,3 +130,66 @@ fn retry_application_help_explains_blocked_work_and_attempt_limits() {
     );
     assert!(help.contains("1,000") || help.contains("1000"), "{help}");
 }
+
+#[test]
+fn cancel_proposal_requires_a_well_formed_operator_reference_and_stays_value_free() {
+    let cancel = |runtime_config: &OsStr, reference: &str| {
+        run([
+            OsStr::new("bregctl"),
+            OsStr::new("--format"),
+            OsStr::new("json"),
+            OsStr::new("review-recovery"),
+            OsStr::new("cancel-proposal"),
+            OsStr::new("--runtime-config"),
+            runtime_config,
+            OsStr::new("--action-id"),
+            OsStr::new(REQUEST_VALUE_CANARY),
+            OsStr::new("--proposal-id"),
+            OsStr::new("00000000-0000-4000-8000-000000000001"),
+            OsStr::new("--operator-reference"),
+            OsStr::new(reference),
+        ])
+    };
+    let (status, stdout, stderr) = cancel(OsStr::new("/runtime.yaml"), "not a reference");
+    assert_eq!(status, 1);
+    assert!(stderr.is_empty());
+    assert!(!stdout.contains("not a reference"));
+    let report: Value = serde_json::from_str(&stdout).expect("failure is JSON");
+    assert_eq!(report["command"], "review-recovery cancel-proposal");
+    assert_eq!(
+        report["diagnostics"][0]["code"],
+        "review-recovery.request.invalid"
+    );
+    assert!(report["diagnostics"][0]["message"]
+        .as_str()
+        .unwrap()
+        .starts_with("--operator-reference must be 1 to 64 ASCII characters"));
+
+    let (status, stdout, stderr) = cancel(Path::new(PATH_VALUE_CANARY).as_os_str(), "OPS-1042");
+    assert_eq!(status, 1);
+    assert!(stderr.is_empty());
+    assert!(!stdout.contains(PATH_VALUE_CANARY));
+    assert!(!stdout.contains(REQUEST_VALUE_CANARY));
+    let report: Value = serde_json::from_str(&stdout).expect("failure is JSON");
+    assert_eq!(
+        report["diagnostics"][0]["code"],
+        "review-recovery.operation.refused"
+    );
+
+    let (status, stdout, _) = run([
+        "bregctl",
+        "review-recovery",
+        "cancel-proposal",
+        "--help",
+    ]);
+    assert_eq!(status, 0);
+    for flag in [
+        "--runtime-config <ABSOLUTE_FILE>",
+        "--action-id <ACTION>",
+        "--proposal-id <UUID>",
+        "--operator-reference <REFERENCE>",
+    ] {
+        assert!(stdout.contains(flag), "missing {flag}");
+    }
+    assert!(!stdout.contains("--submission-version"));
+}

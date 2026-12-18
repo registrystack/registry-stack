@@ -387,3 +387,5 @@ traceability:
   - {id: BREG-SEC-314, state: enforced, negativeId: BREG-NEG-314, negativeTest: {path: crates/registry-bregctl/tests/status_extract_postgres.rs, name: the_extract_reads_one_snapshot_of_every_live_record}}
   - {id: BREG-SEC-315, state: enforced, negativeId: BREG-NEG-315, negativeTest: {path: crates/registry-breg/tests/postgres_statistics_http.rs, name: release_hook_deliveries_sign_identifier_only_bytes_and_refuse_callback_answers}}
   - {id: BREG-SEC-316, state: enforced, negativeId: BREG-NEG-316, negativeTest: {path: crates/registry-breg/tests/postgres_proposal_recovery_permissions.rs, name: without_a_verified_predecessor_a_moved_revision_still_blocks}}
+  - {"id": "BREG-SEC-320", "state": "enforced", "negativeId": "BREG-NEG-320", "negativeTest": {"path": "crates/registry-breg/tests/support/review_go_live.rs", "name": "operator_cancel_refuses_an_unblocked_or_draft_proposal_and_changes_nothing"}}
+  # Operator cancellation proofs: crates/registry-breg/tests/support/review_go_live.rs::operator_cancels_a_package_blocked_proposal_from_stored_state and operator_cancels_a_blocked_proposal_whose_action_left_the_active_package

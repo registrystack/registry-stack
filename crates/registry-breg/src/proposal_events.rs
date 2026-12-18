@@ -3,6 +3,7 @@
 //! Value-free engine-owned lifecycle events, captured with the transition.
 use crate::event_destination::ActivatedEventDestinationRegistry;
 use crate::model::{CompiledAction, CompiledActionExecution, CompiledRegistry};
+use crate::proposal_hooks::{PROPOSAL_EVENT_AUTHORITY_KINDS, PROPOSAL_EVENT_TRANSITIONS};
 use crate::outbox::{
     activate_delivery, capture_envelope, capture_time, envelope_payload, insert_hook_delivery,
     CapturedEvent, EnvelopeBinding, HookCapture, OutboxError,
@@ -34,43 +35,32 @@ pub(crate) struct ProposalLifecycleEvent<'a> {
     pub source: &'a str,
 }
 
+/// Capture one lifecycle event in the transaction that made its transition.
+///
+/// `action` is the Action as the active package declares it. An operator
+/// recovery can end a Proposal whose Action the active package no longer
+/// declares in Proposal mode; its event is then captured without hook
+/// deliveries, because no active hook observes that Action.
 pub(crate) async fn insert_proposal_lifecycle_event(
     transaction: &Transaction<'_>,
     registry: &CompiledRegistry,
-    action: &CompiledAction,
+    action: Option<&CompiledAction>,
     destinations: Option<&ActivatedEventDestinationRegistry>,
     event: ProposalLifecycleEvent<'_>,
 ) -> Result<(), OutboxError> {
-    let deliveries = crate::proposal_hooks::exact_deliveries(registry, action)?;
-    let CompiledActionExecution::Proposal { proposal } = &action.execution else {
-        return Err(OutboxError::Unavailable);
-    };
-    if event.version == 0
-        || event.revision == 0
-        || event.action_id.is_empty()
-        || match (event.transition, event.message_from) {
-            ("messaged", Some("party" | "official")) => false,
-            ("messaged", _) | (_, Some(_)) => true,
-            _ => false,
+    let (deliveries, hooks) = match action {
+        Some(action) => {
+            let CompiledActionExecution::Proposal { proposal } = &action.execution else {
+                return Err(OutboxError::Unavailable);
+            };
+            (
+                crate::proposal_hooks::exact_deliveries(registry, action)?,
+                proposal.hooks.as_slice(),
+            )
         }
-        || !matches!(
-            event.transition,
-            "started"
-                | "added"
-                | "asked"
-                | "answered"
-                | "edited"
-                | "submitted"
-                | "revised"
-                | "rebased"
-                | "retried"
-                | "cancelled"
-                | "applied"
-                | "rejected"
-                | "review-returned"
-                | "messaged"
-        )
-    {
+        None => (Vec::new(), &[][..]),
+    };
+    if !valid_event(&event) {
         return Err(OutboxError::InvalidProjection);
     }
     let event_type = format!("proposal.{}", event.transition);
@@ -122,8 +112,7 @@ pub(crate) async fn insert_proposal_lifecycle_event(
     let active = deliveries
         .iter()
         .filter(|delivery| {
-            proposal
-                .hooks
+            hooks
                 .iter()
                 .find(|hook| hook.id == delivery.event_id)
                 .is_some_and(|hook| {
@@ -205,4 +194,73 @@ pub(crate) async fn insert_proposal_lifecycle_event(
         }
     }
     Ok(())
+}
+
+/// The closed vocabulary an event must use before it is captured: a known
+/// transition and authority kind, and a message side exactly on `messaged`.
+fn valid_event(event: &ProposalLifecycleEvent<'_>) -> bool {
+    event.version != 0
+        && event.revision != 0
+        && !event.action_id.is_empty()
+        && PROPOSAL_EVENT_TRANSITIONS
+            .iter()
+            .any(|transition| transition.as_str() == event.transition)
+        && PROPOSAL_EVENT_AUTHORITY_KINDS.contains(&event.authority_kind)
+        && match (event.transition, event.message_from) {
+            ("messaged", Some("party" | "official")) => true,
+            ("messaged", _) | (_, Some(_)) => false,
+            _ => true,
+        }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn event<'a>(transition: &'a str, authority_kind: &'a str) -> ProposalLifecycleEvent<'a> {
+        ProposalLifecycleEvent {
+            action_id: "correct-name",
+            action_revision: "sha256:0",
+            proposal_id: Uuid::nil(),
+            version: 1,
+            revision: 2,
+            from_state: "submitted",
+            state: "cancelled",
+            transition,
+            message_from: None,
+            effect_digest: None,
+            authority_kind,
+            system_grant_revision: None,
+            turn: "nobody",
+            reference: "/v1/proposals/0",
+            package_revision: "activation",
+            schema_fingerprint: "sha256:0",
+            source: "urn:test",
+        }
+    }
+
+    #[test]
+    fn the_event_allowlist_is_the_shared_vocabulary() {
+        for transition in PROPOSAL_EVENT_TRANSITIONS {
+            if transition.as_str() == "messaged" {
+                continue;
+            }
+            for kind in PROPOSAL_EVENT_AUTHORITY_KINDS {
+                assert!(valid_event(&event(transition.as_str(), kind)), "{transition:?} {kind}");
+            }
+        }
+        assert!(valid_event(&event("cancelled", "operator")));
+        assert!(!valid_event(&event("cancelled", "administrator")));
+        assert!(!valid_event(&event("withdrawn", "operator")));
+        let mut messaged = event("messaged", "caller");
+        assert!(!valid_event(&messaged));
+        messaged.message_from = Some("official");
+        assert!(valid_event(&messaged));
+        let mut sided = event("cancelled", "caller");
+        sided.message_from = Some("party");
+        assert!(!valid_event(&sided));
+        let mut unversioned = event("cancelled", "operator");
+        unversioned.version = 0;
+        assert!(!valid_event(&unversioned));
+    }
 }

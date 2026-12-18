@@ -7,7 +7,10 @@ use registry_breg::{
         RegistryLockKey,
     },
     proposal_retention::ProposalRetentionOperatorService,
-    review_recovery::{ReviewRecoveryError, ReviewRecoveryOperatorService, ReviewRecoveryScope},
+    review_recovery::{
+        ProposalCancellationScope, ReviewRecoveryError, ReviewRecoveryOperatorService,
+        ReviewRecoveryRefusal, ReviewRecoveryScope,
+    },
 };
 
 async fn automatic_fixture(authority: &Authority) -> (client_http::ClientFixture, Value) {
@@ -1092,6 +1095,240 @@ async fn assert_withdrawn_proposal_readable(
         1,
         "Cancel preserves the historical result"
     );
+}
+
+const OPERATOR_REFERENCE: &str = "OPS-1042";
+
+fn cancellation(id: Uuid) -> ProposalCancellationScope<'static> {
+    ProposalCancellationScope {
+        action_id: "correct-name",
+        proposal_id: id,
+        operator_reference: OPERATOR_REFERENCE,
+    }
+}
+
+/// The audit records of every operator cancellation, in append order.
+fn cancellation_audit(fixture: &client_http::ClientFixture) -> Vec<Value> {
+    fixture
+        .database
+        .activation_audit_entries()
+        .into_iter()
+        .map(|mut entry| entry["record"].take())
+        .filter(|record| record["operation"] == "cancel-proposal")
+        .collect()
+}
+
+/// The stored lifecycle row and every captured lifecycle event of one
+/// Proposal, so a refusal can prove it changed nothing.
+async fn proposal_trace(fixture: &client_http::ClientFixture, id: Uuid) -> Value {
+    fixture
+        .database
+        .admin
+        .query_one(
+            "SELECT jsonb_build_object(
+                'state',p.state,'revision',p.workflow_revision,'blocked',p.blocked_reason,
+                'reviews',(SELECT jsonb_agg(jsonb_build_array(state,withdrawn) ORDER BY submission_version)
+                    FROM registry_internal.registry_proposal_review_submissions WHERE proposal_id=p.proposal_id),
+                'jobs',(SELECT jsonb_agg(state ORDER BY submission_version)
+                    FROM registry_internal.registry_proposal_application_jobs WHERE proposal_id=p.proposal_id),
+                'events',(SELECT count(*) FROM registry_internal.registry_outbox
+                    WHERE trigger='proposal-lifecycle' AND record_reference='/v1/proposals/'||p.proposal_id))
+               FROM registry_internal.registry_proposal_state p WHERE p.proposal_id=$1",
+            &[&id],
+        )
+        .await
+        .unwrap()
+        .get(0)
+}
+
+/// The type and data of every lifecycle event captured for one Proposal.
+async fn lifecycle_events(fixture: &client_http::ClientFixture, id: Uuid) -> Vec<(String, Value)> {
+    fixture
+        .database
+        .admin
+        .query(
+            "SELECT event_type,payload FROM registry_internal.registry_outbox
+              WHERE trigger='proposal-lifecycle' AND record_reference=$1
+              ORDER BY record_revision",
+            &[&format!("/v1/proposals/{id}")],
+        )
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|row| {
+            let envelope: Value = serde_json::from_slice(&row.get::<_, Vec<u8>>(1)).unwrap();
+            (row.get(0), envelope["data"].clone())
+        })
+        .collect()
+}
+
+fn assert_operator_cancellation_event(data: &Value, revision: i64) {
+    assert_eq!(data["transition"], "cancelled");
+    assert_eq!(data["authorityKind"], "operator");
+    assert_eq!(data["fromState"], "submitted");
+    assert_eq!(data["state"], "cancelled");
+    assert_eq!(data["turn"], "nobody");
+    assert_eq!(data["revision"], revision);
+    assert_eq!(data["systemApplyGrantRevision"], Value::Null);
+}
+
+#[tokio::test]
+async fn operator_cancels_a_package_blocked_proposal_from_stored_state() {
+    let authority = Authority::start(false, true).await;
+    let (fixture, source) = automatic_fixture(&authority).await;
+    let id = submitted(&fixture, "operator-cancel-blocked").await;
+    approve(&fixture, &authority).await;
+    assert_eq!(application_jobs(&fixture, id).await, ["queued"]);
+    let (package, active) = activate(&fixture, &source, &authority).await;
+    let blocked = proposal_trace(&fixture, id).await;
+    assert_eq!(blocked["blocked"], "package-changed");
+    let operator = recovery(&fixture, package.registry(), &active);
+
+    let cancelled = operator.cancel_proposal(cancellation(id)).await.unwrap();
+    assert_eq!(cancelled.action_id, "correct-name");
+    assert_eq!(cancelled.proposal_id, id.to_string());
+    assert_eq!(cancelled.submission_version, 1);
+    assert_eq!(cancelled.previous_state, "submitted");
+    assert_eq!(cancelled.blocked_reason, "package-changed");
+    assert_eq!(cancelled.state, "cancelled");
+    let after = proposal_trace(&fixture, id).await;
+    assert_eq!(after["state"], "cancelled");
+    let revision = blocked["revision"].as_i64().unwrap() + 1;
+    assert_eq!(after["revision"], revision, "the workflow revision advances as a Cancel");
+    assert_eq!(application_jobs(&fixture, id).await, ["cancelled"]);
+    assert!(
+        after["reviews"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|review| review[1] == true),
+        "the Review stays withdrawn: {after}"
+    );
+    let (event_type, data) = lifecycle_events(&fixture, id).await.pop().unwrap();
+    assert_eq!(event_type, "proposal.cancelled");
+    assert_operator_cancellation_event(&data, revision);
+
+    let audit = cancellation_audit(&fixture);
+    assert_eq!(audit.len(), 2, "one request and one response: {audit:?}");
+    let hashed = registry_platform_audit::AuditProfile::production_from_secret_bytes(
+        vec![7; 32].into(),
+    )
+    .unwrap()
+    .key_hasher()
+    .audit_reference_hash(
+        "breg-proposal-recovery-operator-v1",
+        &active.activation_id,
+        OPERATOR_REFERENCE,
+    )
+    .unwrap();
+    for record in &audit {
+        assert_eq!(record["operatorReference"], hashed);
+        assert_eq!(record["actor"], "breg:proposal-recovery-operator");
+        assert!(!record.to_string().contains(OPERATOR_REFERENCE));
+        assert!(!record.to_string().contains(&id.to_string()));
+    }
+    assert!(audit[0].get("outcome").is_none());
+    assert_eq!(audit[1]["outcome"], "committed");
+    assert_eq!(audit[1]["previousState"], "submitted");
+    assert_eq!(audit[1]["blockedReason"], "package-changed");
+    assert_eq!(audit[1]["state"], "cancelled");
+
+    let ReviewRecoveryError::Ineligible { reason, .. } =
+        operator.cancel_proposal(cancellation(id)).await.unwrap_err()
+    else {
+        panic!("an ended Proposal is refused by name");
+    };
+    assert_eq!(reason, ReviewRecoveryRefusal::AlreadyEnded);
+    assert_eq!(proposal_trace(&fixture, id).await, after);
+    fixture.finish().await;
+}
+
+#[tokio::test]
+async fn operator_cancel_refuses_an_unblocked_or_draft_proposal_and_changes_nothing() {
+    let authority = Authority::start(false, true).await;
+    let (fixture, _) = automatic_fixture(&authority).await;
+    let unblocked = submitted(&fixture, "operator-cancel-unblocked").await;
+    let draft = draft(&fixture, "operator-cancel-draft").await;
+    let operator = recovery(&fixture, &fixture.registry, &fixture.identity);
+    for (id, expected) in [
+        (unblocked, ReviewRecoveryRefusal::NotBlocked),
+        (draft, ReviewRecoveryRefusal::ProposalNotSubmitted),
+    ] {
+        let before = proposal_trace(&fixture, id).await;
+        let ReviewRecoveryError::Ineligible { reason, .. } =
+            operator.cancel_proposal(cancellation(id)).await.unwrap_err()
+        else {
+            panic!("the refusal is named");
+        };
+        assert_eq!(reason, expected);
+        assert_eq!(proposal_trace(&fixture, id).await, before, "nothing changes");
+    }
+    assert_eq!(
+        operator.cancel_proposal(cancellation(Uuid::new_v4())).await,
+        Err(ReviewRecoveryError::NotFound)
+    );
+    let audit = cancellation_audit(&fixture);
+    assert_eq!(audit.len(), 6, "each refusal is audited before and after: {audit:?}");
+    for pair in audit.chunks(2) {
+        assert!(pair[0].get("outcome").is_none());
+        assert_eq!(pair[1]["outcome"], "refused");
+        assert_eq!(pair[0]["correlation"], pair[1]["correlation"]);
+    }
+    fixture.finish().await;
+}
+
+#[tokio::test]
+async fn operator_cancels_a_blocked_proposal_whose_action_left_the_active_package() {
+    let authority = Authority::start(false, true).await;
+    let (fixture, source) = automatic_fixture(&authority).await;
+    let id = submitted(&fixture, "operator-cancel-removed-action").await;
+    let (package, active) = activate(&fixture, &source, &authority).await;
+    let blocked = proposal_trace(&fixture, id).await;
+    assert_eq!(blocked["blocked"], "package-changed");
+    // The service's view of the active package declares neither the Action
+    // nor a grant on it, as after a successor removed both. The database and
+    // catalog stay those of the verified active package.
+    let mut without_action = source.clone();
+    without_action["actions"] = json!({});
+    let permissions = without_action["accessProfiles"]["clerk"]["permissions"]
+        .as_object_mut()
+        .unwrap();
+    permissions.remove("actions");
+    permissions.remove("proposals");
+    without_action
+        .as_object_mut()
+        .unwrap()
+        .remove("reviewAuthorities");
+    let project = parse_project_json(&serde_json::to_vec(&without_action).unwrap()).unwrap();
+    let stripped = compile_project(&project, &[], CompileProfile::Authoring).unwrap();
+    assert!(stripped
+        .actions()
+        .actions
+        .iter()
+        .all(|action| action.id != "correct-name"));
+    let operator = ReviewRecoveryOperatorService::over_retention_service_for_test(
+        ProposalRetentionOperatorService::new_for_test(
+            stripped,
+            active.clone(),
+            ExpectedManagedCatalog::compiled(package.registry()),
+            RegistryLockKey::derive(package.registry().registry_id()).unwrap(),
+            fixture.database.migration_config.clone(),
+            fixture.database.migration_role.clone(),
+            fixture.database.runtime_role.clone(),
+            fixture.database.activation_audit(),
+        ),
+    );
+
+    let cancelled = operator.cancel_proposal(cancellation(id)).await.unwrap();
+    assert_eq!(cancelled.state, "cancelled");
+    let after = proposal_trace(&fixture, id).await;
+    assert_eq!(after["state"], "cancelled");
+    let revision = blocked["revision"].as_i64().unwrap() + 1;
+    let (event_type, data) = lifecycle_events(&fixture, id).await.pop().unwrap();
+    assert_eq!(event_type, "proposal.cancelled");
+    assert_operator_cancellation_event(&data, revision);
+    assert_eq!(cancellation_audit(&fixture)[1]["outcome"], "committed");
+    fixture.finish().await;
 }
 
 #[tokio::test]

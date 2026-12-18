@@ -11,6 +11,8 @@
 //! provider that lost it requires a new Proposal submission. An explicit Retry
 //! can grant one more attempt after an outage exhausts the automatic budget,
 //! preserving the frozen submission, idempotency key and consumed attempts.
+//! An operator can also cancel a blocked Proposal its requester cannot reach,
+//! from stored state alone, under a required operator reference.
 //! Each runs in one verified migration transaction under the Registry lock,
 //! with an audit `request` entry accepted before the transaction opens and its
 //! `response` written after the commit.
@@ -34,6 +36,10 @@ pub(crate) const RESUBMITTABLE_FAILURE_CODES: [&str; 3] = [
 ];
 const UNKNOWN_TO_AUTHORITY: &str = "result-unknown-to-authority";
 const OPERATOR_CLOSED: &str = "operator-closed";
+/// The actor a Proposal cancellation by an operator is recorded under.
+const PROPOSAL_RECOVERY_ACTOR: &str = "breg:proposal-recovery-operator";
+/// Keyed-hash domain of the operator reference a Proposal cancellation records.
+const PROPOSAL_RECOVERY_OPERATOR_REFERENCE_DOMAIN: &str = "breg-proposal-recovery-operator-v1";
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum ReviewRecoveryError {
@@ -54,6 +60,9 @@ pub enum ReviewRecoveryError {
     /// The recovery committed, but the audit destination refused its
     /// `response` entry.
     RecoveryUnaudited,
+    /// The operator reference is missing or outside BReg's operator reference
+    /// grammar.
+    OperatorReference,
 }
 
 /// Why a retained review or application refuses an operator recovery.
@@ -79,6 +88,10 @@ pub enum ReviewRecoveryRefusal {
     ApplicationState,
     /// The exact proposal no longer has an unexpired approval.
     ApprovalUnavailable,
+    /// The submitted Proposal is not blocked; its requester can still act on it.
+    NotBlocked,
+    /// The Proposal is already cancelled, applied or rejected.
+    AlreadyEnded,
 }
 
 impl ReviewRecoveryRefusal {
@@ -94,6 +107,8 @@ impl ReviewRecoveryRefusal {
             Self::InitiatorUpgrade => "initiator-upgrade",
             Self::ApplicationState => "application-state",
             Self::ApprovalUnavailable => "approval-unavailable",
+            Self::NotBlocked => "not-blocked",
+            Self::AlreadyEnded => "already-ended",
         }
     }
 }
@@ -119,6 +134,28 @@ pub struct ReviewRecovery {
     pub previous_code: Option<String>,
     pub state: &'static str,
     pub code: Option<&'static str>,
+}
+
+/// The blocked Proposal one operator cancellation ends.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ProposalCancellationScope<'a> {
+    pub action_id: &'a str,
+    pub proposal_id: Uuid,
+    /// The operator's change or ticket identifier. The audit journal records
+    /// only its keyed hash.
+    pub operator_reference: &'a str,
+}
+
+/// A blocked Proposal before and after one operator cancellation.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProposalCancellation {
+    pub action_id: String,
+    pub proposal_id: String,
+    pub submission_version: i64,
+    pub previous_state: String,
+    pub blocked_reason: String,
+    pub state: &'static str,
 }
 
 /// Where a recovery that did not finish stopped.
@@ -152,12 +189,25 @@ impl Operation {
     }
 }
 
+/// Where an operator cancellation captures its Proposal lifecycle event.
+enum EventCapture {
+    /// The runtime file the service was built from. Its event destinations
+    /// activate only when a cancellation runs, so the other recoveries never
+    /// resolve destination secrets.
+    Configured(Box<crate::runtime_config::RuntimeConfig>),
+    /// A fixed instance without remote destinations; local hook handlers
+    /// still receive the event.
+    #[cfg(feature = "postgres-test")]
+    Fixed { instance_id: String },
+}
+
 /// Package-bound operator boundary used by `bregctl review-recovery`.
 ///
 /// Construction verifies the same runtime configuration, package, database
 /// identity, managed catalog, and migration role as request retention.
 pub struct ReviewRecoveryOperatorService {
     verified: ProposalRetentionOperatorService,
+    events: EventCapture,
 }
 
 impl ReviewRecoveryOperatorService {
@@ -165,9 +215,17 @@ impl ReviewRecoveryOperatorService {
         path: &Path,
         posture: registry_platform_config::DeclaredPosture,
     ) -> Result<Self> {
-        ProposalRetentionOperatorService::from_runtime_config(path, posture)
+        if !path.is_absolute() {
+            return Err(ReviewRecoveryError::Unavailable);
+        }
+        let config = crate::runtime_config::load_runtime_config(path, posture)
+            .map_err(|_| ReviewRecoveryError::Unavailable)?;
+        ProposalRetentionOperatorService::from_loaded_config(config.clone())
             .await
-            .map(|verified| Self { verified })
+            .map(|verified| Self {
+                verified,
+                events: EventCapture::Configured(Box::new(config)),
+            })
             .map_err(|error| match error {
                 ProposalRetentionError::PostureMismatch { recorded, declared } => {
                     ReviewRecoveryError::PostureMismatch { recorded, declared }
@@ -179,7 +237,12 @@ impl ReviewRecoveryOperatorService {
     #[cfg(feature = "postgres-test")]
     #[doc(hidden)]
     pub fn over_retention_service_for_test(verified: ProposalRetentionOperatorService) -> Self {
-        Self { verified }
+        Self {
+            verified,
+            events: EventCapture::Fixed {
+                instance_id: "review-recovery-test".to_owned(),
+            },
+        }
     }
 
     /// Returns the review to `pending` so the submission worker sends the
@@ -213,6 +276,73 @@ impl ReviewRecoveryOperatorService {
         self.recover(scope, Operation::RetryApplication).await
     }
 
+    /// Cancel a blocked submitted Proposal whose requester cannot reach it,
+    /// such as one whose Action changed, left Proposal mode or left the
+    /// active package. It works from stored state only: it never loads the
+    /// target Records and installs no caller authority. In one transaction
+    /// the Proposal is cancelled as a Cancel records it, its open Review is
+    /// withdrawn, its application jobs close, and a `cancelled` lifecycle
+    /// event with authority kind `operator` is captured.
+    pub async fn cancel_proposal(
+        &self,
+        scope: ProposalCancellationScope<'_>,
+    ) -> Result<ProposalCancellation> {
+        if scope.action_id.is_empty() {
+            return Err(ReviewRecoveryError::NotFound);
+        }
+        if !crate::migration::operator_reference_is_well_formed(scope.operator_reference) {
+            return Err(ReviewRecoveryError::OperatorReference);
+        }
+        let registry = self.verified.registry();
+        let expected = self.verified.expected();
+        let (source, destinations) = match &self.events {
+            EventCapture::Configured(config) => (
+                crate::hooks::delivery_source(&expected.package_id, config.identity().instance_id()),
+                Some(
+                    config
+                        .activate_event_destinations(registry)
+                        .map_err(|_| ReviewRecoveryError::Unavailable)?,
+                ),
+            ),
+            #[cfg(feature = "postgres-test")]
+            EventCapture::Fixed { instance_id } => (
+                crate::hooks::delivery_source(&expected.package_id, instance_id),
+                None,
+            ),
+        };
+        let operator_reference = self
+            .verified
+            .audit()
+            .profile()
+            .key_hasher()
+            .audit_reference_hash(
+                PROPOSAL_RECOVERY_OPERATOR_REFERENCE_DOMAIN,
+                self.verified.package_revision(),
+                scope.operator_reference,
+            )
+            .map_err(|_| ReviewRecoveryError::Unavailable)?;
+        let mut request = self.request_entry(
+            "cancel-proposal",
+            PROPOSAL_RECOVERY_ACTOR,
+            scope.action_id,
+            scope.proposal_id,
+        )?;
+        request["operatorReference"] = Value::from(operator_reference);
+        self.audited(
+            request,
+            self.cancel_in_transaction(&scope, &source, destinations.as_ref()),
+            |cancellation: &ProposalCancellation| {
+                serde_json::json!({
+                    "submissionVersion":cancellation.submission_version,
+                    "previousState":cancellation.previous_state,
+                    "blockedReason":cancellation.blocked_reason,
+                    "state":cancellation.state,
+                })
+            },
+        )
+        .await
+    }
+
     async fn recover(
         &self,
         scope: ReviewRecoveryScope<'_>,
@@ -224,10 +354,37 @@ impl ReviewRecoveryOperatorService {
         self.verified
             .proposal_policy(scope.action_id)
             .map_err(|_| ReviewRecoveryError::NotFound)?;
-        // The request entry is accepted before the recovery transaction
-        // opens, so an audit outage changes no review; the response shares
-        // its correlation. A recovery that ends without one writes the
-        // unfinished outcome when the held request is dropped.
+        let mut request = self.request_entry(
+            operation.as_str(),
+            "breg:review-recovery-operator",
+            scope.action_id,
+            scope.proposal_id,
+        )?;
+        request["submissionVersion"] = Value::from(scope.submission_version);
+        self.audited(
+            request,
+            self.recover_in_transaction(scope, operation),
+            |recovery: &ReviewRecovery| {
+                serde_json::json!({
+                    "authority":recovery.authority,
+                    "previousState":recovery.previous_state,
+                    "previousCode":recovery.previous_code,
+                    "state":recovery.state, "code":recovery.code,
+                })
+            },
+        )
+        .await
+    }
+
+    /// The audit `request` record of one operator recovery. It names the
+    /// Proposal only by its keyed record reference.
+    fn request_entry(
+        &self,
+        operation: &str,
+        actor: &str,
+        action_id: &str,
+        proposal_id: Uuid,
+    ) -> Result<Value> {
         let audit = self.verified.audit();
         let package_revision = self.verified.package_revision();
         let record_reference = audit
@@ -236,46 +393,51 @@ impl ReviewRecoveryOperatorService {
             .audit_reference_hash(
                 "breg-record-v1",
                 package_revision,
-                &scope.proposal_id.to_string(),
+                &proposal_id.to_string(),
             )
             .map_err(|_| ReviewRecoveryError::Unavailable)?;
-        let correlation = Uuid::new_v4().to_string();
-        let request = serde_json::json!({
-            "kind":"reviewRecovery", "operation":operation.as_str(),
+        Ok(serde_json::json!({
+            "kind":"reviewRecovery", "operation":operation,
             "activationId":package_revision,
-            "actor":"breg:review-recovery-operator",
-            "correlation":correlation,
-            "actionId":scope.action_id, "recordReference":record_reference,
-            "submissionVersion":scope.submission_version,
-        });
-        let mut attempt = audit
+            "actor":actor,
+            "correlation":Uuid::new_v4().to_string(),
+            "actionId":action_id, "recordReference":record_reference,
+        }))
+    }
+
+    /// Run one recovery transaction between its audit entries.
+    ///
+    /// The request entry is accepted before the recovery transaction opens,
+    /// so an audit outage changes nothing; the response shares its
+    /// correlation. A recovery that ends without one writes the unfinished
+    /// outcome when the held request is dropped.
+    async fn audited<T>(
+        &self,
+        request: Value,
+        recovery: impl std::future::Future<Output = std::result::Result<T, Stopped>>,
+        committed_fields: impl FnOnce(&T) -> Value,
+    ) -> Result<T> {
+        let correlation = request["correlation"]
+            .as_str()
+            .ok_or(ReviewRecoveryError::Unavailable)?
+            .to_owned();
+        let mut attempt = self
+            .verified
+            .audit()
             .begin(
-                AuditEntry::request(
-                    crate::audit::AUDIT_SCHEMA,
-                    correlation.clone(),
-                    request.clone(),
-                ),
+                AuditEntry::request(crate::audit::AUDIT_SCHEMA, correlation, request.clone()),
                 with_outcome(&request, "unfinished", Value::Null),
             )
             .await
             .map_err(|_| ReviewRecoveryError::Unavailable)?;
-        match self.recover_in_transaction(scope, operation).await {
-            Ok(recovery) => {
-                let committed = with_outcome(
-                    &request,
-                    "committed",
-                    serde_json::json!({
-                        "authority":recovery.authority,
-                        "previousState":recovery.previous_state,
-                        "previousCode":recovery.previous_code,
-                        "state":recovery.state, "code":recovery.code,
-                    }),
-                );
+        match recovery.await {
+            Ok(recovered) => {
+                let committed = with_outcome(&request, "committed", committed_fields(&recovered));
                 attempt
                     .respond(committed)
                     .await
                     .map_err(|_| ReviewRecoveryError::RecoveryUnaudited)?;
-                Ok(recovery)
+                Ok(recovered)
             }
             Err(Stopped::BeforeCommit(error)) => {
                 let outcome = if error == ReviewRecoveryError::Unavailable {
@@ -307,6 +469,148 @@ impl ReviewRecoveryOperatorService {
                 Err(ReviewRecoveryError::Unavailable)
             }
         }
+    }
+
+    async fn cancel_in_transaction(
+        &self,
+        scope: &ProposalCancellationScope<'_>,
+        source: &str,
+        destinations: Option<&crate::event_destination::ActivatedEventDestinationRegistry>,
+    ) -> std::result::Result<ProposalCancellation, Stopped> {
+        let mut client = self
+            .verified
+            .migration_client()
+            .await
+            .map_err(unavailable)?;
+        let transaction = self
+            .verified
+            .begin_verified_transaction(&mut client)
+            .await
+            .map_err(unavailable)?;
+        let row = transaction
+            .query_opt(
+                "SELECT state,blocked_reason,submission_version,action_revision
+                   FROM registry_internal.registry_proposal_state
+                  WHERE action_id=$1 AND proposal_id=$2
+                  FOR UPDATE",
+                &[&scope.action_id, &scope.proposal_id],
+            )
+            .await
+            .map_err(|_| ReviewRecoveryError::Unavailable)?
+            .ok_or(ReviewRecoveryError::NotFound)?;
+        let state: String = row.get(0);
+        let blocked: Option<String> = row.get(1);
+        let version: i64 = row.get(2);
+        let action_revision: String = row.get(3);
+        if let Some(reason) = cancellation_refusal(&state, blocked.as_deref()) {
+            return Err(ReviewRecoveryError::Ineligible {
+                reason,
+                state,
+                code: blocked,
+            }
+            .into());
+        }
+        let blocked_reason = blocked.ok_or(ReviewRecoveryError::Unavailable)?;
+        let workflow = crate::proposal_store::load(
+            &transaction,
+            scope.action_id,
+            scope.proposal_id,
+            false,
+        )
+        .await
+        .map_err(|_| ReviewRecoveryError::Unavailable)?;
+        let previous = i64::try_from(workflow.workflow_revision().get())
+            .map_err(|_| ReviewRecoveryError::Unavailable)?;
+        let context = crate::proposal_workflow::TrustedTransitionContext::from_verified_context(
+            crate::proposal_workflow::TrustedActorRef::from_verified_context(
+                PROPOSAL_RECOVERY_ACTOR,
+            )
+            .map_err(|_| ReviewRecoveryError::Unavailable)?,
+            crate::proposal_workflow::TrustedTimestamp::from_server_clock(
+                chrono::Utc::now().to_rfc3339(),
+            )
+            .map_err(|_| ReviewRecoveryError::Unavailable)?,
+        );
+        let workflow = workflow
+            .cancel(context)
+            .map_err(|_| ReviewRecoveryError::Unavailable)?
+            .into_workflow();
+        crate::review_store::schedule_cancellation(
+            &transaction,
+            scope.action_id,
+            scope.proposal_id,
+            version,
+        )
+        .await
+        .map_err(|_| ReviewRecoveryError::Unavailable)?;
+        crate::review_store::close_application_jobs(
+            &transaction,
+            scope.action_id,
+            scope.proposal_id,
+        )
+        .await
+        .map_err(|_| ReviewRecoveryError::Unavailable)?;
+        crate::proposal_store::save(
+            &transaction,
+            scope.action_id,
+            scope.proposal_id,
+            previous,
+            &workflow,
+        )
+        .await
+        .map_err(|_| ReviewRecoveryError::Unavailable)?;
+        let registry = self.verified.registry();
+        let expected = self.verified.expected();
+        // The active package may no longer declare the Action in Proposal
+        // mode; the event is then captured without hook deliveries.
+        let action = registry
+            .actions()
+            .actions
+            .iter()
+            .find(|action| action.id == scope.action_id && action.execution.is_proposal());
+        let reference = format!("/v1/proposals/{}", scope.proposal_id);
+        crate::proposal_events::insert_proposal_lifecycle_event(
+            &transaction,
+            registry,
+            action,
+            destinations,
+            crate::proposal_events::ProposalLifecycleEvent {
+                action_id: scope.action_id,
+                action_revision: &action_revision,
+                proposal_id: scope.proposal_id,
+                version: workflow.current_version().get(),
+                revision: workflow.workflow_revision().get(),
+                from_state: "submitted",
+                state: workflow.state().as_storage(),
+                transition: "cancelled",
+                message_from: None,
+                effect_digest: workflow
+                    .current_proposal()
+                    .map(|proposal| proposal.effect_digest().as_str()),
+                authority_kind: "operator",
+                system_grant_revision: None,
+                turn: crate::lifecycle::proposal_turn(
+                    workflow.state(),
+                    crate::lifecycle::ProposalTurnContext::blocked(),
+                )
+                .as_str(),
+                reference: &reference,
+                package_revision: &expected.activation_id,
+                schema_fingerprint: &expected.schema_fingerprint,
+                source,
+            },
+        )
+        .await
+        .map_err(|_| ReviewRecoveryError::Unavailable)?;
+        transaction.commit().await.map_err(|_| Stopped::AtCommit)?;
+        Ok(ProposalCancellation {
+            action_id: scope.action_id.to_owned(),
+            proposal_id: scope.proposal_id.to_string(),
+            submission_version: version,
+            previous_state: state,
+            blocked_reason,
+            state: "cancelled",
+        })
     }
 
     async fn recover_in_transaction(
@@ -601,6 +905,17 @@ fn eligibility(
     }
 }
 
+/// Why an operator may not cancel a Proposal in this stored state: only a
+/// submitted Proposal that carries a block qualifies.
+fn cancellation_refusal(state: &str, blocked_reason: Option<&str>) -> Option<ReviewRecoveryRefusal> {
+    match (state, blocked_reason) {
+        ("submitted", Some(_)) => None,
+        ("submitted", None) => Some(ReviewRecoveryRefusal::NotBlocked),
+        ("draft", _) => Some(ReviewRecoveryRefusal::ProposalNotSubmitted),
+        _ => Some(ReviewRecoveryRefusal::AlreadyEnded),
+    }
+}
+
 /// The refusal for a Proposal whose lifecycle row carries `blocked_reason`.
 fn block_refusal(blocked_reason: &str) -> ReviewRecoveryRefusal {
     if crate::mutation::ApplicationRefusal::from_storage(blocked_reason).is_some() {
@@ -708,6 +1023,47 @@ mod tests {
             ReviewRecoveryRefusal::ApplicationRefused.as_str(),
             "application-refused"
         );
+    }
+
+    #[test]
+    fn operator_cancellation_accepts_only_a_blocked_submission() {
+        for blocked in [
+            "package-changed",
+            "application-refused",
+            "application-rebase",
+            "target-outside-party",
+            "transfer-refused",
+        ] {
+            assert_eq!(cancellation_refusal("submitted", Some(blocked)), None);
+        }
+        assert_eq!(
+            cancellation_refusal("submitted", None),
+            Some(ReviewRecoveryRefusal::NotBlocked)
+        );
+        for blocked in [None, Some("package-changed")] {
+            assert_eq!(
+                cancellation_refusal("draft", blocked),
+                Some(ReviewRecoveryRefusal::ProposalNotSubmitted)
+            );
+            for state in ["cancelled", "applied", "rejected"] {
+                assert_eq!(
+                    cancellation_refusal(state, blocked),
+                    Some(ReviewRecoveryRefusal::AlreadyEnded),
+                    "{state}"
+                );
+            }
+        }
+        assert_eq!(ReviewRecoveryRefusal::NotBlocked.as_str(), "not-blocked");
+        assert_eq!(ReviewRecoveryRefusal::AlreadyEnded.as_str(), "already-ended");
+    }
+
+    #[test]
+    fn a_blocked_proposal_waits_on_its_party_until_it_ends() {
+        use crate::lifecycle::{proposal_turn, ProposalTurnContext};
+        use crate::proposal_workflow::ProposalState;
+        let blocked = ProposalTurnContext::blocked();
+        assert_eq!(proposal_turn(ProposalState::Submitted, blocked).as_str(), "party");
+        assert_eq!(proposal_turn(ProposalState::Cancelled, blocked).as_str(), "nobody");
     }
 
     #[test]

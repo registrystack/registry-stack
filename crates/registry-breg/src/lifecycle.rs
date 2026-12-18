@@ -96,6 +96,23 @@ pub(crate) struct ProposalTurnContext {
     pub(crate) application: ProposalApplicationProgress,
 }
 
+#[cfg(any(test, feature = "runtime"))]
+impl ProposalTurnContext {
+    /// A Proposal known from stored state to carry a block, as activation
+    /// and operator recovery see it. The block decides a submitted
+    /// Proposal's turn before Review, application, asks or messages.
+    #[cfg(feature = "runtime")]
+    pub(crate) const fn blocked() -> Self {
+        Self {
+            submission_blocked: true,
+            review: ProposalReviewProgress::NotRequired,
+            ask_open: false,
+            message_unread: false,
+            application: ProposalApplicationProgress::Other,
+        }
+    }
+}
+
 // Each vocabulary is declared once: runtime values and served schemas use it.
 macro_rules! proposal_wire_values {
     ($name:ident { $($variant:ident => $wire:literal),+ $(,)? }) => {

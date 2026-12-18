@@ -994,6 +994,16 @@ impl ProposalRetentionOperatorService {
         &self.context.expected.activation_id
     }
 
+    /// The verified active package's compiled registry.
+    pub(crate) fn registry(&self) -> &CompiledRegistry {
+        &self.context.registry
+    }
+
+    /// The active registry identity the verified transaction binds to.
+    pub(crate) fn expected(&self) -> &ExpectedRegistryIdentity {
+        &self.context.expected
+    }
+
     pub(crate) fn proposal_policy(&self, action_id: &str) -> Result<()> {
         self.context.proposal_policy(action_id)
     }

@@ -131,7 +131,10 @@ use registry_breg_client::{
     BRegIngestionBlockedReason, BRegIngestionRunStatus, BRegReleaseStatus, BRegWithdrawalReason,
     RegistryRecordCollectionResponse,
 };
-use review_recovery::{ReviewRecoveryCliError, ReviewRecoveryOperation, ReviewRecoveryOutcome};
+use review_recovery::{
+    ProposalCancellationOutcome, ReviewRecoveryCliError, ReviewRecoveryOperation,
+    ReviewRecoveryOutcome,
+};
 use safe_path::{EntryStat, SafeDir, SafeEntry, SafePathError, MAX_REMOVE_TREE_DEPTH};
 use statistics_lifecycle::{
     StatisticsLifecycleError, StatisticsPublishRequest, StatisticsWithdrawRequest,
@@ -1227,6 +1230,41 @@ enum ReviewRecoveryCommand {
     /// more attempt. After 1,000 attempts, the registry refuses retries. A separately
     /// authorised person can still apply the Proposal manually.
     RetryApplication(ReviewRecoveryExactArgs),
+    /// Cancel a blocked Proposal its requester cannot reach.
+    ///
+    /// Use the migration role, matching posture and a writable audit journal.
+    /// The Proposal must be submitted and blocked, for example package-changed
+    /// after an activation changed or removed its Action. Any other Proposal
+    /// is refused and nothing changes.
+    ///
+    /// The command works from stored state only: it reads no target Record
+    /// and uses no caller authority, so it works when the Action or a target
+    /// Record type is gone from the active package. One transaction cancels
+    /// the Proposal, withdraws its open Review, closes its application jobs
+    /// and records a cancelled lifecycle event with authority kind operator.
+    CancelProposal(ReviewRecoveryCancelProposalArgs),
+}
+
+#[derive(Debug, Args)]
+struct ReviewRecoveryCancelProposalArgs {
+    /// Runtime configuration file.
+    #[arg(long, value_name = "ABSOLUTE_FILE")]
+    runtime_config: PathBuf,
+
+    #[command(flatten)]
+    posture: PostureArgs,
+
+    /// Compiled Action identifier the Proposal was started under.
+    #[arg(long, value_name = "ACTION")]
+    action_id: String,
+
+    /// Exact Proposal UUID.
+    #[arg(long, value_name = "UUID")]
+    proposal_id: String,
+
+    /// Change or ticket record identifier, such as OPS-1042 (1 to 64 ASCII letters, digits, and . _ : / # -, starting with a letter or a digit). Recorded only as a keyed hash.
+    #[arg(long, value_name = "REFERENCE")]
+    operator_reference: String,
 }
 
 #[derive(Debug, Args)]
@@ -3037,6 +3075,15 @@ struct ReviewRecoverySuccessReport {
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
+struct ProposalCancellationSuccessReport {
+    ok: bool,
+    command: &'static str,
+    #[serde(flatten)]
+    outcome: ProposalCancellationOutcome,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 struct AttachmentCleanupSuccessReport {
     ok: bool,
     command: &'static str,
@@ -3382,6 +3429,9 @@ where
         }) => Some(args.posture.flag.as_deref()),
         Command::ReviewRecovery(ReviewRecoveryArgs {
             command: ReviewRecoveryCommand::RetryApplication(args),
+        }) => Some(args.posture.flag.as_deref()),
+        Command::ReviewRecovery(ReviewRecoveryArgs {
+            command: ReviewRecoveryCommand::CancelProposal(args),
         }) => Some(args.posture.flag.as_deref()),
         Command::EvidenceRetention(EvidenceRetentionArgs {
             command: EvidenceRetentionCommand::EraseExpired(args),
@@ -4128,6 +4178,35 @@ where
                 ),
             };
         }
+        Command::ReviewRecovery(ReviewRecoveryArgs {
+            command: ReviewRecoveryCommand::CancelProposal(args),
+        }) => {
+            let command = "review-recovery cancel-proposal";
+            return match review_recovery::cancel_proposal(
+                posture,
+                &args.runtime_config,
+                &args.action_id,
+                &args.proposal_id,
+                &args.operator_reference,
+            ) {
+                Ok(outcome) => write_proposal_cancellation_success(
+                    &ProposalCancellationSuccessReport {
+                        ok: true,
+                        command,
+                        outcome,
+                    },
+                    format,
+                    stdout,
+                    stderr,
+                ),
+                Err(error) => write_failure(
+                    &review_recovery_failure(command, error),
+                    format,
+                    stdout,
+                    stderr,
+                ),
+            };
+        }
         Command::ReviewRecovery(args) => {
             let (command, operation, args) = match args.command {
                 ReviewRecoveryCommand::Resubmit(args) => (
@@ -4145,6 +4224,9 @@ where
                     ReviewRecoveryOperation::RetryApplication,
                     args,
                 ),
+                ReviewRecoveryCommand::CancelProposal(_) => {
+                    unreachable!("cancel-proposal is dispatched above")
+                }
             };
             return match review_recovery::recover(
                 posture,
@@ -4959,6 +5041,10 @@ fn proposal_retention_failure(
 
 fn review_recovery_failure(command: &'static str, error: ReviewRecoveryCliError) -> FailureReport {
     let (code, message) = match error {
+        ReviewRecoveryCliError::NotFound if command == "review-recovery cancel-proposal" => (
+            "review-recovery.proposal.not-found",
+            "no Proposal with this UUID exists under this Action".to_owned(),
+        ),
         ReviewRecoveryCliError::Operator => (
             "review-recovery.operation.refused",
             "the review recovery operation was refused; verify the absolute runtime configuration, migration authority, request UUID and positive proposal version".to_owned(),
@@ -4974,6 +5060,22 @@ fn review_recovery_failure(command: &'static str, error: ReviewRecoveryCliError)
         ReviewRecoveryCliError::Ineligible { reason: "application-refused", .. } => (
             "review-recovery.submission.ineligible",
             "the current request is blocked by a refused Apply (application-refused); its requester must Rebase and submit for fresh Review, or Cancel it".to_owned(),
+        ),
+        ReviewRecoveryCliError::OperatorReference => (
+            "review-recovery.request.invalid",
+            OPERATOR_REFERENCE_GRAMMAR_MESSAGE.to_owned(),
+        ),
+        ReviewRecoveryCliError::Ineligible { reason: "not-blocked", state, .. } => (
+            "review-recovery.proposal.ineligible",
+            format!("the Proposal is {state} and not blocked (not-blocked); its requester can still act on it, so an operator does not cancel it"),
+        ),
+        ReviewRecoveryCliError::Ineligible { reason: "already-ended", state, .. } => (
+            "review-recovery.proposal.ineligible",
+            format!("the Proposal has already ended (already-ended): it is {state}"),
+        ),
+        ReviewRecoveryCliError::Ineligible { reason: "proposal-not-submitted", state, .. } if state == "draft" => (
+            "review-recovery.proposal.ineligible",
+            "the Proposal is a draft (proposal-not-submitted); an operator cancels only a blocked submitted Proposal".to_owned(),
         ),
         ReviewRecoveryCliError::Ineligible { reason: "initiator-upgrade", .. } => (
             "review-recovery.submission.ineligible",
@@ -17012,6 +17114,37 @@ fn write_proposal_retention_erase_success(
             write_runtime_findings(&report.outcome.diagnostics, stdout)
         }
     });
+    write_result(result, stderr)
+}
+
+fn write_proposal_cancellation_success(
+    report: &ProposalCancellationSuccessReport,
+    format: OutputFormat,
+    stdout: &mut dyn Write,
+    stderr: &mut dyn Write,
+) -> ExitCode {
+    let result = if format.is_json() {
+        write_ctl_report(format, &mut *stdout, report)
+            .map_err(io::Error::other)
+            .and_then(|()| writeln!(stdout))
+    } else {
+        let cancellation = &report.outcome.cancellation;
+        render_report(
+            "Cancelled the blocked Proposal.",
+            &[
+                ("action", cancellation.action_id.clone()),
+                ("proposal id", cancellation.proposal_id.clone()),
+                (
+                    "submission version",
+                    cancellation.submission_version.to_string(),
+                ),
+                ("previous state", cancellation.previous_state.clone()),
+                ("blocked reason", cancellation.blocked_reason.clone()),
+                ("state", cancellation.state.to_owned()),
+            ],
+            stdout,
+        )
+    };
     write_result(result, stderr)
 }
 
