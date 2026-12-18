@@ -38,6 +38,10 @@ const ASYNC_METHODS = [
   'sendBatch',
   'requestAndVerify',
   'requestAndVerifyBatch',
+  'pendingReinstatements',
+  'suspendStatusEntry',
+  'revokeStatusEntry',
+  'reinstateStatusEntry',
 ];
 
 const STATIC_METHODS = ['fromProfile', 'fromProfileWithAuthorization'];

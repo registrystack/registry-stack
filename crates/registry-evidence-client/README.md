@@ -24,6 +24,13 @@ judgement about a response is made by `registry-evidence-verifier`.
   authoring a relying procedure against the shapes a deployment will accept.
 - `EvidenceClient::fetch_jwks`: the deployment's published key set, for an
   out-of-band pinning workflow only.
+- `EvidenceClient::pending_reinstatements`, `suspend_status_entry`,
+  `revoke_status_entry` and `reinstate_status_entry`: operator tooling for the
+  credential status operator routes. A change names one entry as
+  `<list-id>/<index>`, never a selector value, and sends once under the
+  caller's idempotency key; the client generates no key and never resends. A
+  refusal reads as an invalid request with its code, such as
+  `credential-status.transition-refused` or `idempotency.key-reused`.
 - `TokenProvider` and `StaticToken` for the bearer credential the deployment's
   resource-server authentication expects.
 - `PrivateKeyJwt`: a `TokenProvider` that acquires that credential itself, with

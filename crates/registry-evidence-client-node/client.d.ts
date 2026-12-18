@@ -313,6 +313,10 @@ export declare class EvidenceClient extends NativeEvidenceClient {
   prepare(spec: EvidenceRequestSpec): PreparedEvidenceRequest
   prepareBatch(spec: EvidenceRequestBatchSpec): PreparedEvidenceRequestBatch
   request(request: AudienceScopedRequest): Promise<ProgressiveResult>
+  pendingReinstatements(cursor?: string, limit?: number): Promise<PendingReinstatementPage>
+  suspendStatusEntry(idempotencyKey: string, change: StatusEntryChange): Promise<StatusChangeReport>
+  revokeStatusEntry(idempotencyKey: string, change: StatusEntryChange): Promise<StatusChangeReport>
+  reinstateStatusEntry(idempotencyKey: string, change: StatusEntryChange): Promise<StatusChangeReport>
   /**
    * Read an application-owned profile. `privateKeyJwk` is optional and is
    * intended for an in-memory secret-manager result; it is never retained by
@@ -324,6 +328,40 @@ export declare class EvidenceClient extends NativeEvidenceClient {
     authorization: { exchange: EvidenceExchangeAuthorizationConfig },
     refuseDevelopmentPeer?: boolean,
   ): EvidenceClient
+}
+
+/**
+ * One credential status change for the operator routes: one entry as
+ * `<list-id>/<index>`, never a selector value, the case it belongs to, and
+ * the closed reason category.
+ */
+export interface StatusEntryChange {
+  entry: string
+  caseReference: string
+  reason: string
+}
+
+/** What a credential status change did. A refused entry rejects instead. */
+export interface StatusChangeReport {
+  action: 'suspend' | 'revoke' | 'reinstate'
+  matched: number
+  changed: number
+  unchanged: number
+  refused: Readonly<Record<string, number>>
+}
+
+/** One suspended entry whose source now says valid. */
+export interface PendingReinstatement {
+  entry: string
+  requirement: string
+  sourceRevision: number
+  observedAt: string
+}
+
+/** One page of pending reinstatements; `nextCursor` is absent on the last page. */
+export interface PendingReinstatementPage {
+  items: ReadonlyArray<PendingReinstatement>
+  nextCursor?: string
 }
 
 /**

@@ -148,12 +148,13 @@ pub mod evidence {
         EvidenceClientConfig, EvidenceClientError, EvidenceRequestBatchItemSpec,
         EvidenceRequestBatchSpec, EvidenceRequestSpec, EvidenceResponseFormat,
         HolderBoundRequestSpec, HolderPublicKey, NonVerifyingEvidenceClient, PeerPolicy,
-        PreparedEvidenceRequest, PreparedEvidenceRequestBatch, PreparedHolderBoundRequest,
-        ProgressivePreparedRequest, RawEvidenceRequestBatchResponse, RawEvidenceResponse,
-        RetainedEvidenceVerification, SelectorValue, SubjectBindingReceipt, SubjectContinuity,
-        SubjectExpectations, SubjectRequest, TrustProfile, VerificationError, VerificationProfile,
-        VerifiedAssertion, VerifiedAudienceScopedCredential, VerifiedAudienceScopedEvidence,
-        VerifiedEvidence, VerifiedEvidenceRequestBatch,
+        PendingReinstatement, PendingReinstatementPage, PreparedEvidenceRequest,
+        PreparedEvidenceRequestBatch, PreparedHolderBoundRequest, ProgressivePreparedRequest,
+        RawEvidenceRequestBatchResponse, RawEvidenceResponse, RetainedEvidenceVerification,
+        SelectorValue, StatusChangeReport, StatusEntryChange, SubjectBindingReceipt,
+        SubjectContinuity, SubjectExpectations, SubjectRequest, TrustProfile, VerificationError,
+        VerificationProfile, VerifiedAssertion, VerifiedAudienceScopedCredential,
+        VerifiedAudienceScopedEvidence, VerifiedEvidence, VerifiedEvidenceRequestBatch,
     };
 }
 

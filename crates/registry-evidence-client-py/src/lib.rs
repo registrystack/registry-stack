@@ -44,7 +44,8 @@ use convert::{
     datetime_from_unix_seconds, evidence_to_json, exchange_from_authorization_json, json_to_python,
     map_client_error, map_config_error, map_conversion_error, progressive_subjects_from_json,
     python_to_json, selector_values_from_json, spec_channel_policy_from_json, spec_from_json,
-    subject_expectations_to_json, with_status_settings, ConversionError, MappedError,
+    status_entry_change_from_json, subject_expectations_to_json, with_status_settings,
+    ConversionError, MappedError,
 };
 use registry_platform_crypto::PrivateJwk;
 
@@ -211,6 +212,26 @@ fn to_py_err(py: Python<'_>, mapped: &MappedError) -> PyErr {
 /// is reported as a plain `ValueError` rather than forced into that envelope.
 fn serialization_error(what: &str, error: serde_json::Error) -> PyErr {
     PyValueError::new_err(format!("{what} could not be described: {error}"))
+}
+
+/// A status entry change from its Python mapping, checked before any request.
+fn status_entry_change(
+    py: Python<'_>,
+    change: &Bound<'_, PyAny>,
+) -> PyResult<evidence_client_sdk::StatusEntryChange> {
+    let change =
+        python_to_json(change).map_err(|error| to_py_err(py, &map_conversion_error(&error)))?;
+    status_entry_change_from_json(&change).map_err(|error| to_py_err(py, &map_config_error(&error)))
+}
+
+/// A status change report as a Python mapping.
+fn status_change_report(
+    py: Python<'_>,
+    report: &evidence_client_sdk::StatusChangeReport,
+) -> PyResult<Py<PyAny>> {
+    let value = serde_json::to_value(report)
+        .map_err(|error| serialization_error("the status change report", error))?;
+    Ok(json_to_python(py, &value)?.unbind())
 }
 
 fn configuration_duration(py: Python<'_>, value: &Bound<'_, PyAny>) -> PyResult<Duration> {
@@ -1314,6 +1335,85 @@ impl EvidenceClient {
         let value = serde_json::to_value(&document)
             .map_err(|error| serialization_error("the key set", error))?;
         Ok(json_to_python(py, &value)?.unbind())
+    }
+
+    /// Read one page of the deployment's pending reinstatements: suspended
+    /// entries whose source now says valid. Operator tooling only: the
+    /// deployment answers only a caller its operator admission admits.
+    /// `cursor` is a previous page's `nextCursor`; `limit` is 1 to 100. Sent
+    /// once.
+    #[pyo3(signature = (cursor=None, limit=None))]
+    fn pending_reinstatements(
+        &self,
+        py: Python<'_>,
+        cursor: Option<String>,
+        limit: Option<u32>,
+    ) -> PyResult<Py<PyAny>> {
+        let page = py
+            .detach(|| {
+                self.runtime
+                    .block_on(self.inner.pending_reinstatements(cursor.as_deref(), limit))
+            })
+            .map_err(|error| to_py_err(py, &map_client_error(&error)))?;
+        let value = serde_json::to_value(&page)
+            .map_err(|error| serialization_error("the pending page", error))?;
+        Ok(json_to_python(py, &value)?.unbind())
+    }
+
+    /// Suspend one status entry under the caller's idempotency key. The
+    /// binding never generates a key and never resends.
+    fn suspend_status_entry(
+        &self,
+        py: Python<'_>,
+        idempotency_key: &str,
+        change: &Bound<'_, PyAny>,
+    ) -> PyResult<Py<PyAny>> {
+        let change = status_entry_change(py, change)?;
+        let report = py
+            .detach(|| {
+                self.runtime
+                    .block_on(self.inner.suspend_status_entry(idempotency_key, &change))
+            })
+            .map_err(|error| to_py_err(py, &map_client_error(&error)))?;
+        status_change_report(py, &report)
+    }
+
+    /// Revoke one status entry under the caller's idempotency key.
+    /// Revocation is final. The binding never generates a key and never
+    /// resends.
+    fn revoke_status_entry(
+        &self,
+        py: Python<'_>,
+        idempotency_key: &str,
+        change: &Bound<'_, PyAny>,
+    ) -> PyResult<Py<PyAny>> {
+        let change = status_entry_change(py, change)?;
+        let report = py
+            .detach(|| {
+                self.runtime
+                    .block_on(self.inner.revoke_status_entry(idempotency_key, &change))
+            })
+            .map_err(|error| to_py_err(py, &map_client_error(&error)))?;
+        status_change_report(py, &report)
+    }
+
+    /// Move one suspended status entry back to valid under the caller's
+    /// idempotency key; this also approves a pending reinstatement. The
+    /// binding never generates a key and never resends.
+    fn reinstate_status_entry(
+        &self,
+        py: Python<'_>,
+        idempotency_key: &str,
+        change: &Bound<'_, PyAny>,
+    ) -> PyResult<Py<PyAny>> {
+        let change = status_entry_change(py, change)?;
+        let report = py
+            .detach(|| {
+                self.runtime
+                    .block_on(self.inner.reinstate_status_entry(idempotency_key, &change))
+            })
+            .map_err(|error| to_py_err(py, &map_client_error(&error)))?;
+        status_change_report(py, &report)
     }
 
     /// Send one prepared request and read the signed response.

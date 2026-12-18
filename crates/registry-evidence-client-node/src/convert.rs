@@ -15,8 +15,8 @@ use registry_evidence_client::{
     EvidenceClientConfig, EvidenceClientError, EvidenceRequestBatchItemSpec,
     EvidenceRequestBatchSpec, EvidenceRequestSpec, EvidenceResponseFormat, ExpectedOutputDocument,
     ExpectedSubjectDocument, HolderPublicKey, JwksDocument, PrivateKeyJwt, PrivateKeyJwtConfig,
-    SelectorValue, StaticToken, StatusOutcome, SubjectBindingReceipt, SubjectExpectations,
-    SubjectRequest, TokenError, TokenProvider, WhenUnavailable,
+    SelectorValue, StaticToken, StatusEntryChange, StatusOutcome, SubjectBindingReceipt,
+    SubjectExpectations, SubjectRequest, TokenError, TokenProvider, WhenUnavailable,
 };
 use registry_platform_crypto::{PrivateJwk, PRIVATE_JWK_MEMBERS};
 use registry_platform_httputil::{exchange_authorization_from_json, ExchangeAuthorization};
@@ -1130,6 +1130,41 @@ pub fn evidence_to_json(evidence: &Evidence) -> Result<Value, ConversionError> {
 /// originated. There is no dedicated "shape" kind among the ten the runtime
 /// client defines; a JS caller that supplied an unusable shape is, from the
 /// caller's side, exactly the "the client cannot be used as configured" case.
+/// One credential status change from `{entry, caseReference, reason}`: the
+/// shape is checked here, and every value by the Rust client, before any
+/// request. No refusal repeats a value.
+pub fn status_entry_change_from_json(value: &Value) -> Result<StatusEntryChange, ConfigError> {
+    let what = "a status entry change";
+    let object = as_object(value, what)?;
+    require_exact_fields(object, &["entry", "caseReference", "reason"], what)?;
+    StatusEntryChange::new(
+        required_string(object, "entry")?,
+        required_string(object, "caseReference")?,
+        required_string(object, "reason")?,
+    )
+    .map_err(ConfigError::Client)
+}
+
+/// A pending page limit from a JavaScript number: a whole number the Rust
+/// client then bounds. A fraction or a value outside `u32` is refused here
+/// rather than truncated.
+pub fn pending_limit_from_number(limit: Option<f64>) -> Result<Option<u32>, ConversionError> {
+    limit
+        .map(|limit| {
+            if limit.fract() == 0.0 && (0.0..=f64::from(u32::MAX)).contains(&limit) {
+                #[allow(
+                    clippy::cast_possible_truncation,
+                    clippy::cast_sign_loss,
+                    reason = "the value is a whole number inside u32"
+                )]
+                Ok(limit as u32)
+            } else {
+                Err(ConversionError::new("`limit` must be a whole number"))
+            }
+        })
+        .transpose()
+}
+
 pub fn map_conversion_error(error: &ConversionError) -> Value {
     serde_json::json!({
         "kind": "configuration",

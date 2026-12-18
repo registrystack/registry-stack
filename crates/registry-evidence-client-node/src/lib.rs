@@ -55,7 +55,8 @@ use convert::{
     audience_scoped_request_from_json, batch_spec_from_json, config_from_json,
     credential_status_word, datetime_from_unix_millis, evidence_to_json,
     exchange_from_authorization_json, map_client_error, map_config_error, map_conversion_error,
-    spec_channel_policy_from_json, spec_from_json, subject_expectations_to_json,
+    pending_limit_from_number, spec_channel_policy_from_json, spec_from_json,
+    status_entry_change_from_json, subject_expectations_to_json,
 };
 
 /// Every mapped failure (see `convert::map_client_error` and friends) carries
@@ -73,6 +74,18 @@ fn to_napi_error(value: serde_json::Value) -> NapiError {
 /// definitions document, a policy document, a verified payload) is not a
 /// caller mistake; it has no `kind` of its own among the stable response error kinds, so
 /// it is reported as a plain reason rather than forced into that envelope.
+/// A status change report as a JavaScript value, or the mapped failure.
+fn status_change_report(
+    report: std::result::Result<
+        registry_evidence_client::StatusChangeReport,
+        registry_evidence_client::EvidenceClientError,
+    >,
+) -> Result<serde_json::Value> {
+    let report = report.map_err(|error| to_napi_error(map_client_error(&error)))?;
+    serde_json::to_value(&report)
+        .map_err(|error| to_napi_serialization_error("the status change report", error))
+}
+
 fn to_napi_serialization_error(what: &str, error: serde_json::Error) -> NapiError {
     NapiError::from_reason(format!("{what} could not be described: {error}"))
 }
@@ -834,6 +847,87 @@ impl EvidenceClient {
             .map_err(|error| to_napi_error(map_client_error(&error)))?;
         serde_json::to_value(&document)
             .map_err(|error| to_napi_serialization_error("the key set", error))
+    }
+
+    /// Read one page of the deployment's pending reinstatements: suspended
+    /// entries whose source now says valid. Operator tooling only: the
+    /// deployment answers only a caller its operator admission admits.
+    /// `cursor` is a previous page's `nextCursor`; `limit` is 1 to 100.
+    /// Sent once.
+    #[napi(ts_args_type = "cursor?: string, limit?: number")]
+    pub async fn pending_reinstatements(
+        &self,
+        cursor: Option<String>,
+        limit: Option<f64>,
+    ) -> Result<serde_json::Value> {
+        let limit = pending_limit_from_number(limit)
+            .map_err(|error| to_napi_error(map_conversion_error(&error)))?;
+        let page = self
+            .inner
+            .pending_reinstatements(cursor.as_deref(), limit)
+            .await
+            .map_err(|error| to_napi_error(map_client_error(&error)))?;
+        serde_json::to_value(&page)
+            .map_err(|error| to_napi_serialization_error("the pending page", error))
+    }
+
+    /// Suspend one status entry under the caller's idempotency key. The
+    /// binding never generates a key and never resends.
+    #[napi(
+        ts_args_type = "idempotencyKey: string, change: { entry: string; caseReference: string; reason: string }"
+    )]
+    pub async fn suspend_status_entry(
+        &self,
+        idempotency_key: String,
+        change: serde_json::Value,
+    ) -> Result<serde_json::Value> {
+        let change = status_entry_change_from_json(&change)
+            .map_err(|error| to_napi_error(map_config_error(&error)))?;
+        status_change_report(
+            self.inner
+                .suspend_status_entry(&idempotency_key, &change)
+                .await,
+        )
+    }
+
+    /// Revoke one status entry under the caller's idempotency key.
+    /// Revocation is final. The binding never generates a key and never
+    /// resends.
+    #[napi(
+        ts_args_type = "idempotencyKey: string, change: { entry: string; caseReference: string; reason: string }"
+    )]
+    pub async fn revoke_status_entry(
+        &self,
+        idempotency_key: String,
+        change: serde_json::Value,
+    ) -> Result<serde_json::Value> {
+        let change = status_entry_change_from_json(&change)
+            .map_err(|error| to_napi_error(map_config_error(&error)))?;
+        status_change_report(
+            self.inner
+                .revoke_status_entry(&idempotency_key, &change)
+                .await,
+        )
+    }
+
+    /// Move one suspended status entry back to valid under the caller's
+    /// idempotency key; this also approves a pending reinstatement. The
+    /// binding never generates a key and never resends.
+    #[napi(
+        ts_args_type = "idempotencyKey: string, change: { entry: string; caseReference: string; reason: string }"
+    )]
+    pub async fn reinstate_status_entry(
+        &self,
+        idempotency_key: String,
+        change: serde_json::Value,
+    ) -> Result<serde_json::Value> {
+        let change = status_entry_change_from_json(&change)
+            .map_err(|error| to_napi_error(map_config_error(&error)))?;
+        status_change_report(
+            self.inner
+                .reinstate_status_entry(&idempotency_key, &change)
+                .await,
+        )
     }
 
     /// Refresh the profile's public metadata under the core client's bounded,

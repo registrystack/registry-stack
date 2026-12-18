@@ -149,6 +149,10 @@ wrapAsync(native.EvidenceClient.prototype, 'requestAndVerify');
 wrapAsync(native.EvidenceClient.prototype, 'requestAndVerifyBatch');
 wrapProgressiveRequest(native.EvidenceClient.prototype);
 wrapAsync(native.EvidenceClient.prototype, 'refreshMetadata');
+wrapAsync(native.EvidenceClient.prototype, 'pendingReinstatements');
+wrapAsync(native.EvidenceClient.prototype, 'suspendStatusEntry');
+wrapAsync(native.EvidenceClient.prototype, 'revokeStatusEntry');
+wrapAsync(native.EvidenceClient.prototype, 'reinstateStatusEntry');
 wrapSync(native.EvidenceClient.prototype, 'verifyAsOf');
 wrapSync(native.EvidenceClient.prototype, 'verifyBatchAsOf');
 

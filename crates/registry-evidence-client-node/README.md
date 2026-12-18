@@ -180,7 +180,9 @@ default follows what the verifier will accept as a signed response.
 Request-batch responses use the smaller of `maximumResponseBytes` and the
 protocol's independent 1 MiB envelope ceiling. `maxMetadataBytes` bounds the
 documents `discover()` and `fetchJwks()` read, neither of which is signed or
-verified. Tightening one does not tighten the other. The retired
+verified, and the credential status operator answers
+(`pendingReinstatements()`, `suspendStatusEntry()`, `revokeStatusEntry()`,
+`reinstateStatusEntry()`), which send once under the caller's idempotency key. Tightening one does not tighten the other. The retired
 `maxResponseBytes` spelling is refused, and optional configuration values are
 omitted rather than set to `null`.
 `attemptTimeoutMilliseconds` bounds one outbound attempt, including its body,

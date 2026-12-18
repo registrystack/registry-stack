@@ -23,7 +23,8 @@ use evidence_client_sdk::{
     EvidenceClientError, EvidenceRequestBatchItemSpec, EvidenceRequestBatchSpec,
     EvidenceRequestSpec, EvidenceResponseFormat, ExpectedOutputDocument, ExpectedSubjectDocument,
     HolderPublicKey, JwksDocument, PrivateKeyJwt, PrivateKeyJwtConfig, SelectorValue, StaticToken,
-    StatusOutcome, SubjectExpectations, SubjectRequest, TokenError, TokenProvider, WhenUnavailable,
+    StatusEntryChange, StatusOutcome, SubjectExpectations, SubjectRequest, TokenError,
+    TokenProvider, WhenUnavailable,
 };
 use pyo3::{
     prelude::*,
@@ -1148,6 +1149,24 @@ impl MappedError {
 /// client defines; a Python caller that supplied an unusable shape is, from
 /// the caller's side, exactly the "the client cannot be used as configured"
 /// case.
+/// One credential status change from `{entry, caseReference, reason}`: the
+/// shape is checked here, and every value by the Rust client, before any
+/// request. No refusal repeats a value.
+pub fn status_entry_change_from_json(value: &Value) -> Result<StatusEntryChange, ConfigError> {
+    let object = as_object(value, "a status entry change")?;
+    require_only_fields(
+        object,
+        &["entry", "caseReference", "reason"],
+        "a status entry change contains an unsupported field",
+    )?;
+    StatusEntryChange::new(
+        required_string(object, "entry")?,
+        required_string(object, "caseReference")?,
+        required_string(object, "reason")?,
+    )
+    .map_err(ConfigError::Client)
+}
+
 pub fn map_conversion_error(error: &ConversionError) -> MappedError {
     MappedError::bare("configuration", error.to_string())
 }
