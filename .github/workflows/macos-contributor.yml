@@ -33,7 +33,7 @@ jobs:
           cache: false
 
       - name: Setup Node
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           # The napi-rs CLI's toolchain dependencies require Node 24.12 or
           # later, above the Node 24.11 floor the client packages declare.
@@ -44,7 +44,7 @@ jobs:
             docs/site/package-lock.json
 
       - name: Install uv
-        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: "0.11.16"
 
@@ -57,7 +57,7 @@ jobs:
           echo "$PWD/.macos-contributor-venv/bin" >> "$GITHUB_PATH"
 
       - name: Cache Cargo registry and build artifacts
-        uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2
+        uses: Swatinem/rust-cache@df37377b3192c40600c03a34012e0a8131f55926 # v2
         with:
           key: macos-26-go-1.27.2
           save-if: ${{ github.ref == 'refs/heads/main' }}
