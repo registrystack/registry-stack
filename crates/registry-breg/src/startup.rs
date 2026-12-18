@@ -863,7 +863,7 @@ impl StartupError {
             Self::RuntimeConfig(_) => "the Registry runtime configuration was refused",
             Self::PostureMismatch { recorded, .. } => crate::migration::posture_mismatch_message(*recorded),
             Self::PackageRefused(PackageError::RetiredApiVersion) => {
-                "the Registry package carries the retired apiVersion registry.registrystack.org/package/v2; rebuild it with this release's `bregctl package`, then run `bregctl apply --initial --package DIR` against a new database"
+                crate::package::RETIRED_PACKAGE_PATH
             }
             Self::PackageRefused(PackageError::EngineFeatureUpgradeRequired) => {
                 "the Registry package was built before this release and predates the required Record timer store; it cannot be upgraded in place. Create a fresh database, rebuild the package with this release's `bregctl test` and `bregctl package`, and run `bregctl apply --package DIR --initial`"
@@ -3615,6 +3615,23 @@ mod schema_preparation_error_tests {
                 schema_rehearsal_error(crate::postgres::SchemaRehearsalError::Connection(cause)),
                 StartupError::DatabaseConnection(cause)
             );
+        }
+    }
+
+    #[test]
+    fn a_retired_package_keeps_its_database_at_startup_and_in_the_refusal() {
+        let message =
+            StartupError::PackageRefused(PackageError::RetiredApiVersion).operational_message();
+        assert_eq!(message, crate::package::RETIRED_PACKAGE_PATH);
+        let refusal = PackageError::RetiredApiVersion.to_string();
+        assert!(refusal.contains(message), "{refusal}");
+        for step in [
+            crate::package::RETIRED_PACKAGE_API_VERSION,
+            "Keep its database for reconciliation",
+            "release line that sealed it",
+            crate::package::FRESH_DATABASE_PATH,
+        ] {
+            assert!(message.contains(step), "{step}: {message}");
         }
     }
 

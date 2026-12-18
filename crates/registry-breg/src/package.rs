@@ -9,7 +9,7 @@ mod change_target_tests;
 mod immediate_action_tests;
 #[cfg(test)]
 #[path = "package/tests/predecessor_sources.rs"]
-pub(crate) mod predecessor_source_tests;
+mod predecessor_source_tests;
 #[cfg(test)]
 #[path = "package/tests/record_timers.rs"]
 mod record_timer_tests;
@@ -930,8 +930,12 @@ pub const FRESH_DATABASE_PATH: &str = "create a fresh database, rebuild the pack
 /// the package refusal and `bregctl` guidance share this text.
 pub const PREDECESSOR_SUCCESSOR_PATH: &str = "the package was sealed by a supported predecessor release in the authored `display` format, which this release reads only as the baseline for a successor. Keep the database. Convert the authored project with this release's `convert-display.py`, build a successor with this release's `bregctl test` and `bregctl package`, each with `--baseline-package` naming the original package, run `bregctl verify` on the successor, then `bregctl plan` and `bregctl apply` it";
 
+/// The refusal and recovery path for a package in the retired apiVersion.
+/// Startup and the package refusal share this text.
+pub const RETIRED_PACKAGE_PATH: &str = "the package carries the retired apiVersion registry.registrystack.org/package/v2, which BReg used through v0.39.x. Keep its database for reconciliation and inspect the original package with the BReg release line that sealed it. To deploy this release, create a fresh database, rebuild the package with this release's `bregctl test` and `bregctl package`, and run `bregctl apply --package DIR --initial`";
+
 /// Recovery for a retained database when the reader cannot identify the cause.
-pub const PREDECESSOR_UPGRADE_PATH: &str = "Keep the original seal and inspect it with the release line that sealed it. From v0.58.x or v0.59.x, upgrade directly to v0.60.0. For earlier releases, start with the release that follows the one that sealed the package, either its next patch or the next minor release. Use each release's tools to build and activate a successor one release at a time through v0.58.0. See https://docs.registrystack.org/operate/advanced/upgrade-and-retire/#upgrade-a-retained-breg-database";
+pub const PREDECESSOR_UPGRADE_PATH: &str = "Keep the original seal and inspect it with the release line that sealed it. Then start with the release that follows the one that sealed the package, either its next patch or the next minor release, and use each release's tools to build and activate a successor one release at a time. From a v0.58.x seal, use v0.60.0 as the next release. See https://docs.registrystack.org/operate/advanced/upgrade-and-retire/#upgrade-a-retained-breg-database";
 
 /// Alpha packages need the stable format conversion before later upgrades.
 pub const PREDECESSOR_ALPHA_PATH: &str = "Inspect the original package with the release line that sealed it (v0.52.x for packages sealed on that line). Follow the stable format conversion, then upgrade one release at a time. Use each intervening release's tools to build and activate a successor. See https://docs.registrystack.org/operate/advanced/upgrade-and-retire/#move-to-stable-format-identifiers";
@@ -1017,10 +1021,9 @@ pub enum PackageError {
     /// The package carries [`RETIRED_PACKAGE_API_VERSION`]. A package is
     /// generated and never edited, so the fix is a rebuild with this release.
     #[error(
-        "the package apiVersion `{retired}` is retired. The current apiVersion is `{current}`. BReg used the retired format through v0.39.x. Use the BReg release line that sealed it to inspect the original package and keep its database for reconciliation. BReg v0.40.0 introduced a fresh database baseline. To deploy this release, {path}",
-        retired = RETIRED_PACKAGE_API_VERSION,
-        current = PACKAGE_API_VERSION,
-        path = FRESH_DATABASE_PATH
+        "{path}. The current apiVersion is `{current}`",
+        path = RETIRED_PACKAGE_PATH,
+        current = PACKAGE_API_VERSION
     )]
     RetiredApiVersion,
     // The wrapped reason is one of `ReviewedMigrationError`'s own fixed,
@@ -1039,7 +1042,7 @@ fn predecessor_release_unsupported(major: u64, minor: u64, patch: u64) -> String
         )
     } else {
         format!(
-            "the package was sealed by BReg v{major}.{minor}.{patch}, outside this release's supported upgrade path. Use the release that follows v{major}.{minor}.{patch}, its next patch or the next minor release. Rebuild the project using `bregctl package --baseline-package <this package directory>` and activate the successor with `bregctl apply`. Repeat one release at a time while the active package predates v0.58.0. From v0.58.x, upgrade directly to v0.60.0. See https://docs.registrystack.org/operate/advanced/upgrade-and-retire/#upgrade-a-retained-breg-database"
+            "the package was sealed by BReg v{major}.{minor}.{patch}, outside this release's supported upgrade path. Use the release that follows v{major}.{minor}.{patch}, its next patch or the next minor release. Rebuild the project using `bregctl package --baseline-package <this package directory>` and activate the successor with `bregctl apply`. Repeat one release at a time. From a v0.58.x seal, use v0.60.0 as the next release. See https://docs.registrystack.org/operate/advanced/upgrade-and-retire/#upgrade-a-retained-breg-database"
         )
     }
 }
@@ -4980,12 +4983,13 @@ fn load_predecessor_closure(
     let (envelope, size) = read_verified_envelope(root, shared, production)?;
     let header = &envelope["manifest"];
     let seal = PredecessorSeal::deserialize(header).map_err(|_| PackageError::CanonicalJson)?;
+    let compiler = predecessor_compiler(&seal.compiler)?;
     let entries = seal
         .files
         .iter()
         .map(|entry| (entry.path.as_str(), entry.size, entry.sha256.as_str()));
     let loaded = load_closure(root, entries, size, production, shared)?;
-    match classify_predecessor_seal(&seal.compiler, header, &loaded) {
+    match classify_predecessor_seal(&compiler, header, &loaded) {
         Ok(()) => {}
         // A package this release rebuilds to the same bytes is its own
         // package, whatever earlier release sealed it: the strict reader that
@@ -4995,7 +4999,7 @@ fn load_predecessor_closure(
             window @ (PackageError::PredecessorReleaseUnsupported { .. }
             | PackageError::PredecessorReleaseUnmarked),
         ) => {
-            if !(sealed_by_an_earlier_release(&seal.compiler, env!("CARGO_PKG_VERSION"))
+            if !(sealed_by_an_earlier_release(&compiler, env!("CARGO_PKG_VERSION"))
                 && reproduces_with_this_release(&envelope, &loaded))
             {
                 return Err(window);
@@ -5072,8 +5076,33 @@ fn predecessor_model_refusal(error: PackageError) -> PackageError {
 /// writing release before decoding its file roles or engine features.
 #[derive(Deserialize)]
 struct PredecessorSeal {
-    compiler: CompilerIdentity,
+    compiler: Value,
     files: Vec<SealedFile>,
+}
+
+/// The seal's compiler identity. A later release may add a compiler member
+/// this release does not know, so a seal this release cannot parse still names
+/// its release when that release is later, and the refusal is the forward-only
+/// one. Any other unparsable identity stays a canonical JSON refusal.
+fn predecessor_compiler(value: &Value) -> Result<CompilerIdentity> {
+    CompilerIdentity::deserialize(value).map_err(|_| {
+        match value
+            .get("release")
+            .and_then(Value::as_str)
+            .and_then(parse_compiler_release)
+        {
+            Some([major, minor, patch])
+                if predecessor_release_is_later_than_reader(major, minor, patch) =>
+            {
+                PackageError::PredecessorReleaseUnsupported {
+                    major,
+                    minor,
+                    patch,
+                }
+            }
+            _ => PackageError::CanonicalJson,
+        }
+    })
 }
 
 #[derive(Deserialize)]
@@ -5196,9 +5225,7 @@ fn validate_predecessor_compiler_release(
     // v0.55 patches, such as moving from v0.55.0 to v0.55.1.
     let v055_initial_predecessor =
         producer == [0, 55, 0] && reader_major == 0 && reader_minor == 55 && reader_patch >= 2;
-    // v0.60.0 reads v0.58.x directly because v0.59.0 can refuse a valid membership catalog.
-    let v058_predecessor = reader == [0, 60, 0] && matches!(producer, [0, 58, _]);
-    if producer == reader || immediate_predecessor || v055_initial_predecessor || v058_predecessor {
+    if producer == reader || immediate_predecessor || v055_initial_predecessor {
         Ok(())
     } else {
         Err(PackageError::PredecessorReleaseUnsupported {

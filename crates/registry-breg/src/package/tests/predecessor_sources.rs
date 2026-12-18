@@ -466,10 +466,9 @@ fn marked_predecessors_follow_the_forward_release_policy() {
         ("0.55.2", "0.55.3"),
         ("0.55.1", "0.56.0"),
         ("0.56.1", "0.56.2"),
-        ("0.58.7", "0.60.0"),
-        ("0.58.0", "0.60.0"),
         ("0.59.1", "0.60.0"),
         ("0.60.0", "0.60.0"),
+        ("0.60.4", "0.61.0"),
     ] {
         compiler.release = Some(producer.to_owned());
         assert_eq!(
@@ -488,8 +487,11 @@ fn marked_predecessors_follow_the_forward_release_policy() {
         ("0.55.1", "0.55.0"),
         ("0.56.0", "0.55.0"),
         ("0.57.7", "0.60.0"),
+        ("0.58.7", "0.60.0"),
+        ("0.58.0", "0.60.0"),
         ("0.58.0", "0.60.1"),
         ("0.58.0", "0.61.0"),
+        ("0.59.1", "0.61.0"),
         ("0.99.0", "1.0.0"),
     ] {
         compiler.release = Some(producer.to_owned());
@@ -522,28 +524,24 @@ fn marked_predecessors_follow_the_forward_release_policy() {
 }
 
 #[test]
-fn v057_refusal_names_the_direct_v058_upgrade() {
+fn a_v058_refusal_names_v060_as_the_next_release() {
     let compiler = CompilerIdentity {
         id: COMPILER_ID.to_owned(),
         source_revision: "fixture-project-revision".to_owned(),
         profile: PackageCompileProfile::Production,
-        release: Some("0.57.0".to_owned()),
+        release: Some("0.58.3".to_owned()),
     };
-    let refusal = validate_predecessor_compiler_release(&compiler, "0.60.0").unwrap_err();
+    let refusal = validate_predecessor_compiler_release(&compiler, "0.61.0").unwrap_err();
     let message = refusal.to_string();
-    assert!(message.contains("v0.57.0"), "{message}");
-    assert!(
-        message.contains("next minor release") || message.contains("v0.58.0"),
-        "{message}"
-    );
+    assert!(message.contains("v0.58.3"), "{message}");
     for text in [message, PackageError::PredecessorUnreadable.to_string()] {
-        assert!(!text.contains("Only the immediate predecessor"), "{text}");
+        assert!(text.contains("one release at a time"), "{text}");
         assert!(
-            !text.contains("one release at a time, up to this one"),
+            text.contains("From a v0.58.x seal, use v0.60.0 as the next release"),
             "{text}"
         );
-        assert!(text.contains("v0.58.x"), "{text}");
-        assert!(text.contains("directly to v0.60.0"), "{text}");
+        assert!(!text.contains("directly to v0.60.0"), "{text}");
+        assert!(!text.contains("through v0.58.0"), "{text}");
     }
 }
 
@@ -1395,561 +1393,6 @@ fn predecessor_sources_still_refuse_an_unrelated_retired_key() {
     assert!(error.diagnostics()[0].path.ends_with(".changeControl"));
 }
 
-/// Only v0.60.0 reads a v0.58.x seal directly. On any other release, reading
-/// a committed v0.58 package must end in the reader's release refusal, and
-/// the caller gets `None` so the test stops there.
-pub(crate) fn read_v058_seal<T>(read: Result<T>) -> Option<T> {
-    if env!("CARGO_PKG_VERSION") == "0.60.0" {
-        return Some(read.unwrap_or_else(|error| {
-            panic!("v0.60.0 reads a v0.58.x seal directly, got {error:?}")
-        }));
-    }
-    match read {
-        Err(PackageError::PredecessorReleaseUnsupported {
-            major: 0,
-            minor: 58,
-            ..
-        }) => None,
-        Err(error) => panic!("expected the v0.58.x release refusal, got {error:?}"),
-        Ok(_) => panic!("only v0.60.0 reads a v0.58.x seal directly"),
-    }
-}
-
-fn load_v058_membership_predecessor(fixture: &str) -> Option<(VerifiedPredecessorPackage, Value)> {
-    let archive = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures")
-        .join(fixture)
-        .join("package");
-    let context = PackageLoadContext {
-        posture: registry_platform_config::Posture::Development,
-    };
-    let seal = read_v058_seal(load_predecessor_package(&archive, &context))?;
-    let mut project = registry_platform_yaml::Reader::new("registry.yaml")
-        .scan(&fs::read(archive.join("source/registry.yaml")).unwrap())
-        .unwrap()
-        .unwrap()
-        .to_json_value();
-    project["recordTypes"]["membership"]["membership"]["profiles"] = json!(["clerk"]);
-    Some((seal, project))
-}
-
-fn v058_membership_successor(
-    fixture: &str,
-) -> Option<(VerifiedPredecessorPackage, PreparedPackage)> {
-    let (seal, project) = load_v058_membership_predecessor(fixture)?;
-    let successor = prepare_package(PackageBuildRequest {
-        from_package_digest: Some(seal.package_digest().to_owned()),
-        migration_plan: PackageMigrationPlanInput::SuccessorFromBaseline {
-            prior_baseline: Box::new(seal.migration_baseline().clone()),
-        },
-        ..membership_request(&project)
-    })
-    .unwrap();
-    Some((seal, successor))
-}
-
-fn membership_lock_statements(statements: &[DdlStatement]) -> Vec<&DdlStatement> {
-    statements
-        .iter()
-        .filter(|s| s.id.starts_with("registry_context.membership_lock_"))
-        .collect()
-}
-
-fn is_top_level_drop(sql: &str) -> bool {
-    sql.split_ascii_whitespace()
-        .next()
-        .is_some_and(|token| token.eq_ignore_ascii_case("DROP"))
-}
-
-fn top_level_drop_has_if_exists(sql: &str) -> bool {
-    let tokens = sql.split_ascii_whitespace().collect::<Vec<_>>();
-    let target = match tokens.as_slice() {
-        [drop, first, second, if_kw, exists_kw, target, ..]
-            if drop.eq_ignore_ascii_case("DROP")
-                && ((first.eq_ignore_ascii_case("INDEX")
-                    && second.eq_ignore_ascii_case("CONCURRENTLY"))
-                    || (first.eq_ignore_ascii_case("MATERIALIZED")
-                        && second.eq_ignore_ascii_case("VIEW")))
-                && if_kw.eq_ignore_ascii_case("IF")
-                && exists_kw.eq_ignore_ascii_case("EXISTS") =>
-        {
-            target
-        }
-        [drop, kind, if_kw, exists_kw, target, ..]
-            if drop.eq_ignore_ascii_case("DROP")
-                && kind.bytes().all(|b| b.is_ascii_alphabetic())
-                && !kind.eq_ignore_ascii_case("IF")
-                && if_kw.eq_ignore_ascii_case("IF")
-                && exists_kw.eq_ignore_ascii_case("EXISTS") =>
-        {
-            target
-        }
-        _ => return false,
-    };
-    !target.starts_with("--") && !target.starts_with("/*") && *target != ";"
-}
-
-fn assert_top_level_drops_guarded_and_plan_rebuilt(successor: &PreparedPackage) {
-    let plan = &successor.manifest().migration_plan;
-    for statement in &plan.statements {
-        if is_top_level_drop(&statement.sql) {
-            assert!(
-                top_level_drop_has_if_exists(&statement.sql),
-                "unguarded top-level drop: {} ({})",
-                statement.id,
-                statement.sql
-            );
-        }
-    }
-
-    let rebuilt = expected_migration_plan(successor.manifest(), successor.registry()).unwrap();
-    assert_eq!(
-        canonicalize_json(&json!(rebuilt)).unwrap(),
-        successor.file_bytes()["database/migration-plan.json"]
-    );
-}
-
-fn assert_v058_membership_refresh(successor: &PreparedPackage) -> &DdlStatement {
-    assert_top_level_drops_guarded_and_plan_rebuilt(successor);
-
-    let plan = &successor.manifest().migration_plan;
-    let lock = crate::membership::lock_function_name("clerk", "membership");
-    let generated = membership_lock_statements(&successor.registry().ddl().statements);
-    assert_eq!(generated.len(), 1);
-    let generated = generated[0];
-    assert_eq!(generated.id, format!("registry_context.{lock}"));
-    assert!(generated
-        .sql
-        .contains("RETURNS TABLE(record_id uuid, record_revision bigint)"));
-
-    let planned = membership_lock_statements(&plan.statements);
-    assert_eq!(planned.len(), 2);
-    assert_eq!(planned[0].id, format!("{}.drop", generated.id));
-    assert_eq!(planned[0].kind, DdlStatementKind::Function);
-    assert_eq!(
-        planned[0].sql,
-        format!(
-            "DROP FUNCTION IF EXISTS registry_context.{}(uuid)",
-            quote_identifier(&lock)
-        )
-    );
-    assert_eq!(planned[1], generated);
-    generated
-}
-
-#[test]
-fn v058_without_apply_drops_if_exists_before_creating_the_missing_membership_lock() {
-    let Some((seal, successor)) = v058_membership_successor("v0.58.0-membership-predecessor")
-    else {
-        return;
-    };
-    assert!(membership_lock_statements(&seal.manifest.migration_plan.statements).is_empty());
-    assert_v058_membership_refresh(&successor);
-}
-
-#[test]
-fn v058_with_apply_drops_the_boolean_membership_lock_before_creating_its_replacement() {
-    let Some((seal, successor)) = v058_membership_successor("v0.58.0-membership-apply-predecessor")
-    else {
-        return;
-    };
-    let archived = membership_lock_statements(&seal.manifest.migration_plan.statements);
-    assert_eq!(archived.len(), 1);
-    assert!(archived[0].sql.contains("(uuid) RETURNS boolean"));
-    let generated = assert_v058_membership_refresh(&successor);
-    assert_eq!(generated.id, archived[0].id);
-}
-
-#[test]
-fn v058_without_apply_guards_retiring_the_absent_membership_lock() {
-    use crate::migration_plan::{
-        ArtifactDigestBinding, MigrationRehearsalReceipt, RehearsalFixture, ReviewedChangeCover,
-        ReviewedMigrationAssertionDescriptor, ReviewedMigrationDescriptor, ReviewedMigrationFile,
-        ReviewedMigrationObject, ReviewedMigrationObjectKind, ReviewedMigrationRecovery,
-        ReviewedMigrationSource, ReviewedMigrationStepDescriptor,
-    };
-
-    let Some((seal, mut project)) =
-        load_v058_membership_predecessor("v0.58.0-membership-predecessor")
-    else {
-        return;
-    };
-    assert!(membership_lock_statements(&seal.manifest.migration_plan.statements).is_empty());
-
-    // Retire the membership source and drop clerk's membership boundaries so
-    // the successor no longer needs the membership lock v0.58.0 never installed.
-    project["recordTypes"]
-        .as_object_mut()
-        .unwrap()
-        .remove("membership");
-    let unrestricted_targets = json!([
-        {"recordType": "target", "rowBoundaries": "unrestricted"},
-        {"recordType": "organization", "rowBoundaries": "unrestricted"}
-    ]);
-    project["accessProfiles"]["clerk"]["permissions"]["actions"][0]["targets"] =
-        unrestricted_targets.clone();
-    project["accessProfiles"]["clerk"]["permissions"]["proposals"][0]["targets"] =
-        unrestricted_targets;
-
-    let request = membership_request(&project);
-    let candidate = prepare_package(request.clone()).unwrap();
-    let change_set = compiled_registry_change_set_from_baseline(
-        seal.migration_baseline(),
-        candidate.registry(),
-        seal.package_digest(),
-    );
-
-    let mut access_covers = change_set
-        .changes
-        .iter()
-        .filter(|change| change.class == CompiledRegistryChangeClass::AccessOrDisclosureChange)
-        .map(ReviewedChangeCover::from)
-        .collect::<Vec<_>>();
-    access_covers.sort();
-    assert!(!access_covers.is_empty());
-
-    let access_base = "modules/core/migrations/a-action-policy";
-    let access_descriptor = ReviewedMigrationDescriptor {
-        id: "a-action-policy".to_owned(),
-        change_class: CompiledRegistryChangeClass::AccessOrDisclosureChange,
-        covers: access_covers,
-        recovery: ReviewedMigrationRecovery::ExactTargetResume,
-        history: None,
-        lock_timeout_ms: 10_000,
-        statement_timeout_ms: 60_000,
-        steps: Vec::new(),
-        pre_assertions: Vec::new(),
-        post_assertions: Vec::new(),
-        rehearsal_receipt_path: format!("{access_base}/rehearsal.json"),
-        backup_binding_path: None,
-    };
-    let access_descriptor_bytes = canonicalize_json(&json!(access_descriptor)).unwrap();
-    let access_receipt = MigrationRehearsalReceipt {
-        prior_package_digest: seal.package_digest().to_owned(),
-        prior_schema_fingerprint: seal.schema_fingerprint().to_owned(),
-        plan_sha256: digest(&access_descriptor_bytes),
-        sql_sha256: Vec::new(),
-        assertion_sha256: Vec::new(),
-        fixture_inventory: Vec::new(),
-        postgres_major: 17,
-        row_assertions: Vec::new(),
-        final_schema_fingerprint: request.schema_fingerprint.clone(),
-    };
-    let access_review = ReviewedMigrationSource {
-        module_id: "core".to_owned(),
-        descriptor: ReviewedMigrationFile {
-            path: format!("{access_base}/descriptor.json"),
-            bytes: access_descriptor_bytes,
-        },
-        files: vec![ReviewedMigrationFile {
-            path: access_descriptor.rehearsal_receipt_path,
-            bytes: canonicalize_json(&json!(access_receipt)).unwrap(),
-        }],
-    };
-
-    let mut destructive_covers = change_set
-        .changes
-        .iter()
-        .filter(|change| change.class == CompiledRegistryChangeClass::DestructiveOrIrreversible)
-        .map(ReviewedChangeCover::from)
-        .collect::<Vec<_>>();
-    destructive_covers.sort();
-    assert_eq!(destructive_covers.len(), 1);
-    assert_eq!(
-        destructive_covers[0].code,
-        CompiledRegistryChangeCode::EntityRemoved
-    );
-
-    let membership_table = seal.migration_baseline().entities["membership"]
-        .physical_table
-        .clone();
-    let target_table = seal.migration_baseline().entities["target"]
-        .physical_table
-        .clone();
-    let retire_base = "modules/core/migrations/b-retire-membership";
-    let step_path = format!("{retire_base}/steps/drop-membership.sql");
-    let pre_path = format!("{retire_base}/assertions/pre.sql");
-    let post_path = format!("{retire_base}/assertions/post.sql");
-    let fixture_path = format!("{retire_base}/fixtures/representative.jsonl");
-    let step_sql = format!("DROP TABLE registry_data.{membership_table}").into_bytes();
-    let pre_sql = format!("SELECT pg_catalog.count(*) >= 0 FROM registry_data.{membership_table}")
-        .into_bytes();
-    let post_sql =
-        format!("SELECT pg_catalog.count(*) >= 0 FROM registry_data.{target_table}").into_bytes();
-    let fixture_bytes = b"{\"fixture\":\"representative\"}\n".to_vec();
-
-    let retire_descriptor = ReviewedMigrationDescriptor {
-        id: "b-retire-membership".to_owned(),
-        change_class: CompiledRegistryChangeClass::DestructiveOrIrreversible,
-        covers: destructive_covers,
-        recovery: ReviewedMigrationRecovery::ExactTargetResume,
-        history: None,
-        lock_timeout_ms: 10_000,
-        statement_timeout_ms: 60_000,
-        steps: vec![ReviewedMigrationStepDescriptor::TransactionalSql {
-            id: "drop-membership".to_owned(),
-            sql_path: step_path.clone(),
-            objects: vec![ReviewedMigrationObject {
-                schema: "registry_data".to_owned(),
-                table: membership_table.clone(),
-                entity_id: "membership".to_owned(),
-                kind: ReviewedMigrationObjectKind::RecordType,
-                member_id: None,
-                physical_name: membership_table,
-            }],
-            affected_rows: None,
-        }],
-        pre_assertions: vec![ReviewedMigrationAssertionDescriptor {
-            id: "pre".to_owned(),
-            sql_path: pre_path.clone(),
-        }],
-        post_assertions: vec![ReviewedMigrationAssertionDescriptor {
-            id: "post".to_owned(),
-            sql_path: post_path.clone(),
-        }],
-        rehearsal_receipt_path: format!("{retire_base}/rehearsal.json"),
-        backup_binding_path: Some(format!("{retire_base}/backup.json")),
-    };
-    let retire_descriptor_bytes = canonicalize_json(&json!(retire_descriptor)).unwrap();
-    let retire_receipt = MigrationRehearsalReceipt {
-        prior_package_digest: seal.package_digest().to_owned(),
-        prior_schema_fingerprint: seal.schema_fingerprint().to_owned(),
-        plan_sha256: digest(&retire_descriptor_bytes),
-        sql_sha256: vec![ArtifactDigestBinding {
-            path: step_path.clone(),
-            sha256: digest(&step_sql),
-        }],
-        assertion_sha256: vec![
-            ArtifactDigestBinding {
-                path: pre_path.clone(),
-                sha256: digest(&pre_sql),
-            },
-            ArtifactDigestBinding {
-                path: post_path.clone(),
-                sha256: digest(&post_sql),
-            },
-        ],
-        fixture_inventory: vec![RehearsalFixture {
-            id: "representative".to_owned(),
-            path: fixture_path.clone(),
-            sha256: digest(&fixture_bytes),
-            row_count: 1,
-        }],
-        postgres_major: 17,
-        row_assertions: Vec::new(),
-        final_schema_fingerprint: request.schema_fingerprint.clone(),
-    };
-    let retire_review = ReviewedMigrationSource {
-        module_id: "core".to_owned(),
-        descriptor: ReviewedMigrationFile {
-            path: format!("{retire_base}/descriptor.json"),
-            bytes: retire_descriptor_bytes,
-        },
-        files: vec![
-            ReviewedMigrationFile {
-                path: step_path,
-                bytes: step_sql,
-            },
-            ReviewedMigrationFile {
-                path: pre_path,
-                bytes: pre_sql,
-            },
-            ReviewedMigrationFile {
-                path: post_path,
-                bytes: post_sql,
-            },
-            ReviewedMigrationFile {
-                path: fixture_path,
-                bytes: fixture_bytes,
-            },
-            ReviewedMigrationFile {
-                path: retire_descriptor.rehearsal_receipt_path,
-                bytes: canonicalize_json(&json!(retire_receipt)).unwrap(),
-            },
-        ],
-    };
-
-    let successor = prepare_package(PackageBuildRequest {
-        from_package_digest: Some(seal.package_digest().to_owned()),
-        migration_plan: PackageMigrationPlanInput::ReviewedSuccessorFromBaseline {
-            prior_baseline: Box::new(seal.migration_baseline().clone()),
-            prior_schema_fingerprint: seal.schema_fingerprint().to_owned(),
-            migrations: vec![access_review, retire_review],
-        },
-        ..request
-    })
-    .unwrap();
-
-    let directory = tempfile::tempdir().unwrap();
-    let root = directory.path().join("successor");
-    successor.publish_to_directory(&root).unwrap();
-    let context = PackageLoadContext {
-        posture: registry_platform_config::Posture::Development,
-    };
-    let verified = load_package(&root, &context).unwrap();
-    assert!(membership_lock_statements(&verified.registry().ddl().statements).is_empty());
-
-    let lock = crate::membership::lock_function_name("clerk", "membership");
-    let planned = membership_lock_statements(&successor.manifest().migration_plan.statements);
-    assert_eq!(planned.len(), 1);
-    assert_eq!(planned[0].id, format!("registry_context.{lock}.drop"));
-    assert_eq!(planned[0].kind, DdlStatementKind::Function);
-    assert_eq!(
-        planned[0].sql,
-        format!(
-            "DROP FUNCTION IF EXISTS registry_context.{}(uuid)",
-            quote_identifier(&lock)
-        )
-    );
-    assert_top_level_drops_guarded_and_plan_rebuilt(&successor);
-}
-
-#[test]
-fn v058_with_top_level_drop_guard_requires_syntactic_if_exists() {
-    for guarded in [
-        r#"DROP FUNCTION IF EXISTS registry_context."membership_lock_a"(uuid)"#,
-        r#"DROP VIEW IF EXISTS registry_source."asset", registry_source."site" RESTRICT"#,
-        r#"DROP POLICY IF EXISTS "registry_rls_select_a" ON registry_data."breg_e_a""#,
-        r#"DROP INDEX IF EXISTS registry_data."breg_i_a""#,
-        r#"DROP INDEX CONCURRENTLY IF EXISTS registry_data."breg_i_a""#,
-        r#"DROP MATERIALIZED VIEW IF EXISTS registry_derived."v""#,
-        r#"DROP TABLE IF EXISTS registry_data."breg_e_a""#,
-    ] {
-        assert!(is_top_level_drop(guarded), "{guarded}");
-        assert!(top_level_drop_has_if_exists(guarded), "{guarded}");
-    }
-    for unguarded in [
-        r#"DROP FUNCTION registry_context."membership_lock_a"(uuid)"#,
-        r#"DROP VIEW registry_source."asset" RESTRICT"#,
-        r#"DROP VIEW registry_source."asset" RESTRICT -- IF EXISTS"#,
-        r#"DROP FUNCTION registry_context."IF EXISTS"(uuid)"#,
-        r#"DROP INDEX registry_data."if_exists_idx""#,
-        r#"DROP POLICY "p" ON registry_data."t" /* IF EXISTS */"#,
-        r#"DROP TABLE foo IF EXISTS"#,
-        r#"DROP IF EXISTS registry_data."t""#,
-        r#"DROP FUNCTION IF EXISTS"#,
-        r#"DROP FUNCTION IF EXISTS -- comment"#,
-    ] {
-        assert!(is_top_level_drop(unguarded), "{unguarded}");
-        assert!(!top_level_drop_has_if_exists(unguarded), "{unguarded}");
-    }
-    for non_top_level in [
-        r#"ALTER TABLE registry_data."breg_e_a" DROP CONSTRAINT "breg_ar_site""#,
-        r#"ALTER TABLE registry_data."breg_e_a" DROP COLUMN "breg_ref_lifecycle""#,
-        r#"DO $breg_length$ BEGIN EXECUTE 'ALTER TABLE registry_data."t" DROP CONSTRAINT "c"'; END $breg_length$"#,
-    ] {
-        assert!(!is_top_level_drop(non_top_level), "{non_top_level}");
-    }
-}
-
-#[test]
-fn v058_locked_membership_declaration_rehearses_only_with_its_original_digest() {
-    let mut project = membership_source();
-    let record = project["recordTypes"]
-        .as_object_mut()
-        .unwrap()
-        .remove("membership")
-        .unwrap();
-    let mut module = json!({
-        "apiVersion": crate::contract::MODULE_API_VERSION,
-        "kind": crate::contract::MODULE_KIND,
-        "id": "members",
-        "version": "1",
-        "recordTypes": {"membership": record}
-    });
-    let bytes = serde_json::to_vec(&module).unwrap();
-    let parsed = parse_module_yaml(&bytes).unwrap();
-    project["modules"] =
-        json!({"members": {"version":"1", "digest":crate::compiler::module_digest(&parsed)}});
-    let mut request = membership_request(&project);
-    let module_path = "source/modules/members/module.yaml";
-    request.modules.push(PackageModuleSource {
-        id: "members".to_owned(),
-        path: module_path.to_owned(),
-        bytes,
-        assets: Vec::new(),
-    });
-    let mut package = prepare_package(request).unwrap();
-
-    // v0.58 hashed the normalized module with just key, principal and active.
-    let original = "sha256:71b3a7044aaec3a5347cbf54e24f842fcc72947981f6c9ae6057e3f9da79937a";
-    let declaration = "/recordTypes/membership/membership";
-    let omit_profiles = |value: &mut Value| {
-        value
-            .pointer_mut(declaration)
-            .unwrap()
-            .as_object_mut()
-            .unwrap()
-            .remove("profiles")
-            .unwrap();
-    };
-    omit_profiles(&mut module);
-    let historical = serde_json::to_vec(&module).unwrap();
-    let defaulted = parse_module_yaml(&historical).unwrap();
-    let changed = crate::compiler::module_digest(&defaulted);
-    assert_ne!(original, changed);
-    let mut normalized = serde_json::to_value(&defaulted).unwrap();
-    assert_eq!(
-        normalized.pointer(declaration).unwrap()["profiles"],
-        json!([])
-    );
-    omit_profiles(&mut normalized);
-    assert_eq!(module_source_digest(&parsed.id, normalized, &[]), original);
-    package.manifest.compiler.release = Some("0.58.0".to_owned());
-    edit_governed_model(&mut package, omit_profiles);
-    let project_path = package.manifest.sources.project.clone();
-    let mut source: Value = serde_json::from_slice(&package.files[&project_path]).unwrap();
-    let parent = tempfile::tempdir().unwrap();
-    let context = PackageLoadContext {
-        posture: registry_platform_config::Posture::Development,
-    };
-    module.pointer_mut(declaration).unwrap()["profiles"] = json!([]);
-    let explicit_empty = serde_json::to_vec(&module).unwrap();
-    for (name, lock, bytes) in [
-        ("original", original, &historical),
-        ("tampered", changed.as_str(), &historical),
-        ("explicit-empty", original, &explicit_empty),
-    ] {
-        package.files.insert(module_path.to_owned(), bytes.clone());
-        source["modules"]["members"]["digest"] = json!(lock);
-        package
-            .files
-            .insert(project_path.clone(), serde_json::to_vec(&source).unwrap());
-        // Keep both copies of the lock consistent, even for the wrong digest.
-        edit_governed_model(&mut package, |model| {
-            model["moduleClosure"][0]["digest"] = json!(lock);
-        });
-        // Seal each variant independently so a bad lock reaches the digest check.
-        for entry in &mut package.manifest.files {
-            *entry = file_entry(&entry.path, entry.role, &package.files[&entry.path]).unwrap();
-        }
-        let root = parent.path().join(name);
-        let seal = package.publish_to_directory(&root).unwrap();
-        assert!(load_package(&root, &context).is_err());
-        let result = load_predecessor_rehearsal_baseline(&root, &context);
-        // Both v0.59.0 and v0.60.0 read the original v0.58 module lock.
-        if !matches!(env!("CARGO_PKG_VERSION"), "0.59.0" | "0.60.0") {
-            assert!(matches!(
-                result,
-                Err(PackageError::PredecessorReleaseUnsupported { .. })
-            ));
-            continue;
-        }
-        let predecessor = load_predecessor_package(&root, &context).unwrap();
-        assert_eq!(predecessor.package_digest(), seal.digest());
-        if name == "original" {
-            let (baseline, registry) = result.expect("the sealed v0.58 module lock verifies");
-            assert_eq!(baseline.package_digest(), seal.digest());
-            assert_eq!(
-                registry.entities(),
-                &predecessor.migration_baseline().entities
-            );
-        } else {
-            assert_eq!(result.err(), Some(PackageError::PredecessorUnreadable));
-        }
-    }
-}
-
 #[test]
 fn predecessor_sources_keep_the_module_lock_bound_to_the_exact_membership_fields() {
     let mut previous = membership_source();
@@ -2308,6 +1751,12 @@ fn list_form_package_with_manifest(parent: &Path, edit: impl FnOnce(&mut Value))
     }
     let root = parent.join("package");
     copy(&list_form_package(), &root);
+    reseal_with_manifest(&root, edit);
+    root
+}
+
+/// Rewrite a published package's manifest in place and reseal its closure.
+fn reseal_with_manifest(root: &Path, edit: impl FnOnce(&mut Value)) {
     let manifest_path = root.join(MANIFEST_PATH);
     let mut envelope: Value =
         serde_json::from_slice(&fs::read(&manifest_path).expect("manifest reads"))
@@ -2319,9 +1768,49 @@ fn list_form_package_with_manifest(parent: &Path, edit: impl FnOnce(&mut Value))
     )
     .expect("manifest writes");
     fs::remove_file(root.join(SUM_FILE)).expect("sum file removes");
-    write_sum_file(&root, None, &shared_package_limits(), "test package")
+    write_sum_file(root, None, &shared_package_limits(), "test package")
         .expect("the rewritten package closes");
-    root
+}
+
+/// A later release may add a compiler member this release does not know. The
+/// seal still names that release, so the refusal is the forward-only one, and
+/// the member stays refused on a seal from a release this one reads.
+#[test]
+fn a_later_release_seal_with_an_unknown_compiler_member_names_that_release() {
+    let parent = tempfile::tempdir().unwrap();
+    let major: u64 = env!("CARGO_PKG_VERSION_MAJOR").parse().unwrap();
+    let minor: u64 = env!("CARGO_PKG_VERSION_MINOR").parse().unwrap();
+    let later = format!("{major}.{}.0", minor + 1);
+    let add_member = |manifest: &mut Value| {
+        manifest["compiler"]["futureMember"] = json!("a later release's value");
+    };
+    let context = PackageLoadContext {
+        posture: registry_platform_config::Posture::Development,
+    };
+
+    let root = package_sealed_by(parent.path(), &later, |_| {});
+    reseal_with_manifest(&root, add_member);
+    let refusal = load_predecessor_package(&root, &context)
+        .err()
+        .expect("a later release's package is refused");
+    assert!(
+        matches!(refusal, PackageError::PredecessorReleaseUnsupported { .. }),
+        "{refusal:?}"
+    );
+    assert_eq!(
+        load_predecessor_rehearsal_baseline(&root, &context).err(),
+        Some(refusal.clone())
+    );
+    let message = refusal.to_string();
+    assert!(message.contains(&format!("v{later}")), "{message}");
+    assert!(message.contains("later release"), "{message}");
+
+    let root = package_sealed_by(parent.path(), env!("CARGO_PKG_VERSION"), |_| {});
+    reseal_with_manifest(&root, add_member);
+    assert_eq!(
+        load_predecessor_package(&root, &context).err(),
+        Some(PackageError::CanonicalJson)
+    );
 }
 
 #[test]

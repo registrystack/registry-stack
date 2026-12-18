@@ -1,1 +1,0 @@
-{"$id":"urn:breg:record-type:target","$schema":"https://json-schema.org/draft/2020-12/schema","additionalProperties":false,"properties":{"name":{"maxLength":64,"minLength":0,"type":"string"},"organization":{"format":"uuid","type":"string"}},"required":["name","organization"],"type":"object","x-registry-mutationMode":"mutable"}

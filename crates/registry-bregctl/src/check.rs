@@ -1513,7 +1513,7 @@ fn package_action(error: &PackageError) -> String {
             "Replace canonicalBaseIri, rerun schema-test, and rebuild the deployment package."
         }
         PackageError::RetiredApiVersion => {
-            "Rebuild the package with this bregctl: bregctl package PROJECT --test-receipt RECEIPT --output BUILD, then apply the rebuilt package to a new database: bregctl apply --initial --package BUILD."
+            "Keep the original package and its database for reconciliation. Rebuild the package with this bregctl: bregctl package PROJECT --test-receipt RECEIPT --output BUILD, then apply the rebuilt package to a new database: bregctl apply --initial --package BUILD."
         }
         PackageError::EngineFeatureUpgradeRequired
         | PackageError::PredecessorBeforeRecordTimers
@@ -1541,7 +1541,7 @@ fn package_action(error: &PackageError) -> String {
                 );
             }
             return format!(
-                "Start with the next patch or next minor release after v{major}.{minor}.{patch} to build and activate its successor. Repeat one release at a time while the active package predates v0.58.0. From v0.58.x, upgrade directly to v0.60.0."
+                "Start with the next patch or next minor release after v{major}.{minor}.{patch} to build and activate its successor. Repeat one release at a time. From a v0.58.x seal, use v0.60.0 as the next release."
             );
         }
         _ => REBUILD_PACKAGE,
@@ -2304,20 +2304,38 @@ mod tests {
     }
 
     #[test]
-    fn v057_check_action_names_the_direct_v058_upgrade() {
+    fn a_v058_check_action_names_v060_as_the_next_release() {
         let error = PackageError::PredecessorReleaseUnsupported {
             major: 0,
-            minor: 57,
-            patch: 0,
+            minor: 58,
+            patch: 3,
         };
         assert_eq!(package_code(&error), "breg.package.predecessor-unreadable");
         let action = package_action(&error);
         assert!(
-            action.contains("next minor release after v0.57.0") || action.contains("v0.58.0"),
+            action.contains("next minor release after v0.58.3"),
             "{action}"
         );
-        assert!(action.contains("v0.58.x"), "{action}");
-        assert!(action.contains("directly to v0.60.0"), "{action}");
+        assert!(action.contains("one release at a time"), "{action}");
+        assert!(
+            action.contains("From a v0.58.x seal, use v0.60.0 as the next release"),
+            "{action}"
+        );
+        assert!(!action.contains("directly to v0.60.0"), "{action}");
+    }
+
+    #[test]
+    fn a_retired_package_check_action_keeps_the_database() {
+        let action = package_action(&PackageError::RetiredApiVersion);
+        assert_eq!(
+            package_code(&PackageError::RetiredApiVersion),
+            "config.retired-api-version"
+        );
+        assert!(
+            action.contains("Keep the original package and its database"),
+            "{action}"
+        );
+        assert!(action.contains("bregctl apply --initial"), "{action}");
     }
 
     #[test]

@@ -225,9 +225,6 @@ Every pull request should make the review path clear:
 - Before 1.0, a release normally reads only the state its immediate predecessor
   wrote. Operators upgrade one release at a time, subject to the explicit
   fresh baselines and product exceptions.
-  From a v0.58.x or v0.59.x seal, operators
-  [upgrade BReg directly to v0.60.0](docs/site/src/content/docs/operate/advanced/upgrade-and-retire.mdx#upgrade-breg-directly-to-v0600)
-  in one activation.
   v0.40.0 starts fresh: it
   does not upgrade state v0.39.0 wrote in place. It refuses a configuration
   file that keeps a retired key or `apiVersion` and names the replacement
@@ -241,7 +238,6 @@ Every pull request should make the review path clear:
   the previous release could have written to a database, package,
   configuration file, or local state readable. Do not add code that reads,
   upgrades, or refuses by name the state of an older release.
-  BReg v0.60.0 support for v0.58.x seals is a one-time exception.
   Remove such code in the release after the one that needed it, with a BREAKING entry in
   the product changelog. The removed-key and retired-`apiVersion` tables of
   the configuration conventions are the one standing exception: CFG-CHANGE-2
