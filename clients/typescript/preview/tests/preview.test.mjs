@@ -2682,6 +2682,9 @@ test('a gateway relays each product with its own credential, profile and routes'
   const headers = { origin: gateway.origin, 'registry-client': 'page', 'content-type': 'application/json' }
   const post = path => fetch(gateway.origin + path, { method: 'POST', headers, body: '{}' })
   assert.equal((await post('/registry/permit-flow/v1/runs')).status, 200)
+  // Session pins no profile for this product, so a page's own access profile
+  // reaches it unchanged, as through the deployed gateway; the product decides.
+  assert.equal((await post('/registry/permit-flow/v1/runs?accessProfile=x')).status, 200)
   assert.equal((await post('/registry/permit-flow/v1/other')).status, 404)
   const task = '00000000-0000-4000-8000-000000000002'
   const refused = await post('/registry/permit-review/v1/review-tasks/' + task + '/decisions')
@@ -2694,6 +2697,7 @@ test('a gateway relays each product with its own credential, profile and routes'
   assert.equal((await fetch(gateway.origin + '/_rstack/actor', { headers: { 'registry-client': 'page' } })).status, 404)
   assert.deepEqual(seen.map(([, url, authorization]) => [url, authorization]), [
     ['/v1/runs', 'Bearer applicant.coordinator'],
+    ['/v1/runs?accessProfile=x', 'Bearer applicant.coordinator'],
     ['/v1/review-tasks/' + task + '/decisions?accessProfile=permit-requester', 'Bearer applicant.casework'],
   ])
 })
