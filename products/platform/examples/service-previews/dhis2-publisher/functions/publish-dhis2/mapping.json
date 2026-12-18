@@ -1,0 +1,46 @@
+{
+  "revision": "births-to-dhis2-1",
+  "source": {
+    "dataset": "births",
+    "definitionDigest": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+    "granularity": "month"
+  },
+  "recipient": {
+    "name": "Synthetic health information system",
+    "origin": "https://dhis2.example.org",
+    "version": "2.41",
+    "dataSet": "BrthMnthly1",
+    "attributeOptionCombo": "HllvX50cXC0"
+  },
+  "disclosure": {
+    "method": "minimum-count-and-rounding",
+    "minimumCount": 5,
+    "roundingBase": 5
+  },
+  "grain": {
+    "orgUnit": "district",
+    "categories": ["sex"],
+    "totalOnly": []
+  },
+  "orgUnits": {
+    "north": "OuNorth0001",
+    "south": "OuSouth0001",
+    "central": "OuCentral01"
+  },
+  "measures": {
+    "count": {
+      "dataElement": "BrthLive001",
+      "categoryOptionCombos": {
+        "female": "CocFemale01",
+        "male": "CocMale0001"
+      }
+    }
+  },
+  "removal": {
+    "withdrawn": "delete-owned-unchanged",
+    "newlySuppressed": "delete-owned-unchanged"
+  },
+  "limits": {
+    "valuesPerPeriod": 500
+  }
+}

@@ -1,0 +1,252 @@
+// Test doubles for the publisher: synthetic monthly birth releases shaped as
+// BReg publishes them, a stand-in for the generated statistics client, and a
+// DHIS2 aggregate data value API held in memory. All data is synthetic.
+import { createHash } from 'node:crypto'
+import { readFileSync } from 'node:fs'
+import { RegistryError } from '@registrystack/client/core'
+
+export const digestOf = text => 'sha256:' + createHash('sha256').update(text).digest('hex')
+export const definitionDigest = digestOf('births definition')
+export const origin = 'http://127.0.0.1:9'
+export const user = 'births-publisher'
+const timestamp = '2026-04-02T09:00:00Z'
+
+export const ids = {
+  dataSet: 'BrthMnthly1', aoc: 'HllvX50cXC0', element: 'BrthLive001',
+  female: 'CocFemale01', male: 'CocMale0001', total: 'CocTotal001',
+  north: 'OuNorth0001', south: 'OuSouth0001', central: 'OuCentral01',
+}
+
+/** The example's mapping file, pointed at the synthetic definition and a test origin. */
+export function testMapping(change = mapping => mapping, recipient = origin) {
+  const mapping = JSON.parse(readFileSync(new URL('./mapping.json', import.meta.url), 'utf8'))
+  mapping.source.definitionDigest = definitionDigest
+  mapping.recipient.origin = recipient
+  return change(mapping)
+}
+
+/** The DHIS2 key of one mapped cell, such as key('2026-03', 'north', 'female'). */
+export function key(period, district, sex) {
+  return [ids.element, period.replace('-', ''), ids[district], ids[sex], ids.aoc].join('|')
+}
+
+const districts = ['north', 'south', 'central']
+const sexes = ['female', 'male']
+
+/**
+ * A released document for one month. `cells` overrides a cell by
+ * 'district,sex' with a number or a withheld status; every other detail cell
+ * is a rounded 10. Totals add up the stated detail as BReg states them.
+ */
+export function releaseDocument(period, version, { cells = {}, variant = '', dimensions, extraCells = [] } = {}) {
+  const detail = {}
+  for (const district of districts) for (const sex of sexes) detail[district + ',' + sex] = cells[district + ',' + sex] ?? 10
+  const cell = (district, sex, value) => typeof value === 'number'
+    ? { period, dimensions: { district, sex }, measure: 'count', value, status: cells.exact?.includes(district + ',' + sex) || value === 0 ? 'exact' : 'rounded' }
+    : { period, dimensions: { district, sex }, measure: 'count', value: null, status: value }
+  const all = []
+  for (const district of [...districts, '_T']) {
+    for (const sex of [...sexes, '_T']) {
+      if (district !== '_T' && sex !== '_T') all.push(cell(district, sex, detail[district + ',' + sex]))
+      else all.push({ period, dimensions: { district, sex }, measure: 'count', value: 60, status: 'rounded' })
+    }
+  }
+  const [start, end] = [period + '-01', period + '-28']
+  return {
+    dataset: {
+      id: 'births', unit: 'birth', measures: [{ id: 'count', type: 'count' }], periodKind: 'flow', granularity: 'month',
+      population: 'district ne null', definitionDigest,
+    },
+    periods: [{
+      code: period, start, end, referenceDate: end, ended: true,
+      version: { version, status: 'final', contentDigest: digestOf('content ' + period + ' ' + version + variant), snapshot: null },
+    }],
+    dimensions: dimensions ?? [
+      { field: 'district', vocabulary: 'district', codes: districts },
+      { field: 'sex', vocabulary: 'sex', codes: sexes },
+    ],
+    cells: [...all, ...extraCells],
+    release: { period, version, status: 'final', snapshot: null, computedAt: timestamp, packageDigest: digestOf('package ' + period + ' ' + version) },
+    disclosure: { method: 'minimum-count-and-rounding', minimumCount: 5, roundingBase: 5, roundingRule: 'nearest', totals: 'rounded-independently' },
+  }
+}
+
+/** A release header as BReg lists it; a withdrawn version keeps its header with the withdrawal. */
+export function releaseHeader(period, version, { withdrawn = false, status = 'final', variant = '' } = {}) {
+  return {
+    dataset: 'births', period, version, status, definitionDigest, snapshot: null, computedAt: timestamp,
+    packageDigest: digestOf('package ' + period + ' ' + version),
+    ...withdrawn
+      ? { withdrawal: { withdrawnAt: timestamp, reason: 'computation-error' } }
+      : { contentDigest: digestOf('content ' + period + ' ' + version + variant) },
+  }
+}
+
+function refusal(status, code) {
+  return new RegistryError({
+    kind: 'refused', reason: 'refused', status, outcomeUnknown: false,
+    problem: { code, detail: 'upstream-canary', traceId: 'a'.repeat(32) },
+  })
+}
+
+/**
+ * The generated `births` service client as a function sees it, over releases
+ * the test publishes, corrects and withdraws. Calls are recorded.
+ */
+export function bregDouble() {
+  const releases = new Map()
+  const calls = []
+  let unavailable = false
+  const release = {
+    publish(period, version, options = {}) {
+      releases.set(period + '/' + version, { header: releaseHeader(period, version, options), document: releaseDocument(period, version, options) })
+    },
+    withdraw(period, version) {
+      const entry = releases.get(period + '/' + version)
+      entry.header = releaseHeader(period, version, { withdrawn: true })
+      entry.withdrawn = true
+    },
+    // A version BReg no longer finds, as after a definition was replaced.
+    lose(period, version) {
+      releases.get(period + '/' + version).lost = true
+    },
+    unavailable(value = true) {
+      unavailable = value
+    },
+  }
+  const headers = () => [...releases.values()].map(entry => entry.header)
+    .sort((a, b) => a.period.localeCompare(b.period) || a.version - b.version)
+  const client = {
+    async statistics_births_list_releasesPage(options, cursor) {
+      calls.push(['list-releases', options.query.limit, cursor ?? null])
+      if (unavailable) throw refusal(503, 'service.unavailable')
+      const start = Number(cursor ?? 0)
+      const items = headers().slice(start, start + options.query.limit)
+      const next = start + options.query.limit < headers().length ? String(start + options.query.limit) : null
+      return { items: structuredClone(items), nextCursor: next }
+    },
+    async call(operation, values) {
+      const { period, version } = values.path
+      calls.push([operation, period, version])
+      if (operation !== 'statistics.births.read-release-version') throw new Error('unexpected operation')
+      if (unavailable) throw refusal(503, 'service.unavailable')
+      const entry = releases.get(period + '/' + version)
+      if (!entry || entry.lost) throw refusal(404, 'statistics.release-not-found')
+      if (entry.withdrawn) throw refusal(410, 'statistics.release-withdrawn')
+      return { data: structuredClone(entry.document), headers: new Headers() }
+    },
+  }
+  return { client, calls, release }
+}
+
+/**
+ * DHIS2's aggregate data value API in memory: a monthly data set, value
+ * imports with dry runs, conflicts for locked periods or chosen keys, soft
+ * deletion, scoped reads and the import summary DHIS2 2.41 sends.
+ */
+export function dhis2Double({ version = '2.41.2', zeroIsSignificant = true, at = origin } = {}) {
+  const values = new Map()
+  const requests = []
+  const locked = new Set()
+  const conflicting = new Set()
+  let crashAfterApply = 0
+  const combos = new Set([ids.female, ids.male, ids.total])
+  const units = new Set([ids.north, ids.south, ids.central])
+  const metadata = {
+    periodType: 'Monthly',
+    organisationUnits: [...units].map(id => ({ id })),
+    categoryCombo: { categoryOptionCombos: [{ id: ids.aoc }] },
+    dataSetElements: [{
+      dataElement: {
+        id: ids.element, valueType: 'INTEGER_ZERO_OR_POSITIVE', zeroIsSignificant, aggregationType: 'SUM',
+        categoryCombo: { categoryOptionCombos: [...combos].map(id => ({ id })) },
+      },
+    }],
+  }
+  const json = (status, body) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } })
+
+  function importValues(query, body) {
+    const strategy = query.get('importStrategy')
+    const dryRun = query.get('dryRun') === 'true'
+    if (!['CREATE_AND_UPDATE', 'DELETE'].includes(strategy) || query.has('force') || query.has('skipAudit')
+      || query.get('async') !== 'false' || body?.dataSet !== ids.dataSet) {
+      return json(400, { httpStatus: 'Bad Request', httpStatusCode: 400, status: 'ERROR', message: 'Refused by the double.' })
+    }
+    const count = { imported: 0, updated: 0, ignored: 0, deleted: 0 }
+    const conflicts = []
+    const apply = []
+    body.dataValues.forEach((value, index) => {
+      const k = [value.dataElement, value.period, value.orgUnit, value.categoryOptionCombo, value.attributeOptionCombo].join('|')
+      const valid = value.dataElement === ids.element && units.has(value.orgUnit) && combos.has(value.categoryOptionCombo)
+        && value.attributeOptionCombo === ids.aoc && /^[0-9]{6}$/u.test(value.period)
+      if (!valid) conflicts.push({ object: value.orgUnit, value: 'synthetic', errorCode: 'E7617', indexes: [index] })
+      else if (locked.has(value.period)) conflicts.push({ object: value.period, value: 'Period is locked', errorCode: 'E7641', indexes: [index] })
+      else if (conflicting.has(k)) conflicts.push({ object: value.value, value: 'synthetic conflict 99', errorCode: 'E7619', indexes: [index] })
+      else if (strategy === 'DELETE') {
+        if (values.get(k) && !values.get(k).deleted) {
+          count.deleted++
+          apply.push(() => { values.get(k).deleted = true })
+        } else count.ignored++
+      } else if (value.value === '0' && !zeroIsSignificant) count.ignored++
+      else {
+        const stored = values.get(k)
+        if (stored && !stored.deleted) count.updated++
+        else count.imported++
+        apply.push(() => values.set(k, { value: value.value, storedBy: user, deleted: false }))
+      }
+    })
+    if (!dryRun) for (const change of apply) change()
+    const failed = conflicts.length > 0
+    const summary = {
+      responseType: 'ImportSummary', status: failed ? 'WARNING' : 'SUCCESS', importOptions: { dryRun, importStrategy: strategy },
+      description: failed ? 'Import process completed with conflicts.' : 'Import process completed successfully', importCount: count,
+      conflicts, dataSetComplete: 'false',
+    }
+    if (!dryRun && crashAfterApply > 0) {
+      crashAfterApply--
+      throw new TypeError('fetch failed')
+    }
+    return json(failed ? 409 : 200, {
+      httpStatus: failed ? 'Conflict' : 'OK', httpStatusCode: failed ? 409 : 200, status: failed ? 'WARNING' : 'OK',
+      message: failed ? 'One more conflicts encountered, please check import summary.' : 'Import was successful.', response: summary,
+    })
+  }
+
+  async function fetch(input, init = {}) {
+    const url = new URL(input)
+    const method = init.method ?? 'GET'
+    const body = init.body ? JSON.parse(init.body) : undefined
+    requests.push({ method, path: url.pathname, query: url.search, body, authorization: init.headers?.authorization })
+    if (url.origin !== at || init.headers?.authorization !== 'ApiToken synthetic-token') return json(401, { httpStatusCode: 401 })
+    if (method === 'GET' && url.pathname === '/api/system/info') return json(200, { version })
+    if (method === 'GET' && url.pathname === '/api/me') return json(200, { username: user })
+    if (method === 'GET' && url.pathname === '/api/dataSets/' + ids.dataSet) return json(200, structuredClone(metadata))
+    if (method === 'POST' && url.pathname === '/api/dataValueSets') return importValues(url.searchParams, body)
+    if (method === 'GET' && url.pathname === '/api/dataValueSets') {
+      const query = url.searchParams
+      if (query.get('dataSet') !== ids.dataSet || !query.get('period')) return json(409, { httpStatusCode: 409 })
+      const orgUnits = new Set(query.getAll('orgUnit'))
+      const includeDeleted = query.get('includeDeleted') === 'true'
+      const dataValues = [...values].map(([k, stored]) => {
+        const [dataElement, period, orgUnit, categoryOptionCombo, attributeOptionCombo] = k.split('|')
+        return { dataElement, period, orgUnit, categoryOptionCombo, attributeOptionCombo, value: stored.value,
+          storedBy: stored.storedBy, created: timestamp, lastUpdated: timestamp, followup: false, ...(stored.deleted && { deleted: true }) }
+      }).filter(row => row.period === query.get('period') && orgUnits.has(row.orgUnit)
+        && row.attributeOptionCombo === query.get('attributeOptionCombo') && (includeDeleted || !row.deleted))
+      return json(200, { dataSet: ids.dataSet, dataValues })
+    }
+    return json(404, { httpStatusCode: 404 })
+  }
+
+  return {
+    fetch, values, requests, locked, conflicting, metadata,
+    crashAfterApply(times = 1) { crashAfterApply = times },
+    // A person editing a value in DHIS2's data entry app.
+    edit(k, value) { values.set(k, { value, storedBy: 'data-clerk', deleted: false }) },
+    current(k) {
+      const stored = values.get(k)
+      return stored && !stored.deleted ? stored.value : undefined
+    },
+    imports: () => requests.filter(request => request.method === 'POST'),
+  }
+}

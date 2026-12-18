@@ -1,0 +1,385 @@
+// One bounded publishing run: read BReg release headers, deliver pinned final
+// versions to DHIS2, replace owned values on a correction, remove owned values
+// for a withdrawal or a newly withheld cell, and record what was confirmed.
+// Logs and the answer name periods, versions and fixed codes, never values.
+import { RegistryError } from '@registrystack/client/core'
+import { FunctionProblem } from '@registrystack/client/functions'
+import type { FunctionContext } from '../../generated/server.js'
+import { checkTarget, Dhis2Client, type ImportResult } from './dhis2.ts'
+import {
+  approvedOrigin, checkMapping, checkRelease, desiredValues, dhis2Period, PublishRefusal,
+  type Desired, type Mapping, type ReleaseHeader,
+} from './mapping.ts'
+
+// Each run reads at most this many header pages and acts on this many periods.
+export const budget = { pageSize: 50, pages: 4, periods: 12, rechecks: 12, reserveMs: 60_000 }
+// Longer than the function's 300-second timeout, so a crashed run's lease lapses.
+const leaseSeconds = 360
+
+type Context = FunctionContext<'publish-dhis2'>
+type Store = Context['store']['receipts']
+type Births = Context['asService']['births']
+type Action = 'deliver' | 'withdraw'
+type Pending = { version: number; contentDigest: string | null; action: Action; values: Record<string, string> }
+// What one period holds in DHIS2 on the publisher's behalf, as last confirmed.
+export type Receipt = {
+  period: string
+  version: number
+  contentDigest: string | null
+  state: 'none' | 'delivered' | 'withdrawn'
+  values: Record<string, string>
+  pending?: Pending
+}
+export type PeriodOutcome = { period: string; version: number; outcome: string; code?: string; codes?: string[] }
+
+class Attention extends Error {
+  readonly code: string
+  readonly codes?: string[]
+  constructor(code: string, codes?: string[]) {
+    super(code)
+    this.code = code
+    this.codes = codes
+  }
+}
+
+function refusalCodes(result: ImportResult): string[] | undefined {
+  return result.kind === 'refused' ? result.codes : undefined
+}
+
+class Run {
+  readonly outcomes: PeriodOutcome[] = []
+  // Periods this run already acted on or reported, so the scan does not repeat a recheck.
+  readonly handled = new Set<string>()
+  readonly #ctx: Context
+  readonly #mapping: Mapping
+  readonly #client: Dhis2Client
+  readonly #user: string
+  readonly #receipts: Store
+  readonly #births: Births
+  readonly #prefix: string
+
+  constructor(ctx: Context, mapping: Mapping, client: Dhis2Client, user: string) {
+    this.#ctx = ctx
+    this.#mapping = mapping
+    this.#client = client
+    this.#user = user
+    this.#receipts = ctx.store.receipts
+    this.#births = ctx.asService.births
+    const { source, recipient, revision } = mapping
+    // Receipts are keyed by source, destination, mapping revision and period.
+    this.#prefix = [source.dataset, recipient.origin, recipient.dataSet, revision, ''].join('|')
+  }
+
+  get prefix(): string {
+    return this.#prefix
+  }
+
+  record(period: string, version: number, outcome: string, attention?: Attention) {
+    const entry: PeriodOutcome = { period, version, outcome, ...(attention && { code: attention.code }),
+      ...(attention?.codes?.length && { codes: attention.codes }) }
+    this.outcomes.push(entry)
+    this.handled.add(period)
+    const line = 'publish-dhis2 period=' + period + ' version=' + version + ' outcome=' + outcome +
+      (attention ? ' code=' + attention.code : '') + (attention?.codes?.length ? ' conflicts=' + attention.codes.join(',') : '')
+    if (attention) this.#ctx.log.warn(line)
+    else this.#ctx.log.info(line)
+  }
+
+  async receipt(period: string): Promise<{ receipt: Receipt | null; version: string | null }> {
+    const entry = await this.#receipts.get(this.#prefix + period)
+    return { receipt: (entry?.value as Receipt | undefined) ?? null, version: entry?.version ?? null }
+  }
+
+  async #write(period: string, receipt: Receipt, version: string | null): Promise<string> {
+    const written = await this.#receipts.put(this.#prefix + period, receipt, version === null ? { ifAbsent: true } : { ifVersion: version })
+    // Only one run holds the lease, so a lost condition means the store changed under it.
+    if (written === null) throw new Attention('receipt-conflict')
+    return written
+  }
+
+  /** Reads one pinned released version, or the BReg refusal that answered it. */
+  async read(period: string, version: number): Promise<{ data: unknown } | { refused: RegistryError }> {
+    try {
+      const { data } = await this.#births.call('statistics.births.read-release-version', {
+        path: { period, version }, signal: this.#ctx.signal,
+      })
+      return { data }
+    } catch (error) {
+      if (error instanceof RegistryError && error.kind === 'refused' && !error.outcomeUnknown) return { refused: error }
+      throw error
+    }
+  }
+
+  /**
+   * Brings one period of DHIS2 to the desired values. A value is the
+   * publisher's to change only while DHIS2 holds it as the publisher's account
+   * stored it and as a receipt records it. Anything else stops the period.
+   */
+  async apply(period: string, receipt: Receipt | null, entry: string | null,
+    target: { version: number; contentDigest: string | null; action: Action; desired: Desired }): Promise<string> {
+    const pe = dhis2Period(period)
+    const before = await this.#client.values(this.#mapping, pe)
+    const recorded = (key: string) => receipt !== null && (Object.hasOwn(receipt.values, key)
+      || (receipt.pending !== undefined && Object.hasOwn(receipt.pending.values, key)))
+    const owned = (key: string, value: string) => receipt !== null &&
+      (receipt.values[key] === value || receipt.pending?.values[key] === value)
+    const keys = new Set([...target.desired.keys(), ...Object.keys(receipt?.values ?? {}),
+      ...Object.keys(receipt?.pending?.values ?? {})])
+    const upserts = new Map<string, string | null>()
+    const deletes = new Map<string, string | null>()
+    for (const key of keys) {
+      const wanted = target.desired.get(key) ?? null
+      const stored = before.get(key)
+      const ours = stored !== undefined && stored.storedBy === this.#user && owned(key, stored.value)
+      if (wanted !== null) {
+        if (stored === undefined || ours) {
+          if (stored?.value !== wanted) upserts.set(key, wanted)
+        } else if (stored.value !== wanted || stored.storedBy !== this.#user) {
+          // A value someone else entered or changed: never overwrite it.
+          throw new Attention('ownership-uncertain')
+        }
+      } else if (stored !== undefined) {
+        if (ours) deletes.set(key, null)
+        else if (recorded(key)) throw new Attention('ownership-uncertain')
+        // A value the publisher never delivered is not its to remove.
+      }
+    }
+    const values = Object.fromEntries([...target.desired].filter((pair): pair is [string, string] => pair[1] !== null))
+    const final: Receipt = {
+      period, version: target.version, contentDigest: target.contentDigest,
+      state: target.action === 'withdraw' ? 'withdrawn' : 'delivered', values,
+    }
+    if (upserts.size === 0 && deletes.size === 0) {
+      await this.#write(period, final, entry)
+      return target.action === 'withdraw' ? 'withdrawn' : receipt?.pending ? 'confirmed' : 'in-place'
+    }
+
+    for (const [changes, strategy] of [[upserts, 'CREATE_AND_UPDATE'], [deletes, 'DELETE']] as const) {
+      if (changes.size === 0) continue
+      const dry = await this.#client.importValues(this.#mapping, changes, strategy, true)
+      if (dry.kind !== 'success') throw new Attention(dry.kind === 'refused' ? 'dry-run-refused' : 'target-unavailable', refusalCodes(dry))
+    }
+    // Recorded before sending, so a run that stops after the send can still
+    // recognise these values as the publisher's.
+    const base: Receipt = receipt ?? { period, version: 0, contentDigest: null, state: 'none', values: {} }
+    entry = await this.#write(period, { ...base,
+      pending: { version: target.version, contentDigest: target.contentDigest, action: target.action, values } }, entry)
+
+    let refused: ImportResult | undefined
+    for (const [changes, strategy] of [[upserts, 'CREATE_AND_UPDATE'], [deletes, 'DELETE']] as const) {
+      if (changes.size === 0) continue
+      const result = await this.#client.importValues(this.#mapping, changes, strategy, false)
+      if (result.kind === 'refused' || (result.kind === 'success' && strategy === 'DELETE' && result.deleted !== changes.size)) {
+        refused = result
+        break
+      }
+    }
+
+    // Whatever DHIS2 answered, its stored values decide what is recorded.
+    const after = await this.#client.values(this.#mapping, pe)
+    const matches = Object.entries(values).every(([key, value]) => {
+      const stored = after.get(key)
+      return stored?.value === value && stored.storedBy === this.#user
+    }) && [...deletes.keys()].every(key => !after.has(key))
+    if (refused) throw new Attention('import-refused', refusalCodes(refused))
+    if (!matches) throw new Attention('target-mismatch')
+    if (deletes.size) {
+      const removed = await this.#client.values(this.#mapping, pe, true)
+      if (![...deletes.keys()].every(key => removed.get(key)?.deleted === true)) throw new Attention('deletion-unverified')
+    }
+    await this.#write(period, final, entry)
+    if (target.action === 'withdraw') return 'withdrawn'
+    return receipt?.state === 'delivered' ? 'corrected' : 'delivered'
+  }
+
+  /** Removes every value the receipt owns, for a confirmed withdrawal of the delivered version. */
+  async withdraw(period: string, receipt: Receipt, entry: string | null, version: number): Promise<void> {
+    const desired: Desired = new Map()
+    for (const key of [...Object.keys(receipt.values), ...Object.keys(receipt.pending?.values ?? {})]) desired.set(key, null)
+    const outcome = await this.apply(period, receipt, entry, { version, contentDigest: null, action: 'withdraw', desired })
+    this.record(period, version, outcome)
+  }
+
+  /** Delivers one final release version after checking it is the release its header names. */
+  async deliver(header: ReleaseHeader, receipt: Receipt | null, entry: string | null): Promise<void> {
+    const read = await this.read(header.period, header.version)
+    if ('refused' in read) {
+      if (read.refused.status === 410 && read.refused.code === 'statistics.release-withdrawn') {
+        this.record(header.period, header.version, 'skipped-withdrawn')
+        return
+      }
+      throw new Attention('release-state-uncertain')
+    }
+    const document = checkRelease(this.#mapping, header, read.data)
+    const desired = desiredValues(this.#mapping, document)
+    const outcome = await this.apply(header.period, receipt, entry,
+      { version: header.version, contentDigest: header.contentDigest ?? null, action: 'deliver', desired })
+    this.record(header.period, header.version, outcome)
+  }
+
+  /** Acts on one period as its newest headers on a page describe it. */
+  async period(period: string, headers: ReleaseHeader[]): Promise<void> {
+    const { receipt, version: entry } = await this.receipt(period)
+    const finals = headers.filter(header => header.status === 'final' && header.withdrawal === undefined)
+    const newest = finals.reduce<ReleaseHeader | undefined>((best, header) => !best || header.version > best.version ? header : best, undefined)
+    const acted = receipt?.pending?.version ?? (receipt?.state === 'none' ? 0 : receipt?.version ?? 0)
+    if (newest && newest.version > (receipt?.version ?? 0)) {
+      await this.deliver(newest, receipt, entry)
+      return
+    }
+    if (newest && receipt?.pending?.version === newest.version) {
+      await this.deliver(newest, receipt, entry)
+      return
+    }
+    const withdrawn = headers.find(header => header.withdrawal !== undefined && header.version === acted)
+    if (receipt && withdrawn && receipt.state !== 'withdrawn') {
+      await this.withdraw(period, receipt, entry, withdrawn.version)
+      return
+    }
+    // A final older than the delivered or withdrawn version is never restored.
+    if (newest && receipt && newest.version < receipt.version) this.record(period, newest.version, 'older-than-delivered')
+  }
+
+  /**
+   * Rechecks delivered periods by their pinned version: completes a pending
+   * delivery, and removes owned values only for a confirmed withdrawal. Any
+   * other refusal, a 404 included, stops that period without deleting.
+   */
+  async recheck(runs: Store): Promise<void> {
+    const pointer = await runs.get('recheck')
+    const after = (pointer?.value as { after?: string } | undefined)?.after
+    const listed = await this.#receipts.list({ prefix: this.#prefix, limit: budget.rechecks, ...(after ? { after } : {}) })
+    for (const { value, version: entry } of listed.entries) {
+      const receipt = value as Receipt
+      const pinned = receipt.pending?.version ?? receipt.version
+      if (receipt.state === 'withdrawn' && !receipt.pending) continue
+      if (receipt.state === 'none' && !receipt.pending) continue
+      await this.guarded(receipt.period, pinned, async () => {
+        const read = await this.read(receipt.period, pinned)
+        if (!('refused' in read)) {
+          if (!receipt.pending) return
+          const desired: Desired = new Map(Object.entries(receipt.pending.values))
+          for (const owned of Object.keys(receipt.values)) if (!desired.has(owned)) desired.set(owned, null)
+          const { action, contentDigest } = receipt.pending
+          this.record(receipt.period, pinned, await this.apply(receipt.period, receipt, entry, { version: pinned, contentDigest, action, desired }))
+          return
+        }
+        if (read.refused.status === 410 && read.refused.code === 'statistics.release-withdrawn') {
+          await this.withdraw(receipt.period, receipt, entry, pinned)
+          return
+        }
+        throw new Attention('release-state-uncertain')
+      })
+    }
+    await runs.put('recheck', { after: listed.next ?? null })
+  }
+
+  /** Runs one period's work; a period that needs the owner does not stop the others. */
+  async guarded(period: string, version: number, work: () => Promise<unknown>): Promise<void> {
+    try {
+      await work()
+    } catch (error) {
+      if (error instanceof Attention) this.record(period, version, 'attention', error)
+      else if (error instanceof PublishRefusal) this.record(period, version, 'attention', new Attention(error.code))
+      else throw error
+    }
+  }
+
+  get needsOwner(): boolean {
+    return this.outcomes.some(entry => entry.outcome === 'attention')
+  }
+}
+
+type Dependencies = { fetch: typeof fetch; mapping: unknown }
+
+function answer(status: number, body: Record<string, unknown>): Response {
+  return Response.json(body, { status })
+}
+
+/**
+ * The publishing function. 200 reports a finished or resumable run, 409 an
+ * overlapping run, and 422 a run in which some period needs the owner.
+ */
+export async function publish(request: Request, ctx: Context, dependencies: Dependencies): Promise<Response> {
+  if (ctx.caller.kind !== 'service' || ctx.caller.via !== 'machine') return new Response(null, { status: 403 })
+  if (request.method !== 'POST') return new Response(null, { status: 405, headers: { Allow: 'POST' } })
+
+  let mapping: Mapping
+  let origin: string
+  try {
+    mapping = checkMapping(dependencies.mapping)
+    origin = approvedOrigin(ctx.secrets['dhis2-base-url'])
+    if (origin !== mapping.recipient.origin) throw new PublishRefusal('destination-not-approved', 'The DHIS2 address is not the mapped recipient.')
+  } catch (error) {
+    if (!(error instanceof PublishRefusal)) throw error
+    ctx.log.warn('publish-dhis2 stopped code=' + error.code)
+    return answer(422, { status: 'attention', code: error.code, periods: [] })
+  }
+
+  const runs = ctx.store.runs
+  const lease = await runs.put('lease', { callId: ctx.callId }, { ifAbsent: true, ttl: leaseSeconds })
+  if (lease === null) return answer(409, { status: 'busy', periods: [] })
+  try {
+    const client = new Dhis2Client(origin, ctx.secrets['dhis2-token'] ?? '', dependencies.fetch, ctx.signal)
+    let run: Run
+    try {
+      const [version, user, dataSet] = await Promise.all([client.version(), client.username(), client.dataSet(mapping.recipient.dataSet)])
+      checkTarget(mapping, version, dataSet)
+      run = new Run(ctx, mapping, client, user)
+    } catch (error) {
+      if (!(error instanceof PublishRefusal)) throw error
+      ctx.log.warn('publish-dhis2 stopped code=' + error.code)
+      return answer(422, { status: 'attention', code: error.code, periods: [] })
+    }
+
+    await run.recheck(runs)
+
+    const progress = await runs.get('progress')
+    let cursor = (progress?.value as { cursor?: string | null } | undefined)?.cursor ?? null
+    let acted = 0
+    let more = true
+    for (let page = 0; page < budget.pages && more; page++) {
+      let headers: { items: ReleaseHeader[]; nextCursor: string | null }
+      try {
+        headers = await ctx.asService.births.statistics_births_list_releasesPage(
+          { query: { limit: budget.pageSize }, signal: ctx.signal }, cursor ?? undefined)
+      } catch (error) {
+        if (!(error instanceof RegistryError)) throw error
+        ctx.log.warn('publish-dhis2 stopped code=release-list-unavailable')
+        return answer(422, { status: 'attention', code: 'release-list-unavailable', periods: run.outcomes })
+      }
+      const byPeriod = new Map<string, ReleaseHeader[]>()
+      for (const header of headers.items) {
+        if (header.dataset !== mapping.source.dataset) continue
+        byPeriod.set(header.period, [...(byPeriod.get(header.period) ?? []), header])
+      }
+      let finished = true
+      for (const [period, list] of byPeriod) {
+        if (run.handled.has(period)) continue
+        if (acted >= budget.periods || ctx.timeLeft() < budget.reserveMs) {
+          finished = false
+          break
+        }
+        const newest = list.reduce((best, header) => header.version > best ? header.version : best, 0)
+        const before = run.outcomes.length
+        await run.guarded(period, newest, () => run.period(period, list))
+        if (run.outcomes.length > before) acted++
+      }
+      // A page is passed only when every period on it was handled; otherwise
+      // the next run starts on it again, and receipts make that harmless.
+      if (!finished) break
+      cursor = headers.nextCursor
+      if (cursor === null) more = false
+      await runs.put('progress', { cursor })
+    }
+    const status = run.needsOwner ? 'attention' : more ? 'more' : 'complete'
+    return answer(run.needsOwner ? 422 : 200, { status, periods: run.outcomes })
+  } catch (error) {
+    // The error's own text can carry upstream data; only its kind is logged.
+    const kind = error instanceof Error && /^[A-Za-z]{1,64}$/u.test(error.name) ? error.name : 'unknown'
+    ctx.log.error('publish-dhis2 stopped code=run-failed error=' + kind)
+    throw new FunctionProblem(502, 'function.publish-unavailable', 'The publishing run stopped before it finished.', { outcomeUnknown: true })
+  } finally {
+    await runs.delete('lease', { ifVersion: lease })
+  }
+}

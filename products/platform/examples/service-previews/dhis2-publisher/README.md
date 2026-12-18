@@ -1,0 +1,138 @@
+# Publish birth statistics to DHIS2
+
+A registry owner approves monthly birth figures in BReg. This example delivers
+each final release to an existing DHIS2 installation, corrects earlier periods
+when BReg publishes a new final version, and removes values it delivered when a
+version is withdrawn or a cell becomes withheld. It sends aggregate figures
+only, never individual Records. The data is synthetic.
+
+The statistical definition stays in BReg. The destination mapping stays here.
+DHIS2 logic lives only in this example.
+
+- [service.yaml](service.yaml) declares one machine function, `publish-dhis2`.
+  A host cron calls it as the `dhis2-publisher` service role. The role holds
+  one BReg grant: `read-releases` on the `births` dataset. Session keeps the
+  registry credentials. The function receives the DHIS2 address and token as
+  the secrets `dhis2-base-url` and `dhis2-token`.
+- [The BReg project](project/registry.yaml) defines the birth Records and the
+  `births` monthly dataset by district and sex, with minimum-count-and-rounding
+  disclosure.
+- [mapping.json](functions/publish-dhis2/mapping.json) is the one file the
+  owner reviews.
+- [The page](web/src/page.ts) lists the release headers for the statistics
+  officer, and [the startup journey](dev-journeys.yaml) reads them as the
+  officer.
+
+## Review the mapping
+
+`mapping.json` names the following:
+
+| Member | What the owner checks |
+| --- | --- |
+| `revision` | The mapping revision. Receipts are kept per revision. |
+| `source` | The dataset and the pinned `definitionDigest`. Copy the digest from a reviewed release header. The committed all-zero digest refuses every release until you do. |
+| `recipient` | The DHIS2 origin (https only), the pinned DHIS2 version, the data set, and the attribute option combination. |
+| `disclosure` | The disclosure rule that each release must state. |
+| `grain` | The dimension that maps to the organisation unit, the dimensions that form the category option combination, and the dimensions taken only as totals. |
+| `orgUnits`, `measures` | District code to organisation unit. Measure to aggregate data element. Dimension tuple to category option combination. |
+| `removal` | Only the publisher's own values are deleted, and only while they are unchanged in DHIS2. |
+| `limits` | The most values one period can deliver in one import, up to 1,000. |
+
+The function refuses a mapping that maps two keys to one identifier. It also
+refuses a mapping that maps a total beside the detail it adds up. It never
+maps the district total, because DHIS2 adds districts into their parent.
+
+## Run it
+
+Install and start the preview as the [preview instructions](../README.md)
+describe. Create `fixture/dhis2-base-url` and `fixture/dhis2-token` beside
+`dev.yaml`, owner-only (mode 600), and never commit them. Then call the
+function the way a host cron does:
+
+```sh
+rstack function call publish-dhis2 --as dhis2-publisher
+```
+
+Each call is one bounded run. The run:
+
+1. Holds a lease in the service store, so overlapping runs answer `409`.
+2. Checks the DHIS2 version, the account, and the data set. It confirms each
+   organisation unit and data element belongs to the data set, and that the
+   effective category combination holds each mapped combination. Each mapped
+   data element must store zero, sum values, and hold integers.
+3. Rechecks periods it delivered before by reading each pinned version. A
+   confirmed withdrawal (`410 statistics.release-withdrawn`) removes the values
+   it owns.
+4. Reads up to four pages of release headers, including withdrawals, and acts
+   on up to 12 periods. It saves its position in the store, so the next run
+   resumes there. A full pass starts again from the first page.
+5. Before sending, it reads the pinned final version and verifies its source,
+   definition, period, version, status, package, content and disclosure
+   against the header and the mapping.
+6. Maps the cells. Missing, suppressed and not-applicable cells are never sent
+   as zero, and a withheld cell is never rebuilt from totals. Unmapped keys,
+   colliding keys, unknowns that hold records, and missing cells refuse the
+   period.
+7. Dry-runs a synchronous `POST /api/dataValueSets` with
+   `importStrategy=CREATE_AND_UPDATE`, then sends it for real. Withheld cells
+   it owns are removed with a targeted `importStrategy=DELETE` import of
+   exactly those keys. A conflict or an ignored value is a failure, even on
+   HTTP 200.
+8. Reads the period back from DHIS2, and confirms soft deletion with
+   `includeDeleted`, before recording success.
+
+The answer and the logs name periods, versions and fixed codes, never values.
+`200` with `complete` or `more` is a finished run. `422` with `attention`
+means a period, or the whole run, needs the owner. The `code` says why, for
+example `ownership-uncertain`, `import-refused` (with DHIS2 error codes),
+`definition-drift` or `release-state-uncertain`.
+
+## Recovery rules
+
+- Receipts are keyed by dataset, DHIS2 origin, data set, mapping revision and
+  period. They hold each value under its five-part target key: data element,
+  period, organisation unit, category option combination and attribute option
+  combination. A receipt is written as pending before a send, so a run that
+  stopped after DHIS2 accepted values can recognise them as its own.
+- A value is the publisher's to change only while DHIS2 holds it as the
+  token's account stored it and as a receipt records it. A value someone
+  entered or changed stops that period. The value is left in place.
+- A corrected final replaces owned values. A version older than the one
+  delivered is never sent, so a withdrawal does not restore an earlier final.
+- Nothing is deleted because a value is absent, BReg answers 404, the
+  definition changed, or BReg could not be read.
+- Changing `revision` leaves the earlier receipts behind. Values the old
+  revision delivered then stop as `ownership-uncertain` until the owner
+  removes or reassigns them in DHIS2.
+- DHIS2 keeps soft-deleted values and its audit. Removed values stay in DHIS2
+  analytics until the next analytics table update, and in any export or copy
+  taken before. Run analytics after a correction or withdrawal, and tell
+  holders of retained copies.
+
+The service store is used for durable progress, rather than a declared
+PostgreSQL connection, for three reasons. Its conditional writes serialise
+runs with a lease that expires after a crash. Receipts for one period fit
+well inside its 64 KiB entry. It needs no migrations or database driver in
+the function.
+
+## Deploy
+
+On the reference function host, the egress proxy is the only route out. A
+public DHIS2 over HTTPS needs nothing more. For a DHIS2 on a private address,
+set `REGISTRY_FUNCTIONS_PRIVATE_DESTINATION` to its name, address and port, as
+the [reference host egress rules](../../../../../deploy/examples/business-registration/README.md#http-and-https-egress)
+describe. Give the DHIS2 account write access to the data set and nothing
+else. `outbound` in `service.yaml` documents the host, but nothing enforces it.
+
+## Tests
+
+After `npm ci`, run `node --test functions/publish-dhis2/*.test.mjs`. The
+tests use a DHIS2 double and a BReg double. `publish-host.test.mjs` builds the
+function with the client package's preview build and runs it through a call
+pass, so it reads releases with `ctx.asService` as `rstack dev` does.
+
+## Not in this example
+
+- The restricted `read-exact` configuration for ended periods.
+- Signed release notifications as a trigger (#3362, #2998).
+- A run against a real DHIS2 instance.

@@ -1,0 +1,46 @@
+# yaml-language-server: $schema=https://id.registrystack.org/schemas/rstack/service/service.v1alpha1.schema.json
+apiVersion: id.registrystack.org/formats/rstack/service/v1alpha1
+kind: RStackService
+service:
+  manifest: manifest.yaml
+  publicService: births-dhis2
+products:
+  breg:
+    projects:
+      births:
+        path: project
+ui:
+  project: web
+  output: dist
+store:
+  # receipts: what was delivered per period. runs: the run lease and scan position.
+  collections: [receipts, runs]
+functions:
+  publish-dhis2:
+    # A host cron calls it with `rstack function call` as the publisher role;
+    # no person or page can.
+    callers:
+      machine:
+        roles: [dhis2-publisher]
+    asService:
+      role: dhis2-publisher
+      products: [births]
+    secrets: [dhis2-base-url, dhis2-token]
+    # Documentation only: the reference host's egress proxy is the boundary.
+    outbound: [dhis2.example.org]
+    store: [receipts, runs]
+    limits:
+      timeoutSeconds: 300
+      concurrency:
+        perCaller: 1
+        total: 1
+roles:
+  statistics-officer:
+    actorKind: human
+    accessProfiles:
+      breg: [statistics-officer]
+  # Holds only the release read grant on the births dataset.
+  dhis2-publisher:
+    actorKind: service
+    accessProfiles:
+      breg: [births-release-reader]
