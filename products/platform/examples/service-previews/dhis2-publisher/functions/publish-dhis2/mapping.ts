@@ -39,7 +39,7 @@ export type ReleaseHeader = {
 type Cell = { period: string; dimensions: Record<string, string>; measure: string; value: unknown; status: string }
 type StatisticsDocument = {
   dataset: { id: string; granularity: string; definitionDigest: string; measures?: { id: string }[] }
-  periods: { code: string; version?: { version: number; status: string; contentDigest: string } }[]
+  periods: { code: string }[]
   dimensions: { field: string; codes: string[] }[]
   cells: Cell[]
   release?: { period: string; version: number; status: string; packageDigest: string }
@@ -224,11 +224,31 @@ export function keyParts(text: string): TargetKey {
 }
 
 /**
- * Checks that a pinned document is the release its header names: source,
- * definition, period, version, final status, package and content identity,
- * and the disclosure rule the owner approved.
+ * The RFC 8785 canonical JSON of a parsed document. BReg names a stored release
+ * by the SHA-256 of these bytes. Sorting by UTF-16 code units and
+ * JSON.stringify's strings and numbers are the scheme's own rules.
  */
-export function checkRelease(mapping: Mapping, header: ReleaseHeader, data: unknown): StatisticsDocument {
+export function canonicalJson(value: unknown): string {
+  if (Array.isArray(value)) return '[' + value.map(canonicalJson).join(',') + ']'
+  if (value !== null && typeof value === 'object') {
+    const record = value as Record<string, unknown>
+    return '{' + Object.keys(record).sort().map(name => JSON.stringify(name) + ':' + canonicalJson(record[name])).join(',') + '}'
+  }
+  if (typeof value === 'number' && !Number.isSafeInteger(value)) refuse('content-mismatch', 'The document holds a number outside the release shape.')
+  return JSON.stringify(value)
+}
+
+async function contentDigest(document: unknown): Promise<string> {
+  const bytes = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(canonicalJson(document))))
+  return 'sha256:' + Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('')
+}
+
+/**
+ * Checks that a pinned document is the release its header names: source,
+ * definition, period, version, final status, package, the content digest of
+ * the document itself, and the disclosure rule the owner approved.
+ */
+export async function checkRelease(mapping: Mapping, header: ReleaseHeader, data: unknown): Promise<StatisticsDocument> {
   const document = data as StatisticsDocument
   if (header.dataset !== mapping.source.dataset || document?.dataset?.id !== mapping.source.dataset) {
     refuse('source-mismatch', 'The release is not from the mapped dataset.')
@@ -243,9 +263,10 @@ export function checkRelease(mapping: Mapping, header: ReleaseHeader, data: unkn
     || release.version !== header.version || release.packageDigest !== header.packageDigest) {
     refuse('release-mismatch', 'The document is not the final release version its header names.')
   }
+  // A stored release states no digest of itself: its header names it by the
+  // digest of its canonical bytes, and a withdrawn header names none.
   const period = document.periods?.length === 1 ? document.periods[0] : undefined
-  if (!period || period.code !== header.period || !period.version || period.version.version !== header.version
-    || period.version.status !== 'final' || !header.contentDigest || period.version.contentDigest !== header.contentDigest) {
+  if (!period || period.code !== header.period || !header.contentDigest || await contentDigest(document) !== header.contentDigest) {
     refuse('content-mismatch', 'The document content is not the content its header names.')
   }
   const disclosure = document.disclosure

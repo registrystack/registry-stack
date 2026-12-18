@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
 import { ids, key, releaseDocument, releaseHeader, testMapping } from './doubles.mjs'
-import { checkMapping, checkRelease, desiredValues, dhis2Period } from './mapping.ts'
+import { canonicalJson, checkMapping, checkRelease, desiredValues, dhis2Period } from './mapping.ts'
 
 const refusedWith = code => error => error.name === 'PublishRefusal' && error.code === code
 
@@ -39,10 +40,10 @@ test('the mapping refuses unknown members, plain http, colliding identifiers and
   assert.deepEqual(Object.keys(totalsOnly.measures.count.categoryOptionCombos), ['_T'])
 })
 
-test('a release maps to five-part keys, with withheld cells as null and never zero', () => {
+test('a release maps to five-part keys, with withheld cells as null and never zero', async () => {
   const mapping = checkMapping(testMapping())
   const document = releaseDocument('2026-03', 1, { cells: { 'north,female': 0, 'south,male': 'suppressed', 'central,male': 'not-applicable' } })
-  const desired = desiredValues(mapping, checkRelease(mapping, releaseHeader('2026-03', 1), document))
+  const desired = desiredValues(mapping, await checkRelease(mapping, releaseHeader('2026-03', 1, { cells: { 'north,female': 0, 'south,male': 'suppressed', 'central,male': 'not-applicable' } }), document))
   assert.equal(desired.size, 6)
   assert.equal(desired.get(key('2026-03', 'north', 'female')), '0')
   assert.equal(desired.get(key('2026-03', 'north', 'male')), '10')
@@ -52,7 +53,7 @@ test('a release maps to five-part keys, with withheld cells as null and never ze
   assert.throws(() => dhis2Period('2026-Q1'), refusedWith('period-invalid'))
 })
 
-test('a release that is not the header\'s pinned final version is refused', () => {
+test('a release that is not the header\'s pinned final version is refused', async () => {
   const mapping = checkMapping(testMapping())
   const header = releaseHeader('2026-03', 1)
   const cases = [
@@ -60,18 +61,23 @@ test('a release that is not the header\'s pinned final version is refused', () =
     [document => { document.dataset.definitionDigest = 'sha256:' + 'e'.repeat(64) }, 'definition-drift'],
     [document => { document.release.version = 2 }, 'release-mismatch'],
     [document => { document.release.status = 'provisional' }, 'release-mismatch'],
-    [document => { document.periods[0].version.contentDigest = 'sha256:' + 'c'.repeat(64) }, 'content-mismatch'],
+    [document => { document.cells[0].value = 15 }, 'content-mismatch'],
+    [document => { document.periods[0].code = '2026-04' }, 'content-mismatch'],
     [document => { document.disclosure.minimumCount = 3 }, 'disclosure-mismatch'],
     [document => { delete document.disclosure }, 'disclosure-mismatch'],
   ]
+  assert.equal((await checkRelease(mapping, header, releaseDocument('2026-03', 1))).release.version, 1)
   for (const [change, code] of cases) {
     const document = releaseDocument('2026-03', 1)
     change(document)
-    assert.throws(() => checkRelease(mapping, header, document), refusedWith(code), code)
+    // Every refusal but a content mismatch is checked against a header that names the changed content.
+    const named = code === 'content-mismatch' ? header
+      : { ...header, contentDigest: 'sha256:' + createHash('sha256').update(canonicalJson(document)).digest('hex') }
+    await assert.rejects(checkRelease(mapping, named, document), refusedWith(code), code)
   }
-  assert.throws(() => checkRelease(mapping, releaseHeader('2026-03', 1, { status: 'provisional' }), releaseDocument('2026-03', 1)),
+  await assert.rejects(checkRelease(mapping, releaseHeader('2026-03', 1, { status: 'provisional' }), releaseDocument('2026-03', 1)),
     refusedWith('release-mismatch'))
-  assert.throws(() => checkRelease(mapping, releaseHeader('2026-03', 1, { withdrawn: true }), releaseDocument('2026-03', 1)),
+  await assert.rejects(checkRelease(mapping, releaseHeader('2026-03', 1, { withdrawn: true }), releaseDocument('2026-03', 1)),
     refusedWith('content-mismatch'))
 })
 
@@ -144,4 +150,17 @@ test('a release document as BReg writes it maps, with its total code skipped', (
   }))
   const desired = desiredValues(mapping, JSON.parse(bregReleaseBytes))
   assert.deepEqual([...desired], [[[ids.element, '202501', ids.north, ids.female, ids.aoc].join('|'), '5']])
+})
+
+test('a release document as BReg stores it is the content its header names', async () => {
+  const checked = checkMapping(testMapping())
+  const mapping = { ...checked, source: { ...checked.source, dataset: 'enrolments', definitionDigest: 'definition-sha256' } }
+  const header = {
+    dataset: 'enrolments', period: '2025-01', version: 7, status: 'final', definitionDigest: 'definition-sha256',
+    packageDigest: 'package-sha256', contentDigest: 'sha256:' + createHash('sha256').update(bregReleaseBytes).digest('hex'),
+  }
+  const document = JSON.parse(bregReleaseBytes)
+  assert.equal((await checkRelease(mapping, header, document)).release.version, 7)
+  document.cells[0].value = 10
+  await assert.rejects(checkRelease(mapping, header, document), refusedWith('content-mismatch'))
 })

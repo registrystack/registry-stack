@@ -139,7 +139,7 @@ test('a data element that would discard a real zero stops the run before any wri
 test('a stale header never sends a version older than the one delivered', async () => {
   const { breg, dhis2, run } = deployment()
   breg.release.publish('2026-03', 1)
-  breg.release.publish('2026-03', 2, { cells: { 'north,female': 15 }, variant: 'b' })
+  breg.release.publish('2026-03', 2, { cells: { 'north,female': 15 } })
   await run()
   assert.equal(dhis2.current(key('2026-03', 'north', 'female')), '15')
   const posts = dhis2.imports().length
@@ -160,7 +160,7 @@ test('a value someone changed in DHIS2 stops a correction without overwriting or
   breg.release.publish('2026-03', 1)
   await run()
   dhis2.edit(key('2026-03', 'north', 'female'), '12')
-  breg.release.publish('2026-03', 2, { cells: { 'north,female': 20, 'south,female': 'suppressed' }, variant: 'b' })
+  breg.release.publish('2026-03', 2, { cells: { 'north,female': 20, 'south,female': 'suppressed' } })
   const posts = dhis2.imports().length
   const { status, body } = await run()
   assert.equal(status, 422)
@@ -174,7 +174,7 @@ test('a corrected final replaces owned values and removes a newly suppressed own
   const { breg, dhis2, run } = deployment()
   breg.release.publish('2026-03', 1)
   await run()
-  breg.release.publish('2026-03', 2, { cells: { 'north,female': 20, 'south,female': 'suppressed' }, variant: 'b' })
+  breg.release.publish('2026-03', 2, { cells: { 'north,female': 20, 'south,female': 'suppressed' } })
   const before = dhis2.imports().length
   const { body } = await run()
   assert.deepEqual(outcomes(body), [['2026-03', 2, 'corrected']])
@@ -194,7 +194,7 @@ test('a newly suppressed cell someone changed is left in place and reported', as
   breg.release.publish('2026-03', 1)
   await run()
   dhis2.edit(key('2026-03', 'south', 'female'), '11')
-  breg.release.publish('2026-03', 2, { cells: { 'south,female': 'suppressed' }, variant: 'b' })
+  breg.release.publish('2026-03', 2, { cells: { 'south,female': 'suppressed' } })
   const { body } = await run()
   assert.deepEqual(outcomes(body), [['2026-03', 2, 'attention', 'ownership-uncertain']])
   assert.equal(dhis2.current(key('2026-03', 'south', 'female')), '11')
@@ -205,7 +205,7 @@ test('a confirmed withdrawal removes only owned unchanged values and never resto
   breg.release.publish('2026-03', 1)
   breg.release.publish('2026-04', 1)
   await run()
-  breg.release.publish('2026-03', 2, { cells: { 'north,female': 20 }, variant: 'b' })
+  breg.release.publish('2026-03', 2, { cells: { 'north,female': 20 } })
   await run()
   breg.release.withdraw('2026-03', 2)
   breg.release.withdraw('2026-04', 1)
@@ -231,7 +231,7 @@ test('a missing release, definition drift or an unavailable BReg never deletes',
     const posts = dhis2.imports().length
     if (change === 'lose') breg.release.lose('2026-03', 1)
     if (change === 'unavailable') breg.release.unavailable()
-    if (change === 'drift') breg.release.publish('2026-03', 2, { variant: 'b' })
+    if (change === 'drift') breg.release.publish('2026-03', 2, { cells: { 'north,male': 15 } })
     if (change === 'drift') {
       const call = breg.client.call
       breg.client.call = async (operation, values) => {
@@ -296,7 +296,7 @@ test('logs and answers name periods and codes, never statistical values', async 
   dhis2.conflicting.add(blocked)
   const first = await run()
   dhis2.conflicting.clear()
-  breg.release.publish('2026-03', 2, { cells: { 'north,female': 5555 }, variant: 'b' })
+  breg.release.publish('2026-03', 2, { cells: { 'north,female': 5555 } })
   const second = await run()
   const text = JSON.stringify([logs, first.body, second.body])
   assert.doesNotMatch(text, /4317|9821|5555|synthetic conflict|upstream-canary|synthetic-token/u)
