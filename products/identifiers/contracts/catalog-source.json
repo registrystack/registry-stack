@@ -1016,11 +1016,18 @@
       "description": "Evidence fixture JSON Schema."
     },
     {
-      "glob": "products/evidence/contracts/*.schema.yaml",
+      "glob": "products/evidence/contracts/*[!2].schema.yaml",
       "owner": "evidence",
       "status": "active",
       "compatibilityLine": "v1",
       "description": "Evidence frozen Version 1 contract and configuration schemas, written as YAML."
+    },
+    {
+      "glob": "products/evidence/contracts/*-v2.schema.yaml",
+      "owner": "evidence",
+      "status": "active",
+      "compatibilityLine": "v2",
+      "description": "Evidence version 2 relying-procedure verification policy schemas for credentials that carry a status reference, written as YAML."
     }
   ],
   "records": [
