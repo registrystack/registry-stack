@@ -136,8 +136,12 @@ pub(crate) async fn install(
              FOREIGN KEY (action_id, proposal_id, submission_version)
                  REFERENCES registry_internal.registry_proposal_submissions
          );
-         -- A carry row records that activation found the submission's Action
-         -- unchanged; only a row for an accepted-Review closure holds a proof.
+         -- A carry row records that activation carried the submission under
+         -- the Action revision it activated. expected_policy, accepted_binding,
+         -- closure_digest, proof_observed_at, proof_valid_until and the
+         -- registry_proposal_activation_proof_whole constraint are kept from
+         -- v0.60.0, whose activations wrote accepted-Review closure rows; no
+         -- release writes them now, and such a row reads as a carry row.
          DO $proposal_activation_carry$
          BEGIN
              IF EXISTS (
@@ -833,7 +837,7 @@ pub(crate) async fn load_document_with_ask(
                   WHERE c.action_id=p.action_id AND c.proposal_id=p.proposal_id
                     AND c.submission_version=p.submission_version
                     AND c.frozen_action_revision=p.action_revision
-                    AND c.effect_digest=f.effect_digest AND c.closure_digest IS NULL
+                    AND c.effect_digest=f.effect_digest
                     AND c.candidate_package_digest=active.active_package_digest
                     AND c.activation_id=active.active_activation_id)
            FROM registry_internal.registry_proposal_state p WHERE proposal_id=$1{lock}",

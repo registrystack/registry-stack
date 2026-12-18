@@ -354,7 +354,6 @@ async fn reconciliation_requires_the_sealed_v051_predecessor_catalog() {
                 .unwrap(),
             audit,
             operator_reference: "legacy-assessment",
-            proposal_activation_compatibility_inventory: None,
             events: registry_breg::proposal_events::ActivationEventCapture::new("reconcile-test"),
         })
     };
@@ -672,7 +671,6 @@ async fn reconciliation_completes_the_exact_target_of_a_v051_predecessor() {
                 .unwrap(),
             audit,
             operator_reference,
-            proposal_activation_compatibility_inventory: None,
             events: registry_breg::proposal_events::ActivationEventCapture::new("reconcile-test"),
         })
     };
@@ -1993,7 +1991,6 @@ impl V059PredecessorFixture {
                 .unwrap(),
             audit,
             operator_reference,
-            proposal_activation_compatibility_inventory: None,
             events: registry_breg::proposal_events::ActivationEventCapture::new("reconcile-test"),
         })
         .await

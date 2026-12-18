@@ -8530,13 +8530,6 @@ fn lifecycle_failure(command: &'static str, error: ApplyLifecycleError) -> Failu
             DiagnosticArtifact::RuntimeConfiguration,
             SuggestedAction::CorrectRuntimeConfiguration,
         ),
-        ApplyLifecycleError::ProposalCompatibility => (
-            "apply.proposal-compatibility.refused",
-            "reviewAuthorities",
-            "the retained Proposal review binding could not be proven; inspect the retained work and its exact configured Review authority before retrying",
-            DiagnosticArtifact::PackageActivation,
-            SuggestedAction::CorrectRuntimeConfiguration,
-        ),
         ApplyLifecycleError::FieldEncryptionConfiguration => (
             "apply.field-encryption.configuration-refused",
             "fieldEncryption.provider",

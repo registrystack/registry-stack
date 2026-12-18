@@ -1440,7 +1440,6 @@ async fn reconcile_completes_an_activation_with_the_carry_rows_and_blocks_of_an_
         timeouts: ReconcileTimeouts::new(Duration::from_secs(2), Duration::from_secs(10)).unwrap(),
         audit: ReconcileAudit::Execute(&audit),
         operator_reference: "carry-ledger-reconcile",
-        proposal_activation_compatibility_inventory: None,
         events: registry_breg::proposal_events::ActivationEventCapture::new("carry-reconcile"),
     })
     .await
@@ -1930,5 +1929,96 @@ async fn a_draft_is_never_blocked_and_follows_the_candidate_revision() {
         "a draft is saved input, so it takes the candidate's revision"
     );
     assert_eq!(block(&fixture, draft.id()).await, (None, None));
+    fixture.finish().await;
+}
+
+/// One gate decides for Apply, the automatic worker and the target row
+/// policies: a carried submission is admitted only while it is not blocked
+/// and a row of the active activation binds its exact frozen effects.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_blocked_carried_submission_is_refused_by_apply_the_worker_and_the_row_policies() {
+    let source = registry_source(true);
+    let (fixture, published) = proposal_activation::start_over_published_package(
+        &source,
+        claims(),
+        |mutations| mutations,
+        earlier(&["correct-name"]),
+    )
+    .await;
+    let (record, submitted) = submitted(&fixture.http, "correct-name", "gate").await;
+    let (package, a2) = proposal_activation::activate_successor_over_verified_predecessor(
+        &fixture,
+        &fixture.registry,
+        &fixture.identity,
+        &published.predecessor(),
+        &permission_only(&source),
+    )
+    .await;
+    let registry = package.registry();
+    let id = submitted.id();
+    let grant = system_grant_revision(registry, "correct-name");
+    assert_eq!(carry_rows(&fixture, id, &a2.activation_id).await, 1);
+    let observed = frozen(&fixture, id, &record).await;
+    assert_eq!(caller_reads(&fixture, registry, &a2, &observed).await, 1);
+    assert_eq!(
+        system_reads(&fixture, registry, &a2, &observed, &grant).await,
+        1
+    );
+
+    set_blocked(&fixture, id, Some("application-refused")).await;
+    assert_eq!(
+        caller_reads(&fixture, registry, &a2, &observed).await,
+        0,
+        "the caller Apply policy refuses a blocked submission despite its row"
+    );
+    assert_eq!(
+        system_reads(&fixture, registry, &a2, &observed, &grant).await,
+        0,
+        "the system Apply policy refuses a blocked submission despite its row"
+    );
+    let service = successor_service(&fixture, registry, &a2);
+    let (status, answer) = http_apply(service, id, "gate-blocked-apply").await;
+    assert_refused(status, &answer, "Apply of a blocked carried submission");
+    let mutations = audited_mutations(&fixture, Arc::new(registry.clone()), a2.clone(), audit());
+    assert!(
+        !mutations
+            .run_automatic_proposal_once_for_test()
+            .await
+            .expect("the engine worker runs"),
+        "the worker claims no blocked submission"
+    );
+    assert_eq!(stored_state(&fixture, id).await.0, "submitted");
+
+    // Lifted, the block was the only refusal: the row admits the target.
+    set_blocked(&fixture, id, None).await;
+    assert_eq!(caller_reads(&fixture, registry, &a2, &observed).await, 1);
+    // A row that binds other frozen effects admits nothing.
+    let other_digest = "sha256:".to_owned() + &"e".repeat(64);
+    fixture
+        .database
+        .admin
+        .execute(
+            &format!(
+                "UPDATE {LEDGER} SET effect_digest='{other_digest}'
+                  WHERE proposal_id='{}' AND activation_id::text='{}'",
+                observed.proposal_id, a2.activation_id
+            ),
+            &[],
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        caller_reads(&fixture, registry, &a2, &observed).await,
+        0,
+        "a row for other frozen effects admits no caller read"
+    );
+    assert_eq!(
+        system_reads(&fixture, registry, &a2, &observed, &grant).await,
+        0,
+        "a row for other frozen effects admits no system read"
+    );
+    let service = successor_service(&fixture, registry, &a2);
+    let (status, answer) = http_apply(service, id, "gate-other-digest-apply").await;
+    assert_refused(status, &answer, "Apply under a row for other effects");
     fixture.finish().await;
 }

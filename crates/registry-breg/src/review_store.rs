@@ -623,65 +623,6 @@ impl ReviewAuthorityRegistry {
             .map_err(|_| MutationError::Unavailable)
     }
 
-    /// Read the original accepted closure through its configured authority.
-    /// The exchange sends only the retained request UUID, with no Proposal
-    /// input, context payload, or creation/recovery key.
-    pub(crate) async fn prove_accepted_closure(
-        &self,
-        authority: &str,
-        producer: &str,
-        accepted: &ReviewRequestAccepted,
-        retained_result: Option<&ReviewResult>,
-    ) -> Result<Vec<u8>, MutationError> {
-        let configured = self
-            .authorities
-            .get(authority)
-            .ok_or(MutationError::Unavailable)?;
-        if configured.producer_id != producer {
-            return Err(MutationError::PreconditionFailed);
-        }
-        let token = configured
-            .token_provider
-            .bearer_token()
-            .await
-            .map_err(|_| MutationError::Unavailable)?;
-        let view = configured
-            .client
-            .request(
-                ReviewAuth::new(&token, &configured.profile),
-                accepted.request_id,
-            )
-            .await
-            .map_err(|_| MutationError::Unavailable)?
-            .value;
-        if view.request_id != accepted.request_id
-            || view.subject != accepted.subject
-            || view.policy != accepted.policy
-            || view.submission_digest != accepted.submission_digest
-        {
-            return Err(MutationError::PreconditionFailed);
-        }
-        let result = if let Some(retained) = retained_result {
-            let ReviewResultResponse::Available(current) = configured
-                .client
-                .result(ReviewAuth::new(&token, &configured.profile), accepted)
-                .await
-                .map_err(|_| MutationError::Unavailable)?
-            else {
-                return Err(MutationError::PreconditionFailed);
-            };
-            if current.value != *retained || current.value.available_until <= Utc::now() {
-                return Err(MutationError::PreconditionFailed);
-            }
-            Some(current.value)
-        } else {
-            None
-        };
-        registry_platform_canonical_json::canonicalize_json(&serde_json::json!({
-            "authority":authority,"producer":producer,"accepted":accepted,"request":view,"result":result,
-        })).map_err(|_|MutationError::Unavailable)
-    }
-
     pub fn new(
         authorities: BTreeMap<String, Arc<ReviewAuthorityClient>>,
     ) -> Result<Self, ReviewConfigurationError> {

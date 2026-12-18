@@ -376,8 +376,7 @@ pub async fn activate_successor(
     source: &Value,
 ) -> (registry_breg::CompiledRegistry, ExpectedRegistryIdentity) {
     let (package, active) =
-        activate_with_compatibility(fixture, &fixture.registry, &fixture.identity, source, None)
-            .await;
+        activate_unverified(fixture, &fixture.registry, &fixture.identity, source).await;
     (package.registry().clone(), active)
 }
 
@@ -401,11 +400,34 @@ pub async fn activate_successor_over_verified_predecessor(
         current,
         predecessor.migration_baseline(),
         source,
-        None,
         Predecessor::Verified(predecessor),
     )
     .await;
     (package, active)
+}
+
+/// Activate a successor over the active package's verified archive, and keep
+/// the successor's published directory so the next activation can verify it.
+pub async fn activate_published_over_verified_predecessor(
+    fixture: &ClientFixture,
+    prior: &registry_breg::CompiledRegistry,
+    current: &ExpectedRegistryIdentity,
+    predecessor: &VerifiedPredecessorPackage,
+    source: &Value,
+) -> (
+    registry_breg::package::VerifiedPackage,
+    ExpectedRegistryIdentity,
+    PublishedPackage,
+) {
+    activate(
+        fixture,
+        prior,
+        current,
+        predecessor.migration_baseline(),
+        source,
+        Predecessor::Verified(predecessor),
+    )
+    .await
 }
 
 /// Activate a successor whose own manifest names `baseline` as its
@@ -425,7 +447,6 @@ pub async fn activate_successor_claiming_baseline(
         current,
         baseline,
         source,
-        None,
         if bind {
             Predecessor::Builder(baseline)
         } else {
@@ -455,7 +476,6 @@ pub async fn activate_published(
         current,
         &baseline,
         source,
-        None,
         Predecessor::None,
     )
     .await
@@ -494,12 +514,13 @@ pub async fn reactivate_for_role_change(
     .expect("a role change activates the active package again")
 }
 
-pub async fn activate_with_compatibility(
+/// Activate a successor with no verified predecessor: activation carries no
+/// submission frozen under a changed Action.
+pub async fn activate_unverified(
     fixture: &ClientFixture,
     prior: &registry_breg::CompiledRegistry,
     current: &ExpectedRegistryIdentity,
     source: &Value,
-    authorities: Option<&registry_breg::review_store::ReviewAuthorityRegistry>,
 ) -> (
     registry_breg::package::VerifiedPackage,
     ExpectedRegistryIdentity,
@@ -511,7 +532,6 @@ pub async fn activate_with_compatibility(
         current,
         &baseline,
         source,
-        authorities,
         Predecessor::None,
     )
     .await;
@@ -531,7 +551,6 @@ async fn activate(
     current: &ExpectedRegistryIdentity,
     baseline: &CompiledRegistryMigrationBaseline,
     source: &Value,
-    authorities: Option<&registry_breg::review_store::ReviewAuthorityRegistry>,
     predecessor: Predecessor<'_>,
 ) -> (
     registry_breg::package::VerifiedPackage,
@@ -539,21 +558,6 @@ async fn activate(
     PublishedPackage,
 ) {
     let (package, published) = publish_successor(fixture, prior, current, baseline, source).await;
-    let inventory = if let Some(authorities) = authorities {
-        Some(
-            registry_breg::proposal_retention::prepare_proposal_activation_compatibility(
-                &fixture.pool,
-                current,
-                &package,
-                authorities,
-                Duration::from_secs(2),
-            )
-            .await
-            .unwrap(),
-        )
-    } else {
-        None
-    };
     let request = ApplyVerifiedPackageRequest::new(
         &fixture.database.migration_config,
         &package,
@@ -566,11 +570,6 @@ async fn activate(
         ApplyTimeouts::new(Duration::from_secs(2), Duration::from_secs(10)).unwrap(),
         fixture.database.activation_audit(),
     );
-    let request = if let Some(inventory) = &inventory {
-        request.with_proposal_activation_compatibility(inventory)
-    } else {
-        request
-    };
     let request = match predecessor {
         Predecessor::None => request,
         Predecessor::Verified(archive) => request.with_verified_predecessor(archive),

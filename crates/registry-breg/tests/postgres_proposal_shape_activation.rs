@@ -7,6 +7,9 @@ mod client_http;
 #[path = "support/postgres_harness.rs"]
 #[allow(dead_code)]
 mod postgres_harness;
+#[path = "support/proposal_activation.rs"]
+#[allow(dead_code)]
+mod proposal_activation;
 use registry_breg::api::{VerifiedClaimValue, VerifiedRequestClaims};
 use registry_breg::compiler::{compile_project, CompileProfile};
 use registry_breg::contract::parse_project_json;
@@ -63,10 +66,6 @@ fn registry_source(automatic: bool) -> Value {
                     "party":"owner","readableAttachments":["support"],"writableAttachments":["support"],"targets":[{"recordType":"target",
                     "rowBoundaries":[{"field":"jurisdiction","claim":"jurisdiction","operator":"equals"}]}]}]}}}});
     source
-}
-fn compile(source: Value) -> registry_breg::CompiledRegistry {
-    let project = parse_project_json(&serde_json::to_vec(&source).unwrap()).unwrap();
-    compile_project(&project, &[], CompileProfile::Authoring).expect("standalone Proposal compiles")
 }
 async fn start(
     fixture: &client_http::ClientFixture,
@@ -250,12 +249,16 @@ async fn shape_journey(change: Change) {
     )
     .await;
     let configured = authority.registry.clone();
-    let fixture = client_http::ClientFixture::start_with_mutations(
-        compile(source.clone()),
+    // A published active package, so the activation below verifies it as
+    // the predecessor archive and each block names the check that made it.
+    let (fixture, published) = proposal_activation::start_over_published_package(
+        &source,
         claims("author", "zone-a"),
         move |m| m.with_review_result_source(configured),
+        None,
     )
     .await;
+    let archive = published.predecessor();
     let approved = start(&fixture, "After approved", "approved-start").await;
     let submit = fixture
         .http
@@ -369,52 +372,12 @@ async fn shape_journey(change: Change) {
             [registry_breg::package::CompiledRegistryChangeCode::FieldAddedOptional]
         );
     }
-    if matches!(change, Change::DisplayOnly) {
-        let development = shape_package::candidate(&fixture, &source, Posture::Development).await;
-        let prepare = |candidate| {
-            registry_breg::proposal_retention::prepare_proposal_activation_compatibility(
-                &fixture.pool,
-                &fixture.identity,
-                candidate,
-                &authority.registry,
-                Duration::from_secs(2),
-            )
-        };
-        assert!(matches!(
-            prepare(&development).await,
-            Err(registry_breg::mutation::MutationError::Unavailable)
-        ));
-        fixture.database.admin.execute(
-            "UPDATE registry_internal.registry_state SET posture = 'development' WHERE singleton",
-            &[],
-        ).await.unwrap();
-        assert!(matches!(
-            prepare(&candidate).await,
-            Err(registry_breg::mutation::MutationError::Unavailable)
-        ));
-        prepare(&development).await.expect(
-            "development successor can inspect retained reviews on a development activation",
-        );
-        fixture.database.admin.execute(
-            "UPDATE registry_internal.registry_state SET posture = 'production' WHERE singleton",
-            &[],
-        ).await.unwrap();
-    }
     if matches!(change, Change::EventRecordOnly) {
         assert!(fixture.registry.entities()["target"].event_record.is_none());
         assert!(candidate.registry().entities()["target"]
             .event_record
             .is_some());
     }
-    let inventory = registry_breg::proposal_retention::prepare_proposal_activation_compatibility(
-        &fixture.pool,
-        &fixture.identity,
-        &candidate,
-        &authority.registry,
-        Duration::from_secs(2),
-    )
-    .await
-    .unwrap();
     let directory = tempfile::tempdir().unwrap();
     let binding_file = shape_package::backup(directory.path(), &fixture.identity);
     let evidence: Vec<_> = candidate
@@ -438,7 +401,7 @@ async fn shape_journey(change: Change) {
         ApplyTimeouts::new(Duration::from_secs(2), Duration::from_secs(10)).unwrap(),
     )
     .with_destructive_backup_evidence(&evidence)
-    .with_proposal_activation_compatibility(&inventory);
+    .with_verified_predecessor(&archive);
     plan_verified_package(plan)
         .await
         .expect("shape successor plans without changing waiting work");
@@ -460,7 +423,7 @@ async fn shape_journey(change: Change) {
             fixture.database.activation_audit(),
         )
         .with_destructive_backup_evidence(&evidence)
-        .with_proposal_activation_compatibility(&inventory),
+        .with_verified_predecessor(&archive),
     )
     .await
     .expect("valid shape successor activates");
@@ -481,6 +444,17 @@ async fn shape_journey(change: Change) {
         change,
         Change::PolicyOnly | Change::DisplayOnly | Change::EventRecordOnly
     );
+    // With the predecessor verified, the block names the check that made it:
+    // a changed field a frozen effect writes, or any other change to the
+    // shape of the Record type the Proposal targets.
+    let detail = match change {
+        Change::Pattern | Change::Required => Some("field-changed"),
+        Change::OptionalField
+        | Change::OptionalFieldOnly
+        | Change::Type
+        | Change::Classification => Some("shape-changed"),
+        Change::PolicyOnly | Change::DisplayOnly | Change::EventRecordOnly => None,
+    };
     for original in [&approved, &reviewing] {
         let request = current
             .client
@@ -493,6 +467,17 @@ async fn shape_journey(change: Change) {
             shape_changed.then_some("package-changed"),
             "{change:?}"
         );
+        let stored: Option<String> = fixture
+            .database
+            .admin
+            .query_one(
+                "SELECT blocked_detail FROM registry_internal.registry_proposal_state WHERE proposal_id=$1",
+                &[&uuid::Uuid::parse_str(original.id()).unwrap()],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        assert_eq!(stored.as_deref(), detail, "{change:?}");
         assert_eq!(
             request.effect_digest(),
             original.effect_digest(),
@@ -686,7 +671,7 @@ async fn required_field_and_policy_change_require_fresh_review() {
     shape_journey(Change::Required).await;
 }
 #[tokio::test]
-async fn policy_only_change_retains_review_compatibility() {
+async fn policy_only_change_carries_the_approval_under_open_work_continue() {
     shape_journey(Change::PolicyOnly).await;
 }
 #[tokio::test]

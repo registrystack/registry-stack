@@ -1542,7 +1542,6 @@ async fn reconciliation_retains_history_for_an_interrupted_metadata_only_success
             timeouts: ReconcileTimeouts::new(lock_timeout, statement_timeout).unwrap(),
             audit,
             operator_reference: "recover-metadata-history",
-            proposal_activation_compatibility_inventory: None,
             events: registry_breg::proposal_events::ActivationEventCapture::new("reconcile-test"),
         })
     };

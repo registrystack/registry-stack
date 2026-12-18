@@ -74,10 +74,6 @@ UNREACHABLE = re.compile(
     r"|Error from server \((?:Timeout|ServiceUnavailable|InternalError|TooManyRequests)\)",
 )
 RETRY_SECONDS = 180
-BREG_SUCCESSOR_WARNINGS = (
-    "warning: Review authority bindings are absent; affected retained Proposals will require rebase or cancellation after activation.",
-    "warning: The retained Review closure could not be verified; affected Proposals will require rebase or cancellation after activation.",
-)
 
 
 class OperationError(Exception):
@@ -461,7 +457,7 @@ def decode_json(output, label):
         raise OperationError(f"{label} did not produce JSON.") from error
 
 
-def decode_job_report(output, kind, name, product="BReg"):
+def decode_job_report(output, name, product="BReg"):
     def unique_members(pairs):
         obj = dict(pairs)
         if len(obj) != len(pairs):
@@ -471,23 +467,12 @@ def decode_job_report(output, kind, name, product="BReg"):
     def reject_constant(_):
         raise ValueError("Invalid JSON numeric token")
 
-    warning = None
-    if kind == "apply-successor":
-        # kubectl combines stdout and stderr. Accept at most one complete,
-        # recognized BReg warning alongside the report.
-        lines = output.split("\n")
-        warnings = [index for index, line in enumerate(lines) if line in BREG_SUCCESSOR_WARNINGS]
-        if len(warnings) == 1:
-            warning = lines.pop(warnings[0])
-            output = "\n".join(lines)
     try:
         report = json.loads(output, object_pairs_hook=unique_members, parse_constant=reject_constant)
         if not isinstance(report, dict):
             raise ValueError("Expected a JSON object")
     except (ValueError, RecursionError) as error:
         raise OperationError(f"Job {name} did not produce one valid {product} JSON report. Review its logs and product ledger.") from error
-    if warning:
-        print(warning, file=sys.stderr)
     return report
 
 
@@ -1130,7 +1115,7 @@ class Installation:
             self.remove_policy(policy["metadata"]["name"], name, policy_uid, owned=True)
         output = self.kubectl("logs", f"job/{name}", "--container", f"{product}ctl")
         label = "BReg" if product == "breg" else "Coordinator"
-        report = decode_job_report(output, kind, name, label)
+        report = decode_job_report(output, name, label)
         # Only a report that was read and decoded makes the outcome known. A
         # Failed Job can mean its Pod was deleted while the command still ran.
         self.active_job = None
@@ -1176,7 +1161,7 @@ class Installation:
                            for c in retained.get("status", {}).get("conditions", []))):
             raise OperationError("No complete review-bound Job proves the recorded Coordinator activation. Keep the front closed and inspect the Job and ledger.")
         report = decode_job_report(self.kubectl("logs", f"job/{job_name}", "--container", "coordinatorctl"),
-                                   "apply-initial", job_name, "Coordinator")
+                                   job_name, "Coordinator")
         observed = report.get("activation")
         if (report.get("ok") is not True or report.get("command") != "apply"
                 or report.get("workflowsDigest") != digest

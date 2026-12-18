@@ -55,7 +55,6 @@ use registry_breg::postgres::{
     RegistryLockKey, RehearsalAssertionPhase, RehearsalOutcome, RuntimeWriteAuthority,
     SuccessorMigrationRehearsal,
 };
-use registry_breg::proposal_retention::ProposalActivationCompatibilityInventory;
 use registry_breg::CompiledRegistry;
 use registry_platform_audit::AuditProfile;
 use registry_platform_canonical_json::canonicalize_json;
@@ -2273,28 +2272,21 @@ async fn real_postgres_a_resumed_activation_keeps_its_roles_and_records_its_oper
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn exact_catalog_initial_retry_preserves_final_activation_refusal() {
-    let fixture = ActivePackageFixture::activate().await;
-    let inventory = empty_proposal_compatibility_inventory(
-        &fixture.database,
-        &fixture.active,
-        &fixture.initial,
-    )
-    .await;
-    fixture.database.cleanup().await;
-
     let PublishedInitialPackage {
         database,
         root: _root,
         initial,
     } = PublishedInitialPackage::publish().await;
-    let apply_with_successor_inventory = || {
+    // The fault stands in for any final activation refusal after the
+    // compiled catalog committed.
+    let apply_refused_at_activation = || {
         apply_verified_package(
             request(&database, &initial, ApplyPrecondition::InitialActivation)
-                .with_proposal_activation_compatibility(&inventory),
+                .with_fault_for_test(ReviewedMigrationFaultPoint::BeforeActivation),
         )
     };
     assert_value_free(
-        apply_with_successor_inventory().await.err(),
+        apply_refused_at_activation().await.err(),
         MigrationError::ApplyFailed,
     );
     let activation = activation_at(&database, 1).await;
@@ -2317,7 +2309,7 @@ async fn exact_catalog_initial_retry_preserves_final_activation_refusal() {
     task.abort();
 
     assert_value_free(
-        apply_with_successor_inventory().await.err(),
+        apply_refused_at_activation().await.err(),
         MigrationError::ApplyFailed,
     );
     assert_non_ready_target(&database, &target, &initial, "failed").await;
@@ -2351,23 +2343,20 @@ async fn exact_catalog_successor_retry_preserves_final_activation_refusal() {
     );
     assert!(!successor.manifest().migration_plan.statements.is_empty());
 
-    // Prepare an inventory for the currently active package. Submitting it
-    // with the successor is refused at final activation, after the compiled
-    // catalog has committed.
-    let inventory = empty_proposal_compatibility_inventory(&database, &active, &initial).await;
-
-    let apply_with_wrong_inventory = || {
+    // The fault stands in for any final activation refusal after the
+    // compiled catalog committed.
+    let apply_refused_at_activation = || {
         apply_verified_package(
             request(
                 &database,
                 &successor,
                 ApplyPrecondition::Successor { current: &active },
             )
-            .with_proposal_activation_compatibility(&inventory),
+            .with_fault_for_test(ReviewedMigrationFaultPoint::BeforeActivation),
         )
     };
     assert_value_free(
-        apply_with_wrong_inventory().await.err(),
+        apply_refused_at_activation().await.err(),
         MigrationError::ApplyFailed,
     );
     let activation = activation_at(&database, 2).await;
@@ -2385,7 +2374,7 @@ async fn exact_catalog_successor_retry_preserves_final_activation_refusal() {
     task.abort();
 
     assert_value_free(
-        apply_with_wrong_inventory().await.err(),
+        apply_refused_at_activation().await.err(),
         MigrationError::ApplyFailed,
     );
     assert_non_ready_target(&database, &active, &successor, "failed").await;
@@ -2400,50 +2389,6 @@ async fn exact_catalog_successor_retry_preserves_final_activation_refusal() {
     assert_eq!(resumed.activation_id, activation);
     assert_ready_target(&database, &resumed).await;
     database.cleanup().await;
-}
-
-async fn empty_proposal_compatibility_inventory(
-    database: &TestDatabase,
-    active: &ExpectedRegistryIdentity,
-    initial: &VerifiedPackage,
-) -> ProposalActivationCompatibilityInventory {
-    use registry_breg::proposal_retention::prepare_proposal_activation_compatibility;
-    use registry_breg::review_store::{ReviewAuthorityClient, ReviewAuthorityRegistry};
-    use registry_platform_httputil::StaticToken;
-    use registry_review_client::{ReviewClient, ReviewClientConfig};
-    use std::sync::Arc;
-
-    // The empty fixture needs no remote Review calls.
-    let review = ReviewClient::new(ReviewClientConfig::new_without_peer_policy(
-        "http://127.0.0.1:1/".parse().unwrap(),
-    ))
-    .unwrap();
-    let authority = ReviewAuthorityClient::new(
-        "fixture-review".into(),
-        review,
-        Arc::new(StaticToken::new("synthetic-review").unwrap()),
-        "producer".into(),
-        "fixture-producer".into(),
-        1,
-        None,
-        None,
-    )
-    .unwrap();
-    let authorities =
-        ReviewAuthorityRegistry::new([("fixture-review".into(), Arc::new(authority))].into())
-            .unwrap();
-    let pool = database.runtime_config.build_pool().unwrap();
-    let inventory = prepare_proposal_activation_compatibility(
-        &pool,
-        active,
-        initial,
-        &authorities,
-        Duration::from_secs(5),
-    )
-    .await
-    .expect("the active package's compatibility inventory prepares");
-    assert!(inventory.is_empty());
-    inventory
 }
 
 fn invalid_operator_reference_cases(canary: &str) -> Vec<String> {
@@ -2566,7 +2511,6 @@ async fn real_postgres_reconciliation_refuses_invalid_operator_reference_before_
 
     for (reference, audit, expected) in attempts {
         let error = reconcile_failed_migration(ReconcileRequest {
-            proposal_activation_compatibility_inventory: None,
             events: registry_breg::proposal_events::ActivationEventCapture::new("reconcile-test"),
             config: &database.migration_config,
             target_package: &initial,
@@ -8885,7 +8829,6 @@ async fn reconcile_with_catalog(
             .expect("test owns a keyed audit profile"),
     );
     reconcile_failed_migration(ReconcileRequest {
-        proposal_activation_compatibility_inventory: None,
         events: registry_breg::proposal_events::ActivationEventCapture::new("reconcile-test"),
         config: &database.migration_config,
         target_package: package,
